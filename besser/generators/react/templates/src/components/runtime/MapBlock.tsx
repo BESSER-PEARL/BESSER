@@ -26,7 +26,8 @@
 import React, { useEffect, useRef } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
-import axios from "axios";
+import { apiRequest } from "../../api/generated/client";
+import { useDataVersion } from "./dataVersion";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 interface DataBindingConfig {
@@ -70,13 +71,9 @@ interface LayerHandle {
 }
 
 // ── Fetch helper (shared normaliser — matches TableBlock.tsx) ─────────────────
-const BACKEND = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
-
 /** Fetches rows from a REST endpoint and normalises the response to an array. */
 async function fetchRows(endpoint: string): Promise<Record<string, unknown>[]> {
-  const url = endpoint.startsWith("/") ? BACKEND + endpoint : endpoint;
-  const res = await axios.get<unknown>(url);
-  const data = res.data;
+  const data = await apiRequest<unknown>("GET", endpoint);
   if (Array.isArray(data)) return data as Record<string, unknown>[];
   if (data && typeof data === "object") {
     for (const key of ["data", "results", "items", "records", "list"]) {
@@ -284,7 +281,7 @@ async function renderChoroplethLayer(
     legend.onAdd = () => {
       const div = L.DomUtil.create("div", "leaflet-control-choropleth-legend");
       div.style.cssText =
-        "background:white;padding:8px 12px;border-radius:4px;" +
+        "background:var(--bsr-surface,white);padding:8px 12px;border-radius:4px;" +
         "box-shadow:0 1px 4px rgba(0,0,0,.3);font-size:12px;line-height:1.6;";
       const stops = ["#FFEDA0", "#FED976", "#FEB24C", "#FC4E2A", "#800026"];
       const step = (maxVal - minVal) / (stops.length - 1);
@@ -434,8 +431,9 @@ export function MapBlock({ id, title, mapConfig, layers = [], styles }: MapBlock
     mapRef.current?.setView([lat, lng], zoom);
   }, [lat, lng, zoom]);
 
-  // (Re)build the data layers whenever the layer config changes.
+  // (Re)build the data layers whenever the layer config or the data changes.
   const layersKey = JSON.stringify(layers);
+  const dataVersion = useDataVersion();
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -469,10 +467,10 @@ export function MapBlock({ id, title, mapConfig, layers = [], styles }: MapBlock
       handles.forEach((h) => h.remove());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layersKey]);
+  }, [layersKey, dataVersion]);
 
   return (
-    <div id={id}>
+    <div id={id} className="bsr-runtime">
       {title && (
         <h3 style={{ marginBottom: "8px", fontWeight: 600 }}>{title}</h3>
       )}

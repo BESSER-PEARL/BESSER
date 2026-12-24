@@ -4,6 +4,7 @@ by `TFGenerator` and `PytorchGenerator` to generates code for neural
 networks based on the B-UML model.
 """
 
+import json
 import logging
 import os
 import re
@@ -14,6 +15,10 @@ from jinja2 import Environment, FileSystemLoader
 from besser.BUML.metamodel.nn import NN
 from besser.BUML.metamodel.nn.neural_network import GRULayer, LSTMLayer, SimpleRNNLayer
 from besser.generators import GeneratorInterface
+from besser.generators.generator_interface import InvalidIdentifierError
+from besser.utilities.generation_trace import (
+    FileTrace, TraceRegion, extract_trace_regions, trace_source, traced_environment,
+)
 from besser.generators.nn.pytorch.utils_pytorch import (
     SetupLayerSyntax as SetupLayerTorch,
 )
@@ -23,10 +28,68 @@ from besser.generators.nn.utils_nn import (
     add_in_out_var_to_subnn,
     handle_layer,
     handle_tensorop,
+    output_activation,
     renumber_tensorop_variables,
 )
 
 logger = logging.getLogger(__name__)
+
+
+class ModulesDetails(dict):
+    """The ``modules_details`` dict (module key -> syntax and variables), which also remembers the
+    model element each key was generated for (``elements``), so the templates can trace its lines."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.elements: dict = {}
+
+
+def element_of(modules_details, key):
+    """The model element ``key`` of ``modules_details`` was generated for (``None`` when unknown)."""
+    return getattr(modules_details, "elements", {}).get(key)
+
+
+def remap_regions(regions, before: str, after: str) -> list:
+    """``regions`` of the text ``before``, moved to ``after``, a clean-up of it that only added, removed or
+    trimmed blank lines (and may drop duplicated lines).
+
+    Lines are matched by their stripped content in order, so a region ends on the same code line in
+    both texts. A region whose first or last line cannot be matched is dropped, and none is kept when
+    ``after`` is not made of the lines of ``before``.
+    """
+    old_lines = [line.strip() for line in before.split("\n")]
+    mapping, position = {}, 0
+    for new_number, line in enumerate(after.split("\n"), start=1):
+        line = line.strip()
+        if not line:
+            continue
+        while position < len(old_lines) and old_lines[position] != line:
+            position += 1
+        if position == len(old_lines):
+            return []
+        mapping[position + 1] = new_number
+        position += 1
+    return [TraceRegion(r.element_id, r.element_type, r.element_name, r.rule, mapping[r.start_line],
+                        mapping[r.end_line], r.owner)
+            for r in regions if r.start_line in mapping and r.end_line in mapping]
+
+
+def require_activation_names(model: NN) -> None:
+    """Refuse an activation function that is not a (dotted) name.
+
+    One outside the known list is written into the code as it is.
+
+    Raises:
+        InvalidIdentifierError: With the layer it belongs to.
+    """
+    for module in model.modules:
+        if isinstance(module, NN):
+            require_activation_names(module)
+            continue
+        actv_func = getattr(module, "actv_func", None)
+        if actv_func and not all(part.isidentifier() for part in actv_func.split(".")):
+            raise InvalidIdentifierError(
+                f"Cannot generate the network: '{actv_func}' of layer '{module.name}' is not an activation function.")
 
 
 class NNCodeGenerator(GeneratorInterface):
@@ -71,6 +134,7 @@ class NNCodeGenerator(GeneratorInterface):
         self.validate_graph_structure: bool = validate_graph_structure
         model.resolve_var_chain()
         model.validate(validate_graph_structure=self.validate_graph_structure)
+        require_activation_names(model)
         self.setup_layer: SetupLayerTF | SetupLayerTorch = setup_layer
         self.get_tensorop_syntax: Callable = get_tensorop_syntax
         self.generation_type: str = generation_type
@@ -280,7 +344,10 @@ class NNCodeGenerator(GeneratorInterface):
 
             # Update prev_out_var with current module's output
             if module_details:
-                if module_name.endswith('_op'):
+                if isinstance(module_details, dict):
+                    # A sub-NN: its details are a dict of its layers.
+                    prev_out_var = module_details.get("in_out_variable")
+                elif module_name.endswith('_op'):
                     module_obj = (
                         module_details[2]
                         if len(module_details) > 2 else None
@@ -416,14 +483,18 @@ class NNCodeGenerator(GeneratorInterface):
         module_type = module.__class__.__name__
 
         if module_type == "NN":
-            subnn_details = {}
+            subnn_details = ModulesDetails()
             for sub_nn_layer in module.layers:
+                known = set(subnn_details)
                 handle_layer(
                     sub_nn_layer, self.setup_layer, subnn_details,
                     self.channel_last, actv_func, is_seq, is_subnn=True,
                     model=self.model,
                     strip_counter_suffix=self.strip_layer_counter_suffix
                 )
+                for key in subnn_details:
+                    if key not in known:
+                        subnn_details.elements[key] = sub_nn_layer
             # Use original module name + _nn (no counter
             # needed with original names)
             name_sub_nn = f"{module.name}_nn"
@@ -472,7 +543,7 @@ class NNCodeGenerator(GeneratorInterface):
         For the case of layers, an additional element is added to
         the list, representing the layer object.
         """
-        modules_details: dict = {}
+        modules_details = ModulesDetails()
         actv_func = "torch" in self.template_name
         is_seq = self.generation_type == "sequential"
 
@@ -482,10 +553,15 @@ class NNCodeGenerator(GeneratorInterface):
 
         counter_subnn = 0
         for module in self.model.modules:
+            known = set(modules_details)
             counter_subnn = self._process_module(
                 module, modules_details, actv_func, is_seq, counter_subnn,
                 referenced_tensorops
             )
+            # Every key the module added (its layer, activation, permutes, ...) is generated for it.
+            for key in modules_details:
+                if key not in known:
+                    modules_details.elements[key] = module
 
         if actv_func:
             adjust_actv_func_name(modules_details)
@@ -499,7 +575,18 @@ class NNCodeGenerator(GeneratorInterface):
         """Clean excessive blank lines from generated code.
         Remove all blank lines from forward/call methods and normalize
         spacing throughout the file."""
-        # First pass: clean forward/call methods (subclassing only)
+        code = self._strip_forward_blank_lines(code)
+
+        # Second pass: normalize excessive blank lines globally (both modes)
+        code = re.sub(r'\n\n\n+', '\n\n', code)
+        # Clean up leading/trailing blank lines
+        code = code.strip() + '\n'
+        return code
+
+    @staticmethod
+    def _strip_forward_blank_lines(code: str) -> str:
+        """Remove the blank lines the layer macros leave inside the
+        forward/call method (subclassing only)."""
         lines = code.split('\n')
         cleaned_lines = []
         inside_forward = False
@@ -525,42 +612,28 @@ class NNCodeGenerator(GeneratorInterface):
 
             cleaned_lines.append(line)
 
-        code = '\n'.join(cleaned_lines)
+        return '\n'.join(cleaned_lines)
 
-        # Second pass: normalize excessive blank lines globally (both modes)
-        code = re.sub(r'\n\n\n+', '\n\n', code)
-        # Clean up leading/trailing blank lines
-        code = code.strip() + '\n'
-        return code
+    @staticmethod
+    def _make_env(templates_paths: list[str]) -> Environment:
+        """The Jinja environment of the NN templates: ``templates_paths``
+        searched in order, with the ``strip_counter_suffix`` filter."""
+        env = traced_environment(FileSystemLoader(templates_paths))
+        env.globals['element_of'] = element_of
+        env.filters['uses_same_padding'] = lambda details: 'SamePadding(' in str(details)
+        env.filters['str_literal'] = lambda value: json.dumps(str(value), ensure_ascii=False)
 
-
-    def generate(self, *args):
-        """
-        Generates NN code based on the provided B-UML model and saves
-        it to the specified output directory.
-        If the output directory was not specified, the code generated
-        will be stored in the <current directory>/output folder.
-
-        Returns:
-            None, but stores the generated code as a file
-                named nn_code.py
-        """
-        file_name = f"{self.file_name[:-3]}_{self.generation_type}.py"
-        file_path = self.build_generation_path(file_name=file_name)
-        templates_path = os.path.join(os.path.dirname(
-            os.path.abspath(__file__)), self.template_dir, "templates")
-        env = Environment(loader=FileSystemLoader(templates_path))
-
-        # Add custom filter to strip counter suffix
         def strip_counter_suffix_filter(name):
-            """Strip trailing _cN where N is one or more digits 
+            """Strip trailing _cN where N is one or more digits
             (counter added by parser)."""
             return re.sub(r'_c\d+$', '', name)
         env.filters['strip_counter_suffix'] = strip_counter_suffix_filter
+        return env
 
-        template = env.get_template(self.template_name)
 
-        # Extract first module's input_var for forward signature
+    def forward_input_var(self) -> str:
+        """The name of the argument of ``forward`` (``call`` in TF): the
+        input variable of the first module, ``x`` by default."""
         forward_input_var = "x"
         if self.modules_details:
             first_module_data = next(iter(self.modules_details.values()))
@@ -577,18 +650,49 @@ class NNCodeGenerator(GeneratorInterface):
                         forward_input_var = first_module_data[1]  # Use out_var
                 else:
                     forward_input_var = first_module_data[1]
+        return forward_input_var
 
+    def generate(self, *args):
+        """
+        Generates NN code based on the provided B-UML model and saves
+        it to the specified output directory.
+        If the output directory was not specified, the code generated
+        will be stored in the <current directory>/output folder.
 
-        generated_code = template.render(
+        Returns:
+            None, but stores the generated code as a file
+                named nn_code.py
+        """
+        file_name = f"{self.file_name[:-3]}_{self.generation_type}.py"
+        file_path = self.build_generation_path(file_name=file_name)
+        templates_path = os.path.join(os.path.dirname(
+            os.path.abspath(__file__)), self.template_dir, "templates")
+        env = self._make_env([templates_path])
+
+        template = env.get_template(self.template_name)
+
+        rendered = template.render(
             model=self.model, modules_details=self.modules_details,
             generation_type=self.generation_type,
             strip_layer_counter_suffix=self.strip_layer_counter_suffix,
             has_training_aware_dropout=self.has_training_aware_dropout,
-            forward_input_var=forward_input_var)
+            forward_input_var=self.forward_input_var(),
+            output_activation=output_activation(self.model))
 
         # Post-process: clean excessive blank lines
-        generated_code = self._clean_generated_code(generated_code)
+        self._write_cleaned(file_name, rendered, self._clean_generated_code)
+        logger.info("Code generated in the location: %s", file_path)
 
-        with open(file_path, mode="w", encoding="utf-8") as f:
-            f.write(generated_code)
-            logger.info("Code generated in the location: %s", file_path)
+    def _write_cleaned(self, file_name: str, rendered: str, clean, template: str | None = None) -> str:
+        """Write ``rendered`` (with trace markers) as ``clean`` tidies it, tracing the lines that survive.
+
+        The markers are removed first, so the tidy-up sees (and gives) exactly the text an untraced
+        render would; the regions are then moved to the lines the tidy-up left. The network is the source
+        of the whole file, by the rule ``<template>#network`` (the generator's own template by default).
+        """
+        code, regions = extract_trace_regions(rendered)
+        cleaned = clean(code)
+        self._write_file(file_name, cleaned, trace_source(self.model, f"{template or self.template_name}#network"))
+        trace = self.traced_files[file_name]
+        self.traced_files[file_name] = FileTrace(tuple(remap_regions(regions, code, cleaned)), trace.sources)
+        return cleaned

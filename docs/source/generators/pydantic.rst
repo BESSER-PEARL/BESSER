@@ -38,6 +38,33 @@ folder and it will look as follows.
    that names none of its literals raises ``InvalidDefaultValueError`` at
    generation time. See the :doc:`release notes </releases/v8/v8.0.0>`.
 
+With ``backend=True``, a required ``str`` attribute (one that is not optional) rejects an empty or
+whitespace-only value: each ``<Class>Create`` schema has a ``field_validator`` named
+``validate_<Class>_text_not_blank`` for its own required ``str`` fields, and so does the
+``<AssociationClass>LinkCreate`` payload of a link created from an association end. The value is kept as sent,
+not stripped. Optional ``str`` attributes accept any value, and the classes generated without
+``backend`` are unchanged.
+
+With ``backend=True``, ``<AssociationClass>LinkCreate`` also has the defaults of the association class's attributes
+and the validators of its rules and value ranges, except a rule that reads an association end: a link payload
+carries the attributes and the id of the linked record.
+
+With ``backend=True``, ``nested_creations=True`` (off by default) lets the many-to-many association
+ends of a ``<Class>Create`` schema take a new object as well as the id of an existing one. The generated backend does not store
+such an object in every request: see the known limits in :doc:`backend`.
+
+Association Classes
+-------------------
+
+Without ``backend``, an association class such as ``Enrollment`` on the association between ``Student`` and ``Course``
+has a required field for each of the two objects it links, named after the ends (``student: "Student"``), and each
+linked class an optional list of its links (``enrollments``). The names follow the rules of the
+:ref:`Python classes <python_association_classes>`. That two objects are linked once is not checked: a schema sees one
+object at a time. With ``backend=True`` the links are ids and ``<AssociationClass>LinkCreate`` payloads, as before.
+
+.. versionchanged:: 9.1.0
+   The two required fields and the list of links are new.
+
 OCL Constraint Validation
 -------------------------
 
@@ -110,12 +137,30 @@ For each OCL constraint, the generator produces a Pydantic ``field_validator``:
         @classmethod
         def validate_age_1(cls, v):
             """OCL Constraint: min_age"""
-            if not (v > 10):
-                raise ValueError('age must be > 10')
+            if v is not None:
+                if not (v > 10):
+                    raise ValueError('age must be > 10')
             return v
 
 These validators automatically enforce constraints when creating or updating entities via the REST API, 
 and the error messages are displayed in the frontend web application.
+
+The value range of an ``int`` or ``float`` attribute (``min_value`` / ``max_value``, see
+:ref:`buml-property-value-range`) is enforced the same way, as if the model had the invariant
+``self.age >= 0 and self.age <= 130``: ``age`` in ``[0..130]`` gives a validator that rejects
+``-1`` and ``131`` and accepts both bounds. The FastAPI :doc:`backend <backend>` generator uses these
+schemas, so its POST and PUT endpoints answer 422 for a value outside the range.
+
+A validator of one attribute, written as an invariant or derived from a range, lets ``None`` through:
+an optional attribute left empty has no value to check.
+In a rule over several attributes, an ordering comparison, a calculation or a ``matches`` that meets an
+empty value leaves the rule undefined, so it is not applied; ``=`` and ``<>`` treat an empty value as
+``null``.
+
+A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) is typed
+``Annotated[str, Field(max_length=n)]``, so a longer value is refused by Pydantic (HTTP 422 in the FastAPI
+:doc:`backend <backend>`). An optional attribute left empty (``None``) passes.
+
 OCL constraint support details
 ------------------------------
 
@@ -125,6 +170,10 @@ OCL constraint support details
   ``self.check_in <= self.check_out``) become ``@model_validator(mode='after')``
   validators.
 - Constraints that involve collections or relationships (``->size()``,
-  ``->collect()``, ``->sum()``, …) cannot be enforced on a Create payload; the
-  generator emits an explanatory ``# NOTE:`` comment instead of broken code, and
-  every emitted validator is syntax-checked before it is written.
+  ``->collect()``, ``->sum()``, an attribute of a linked record such as
+  ``self.parent.age``, …) cannot be enforced on a Create payload; the
+  generator emits an explanatory ``# TODO:`` comment instead of broken code, and
+  every emitted validator is syntax-checked before it is written. Under the
+  :doc:`backend` generator, the ``database.py`` it generates checks many of these
+  rules before each commit, and the comment says so instead (see "Model Rules
+  Across Associations" there).

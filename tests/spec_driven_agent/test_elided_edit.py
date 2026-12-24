@@ -10,7 +10,7 @@ appended "Move on." to the result and was ignored 61 times.
 """
 import pytest
 
-from besser.spec_driven_agent.agent.edit_apply import find_elision
+from besser.spec_driven_agent.agent.edit_apply import added_elision, find_elision
 
 
 # -- detector: the live shapes it must catch ----------------------------
@@ -221,3 +221,102 @@ def test_run13_old_text_is_refused_by_the_executor(tmp_path):
     assert "error" in res
     assert "abbreviates" in res["error"]
     assert (tmp_path / "m.py").read_text(encoding="utf-8") == "a = 1\nb = 2\n"
+
+
+# -- prose that ends in dots ----------------------------------------------
+_PAGE = 'export function Books() {\n  return (\n    <main>\n      <h1>Books</h1>\n    </main>\n  );\n}\n'
+_HEADING = "      <h1>Books</h1>\n"
+_STATUS = _HEADING + '      <p role="status">\n        Loading books...\n      </p>\n'
+
+
+@pytest.mark.parametrize("name, before, old, new", [
+    ("Books.tsx", _PAGE, _HEADING, _STATUS),
+    ("report.py", "def report():\n    return 1\n", "    return 1\n",
+     "    # This takes a moment...\n    return 1\n"),
+    ("api.ts", "export const a = 1;\n", "export const a = 1;\n", "// Kept for older clients...\nexport const a = 1;\n"),
+    ("README.md", "# Books\n\nRun it.\n", "Run it.\n", "Run it.\nThe first start takes a minute...\n"),
+])
+def test_prose_ending_in_dots_is_not_an_abbreviation(tmp_path, name, before, old, new):
+    """An edit adding the text "Loading books..." on its own line was refused as abbreviated code, again on
+    each resend, and the agent was then told to rewrite the whole file. write_file took the same text."""
+    from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
+    (tmp_path / name).write_text(before, encoding="utf-8")
+    executor = ToolExecutor(str(tmp_path))
+    read = executor._read_file({"path": name})
+    assert "error" not in executor._modify_file({"path": name, "old_text": old, "new_text": new})
+    assert (tmp_path / name).read_text(encoding="utf-8") == before.replace(old, new)
+
+    (tmp_path / name).write_text(before, encoding="utf-8")
+    line = before[:before.index(old)].count("\n") + 1
+    result = executor.execute_typed("replace_file_lines", {
+        "path": name, "read_id": read["read_id"], "start_line": line, "end_line": line, "new_text": new})
+    assert "abbreviates" not in str(result), result
+
+
+@pytest.mark.parametrize("text", [
+    "      <ul>\n        {books.map...\n      </ul>",
+    "      <p>\n        ...\n      </p>",
+    "      <p>\n        rest of the page...\n      </p>",
+    "    const rows...\n    return <p>a</p>",
+    "    return bill...\n",
+    "      <Button\n        label...\n      />",
+])
+def test_abbreviated_tsx_is_still_detected(text):
+    assert added_elision(text, "", "src/Books.tsx") is not None
+
+
+# -- prose-shaped lines that stand for the code an edit drops ---------------
+_ROUTES = ('''@router.get("/order/")
+def list_orders():
+    return []
+
+
+@router.post("/order/")
+def create_order():
+    return {}
+
+
+@router.delete("/order/{id}")
+def delete_order(id: int):
+    return {}
+''')
+_LIST = "    <ul>\n      <li>One</li>\n      <li>Two</li>\n      <li>Three</li>\n    </ul>\n"
+_EXPORTS = "export const a = () => 1;\nexport const b = () => 2;\nexport const c = () => 3;\n"
+
+
+@pytest.mark.parametrize("phrase", ["other routes", "keep the other functions", "same for the others",
+                                    "existing functions", "more items"])
+@pytest.mark.parametrize("name, before, start, end, new", [
+    ("orders.py", "router = APIRouter()\n" + _ROUTES, 2, 14,
+     '@router.get("/order/")\ndef list_orders():\n    return [1]\n\n\n# %s...\n'),
+    ("List.tsx", "export function List() {\n  return (\n" + _LIST + "  );\n}\n", 4, 7,
+     "      <li>One</li>\n      %s...\n    </ul>\n"),
+    ("api.ts", _EXPORTS, 1, 3, "export const a = () => 9;\n// %s...\n"),
+    ("README.md", "# Shop\n\nInstall.\n\nRun.\n\nDeploy.\n", 3, 7, "Install it first.\n\n%s...\n"),
+])
+def test_a_comment_or_text_in_place_of_dropped_code_is_refused(tmp_path, name, before, start, end, new, phrase):
+    """Any comment or JSX text ending in dots passed as prose. An edit of three routes to one plus
+    "# other routes..." answered "modified" and the POST and DELETE routes were gone."""
+    from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
+    (tmp_path / name).write_text(before, encoding="utf-8")
+    executor = ToolExecutor(str(tmp_path))
+    read = executor._read_file({"path": name})
+    old = "".join(before.splitlines(keepends=True)[start - 1:end])
+    whole = executor._modify_file({"path": name, "old_text": old, "new_text": new % phrase})
+    hunks = executor._modify_file({"path": name, "edits": [{"old_text": old, "new_text": new % phrase}]})
+    lines = executor.execute_typed("replace_file_lines", {
+        "path": name, "read_id": read["read_id"], "start_line": start, "end_line": end, "new_text": new % phrase})
+    for result in (whole, hunks, lines):
+        assert "abbreviates" in str(result), result
+    assert (tmp_path / name).read_text(encoding="utf-8") == before
+
+
+def test_a_kept_placeholder_does_not_hide_a_new_one():
+    """Only the first dotted line was compared with the replaced text."""
+    assert added_elision("x = rel...\ny = other...\n", "x = rel...\ny = 1\n") == (2, "y = other...")
+
+
+def test_a_refused_edit_says_how_to_write_the_dots(executor):
+    """A line only its author can tell from an abbreviation, like the value of ``msg: Loading...``."""
+    error = _modify(executor, '    __tablename__ = "booking"', "    note: Loading...")["error"]
+    assert "abbreviates" in error and "'\u2026'" in error

@@ -15,21 +15,36 @@ import json
 import logging
 import os
 import re
-import shutil
 import threading
+
+from besser.utilities.secret_redaction import redact_text
+from besser.utilities.workspace_fs import copy_plain_file
+from besser.utilities.web_modeling_editor.backend.settings import BackendSettings
 
 logger = logging.getLogger(__name__)
 
 _LOCK = threading.Lock()
 
+_DEFAULT_INCIDENT_LOG_DIR = "/app/incidents"
+
+
+def incident_log_dir() -> str:
+    """``BESSER_INCIDENT_LOG_DIR``, or ``/app/incidents`` when it is unset or blank."""
+    return (BackendSettings().incident_log_dir or "").strip() or _DEFAULT_INCIDENT_LOG_DIR
+
 
 def _incident_path() -> str:
-    directory = os.environ.get("BESSER_INCIDENT_LOG_DIR", "/app/incidents")
+    directory = incident_log_dir()
     try:
         os.makedirs(directory, exist_ok=True)
     except Exception:
         return ""
     return os.path.join(directory, "incidents.jsonl")
+
+
+def _redacted(text: str | None) -> str:
+    """``text`` with credentials removed: exception text and tracebacks can quote one."""
+    return redact_text(text or "")[0]
 
 
 def record_incident(
@@ -54,9 +69,10 @@ def record_incident(
             "provider": provider,
             "model": model,
             "code": code,
-            "message": (message or "")[:2000],
-            "traceback": (traceback_text or "")[:8000] or None,
-            "instructions": (instructions or "")[:300] or None,
+            # Redacted before the cut, which could split a token past the pattern.
+            "message": _redacted(message)[:2000],
+            "traceback": _redacted(traceback_text)[:8000] or None,
+            "instructions": _redacted(instructions)[:300] or None,
         }
         line = json.dumps({k: v for k, v in entry.items() if v is not None},
                           ensure_ascii=False)
@@ -88,9 +104,10 @@ def persist_run_trace(
     try:
         if not run_id or not trace_path or not os.path.isfile(trace_path):
             return
-        base = os.environ.get("BESSER_INCIDENT_LOG_DIR")
+        settings = BackendSettings()
+        base = (settings.incident_log_dir or "").strip()
         if not base and study_run:
-            base = os.environ.get("BESSER_TELEMETRY_DIR")
+            base = settings.telemetry_dir
         if not base:
             return
         dest_dir = os.path.join(base, "traces")
@@ -103,6 +120,6 @@ def persist_run_trace(
             return
         dest = os.path.join(dest_dir, f"{safe_id}.besser_trace.jsonl")
         with _LOCK:
-            shutil.copyfile(trace_path, dest)
+            copy_plain_file(trace_path, dest)  # never follows a link the run planted at its trace
     except Exception:  # pragma: no cover — must never break a run
         logger.debug("Could not persist run trace for %s", run_id, exc_info=True)

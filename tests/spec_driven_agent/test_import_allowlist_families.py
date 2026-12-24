@@ -52,6 +52,22 @@ def test_django_app_reports_no_missing_modules(tmp_path):
     assert _unresolvable_local_imports(str(tmp_path)) == []
 
 
+def test_a_package_a_dockerfile_installs_is_there_for_the_code_of_its_folder_only(tmp_path):
+    """``baf`` was accepted everywhere because a generated agent's Dockerfile installs it. A backend that
+    imported it got no blocker, although its image has no such package and it cannot start."""
+    _write(tmp_path, "agents/helper/Dockerfile", """
+        FROM python:3.11-slim
+        RUN apt-get update && pip install --no-cache-dir torch==2.6.0+cpu \\
+            "besser-agentic-framework[llms]==4.6.1" --extra-index-url https://example.invalid/whl && true
+    """)
+    _write(tmp_path, "agents/helper/tools/search.py", "import torch\nfrom baf.core.agent import Agent\n")
+    _write(tmp_path, "backend/requirements.txt", "fastapi\n")
+    _write(tmp_path, "backend/main_api.py", "import fastapi\nimport baf.core.agent\n")
+    assert _unresolvable_local_imports(str(tmp_path)) == [
+        "missing module: backend/main_api.py imports 'baf', which the app does not provide where it is "
+        "used - this app cannot start"]
+
+
 def test_flask_app_reports_no_missing_modules(tmp_path):
     _write(tmp_path, "requirements.txt", "Flask\nFlask-SQLAlchemy\npython-dotenv\n")
     _write(tmp_path, "app.py", """
@@ -171,3 +187,159 @@ def test_requirements_comments_and_flags_are_skipped(tmp_path):
     roots = _declared_dependency_roots(str(tmp_path))
     assert "fastapi" in roots
     assert not any(r.startswith("#") or r.startswith("-") for r in roots)
+
+
+
+# Campaign run b16-a4 (2026-12-09) declared ``passlib[bcrypt]``: an extra is a
+# distribution the app installs, so its import must not read as undeclared.
+@pytest.mark.parametrize("manifest,body", [
+    ("requirements.txt", "celery[redis]==5.4\n"),
+    ("pyproject.toml", '[project]\nname = "app"\ndependencies = ["celery[redis]>=5"]\n'),
+])
+def test_requirement_extras_count_as_declared(tmp_path, manifest, body):
+    _write(tmp_path, manifest, body)
+    roots = _declared_dependency_roots(str(tmp_path))
+    assert {"celery", "redis"} <= roots
+
+# Review 2026-10-30 (R5, ``manifest_roots.py``): the manifest reader missed
+# Poetry tables, Pipfile and spellings such as ``psycopg2_binary``. The
+# spellings were masked by _EXTERNAL_IMPORT_ROOTS; a package outside that list
+# declared in Poetry or a Pipfile became a false "cannot start" blocker (below).
+@pytest.mark.parametrize("manifest,body", [
+    ("pyproject.toml", '[tool.poetry.dependencies]\npython="^3.11"\nbeautifulsoup4="^4.12"\n'),
+    ("Pipfile", '[packages]\nbeautifulsoup4 = "*"\n'),
+])
+def test_a_poetry_or_pipfile_dependency_is_not_a_missing_module(tmp_path, manifest, body):
+    _write(tmp_path, manifest, body)
+    _write(tmp_path, "app/main.py", "import bs4\n")
+    assert _unresolvable_local_imports(str(tmp_path)) == []
+
+
+def test_an_undeclared_package_is_still_a_missing_module(tmp_path):
+    _write(tmp_path, "pyproject.toml", '[tool.poetry.dependencies]\npython="^3.11"\n')
+    _write(tmp_path, "app/main.py", "import bs4\n")
+    assert len(_unresolvable_local_imports(str(tmp_path))) == 1
+
+
+@pytest.mark.parametrize("manifest,body,expected", [
+    ("requirements.txt", "psycopg2_binary==2.9.9\n", "psycopg2"),
+    ("requirements.txt", "Python.Dotenv>=1\n", "dotenv"),
+    ("requirements.txt", "beautifulsoup4 ; python_version>'3.8'\n", "bs4"),
+    ("requirements.txt", "fastapi=0.1\n", "fastapi"),
+    ("pyproject.toml", '[project]\nname="app"\ndependencies=["beautifulsoup4>=4"]\n', "bs4"),
+    ("pyproject.toml", '[tool.poetry.dependencies]\npython="^3.11"\nbeautifulsoup4="^4.12"\n', "bs4"),
+    ("pyproject.toml", '[tool.poetry.dependencies]\nscikit-learn="^1.5"\n', "sklearn"),
+    ("pyproject.toml", '[tool.poetry.group.dev.dependencies]\npytest-asyncio="*"\n', "pytest_asyncio"),
+    ("pyproject.toml", '[dependency-groups]\ntest=["Faker>=30"]\n', "faker"),
+    ("Pipfile", '[packages]\nbeautifulsoup4 = "*"\n', "bs4"),
+    ("Pipfile", '[dev-packages]\npython-jose = "*"\n', "jose"),
+])
+def test_every_manifest_format_declares_its_packages(tmp_path, manifest, body, expected):
+    (tmp_path / manifest).write_text(body, encoding="utf-8")
+    roots = _declared_dependency_roots(str(tmp_path))
+    assert expected in roots
+    assert "python" not in roots
+
+
+def test_unparseable_pyproject_falls_back_to_a_loose_scan(tmp_path):
+    (tmp_path / "pyproject.toml").write_text('dependencies = ["fastapi>=0.1"\n', encoding="utf-8")
+    assert "fastapi" in _declared_dependency_roots(str(tmp_path))
+
+
+# Review of #705: the TOML reader alone dropped what the loose scan read, and
+# crashed on a ``project`` that is not a table.
+@pytest.mark.parametrize("pyproject,rel,source", [
+    ('[project]\nname = "svc"\n[tool.uv]\ndev-dependencies = ["respx"]\n', "tests/test_api.py", "import respx\n"),
+    ('[project]\nname = "svc"\n[tool.pdm.dev-dependencies]\ntest = ["respx"]\n', "tests/test_api.py", "import respx\n"),
+    ('[project]\nname = "svc"\n[tool.hatch.envs.default]\ndependencies = ["respx"]\n',
+     "tests/test_api.py", "import respx\n"),
+    ('[project]\nname = "inventory-api"\ndependencies = []\n', "tests/test_main.py", "import inventory_api\n"),
+    ('project = "svc"\n', "app/main.py", "x = 1\n"),
+])
+def test_other_pyproject_layouts_stay_clean(tmp_path, pyproject, rel, source):
+    _write(tmp_path, "pyproject.toml", pyproject)
+    _write(tmp_path, rel, source)
+    assert _unresolvable_local_imports(str(tmp_path)) == []
+
+
+# ----------------------------------------------------------------------
+# Imports that cannot stop the app from starting
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("source", [
+    "try:\n    import uvloop\nexcept ImportError:\n    uvloop = None\n",
+    "try:\n    import tomllib\nexcept ModuleNotFoundError:\n    import tomli as tomllib\n",
+    "try:\n    import orjson_ext\nexcept (ImportError, AttributeError):\n    orjson_ext = None\n",
+    "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from mypy_boto3_s3 import S3Client\n",
+    "import typing\nif typing.TYPE_CHECKING:\n    from mypy_boto3_s3 import S3Client\n",
+])
+def test_a_guarded_import_is_not_a_missing_module(tmp_path, source):
+    """The app runs without these: the import is optional or type-only."""
+    _write(tmp_path, "requirements.txt", "fastapi\n")
+    _write(tmp_path, "backend/main.py", source)
+    assert _unresolvable_local_imports(str(tmp_path)) == []
+
+
+def test_an_import_under_another_handler_is_still_reported(tmp_path):
+    """Only a handler that catches the import failure makes it optional."""
+    _write(tmp_path, "requirements.txt", "fastapi\n")
+    _write(tmp_path, "backend/main.py", (
+        "try:\n    import nonexistent_vendor_sdk\nexcept ValueError:\n    pass\n"
+        "if TYPE_CHECKING:\n    pass\nelse:\n    import sql_alchemy\n"
+    ))
+    problems = _unresolvable_local_imports(str(tmp_path))
+    assert len(problems) == 2, problems
+
+
+@pytest.mark.parametrize("handler", [
+    "except ImportError:\n    raise\n",
+    "except ImportError as exc:\n    raise RuntimeError('config is missing') from exc\n",
+    "except Exception:\n    logging.exception('startup failed')\n    raise\n",
+])
+def test_an_import_whose_handler_re_raises_is_still_reported(tmp_path, handler):
+    """A handler that raises again does not make the import optional: the app still dies."""
+    _write(tmp_path, "requirements.txt", "fastapi\n")
+    _write(tmp_path, "backend/main.py", "import logging\ntry:\n    from config import settings\n" + handler)
+    problems = _unresolvable_local_imports(str(tmp_path))
+    assert len(problems) == 1 and "'config'" in problems[0], problems
+
+
+@pytest.mark.parametrize("dist,module", [
+    ("djangorestframework-simplejwt", "rest_framework_simplejwt.tokens"),
+    ("python-socketio", "socketio"),
+    ("strawberry-graphql", "strawberry"),
+    ("PyPDF2", "PyPDF2"),
+    ("pycryptodome", "Crypto.Cipher"),
+    ("google-cloud-storage", "google.cloud.storage"),
+])
+def test_a_declared_package_imported_under_another_name_is_not_missing(tmp_path, dist, module):
+    _write(tmp_path, "requirements.txt", f"fastapi\n{dist}==1.0\n")
+    _write(tmp_path, "backend/main.py", f"import {module}\n")
+    assert _unresolvable_local_imports(str(tmp_path)) == []
+
+
+def test_a_declared_package_does_not_hide_a_missing_local_module(tmp_path):
+    """``sql_alchemy`` is the app's own module, not the ``sqlalchemy`` package."""
+    _write(tmp_path, "requirements.txt", "sqlalchemy\nfastapi\nstrawberry-graphql\n")
+    _write(tmp_path, "backend/main.py", "from sql_alchemy import *\nimport strawberry_utils\n")
+    problems = _unresolvable_local_imports(str(tmp_path))
+    assert len(problems) == 2, problems
+
+
+@pytest.mark.parametrize("source", [
+    "import sys\nif sys.version_info >= (3, 11):\n    import tomllib\nelse:\n    import tomli as tomllib\n",
+    "import contextlib\nwith contextlib.suppress(ImportError):\n    import uvloop\n",
+])
+def test_a_version_or_suppress_guarded_import_is_not_a_missing_module(tmp_path, source):
+    """A backport behind a version check, or an import whose failure is suppressed."""
+    _write(tmp_path, "requirements.txt", "fastapi\n")
+    _write(tmp_path, "backend/main.py", source)
+    assert _unresolvable_local_imports(str(tmp_path)) == []
+
+
+def test_a_namespace_package_nested_without_top_level_files_resolves(tmp_path):
+    """``services/`` holds only ``billing/``: still importable as a namespace package."""
+    _write(tmp_path, "backend/services/billing/invoice.py", "x = 1\n")
+    _write(tmp_path, "backend/main.py", "from services.billing.invoice import x\n")
+    assert _unresolvable_local_imports(str(tmp_path)) == []

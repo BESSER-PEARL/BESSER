@@ -54,6 +54,16 @@ Your configuration file should have the following format:
 .. note::
 
     The location of your configuration file must be specified in the input deployment model as a parameter of each public cluster defined.
+    The ``besser`` command looks for a relative path beside the model file; the generator class, called from Python,
+    starts at the current directory.
+
+.. note::
+
+    Region names are written to the Terraform files exactly as they appear in the deployment model, so use the
+    provider's own identifier: ``us-east1`` for GCP, ``us-east-1`` for AWS. Before BESSER 9.0 the generator
+    rewrote ``us-east1`` as ``us_east11`` (GCP) or ``us_east1-1`` (AWS). The region goes into the provider
+    block from the model, so do not also set ``region`` in the configuration file. For AWS, the subnets are placed
+    in the availability zones ``<region>a`` and ``<region>b``.
 
 Generated Folder Structure
 --------------------------
@@ -110,3 +120,14 @@ To run the setup script, use the following command in your terminal:
     setup.bat
 
 This script will initialize and apply your Terraform configuration, deploying your resources to the specified cloud provider.
+
+Trace Links
+-----------
+
+After ``generate()``, ``generator.traced_files`` maps each file written (``<provider>_<cluster>/<file>``) to what
+it was rendered from: the cluster is recorded as the source of every file, and the ``cluster.tf``, ``app.tf`` and
+``eks.tf`` files also list the line ranges rendered from each deployment (``deployment``), container
+(``container``, Google only), service (``service``), ingress (``ingress``, AWS only), network (``network``) and
+subnetwork (``subnetwork``) that has an ``id``. Elements without an ``id`` are rendered untraced, and recording
+the trace does not change the generated files. The deployment model of this generator is built in Python: the web
+editor does not produce it, so its elements carry no ids unless you set them. See :doc:`traceable_generator`.

@@ -547,3 +547,87 @@ class TestSerializerReadsRealMetamodelAttributes:
         result = serialize_domain_model(DomainModel(name="Shop", types={cls}))
         (method,) = result["classes"][0]["methods"]
         assert method["body"].startswith("def total")
+
+
+# ----------------------------------------------------------------------
+# to_prompt_json: the text a prompt embeds
+# ----------------------------------------------------------------------
+
+def test_prompt_json_keeps_the_content_and_drops_the_indentation():
+    import json
+
+    from besser.spec_driven_agent.model_serializer import to_prompt_json
+
+    model = {
+        "name": "Shop",
+        "classes": [
+            {"name": "Order", "attributes": [{"name": "ref", "type": "str", "is_id": True}]},
+            {"name": "Line", "attributes": []},
+        ],
+        "enumerations": [],
+        "note": "a, b: c",
+    }
+    text = to_prompt_json(model)
+
+    assert json.loads(text) == model
+    # One line per class, nothing spent on indentation or separator spaces.
+    assert text.splitlines() == [
+        '{"name":"Shop",',
+        '"classes":[',
+        '{"name":"Order","attributes":[{"name":"ref","type":"str","is_id":true}]},',
+        '{"name":"Line","attributes":[]}',
+        '],',
+        '"enumerations":[],',
+        '"note":"a, b: c"}',
+    ]
+    assert len(text) < len(json.dumps(model, indent=2)) * 0.6
+
+
+def test_prompt_json_of_a_list_of_models_is_one_line_each():
+    import json
+
+    from besser.spec_driven_agent.model_serializer import to_prompt_json
+
+    machines = [{"name": "OrderFSM", "states": ["draft"]}, {"name": "PayFSM", "states": []}]
+    text = to_prompt_json(machines)
+    assert json.loads(text) == machines
+    assert text.count("\n") == 3
+    assert to_prompt_json({}) == "{}" and to_prompt_json([]) == "[]"
+
+
+def test_prompt_json_keeps_non_ascii_names_readable():
+    import json
+
+    from besser.spec_driven_agent.model_serializer import to_prompt_json
+
+    model = {"Größe": "Café", "classes": [{"name": "Œuvre"}]}
+    text = to_prompt_json(model)
+    assert json.loads(text) == model
+    assert "Größe" in text and "Café" in text and "Œuvre" in text
+    assert "\\u" not in text
+
+
+def test_attribute_value_range_reaches_the_agent():
+    """An attribute's optional min/max bounds are in its entry, and absent when unset."""
+    age = Property(name="age", type=PrimitiveDataType("int"), min_value=0, max_value=130)
+    price = Property(name="price", type=PrimitiveDataType("float"), min_value=0.5)
+    name = Property(name="name", type=PrimitiveDataType("str"))
+    person = Class(name="Person", attributes={age, price, name})
+    result = serialize_domain_model(DomainModel(name="M", types={person}))
+
+    attrs = {a["name"]: a for a in result["classes"][0]["attributes"]}
+    assert (attrs["age"]["min_value"], attrs["age"]["max_value"]) == (0, 130)
+    assert attrs["price"]["min_value"] == 0.5 and "max_value" not in attrs["price"]
+    assert "min_value" not in attrs["name"] and "max_value" not in attrs["name"]
+
+
+def test_attribute_max_length_reaches_the_agent():
+    """An attribute's optional max length is in its entry, and absent when unset."""
+    code = Property(name="code", type=PrimitiveDataType("str"), max_length=50)
+    note = Property(name="note", type=PrimitiveDataType("str"))
+    item = Class(name="Item", attributes={code, note})
+    result = serialize_domain_model(DomainModel(name="M", types={item}))
+
+    attrs = {a["name"]: a for a in result["classes"][0]["attributes"]}
+    assert attrs["code"]["max_length"] == 50
+    assert "max_length" not in attrs["note"]

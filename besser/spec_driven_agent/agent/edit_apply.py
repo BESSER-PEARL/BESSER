@@ -80,9 +80,38 @@ which is tolerable only because it never applies anything.
 
 from __future__ import annotations
 
+from collections import Counter
+from dataclasses import dataclass
 import re
 
 from difflib import SequenceMatcher
+
+
+# 1:1 typographic → ASCII map used by modify_file's fallback matching.
+# Models routinely type an ASCII apostrophe/quote/dash where the file has
+# the typographic variant (’ etc.); the exact match then fails on
+# every retry. Every mapping is same-length so match
+# indices in the normalized text are valid in the original.
+TYPOGRAPHIC_TRANSLATION = str.maketrans({
+    "‘": "'", "’": "'", "‚": "'", "‛": "'",
+    "“": '"', "”": '"', "„": '"',
+    "–": "-", "—": "-", "−": "-", "‐": "-", "‑": "-",
+    "\u00a0": " ",
+})
+
+
+@dataclass(frozen=True)
+class EditOutcome:
+    """Result of applying one ``(old_text, new_text)`` hunk in memory."""
+
+    content: str | None
+    matched_by: str = "exact"
+    replacements: int = 0
+    matched_old_text: str = ""
+    completed_spans: tuple[tuple[int, int], ...] = ()
+    indent_shifted: bool = False
+    ambiguous_exact_locations: tuple[str, ...] = ()
+    ambiguous_flexible: bool = False
 
 
 class AmbiguousEdit(ValueError):
@@ -131,6 +160,11 @@ def _match_but_for_leading_whitespace(
     if n != len(part_lines):
         return None
     if not all(whole_lines[i].lstrip() == part_lines[i].lstrip() for i in range(n)):
+        return None
+    # A quoted line indented MORE than the file's has no missing prefix. The
+    # slice below would go negative and return the file's own text as the
+    # "indent", which the caller then prepends to the replacement.
+    if any(len(whole_lines[i]) < len(part_lines[i]) for i in range(n) if whole_lines[i].strip()):
         return None
     prefixes = {
         whole_lines[i][: len(whole_lines[i]) - len(part_lines[i])]
@@ -406,9 +440,20 @@ def _replace_with_collapsed_blank_runs(
     return result
 
 
-# read_file's own ``NNN| `` form, the only numbering trusted: ``N:`` / ``N\t``
-# is also how numeric dict keys and TSV rows start (``200: "OK",``).
-_PIPE_NUMBERED = re.compile(r"^\s*(\d+)\| ?")
+# read_file's own ``N| `` form, the only numbering trusted: ``N:`` / ``N\t``
+# is also how numeric dict keys and TSV rows start (``200: "OK",``). read_file
+# always puts a space after the pipe (gone only with a blank line's trailing
+# whitespace), so ``1|Alice`` is pipe-delimited data, not a copied gutter.
+# The one description of the gutter: read_file emits ``7| `` (gutter_line);
+# the post-edit echo and reads from before that change pad it (``   7| ``).
+# A quote of either form must strip the same way.
+_PIPE_NUMBERED = re.compile(r"^\s*(\d+)\|(?: |$)")
+
+
+def gutter_line(number: int, line: str) -> str:
+    """One line as read_file displays it. Unpadded: right-aligning the number
+    to 4 columns cost ~10% of a read's tokens for nothing a parser needs."""
+    return f"{number}| {line}"
 
 
 def _strip_line_numbers(lines: list[str]) -> list[str] | None:
@@ -448,9 +493,36 @@ def _strip_line_numbers(lines: list[str]) -> list[str] | None:
             for i, ln in enumerate(lines)]
 
 
-# read_file's gutter on a line that _strip_line_numbers leaves alone because
-# it is a minority - typically one context line copied past the selected range.
-_GUTTER = re.compile(r"^\s*(\d+)\| ?(.*)$")
+def strip_read_display(lines: list[str], *, unpadded: bool = True) -> list[str] | None:
+    """``lines`` without read_file's gutter when they are exactly its display
+    of a whole file, else ``None``.
+
+    For write_file, whose content is a whole file: unlike a quoted edit there
+    is no file text to confirm a looser match, and a numbered table or
+    pipe-delimited data would lose its first column. So every line must carry
+    read_file's exact prefix - ``f"{n}| "``, or the padded ``f"{n:>4}| "`` of
+    the post-edit echo and of older reads - numbered 1, 2, 3, ... A final
+    empty string (content ending in a newline) is not a line.
+
+    The unpadded form is also how a numbered table reads (``1| setup | done``),
+    so a caller passes ``unpadded=False`` when the model had no display to
+    copy from: content for a file that does not exist yet.
+    """
+    body = lines[:-1] if lines and lines[-1] == "" else lines
+    if not body:
+        return None
+    stripped = []
+    for number, line in enumerate(body, 1):
+        for prefix in ((f"{number}|", f"{number:>4}|") if unpadded else (f"{number:>4}|",)):
+            if line == prefix:  # a blank line, its trailing space trimmed
+                stripped.append("")
+                break
+            if line.startswith(prefix + " "):
+                stripped.append(line[len(prefix) + 1:])
+                break
+        else:
+            return None
+    return stripped + lines[len(body):]
 
 
 def stray_gutter_line(text: str, file_text: str, existing: str = "") -> tuple[int, str] | None:
@@ -466,12 +538,14 @@ def stray_gutter_line(text: str, file_text: str, existing: str = "") -> tuple[in
     lines = _strip_line_numbers(lines) or lines
     file_lines = file_text.split("\n")
     kept = {line.strip() for line in existing.split("\n")}
+    # A gutter on a line _strip_line_numbers left alone because it is a
+    # minority - typically one context line copied past the selected range.
     for number, line in enumerate(lines, 1):
-        match = _GUTTER.match(line)
+        match = _PIPE_NUMBERED.match(line)
         if not match or line.strip() in kept:
             continue
         shown = int(match.group(1))
-        if 1 <= shown <= len(file_lines) and file_lines[shown - 1].strip() == match.group(2).strip():
+        if 1 <= shown <= len(file_lines) and file_lines[shown - 1].strip() == line[match.end():].strip():
             return number, line
     return None
 
@@ -779,6 +853,35 @@ _GLUED_ELLIPSIS_RE = re.compile(r"[^\s.,(\[{=]\.\.\.\s*$", re.MULTILINE)
 _BARE_ELLIPSIS_RE = re.compile(r"^[ 	]*\.\.\.[ 	]*$", re.MULTILINE)
 
 
+# What an edit refused for an elision may do when the dots are meant.
+LITERAL_DOTS_HINT = "If the text really ends in dots, write the character '\u2026' instead of '...'."
+
+_PROSE_FILES = (".md", ".markdown", ".rst", ".txt")
+_COMMENT_LINE_RE = re.compile(r"^\s*(?:# |//|/\*)")
+# A line of JSX text: no code punctuation, and the next line closes the element (no statement stands there).
+_JSX_TEXT_RE = re.compile(r"^[^{}()\[\]<>=;:]+$")
+
+
+def _abbreviates(line: str) -> bool:
+    return bool(_GLUED_ELLIPSIS_RE.search(line) or _BARE_ELLIPSIS_RE.match(line)) or _omits(line)
+
+
+def _omits(line: str) -> bool:
+    return "..." in line and any(phrase in line.lower() for phrase in _OMISSION_PHRASES)
+
+
+def _is_prose(lines: list[str], index: int, path: str) -> bool:
+    """Whether the trailing dots of ``lines[index]`` are punctuation ("Loading books...")."""
+    path = path.lower()
+    if _BARE_ELLIPSIS_RE.match(lines[index]) or _omits(lines[index]):
+        return False
+    if path.endswith(_PROSE_FILES) or _COMMENT_LINE_RE.match(lines[index]):
+        return True
+    following = next((line for line in lines[index + 1:] if line.strip()), "")
+    return (path.endswith((".tsx", ".jsx")) and following.lstrip().startswith("</")
+            and bool(_JSX_TEXT_RE.match(lines[index])))
+
+
 def find_elision(text: str) -> tuple[int, str] | None:
     """First line of *text* that abbreviates rather than quotes, or None.
 
@@ -787,14 +890,25 @@ def find_elision(text: str) -> tuple[int, str] | None:
     and nothing else. A comment merely STARTING with "..." is not an elision --
     that is this codebase's own continuation style.
     """
-    for n, line in enumerate(text.splitlines(), 1):
-        if _GLUED_ELLIPSIS_RE.search(line) or _BARE_ELLIPSIS_RE.match(line):
-            return n, line
-        if "..." in line:
-            low = line.lower()
-            if any(p in low for p in _OMISSION_PHRASES):
-                return n, line
+    return next(((n, line) for n, line in enumerate(text.splitlines(), 1) if _abbreviates(line)), None)
+
+
+def added_elision(new_text: str, replaced: str, path: str = "") -> tuple[int, str] | None:
+    """First line of *new_text* that abbreviates and is not a line of *replaced* already, or None.
+
+    Prose ending in dots (a comment, JSX text closed on the next line, a text file by ``path``) passes
+    only when *new_text* keeps every line of *replaced*: "# other routes..." may stand for those it drops.
+    """
+    lines, standing = new_text.splitlines(), elided_lines(replaced)
+    dropped = _line_counts(replaced) - _line_counts(new_text)
+    for index, line in enumerate(lines):
+        if _abbreviates(line) and line.strip() not in standing and (dropped or not _is_prose(lines, index, path)):
+            return index + 1, line
     return None
+
+
+def _line_counts(text: str) -> Counter:
+    return Counter(line.strip() for line in text.splitlines() if line.strip())
 
 
 def elided_lines(text: str) -> set[str]:
@@ -804,9 +918,110 @@ def elided_lines(text: str) -> set[str]:
     an ellipsis the file already had is legitimate, so the guard needs to know
     *which* lines rather than merely whether any exist.
     """
-    found = set()
-    for line in text.splitlines():
-        if (_GLUED_ELLIPSIS_RE.search(line) or _BARE_ELLIPSIS_RE.match(line)
-                or ("..." in line and any(p in line.lower() for p in _OMISSION_PHRASES))):
-            found.add(line.strip())
-    return found
+    return {line.strip() for line in text.splitlines() if _abbreviates(line)}
+
+
+def occurrence_locations(content: str, old_text: str, limit: int = 10) -> list[str]:
+    """``"line N (in <def>)"`` for each occurrence of ``old_text``."""
+    lines = content.split("\n")
+    starts = [i for i, ln in enumerate(lines) if re.match(r"\s*(?:async\s+def|def|class)\s+\w+", ln)]
+    out: list[str] = []
+    pos = content.find(old_text)
+    while pos != -1 and len(out) < limit:
+        line_no = content.count("\n", 0, pos)
+        owner = next((lines[i].strip() for i in reversed(starts) if i <= line_no), None)
+        out.append(f"line {line_no + 1}" + (f" (in {owner})" if owner else ""))
+        pos = content.find(old_text, pos + max(1, len(old_text)))
+    return out
+
+
+def anchored_occurrences(content: str, old_text: str) -> list[int]:
+    """Start offsets of ``old_text`` that do not begin inside a line's indentation."""
+    out: list[int] = []
+    pos = content.find(old_text)
+    while pos != -1:
+        line_start = content.rfind("\n", 0, pos) + 1
+        if pos == line_start or content[line_start:pos].strip():
+            out.append(pos)
+        pos = content.find(old_text, pos + max(1, len(old_text)))
+    return out
+
+
+def apply_edit(
+    content: str,
+    old_text: str,
+    new_text: str,
+    *,
+    replace_all: bool = False,
+) -> EditOutcome:
+    """Apply one ``(old_text, new_text)`` hunk to ``content`` purely in memory.
+
+    Mirrors ``ToolExecutor._modify_file``'s match ladder: exact, typographic
+    fallback, line-anchored occurrence check, and ``replace_most_similar_chunk``
+    with ``require_unique=True``. Never touches disk.
+    """
+    old_norm = old_text.replace("\r\n", "\n")
+    new_norm = new_text.replace("\r\n", "\n")
+    matched_by = "exact"
+    effective_old = old_norm
+    if effective_old not in content:
+        norm_content = content.translate(TYPOGRAPHIC_TRANSLATION)
+        norm_old = effective_old.translate(TYPOGRAPHIC_TRANSLATION)
+        idx = norm_content.find(norm_old)
+        if idx >= 0:
+            effective_old = content[idx:idx + len(effective_old)]
+            matched_by = "typographic"
+
+    completed = replacement_spans(content, new_norm)
+    starts = [
+        i for i in anchored_occurrences(content, effective_old)
+        if not any(lo <= i and i + len(effective_old) <= hi for lo, hi in completed)
+    ]
+    indent_shifted = not starts and effective_old in content
+    occurrences = len(starts)
+    if occurrences:
+        if occurrences > 1 and not replace_all:
+            return EditOutcome(
+                content=None,
+                matched_old_text=effective_old,
+                completed_spans=completed,
+                indent_shifted=indent_shifted,
+                ambiguous_exact_locations=tuple(occurrence_locations(content, effective_old)),
+            )
+        new_content = content
+        for i in (reversed(starts) if replace_all else starts[:1]):
+            new_content = new_content[:i] + new_norm + new_content[i + len(effective_old):]
+        return EditOutcome(
+            content=new_content,
+            matched_by=matched_by,
+            replacements=occurrences if replace_all else 1,
+            matched_old_text=effective_old,
+            completed_spans=completed,
+        )
+
+    try:
+        new_content = replace_most_similar_chunk(
+            content, effective_old, new_norm, completed, require_unique=True,
+        )
+    except AmbiguousEdit:
+        return EditOutcome(
+            content=None,
+            matched_old_text=effective_old,
+            completed_spans=completed,
+            indent_shifted=indent_shifted,
+            ambiguous_flexible=True,
+        )
+    if new_content is None:
+        return EditOutcome(
+            content=None,
+            matched_old_text=effective_old,
+            completed_spans=completed,
+            indent_shifted=indent_shifted,
+        )
+    return EditOutcome(
+        content=new_content,
+        matched_by="flexible",
+        replacements=1,
+        matched_old_text=effective_old,
+        completed_spans=completed,
+    )

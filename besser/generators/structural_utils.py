@@ -1,23 +1,164 @@
 from __future__ import annotations
 
-from typing import Dict, List
+import keyword
+import logging
+import re
+import unicodedata
+from typing import Collection, Dict, List, Optional, Tuple
 
-from besser.BUML.metamodel.structural import DomainModel, Property
+from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Property
+from besser.utilities import sort_by_timestamp
+
+logger = logging.getLogger(__name__)
+
+# Last word of an attribute name that marks a stored secret, and the words before a last
+# "token" that make it one (an invitation or device token is data a client reads back).
+_SECRET_WORDS = frozenset({"password", "passwd", "pwd", "passphrase", "passcode", "secret", "salt"})
+_SECRET_TOKEN_KINDS = frozenset({"access", "refresh", "auth", "api", "reset", "session"})
+
+#: The rule of :func:`is_password_name`, also rendered into the generated backend's ``main_api.py``
+#: (which cannot import BESSER): the words of a name, the last word that makes it a password, and
+#: the one trailing word that may follow it.
+NAME_WORDS_PATTERN = r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+"
+PASSWORD_WORD_PATTERN = r"(?:hashed|encrypted)?(?:password|passwd|pwd|passphrase|passcode)(?:hash|digest)?"
+PASSWORD_TRAILING_WORDS = ("confirm", "confirmation", "digest", "hash", "hashed", "new", "old")
+_NAME_WORDS = re.compile(NAME_WORDS_PATTERN)
+_PASSWORD_WORD = re.compile(PASSWORD_WORD_PATTERN)
+
+
+def is_password_name(name: object) -> bool:
+    """Whether a field name holds a password or its hash.
+
+    The generated backend never returns such a field and its generic update (PUT) never changes it.
+
+    The name is read as camelCase / snake_case words. Its last word, or the word before one
+    trailing ``hash``, ``hashed``, ``digest``, ``confirm``, ``confirmation``, ``new`` or ``old``,
+    is ``password``, ``passwd``, ``pwd``, ``passphrase`` or ``passcode``, optionally glued to a
+    ``hashed`` / ``encrypted`` prefix or a ``hash`` / ``digest`` suffix (``passwordhash``). So
+    ``password``, ``passwordHash``, ``hashed_password``, ``password_digest`` and ``newPassword``
+    match. ``password_reset_sent_at``, ``passwordChangedAt``, ``passwordHint``, ``hasPassword``,
+    ``passwordless``, ``pass``, ``passport`` and every token or key name do not.
+    """
+    if not isinstance(name, str):
+        return False
+    words = [word.lower() for word in _NAME_WORDS.findall(name)]
+    if len(words) > 1 and words[-1] in PASSWORD_TRAILING_WORDS:
+        words = words[:-1]
+    return bool(words) and words[0] not in ("is", "has") and _PASSWORD_WORD.fullmatch(words[-1]) is not None
+
+
+#: Attribute types whose values are no text; the generated response filter keeps such a value whatever its key.
+NON_TEXT_TYPE_NAMES = ("bool", "int", "float")
+
+
+def is_password_field(name: object, type_name: object) -> bool:
+    """Whether a model field holds a password or its hash: a password name (:func:`is_password_name`)
+    whose type is not ``bool``, ``int`` or ``float``. A flag or number so named
+    (``mustChangePassword: bool``, ``passcode: int``) is returned and updated like any other field."""
+    return type_name not in NON_TEXT_TYPE_NAMES and is_password_name(name)
+
+
+def is_secret_attribute(attribute: Property) -> bool:
+    """Whether a text attribute's name marks it as a stored secret, such as a password hash.
+
+    The generated search endpoint does not filter by such an attribute: a partial
+    match would let a caller recover the value one character at a time. The name
+    is read as camelCase / snake_case words. Its last word, or the word before a
+    last ``hash``, is ``password``, ``passwd``, ``pwd``, ``passphrase``,
+    ``passcode``, ``secret`` or ``salt`` (``passwordHash``, ``clientSecret``), or
+    ``token`` alone or after ``access``, ``refresh``, ``auth``, ``api``, ``reset``
+    or ``session``. Any other last word (``passwordHint``, ``tokenCount``) and an
+    ``is`` / ``has`` prefix make ordinary data. Only the search filter depends
+    on this: the attribute is stored and validated like any other, and returned unless
+    :func:`is_password_field` holds for it.
+    """
+    if attribute.type.name not in ("str", "string"):
+        return False
+    words = [word.lower() for word in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", attribute.name)]
+    if words and words[-1] == "hash":
+        words = words[:-1]
+    if not words or words[0] in ("is", "has"):
+        return False
+    if words[-1] == "token":
+        return len(words) == 1 or words[-2] in _SECRET_TOKEN_KINDS
+    return words[-1] in _SECRET_WORDS
 
 
 def is_server_owned_attribute(attribute: Property) -> bool:
     """Whether backend create/update payloads omit this generated attribute.
 
-    Covers the surrogate `id`, audit timestamps (createdAt/updatedAt), and any
+    Covers the surrogate `id`, audit timestamps (createdAt/updatedAt), any
     attribute the model marks `is_derived=True` -- a value the server computes,
-    which the client must never be asked to supply on create/update. A declared
-    primary key (`is_id`) is always client-supplied regardless of these checks.
+    which the client must never be asked to supply on create/update -- and any
+    attribute marked `is_read_only=True`: a value only the server sets (a
+    booking's status, an owner id), which is OpenAPI's `readOnly`: absent from
+    request bodies, a sent value ignored, the default or server code supplies
+    it. A declared primary key (`is_id`) is always client-supplied regardless
+    of these checks.
     """
     return not attribute.is_id and (
         attribute.name == "id"
         or attribute.name.lower().replace("_", "") in {"createdat", "updatedat"}
         or attribute.is_derived
+        or attribute.is_read_only
     )
+
+
+def external_id_key(cls: Class, foreign_key_ends: Collection[str] = ()) -> List[Property]:
+    """The external ids ``cls`` declares, primary keys left out, sorted by name.
+
+    They form the class's key: one alone is a unique attribute, several are unique
+    together. Inherited external ids are the parent's key, not part of this one.
+
+    In a key of several, an external id named like an association end of ``cls``
+    has no attribute of its own: the end takes its place when ``cls`` holds its
+    foreign key (``foreign_key_ends``, the names of those ends). Otherwise the key
+    cannot be enforced and is empty: a part of it would be stricter than the key.
+    """
+    key = sorted((attr for attr in cls.attributes if attr.is_external_id and not attr.is_id),
+                 key=lambda attr: attr.name)
+    if len(key) < 2:
+        return key
+    members = []
+    for attr in key:
+        if not is_shadowed_by_association_end(attr):
+            members.append(attr)
+            continue
+        end = next((end for end in cls.association_ends() if end.name == attr.name
+                    and end.name in foreign_key_ends), None)
+        if end is None:
+            logger.warning("%s.%s is an external id named like an association end whose foreign key %s does "
+                           "not hold, so the key %s gets no unique constraint",
+                           cls.name, attr.name, cls.name, [a.name for a in key])
+            return []
+        members.append(end)
+    return members
+
+
+def is_shadowed_by_association_end(attribute: Property) -> bool:
+    """Whether an attribute has the name of a navigable association end its class reaches.
+
+    Generated Python gives a class one member per name. The association is the
+    richer fact (the attribute usually repeats it as text), so the SQLAlchemy,
+    Pydantic and backend generators emit the association end and leave the
+    attribute out. An end that is not navigable from the class is not part of
+    its API, so there the attribute stays (see ``end_hidden_by_attribute``).
+    ``DomainModel.validate()`` warns about the clash.
+    """
+    owner = attribute.owner
+    return isinstance(owner, Class) and attribute.name in {
+        end.name for end in owner.all_association_ends() if end.is_navigable}
+
+
+def end_hidden_by_attribute(end: Property, cls: Class) -> bool:
+    """Whether ``cls`` gets no relationship for ``end`` because an attribute keeps the name.
+
+    The counterpart of ``is_shadowed_by_association_end``: ``end`` is an end
+    ``cls`` reaches but cannot navigate, and ``cls`` has an attribute called
+    the same. The foreign key column and the other side of the association are
+    unaffected.
+    """
+    return not end.is_navigable and end.name in {attribute.name for attribute in cls.all_attributes()}
 
 
 def create_schema_accepts_end(end: Property, fkeys: Dict[str, List[str]],
@@ -30,7 +171,8 @@ def create_schema_accepts_end(end: Property, fkeys: Dict[str, List[str]],
     association class. Mirrors the pydantic template: a to-many end is a
     list field; a to-one end (N:1 or 1:1) only on the side that holds the
     foreign key, so the non-owning side of a 1:1 has no field and a value
-    sent for it is dropped.
+    sent for it is dropped. The backend is generated from the model of
+    ``python_names.with_required_ends_navigable``.
     """
     association = end.owner
     ends = list(association.ends)
@@ -44,6 +186,62 @@ def create_schema_accepts_end(end: Property, fkeys: Dict[str, List[str]],
     if end.multiplicity.max > 1:
         return True
     return fkeys.get(association.name, [""])[0] == near.type.name
+
+
+def display_attribute(attributes: List[Property]) -> Optional[Property]:
+    """The attribute that labels a record among others of its class (a lookup's
+    options, a lookup column), or ``None`` when there are no attributes.
+
+    The label has to let someone tell two records apart, so an attribute the
+    model marks as a business identifier wins, and an ``email`` outranks a
+    ``name``: two people called Jane are indistinguishable in a dropdown, two
+    email addresses are not.
+
+    Preference order: an attribute marked ``is_external_id`` (not the key the
+    server generates), then one named ``email``, then one named ``name``, then
+    the first string attribute that is not the id, then the first non-id
+    attribute, then the first attribute.
+    """
+    if not attributes:
+        return None
+
+    def is_key(attr: Property) -> bool:
+        return attr.is_id or attr.name == "id"
+
+    external_id = next(
+        (attr for attr in attributes
+         if attr.is_external_id and not attr.is_id and not is_server_owned_attribute(attr)),
+        None,
+    )
+    if external_id is not None:
+        return external_id
+    for preferred in ("email", "name"):
+        named = next((attr for attr in attributes if attr.name == preferred), None)
+        if named is not None:
+            return named
+    return (
+        next((attr for attr in attributes if not is_key(attr) and attr.type.name == "str"), None)
+        or next((attr for attr in attributes if not is_key(attr)), None)
+        or attributes[0]
+    )
+
+
+def form_parent_ends(domain_class: Class, model: DomainModel) -> List[Property]:
+    """The ends through which a new record of ``domain_class`` references exactly
+    one record (an order line's order), oldest first: both ends of the
+    association an association class materializes, else each navigable to-one
+    end the ``<Class>Create`` schema has a field for."""
+    if isinstance(domain_class, AssociationClass):
+        return sort_by_timestamp(set(domain_class.association.ends))
+    fkeys = get_foreign_keys(model)
+    link_associations = frozenset(
+        type_.association.name for type_ in model.types if isinstance(type_, AssociationClass)
+    )
+    return [
+        end for end in sort_by_timestamp(domain_class.all_association_ends())
+        if end.is_navigable and end.multiplicity.max == 1
+        and create_schema_accepts_end(end, fkeys, link_associations)
+    ]
 
 
 def _sorted_association_ends(association) -> list:
@@ -182,57 +380,132 @@ def _find_cycle(edges: Dict[str, List[tuple]], deferred: set) -> set:
     return set()
 
 
+def is_tableless(cls: Class) -> bool:
+    """Whether ``cls`` has no table of its own: an abstract class without parents or association ends.
+
+    SQLAlchemy's concrete table inheritance copies its columns into the table of each direct subclass.
+    """
+    return cls.is_abstract and not cls.parents() and not cls.association_ends()
+
+
+def _tableless_parent(cls: Class) -> Optional[Class]:
+    """The only parent of ``cls`` when it has no table of its own, else None."""
+    parents = list(cls.parents())
+    return parents[0] if len(parents) == 1 and is_tableless(parents[0]) else None
+
+
+def _parent_with_table(cls: Class) -> Optional[Class]:
+    """The parent whose table the table of ``cls`` extends, else None."""
+    return next((parent for parent in sorted(cls.parents(), key=lambda p: p.name) if not is_tableless(parent)), None)
+
+
+def _declared_key(cls: Class) -> Optional[Property]:
+    """The key ``cls`` itself declares: its ``is_id`` attribute, else one literally named ``id``."""
+    attributes = sort_by_timestamp(cls.attributes)
+    return (next((a for a in attributes if a.is_id), None)
+            or next((a for a in attributes if a.name == "id"), None))
+
+
+def key_attribute(cls: Class) -> Optional[Property]:
+    """The attribute that identifies a record of ``cls`` in routes and foreign keys.
+
+    The key of its parent when that has no table (the column is in the table of ``cls``), else the one it
+    declares. None for a class identified by an ``id`` column that is no attribute of the model: a surrogate,
+    or the foreign key to the table of its parent.
+    """
+    parent = _tableless_parent(cls)
+    return (_declared_key(parent) if parent else None) or _declared_key(cls)
+
+
+def is_alternate_key(attribute: Property) -> bool:
+    """Whether an ``is_id`` attribute is a unique column beside the primary key of its table.
+
+    The table of a class below one with a table is keyed by ``id``, the foreign key to it. A parent without a
+    table is read as the union of its subclasses' tables, so these share one primary key: the parent's, else a
+    surrogate ``id``. SQLAlchemy leaves the rows of a table keyed differently out of the union. The identifier
+    either subclass declares itself is therefore unique, not (a part of) the primary key.
+    """
+    owner = attribute.owner
+    if not attribute.is_id or not isinstance(owner, Class):
+        return False
+    if _parent_with_table(owner):
+        return True
+    parent = _tableless_parent(owner)
+    if parent is None:
+        return False
+    parent_key = _declared_key(parent)
+    return attribute.name != (parent_key.name if parent_key else "id")
+
+
 # Model type name -> python type used for primary keys and the foreign keys
 # that reference them. Anything not listed keeps the historical integer
 # surrogate. Shared by the SQLAlchemy and backend generators so a ForeignKey
 # annotation and its path parameter can never disagree about the PK's type.
-_PK_PY_TYPES = {"str": "str", "string": "str", "int": "int", "integer": "int", "float": "float"}
+_PK_PY_TYPES = {"str": "str", "string": "str", "int": "int", "integer": "int", "float": "float",
+                "bool": "bool", "boolean": "bool", "date": "date", "datetime": "datetime", "time": "time",
+                "timedelta": "timedelta"}
+
+
+def _key_type(key: Property) -> str:
+    """The python type of an identifier; an enumeration keeps its own name."""
+    if isinstance(key.type, Enumeration):
+        return key.type.name
+    return _PK_PY_TYPES.get((getattr(key.type, "name", "") or "").lower(), "int")
+
+
+def _table_key(cls: Class) -> Tuple[str, Optional[str]]:
+    """The primary key of the table of ``cls``: its column, and its python type (None for the integer surrogate)."""
+    parent = _parent_with_table(cls)
+    if parent:
+        return "id", _table_key(parent)[1]
+    key = key_attribute(cls)
+    if key is None or is_alternate_key(key):
+        return "id", None
+    return key.name, _key_type(key)
+
+
+def get_table_keys(model: DomainModel) -> Dict[str, Tuple[str, str]]:
+    """Class name -> (column, python type) a subclass's table references to join the class's own table."""
+    keys = {cls.name: _table_key(cls) for cls in model.get_classes()}
+    return {name: (column, key_type or "int") for name, (column, key_type) in keys.items()}
 
 
 def get_pk_py_types(model: DomainModel) -> Dict[str, str]:
-    """Class name -> python type of its primary key (default 'int').
+    """Class name -> python type of the key its records are addressed by (default 'int').
 
-    The PK selection mirrors the SQLAlchemy generator: the ``is_id``
-    attribute, else one literally named ``id``. Classes with neither get the
-    integer surrogate and are simply absent from the mapping (callers use
-    ``.get(name, 'int')``).
+    The key is the one of ``key_attribute``, else the primary key of its table. In joined-table inheritance that
+    is the foreign key to the parent's table, so a subclass has the type of the parent's key. Classes with the
+    integer surrogate are absent from the mapping (callers use ``.get(name, 'int')``).
     """
-    def _own_pk(cls):
-        """The PK declared on this class itself, if any."""
-        return (next((a for a in cls.attributes if a.is_id), None)
-                or next((a for a in cls.attributes if a.name == "id"), None))
-
-    def _resolve(cls, seen):
-        """The PK type, following inheritance.
-
-        A subclass in joined-table inheritance has no id attribute of its
-        own -- its PK IS the parent's, emitted as a ForeignKey to it. Looking
-        only at the class's own attributes therefore missed every subclass,
-        which then fell back to the 'int' default while the parent carried a
-        string uuid. Every FK pointing at Guest or Employee came out
-        Mapped_[int] against a String PK: the schema is inconsistent, the API
-        rejects the real id with 422, and nothing catches it because SQLite
-        creates the tables anyway.
-        """
-        if cls.name in seen:          # defensive: a cycle in parents()
-            return None
-        seen.add(cls.name)
-        own = _own_pk(cls)
-        if own is not None:
-            type_name = (getattr(own.type, "name", "") or "").lower()
-            return _PK_PY_TYPES.get(type_name, "int")
-        for parent in cls.parents():
-            inherited = _resolve(parent, seen)
-            if inherited is not None:
-                return inherited
-        return None
-
     pk_types: Dict[str, str] = {}
     for cls in model.get_classes():
-        resolved = _resolve(cls, set())
-        if resolved is not None:
-            pk_types[cls.name] = resolved
+        key = key_attribute(cls)
+        key_type = _key_type(key) if key else _table_key(cls)[1]
+        if key_type is not None:
+            pk_types[cls.name] = key_type
     return pk_types
+
+
+def ascii_identifier(name: str) -> str:
+    """``name`` without its accents and other characters outside ASCII: ``Étudiant`` -> ``Etudiant``."""
+    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
+    ascii_name = re.sub(r"\W", "_", ascii_name)
+    return f"_{ascii_name}" if ascii_name[:1].isdigit() else ascii_name
+
+
+def path_parameters(*names: str) -> List[str]:
+    """The names, in the path of one route, of the parameters its handler calls ``names`` (``<something>_id``).
+
+    Starlette reads only an ASCII ``{name}`` as a parameter: ``{étudiant_id}`` is literal text, and no request
+    matches it. An ASCII name is unchanged, and the names of one route stay distinct.
+    """
+    parameters: List[str] = []
+    for name in names:
+        parameter = ascii_identifier(name)
+        while parameter in parameters:
+            parameter += "_"
+        parameters.append(parameter)
+    return parameters
 
 
 def normalize_method_code(code, method_name="method"):
@@ -261,6 +534,8 @@ def normalize_method_code(code, method_name="method"):
     except SyntaxError:
         pass
 
+    if keyword.iskeyword(method_name):
+        method_name += "_"
     commented = "\n".join(
         ("    # " + line) if line else "    #" for line in normalized.splitlines()
     )

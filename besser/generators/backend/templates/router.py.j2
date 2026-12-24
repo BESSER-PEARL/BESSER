@@ -7,41 +7,107 @@
     raises AttributeError and every create returns 500. This macro used to
     carry its own copy of the rule with a comment saying it must mirror the
     schema's; the two drifted the moment derived attributes were added. -#}
-{{ not is_server_owned_attribute(attr) }}
+{#- An attribute named like an association end of the class has no column
+    and no schema field: the association takes the name. -#}
+{{ not is_server_owned_attribute(attr) and not is_shadowed_by_association_end(attr) }}
+{%- endmacro -%}
+{#- An enum attribute's member name, as SQLAlchemy's Enum column binds it. An
+    optional enum left empty arrives as None, and None.name is a 500. -#}
+{%- macro _enum_name(expr, attr) -%}
+{%- if attr.is_optional -%}({{ expr }}.name if {{ expr }} is not None else None){%- else -%}{{ expr }}.name{%- endif -%}
 {%- endmacro -%}
 {#- Integer keys match digits only, so /<link>/{id}/<relationship>/ routes of the same
     association class are not captured by the pair route (and answered 422). #}
 {%- macro int_segment(end) -%}{% if pk_types.get(end.type_name, 'int') == 'int' %}:int{% endif %}{%- endmacro -%}
+{#- A path parameter in the route, and as the argument `name` of the handler (see path_parameters) #}
+{%- macro path_segment(param, converter='') -%}{{ '{' }}{{ param }}{{ converter }}{{ '}' }}{%- endmacro -%}
+{%- macro path_argument(name, param, type) -%}{% set type = ('DurationId' | own) if type == 'timedelta' else type %}{{ name }}: {% if param == name %}{{ type }}{% else %}{{ 'typing' | own }}.Annotated[{{ type }}, Path(alias="{{ param }}")]{% endif %}{%- endmacro -%}
+{#- The key type of the class a link of `x` (see ns.assoc_links) points to, where text or a number of the
+    payload's `target` can also be a key of the other end. #}
+{%- macro target_type(x) -%}{% set type = pk_types.get(x[1], 'int') %}{% if type in ('date', 'datetime', 'time', 'timedelta') and type != pk_types.get(x[0], 'int') %}, {{ type }}{% endif %}{%- endmacro -%}
+{#- `name`, a link attribute in the code, as the client names it #}
+{% macro link_attr_shown(assoc_class_name) %}{% set shown = {} %}{% for attribute in assoc_classes[assoc_class_name].attributes if (attribute.name | model_name) != attribute.name %}{% do shown.update({attribute.name: attribute.name | model_name}) %}{% endfor %}{% if shown %}{{ shown }}.get(name, name){% else %}name{% endif %}{% endmacro %}
 {% macro link_attr_names(assoc_class_name, include_ids=true) %}({% for attribute in assoc_classes[assoc_class_name].attributes|sort(attribute='name') if include_ids or not attribute.is_id %}'{{ attribute.name }}', {% endfor %}){% endmacro %}
+{#- `values`, a dict of link attributes by model name, keyed by the names the record maps them under (see the orm filter) #}
+{% macro link_record_values(assoc_class_name, values) %}{% set renamed = {} %}{% for attribute in assoc_classes[assoc_class_name].attributes if (attribute.name | orm) != attribute.name %}{% do renamed.update({attribute.name: attribute.name | orm}) %}{% endfor %}{% if renamed %}{{ '{' }}{{ renamed }}.get(name, name): value for name, value in {{ values }}.items(){{ '}' }}{% else %}{{ values }}{% endif %}{% endmacro %}
 {# Rendered once per class. Context: class (the owning class), classes (all classes in
-   the model), http_methods, nested_creations, fkeys, model, pk_types, assoc_classes,
+   the model), http_methods, nested_creations, uniform_responses, fkeys, model, pk_types, assoc_classes,
    assoc_by_association. Mirrors the per-class block that used to live inline in the
    monolithic main_api.py, with @app.* routes rewritten to @router.* and split into its
    own APIRouter file. Association-class links (e.g. Trip.seats -> Reservation rows) and
    non-`id` primary keys (e.g. Seat.code) are handled exactly as the monolith does; the
    `pk` filter yields each class's real primary-key attribute name, and link_target /
    link_attrs (from bal_stdlib) read the {target, <attrs>} link payloads. #}
-from fastapi import APIRouter, Depends, HTTPException, Body
+{# An abstract class whose records are in the tables of its subclasses: they answer with their class, and an id that
+   several of them have needs it as the query parameter of that name. #}
+{% set kind = class.name | kind_parameter %}
+{% set kind_variable = kind | free_variable %}
+import logging
+{% if aliases_paths %}
+import typing
+{% endif %}
+from fastapi import APIRouter, Depends, HTTPException, Body{% if renames_members or kind_variable != kind %}, Query{% endif %}{% if aliases_paths %}, Path{% endif %}
+
+from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import joinedload
 from pydantic_classes import *
 from sql_alchemy import *
-from database import get_db
+{% if underscore_classes %}
+from pydantic_classes import {{ underscore_classes | join('Create, ') }}Create
+{% endif %}
+{% if underscore_types %}
+from sql_alchemy import {{ underscore_types | join(', ') }}
+{% endif %}
+from database import get_db, integrity_error_detail
 from bal_stdlib import *
+{# The client-supplied password fields of the class (see is_password_field): PUT takes them in
+    <Class>Update, optional and ignored, so a read-then-PUT round trip works without them. #}
+{% set put_password_fields = [] %}
+{% if class.is_read_only == False and "PUT" in http_methods %}
+{% if class.name in assoc_classes %}
+{% for attribute in assoc_classes[class.name].attributes if not attribute.is_id and is_password_field(attribute.name, attribute.type_name) %}{% do put_password_fields.append(attribute.name) %}{% endfor %}
+{% else %}
+{% for owner in (class.all_parents() | sort(attribute='name') | list) + [class] %}
+{% for attribute in owner.attributes|sort(attribute='name') if (attribute.name | orm) not in (class.name | pk, owner.name | pk) and _client_supplied(attribute) | trim == 'True' and is_password_field(attribute.name, attribute.type.name) and attribute.name not in put_password_fields %}{% do put_password_fields.append(attribute.name) %}{% endfor %}
+{% endfor %}
+{% endif %}
+{% endif %}
+{% if put_password_fields %}
+from typing import Any
+from pydantic import field_validator
+{% endif %}
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 {% set pk = class.name | pk %}
+{% set own_id = class.name | lower ~ '_id' %}
+{% set own_path = path_segment(path_parameters(own_id)[0]) %}
+{% set own_argument = path_argument(own_id, path_parameters(own_id)[0], pk_types.get(class.name, 'int')) %}
+{% set kind_argument = ', ' ~ kind_variable ~ (': str = None' if kind_variable == kind else ': str = ' ~ ('Query' | own) ~ '(None, alias="' ~ kind ~ '")') if kind else '' %}
+{%- macro own_record(id) -%}{% if kind %}abstract_record(database, "{{ class.name }}", [{{ class.name | tables_of_records }}], "{{ pk }}", {{ id }}, "{{ kind }}", {{ kind_variable }}){% else %}database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ id }}).first(){% endif %}{%- endmacro -%}
+{%- macro key_holder(data) -%}{% set root = class.name | shares_key_of %}abstract_record(database, "{{ root }}", [{{ root | tables_of_records }}], "{{ root | pk }}", {{ data }}.{{ root | pk }}, "{{ root | kind_parameter }}"){%- endmacro -%}
+{%- macro own_records(records) -%}{% if kind %}[with_type(record, "{{ kind }}") for record in {{ records }}]{% else %}{{ records }}{% endif %}{%- endmacro -%}
+{# Far end of each association, own or inherited -> the key its links hold for this class: the key of the class
+   the association is with. Below a class with its own identifier that is not the key of this one. #}
+{% set link_keys = {} %}
+{%- macro link_record_keys(end) -%}{% if link_keys[end] == pk %}{{ 'keys' | own }}{% else %}[record.{{ link_keys[end] }} for record in {{ class.name | lower }}_list]{% endif %}{%- endmacro -%}
+{%- macro link_value(end) -%}{% if link_keys[end] == pk %}{{ class.name | lower }}_id{% else %}db_{{ class.name | lower }}.{{ link_keys[end] }}{% endif %}{%- endmacro -%}
 {% set is_assoc_class = class.name in assoc_classes %}
-{% set ns = namespace(end_name_one=[], end_name_multiple=[], one_to_many=[], assoc_links=[], lower_bound_guards=[]) %}
+{% set ns = namespace(end_name_one=[], end_name_multiple=[], one_to_many=[], assoc_links=[], lower_bound_guards=[], reverse_one=[], parts=[]) %}
 {% set all_parents = class.all_parents() | sort(attribute='name') %}
 {% for association in class.associations|sort(attribute='name') %}
     {% if association.ends|length == 2 and association.name not in ns.processed_associations %}
         {% set lns = namespace(end1=None, end2=None) %}
         {% set ends_list = association.ends | sort(attribute='name') | list %}
         {% if ends_list[0].type.name == ends_list[1].type.name %}
-            {% set lns.end1 = ends_list[1] %}
-            {% set lns.end2 = ends_list[0] %}
+            {# Self-association: the far end is the collection of a 1:N and the end that
+               names the foreign key of a 1:1, whatever the two ends are called. #}
+            {% set far_first = ends_list[0].multiplicity.max > 1 or (ends_list[1].multiplicity.max <= 1 and fkeys[association.name][1] == ends_list[0].name) %}
+            {% set lns.end1 = ends_list[1] if far_first else ends_list[0] %}
+            {% set lns.end2 = ends_list[0] if far_first else ends_list[1] %}
         {% else %}
             {% for end in association.ends|sort(attribute='name') %}
                 {% set lns.end1 = end if end.type.name == class.name else lns.end1 %}
@@ -53,23 +119,38 @@ router = APIRouter()
         {% set name_end1 = lns.end1.name %}
         {% set name_end2 = lns.end2.name %}
         {% if lns.end2.is_navigable %}
+        {% do link_keys.update({name_end2: class1_name | pk, name_end1: class1_name | pk} if class1_name == class2_name else {name_end2: class1_name | pk}) %}
         {# Lower-bound guard: the other class requires at least end1.min instances of this class
-           (self-associations are left alone: their ends are not distinguishable by type) #}
-        {% if lns.end1.multiplicity.min > 0 and class1_name != class2_name %}
+           (self-associations are left alone: their ends are not distinguishable by type).
+           A composite whole has none: the ORM deletes its parts with it. #}
+        {% set is_whole = lns.end1.is_composite and lns.end1.multiplicity.max <= 1 and association.name not in assoc_by_association %}
+        {% if is_whole and class2_name not in assoc_classes %}
+            {% do ns.parts.append((class2_name, name_end2)) %}
+        {% endif %}
+        {% if lns.end1.multiplicity.min > 0 and class1_name != class2_name and not is_whole %}
             {% do ns.lower_bound_guards.append((class2_name, name_end1, name_end2, lns.end1.multiplicity.min, lns.end1.multiplicity.max, lns.end2.multiplicity.max, assoc_by_association.get(association.name))) %}
         {% endif %}
         {% if association.name in assoc_by_association %}
             {# The association is materialized by an association class, not by a foreign key or a secondary table #}
             {% do ns.assoc_links.append((class1_name, class2_name, name_end1, name_end2, assoc_by_association[association.name], lns.end2.multiplicity.min, lns.end2.multiplicity.max, lns.end1.multiplicity.min)) %}
         {% elif lns.end1.multiplicity.max > 1 and lns.end2.multiplicity.max > 1 %}
-            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end1, name_end2, association.name.lower(), lns.end2.multiplicity.min, lns.end2.multiplicity.max, lns.end1.multiplicity.min)) %}
+            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end1, name_end2, association.name | table_variable, lns.end2.multiplicity.min, lns.end2.multiplicity.max, lns.end1.multiplicity.min)) %}
+            {# A class linked to itself holds both ends of the association #}
+            {% if class1_name == class2_name and lns.end1.is_navigable %}
+            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end2, name_end1, association.name | table_variable, lns.end1.multiplicity.min, lns.end1.multiplicity.max, lns.end2.multiplicity.min)) %}
+            {% endif %}
         {% elif lns.end1.multiplicity.max == 1 and lns.end2.multiplicity.max > 1 %}
-            {# 1:N relationship - Library has many Books #}
-            {% do ns.one_to_many.append((class2_name, name_end1, name_end2, lns.end1.multiplicity.min)) %}
+            {# 1:N relationship - Library has many Books. The last field: a class linked to itself #}
+            {% do ns.one_to_many.append((class2_name, name_end1, name_end2, lns.end1.multiplicity.min, class1_name == class2_name)) %}
         {% elif lns.end1.multiplicity.max > 1 and lns.end2.multiplicity.max == 1 %}
             {% do ns.end_name_one.append((class2_name, lns.end2.multiplicity.min, name_end2, association.name)) %}
         {% elif lns.end1.multiplicity.max == 1 and lns.end2.multiplicity.max == 1 %}
             {% do ns.end_name_one.append((class2_name, lns.end2.multiplicity.min, name_end2, association.name)) %}
+            {# 1:1 from a class to itself: its other end is the same foreign key, read from
+               the record that points here. (end holding the column, end without it, class) #}
+            {% if class1_name == class2_name and lns.end1.is_navigable %}
+            {% do ns.reverse_one.append((name_end2, name_end1, class1_name)) %}
+            {% endif %}
         {% endif %}
         {% endif %}
     {% endif %}
@@ -81,8 +162,10 @@ router = APIRouter()
         {% set plns = namespace(end1=None, end2=None) %}
         {% set ends_list = association.ends | sort(attribute='name') | list %}
         {% if ends_list[0].type.name == ends_list[1].type.name %}
-            {% set plns.end1 = ends_list[1] %}
-            {% set plns.end2 = ends_list[0] %}
+            {# Same far end as for the class's own self-associations #}
+            {% set far_first = ends_list[0].multiplicity.max > 1 or (ends_list[1].multiplicity.max <= 1 and fkeys[association.name][1] == ends_list[0].name) %}
+            {% set plns.end1 = ends_list[1] if far_first else ends_list[0] %}
+            {% set plns.end2 = ends_list[0] if far_first else ends_list[1] %}
         {% else %}
             {% for end in association.ends|sort(attribute='name') %}
                 {% set plns.end1 = end if end.type.name == parent.name else plns.end1 %}
@@ -94,27 +177,58 @@ router = APIRouter()
         {% set name_end1 = plns.end1.name %}
         {% set name_end2 = plns.end2.name %}
         {% if plns.end2.is_navigable %}
+        {% do link_keys.update({name_end2: class1_name | pk, name_end1: class1_name | pk} if class1_name == class2_name else {name_end2: class1_name | pk}) %}
         {# Lower-bound guard: the other class requires at least end1.min instances of this class
-           (self-associations are left alone: their ends are not distinguishable by type) #}
-        {% if plns.end1.multiplicity.min > 0 and class1_name != class2_name %}
+           (self-associations are left alone: their ends are not distinguishable by type).
+           A composite whole has none: the ORM deletes its parts with it. #}
+        {% set is_whole = plns.end1.is_composite and plns.end1.multiplicity.max <= 1 and association.name not in assoc_by_association %}
+        {% if is_whole and class2_name not in assoc_classes %}
+            {% do ns.parts.append((class2_name, name_end2)) %}
+        {% endif %}
+        {% if plns.end1.multiplicity.min > 0 and class1_name != class2_name and not is_whole %}
             {% do ns.lower_bound_guards.append((class2_name, name_end1, name_end2, plns.end1.multiplicity.min, plns.end1.multiplicity.max, plns.end2.multiplicity.max, assoc_by_association.get(association.name))) %}
         {% endif %}
         {% if association.name in assoc_by_association %}
             {# The inherited association is materialized by an association class #}
             {% do ns.assoc_links.append((class1_name, class2_name, name_end1, name_end2, assoc_by_association[association.name], plns.end2.multiplicity.min, plns.end2.multiplicity.max, plns.end1.multiplicity.min)) %}
         {% elif plns.end1.multiplicity.max > 1 and plns.end2.multiplicity.max > 1 %}
-            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end1, name_end2, association.name.lower(), plns.end2.multiplicity.min, plns.end2.multiplicity.max, plns.end1.multiplicity.min)) %}
+            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end1, name_end2, association.name | table_variable, plns.end2.multiplicity.min, plns.end2.multiplicity.max, plns.end1.multiplicity.min)) %}
+            {% if class1_name == class2_name and plns.end1.is_navigable %}
+            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end2, name_end1, association.name | table_variable, plns.end1.multiplicity.min, plns.end1.multiplicity.max, plns.end2.multiplicity.min)) %}
+            {% endif %}
         {% elif plns.end1.multiplicity.max == 1 and plns.end2.multiplicity.max > 1 %}
             {# 1:N inherited relationship #}
-            {% do ns.one_to_many.append((class2_name, name_end1, name_end2, plns.end1.multiplicity.min)) %}
+            {% do ns.one_to_many.append((class2_name, name_end1, name_end2, plns.end1.multiplicity.min, class1_name == class2_name)) %}
         {% elif plns.end1.multiplicity.max > 1 and plns.end2.multiplicity.max == 1 %}
             {% do ns.end_name_one.append((class2_name, plns.end2.multiplicity.min, name_end2, association.name)) %}
         {% elif plns.end1.multiplicity.max == 1 and plns.end2.multiplicity.max == 1 %}
             {% do ns.end_name_one.append((class2_name, plns.end2.multiplicity.min, name_end2, association.name)) %}
+            {% if class1_name == class2_name and plns.end1.is_navigable %}
+            {% do ns.reverse_one.append((name_end2, name_end1, class1_name)) %}
+            {% endif %}
         {% endif %}
         {% endif %}
     {% endif %}
 {% endfor %}
+{% endfor %}
+{# Name of each N:M end (x[3]) in "<name>_ids" response keys: the target class, or the
+   end itself when the class does not tell the ends apart (two N:M associations to one
+   class, an association from a class to itself). Variables use the same name prefixed
+   with "related_", so that none is a variable of the template (item_dict for a class
+   Item), the entity's variable or its path parameter. A related record is always
+   "related_<name>", the entity "db_<class>". #}
+{# Attributes a new link of each association class must carry (required, no default).
+   A bare id carries none: it can keep a link that exists, not create one. #}
+{% set link_required = {} %}
+{% for name, info in assoc_classes.items() %}
+    {% do link_required.update({name: info.attributes | selectattr('is_required') | map(attribute='name') | list}) %}
+{% endfor %}
+{% set mn_targets = ns.end_name_multiple | map(attribute=1) | list %}
+{% set mn_name = {} %}
+{% set mn_var = {} %}
+{% for x in ns.end_name_multiple %}
+    {% do mn_name.update({x[3]: x[3] if x[1] == class.name or mn_targets.count(x[1]) > 1 else x[1] | lower}) %}
+    {% do mn_var.update({x[3]: 'related_' ~ mn_name[x[3]]}) %}
 {% endfor %}
 
 {% if "GET" in http_methods %}
@@ -123,63 +237,95 @@ def get_all_{{ class.name | lower}}(detailed: bool = False, database: Session = 
     {% if ns.end_name_one or ns.end_name_multiple or ns.one_to_many or ns.assoc_links %}
     # Use detailed=true to get entities with eagerly loaded relationships (for tables with lookup columns)
     if detailed:
-        # Eagerly load all relationships to avoid N+1 queries
+        # Each relationship is read once for all the records, not once per record
         query = database.query({{ class.name }})
         {% for x in ns.end_name_one %}
         query = query.options(joinedload({{ class.name }}.{{ x[2] }}))
         {% endfor %}
         {{ class.name | lower}}_list = query.all()
 
+        keys = [record.{{ pk }} for record in {{ class.name | lower}}_list]
+        {# The to-one ends of a self-association, own or inherited, and the lists are queried so that no
+           relationship is loaded onto the records serialized below #}
+        {% for x in ns.one_to_many if x[4] %}
+        {{x[1]}}_links = rows_by_key(database.query({{x[0]}}.{{ x[0] | pk }}, {{x[0]}}), {{x[0]}}.{{ x[0] | pk }}, [record.{{x[1]}}_id for record in {{ class.name | lower}}_list])
+        {% endfor %}
+        {% for x in ns.reverse_one %}
+        {{x[1]}}_links = rows_by_key(database.query({{x[2]}}.{{x[0]}}_id, {{x[2]}}), {{x[2]}}.{{x[0]}}_id, {{ link_record_keys(x[1]) }})
+        {% endfor %}
+        {% for x in ns.end_name_multiple %}
+        {{x[3]}}_links = rows_by_key(database.query({{x[4]}}.c["{{x[2]}}"], {{x[1]}}).select_from({{x[4]}}).join({{x[1]}}, {{x[1]}}.{{ x[1] | pk }} == {{x[4]}}.c["{{x[3]}}"]).order_by({{x[1]}}.{{ x[1] | pk }}), {{x[4]}}.c["{{x[2]}}"], {{ link_record_keys(x[3]) }})
+        {% endfor %}
+        {% for x in ns.one_to_many %}
+        {{x[2]}}_links = rows_by_key(database.query({{x[0]}}.{{x[1]}}_id, {{x[0]}}), {{x[0]}}.{{x[1]}}_id, {{ link_record_keys(x[2]) }})
+        {% endfor %}
+        {% for x in ns.assoc_links %}
+        {{x[3]}}_link_rows = rows_by_key(database.query({{x[4]}}.{{x[2]}}_id, {{x[4]}}).order_by({{x[4]}}.{{x[3]}}_id), {{x[4]}}.{{x[2]}}_id, {{ link_record_keys(x[3]) }})
+        {{x[3]}}_links = rows_by_key(database.query({{x[4]}}.{{x[2]}}_id, {{x[1]}}).select_from({{x[4]}}).join({{x[1]}}, {{x[1]}}.{{ x[1] | pk }} == {{x[4]}}.{{x[3]}}_id).order_by({{x[1]}}.{{ x[1] | pk }}), {{x[4]}}.{{x[2]}}_id, {{ link_record_keys(x[3]) }})
+        {% endfor %}
+
         # Serialize with relationships included
         result = []
-        for {{ class.name | lower}}_item in {{ class.name | lower}}_list:
-            item_dict = {{ class.name | lower}}_item.__dict__.copy()
+        {# Not <class>_item: that is the table of an association named <Class>_Item #}
+        for db_{{ class.name | lower}} in {{ class.name | lower}}_list:
+            item_dict = db_{{ class.name | lower}}.__dict__.copy()
             item_dict.pop('_sa_instance_state', None)
 
             # Add many-to-one relationships (foreign keys for lookup columns)
             {% for x in ns.end_name_one %}
-            if {{ class.name | lower}}_item.{{ x[2] }}:
-                related_obj = {{ class.name | lower}}_item.{{ x[2] }}
+            if db_{{ class.name | lower}}.{{ x[2] }}:
+                related_obj = db_{{ class.name | lower}}.{{ x[2] }}
+                {% if x[0] == class.name or x[0] in all_parents | map(attribute='name') %}
+                # Columns only: a related {{ x[0] }} can be a {{ class.name }} that carries
+                # its own loaded relationships, which can lead back to this one.
+                related_dict = {attr.key: getattr(related_obj, attr.key) for attr in related_obj.__mapper__.column_attrs}
+                {% else %}
                 related_dict = related_obj.__dict__.copy()
                 related_dict.pop('_sa_instance_state', None)
+                {% endif %}
                 item_dict['{{ x[2] }}'] = related_dict
             else:
                 item_dict['{{ x[2] }}'] = None
+            {% endfor %}
+            {% for x in ns.one_to_many if x[4] %}
+            related_obj = {{ x[1] }}_links.get(db_{{ class.name | lower}}.{{ x[1] }}_id, [None])[0]
+            item_dict['{{ x[1] }}'] = {attr.key: getattr(related_obj, attr.key) for attr in related_obj.__mapper__.column_attrs} if related_obj is not None else None
+            {% endfor %}
+            {% for x in ns.reverse_one %}
+            related_obj = {{ x[1] }}_links.get(db_{{ class.name | lower}}.{{ link_keys[x[1]] }}, [None])[0]
+            item_dict['{{ x[1] }}'] = {attr.key: getattr(related_obj, attr.key) for attr in related_obj.__mapper__.column_attrs} if related_obj is not None else None
             {% endfor %}
 
             {% if ns.end_name_multiple or ns.one_to_many %}
             # Add many-to-many and one-to-many relationship objects (full details)
             {% for x in ns.end_name_multiple %}
-            {{x[1] | lower}}_list = database.query({{x[1]}}).join({{x[4]}}, {{x[1]}}.{{ x[1] | pk }} == {{x[4]}}.c.{{x[3]}}).filter({{x[4]}}.c.{{x[2]}} == {{ class.name | lower}}_item.{{ pk }}).all()
             item_dict['{{x[3]}}'] = []
-            for {{x[1] | lower}}_obj in {{x[1] | lower}}_list:
-                {{x[1] | lower}}_dict = {{x[1] | lower}}_obj.__dict__.copy()
-                {{x[1] | lower}}_dict.pop('_sa_instance_state', None)
-                item_dict['{{x[3]}}'].append({{x[1] | lower}}_dict)
+            for {{ mn_var[x[3]] }}_obj in {{x[3]}}_links.get(db_{{ class.name | lower}}.{{ link_keys[x[3]] }}, []):
+                {{ mn_var[x[3]] }}_dict = {{ mn_var[x[3]] }}_obj.__dict__.copy()
+                {{ mn_var[x[3]] }}_dict.pop('_sa_instance_state', None)
+                item_dict['{{x[3]}}'].append({{ mn_var[x[3]] }}_dict)
             {% endfor %}
             {% for x in ns.one_to_many %}
-            {{x[0] | lower}}_list = database.query({{x[0]}}).filter({{x[0]}}.{{x[1]}}_id == {{ class.name | lower}}_item.{{ pk }}).all()
             item_dict['{{x[2]}}'] = []
-            for {{x[0] | lower}}_obj in {{x[0] | lower}}_list:
-                {{x[0] | lower}}_dict = {{x[0] | lower}}_obj.__dict__.copy()
-                {{x[0] | lower}}_dict.pop('_sa_instance_state', None)
-                item_dict['{{x[2]}}'].append({{x[0] | lower}}_dict)
+            for related_{{x[0] | lower}}_obj in {{x[2]}}_links.get(db_{{ class.name | lower}}.{{ link_keys[x[2]] }}, []):
+                related_{{x[0] | lower}}_dict = related_{{x[0] | lower}}_obj.__dict__.copy()
+                related_{{x[0] | lower}}_dict.pop('_sa_instance_state', None)
+                item_dict['{{x[2]}}'].append(related_{{x[0] | lower}}_dict)
             {% endfor %}
             {% endif %}
             {% if ns.assoc_links %}
             # Add association class links (target entities and the link rows themselves)
             {% for x in ns.assoc_links %}
-            {{x[3]}}_link_rows = database.query({{x[4]}}).filter({{x[4]}}.{{x[2]}}_id == {{ class.name | lower}}_item.{{ pk }}).all()
             item_dict['{{x[3]}}_links'] = []
-            for link_row in {{x[3]}}_link_rows:
+            for link_row in {{x[3]}}_link_rows.get(db_{{ class.name | lower}}.{{ link_keys[x[3]] }}, []):
                 link_dict = link_row.__dict__.copy()
                 link_dict.pop('_sa_instance_state', None)
                 item_dict['{{x[3]}}_links'].append(link_dict)
             item_dict['{{x[3]}}'] = []
-            for {{x[1] | lower}}_obj in database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }}.in_([getattr(link_row, '{{x[3]}}_id') for link_row in {{x[3]}}_link_rows])).all():
-                {{x[1] | lower}}_dict = {{x[1] | lower}}_obj.__dict__.copy()
-                {{x[1] | lower}}_dict.pop('_sa_instance_state', None)
-                item_dict['{{x[3]}}'].append({{x[1] | lower}}_dict)
+            for related_{{x[1] | lower}}_obj in {{x[3]}}_links.get(db_{{ class.name | lower}}.{{ link_keys[x[3]] }}, []):
+                related_{{x[1] | lower}}_dict = related_{{x[1] | lower}}_obj.__dict__.copy()
+                related_{{x[1] | lower}}_dict.pop('_sa_instance_state', None)
+                item_dict['{{x[3]}}'].append(related_{{x[1] | lower}}_dict)
             {% endfor %}
             {% endif %}
 
@@ -189,7 +335,7 @@ def get_all_{{ class.name | lower}}(detailed: bool = False, database: Session = 
         # Default: return flat entities (faster for charts/widgets without lookup columns)
         return database.query({{ class.name }}).all()
     {% else %}
-    return database.query({{ class.name }}).all()
+    return {{ own_records(('database' | own) ~ '.query(' ~ class.name ~ ').all()') }}
     {% endif %}
 
 
@@ -204,8 +350,9 @@ def get_count_{{ class.name | lower}}(database: Session = Depends(get_db)) -> di
 def get_paginated_{{ class.name | lower}}(skip: int = 0, limit: int = 100, detailed: bool = False, database: Session = Depends(get_db)) -> dict:
     """Get paginated list of {{ class.name }} entities"""
     total = database.query({{ class.name }}).count()
-    {{ class.name | lower}}_list = database.query({{ class.name }}).offset(skip).limit(limit).all()
-    {% if ns.end_name_multiple or ns.one_to_many or ns.assoc_links %}
+    {{ class.name | lower}}_list = {{ own_records(('database' | own) ~ '.query(' ~ class.name ~ ').offset(' ~ ('skip' | own) ~ ').limit(' ~ ('limit' | own) ~ ').all()') }}
+    {# uniform_responses: a detailed item is what GET /x/{x_id}/ answers (an association class answers its bare link there). #}
+    {% if (uniform_responses and not is_assoc_class) or ns.end_name_multiple or ns.one_to_many or ns.assoc_links %}
     # By default, return flat entities (for charts/widgets)
     # Use detailed=true to get entities with relationships
     if not detailed:
@@ -216,27 +363,31 @@ def get_paginated_{{ class.name | lower}}(skip: int = 0, limit: int = 100, detai
             "data": {{ class.name | lower}}_list
         }
 
+    {% if ns.end_name_multiple or ns.assoc_links or ns.one_to_many %}
+    keys = [record.{{ pk }} for record in {{ class.name | lower}}_list]
+    {% endif %}
+    {% for x in ns.end_name_multiple %}
+    {{ mn_var[x[3]] }}_ids = rows_by_key(database.query({{x[4]}}.c["{{x[2]}}"], {{x[4]}}.c["{{x[3]}}"]).order_by({{x[4]}}.c["{{x[3]}}"]), {{x[4]}}.c["{{x[2]}}"], {{ link_record_keys(x[3]) }})
+    {% endfor %}
+    {% for x in ns.assoc_links %}
+    {{x[3]}}_ids = rows_by_key(database.query({{x[4]}}.{{x[2]}}_id, {{x[4]}}.{{x[3]}}_id).order_by({{x[4]}}.{{x[3]}}_id), {{x[4]}}.{{x[2]}}_id, {{ link_record_keys(x[3]) }})
+    {% endfor %}
+    {% for x in ns.one_to_many %}
+    {{x[2]}}_ids = rows_by_key(database.query({{x[0]}}.{{x[1]}}_id, {{x[0]}}.{{ x[0] | pk }}), {{x[0]}}.{{x[1]}}_id, {{ link_record_keys(x[2]) }})
+    {% endfor %}
+
     result = []
-    for {{ class.name | lower}}_item in {{ class.name | lower}}_list:
-        {% for x in ns.end_name_multiple %}
-        {{x[1] | lower}}_ids = database.query({{x[4]}}.c.{{x[3]}}).filter({{x[4]}}.c.{{x[2]}} == {{ class.name | lower}}_item.{{ pk }}).all()
-        {% endfor %}
-        {% for x in ns.assoc_links %}
-        {{x[3]}}_ids = database.query({{x[4]}}.{{x[3]}}_id).filter({{x[4]}}.{{x[2]}}_id == {{ class.name | lower}}_item.{{ pk }}).all()
-        {% endfor %}
-        {% for x in ns.one_to_many %}
-        {{x[2]}}_ids = database.query({{x[0]}}.{{ x[0] | pk }}).filter({{x[0]}}.{{x[1]}}_id == {{ class.name | lower}}_item.{{ pk }}).all()
-        {% endfor %}
+    for db_{{ class.name | lower}} in {{ class.name | lower}}_list:
         item_data = {
-            "{{class.name | lower}}": {{ class.name | lower}}_item,
+            "{{class.name | lower}}": db_{{ class.name | lower}},
             {% for x in ns.end_name_multiple %}
-            "{{x[1] | lower}}_ids": [x[0] for x in {{x[1] | lower}}_ids],
+            "{{ mn_name[x[3]] }}_ids": {{ mn_var[x[3]] }}_ids.get(db_{{ class.name | lower}}.{{ link_keys[x[3]] }}, []),
             {% endfor %}
             {% for x in ns.assoc_links %}
-            "{{x[3]}}_ids": [x[0] for x in {{x[3]}}_ids],
+            "{{x[3]}}_ids": {{x[3]}}_ids.get(db_{{ class.name | lower}}.{{ link_keys[x[3]] }}, []),
             {% endfor %}
             {% for x in ns.one_to_many %}
-            "{{x[2]}}_ids": [x[0] for x in {{x[2]}}_ids]{% if not loop.last %},{% endif %}
+            "{{x[2]}}_ids": {{x[2]}}_ids.get(db_{{ class.name | lower}}.{{ link_keys[x[2]] }}, []){% if not loop.last %},{% endif %}
             {% endfor %}
         }
         result.append(item_data)
@@ -266,16 +417,19 @@ def get_paginated_{{ class.name | lower}}(skip: int = 0, limit: int = 100, detai
     route instead of the path falling through to /{id}/ as a 422. When
     the whole hierarchy has no searchable primitive attribute the
     endpoint is not generated at all. #}
+{#- A stored secret (is_secret_attribute) is never a filter: matching on part of
+    its value would let a caller recover it one character at a time. Neither is a
+    derived attribute: its column is a stored copy that nothing here keeps up to date. #}
 {%- set ns_search = namespace(attrs=[]) %}
 {%- for parent in all_parents %}
 {%- for attribute in parent.attributes | sort(attribute='name') %}
-{%- if attribute.type.name in ['str', 'string', 'int', 'integer', 'float', 'bool', 'boolean'] %}
+{%- if attribute.type.name in ['str', 'string', 'int', 'integer', 'float', 'bool', 'boolean'] and not is_secret_attribute(attribute) and not attribute.is_derived and not is_shadowed_by_association_end(attribute) and attribute.name not in ns_search.attrs | map(attribute='name') %}
 {%- do ns_search.attrs.append(attribute) %}
 {%- endif %}
 {%- endfor %}
 {%- endfor %}
 {%- for attribute in class.attributes | sort(attribute='name') %}
-{%- if attribute.type.name in ['str', 'string', 'int', 'integer', 'float', 'bool', 'boolean'] %}
+{%- if attribute.type.name in ['str', 'string', 'int', 'integer', 'float', 'bool', 'boolean'] and not is_secret_attribute(attribute) and not attribute.is_derived and not is_shadowed_by_association_end(attribute) and attribute.name not in ns_search.attrs | map(attribute='name') %}
 {%- do ns_search.attrs.append(attribute) %}
 {%- endif %}
 {%- endfor %}
@@ -283,7 +437,7 @@ def get_paginated_{{ class.name | lower}}(skip: int = 0, limit: int = 100, detai
 @router.get("/{{ class.name | lower}}/search/", response_model=None, tags=["{{ class.name }}"])
 def search_{{ class.name | lower}}(
     {% for attribute in ns_search.attrs %}
-    {{attribute.name}}: {% if attribute.type.name in ['str', 'string'] %}str{% elif attribute.type.name in ['int', 'integer'] %}int{% elif attribute.type.name == 'float' %}float{% else %}bool{% endif %} = None,
+    {{attribute.name}}: {% if attribute.type.name in ['str', 'string'] %}str{% elif attribute.type.name in ['int', 'integer'] %}int{% elif attribute.type.name == 'float' %}float{% else %}bool{% endif %} = {% if (attribute.name | model_name) != attribute.name %}Query(None, alias="{{ attribute.name | model_name }}"){% else %}None{% endif %},
     {% endfor %}
     database: Session = Depends(get_db)
 ) -> list:
@@ -293,23 +447,24 @@ def search_{{ class.name | lower}}(
     {% for attribute in ns_search.attrs %}
     if {{attribute.name}} is not None:
         {% if attribute.type.name in ['str', 'string'] %}
-        query = query.filter({{ class.name }}.{{attribute.name}}.ilike(f"%{% raw %}{{% endraw %}{{attribute.name}}{% raw %}}{% endraw %}%"))
+        query = query.filter({{ class.name }}.{{attribute.name | orm}}.ilike(f"%{% raw %}{{% endraw %}{{attribute.name}}{% raw %}}{% endraw %}%"))
         {% else %}
-        query = query.filter({{ class.name }}.{{attribute.name}} == {{attribute.name}})
+        query = query.filter({{ class.name }}.{{attribute.name | orm}} == {{attribute.name}})
         {% endif %}
     {% endfor %}
 
-    results = query.all()
+    results = {{ own_records(('query' | own) ~ '.all()') }}
     return results
 {% endif %}
 
 
 {% if is_assoc_class %}
 {% set ac_ends = assoc_classes[class.name].ends %}
+{% set ac_params = path_parameters(ac_ends[0].name ~ '_id', ac_ends[1].name ~ '_id') %}
 {# An association class is keyed by the foreign keys of its two association ends, so it is
    addressed as /{{ class.name | lower }}/{<{{ ac_ends[0].name }} id>}/{<{{ ac_ends[1].name }} id>}/ #}
-@router.get("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ ac_ends[0].name }}_id{{ int_segment(ac_ends[0]) }}{% raw %}}{% endraw %}/{% raw %}{{% endraw %}{{ ac_ends[1].name }}_id{{ int_segment(ac_ends[1]) }}{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }}"])
-async def get_{{ class.name | lower}}({{ ac_ends[0].name }}_id: {{ pk_types.get(ac_ends[0].type_name, 'int') }}, {{ ac_ends[1].name }}_id: {{ pk_types.get(ac_ends[1].type_name, 'int') }}, database: Session = Depends(get_db)) -> {{ class.name }}:
+@router.get("/{{ class.name | lower}}/{{ path_segment(ac_params[0], int_segment(ac_ends[0])) }}/{{ path_segment(ac_params[1], int_segment(ac_ends[1])) }}/", response_model=None, tags=["{{ class.name }}"])
+async def get_{{ class.name | lower}}({{ path_argument(ac_ends[0].name ~ '_id', ac_params[0], pk_types.get(ac_ends[0].type_name, 'int')) }}, {{ path_argument(ac_ends[1].name ~ '_id', ac_params[1], pk_types.get(ac_ends[1].type_name, 'int')) }}, database: Session = Depends(get_db)) -> {{ class.name }}:
     """Get the {{ class.name }} link between a {{ ac_ends[0].type_name }} and a {{ ac_ends[1].type_name }}"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter(
         ({{ class.name }}.{{ ac_ends[0].name }}_id == {{ ac_ends[0].name }}_id) &
@@ -319,31 +474,34 @@ async def get_{{ class.name | lower}}({{ ac_ends[0].name }}_id: {{ pk_types.get(
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
     return db_{{ class.name | lower}}
 {% else %}
-@router.get("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ class.name | lower}}_id{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }}"])
-async def get_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types.get(class.name, 'int') }}, database: Session = Depends(get_db)) -> {{ class.name }}:
-    db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
+@router.get("/{{ class.name | lower}}/{{ own_path }}/", response_model=None, tags=["{{ class.name }}"])
+async def get_{{ class.name | lower}}({{ own_argument }}{{ kind_argument }}, database: Session = Depends(get_db)) -> {{ class.name }}:
+    db_{{ class.name | lower}} = {{ own_record(own_id) }}
     if db_{{ class.name | lower}} is None:
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
+    {% if kind %}
+    with_type(db_{{ class.name | lower}}, "{{ kind }}")
+    {% endif %}
 
     {% if ns.end_name_multiple  %}
     {% for x in ns.end_name_multiple %}
-    {{x[1] | lower}}_ids = database.query({{x[4]}}.c.{{x[3]}}).filter({{x[4]}}.c.{{x[2]}} == db_{{ class.name | lower}}.{{ pk }}).all()
+    {{ mn_var[x[3]] }}_ids = database.query({{x[4]}}.c["{{x[3]}}"]).filter({{x[4]}}.c["{{x[2]}}"] == db_{{ class.name | lower}}.{{ link_keys[x[3]] }}).all()
     {% endfor %}
     {% endif %}
     {% if ns.assoc_links %}
     {% for x in ns.assoc_links %}
-    {{x[3]}}_ids = database.query({{x[4]}}.{{x[3]}}_id).filter({{x[4]}}.{{x[2]}}_id == db_{{ class.name | lower}}.{{ pk }}).all()
+    {{x[3]}}_ids = database.query({{x[4]}}.{{x[3]}}_id).filter({{x[4]}}.{{x[2]}}_id == db_{{ class.name | lower}}.{{ link_keys[x[3]] }}).all()
     {% endfor %}
     {% endif %}
     {% if ns.one_to_many %}
     {% for x in ns.one_to_many %}
-    {{x[2]}}_ids = database.query({{x[0]}}.{{ x[0] | pk }}).filter({{x[0]}}.{{x[1]}}_id == db_{{ class.name | lower}}.{{ pk }}).all()
+    {{x[2]}}_ids = database.query({{x[0]}}.{{ x[0] | pk }}).filter({{x[0]}}.{{x[1]}}_id == db_{{ class.name | lower}}.{{ link_keys[x[2]] }}).all()
     {% endfor %}
     {% endif %}
     response_data = {
         "{{class.name | lower}}": db_{{ class.name | lower}},
         {% for x in ns.end_name_multiple %}
-        "{{x[1] | lower}}_ids": [x[0] for x in {{x[1] | lower}}_ids],
+        "{{ mn_name[x[3]] }}_ids": [x[0] for x in {{ mn_var[x[3]] }}_ids],
         {% endfor %}
         {% for x in ns.assoc_links %}
         "{{x[3]}}_ids": [x[0] for x in {{x[3]}}_ids],
@@ -358,7 +516,9 @@ async def get_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types.ge
 {% endif %}
 
 
-{% if "POST" in http_methods %}
+{# An abstract class has no instances of its own: no route creates one. Records of
+   its subclasses are still read, changed, linked and deleted through its routes. #}
+{% if "POST" in http_methods and not class.is_abstract %}
 {% if is_assoc_class %}
 {% set ac_ends = assoc_classes[class.name].ends %}
 @router.post("/{{ class.name | lower}}/", response_model=None, tags=["{{ class.name }}"])
@@ -372,8 +532,8 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     {{ end.name }}_target = link_target(getattr({{ class.name | lower}}_data, '{{ end.name }}', None))
     if {{ end.name }}_target is None:
         raise HTTPException(status_code=400, detail="{{ end.type_name }} ID is required")
-    db_{{ end.name }} = database.query({{ end.type_name }}).filter({{ end.type_name }}.{{ end.type_name | pk }} == {{ end.name }}_target).first()
-    if db_{{ end.name }} is None:
+    related_{{ end.name }} = database.query({{ end.type_name }}).filter({{ end.type_name }}.{{ end.type_name | pk }} == {{ end.name }}_target).first()
+    if related_{{ end.name }} is None:
         raise HTTPException(status_code=404, detail=f"{{ end.type_name }} with ID {% raw %}{{% endraw %}{{ end.name }}_target{% raw %}}{% endraw %} not found")
     {% endfor %}
 
@@ -382,7 +542,7 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
         {{ end.name }}_id={{ end.name }}_target,
         {% endfor %}
         {% for attribute in assoc_classes[class.name].attributes|sort(attribute='name') %}
-        {{ attribute.name }}={{ class.name | lower}}_data.{{ attribute.name }}{% if attribute.is_enum %}.name{% endif %}{% if not loop.last %},{% endif %}
+        {{ attribute.name | orm }}={% if attribute.is_enum %}{{ _enum_name(class.name | lower ~ '_data.' ~ attribute.name, attribute) }}{% else %}{{ class.name | lower}}_data.{{ attribute.name }}{% endif %}{% if not loop.last %},{% endif %}
         {% endfor %}
         )
 
@@ -394,13 +554,18 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
 @router.post("/{{ class.name | lower}}/", response_model=None, tags=["{{ class.name }}"])
 async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.name }}Create, database: Session = Depends(get_db)) -> {{ class.name }}:
 
+    {% if class.name | shares_key_of %}
+    # {{ class.name | shares_key_of }} declares the identifier, so none of its subclasses may repeat one
+    if {{ key_holder(class.name | lower ~ '_data') }} is not None:
+        raise HTTPException(status_code=409, detail="A {{ class.name | shares_key_of }} with this {{ class.name | shares_key_of | pk | model_name }} exists already")
+    {% endif %}
     {% if ns.end_name_one %}
     {% for x in ns.end_name_one %}
-    {%- set has_fk = (fkeys.get(x[3], [''])[0] == class.name) -%}
+    {%- set has_fk = (fkeys.get(x[3]) == [class.name, x[2]]) -%}
     {% if has_fk %}
     if {{ class.name | lower}}_data.{{x[2]}} {% if x[1]==1 %}is not None{%endif%}:
-        db_{{x[2]}} = database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }} == {{ class.name | lower}}_data.{{x[2]}}).first()
-        if not db_{{x[2]}}:
+        related_{{x[2]}} = database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }} == {{ class.name | lower}}_data.{{x[2]}}).first()
+        if not related_{{x[2]}}:
             raise HTTPException(status_code=400, detail="{{x[0]}} not found")
     {# A deferred FK is optional on the create schema so a table cycle can
        be broken; demanding it here would reinstate the deadlock. #}
@@ -412,7 +577,7 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     {% endfor -%}
     {%- endif %}
     {# Self-association: the N:1 end of a 1:N is a FK column on this class #}
-    {% for x in ns.one_to_many if x[0] == class.name %}
+    {% for x in ns.one_to_many if x[4] and x[0] == class.name %}
     if {{ class.name | lower}}_data.{{x[1]}} is not None:
         if not database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }} == {{ class.name | lower}}_data.{{x[1]}}).first():
             raise HTTPException(status_code=400, detail="{{x[0]}} not found")
@@ -424,8 +589,10 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
             {% set plns = namespace(end1=None, end2=None) %}
             {% set ends_list = association.ends | sort(attribute='name') | list %}
             {% if ends_list[0].type.name == ends_list[1].type.name %}
-                {% set plns.end1 = ends_list[1] %}
-                {% set plns.end2 = ends_list[0] %}
+                {# Self-association: the far end here is the one that names the foreign key #}
+                {% set key_first = fkeys.get(association.name, ['', ''])[1] != ends_list[1].name %}
+                {% set plns.end1 = ends_list[1] if key_first else ends_list[0] %}
+                {% set plns.end2 = ends_list[0] if key_first else ends_list[1] %}
             {% else %}
                 {% for end in association.ends|sort(attribute='name') %}
                     {% set plns.end1 = end if end.type.name == parent.name else plns.end1 %}
@@ -433,11 +600,11 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
                 {% endfor %}
             {% endif %}
             {%- if (plns.end1.multiplicity.max == 1 or plns.end1.multiplicity.max > 1) and plns.end2.multiplicity.max == 1 -%}
-                {%- set parent_has_fk = (fkeys.get(association.name, [''])[0] == parent.name and association.name not in assoc_by_association) -%}
+                {%- set parent_has_fk = (association.name not in assoc_by_association and create_schema_accepts_end(plns.end2, fkeys)) -%}
                 {% if parent_has_fk %}
     if {{ class.name | lower}}_data.{{plns.end2.name}} {% if plns.end2.multiplicity.min==1 %}is not None{%endif%}:
-        db_{{plns.end2.name}} = database.query({{plns.end2.type.name}}).filter({{plns.end2.type.name}}.{{ plns.end2.type.name | pk }} == {{ class.name | lower}}_data.{{plns.end2.name}}).first()
-        if not db_{{plns.end2.name}}:
+        related_{{plns.end2.name}} = database.query({{plns.end2.type.name}}).filter({{plns.end2.type.name}}.{{ plns.end2.type.name | pk }} == {{ class.name | lower}}_data.{{plns.end2.name}}).first()
+        if not related_{{plns.end2.name}}:
             raise HTTPException(status_code=400, detail="{{plns.end2.type.name}} not found")
     {%if plns.end2.multiplicity.min == 1 and association.name not in deferred_fks %}
     else:
@@ -458,9 +625,13 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     {# Validate that all related entities exist BEFORE creating the main entity #}
     if {{ class.name | lower}}_data.{{x[3]}}:
         for id in {{ class.name | lower}}_data.{{x[3]}}:
+            {% if nested_creations %}
+            if isinstance(id, {{x[1]}}Create):
+                continue  # a new record, created with this one
+            {% endif %}
             # Entity already validated before creation
-            db_{{x[1] | lower}} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == id).first()
-            if not db_{{x[1] | lower}}:
+            related_{{ mn_name[x[3]] }} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == id).first()
+            if not related_{{ mn_name[x[3]] }}:
                 raise HTTPException(status_code=404, detail=f"{{x[1]}} with ID {id} not found")
     {% endfor %}
     {% endif %}
@@ -477,20 +648,30 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     {% endif %}
     if {{x[3]}}_payload:
         for link in {{x[3]}}_payload:
-            {{x[3]}}_target = link_target(link)
-            db_{{x[1] | lower}} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{x[3]}}_target).first()
-            if not db_{{x[1] | lower}}:
+            {{x[3]}}_target = link_target(link{{ target_type(x) }})
+            related_{{x[1] | lower}} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{x[3]}}_target).first()
+            if not related_{{x[1] | lower}}:
                 raise HTTPException(status_code=404, detail=f"{{x[1]}} with ID {% raw %}{{% endraw %}{{x[3]}}_target{% raw %}}{% endraw %} not found")
+            {% if link_required[x[4]] %}
+            missing = [{{ link_attr_shown(x[4]) }} for name in {{ link_required[x[4]] }} if link_attrs(link, {{ link_required[x[4]] }}).get(name) is None]
+            if missing:
+                raise HTTPException(status_code=422, detail="{{x[4]}} requires " + ", ".join(missing))
+            {% endif %}
     {% else %}
     {# To-one end through an association class: the link is optional at creation
        time (it can be established later from the other side or via the
        association-class endpoint), otherwise neither entity could be created
        first. #}
     if {{x[3]}}_payload is not None:
-        {{x[3]}}_target = link_target({{x[3]}}_payload)
-        db_{{x[1] | lower}} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{x[3]}}_target).first()
-        if not db_{{x[1] | lower}}:
+        {{x[3]}}_target = link_target({{x[3]}}_payload{{ target_type(x) }})
+        related_{{x[1] | lower}} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{x[3]}}_target).first()
+        if not related_{{x[1] | lower}}:
             raise HTTPException(status_code=404, detail=f"{{x[1]}} with ID {% raw %}{{% endraw %}{{x[3]}}_target{% raw %}}{% endraw %} not found")
+        {% if link_required[x[4]] %}
+        missing = [{{ link_attr_shown(x[4]) }} for name in {{ link_required[x[4]] }} if link_attrs({{x[3]}}_payload, {{ link_required[x[4]] }}).get(name) is None]
+        if missing:
+            raise HTTPException(status_code=422, detail="{{x[4]}} requires " + ", ".join(missing))
+        {% endif %}
     {% endif %}
     {% endfor %}
     {% endif %}
@@ -509,9 +690,9 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     {% for attrparent in parent.attributes|sort(attribute='name') %}
     {% if _client_supplied(attrparent) | trim == 'True' %}
     {% if attrparent.type.__class__.__name__ == 'Enumeration' %}
-    {% do ns_args.args.append(attrparent.name ~ '=' ~ class.name|lower ~ '_data.' ~ attrparent.name ~ '.name') %}
+    {% do ns_args.args.append((attrparent.name | orm) ~ '=' ~ _enum_name(class.name|lower ~ '_data.' ~ attrparent.name, attrparent)) %}
     {% else %}
-    {% do ns_args.args.append(attrparent.name ~ '=' ~ class.name|lower ~ '_data.' ~ attrparent.name) %}
+    {% do ns_args.args.append((attrparent.name | orm) ~ '=' ~ class.name|lower ~ '_data.' ~ attrparent.name) %}
     {% endif %}
     {% endif %}
     {% endfor %}
@@ -519,21 +700,21 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     {% for attribute in class.attributes|sort(attribute='name') %}
     {% if _client_supplied(attribute) | trim == 'True' %}
     {% if attribute.type.__class__.__name__ == 'Enumeration' %}
-    {% do ns_args.args.append(attribute.name ~ '=' ~ class.name|lower ~ '_data.' ~ attribute.name ~ '.name') %}
+    {% do ns_args.args.append((attribute.name | orm) ~ '=' ~ _enum_name(class.name|lower ~ '_data.' ~ attribute.name, attribute)) %}
     {% else %}
-    {% do ns_args.args.append(attribute.name ~ '=' ~ class.name|lower ~ '_data.' ~ attribute.name) %}
+    {% do ns_args.args.append((attribute.name | orm) ~ '=' ~ class.name|lower ~ '_data.' ~ attribute.name) %}
     {% endif %}
     {% endif %}
     {% endfor %}
     {% if ns.end_name_one %}
     {% for x in ns.end_name_one -%}
-    {%- set has_fk = (fkeys.get(x[3], [''])[0] == class.name) -%}
+    {%- set has_fk = (fkeys.get(x[3]) == [class.name, x[2]]) -%}
     {% if has_fk %}
     {% do ns_args.args.append(x[2] ~ '_id=' ~ class.name|lower ~ '_data.' ~ x[2]) %}
     {% endif -%}
     {% endfor %}
     {% endif %}
-    {% for x in ns.one_to_many if x[0] == class.name %}
+    {% for x in ns.one_to_many if x[4] and x[0] == class.name %}
     {% do ns_args.args.append(x[1] ~ '_id=' ~ class.name|lower ~ '_data.' ~ x[1]) %}
     {% endfor %}
     {# Include parent FKs for inherited classes #}
@@ -543,8 +724,10 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
             {% set plns = namespace(end1=None, end2=None) %}
             {% set ends_list = association.ends | sort(attribute='name') | list %}
             {% if ends_list[0].type.name == ends_list[1].type.name %}
-                {% set plns.end1 = ends_list[1] %}
-                {% set plns.end2 = ends_list[0] %}
+                {# Self-association: the far end here is the one that names the foreign key #}
+                {% set key_first = fkeys.get(association.name, ['', ''])[1] != ends_list[1].name %}
+                {% set plns.end1 = ends_list[1] if key_first else ends_list[0] %}
+                {% set plns.end2 = ends_list[0] if key_first else ends_list[1] %}
             {% else %}
                 {% for end in association.ends|sort(attribute='name') %}
                     {% set plns.end1 = end if end.type.name == parent.name else plns.end1 %}
@@ -552,12 +735,12 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
                 {% endfor %}
             {% endif %}
             {%- if plns.end1.multiplicity.max == 1 and plns.end2.multiplicity.max == 1 -%}
-                {%- set parent_has_fk = (fkeys.get(association.name, [''])[0] == parent.name and association.name not in assoc_by_association) -%}
+                {%- set parent_has_fk = (association.name not in assoc_by_association and create_schema_accepts_end(plns.end2, fkeys)) -%}
                 {% if parent_has_fk %}
     {% do ns_args.args.append(plns.end2.name ~ '_id=' ~ class.name|lower ~ '_data.' ~ plns.end2.name) %}
                 {% endif -%}
             {%- elif plns.end1.multiplicity.max > 1 and plns.end2.multiplicity.max == 1 -%}
-                {%- set parent_has_fk = (fkeys.get(association.name, [''])[0] == parent.name and association.name not in assoc_by_association) -%}
+                {%- set parent_has_fk = (association.name not in assoc_by_association and create_schema_accepts_end(plns.end2, fkeys)) -%}
                 {% if parent_has_fk %}
     {% do ns_args.args.append(plns.end2.name ~ '_id=' ~ class.name|lower ~ '_data.' ~ plns.end2.name) %}
                 {% endif -%}
@@ -566,7 +749,7 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     {% endfor %}
     {% endfor %}
     db_{{ class.name | lower}} = {{ class.name }}(
-        {% for arg in ns_args.args %}
+        {% for arg in ns_args.args | unique(case_sensitive=true) %}
         {{ arg }}{% if not loop.last %},{% endif %}
         {% endfor %}
         )
@@ -579,22 +762,36 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     {% if ns.one_to_many %}
     {% for x in ns.one_to_many %}
     {# x[0] = related class, x[1] = foreign key field name, x[2] = relationship name #}
-    {# A self-association must not overwrite db_<class>, the entity being created #}
-    {% set related_var = ('related_' if x[0] == class.name else 'db_') ~ x[0] | lower %}
+    {% set related_var = 'related_' ~ x[0] | lower %}
     if {{ class.name | lower }}_data.{{x[2]}}:
         # Validate that all {{x[0]}} IDs exist
-        for {{x[0] | lower}}_id in {{ class.name | lower }}_data.{{x[2]}}:
-            {{ related_var }} = database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }} == {{x[0] | lower}}_id).first()
+        {{x[2]}}_to_attach = []
+        for related_{{x[0] | lower}}_id in {{ class.name | lower }}_data.{{x[2]}}:
+            {{ related_var }} = database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }} == related_{{x[0] | lower}}_id).first()
             if not {{ related_var }}:
-                raise HTTPException(status_code=400, detail=f"{{x[0]}} with id {% raw %}{{% endraw %}{{x[0] | lower}}_id{% raw %}}{% endraw %} not found")
+                raise HTTPException(status_code=400, detail=f"{{x[0]}} with id {% raw %}{{% endraw %}related_{{x[0] | lower}}_id{% raw %}}{% endraw %} not found")
+            {{x[2]}}_to_attach.append({{ related_var }})
 
         # Update the related entities with the new foreign key
         database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }}.in_({{ class.name | lower }}_data.{{x[2]}})).update(
-            {{"{"}}{{x[0]}}.{{x[1]}}_id: db_{{ class.name | lower }}.{{ pk }}{{"}"}}, synchronize_session=False
+            {{"{"}}{{x[0]}}.{{x[1]}}_id: db_{{ class.name | lower }}.{{ link_keys[x[2]] }}{{"}"}}, synchronize_session=False
         )
+        # The statement shows listeners the whole new list; setting the key on each record runs them
+        for {{ related_var }} in {{x[2]}}_to_attach:
+            {{ related_var }}.{{x[1]}}_id = db_{{ class.name | lower }}.{{ link_keys[x[2]] }}
         database.flush()
     {% endfor %}
     {% endif %}
+
+    {# 1:1 to itself, end without the column: the other record's foreign key points here #}
+    {% for x in ns.reverse_one %}
+    if {{ class.name | lower }}_data.{{ x[1] }} is not None:
+        related_{{ x[1] }} = database.query({{ x[2] }}).filter({{ x[2] }}.{{ x[2] | pk }} == {{ class.name | lower }}_data.{{ x[1] }}).first()
+        if not related_{{ x[1] }}:
+            raise HTTPException(status_code=400, detail="{{ x[2] }} not found")
+        related_{{ x[1] }}.{{ x[0] }}_id = db_{{ class.name | lower }}.{{ link_keys[x[1]] }}
+        database.flush()
+    {% endfor %}
 
     {# Create the association class rows carrying the links of this entity #}
     {% if ns.assoc_links %}
@@ -603,17 +800,17 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     if {{x[3]}}_payload:
         for link in {{x[3]}}_payload:
             database.add({{x[4]}}(
-                {{x[2]}}_id=db_{{ class.name | lower }}.{{ pk }},
-                {{x[3]}}_id=link_target(link),
-                **link_attrs(link, {{ link_attr_names(x[4]) }})
+                {{x[2]}}_id=db_{{ class.name | lower }}.{{ link_keys[x[3]] }},
+                {{x[3]}}_id=link_target(link{{ target_type(x) }}),
+                **{{ link_record_values(x[4], ('link_attrs' | own) ~ '(' ~ ('link' | own) ~ ', ' ~ link_attr_names(x[4]) ~ ')') }}
             ))
         database.flush()
     {% else %}
     if {{x[3]}}_payload is not None:
         database.add({{x[4]}}(
-            {{x[2]}}_id=db_{{ class.name | lower }}.{{ pk }},
-            {{x[3]}}_id=link_target({{x[3]}}_payload),
-            **link_attrs({{x[3]}}_payload, {{ link_attr_names(x[4]) }})
+            {{x[2]}}_id=db_{{ class.name | lower }}.{{ link_keys[x[3]] }},
+            {{x[3]}}_id=link_target({{x[3]}}_payload{{ target_type(x) }}),
+            **{{ link_record_values(x[4], ('link_attrs' | own) ~ '(' ~ x[3] ~ '_payload, ' ~ link_attr_names(x[4]) ~ ')') }}
         ))
         database.flush()
     {% endif %}
@@ -624,9 +821,9 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     if {{ class.name | lower}}_data.{{x[3]}}:
         for id in {{ class.name | lower}}_data.{{x[3]}}:
             # Entity already validated before creation
-            db_{{x[1] | lower}} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == id).first()
+            related_{{ mn_name[x[3]] }} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == id).first()
             # Create the association
-            association = {{x[4]}}.insert().values({{ x[2] }}=db_{{ class.name | lower }}.{{ pk }}, {{ x[3] }}=db_{{ x[1]|lower }}.{{ x[1] | pk }})
+            association = {{x[4]}}.insert().values({{ x[2] }}=db_{{ class.name | lower }}.{{ link_keys[x[3]] }}, {{ x[3] }}=related_{{ mn_name[x[3]] }}.{{ x[1] | pk }})
             database.execute(association)
             database.flush()
     {% endfor -%}
@@ -638,20 +835,20 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
         for x in {{ class.name | lower}}_data.{{x[3]}}:
             {%for lk_class in classes%}
             {% if lk_class.name == x[1] %}
-            if isinstance(x, int):
-                db_{{x[1] | lower}} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == x).first()
-                if db_{{x[1] | lower}} is None:
+            if not isinstance(x, {{x[1]}}Create):
+                related_{{ mn_name[x[3]] }} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == x).first()
+                if related_{{ mn_name[x[3]] }} is None:
                     raise HTTPException(status_code=404, detail=f"{{x[1]}} with ID {x} not found")
             else:
-                db_{{x[1] | lower}} = {{x[1]}}(
-                    {%for attr in lk_class.attributes|sort(attribute='name')%}
-                    {{attr.name}}=x.{{attr.name}}{% if attr.type.__class__.__name__ == 'Enumeration' %}.name{% endif %}{% if not loop.last %}, {% endif %}
+                related_{{ mn_name[x[3]] }} = {{x[1]}}(
+                    {%for attr in lk_class.attributes|sort(attribute='name') if _client_supplied(attr) | trim == 'True' %}
+                    {{attr.name | orm}}={% if attr.type.__class__.__name__ == 'Enumeration' %}{{ _enum_name(('x' | own) ~ '.' ~ attr.name, attr) }}{% else %}{{ 'x' | own }}.{{attr.name}}{% endif %}{% if not loop.last %}, {% endif %}
                     {%endfor%}
                 )
-            database.add(db_{{x[1] | lower}})
+            database.add(related_{{ mn_name[x[3]] }})
             database.flush()
             # Create the association
-            association = {{x[4]}}.insert().values({{ class.name | lower}}_id=db_{{ class.name | lower}}.{{ pk }}, {{ x[1]|lower }}_id=db_{{ x[1]|lower }}.{{ x[1] | pk }})
+            association = {{x[4]}}.insert().values({{x[2]}}=db_{{ class.name | lower}}.{{ link_keys[x[3]] }}, {{x[3]}}=related_{{ mn_name[x[3]] }}.{{ x[1] | pk }})
             database.execute(association)
             database.flush()
             {% endif %}
@@ -659,21 +856,23 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     {% endfor %}
     {% endif %}
 
-    {% if ns.end_name_multiple or ns.one_to_many or ns.assoc_links %}
+    {# uniform_responses: answer what GET /x/{x_id}/ answers whatever the class's ends;
+       without it the wrapped shape only when there is a to-many end (the historical contract). #}
+    {% if uniform_responses or ns.end_name_multiple or ns.one_to_many or ns.assoc_links %}
     {# Return response with relationship IDs like GET endpoint #}
     {% for x in ns.end_name_multiple %}
-    {{x[1] | lower}}_ids = database.query({{x[4]}}.c.{{x[3]}}).filter({{x[4]}}.c.{{x[2]}} == db_{{ class.name | lower}}.{{ pk }}).all()
+    {{ mn_var[x[3]] }}_ids = database.query({{x[4]}}.c["{{x[3]}}"]).filter({{x[4]}}.c["{{x[2]}}"] == db_{{ class.name | lower}}.{{ link_keys[x[3]] }}).all()
     {% endfor %}
     {% for x in ns.assoc_links %}
-    {{x[3]}}_ids = database.query({{x[4]}}.{{x[3]}}_id).filter({{x[4]}}.{{x[2]}}_id == db_{{ class.name | lower}}.{{ pk }}).all()
+    {{x[3]}}_ids = database.query({{x[4]}}.{{x[3]}}_id).filter({{x[4]}}.{{x[2]}}_id == db_{{ class.name | lower}}.{{ link_keys[x[3]] }}).all()
     {% endfor %}
     {% for x in ns.one_to_many %}
-    {{x[2]}}_ids = database.query({{x[0]}}.{{ x[0] | pk }}).filter({{x[0]}}.{{x[1]}}_id == db_{{ class.name | lower}}.{{ pk }}).all()
+    {{x[2]}}_ids = database.query({{x[0]}}.{{ x[0] | pk }}).filter({{x[0]}}.{{x[1]}}_id == db_{{ class.name | lower}}.{{ link_keys[x[2]] }}).all()
     {% endfor %}
     response_data = {
         "{{class.name | lower}}": db_{{ class.name | lower}},
         {% for x in ns.end_name_multiple %}
-        "{{x[1] | lower}}_ids": [x[0] for x in {{x[1] | lower}}_ids],
+        "{{ mn_name[x[3]] }}_ids": [x[0] for x in {{ mn_var[x[3]] }}_ids],
         {% endfor %}
         {% for x in ns.assoc_links %}
         "{{x[3]}}_ids": [x[0] for x in {{x[3]}}_ids],
@@ -696,6 +895,7 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
 {% endif %}
 
 {% if "POST" in http_methods and not is_assoc_class %}
+{% if not class.is_abstract %}
 @router.post("/{{ class.name | lower}}/bulk/", response_model=None, tags=["{{ class.name }}"])
 async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create], database: Session = Depends(get_db)) -> dict:
     """Create multiple {{ class.name }} entities at once"""
@@ -727,9 +927,13 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
     for idx, item_data in enumerate(items):
         try:
             # Basic validation for each item
+            {% if class.name | shares_key_of %}
+            if {{ key_holder('item_data' | own) }} is not None:
+                raise ValueError("A {{ class.name | shares_key_of }} with this {{ class.name | shares_key_of | pk | model_name }} exists already")
+            {% endif %}
             {% if ns.end_name_one %}
             {% for x in ns.end_name_one %}
-            {%- set has_fk = (fkeys.get(x[3], [''])[0] == class.name) -%}
+            {%- set has_fk = (fkeys.get(x[3]) == [class.name, x[2]]) -%}
             {% if has_fk and x[1] == 1 and x[3] not in deferred_fks %}
             if not item_data.{{x[2]}}:
                 raise ValueError("{{x[0]}} ID is required")
@@ -743,8 +947,10 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
                     {% set plns = namespace(end1=None, end2=None) %}
                     {% set ends_list = association.ends | sort(attribute='name') | list %}
                     {% if ends_list[0].type.name == ends_list[1].type.name %}
-                        {% set plns.end1 = ends_list[1] %}
-                        {% set plns.end2 = ends_list[0] %}
+                        {# Self-association: the far end here is the one that names the foreign key #}
+                        {% set key_first = fkeys.get(association.name, ['', ''])[1] != ends_list[1].name %}
+                        {% set plns.end1 = ends_list[1] if key_first else ends_list[0] %}
+                        {% set plns.end2 = ends_list[0] if key_first else ends_list[1] %}
                     {% else %}
                         {% for end in association.ends|sort(attribute='name') %}
                             {% set plns.end1 = end if end.type.name == parent.name else plns.end1 %}
@@ -752,7 +958,7 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
                         {% endfor %}
                     {% endif %}
                     {%- if (plns.end1.multiplicity.max == 1 or plns.end1.multiplicity.max > 1) and plns.end2.multiplicity.max == 1 -%}
-                        {%- set parent_has_fk = (fkeys.get(association.name, [''])[0] == parent.name and association.name not in assoc_by_association) -%}
+                        {%- set parent_has_fk = (association.name not in assoc_by_association and create_schema_accepts_end(plns.end2, fkeys)) -%}
                         {% if parent_has_fk and plns.end2.multiplicity.min == 1 and association.name not in deferred_fks %}
             if not item_data.{{plns.end2.name}}:
                 raise ValueError("{{plns.end2.type.name}} ID is required")
@@ -768,9 +974,9 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
             {% for attrparent in parent.attributes|sort(attribute='name') %}
             {% if _client_supplied(attrparent) | trim == 'True' %}
             {% if attrparent.type.__class__.__name__ == 'Enumeration' %}
-            {% do ns_bulk_args.args.append(attrparent.name ~ '=item_data.' ~ attrparent.name ~ '.name') %}
+            {% do ns_bulk_args.args.append((attrparent.name | orm) ~ '=' ~ _enum_name(('item_data' | own) ~ '.' ~ attrparent.name, attrparent)) %}
             {% else %}
-            {% do ns_bulk_args.args.append(attrparent.name ~ '=item_data.' ~ attrparent.name) %}
+            {% do ns_bulk_args.args.append((attrparent.name | orm) ~ '=' ~ ('item_data' | own) ~ '.' ~ attrparent.name) %}
             {% endif %}
             {% endif %}
             {% endfor %}
@@ -778,20 +984,23 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
             {% for attribute in class.attributes|sort(attribute='name') %}
             {% if _client_supplied(attribute) | trim == 'True' %}
             {% if attribute.type.__class__.__name__ == 'Enumeration' %}
-            {% do ns_bulk_args.args.append(attribute.name ~ '=item_data.' ~ attribute.name ~ '.name') %}
+            {% do ns_bulk_args.args.append((attribute.name | orm) ~ '=' ~ _enum_name(('item_data' | own) ~ '.' ~ attribute.name, attribute)) %}
             {% else %}
-            {% do ns_bulk_args.args.append(attribute.name ~ '=item_data.' ~ attribute.name) %}
+            {% do ns_bulk_args.args.append((attribute.name | orm) ~ '=' ~ ('item_data' | own) ~ '.' ~ attribute.name) %}
             {% endif %}
             {% endif %}
             {% endfor %}
             {% if ns.end_name_one %}
             {% for x in ns.end_name_one -%}
-            {%- set has_fk = (fkeys.get(x[3], [''])[0] == class.name) -%}
+            {%- set has_fk = (fkeys.get(x[3]) == [class.name, x[2]]) -%}
             {% if has_fk %}
-            {% do ns_bulk_args.args.append(x[2] ~ '_id=item_data.' ~ x[2]) %}
+            {% do ns_bulk_args.args.append(x[2] ~ '_id=' ~ ('item_data' | own) ~ '.' ~ x[2]) %}
             {% endif -%}
             {% endfor %}
             {% endif %}
+            {% for x in ns.one_to_many if x[4] and x[0] == class.name %}
+            {% do ns_bulk_args.args.append(x[1] ~ '_id=' ~ ('item_data' | own) ~ '.' ~ x[1]) %}
+            {% endfor %}
             {# Include parent FKs for inherited classes #}
             {% for parent in all_parents %}
             {% for association in parent.associations|sort(attribute='name') %}
@@ -799,8 +1008,10 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
                     {% set plns = namespace(end1=None, end2=None) %}
                     {% set ends_list = association.ends | sort(attribute='name') | list %}
                     {% if ends_list[0].type.name == ends_list[1].type.name %}
-                        {% set plns.end1 = ends_list[1] %}
-                        {% set plns.end2 = ends_list[0] %}
+                        {# Self-association: the far end here is the one that names the foreign key #}
+                        {% set key_first = fkeys.get(association.name, ['', ''])[1] != ends_list[1].name %}
+                        {% set plns.end1 = ends_list[1] if key_first else ends_list[0] %}
+                        {% set plns.end2 = ends_list[0] if key_first else ends_list[1] %}
                     {% else %}
                         {% for end in association.ends|sort(attribute='name') %}
                             {% set plns.end1 = end if end.type.name == parent.name else plns.end1 %}
@@ -808,29 +1019,34 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
                         {% endfor %}
                     {% endif %}
                     {%- if plns.end1.multiplicity.max == 1 and plns.end2.multiplicity.max == 1 -%}
-                        {%- set parent_has_fk = (fkeys.get(association.name, [''])[0] == parent.name and association.name not in assoc_by_association) -%}
+                        {%- set parent_has_fk = (association.name not in assoc_by_association and create_schema_accepts_end(plns.end2, fkeys)) -%}
                         {% if parent_has_fk %}
-            {% do ns_bulk_args.args.append(plns.end2.name ~ '_id=item_data.' ~ plns.end2.name) %}
+            {% do ns_bulk_args.args.append(plns.end2.name ~ '_id=' ~ ('item_data' | own) ~ '.' ~ plns.end2.name) %}
                         {% endif -%}
                     {%- elif plns.end1.multiplicity.max > 1 and plns.end2.multiplicity.max == 1 -%}
-                        {%- set parent_has_fk = (fkeys.get(association.name, [''])[0] == parent.name and association.name not in assoc_by_association) -%}
+                        {%- set parent_has_fk = (association.name not in assoc_by_association and create_schema_accepts_end(plns.end2, fkeys)) -%}
                         {% if parent_has_fk %}
-            {% do ns_bulk_args.args.append(plns.end2.name ~ '_id=item_data.' ~ plns.end2.name) %}
+            {% do ns_bulk_args.args.append(plns.end2.name ~ '_id=' ~ ('item_data' | own) ~ '.' ~ plns.end2.name) %}
                         {% endif -%}
                     {%- endif -%}
                 {% endif %}
             {% endfor %}
             {% endfor %}
             db_{{ class.name | lower}} = {{ class.name }}(
-                {% for arg in ns_bulk_args.args %}
+                {% for arg in ns_bulk_args.args | unique(case_sensitive=true) %}
                 {{ arg }}{% if not loop.last %},{% endif %}
                 {% endfor %}
             )
             database.add(db_{{ class.name | lower}})
             database.flush()  # Get ID without committing
             created_items.append(db_{{ class.name | lower}}.{{ pk }})
-        except Exception as e:
+        except ValueError as e:
             errors.append({"index": idx, "error": str(e)})
+        except IntegrityError as e:
+            # The driver's text goes to the log; a failed flush ends the session's work.
+            logger.error("Bulk creation of {{ class.name }} failed at item %s: %s", idx, e)
+            errors.append({"index": idx, "error": integrity_error_detail(e)})
+            break
 
     if errors:
         database.rollback()
@@ -842,10 +1058,11 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
         "created_ids": created_items,
         "message": f"Successfully created {len(created_items)} {{ class.name }} entities"
     }
+{% endif %}
 
 
 @router.delete("/{{ class.name | lower}}/bulk/", response_model=None, tags=["{{ class.name }}"])
-async def bulk_delete_{{ class.name | lower}}(ids: list[{{ pk_types.get(class.name, 'int') }}], database: Session = Depends(get_db)) -> dict:
+async def bulk_delete_{{ class.name | lower}}(ids: list[{{ pk_types.get(class.name, 'int') }}]{{ kind_argument }}, database: Session = Depends(get_db)) -> dict:
     """Delete multiple {{ class.name }} entities at once"""
     {% if ns.lower_bound_guards %}
     # Aggregate deletion must account for every related lower bound. Until it
@@ -857,8 +1074,11 @@ async def bulk_delete_{{ class.name | lower}}(ids: list[{{ pk_types.get(class.na
     not_found = []
 
     for item_id in ids:
-        db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == item_id).first()
+        db_{{ class.name | lower}} = {{ own_record('item_id') }}
         if db_{{ class.name | lower}}:
+            conflict = {{ class.name | lower}}_delete_conflict(db_{{ class.name | lower}})
+            if conflict:
+                raise HTTPException(status_code=409, detail="Cannot delete {{ class.name }} " + str(item_id) + ": " + conflict)
             database.delete(db_{{ class.name | lower}})
             deleted_count += 1
         else:
@@ -875,10 +1095,27 @@ async def bulk_delete_{{ class.name | lower}}(ids: list[{{ pk_types.get(class.na
 
 {% if class.is_read_only == False %}
 {% if "PUT" in http_methods %}
+{% if put_password_fields %}
+class {{ class.name }}Update({{ class.name }}Create):
+    """The PUT body. Unlike {{ class.name }}Create, a password field may be left out, and the value it
+    holds is ignored: a stored password (hash) is never replaced by the generic update."""
+{% for name in put_password_fields %}
+    {{ name }}: Any = None
+{% endfor %}
+
+    @field_validator({% for name in put_password_fields %}'{{ name }}'{{ ", " if not loop.last }}{% endfor %}, mode='wrap')
+    @classmethod
+    def ignore_password(cls, value, handler):
+        return None
+
+
+{% endif %}
+{% set put_body = class.name ~ ('Update' if put_password_fields else 'Create') %}
 {% if is_assoc_class %}
 {% set ac_ends = assoc_classes[class.name].ends %}
-@router.put("/{{ class.name | lower }}/{% raw %}{{% endraw %}{{ ac_ends[0].name }}_id{{ int_segment(ac_ends[0]) }}{% raw %}}{% endraw %}/{% raw %}{{% endraw %}{{ ac_ends[1].name }}_id{{ int_segment(ac_ends[1]) }}{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }}"])
-async def update_{{ class.name | lower }}({{ ac_ends[0].name }}_id: {{ pk_types.get(ac_ends[0].type_name, 'int') }}, {{ ac_ends[1].name }}_id: {{ pk_types.get(ac_ends[1].type_name, 'int') }}, {{ class.name | lower }}_data: {{ class.name }}Create, database: Session = Depends(get_db)) -> {{ class.name }}:
+{% set ac_params = path_parameters(ac_ends[0].name ~ '_id', ac_ends[1].name ~ '_id') %}
+@router.put("/{{ class.name | lower }}/{{ path_segment(ac_params[0], int_segment(ac_ends[0])) }}/{{ path_segment(ac_params[1], int_segment(ac_ends[1])) }}/", response_model=None, tags=["{{ class.name }}"])
+async def update_{{ class.name | lower }}({{ path_argument(ac_ends[0].name ~ '_id', ac_params[0], pk_types.get(ac_ends[0].type_name, 'int')) }}, {{ path_argument(ac_ends[1].name ~ '_id', ac_params[1], pk_types.get(ac_ends[1].type_name, 'int')) }}, {{ class.name | lower }}_data: {{ put_body }}, database: Session = Depends(get_db)) -> {{ class.name }}:
     """Update the attributes of the {{ class.name }} link identified by both foreign keys"""
     db_{{ class.name | lower }} = database.query({{ class.name }}).filter(
         ({{ class.name }}.{{ ac_ends[0].name }}_id == {{ ac_ends[0].name }}_id) &
@@ -887,16 +1124,16 @@ async def update_{{ class.name | lower }}({{ ac_ends[0].name }}_id: {{ pk_types.
     if db_{{ class.name | lower }} is None:
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
 
-    {% for attribute in assoc_classes[class.name].attributes|sort(attribute='name') if not attribute.is_id %}
-    setattr(db_{{ class.name | lower }}, '{{ attribute.name }}', {{ class.name | lower }}_data.{{ attribute.name }}{% if attribute.is_enum %}.name{% endif %})
+    {% for attribute in assoc_classes[class.name].attributes|sort(attribute='name') if not attribute.is_id and attribute.name not in put_password_fields %}
+    setattr(db_{{ class.name | lower }}, '{{ attribute.name | orm }}', {% if attribute.is_enum %}{{ _enum_name(class.name | lower ~ '_data.' ~ attribute.name, attribute) }}{% else %}{{ class.name | lower }}_data.{{ attribute.name }}{% endif %})
     {% endfor %}
     database.commit()
     database.refresh(db_{{ class.name | lower }})
     return db_{{ class.name | lower }}
 {% else %}
-@router.put("/{{ class.name | lower }}/{% raw %}{{% endraw %}{{ class.name | lower }}_id{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }}"])
-async def update_{{ class.name | lower }}({{ class.name | lower }}_id: {{ pk_types.get(class.name, 'int') }}, {{ class.name | lower }}_data: {{ class.name }}Create, database: Session = Depends(get_db)) -> {{ class.name }}:
-    db_{{ class.name | lower }} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower }}_id).first()
+@router.put("/{{ class.name | lower }}/{{ own_path }}/", response_model=None, tags=["{{ class.name }}"])
+async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lower }}_data: {{ put_body }}{{ kind_argument }}, database: Session = Depends(get_db)) -> {{ class.name }}:
+    db_{{ class.name | lower }} = {{ own_record(own_id) }}
     if db_{{ class.name | lower }} is None:
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
 
@@ -910,24 +1147,25 @@ async def update_{{ class.name | lower }}({{ class.name | lower }}_id: {{ pk_typ
        for why (not `.value`, even though every literal's value equals its name). #}
     {% for parent in all_parents %}
     {% for attribute in parent.attributes|sort(attribute='name') %}
-    {% if attribute.name != pk and _client_supplied(attribute) | trim == 'True' %}
-    setattr(db_{{ class.name | lower }}, '{{ attribute.name }}', {{ class.name | lower }}_data.{{ attribute.name }}{% if attribute.type.__class__.__name__ == 'Enumeration' %}.name{% endif %})
+    {% if (attribute.name | orm) not in (pk, parent.name | pk) and _client_supplied(attribute) | trim == 'True' and attribute.name not in put_password_fields %}
+    setattr(db_{{ class.name | lower }}, '{{ attribute.name | orm }}', {% if attribute.type.__class__.__name__ == 'Enumeration' %}{{ _enum_name(class.name | lower ~ '_data.' ~ attribute.name, attribute) }}{% else %}{{ class.name | lower }}_data.{{ attribute.name }}{% endif %})
     {% endif %}
     {% endfor %}
     {% endfor %}
     {% for attribute in class.attributes|sort(attribute='name') %}
-    {% if attribute.name != pk and _client_supplied(attribute) | trim == 'True' %}
-    setattr(db_{{ class.name | lower }}, '{{ attribute.name }}', {{ class.name | lower }}_data.{{ attribute.name }}{% if attribute.type.__class__.__name__ == 'Enumeration' %}.name{% endif %})
+    {% if (attribute.name | orm) != pk and _client_supplied(attribute) | trim == 'True' and attribute.name not in put_password_fields %}
+    setattr(db_{{ class.name | lower }}, '{{ attribute.name | orm }}', {% if attribute.type.__class__.__name__ == 'Enumeration' %}{{ _enum_name(class.name | lower ~ '_data.' ~ attribute.name, attribute) }}{% else %}{{ class.name | lower }}_data.{{ attribute.name }}{% endif %})
     {% endif %}
     {% endfor %}
     {# Update foreign key relationships -#}
     {% if ns.end_name_one %}
     {% for x in ns.end_name_one -%}
-    {%- set has_fk = (fkeys.get(x[3], [''])[0] == class.name) -%}
+    {# The column of an inherited association is in the parent's table -#}
+    {%- set has_fk = (fkeys[x[3]][1] == x[2]) -%}
     {% if has_fk %}
     if {{ class.name | lower}}_data.{{x[2]}} is not None:
-        db_{{x[2]}} = database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }} == {{ class.name | lower}}_data.{{x[2]}}).first()
-        if not db_{{x[2]}}:
+        related_{{x[2]}} = database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }} == {{ class.name | lower}}_data.{{x[2]}}).first()
+        if not related_{{x[2]}}:
             raise HTTPException(status_code=400, detail="{{x[0]}} not found")
         setattr(db_{{ class.name | lower }}, '{{x[2]}}_id', {{ class.name | lower }}_data.{{x[2]}})
     {% if x[1] == 0 %}
@@ -938,7 +1176,7 @@ async def update_{{ class.name | lower }}({{ class.name | lower }}_id: {{ pk_typ
     {% endfor -%}
     {% endif %}
     {# Self-association: the N:1 end of a 1:N is a FK column on this class -#}
-    {% for x in ns.one_to_many if x[0] == class.name %}
+    {% for x in ns.one_to_many if x[4] %}
     if {{ class.name | lower}}_data.{{x[1]}} is not None:
         if not database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }} == {{ class.name | lower}}_data.{{x[1]}}).first():
             raise HTTPException(status_code=400, detail="{{x[0]}} not found")
@@ -948,37 +1186,62 @@ async def update_{{ class.name | lower }}({{ class.name | lower }}_id: {{ pk_typ
     {% if ns.one_to_many %}
     {% for x in ns.one_to_many %}
     {# x[0] = related class, x[1] = foreign key field name, x[2] = relationship name #}
+    {% set related_var = 'related_' ~ x[0] | lower %}
     if {{ class.name | lower }}_data.{{x[2]}} is not None:
         {# Diff the current members against the requested ones instead of nulling
            every FK first: with a mandatory end ({{x[1]}}, min {{x[3]}}) that null-out
            violated NOT NULL even when the same entities were re-selected. #}
         requested_{{x[2]}} = set({{ class.name | lower }}_data.{{x[2]}})
         current_{{x[2]}} = {
-            getattr(item, '{{ x[0] | pk }}')
-            for item in database.query({{x[0]}}).filter({{x[0]}}.{{x[1]}}_id == db_{{ class.name | lower }}.{{ pk }}).all()
+            getattr(item, '{{ x[0] | pk }}'): item
+            for item in database.query({{x[0]}}).filter({{x[0]}}.{{x[1]}}_id == db_{{ class.name | lower }}.{{ link_keys[x[2]] }}).all()
         }
-        {{x[2]}}_to_detach = current_{{x[2]}} - requested_{{x[2]}}
+        {{x[2]}}_to_detach = current_{{x[2]}}.keys() - requested_{{x[2]}}
         {% if x[3] > 0 %}
         if {{x[2]}}_to_detach:
-            raise HTTPException(status_code=409, detail="{{x[0]}} " + ", ".join(str(item) for item in sorted({{x[2]}}_to_detach)) + " requires a {{x[1]}}: reassign it instead of removing it")
+            raise HTTPException(status_code=409, detail="{{x[0]}} " + ", ".join(str(item) for item in sorted({{x[2]}}_to_detach)) + " requires a {{ x[1] | model_name }}: reassign it instead of removing it")
         {% else %}
         if {{x[2]}}_to_detach:
             database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }}.in_({{x[2]}}_to_detach)).update(
                 {{"{"}}{{x[0]}}.{{x[1]}}_id: None{{"}"}}, synchronize_session=False
             )
+            # Also set on each record, which runs its before_update listeners
+            for {{ related_var }}_id in {{x[2]}}_to_detach:
+                current_{{x[2]}}[{{ related_var }}_id].{{x[1]}}_id = None
         {% endif %}
-        {{x[2]}}_to_attach = requested_{{x[2]}} - current_{{x[2]}}
-        {% set related_var = ('related_' if x[0] == class.name else 'db_') ~ x[0] | lower %}
-        for {{x[0] | lower}}_id in {{x[2]}}_to_attach:
-            {{ related_var }} = database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }} == {{x[0] | lower}}_id).first()
+        {{x[2]}}_to_attach = requested_{{x[2]}} - current_{{x[2]}}.keys()
+        attached_{{x[2]}} = []
+        for related_{{x[0] | lower}}_id in {{x[2]}}_to_attach:
+            {{ related_var }} = database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }} == related_{{x[0] | lower}}_id).first()
             if not {{ related_var }}:
-                raise HTTPException(status_code=400, detail="{{x[0]}} with id " + str({{x[0] | lower}}_id) + " not found")
+                raise HTTPException(status_code=400, detail="{{x[0]}} with id " + str(related_{{x[0] | lower}}_id) + " not found")
+            attached_{{x[2]}}.append({{ related_var }})
         if {{x[2]}}_to_attach:
             database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }}.in_({{x[2]}}_to_attach)).update(
-                {{"{"}}{{x[0]}}.{{x[1]}}_id: db_{{ class.name | lower }}.{{ pk }}{{"}"}}, synchronize_session=False
+                {{"{"}}{{x[0]}}.{{x[1]}}_id: db_{{ class.name | lower }}.{{ link_keys[x[2]] }}{{"}"}}, synchronize_session=False
             )
+            # Also set on each record, which runs its before_update listeners
+            for {{ related_var }} in attached_{{x[2]}}:
+                {{ related_var }}.{{x[1]}}_id = db_{{ class.name | lower }}.{{ link_keys[x[2]] }}
     {% endfor %}
     {% endif %}
+    {# 1:1 to itself, end without the column. An omitted value leaves the link
+       untouched; a sent one moves it to this entity. -#}
+    {% for x in ns.reverse_one %}
+    if {{ class.name | lower }}_data.{{ x[1] }} is not None:
+        related_{{ x[1] }} = database.query({{ x[2] }}).filter({{ x[2] }}.{{ x[2] | pk }} == {{ class.name | lower }}_data.{{ x[1] }}).first()
+        if not related_{{ x[1] }}:
+            raise HTTPException(status_code=400, detail="{{ x[2] }} not found")
+        detached_{{ x[1] }} = database.query({{ x[2] }}).filter(
+            ({{ x[2] }}.{{ x[0] }}_id == db_{{ class.name | lower }}.{{ link_keys[x[1]] }}) & ({{ x[2] }}.{{ x[2] | pk }} != related_{{ x[1] }}.{{ x[2] | pk }})
+        )
+        {# The key is unique: at most one record holds it, and it lets go before the other takes it #}
+        former_{{ x[1] }} = detached_{{ x[1] }}.first()
+        if former_{{ x[1] }}:
+            detached_{{ x[1] }}.update({{"{"}}{{ x[2] }}.{{ x[0] }}_id: None{{"}"}}, synchronize_session=False)
+            former_{{ x[1] }}.{{ x[0] }}_id = None
+        related_{{ x[1] }}.{{ x[0] }}_id = db_{{ class.name | lower }}.{{ link_keys[x[1]] }}
+    {% endfor %}
     {# Reconcile the association class links -#}
     {% if ns.assoc_links %}
     {% for x in ns.assoc_links %}
@@ -989,12 +1252,12 @@ async def update_{{ class.name | lower }}({{ class.name | lower }}_id: {{ pk_typ
             raise HTTPException(status_code=400, detail="At least {{x[5]}} {{x[1]}}(s) required")
         {% endif %}
         existing_{{x[3]}}_links = {getattr(link_row, '{{x[3]}}_id'): link_row for link_row in database.query({{x[4]}}).filter(
-            {{x[4]}}.{{x[2]}}_id == db_{{ class.name | lower }}.{{ pk }}).all()}
+            {{x[4]}}.{{x[2]}}_id == db_{{ class.name | lower }}.{{ link_keys[x[3]] }}).all()}
         incoming_{{x[3]}}_links = {}
         for link in {% if x[6] > 1 %}{{x[3]}}_payload{% else %}[{{x[3]}}_payload]{% endif %}:
-            {{x[3]}}_target = link_target(link)
-            db_{{x[1]|lower}} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{x[3]}}_target).first()
-            if db_{{x[1]|lower}} is None:
+            {{x[3]}}_target = link_target(link{{ target_type(x) }})
+            related_{{x[1]|lower}} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{x[3]}}_target).first()
+            if related_{{x[1]|lower}} is None:
                 raise HTTPException(status_code=404, detail=f"{{x[1]}} with ID {% raw %}{{% endraw %}{{x[3]}}_target{% raw %}}{% endraw %} not found")
             incoming_{{x[3]}}_links[{{x[3]}}_target] = link
 
@@ -1002,21 +1265,26 @@ async def update_{{ class.name | lower }}({{ class.name | lower }}_id: {{ pk_typ
             if {{x[3]}}_target not in incoming_{{x[3]}}_links:
                 {% if x[7] > 0 %}
                 linked_{{x[3]}} = link_row.{{x[3]}}
-                if linked_{{x[3]}} is not None and len(linked_{{x[3]}}.{{ x[4] | lower }}s) - 1 < {{x[7]}}:
-                    raise HTTPException(status_code=409, detail="{{x[1]}} " + str({{x[3]}}_target) + " requires at least {{x[7]}} {{x[2]}}")
+                if linked_{{x[3]}} is not None and len(linked_{{x[3]}}.{{ x[4] | link_rows }}) - 1 < {{x[7]}}:
+                    raise HTTPException(status_code=409, detail="{{x[1]}} " + str({{x[3]}}_target) + " requires at least {{x[7]}} {{ x[2] | model_name }}")
                 {% endif %}
                 database.delete(link_row)
 
         for {{x[3]}}_target, link in incoming_{{x[3]}}_links.items():
             link_row = existing_{{x[3]}}_links.get({{x[3]}}_target)
             if link_row is None:
+                {% if link_required[x[4]] %}
+                missing = [{{ link_attr_shown(x[4]) }} for name in {{ link_required[x[4]] }} if link_attrs(link, {{ link_required[x[4]] }}).get(name) is None]
+                if missing:
+                    raise HTTPException(status_code=422, detail="{{x[4]}} requires " + ", ".join(missing))
+                {% endif %}
                 database.add({{x[4]}}(
-                    {{x[2]}}_id=db_{{ class.name | lower }}.{{ pk }},
+                    {{x[2]}}_id=db_{{ class.name | lower }}.{{ link_keys[x[3]] }},
                     {{x[3]}}_id={{x[3]}}_target,
-                    **link_attrs(link, {{ link_attr_names(x[4]) }})
+                    **{{ link_record_values(x[4], ('link_attrs' | own) ~ '(' ~ ('link' | own) ~ ', ' ~ link_attr_names(x[4]) ~ ')') }}
                 ))
             else:
-                for link_attr_name, link_attr_value in link_attrs(link, {{ link_attr_names(x[4], include_ids=false) }}).items():
+                for link_attr_name, link_attr_value in {{ link_record_values(x[4], ('link_attrs' | own) ~ '(' ~ ('link' | own) ~ ', ' ~ link_attr_names(x[4], include_ids=false) ~ ')') }}.items():
                     setattr(link_row, link_attr_name, link_attr_value)
     {% endfor %}
     {% endif %}
@@ -1028,47 +1296,52 @@ async def update_{{ class.name | lower }}({{ class.name | lower }}_id: {{ pk_typ
         if len({{ class.name | lower }}_data.{{x[3]}}) < {{x[5]}}:
             raise HTTPException(status_code=400, detail="At least {{x[5]}} {{x[1]}}(s) required")
         {% endif %}
-        existing_{{x[1] | lower}}_ids = [assoc.{{x[3]}} for assoc in database.execute(
-            {{x[4]}}.select().where({{x[4]}}.c.{{x[2]}} == db_{{ class.name | lower }}.{{ pk }}))]
+        existing_{{ mn_var[x[3]] }}_ids = [assoc._mapping["{{x[3]}}"] for assoc in database.execute(
+            {{x[4]}}.select().where({{x[4]}}.c["{{x[2]}}"] == db_{{ class.name | lower }}.{{ link_keys[x[3]] }}))]
 
-        {{x[1]|lower}}s_to_remove = set(existing_{{x[1]|lower}}_ids) - set({{ class.name | lower }}_data.{{x[3]}})
-        for {{x[1]|lower}}_id in {{x[1]|lower}}s_to_remove:
+        {{ mn_var[x[3]] }}s_to_remove = set(existing_{{ mn_var[x[3]] }}_ids) - set({{ class.name | lower }}_data.{{x[3]}})
+        for {{ mn_var[x[3]] }}_id in {{ mn_var[x[3]] }}s_to_remove:
             {% if x[7] > 0 %}
-            db_{{x[1]|lower}} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{x[1]|lower}}_id).first()
-            if db_{{x[1]|lower}} is not None and len(db_{{x[1]|lower}}.{{x[2]}}) - 1 < {{x[7]}}:
-                raise HTTPException(status_code=409, detail="{{x[1]}} " + str({{x[1]|lower}}_id) + " requires at least {{x[7]}} {{x[2]}}")
+            related_{{ mn_name[x[3]] }} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{ mn_var[x[3]] }}_id).first()
+            if related_{{ mn_name[x[3]] }} is not None and len(related_{{ mn_name[x[3]] }}.{{x[2]}}) - 1 < {{x[7]}}:
+                raise HTTPException(status_code=409, detail="{{x[1]}} " + str({{ mn_var[x[3]] }}_id) + " requires at least {{x[7]}} {{ x[2] | model_name }}")
             {% endif %}
             association = {{x[4]}}.delete().where(
-                ({{x[4]}}.c.{{x[2]}} == db_{{ class.name | lower }}.{{ pk }}) & ({{x[4]}}.c.{{x[3]}} == {{x[1]|lower}}_id))
+                ({{x[4]}}.c["{{x[2]}}"] == db_{{ class.name | lower }}.{{ link_keys[x[3]] }}) & ({{x[4]}}.c["{{x[3]}}"] == {{ mn_var[x[3]] }}_id))
             database.execute(association)
 
-        new_{{x[1]|lower}}_ids = set({{ class.name | lower }}_data.{{x[3]}}) - set(existing_{{x[1]|lower}}_ids)
-        for {{x[1]|lower}}_id in new_{{x[1]|lower}}_ids:
-            db_{{x[1]|lower}} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{x[1]|lower}}_id).first()
-            if db_{{x[1]|lower}} is None:
-                raise HTTPException(status_code=404, detail="{{x[1]}} with ID " + str({{x[1]|lower}}_id) + " not found")
-            association = {{x[4]}}.insert().values({{x[3]}}=db_{{x[1]|lower}}.{{ x[1] | pk }}, {{x[2]}}=db_{{ class.name | lower }}.{{ pk }})
+        new_{{ mn_var[x[3]] }}_ids = set({{ class.name | lower }}_data.{{x[3]}}) - set(existing_{{ mn_var[x[3]] }}_ids)
+        for {{ mn_var[x[3]] }}_id in new_{{ mn_var[x[3]] }}_ids:
+            related_{{ mn_name[x[3]] }} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{ mn_var[x[3]] }}_id).first()
+            if related_{{ mn_name[x[3]] }} is None:
+                raise HTTPException(status_code=404, detail="{{x[1]}} with ID " + str({{ mn_var[x[3]] }}_id) + " not found")
+            association = {{x[4]}}.insert().values({{x[3]}}=related_{{ mn_name[x[3]] }}.{{ x[1] | pk }}, {{x[2]}}=db_{{ class.name | lower }}.{{ link_keys[x[3]] }})
             database.execute(association)
     {% endfor %}
     {% endif %}
     database.commit()
     database.refresh(db_{{ class.name | lower }})
+    {% if kind %}
+    with_type(db_{{ class.name | lower}}, "{{ kind }}")
+    {% endif %}
 
-    {% if ns.end_name_multiple or ns.one_to_many or ns.assoc_links %}
+    {# uniform_responses: answer what GET /x/{x_id}/ answers whatever the class's ends;
+       without it the wrapped shape only when there is a to-many end (the historical contract). #}
+    {% if uniform_responses or ns.end_name_multiple or ns.one_to_many or ns.assoc_links %}
     {# Return response with relationship IDs like GET endpoint #}
     {% for x in ns.end_name_multiple %}
-    {{x[1] | lower}}_ids = database.query({{x[4]}}.c.{{x[3]}}).filter({{x[4]}}.c.{{x[2]}} == db_{{ class.name | lower}}.{{ pk }}).all()
+    {{ mn_var[x[3]] }}_ids = database.query({{x[4]}}.c["{{x[3]}}"]).filter({{x[4]}}.c["{{x[2]}}"] == db_{{ class.name | lower}}.{{ link_keys[x[3]] }}).all()
     {% endfor %}
     {% for x in ns.assoc_links %}
-    {{x[3]}}_ids = database.query({{x[4]}}.{{x[3]}}_id).filter({{x[4]}}.{{x[2]}}_id == db_{{ class.name | lower}}.{{ pk }}).all()
+    {{x[3]}}_ids = database.query({{x[4]}}.{{x[3]}}_id).filter({{x[4]}}.{{x[2]}}_id == db_{{ class.name | lower}}.{{ link_keys[x[3]] }}).all()
     {% endfor %}
     {% for x in ns.one_to_many %}
-    {{x[2]}}_ids = database.query({{x[0]}}.{{ x[0] | pk }}).filter({{x[0]}}.{{x[1]}}_id == db_{{ class.name | lower}}.{{ pk }}).all()
+    {{x[2]}}_ids = database.query({{x[0]}}.{{ x[0] | pk }}).filter({{x[0]}}.{{x[1]}}_id == db_{{ class.name | lower}}.{{ link_keys[x[2]] }}).all()
     {% endfor %}
     response_data = {
         "{{class.name | lower}}": db_{{ class.name | lower}},
         {% for x in ns.end_name_multiple %}
-        "{{x[1] | lower}}_ids": [x[0] for x in {{x[1] | lower}}_ids],
+        "{{ mn_name[x[3]] }}_ids": [x[0] for x in {{ mn_var[x[3]] }}_ids],
         {% endfor %}
         {% for x in ns.assoc_links %}
         "{{x[3]}}_ids": [x[0] for x in {{x[3]}}_ids],
@@ -1085,11 +1358,62 @@ async def update_{{ class.name | lower }}({{ class.name | lower }}_id: {{ pk_typ
 {% endif %}
 
 
+{% if not is_assoc_class %}
+def {{ class.name | lower}}_delete_conflict(db_{{ class.name | lower}}, deleting=None, wholes=()):
+    """Why this {{ class.name }} cannot be deleted (None when it can): a related record
+    would be left without a link it requires. Covers the parts deleted with it;
+    ``deleting`` holds every record of the delete, since none of them can block it,
+    and ``wholes`` the records on the way down to this part."""
+    if deleting is None:
+        state = sa_inspect(db_{{ class.name | lower}})
+        deleting = [db_{{ class.name | lower}}] + [item[0] for item in state.mapper.cascade_iterator("delete", state)]
+    {# The ORM cannot express a lower bound on the many side, so it is enforced here,
+       like the "At least N required" check of the create endpoint.
+       g = (other class, this end name, other end name, min, this max, other max, association class or None) #}
+    {% for g in ns.lower_bound_guards %}
+    {% if g[6] %}
+    for link in list(db_{{ class.name | lower}}.{{ g[6] | link_rows }}):
+        related = link.{{ g[2] }}
+        if related is not None and related not in deleting and len(related.{{ g[6] | link_rows }}) - 1 < {{ g[3] }}:
+            return "{{ g[0] }} " + str(getattr(related, '{{ g[0] | pk }}')) + " requires at least {{ g[3] }} {{ g[1] | model_name }}"
+    {% else %}
+    {# The relationship attribute is a collection or a scalar depending on the
+       mapped multiplicity; handle both rather than depend on the ORM's choice #}
+    related_{{ g[2] }} = db_{{ class.name | lower}}.{{ g[2] }}
+    for related in (list(related_{{ g[2] }}) if isinstance(related_{{ g[2] }}, list) else [item for item in [related_{{ g[2] }}] if item is not None]):
+        {% if g[4] > 1 %}
+        remaining = len(related.{{ g[1] }}) - 1
+        {% else %}
+        remaining = 0
+        {% endif %}
+        if related not in deleting and remaining < {{ g[3] }}:
+            return "{{ g[0] }} " + str(getattr(related, '{{ g[0] | pk }}')) + " requires at least {{ g[3] }} {{ g[1] | model_name }}"
+    {% endif %}
+    {% endfor %}
+    {# Composition: the parts are deleted with this entity, so what blocks a part blocks it.
+       Imported here because the routers of a whole and its part can refer to each other. #}
+    {% if ns.parts %}
+    if any(whole is db_{{ class.name | lower}} for whole in wholes):
+        return "{{ class.name }} " + str(getattr(db_{{ class.name | lower}}, '{{ pk }}')) + " is one of its own parts"
+    {% endif %}
+    {% for part in ns.parts %}
+    from routers.{{ part[0] | router_module }} import {{ part[0] | lower }}_delete_conflict
+    parts_{{ part[1] }} = db_{{ class.name | lower}}.{{ part[1] }}
+    for part in (list(parts_{{ part[1] }}) if isinstance(parts_{{ part[1] }}, list) else [item for item in [parts_{{ part[1] }}] if item is not None]):
+        conflict = {{ part[0] | lower }}_delete_conflict(part, deleting, wholes + (db_{{ class.name | lower}},))
+        if conflict:
+            return "{{ part[0] }} " + str(getattr(part, '{{ part[0] | pk }}')) + " would be deleted with it, and " + conflict
+    {% endfor %}
+    return None
+{% endif %}
+
+
 {% if "DELETE" in http_methods %}
 {% if is_assoc_class %}
 {% set ac_ends = assoc_classes[class.name].ends %}
-@router.delete("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ ac_ends[0].name }}_id{{ int_segment(ac_ends[0]) }}{% raw %}}{% endraw %}/{% raw %}{{% endraw %}{{ ac_ends[1].name }}_id{{ int_segment(ac_ends[1]) }}{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }}"])
-async def delete_{{ class.name | lower}}({{ ac_ends[0].name }}_id: {{ pk_types.get(ac_ends[0].type_name, 'int') }}, {{ ac_ends[1].name }}_id: {{ pk_types.get(ac_ends[1].type_name, 'int') }}, database: Session = Depends(get_db)):
+{% set ac_params = path_parameters(ac_ends[0].name ~ '_id', ac_ends[1].name ~ '_id') %}
+@router.delete("/{{ class.name | lower}}/{{ path_segment(ac_params[0], int_segment(ac_ends[0])) }}/{{ path_segment(ac_params[1], int_segment(ac_ends[1])) }}/", response_model=None, tags=["{{ class.name }}"])
+async def delete_{{ class.name | lower}}({{ path_argument(ac_ends[0].name ~ '_id', ac_params[0], pk_types.get(ac_ends[0].type_name, 'int')) }}, {{ path_argument(ac_ends[1].name ~ '_id', ac_params[1], pk_types.get(ac_ends[1].type_name, 'int')) }}, database: Session = Depends(get_db)):
     """Delete the {{ class.name }} link identified by both foreign keys"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter(
         ({{ class.name }}.{{ ac_ends[0].name }}_id == {{ ac_ends[0].name }}_id) &
@@ -1102,8 +1426,8 @@ async def delete_{{ class.name | lower}}({{ ac_ends[0].name }}_id: {{ pk_types.g
     {% for other in class.association.ends|sort(attribute='name') if other != end %}
     {% if other.multiplicity.min > 0 %}
     linked_{{ end.name }} = db_{{ class.name | lower}}.{{ end.name }}
-    if linked_{{ end.name }} is not None and len(linked_{{ end.name }}.{{ class.name | lower }}s) - 1 < {{ other.multiplicity.min }}:
-        raise HTTPException(status_code=409, detail="Cannot delete this {{ class.name }}: {{ end.type.name }} " + str(getattr(linked_{{ end.name }}, '{{ end.type.name | pk }}')) + " requires at least {{ other.multiplicity.min }} {{ other.name }}")
+    if linked_{{ end.name }} is not None and len(linked_{{ end.name }}.{{ class.name | link_rows }}) - 1 < {{ other.multiplicity.min }}:
+        raise HTTPException(status_code=409, detail="Cannot delete this {{ class.name }}: {{ end.type.name }} " + str(getattr(linked_{{ end.name }}, '{{ end.type.name | pk }}')) + " requires at least {{ other.multiplicity.min }} {{ other.name | model_name }}")
     {% endif %}
     {% endfor %}
     {% endfor %}
@@ -1117,36 +1441,14 @@ async def delete_{{ class.name | lower}}({{ ac_ends[0].name }}_id: {{ pk_types.g
     database.commit()
     return deleted_{{ class.name | lower}}
 {% else %}
-@router.delete("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ class.name | lower}}_id{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }}"])
-async def delete_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types.get(class.name, 'int') }}, database: Session = Depends(get_db)):
-    db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
+@router.delete("/{{ class.name | lower}}/{{ own_path }}/", response_model=None, tags=["{{ class.name }}"])
+async def delete_{{ class.name | lower}}({{ own_argument }}{{ kind_argument }}, database: Session = Depends(get_db)):
+    db_{{ class.name | lower}} = {{ own_record(own_id) }}
     if db_{{ class.name | lower}} is None:
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
-    {# Lower-bound guards: refuse the delete when a related entity would be left
-       with fewer instances of this class than its multiplicity requires. The ORM
-       cannot express a lower bound on the many side, so it is enforced here, like
-       the "At least N required" check of the create endpoint.
-       g = (other class, this end name, other end name, min, this max, other max, association class or None) #}
-    {% for g in ns.lower_bound_guards %}
-    {% if g[6] %}
-    for link in list(db_{{ class.name | lower}}.{{ g[6] | lower }}s):
-        related = link.{{ g[2] }}
-        if related is not None and len(related.{{ g[6] | lower }}s) - 1 < {{ g[3] }}:
-            raise HTTPException(status_code=409, detail="Cannot delete {{ class.name }} " + str({{ class.name | lower}}_id) + ": {{ g[0] }} " + str(getattr(related, '{{ g[0] | pk }}')) + " requires at least {{ g[3] }} {{ g[1] }}")
-    {% else %}
-    {# The relationship attribute is a collection or a scalar depending on the
-       mapped multiplicity; handle both rather than depend on the ORM's choice #}
-    related_{{ g[2] }} = db_{{ class.name | lower}}.{{ g[2] }}
-    for related in (list(related_{{ g[2] }}) if isinstance(related_{{ g[2] }}, list) else [item for item in [related_{{ g[2] }}] if item is not None]):
-        {% if g[4] > 1 %}
-        remaining = len(related.{{ g[1] }}) - 1
-        {% else %}
-        remaining = 0
-        {% endif %}
-        if remaining < {{ g[3] }}:
-            raise HTTPException(status_code=409, detail="Cannot delete {{ class.name }} " + str({{ class.name | lower}}_id) + ": {{ g[0] }} " + str(getattr(related, '{{ g[0] | pk }}')) + " requires at least {{ g[3] }} {{ g[1] }}")
-    {% endif %}
-    {% endfor %}
+    conflict = {{ class.name | lower}}_delete_conflict(db_{{ class.name | lower}})
+    if conflict:
+        raise HTTPException(status_code=409, detail="Cannot delete {{ class.name }} " + str({{ class.name | lower}}_id) + ": " + conflict)
     # Snapshot the columns before deleting: cascading the association-class
     # links loads relationship collections whose back-references would make
     # the JSON encoder recurse endlessly on the live object.
@@ -1154,6 +1456,9 @@ async def delete_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types
         attr.key: getattr(db_{{ class.name | lower}}, attr.key)
         for attr in db_{{ class.name | lower}}.__mapper__.column_attrs
     }
+    {% if kind %}
+    deleted_{{ class.name | lower}}["{{ kind }}"] = record_type(db_{{ class.name | lower}}, "{{ kind }}")
+    {% endif %}
     database.delete(db_{{ class.name | lower}})
     database.commit()
     return deleted_{{ class.name | lower}}
@@ -1165,37 +1470,39 @@ async def delete_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types
 {% for x in ns.end_name_multiple %}
 {# Handle self-referential relationships by using different parameter names #}
 {% set related_param_name = 'related_' ~ x[1]|lower ~ '_id' if class.name|lower == x[1]|lower else x[1]|lower ~ '_id' %}
-{% set related_path_param = 'related_' ~ x[1]|lower ~ '_id' if class.name|lower == x[1]|lower else x[1]|lower ~ '_id' %}
-@router.post("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ class.name | lower}}_id{% raw %}}{% endraw %}/{{x[3]}}/{% raw %}{{% endraw %}{{ related_path_param }}{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }} Relationships"])
-async def add_{{x[3]}}_to_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types.get(class.name, 'int') }}, {{ related_param_name }}: {{ pk_types.get(x[1], 'int') }}, database: Session = Depends(get_db)):
+{% set related_param = path_parameters(own_id, related_param_name)[1] %}
+{% set related_path = path_segment(related_param) %}
+{% set related_argument = path_argument(related_param_name, related_param, pk_types.get(x[1], 'int')) %}
+@router.post("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/{{ related_path }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+async def add_{{x[3]}}_to_{{ class.name | lower}}({{ own_argument }}, {{ related_argument }}, database: Session = Depends(get_db)):
     """Add a {{x[1]}} to this {{ class.name }}'s {{x[3]}} relationship"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
     if db_{{ class.name | lower}} is None:
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
 
-    db_{{x[1]|lower}} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{ related_param_name }}).first()
-    if db_{{x[1]|lower}} is None:
+    related_{{ mn_name[x[3]] }} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{ related_param_name }}).first()
+    if related_{{ mn_name[x[3]] }} is None:
         raise HTTPException(status_code=404, detail="{{x[1]}} not found")
 
     # Check if relationship already exists
     existing = database.query({{x[4]}}).filter(
-        ({{x[4]}}.c.{{x[2]}} == {{ class.name | lower}}_id) &
-        ({{x[4]}}.c.{{x[3]}} == {{ related_param_name }})
+        ({{x[4]}}.c["{{x[2]}}"] == {{ link_value(x[3]) }}) &
+        ({{x[4]}}.c["{{x[3]}}"] == {{ related_param_name }})
     ).first()
 
     if existing:
         raise HTTPException(status_code=400, detail="Relationship already exists")
 
     # Create the association
-    association = {{x[4]}}.insert().values({{x[2]}}={{ class.name | lower}}_id, {{x[3]}}={{ related_param_name }})
+    association = {{x[4]}}.insert().values({{x[2]}}={{ link_value(x[3]) }}, {{x[3]}}={{ related_param_name }})
     database.execute(association)
     database.commit()
 
-    return {"message": "{{x[1]}} added to {{x[3]}} successfully"}
+    return {"message": "{{x[1]}} added to {{ x[3] | model_name }} successfully"}
 
 
-@router.delete("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ class.name | lower}}_id{% raw %}}{% endraw %}/{{x[3]}}/{% raw %}{{% endraw %}{{ related_path_param }}{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }} Relationships"])
-async def remove_{{x[3]}}_from_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types.get(class.name, 'int') }}, {{ related_param_name }}: {{ pk_types.get(x[1], 'int') }}, database: Session = Depends(get_db)):
+@router.delete("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/{{ related_path }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+async def remove_{{x[3]}}_from_{{ class.name | lower}}({{ own_argument }}, {{ related_argument }}, database: Session = Depends(get_db)):
     """Remove a {{x[1]}} from this {{ class.name }}'s {{x[3]}} relationship"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
     if db_{{ class.name | lower}} is None:
@@ -1203,8 +1510,8 @@ async def remove_{{x[3]}}_from_{{ class.name | lower}}({{ class.name | lower}}_i
 
     # Check if relationship exists
     existing = database.query({{x[4]}}).filter(
-        ({{x[4]}}.c.{{x[2]}} == {{ class.name | lower}}_id) &
-        ({{x[4]}}.c.{{x[3]}} == {{ related_param_name }})
+        ({{x[4]}}.c["{{x[2]}}"] == {{ link_value(x[3]) }}) &
+        ({{x[4]}}.c["{{x[3]}}"] == {{ related_param_name }})
     ).first()
 
     if not existing:
@@ -1213,39 +1520,39 @@ async def remove_{{x[3]}}_from_{{ class.name | lower}}({{ class.name | lower}}_i
     {# Lower-bound guards on both sides of the link #}
     {% if x[5] > 0 %}
     if len(db_{{ class.name | lower}}.{{x[3]}}) - 1 < {{x[5]}}:
-        raise HTTPException(status_code=409, detail="{{ class.name }} " + str({{ class.name | lower}}_id) + " requires at least {{x[5]}} {{x[3]}}")
+        raise HTTPException(status_code=409, detail="{{ class.name }} " + str({{ class.name | lower}}_id) + " requires at least {{x[5]}} {{ x[3] | model_name }}")
     {% endif %}
     {% if x[7] > 0 %}
-    db_{{x[1]|lower}} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{ related_param_name }}).first()
-    if db_{{x[1]|lower}} is not None and len(db_{{x[1]|lower}}.{{x[2]}}) - 1 < {{x[7]}}:
-        raise HTTPException(status_code=409, detail="{{x[1]}} " + str({{ related_param_name }}) + " requires at least {{x[7]}} {{x[2]}}")
+    related_{{ mn_name[x[3]] }} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{ related_param_name }}).first()
+    if related_{{ mn_name[x[3]] }} is not None and len(related_{{ mn_name[x[3]] }}.{{x[2]}}) - 1 < {{x[7]}}:
+        raise HTTPException(status_code=409, detail="{{x[1]}} " + str({{ related_param_name }}) + " requires at least {{x[7]}} {{ x[2] | model_name }}")
     {% endif %}
 
     # Delete the association
     association = {{x[4]}}.delete().where(
-        ({{x[4]}}.c.{{x[2]}} == {{ class.name | lower}}_id) &
-        ({{x[4]}}.c.{{x[3]}} == {{ related_param_name }})
+        ({{x[4]}}.c["{{x[2]}}"] == {{ link_value(x[3]) }}) &
+        ({{x[4]}}.c["{{x[3]}}"] == {{ related_param_name }})
     )
     database.execute(association)
     database.commit()
 
-    return {"message": "{{x[1]}} removed from {{x[3]}} successfully"}
+    return {"message": "{{x[1]}} removed from {{ x[3] | model_name }} successfully"}
 
 
-@router.get("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ class.name | lower}}_id{% raw %}}{% endraw %}/{{x[3]}}/", response_model=None, tags=["{{ class.name }} Relationships"])
-async def get_{{x[3]}}_of_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types.get(class.name, 'int') }}, database: Session = Depends(get_db)):
+@router.get("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+async def get_{{x[3]}}_of_{{ class.name | lower}}({{ own_argument }}, database: Session = Depends(get_db)):
     """Get all {{x[1]}} entities related to this {{ class.name }} through {{x[3]}}"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
     if db_{{ class.name | lower}} is None:
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
 
-    {{x[1]|lower}}_ids = database.query({{x[4]}}.c.{{x[3]}}).filter({{x[4]}}.c.{{x[2]}} == {{ class.name | lower}}_id).all()
-    {{x[1]|lower}}_list = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }}.in_([id[0] for id in {{x[1]|lower}}_ids])).all()
+    {{ mn_var[x[3]] }}_ids = database.query({{x[4]}}.c["{{x[3]}}"]).filter({{x[4]}}.c["{{x[2]}}"] == {{ link_value(x[3]) }}).all()
+    {{ mn_var[x[3]] }}_list = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }}.in_([id[0] for id in {{ mn_var[x[3]] }}_ids])).all()
 
     return {
         "{{ class.name | lower}}_id": {{ class.name | lower}}_id,
-        "{{x[3]}}_count": len({{x[1]|lower}}_list),
-        "{{x[3]}}": {{x[1]|lower}}_list
+        "{{x[3]}}_count": len({{ mn_var[x[3]] }}_list),
+        "{{x[3]}}": {{ mn_var[x[3]] }}_list
     }
 
 {% endfor %}
@@ -1255,8 +1562,11 @@ async def get_{{x[3]}}_of_{{ class.name | lower}}({{ class.name | lower}}_id: {{
 {% for x in ns.assoc_links %}
 {# Handle self-referential relationships by using different parameter names #}
 {% set related_param_name = 'related_' ~ x[1]|lower ~ '_id' if class.name|lower == x[1]|lower else x[1]|lower ~ '_id' %}
-@router.post("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ class.name | lower}}_id{% raw %}}{% endraw %}/{{x[3]}}/{% raw %}{{% endraw %}{{ related_param_name }}{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }} Relationships"])
-async def add_{{x[3]}}_to_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types.get(class.name, 'int') }}, {{ related_param_name }}: {{ pk_types.get(x[1], 'int') }}, link: dict = Body(default=None), database: Session = Depends(get_db)):
+{% set related_param = path_parameters(own_id, related_param_name)[1] %}
+{% set related_path = path_segment(related_param) %}
+{% set related_argument = path_argument(related_param_name, related_param, pk_types.get(x[1], 'int')) %}
+@router.post("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/{{ related_path }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+async def add_{{x[3]}}_to_{{ class.name | lower}}({{ own_argument }}, {{ related_argument }}, link: dict = Body(default=None), database: Session = Depends(get_db)):
     """Add a {{x[1]}} to this {{ class.name }}'s {{x[3]}} relationship.
 
     The request body carries the {{x[4]}} attributes ({% for attribute in assoc_classes[x[4]].attributes|sort(attribute='name') %}{{ attribute.name }}{% if not loop.last %}, {% endif %}{% endfor %}).
@@ -1266,32 +1576,45 @@ async def add_{{x[3]}}_to_{{ class.name | lower}}({{ class.name | lower}}_id: {{
     if db_{{ class.name | lower}} is None:
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
 
-    db_{{x[1]|lower}} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{ related_param_name }}).first()
-    if db_{{x[1]|lower}} is None:
+    related_{{x[1]|lower}} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{ related_param_name }}).first()
+    if related_{{x[1]|lower}} is None:
         raise HTTPException(status_code=404, detail="{{x[1]}} not found")
 
+    {% set fields = {} %}
+    {% for attribute in assoc_classes[x[4]].attributes if (attribute.name | model_name) != attribute.name %}
+    {% do fields.update({attribute.name | model_name: attribute.name}) %}
+    {% endfor %}
+    {% if fields %}
+    # The body carries the model's names
+    link = {{ '{' }}{{ fields }}.get(name, name): value for name, value in (link or {}).items(){{ '}' }}
+    {% endif %}
     # Check if relationship already exists
     existing = database.query({{x[4]}}).filter(
-        ({{x[4]}}.{{x[2]}}_id == {{ class.name | lower}}_id) &
+        ({{x[4]}}.{{x[2]}}_id == {{ link_value(x[3]) }}) &
         ({{x[4]}}.{{x[3]}}_id == {{ related_param_name }})
     ).first()
 
     if existing:
         raise HTTPException(status_code=400, detail="Relationship already exists")
+    {% if link_required[x[4]] %}
+    missing = [{{ link_attr_shown(x[4]) }} for name in {{ link_required[x[4]] }} if link_attrs(link, {{ link_required[x[4]] }}).get(name) is None]
+    if missing:
+        raise HTTPException(status_code=422, detail="{{x[4]}} requires " + ", ".join(missing))
+    {% endif %}
 
     # Create the association class row
     database.add({{x[4]}}(
-        {{x[2]}}_id={{ class.name | lower}}_id,
+        {{x[2]}}_id={{ link_value(x[3]) }},
         {{x[3]}}_id={{ related_param_name }},
-        **link_attrs(link, {{ link_attr_names(x[4]) }})
+        **{{ link_record_values(x[4], ('link_body_attrs' | own) ~ '(' ~ ('link' | own) ~ ', ' ~ link_attr_names(x[4]) ~ ', ' ~ x[4] ~ 'LinkCreate, ' ~ related_param_name ~ ')') }}
     ))
     database.commit()
 
-    return {"message": "{{x[1]}} added to {{x[3]}} successfully"}
+    return {"message": "{{x[1]}} added to {{ x[3] | model_name }} successfully"}
 
 
-@router.delete("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ class.name | lower}}_id{% raw %}}{% endraw %}/{{x[3]}}/{% raw %}{{% endraw %}{{ related_param_name }}{% raw %}}{% endraw %}/", response_model=None, tags=["{{ class.name }} Relationships"])
-async def remove_{{x[3]}}_from_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types.get(class.name, 'int') }}, {{ related_param_name }}: {{ pk_types.get(x[1], 'int') }}, database: Session = Depends(get_db)):
+@router.delete("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/{{ related_path }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+async def remove_{{x[3]}}_from_{{ class.name | lower}}({{ own_argument }}, {{ related_argument }}, database: Session = Depends(get_db)):
     """Remove a {{x[1]}} from this {{ class.name }}'s {{x[3]}} relationship"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
     if db_{{ class.name | lower}} is None:
@@ -1299,7 +1622,7 @@ async def remove_{{x[3]}}_from_{{ class.name | lower}}({{ class.name | lower}}_i
 
     # Check if relationship exists
     existing = database.query({{x[4]}}).filter(
-        ({{x[4]}}.{{x[2]}}_id == {{ class.name | lower}}_id) &
+        ({{x[4]}}.{{x[2]}}_id == {{ link_value(x[3]) }}) &
         ({{x[4]}}.{{x[3]}}_id == {{ related_param_name }})
     ).first()
 
@@ -1308,30 +1631,30 @@ async def remove_{{x[3]}}_from_{{ class.name | lower}}({{ class.name | lower}}_i
 
     {# Lower-bound guards on both sides of the link #}
     {% if x[5] > 0 %}
-    if len(db_{{ class.name | lower}}.{{ x[4] | lower }}s) - 1 < {{x[5]}}:
-        raise HTTPException(status_code=409, detail="{{ class.name }} " + str({{ class.name | lower}}_id) + " requires at least {{x[5]}} {{x[3]}}")
+    if len(db_{{ class.name | lower}}.{{ x[4] | link_rows }}) - 1 < {{x[5]}}:
+        raise HTTPException(status_code=409, detail="{{ class.name }} " + str({{ class.name | lower}}_id) + " requires at least {{x[5]}} {{ x[3] | model_name }}")
     {% endif %}
     {% if x[7] > 0 %}
-    db_{{x[1]|lower}} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{ related_param_name }}).first()
-    if db_{{x[1]|lower}} is not None and len(db_{{x[1]|lower}}.{{ x[4] | lower }}s) - 1 < {{x[7]}}:
-        raise HTTPException(status_code=409, detail="{{x[1]}} " + str({{ related_param_name }}) + " requires at least {{x[7]}} {{x[2]}}")
+    related_{{x[1]|lower}} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{ related_param_name }}).first()
+    if related_{{x[1]|lower}} is not None and len(related_{{x[1]|lower}}.{{ x[4] | link_rows }}) - 1 < {{x[7]}}:
+        raise HTTPException(status_code=409, detail="{{x[1]}} " + str({{ related_param_name }}) + " requires at least {{x[7]}} {{ x[2] | model_name }}")
     {% endif %}
 
     # Delete the association class row
     database.delete(existing)
     database.commit()
 
-    return {"message": "{{x[1]}} removed from {{x[3]}} successfully"}
+    return {"message": "{{x[1]}} removed from {{ x[3] | model_name }} successfully"}
 
 
-@router.get("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ class.name | lower}}_id{% raw %}}{% endraw %}/{{x[3]}}/", response_model=None, tags=["{{ class.name }} Relationships"])
-async def get_{{x[3]}}_of_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types.get(class.name, 'int') }}, database: Session = Depends(get_db)):
+@router.get("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+async def get_{{x[3]}}_of_{{ class.name | lower}}({{ own_argument }}, database: Session = Depends(get_db)):
     """Get all {{x[1]}} entities related to this {{ class.name }} through {{x[3]}}, with their {{x[4]}} links"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
     if db_{{ class.name | lower}} is None:
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
 
-    {{x[3]}}_link_rows = database.query({{x[4]}}).filter({{x[4]}}.{{x[2]}}_id == {{ class.name | lower}}_id).all()
+    {{x[3]}}_link_rows = database.query({{x[4]}}).filter({{x[4]}}.{{x[2]}}_id == {{ link_value(x[3]) }}).all()
     {{x[1]|lower}}_list = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }}.in_(
         [getattr(link_row, '{{x[3]}}_id') for link_row in {{x[3]}}_link_rows])).all()
 
@@ -1347,14 +1670,14 @@ async def get_{{x[3]}}_of_{{ class.name | lower}}({{ class.name | lower}}_id: {{
 
 {% if ns.one_to_many %}
 {% for x in ns.one_to_many %}
-@router.get("/{{ class.name | lower}}/{% raw %}{{% endraw %}{{ class.name | lower}}_id{% raw %}}{% endraw %}/{{x[2]}}/", response_model=None, tags=["{{ class.name }} Relationships"])
-async def get_{{x[2]}}_of_{{ class.name | lower}}({{ class.name | lower}}_id: {{ pk_types.get(class.name, 'int') }}, database: Session = Depends(get_db)):
+@router.get("/{{ class.name | lower}}/{{ own_path }}/{{ x[2] | model_name }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+async def get_{{x[2]}}_of_{{ class.name | lower}}({{ own_argument }}, database: Session = Depends(get_db)):
     """Get all {{x[0]}} entities related to this {{ class.name }} through {{x[2]}}"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
     if db_{{ class.name | lower}} is None:
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
 
-    {{x[2]}}_list = database.query({{x[0]}}).filter({{x[0]}}.{{x[1]}}_id == {{ class.name | lower}}_id).all()
+    {{x[2]}}_list = database.query({{x[0]}}).filter({{x[0]}}.{{x[1]}}_id == {{ link_value(x[2]) }}).all()
 
     return {
         "{{ class.name | lower}}_id": {{ class.name | lower}}_id,

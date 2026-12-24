@@ -93,19 +93,18 @@ def test_safe_path_no_prefix_sibling_false_positive():
 
 
 def test_routers_use_the_canonical_safe_path():
-    """Routers must not carry their own (weaker) copy of ``safe_path``.
+    """Routers (and the generation service) must not carry their own (weaker) copy of ``safe_path``.
 
     ``deployment_router`` used to define a local ``_safe_path`` whose
     ``startswith`` containment check accepts sibling directories that share
     a prefix with the base directory.
     """
-    from besser.utilities.web_modeling_editor.backend.routers import (
-        deployment_router,
-        generation_router,
-    )
+    from besser.utilities.web_modeling_editor.backend.routers import deployment_router
+    from besser.utilities.web_modeling_editor.backend.services.generation import dispatch, downloads
 
     assert deployment_router._safe_path is safe_path
-    assert generation_router._safe_path is safe_path
+    assert dispatch._safe_path is safe_path
+    assert downloads._safe_path is safe_path
 
 
 # ---------------------------------------------------------------------------
@@ -145,6 +144,27 @@ def _sample_object_document():
             },
         ],
     }
+
+
+def test_profile_rules_are_scoped_per_user_and_include_shared_boxes():
+    def box(identifier, class_name, rules):
+        return {'id': identifier, 'type': 'UserModelName', 'position': {'x': 0, 'y': 0},
+                'width': 200, 'height': 100,
+                'data': {'name': identifier, 'className': class_name, 'attributes': [],
+                         'personalization': rules}}
+
+    def link(identifier, source, target):
+        return {'id': identifier, 'type': 'UserModelLink', 'source': source, 'target': target,
+                'data': {'points': []}}
+
+    model = {'version': '4.0.0', 'type': 'UserDiagram', 'nodes': [
+        box('alice', 'User', {'presentation': {'language': 'english'}}),
+        box('bob', 'User', {'presentation': {'language': 'french'}}),
+        box('shared', 'Culture', {'gui': {'modality': {'readAloud': True}}}),
+    ], 'edges': [link('a', 'alice', 'shared'), link('b', 'bob', 'shared')]}
+    result = user_profile_utils.extract_profile_personalization_rules({'model': model})
+    assert {entry['elementId'] for entry in result['alice']} == {'alice', 'shared'}
+    assert {entry['elementId'] for entry in result['bob']} == {'bob', 'shared'}
 
 
 def test_build_user_model_hierarchy_folds_objects_into_tree():
@@ -197,6 +217,21 @@ def test_normalize_user_model_output_silent_when_file_missing(tmp_path):
     object_model = SimpleNamespace(name="absent")
     # Nothing to assert beyond "no exception"
     normalize_user_model_output(object_model, str(tmp_path))
+
+
+def test_multiple_profiles_keep_names_and_criteria(tmp_path):
+    document = _sample_object_document()
+    document['objects'].append({
+        'id': 'u2', 'class': 'User', 'attributes': {'name': 'Bob', 'age': 65}, 'relationships': {},
+    })
+    (tmp_path / 'profile_demo.json').write_text(json.dumps(document), encoding='utf-8')
+    written = normalize_user_model_output(
+        SimpleNamespace(name='profile_demo'), str(tmp_path),
+        {'u2': {'age': '>='}}, {'u1': 'Alice', 'u2': 'Bob'},
+    )
+    assert set(written) == {'Alice.json', 'Bob.json'}
+    assert json.loads((tmp_path / 'Bob.json').read_text(encoding='utf-8'))['model']['age'] == '>= 65'
+    assert not (tmp_path / 'profile_demo.json').exists()
 
 
 # ---------------------------------------------------------------------------
@@ -289,3 +324,25 @@ def test_generate_user_profile_document_raises_generation_error_when_generator_n
         # router boundary translates it to HTTP 500.
         with pytest.raises(GenerationError):
             generate_user_profile_document(user_profile_payload)
+
+
+def test_safe_path_rejects_a_symlink_that_leaves_the_base():
+    """The prefix check runs on the resolved path, so a link inside base_dir
+    pointing outside it is refused."""
+    with tempfile.TemporaryDirectory() as base, tempfile.TemporaryDirectory() as outside:
+        link = os.path.join(base, "escape")
+        try:
+            os.symlink(outside, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks are not available here")
+        with pytest.raises(ValueError, match="Invalid path"):
+            safe_path(base, "escape")
+
+
+
+def test_safe_path_never_returns_the_base_directory_itself():
+    """An empty or ``.`` name resolves to base_dir; callers always need a child."""
+    with tempfile.TemporaryDirectory() as base:
+        for name in ("", ".", "./"):
+            with pytest.raises(ValueError, match="Invalid path"):
+                safe_path(base, name)

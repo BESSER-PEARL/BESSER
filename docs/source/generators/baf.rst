@@ -57,14 +57,70 @@ The generated files land in the ``<<current_directory>>/output`` folder:
 
 - ``<AgentName>.py``: the agent script, named after the agent model — not ``agent.py``.
 - ``config.yaml``: the agent's configuration file.
-- ``readme.txt``: how to run the generated agent.
+- ``readme.txt``: how to install and start the generated agent. The install command names only the parts of BAF the
+  agent needs, and the PyArrow release that its chat page works with.
 - ``tools.py``: the agent's tool function definitions — only when the model declares tools.
-- ``skills/``: one Markdown file per skill — only when the model declares skills.
+- ``skills/``: one Markdown file per skill, named after it — only when the model declares skills.
+  A skill name that is not a valid identifier (``/``, ``..``) has those characters replaced by
+  ``_`` and a short hash appended, so the file stays in ``skills/``.
 - ``personalized_agent_model.py`` / ``personalized_agent_model.json``: the
   personalized agent model, written alongside the others only when a
   personalization config is supplied and the mode is not ``CODE_ONLY``.
 
 Check out the BAF documentation for more details on how to use the generated agent: `BESSER Agentic Framework Documentation <https://besser-agentic-framework.readthedocs.io/latest/>`_.
+
+Checks before the agent is returned
+-----------------------------------
+
+When it writes the agent code (every mode but ``PERSONALIZED_ONLY``), ``generate()`` raises a ``ValueError`` with the
+element concerned when:
+
+- the name of a state, intent or entity is not a valid Python identifier, because the agent uses it as a variable;
+- a custom condition has another signature than ``(session)`` or ``(session, params)``, the two BAF accepts
+  (``params`` is an empty dictionary in a generated agent);
+- an action refers to an LLM that is not registered on the agent;
+- the generated ``<AgentName>.py`` does not parse, for example because of a syntax error in a custom code action. The
+  message gives the line.
+
+The first start
+---------------
+
+The chat page opens without a question in the terminal. Streamlit, which shows it, asks for an email address the first
+time it runs on a computer; the agent sets ``STREAMLIT_SERVER_SHOW_EMAIL_PROMPT`` to ``false`` unless the variable is
+already set.
+
+An agent that calls an LLM needs the API key of its provider in ``config.yaml``, for example ``api_key`` under ``nlp``,
+``openai``. When a message needs the LLM and the key is missing or refused, the agent says so in the chat, once per
+message, next to its own replies and fallbacks:
+
+    The OpenAI API key is missing: set api_key under openai in config.yaml and restart the agent.
+
+When ``config.yaml`` has no value for the key, ``ANTHROPIC_API_KEY`` is used for Anthropic, and ``OPENAI_API_KEY`` for
+OpenAI and the other providers that BAF reaches with OpenAI's client: DeepSeek, Google, Groq, Meta, Mistral, OpenRouter,
+Qwen, Together and xAI. ``REPLICATE_API_TOKEN`` is always used first. When a key from a variable or from the parameters
+of the LLM is refused, the sentence says so.
+
+The provider's own error, which can repeat a part of the key, is left out of the chat and the log. This covers replies,
+intents, reasoning states, database questions and RAGs. It does not cover speech, and it cannot tell that Hugging Face
+refused a key, because BAF does not pass that answer on. An agent on a model of this computer (Ollama, Hugging Face
+without the API) needs no key.
+
+Intent classifier
+-----------------
+
+The agent's default intent classifier comes from, in order: the model's ``default_ic_config``,
+the config's ``intentRecognitionTechnology`` (``llm-based`` or ``classical``), and otherwise the
+LLM intent classifier on the configured LLM (the config's ``llm`` entry, the model's default
+LLM or its first LLM). An agent with none of these (no classifier set and no LLM) gets BAF's
+classical classifier, ``SimpleIntentClassifierConfiguration()``, which needs PyTorch
+(``pip install besser-agentic-framework[torch]``). The generator then logs a warning and says so
+in the generated script and ``readme.txt``; the Docker Compose and Render deployments install
+PyTorch for it.
+
+A state with its own ``ic_config`` uses that classifier instead of the default one.
+
+The classical classifier learns from training phrases. It recognizes an intent that has none only by the name of the
+intent; the generator logs a warning with these intents and lists them in ``readme.txt``.
 
 
 A2A and authored behavior
@@ -179,7 +235,8 @@ the generator produces the vector store setup (Chroma), text splitter configurat
 and ``session.run_rag()`` calls. A data folder is created for each RAG element
 where you should place your PDF documents before running the agent. The folder
 name is the lower-cased RAG element name (e.g. ``Knowledge_Base`` becomes
-``knowledge_base/``).
+``knowledge_base/``). Without a PDF there the agent starts with an empty store; with one, each start
+empties the store and indexes the folder again.
 
 
 Reasoning States and Multi-LLM
@@ -301,6 +358,29 @@ sent by that GUI.
     #     __init__.py
     #     order_form.py   <- gui_model (BUML code) + gui = AgentGUI(...)
 
+
+Trace Links
+-----------
+
+After ``generate()``, ``generator.traced_files`` records which lines of the generated files come from which agent
+element: in ``<agent>.py`` the lines of each intent (``intent``), custom entity (``entity``), state (``state``, its
+creation) and the behaviour of each state (``state_behavior``) with its body (``body``), fallback body
+(``fallback_body``) and transitions (``transition``); in ``tools.py`` those of each tool (``tool``). ``config.yaml``,
+``readme.txt`` and the agent script name the agent as their source, a ``skills/`` file its skill and a ``guis/``
+module its GUI model. Only elements with an ``id`` are recorded, and recording them does not change the generated
+files. The web editor's agent processor gives each state, intent, transition, tool, skill, workspace and RAG the id
+of the editor element it is built from, so an agent drawn in the editor is traced by element. A state's body and
+fallback body get none: the editor draws a body as a list of actions, none of which is the body, so their lines are
+traced as part of the state's behaviour.
+
+``generator.ai_files`` lists the files an LLM produced or modified in the run (see :doc:`agent_personalization`):
+``personalized_agent_model.py``, ``personalized_agent_model.json`` and the agent script when ``configure_agent`` asked
+the LLM to translate or restyle the replies, and ``generator.ai_llm`` the LLM it asked (OpenAI's
+``DEFAULT_OPENAI_MODEL``). ``build_generation_trace(..., ai_files=generator.ai_files, llm=generator.ai_llm)`` records
+them with AI evidence and a call to that LLM instead of a template rule. The web editor's traced endpoint does so: it
+delivers the agent ZIP with the element traces of its generator, a file in ``ai_files`` linked by the LLM's AI
+evidence and without regions, and the bundles of several agents (languages, variations, configurations) at file
+level. See :doc:`traceable_generator`.
 
 Missing BAF Features
 --------------------

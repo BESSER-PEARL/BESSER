@@ -1,6 +1,5 @@
 """Tests for context compaction in the LLM orchestrator."""
 
-import json
 import os
 
 import pytest
@@ -135,18 +134,73 @@ class TestCompaction:
             output_dir=str(tmp_path),
         )
 
-    def test_no_compaction_when_small(self, simple_model, tmp_path):
+    def test_no_compaction_when_small(self, simple_model, tmp_path, monkeypatch):
         orch = self._make_orchestrator(simple_model, tmp_path)
         messages = [
             {"role": "user", "content": "hello"},
             {"role": "assistant", "content": [{"type": "text", "text": "hi"}]},
         ]
+        monkeypatch.setattr(orch, "_compaction_work_state", lambda: pytest.fail("unneeded state reconstruction"))
         result = orch._maybe_compact(messages)
         assert len(result) == len(messages)  # unchanged
         assert orch._compaction_count == 0
 
+    @pytest.mark.parametrize("reject_retry", [False, True])
+    def test_served_window_overflow_shortens_history_once(self, simple_model, tmp_path, reject_retry):
+        from besser.spec_driven_agent.errors import ContextWindowExceeded
+        orch = self._make_orchestrator(simple_model, tmp_path)
+        objective = "Keep the library model's original ISBN contract."
+        history = [{"role": "user", "content": objective}]
+        for i in range(12):
+            history.extend([{"role": "assistant", "content": "Earlier file data " * 1200},
+                            {"role": "user", "content": f"Continue with file {i}"}])
+        attempts = []
+
+        def infer(messages):
+            attempts.append(messages)
+            if len(attempts) == 1 or reject_retry:
+                raise ContextWindowExceeded("served window is smaller")
+            return {"stop_reason": "end_turn"}
+
+        if reject_retry:
+            with pytest.raises(ContextWindowExceeded):
+                orch._infer_with_recovery(history, infer)
+        else:
+            response, kept = orch._infer_with_recovery(history, infer)
+            assert response["stop_reason"] == "end_turn" and kept is attempts[1]
+        assert len(attempts) == 2 and orch._compaction_count == 1
+        assert history[0]["content"] == objective
+        assert objective in attempts[1][0]["content"]
+        assert attempts[1][-1] == history[-1]
+        assert _estimate_tokens(attempts[1]) < _estimate_tokens(history)
+
+    def test_cancel_during_window_rejection_stops_before_recovery(self, simple_model, tmp_path):
+        from besser.spec_driven_agent.errors import ContextWindowExceeded, DeadlineReached
+        orch = self._make_orchestrator(simple_model, tmp_path)
+        def reject(messages):
+            orch.deadline.cancel()
+            raise ContextWindowExceeded("served window is smaller")
+        with pytest.raises(DeadlineReached) as stopped:
+            orch._infer_with_recovery([{"role": "user", "content": "Keep going"}], reject)
+        assert stopped.value.cancelled and orch._compaction_count == 0
+
+    def test_overflow_without_reducible_history_propagates_on_first_request(self, simple_model, tmp_path):
+        from besser.spec_driven_agent.errors import ContextWindowExceeded
+        orch = self._make_orchestrator(simple_model, tmp_path)
+        attempts = []
+
+        def reject(messages):
+            attempts.append(messages)
+            raise ContextWindowExceeded("fixed prompt exceeds served window")
+
+        with pytest.raises(ContextWindowExceeded):
+            orch._infer_with_recovery([{"role": "user", "content": "Original objective"}], reject)
+        assert len(attempts) == 1
+
     def test_compaction_when_large(self, simple_model, tmp_path):
         orch = self._make_orchestrator(simple_model, tmp_path)
+        events = []
+        orch.on_progress = lambda *event: events.append(event)
         # Create messages that exceed the token threshold
         big_content = "x" * (COMPACT_TOKEN_THRESHOLD * 5)  # Way over threshold
         messages = [
@@ -165,6 +219,7 @@ class TestCompaction:
         result = orch._maybe_compact(messages)
         assert len(result) < len(messages)  # compacted
         assert orch._compaction_count == 1
+        assert any(e[1] == "__customize_step__" and "tokens" in e[2] for e in events)
         # Recent messages preserved
         assert result[-1] == messages[-1]
 
@@ -198,6 +253,27 @@ class TestCompaction:
         assert "generate_fastapi_backend" in summary
         assert "write_file" in summary
         assert "modify_file" in summary
+
+    def test_summary_lists_the_project_not_its_installed_dependencies(self, simple_model, tmp_path):
+        """After ``npm install`` an unpruned walk is all node_modules: the 25
+        paths the summary shows were every one a dependency file, so a model
+        that had just lost its context was told nothing about its own source.
+        """
+        for index in range(40):
+            dependency = tmp_path / "frontend" / "node_modules" / f"pkg{index:02d}"
+            dependency.mkdir(parents=True)
+            (dependency / "index.js").write_text("x", encoding="utf-8")
+        for rel in ("backend/main_api.py", "frontend/src/App.tsx",
+                    "backend/__pycache__/main_api.cpython-312.pyc"):
+            path = tmp_path / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x", encoding="utf-8")
+
+        summary = self._make_orchestrator(simple_model, tmp_path)._summarize_messages(
+            [{"role": "user", "content": "test"}])
+
+        assert "backend/main_api.py" in summary and "frontend/src/App.tsx" in summary
+        assert "node_modules" not in summary and "__pycache__" not in summary
 
 
 # ======================================================================
@@ -286,7 +362,7 @@ class TestHarnessUpgrades:
         from besser.spec_driven_agent.agent.compaction import effective_threshold
         # Self-hosted on Ollama at a server-configured 32k.
         assert effective_threshold("devstral:24b") == 16_000
-        assert effective_threshold("mistral-small-latest") == 16_000
+        assert effective_threshold("mistral-small:latest") == 16_000
 
     def test_effective_threshold_does_not_clamp_on_a_misattribution(self):
         """Regression for a read/compact/re-read spiral.
@@ -318,14 +394,15 @@ class TestHarnessUpgrades:
         """The self-hosted Ollama endpoint advertises 131k but cannot usefully serve it.
 
         Measured: prefill runs ~950 tok/s, so context size translates
-        directly into per-turn latency, and a >64k prompt came back truncated.
-        The clamp must keep history + max output inside 60k.
+        directly into per-turn latency, and a >64k prompt came back truncated
+        (qwen3-coder, September 2026): history + max output stay inside 60k. qwen4 on
+        Ollama 0.40.21 is served 131,072 with no front cut (checked 2026-12-10): 100k.
         """
         from besser.spec_driven_agent.agent.compaction import effective_threshold
         reserve = 32_768          # the scaffolded/from-scratch output budget
-        for tag in ("qwen3-coder:30b", "qwen3.8:27b"):
+        for tag, window in (("qwen3-coder:30b", 60_000), ("qwen3.8:27b", 60_000), ("qwen4:35b-a3b", 100_000)):
             threshold = effective_threshold(tag, reserve=reserve)
-            assert threshold + reserve <= 60_000, tag
+            assert threshold + reserve <= window, tag
             assert threshold >= 8_000, tag
 
     def test_cloud_models_keep_the_full_threshold(self):
@@ -574,6 +651,31 @@ class TestTokenBudgetTail:
         )
         assert standalone_estimate_tokens(tight) < standalone_estimate_tokens(roomy)
 
+    def test_a_compaction_that_frees_nothing_is_not_applied(self, tmp_path, caplog):
+        """The newest turn alone is over the budget, so everything in front of
+        it is one short request. Summarising that request makes the history
+        LARGER and still over the threshold, yet it rewrote message 0 (a full
+        prompt-cache miss), dropped every thinking block, and fired again on
+        the next turn. Nothing to gain: the history is sent as it is."""
+        messages = [
+            {"role": "user", "content": "build the app"},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "write_file",
+                                               "input": {"path": "app.py",
+                                                         "content": _bulk(STANDALONE_THRESHOLD)}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]},
+            {"role": "user", "content": "<system-reminder>verify it</system-reminder>"},
+        ]
+        log = [{"tool": "write_file", "input": {"path": "app.py"}}]
+
+        with caplog.at_level("WARNING"):
+            result, did_compact = standalone_maybe_compact(
+                messages=messages, tool_calls_log=log, output_dir=str(tmp_path),
+            )
+
+        assert did_compact is False
+        assert result is messages
+        assert "frees nothing" in caplog.text
+
     def test_tail_cut_index_never_returns_an_empty_tail(self):
         messages = [{"role": "user", "content": "a" * 4_000}]
         assert _tail_cut_index(messages, 1) == 0
@@ -812,3 +914,33 @@ def test_compaction_makes_no_llm_call(tmp_path, monkeypatch):
         work_state=TestWorkStateInSummary.WORK_STATE,
     )
     assert first[0]["content"] == second[0]["content"]
+
+
+def test_tokenizer_fallback_warns(monkeypatch, caplog):
+    """tiktoken downloads cl100k_base on first use with no timeout; offline it
+    stalled about 21 s and then counted characters/4 without a word
+    (review 2026-10-30, R3). The fallback must be visible."""
+    import logging
+
+    import tiktoken
+
+    import besser.spec_driven_agent.agent.compaction as c
+
+    def offline(name):
+        raise ConnectionError("no route to openaipublic.blob.core.windows.net")
+
+    monkeypatch.setattr(tiktoken, "get_encoding", offline)
+    monkeypatch.setattr(c, "_TOKENIZER", None)
+    monkeypatch.setattr(c, "_TOKENIZER_LOADED", False)
+    with caplog.at_level(logging.WARNING, logger=c.__name__):
+        assert c._count_tokens("x" * 400) == 100
+    assert any("TIKTOKEN_CACHE_DIR" in r.message for r in caplog.records)
+
+
+def test_dockerfile_prefetches_the_tokenizer():
+    from pathlib import Path
+
+    dockerfile = (Path(__file__).resolve().parents[2] / "Dockerfile").read_text(encoding="utf-8")
+    base_stage = dockerfile.split("FROM python-deps AS backend")[0]
+    assert "ENV TIKTOKEN_CACHE_DIR=" in base_stage
+    assert "tiktoken.get_encoding('cl100k_base')" in base_stage

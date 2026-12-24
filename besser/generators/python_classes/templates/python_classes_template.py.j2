@@ -1,11 +1,15 @@
 {% import "class_parameters.py.j2" as class_parameters -%}
 {% import "method_body.py.j2" as method_body -%}
-from datetime import datetime, date, time
-{%- set ns = namespace(abstract_found=false) %}
+{% import "association_class.py.j2" as association_class -%}
+from datetime import datetime, date, time{{ ', timedelta' if uses_timedelta }}
+{%- set ns = namespace(abstract_found=false, multiple_inheritance=false) %}
 {%- for class in domain.classes_sorted_by_inheritance() -%}
     {%- if class.is_abstract -%}
         {%- set ns.abstract_found = true -%}
-    {% endif -%}    
+    {% endif -%}
+    {%- if class.parents()|length > 1 -%}
+        {%- set ns.multiple_inheritance = true -%}
+    {% endif -%}
 {% endfor -%}
 {%- if ns.abstract_found %}
 from abc import ABC, abstractmethod
@@ -17,28 +21,29 @@ from enum import Enum
 # Definition of Enumerations
 ############################################
 
-{% for enum in domain.get_enumerations()|sort(attribute='name') -%}
+{% for enum in domain.get_enumerations()|sort(attribute='name') %}{% trace enum, "enumeration" -%}
 class {{ enum.name }}(Enum):
 {%- if enum.literals %}
-{%- for literal in sort_by_timestamp(enum.literals) %}
+{%- for literal in sort_by_timestamp(enum.literals) %}{% trace literal, "literal" %}
     {{ literal.name }} = "{{ literal.name }}"
-{%- endfor %}
+{%- endtrace %}{% endfor %}
 {%- else %}
     pass
 {%- endif %}
-{% endfor -%}
+{% endtrace %}{% endfor -%}
 {% endif %}
 
 ############################################
 # Definition of Classes
 ############################################
-{% for class in domain.classes_sorted_by_inheritance() %}
+{% for class in domain.classes_sorted_by_inheritance() %}{% trace class, "class" %}
 class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|sort(attribute='name') %}{{parent.name}}{{ ", " if not loop.last else "" }}{% endfor %}){% elif class.is_abstract %}(ABC){% endif %}:
-{% if class.all_attributes() or class.methods %}
+{% if class.all_attributes() or class.methods or navigable_ends(class, inherited=true)
+      or class_links(class, inherited=true) or linked_rows(class) %}
     def __init__({{ class_parameters.init_parameters(class, sort_by_timestamp) }}):
-        {{ class_parameters.init_parameters_definition(class, sort_by_timestamp) }}
+        {{ class_parameters.init_parameters_definition(class, sort_by_timestamp, ns.multiple_inheritance) or "pass" }}
 
-    {%- for attribute in class.attributes|sort(attribute='name') %}
+    {%- for attribute in class.attributes|sort(attribute='name') %}{% trace attribute, "attribute" %}
     @property
     def {{ attribute.name }}(self) -> {{ attribute.type.name }}:
         return self.__{{ attribute.name }}
@@ -46,9 +51,9 @@ class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|
     @{{ attribute.name }}.setter
     def {{ attribute.name }}(self, {{ attribute.name }}: {{ attribute.type.name }}):
         self.__{{ attribute.name }} = {{ attribute.name }}
-{% endfor -%}
+{% endtrace %}{% endfor -%}
 
-    {% for end in class.association_ends()|sort(attribute='name') if end.is_navigable %}
+    {% for end in navigable_ends(class)|sort(attribute='name') %}{% trace end.owner, "association" %}{% trace end, "association_end" %}
     @property
     def {{ end.name }}(self):
         return self.__{{ end.name }}
@@ -65,6 +70,8 @@ class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|
         if old_value is not None:
             {%- if end.multiplicity.max > 1 %}
             for item in old_value:
+                if value is not None and item in value:
+                    continue
                 if hasattr(item, "{{ opp.name }}"):
                     opp_val = getattr(item, "{{ opp.name }}", None)
                     {% if opp.multiplicity.max > 1 %}
@@ -97,7 +104,8 @@ class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|
                     elif isinstance(opp_val, set):
                         opp_val.add(self)
                     {% else %}
-                    setattr(item, "{{ opp.name }}", self)
+                    if opp_val is not self:
+                        setattr(item, "{{ opp.name }}", self)
                     {% endif %}
             {%- else %}
             if hasattr(value, "{{ opp.name }}"):
@@ -108,13 +116,17 @@ class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|
                 elif isinstance(opp_val, set):
                     opp_val.add(self)
                 {%- else %}
-                setattr(value, "{{ opp.name }}", self)
+                if opp_val is not self:
+                    setattr(value, "{{ opp.name }}", self)
                 {%- endif %}
             {%- endif %}
         {%- endif %}
-{% endfor -%}
+{% endtrace %}{% endtrace %}{% endfor -%}
 
-    {%- for method in class.methods|sort(attribute='name') %}
+    {{- association_class.links(class) }}
+    {{- association_class.linked_class(class) }}
+
+    {%- for method in class.methods|sort(attribute='name') %}{% trace method, "method" %}
     {%- if method.code %}
     {#- If method has code, use it directly (it contains the full function definition) #}
 {{ normalize_code(method.code, method.name) | indent(4, first=true) }}
@@ -130,8 +142,8 @@ class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|
         {{ method_body.infer_body(class, method) }}
         {%- endif %}
     {%- endif %}
-{% endfor -%}
+{% endtrace %}{% endfor -%}
 {%- else %}
     pass
 {%- endif %}
-{%- endfor %}
+{%- endtrace %}{% endfor %}

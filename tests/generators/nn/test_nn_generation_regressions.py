@@ -4,17 +4,21 @@ Everything here exercises code *generation* only, so no torch/tensorflow
 import is needed — these run everywhere, not just in CI.
 """
 
+import ast
 import os
 
 import pytest
 
 from besser.BUML.metamodel.nn import (
     NN,
+    Conv2D,
+    DropoutLayer,
     FlattenLayer,
     LinearLayer,
     PoolingLayer,
     TensorOp,
 )
+from besser.generators.nn.pytorch.pytorch_code_generator import PytorchGenerator
 from besser.generators.nn.tf.tf_code_generator import TFGenerator
 from besser.generators.nn.tf.utils_tf import get_tensorop_syntax
 
@@ -110,3 +114,42 @@ def test_tf_pad_rejects_untranslatable_shapes():
                   input_var="x")
     with pytest.raises(ValueError, match="pad_amount"):
         get_tensorop_syntax(op, {}, in_var="x")
+
+
+@pytest.mark.parametrize("generator_cls, file_name", [
+    (PytorchGenerator, "pytorch_nn_sequential.py"),
+    (TFGenerator, "tf_nn_sequential.py"),
+])
+def test_sequential_generation_with_a_sub_network(tmp_path, generator_cls, file_name):
+    """AlexNet-style ``features`` block: a sub-NN's details are a dict, so
+    reading ``details[1]`` as its output variable raised KeyError (HTTP 500)."""
+    features: NN = NN(name="features")
+    features.add_layer(Conv2D(name="c1", kernel_dim=[3, 3], in_channels=3, out_channels=8,
+                              actv_func="relu"))
+    features.add_layer(PoolingLayer(name="p1", pooling_type="max", dimension="2D",
+                                    kernel_dim=[2, 2]))
+    nn_model: NN = NN(name="alex")
+    nn_model.add_sub_nn(features)
+    nn_model.add_layer(FlattenLayer(name="f1"))
+    nn_model.add_layer(LinearLayer(name="l1", in_features=8, out_features=2))
+
+    out_dir = str(tmp_path / "seq")
+    generator_cls(model=nn_model, output_dir=out_dir, generation_type="sequential").generate()
+    with open(os.path.join(out_dir, file_name), encoding="utf-8") as f:
+        code = f.read()
+    compile(code, file_name, "exec")
+    assert "features" in code
+
+
+def test_sub_network_layer_with_op_in_its_name_parses(tmp_path):
+    """Any layer key containing "op" was taken for a tensor operation, so a layer called ``dropout1``
+    in a sub-network was written as ``self.dropout1 = nn.Dropout(...)`` between two arguments."""
+    inner = NN(name="features")
+    inner.add_layer(LinearLayer(name="l1", in_features=4, out_features=4))
+    inner.add_layer(DropoutLayer(name="dropout1", rate=0.5))
+    model = NN(name="net")
+    model.add_sub_nn(inner)
+    PytorchGenerator(model=model, output_dir=str(tmp_path)).generate()
+    code = (tmp_path / "pytorch_nn_subclassing.py").read_text(encoding="utf-8")
+    ast.parse(code)
+    assert "            nn.Dropout(p=0.5),\n" in code

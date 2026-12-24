@@ -1,7 +1,8 @@
 {
   "presentation": {
     "agentLanguage": "original",
-    "agentStyle": "original",
+    "conversationalTone": "original",
+    "explanationStyle": "original",
     "languageComplexity": "original",
     "sentenceLength": "concise",
     "interfaceStyle": {
@@ -9,7 +10,7 @@
       "font": "sans",
       "lineSpacing": 1.5,
       "alignment": "left",
-      "color": "var(--apollon-primary-contrast)",
+      "color": "var(--besser-primary-contrast)",
       "contrast": "medium"
     },
     "voiceStyle": {

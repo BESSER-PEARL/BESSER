@@ -28,23 +28,17 @@ Your generator directory should follow this structure:
    └── templates/
        └── my_template.py.j2    # Jinja2 template(s)
 
-The generator class must inherit from ``GeneratorInterface``:
+The generator class must inherit from ``GeneratorInterface`` and define both ``__init__`` and ``generate``.
+``traced_environment`` is a Jinja2 environment whose templates can use ``{% trace %}`` (see
+:doc:`../generators/traceable_generator`), and ``_write_traced`` writes a render to the output directory:
 
-.. code-block:: python
+.. literalinclude:: ../../../examples/documentation/my_generator/my_generator.py
+   :language: python
 
-   from besser.generators import GeneratorInterface
+with this template in ``templates/my_template.py.j2``:
 
-   class MyGenerator(GeneratorInterface):
-       def __init__(self, model, output_dir=None):
-           super().__init__(model, output_dir)
-
-       def generate(self):
-           # 1. Traverse the model
-           for cls in self.model.get_classes():
-               # 2. Render templates
-               output = self.render_template('my_template.py.j2', cls=cls)
-               # 3. Write output files
-               self.write_file(f'{cls.name}.py', output)
+.. literalinclude:: ../../../examples/documentation/my_generator/templates/my_template.py.j2
+   :language: jinja
 
 3. Implement Transformations
 ----------------------------
@@ -75,6 +69,10 @@ Example test structure:
        generator.generate()
        # Assert output files exist and contain expected content
 
+Every registered generator must also be covered for :doc:`regeneration <../generators/regenerating>`:
+either set ``regenerable = True`` and add a builder to ``tests/generators/regenerable_builders.py``, or
+list it with a reason in ``NOT_REGENERABLE`` in ``tests/generators/test_regenerable_generators.py``.
+
 5. Document and Demo
 --------------------
 
@@ -87,4 +85,4 @@ Example test structure:
 
    :doc:`../generators/build_generator`
       Annotated source code example of the Python generator and instructions for
-      registering your generator in the web editor via ``GeneratorInfo``.
+      registering your generator with one entry in ``besser/generators/registry.py``.

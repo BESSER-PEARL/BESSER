@@ -12,6 +12,8 @@ import {
 
 interface SeriesConfig {
   name: string;
+  // Shown in the legend and tooltip; `name` is the data key
+  label?: string;
   color?: string;
 }
 
@@ -145,13 +147,15 @@ export const BarChartComponent: React.FC<Props> = ({
               display: "flex",
               alignItems: "center",
               gap: "6px",
+              minHeight: "var(--bsr-tap, auto)",
+              minWidth: "var(--bsr-tap, auto)",
               cursor: "pointer",
               opacity: hiddenSeries.has(entry.dataKey) ? 0.4 : 1,
               textDecoration: hiddenSeries.has(entry.dataKey) ? "line-through" : "none",
             }}
           >
             <span style={{ width: 12, height: 12, backgroundColor: entry.color, borderRadius: 2 }} />
-            <span style={{ fontSize: 13, color: "#374151" }}>{entry.value}</span>
+            <span style={{ fontSize: 13, color: "var(--bsr-text, #374151)" }}>{entry.value}</span>
           </div>
         ))}
       </div>
@@ -159,7 +163,7 @@ export const BarChartComponent: React.FC<Props> = ({
   };
 
   return (
-    <div id={id} className={className} style={containerStyle}>
+    <div id={id} className={className ? `bsr-runtime ${className}` : "bsr-runtime"} style={containerStyle}>
       {title && <h3 style={{ textAlign: "center", marginBottom: "10px" }}>{title}</h3>}
       <ResponsiveContainer
         width="100%"
@@ -195,7 +199,7 @@ export const BarChartComponent: React.FC<Props> = ({
               <Bar
                 key={s.name || index}
                 dataKey={s.name}
-                name={s.name}
+                name={s.label || s.name}
                 fill={s.color || defaultSeriesColors[index % defaultSeriesColors.length]}
                 stackId={options?.stacked ? "stack" : undefined}
                 isAnimationActive={options?.animate ?? true}

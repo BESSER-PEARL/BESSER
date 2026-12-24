@@ -47,6 +47,13 @@ The Full Web App Generator internally uses these specialized generators:
 - **Backend:** :doc:`backend` (which uses :doc:`pydantic`, :doc:`alchemy`, :doc:`rest_api`)
 - **Frontend:** :doc:`react` (React application with TableComponent, MethodButton, charts)
 
+``WebAppGenerator(..., uniform_responses=True)`` (the ``uniform_responses`` option of the
+``web_app`` generator) passes the backend generator's option of that name to the backend:
+see :ref:`backend-response-shapes`. The frontend is the same either way.
+
+``WebAppGenerator(..., tests=True)`` (off by default) also writes the backend's API tests in
+``backend/tests/``: see :ref:`backend-api-tests`.
+
 
 Multi-Diagram Projects
 ----------------------
@@ -77,14 +84,23 @@ WebSocket services.
   renames in the UI, and the generation endpoint returns HTTP 400 on duplicates as a
   safety net.
 * **Runtime routing** — the generated React ``AgentComponent`` reads a ``VITE_AGENT_URLS``
-  JSON map (``{"Alpha": "ws://localhost:8765", ...}``) and opens the WebSocket matching its
-  own ``agent-name`` prop. A legacy ``VITE_AGENT_URL`` variable is still emitted and used as a
-  fallback for single-agent back-compat.
+  JSON map (``{"Alpha": 8765, "Beta": "wss://beta.example.com"}``) and opens the WebSocket
+  matching its own ``agent-name`` prop. A number is a port of the host the app was opened on, a
+  string a full address. For an agent the map does not hold, it uses ``VITE_AGENT_URL``, else
+  port 8765 of that host.
 * **Local docker-compose** — one service block per agent with port offsets
   (``8765``, ``8766``, ...) and a build-time ``VITE_AGENT_URLS`` argument injected into the
-  frontend image. Each agent's Dockerfile rewrites the websocket and Streamlit ``host`` in
-  its ``config.yaml`` to ``0.0.0.0`` so the published ports reach it; the ``config.yaml`` in
-  the output keeps ``localhost`` for running the agent outside Docker.
+  frontend image. Each agent's Dockerfile rewrites the websocket and Streamlit ``host`` and
+  ``port`` in its ``config.yaml`` so the published ports reach it; the ``config.yaml`` in
+  the output keeps ``localhost``. Outside Docker, the commands in the app's ``README.md`` start
+  each agent on the network, on its own port, and ``npm run dev`` reads the map from
+  ``docker-compose.yml``. An agent whose name has letters outside ASCII is the service
+  ``agent-<n>``, its place in the list, because Docker Compose refuses such a service name.
+* **Test pages** — an agent also opens a chat page of its own, the Streamlit UI, on the port
+  ``platforms.websocket.streamlit.port`` of its ``config.yaml``: ``5000`` for the first agent,
+  ``5001`` for the second, and so on, so that all of them can run at the same time. A port you
+  set stays. ``5000`` is also what the editor's config form fills in: when several agents name
+  it, the first one keeps it.
 * **Database access** — every agent is connected to the web app's database, so a
   ``DBReply`` action with the *default* database (``db_selection_type='default'``) queries
   the data the backend serves. ``db1`` in the agent's ``config.yaml`` — the database such an
@@ -120,7 +136,8 @@ WebSocket services.
   agent generation (:doc:`baf`) is not affected.
 * **Render deployment** — the GitHub-deployment pipeline emits one ``type: web`` block per
   agent in ``render.yaml`` and a ``frontend/.env.production`` with the same ``VITE_AGENT_URLS``
-  JSON map pointing at each service's ``*.onrender.com`` URL. The backend and the agents run
+  JSON map pointing at each service's ``*.onrender.com`` URL. ``npm run dev`` in that repository
+  uses no fixed address, as in a downloaded app. The backend and the agents run
   as separate services without a shared disk there, so the agents' ``db1`` keeps its
   placeholders.
 
@@ -144,6 +161,21 @@ On the Python API side:
 The legacy scalar parameters ``agent_model=`` and ``agent_config=`` are still accepted as
 deprecated back-compat shims but map to a one-element list under the hood.
 
+``app_name=`` is the application's name as its users see it: the browser tab title, the
+README headings and the API title. The web editor passes the project's name. Without it, or
+when it is the editor's default (``New_Project``), the app is named after the domain model,
+and when that is an editor default too (``Class_Diagram_2``) it is ``Generated app``. The
+SQLite file keeps the model's name (``<model name>.db``), so regenerating an app never moves its data.
+
+The app shows a small "Built with BESSER" link at its foot; ``built_with_besser=False``
+leaves it out. ``frontend/index.html`` names the BESSER version in
+``<meta name="generator">``.
+
+``generate_model_output()`` writes only the output derived from the domain model alone,
+byte for byte as ``generate()`` writes it: ``backend/`` and the frontend's typed client
+``frontend/src/api/generated/``. It needs no GUI model; the Spec-Driven Agent regenerates
+that part of a web app after a model change.
+
 
 How It Works
 ------------
@@ -159,6 +191,10 @@ How It Works
    - ``/backend`` (FastAPI + SQLAlchemy)
    - ``/frontend`` (React)
    - ``docker-compose.yml``, ``backend/Dockerfile``, ``frontend/Dockerfile``
+   - ``.gitignore``, and a ``.dockerignore`` beside each Dockerfile: the local database,
+     ``node_modules``, virtual environments and ``.env`` files stay out of git and, except the
+     frontend's ``.env`` files, which its build reads, out of the images
+   - ``README.md``: how to run the app with Docker Compose or without it
 
 4. **Deploy**: Use Docker Compose to build and run your app locally or in the cloud.
 
@@ -176,14 +212,18 @@ Generated Output Structure
    │   ├── bal_stdlib.py        # B-UML Action Language helpers
    │   ├── pydantic_classes.py  # Data validation models
    │   ├── sql_alchemy.py       # Database ORM models
+   │   ├── api_contract.json    # Every route, its body keys and response shapes
+   │   ├── API.md               # The same, as a reference
    │   ├── Dockerfile           # Backend container
    │   └── requirements.txt     # Python dependencies
    ├── frontend/
    │   ├── src/
+   │   │   ├── api/generated/   # Typed API client of the backend
    │   │   ├── components/      # React components
    │   │   ├── contexts/        # React contexts
    │   │   └── pages/           # Page components
    │   ├── package.json
+   │   ├── package-lock.json    # The exact versions npm installs
    │   ├── Dockerfile           # Frontend container
    │   └── README.md
    ├── agents/                  # One subfolder per BUML Agent (if any)
@@ -197,7 +237,9 @@ Generated Output Structure
    │       ├── config.yaml
    │       ├── readme.txt
    │       └── Dockerfile
+   ├── .gitignore
    ├── docker-compose.yml       # Container orchestration
+   └── README.md                # How to run the app
 
 
 Features
@@ -253,8 +295,8 @@ OCL Constraint Validation
 
 When you define OCL constraints in your B-UML model, they are automatically:
 
-1. Parsed from the OCL expression using BESSER's ANTLR-based parser
-2. Transformed into Pydantic field validators
+1. Translated from the OCL expression into Pydantic validators
+2. Checked on each create and update (see :doc:`pydantic` for the rules this covers)
 3. Displayed as error messages in the frontend
 
 **Example constraint:**
@@ -345,6 +387,10 @@ This starts:
 - Backend at ``http://localhost:8000``
 - Frontend at ``http://localhost:3000``
 
+On a phone in the same network, open ``http://<address of the computer>:3000``: the app calls the
+backend and the agents of the host it was opened on. To use another backend, set ``VITE_API_URL``
+when building: ``VITE_API_URL=https://api.example.com docker compose up --build``.
+
 Without Docker
 ^^^^^^^^^^^^^^
 
@@ -354,15 +400,32 @@ Without Docker
 
    cd backend
    pip install -r requirements.txt
-   uvicorn main_api:app --reload
+   python main_api.py
 
-**Frontend:**
+It listens on the network, on port 8000. ``uvicorn main_api:app --reload`` answers this computer only.
+
+**Agents**, each in a terminal of its own: ``README.md`` in the generated app gives the commands of each
+agent, with its folder, its file and its port. The first agent of an app, called ``Helper``:
+
+.. code-block:: bash
+
+   cd agents/helper
+   python -c "import runpy, sys; agent = runpy.run_path(sys.argv[1])['agent']; from baf.platforms import websocket as ws; agent.set_property(ws.WEBSOCKET_HOST, '0.0.0.0'); agent.set_property(ws.WEBSOCKET_PORT, 8765); agent.run()" "Helper.py"
+
+The second line starts the agent on the network, on its port, whatever host and port its ``config.yaml`` has,
+and leaves that file as it is. The port is 8765 for the first agent, 8766 for the second, and so on.
+Install the agent first, as its ``readme.txt`` says.
+
+**Frontend** (Node.js 22 or newer):
 
 .. code-block:: bash
 
    cd frontend
    npm install
    npm run dev
+
+It prints the address for a phone as ``Network``. A phone can also use the computer's name in the network
+(``http://my-mac:3000`` or ``http://my-mac.local:3000``).
 
 
 Customization
@@ -371,8 +434,23 @@ Customization
 - **Database**: Switch from SQLite to PostgreSQL by editing the connection string
 - **Frontend**: Customize components, styles, and logic in the React code
 - **Backend**: Add new endpoints, business logic, or authentication
+- **Dashboards on large tables**: Add an endpoint that returns the figures already
+  aggregated (``/stats/revenue?year=2025``) and set it as the ``endpoint`` of the
+  chart's or metric card's ``DataBinding`` in the GUI model (the *Endpoint* field in
+  the editor): the chart then reads it instead of downloading every record of the
+  class. See ``DataBinding`` in :doc:`../buml_language/model_types/gui`.
 - **Constraints**: Add OCL constraints to enforce business rules
 
 .. note::
    The Full Web App Generator saves time by automating repetitive tasks. 
    You can always customize and extend the generated code.
+
+Trace Links
+-----------
+
+The generator runs the React, backend and agent generators into its own output directory and merges their traces
+under the folder each one wrote to: after ``generate()``, ``generator.traced_files`` holds the React generator's
+traces under ``frontend/`` (``frontend/src/pages/<Page>.tsx``, ``frontend/src/App.tsx``), the backend's under
+``backend/`` and each agent's under ``agents/<name>/``, so every path is the one of the delivered project. See
+:doc:`react`, :doc:`backend` and :doc:`traceable_generator`. The ``docker-compose.yml`` and the Dockerfiles are
+file-level only.

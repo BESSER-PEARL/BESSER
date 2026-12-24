@@ -3,7 +3,7 @@
 The harness verifies the application rather than asking the model to: weaker
 models rarely call ``test_api`` or close their checklist on their own, however
 the prompt is worded. So this module drives the workflow itself: create each
-aggregate, call each modelled action on it with the literal ``{}`` the
+aggregate, call each modelled action on it with the body the
 generated button posts, and read the record back.
 
 A status code is not a result. A handler can answer
@@ -47,6 +47,14 @@ given only the symptom tends to spend its fix attempts elsewhere. The line
 feeds the fix prompt's excerpt. When the refusal is a NOT NULL violation, the
 column is named too, and the create-time-rule advice is left out.
 
+A login-protected app is logged into on the first 401/403, as an
+account the probe registers through the app's own register/login routes; never
+by overriding its auth dependency, which would also lift the role and
+ownership rules a real user meets. A route that refuses that account too does
+not end the login: later refusals try it again. When that route is the generic
+create of the account's own entity, the account itself is the record
+(``registered``): such an app opens accounts by signing up.
+
 Runs in two halves. The parent (``collect_constructibility_report``) is
 ordinary orchestrator code; it also hands the child the modelled action list
 in a JSON file, since the model is what states an action's parameters. The
@@ -73,16 +81,30 @@ import subprocess
 import sys
 import tempfile
 
+if __name__ == "__main__":  # the child, run by path beside api_probe.py and without ``besser``
+    from api_probe import item_url, name_words as _name_tokens, record_keys
+else:
+    from besser.spec_driven_agent.validation.api_probe import item_url, name_words as _name_tokens, record_keys
+
 logger = logging.getLogger(__name__)
 
 PREFIX = "create contract:"
 UNVERIFIED_PREFIX = "create unverified:"
 ACTION_PREFIX = "action call:"
 ACTION_UNVERIFIED_PREFIX = "action unverified:"
+# A record the probe created whose item or collection route then answered 5xx.
+READ_PREFIX = "read contract:"
+# A warning (issues.py default): account records anyone can change in an app with its own login.
+OPEN_ACCOUNT_PREFIX = "open account writes:"
 
 _PROBE_TIMEOUT_SECONDS = 90
 _MARKER = "BESSER_CONSTRUCTIBILITY_REPORT:"
 _ACTIONS_ENV = "BESSER_PROBE_MODEL_ACTIONS"
+# The model's invariants as negative tests (``invariant_rules.rule_cases``), and the wall time
+# the child may spend sending them: about 4 requests a rule, so a model with many rules cannot
+# use up the probe's own timeout. Rules past it are ``rule unverified:``.
+_RULES_ENV = "BESSER_PROBE_MODEL_RULES"
+_RULE_CHECK_SECONDS = 20
 # Entities the MODEL marks abstract. A generated router is right to refuse to
 # instantiate one ("Person is abstract; create a Patron or Librarian
 # instead"), so POSTing to it manufactures a blocker no repair can clear.
@@ -111,15 +133,17 @@ def collect_constructibility_report(output_dir: str, domain_model=None) -> dict:
     actually did instead of matching prefixes back out of the issue strings.
     """
     from besser.spec_driven_agent.execution.process import _safe_subprocess_env
+    from besser.spec_driven_agent.validation.invariant_rules import rule_cases
 
     model_actions = _model_actions(domain_model)
-    abstract = _abstract_entities(domain_model)
+    abstract = abstract_entities(domain_model)
+    rules = rule_cases(domain_model)
     issues: list[str] = []
     backends: list[dict] = []
     for folder in _fastapi_backends(output_dir):
         rel = os.path.relpath(folder, output_dir).replace("\\", "/")
         report = _run_probe(folder, _safe_subprocess_env(), model_actions, abstract,
-                            workspace=output_dir)
+                            workspace=output_dir, rules=rules)
         issues.extend(_issues_from_report(report, rel))
         backends.append({"backend": rel, **report})
     return {"issues": issues, "backends": backends}
@@ -130,7 +154,11 @@ def collect_constructibility_issues(output_dir: str, domain_model=None) -> list[
     return collect_constructibility_report(output_dir, domain_model)["issues"]
 
 
-def _abstract_entities(domain_model) -> list[str]:
+# An entity's verdict when the probe has a record of it: through its create route, or as its own account.
+CONSTRUCTED = ("created", "registered")
+
+
+def abstract_entities(domain_model) -> list[str]:
     """Class names the model marks ``is_abstract``.
 
     Read defensively: an older serializer, or a model with no such notion,
@@ -148,8 +176,31 @@ def _abstract_entities(domain_model) -> list[str]:
         return []
 
 
+_PARAMETER_SCHEMAS = {
+    "str": {"type": "string"}, "int": {"type": "integer"}, "float": {"type": "number"}, "bool": {"type": "boolean"},
+    "date": {"type": "string", "format": "date"}, "datetime": {"type": "string", "format": "date-time"},
+    "time": {"type": "string", "format": "time"}, "timedelta": {"type": "integer"},  # sent as seconds
+}
+
+
+def _argument(parameter) -> dict:
+    """What the child needs to send a value for a method's parameter: a JSON ``schema`` to sample,
+    or the ``entity`` whose id it takes. Neither for a type no value can be chosen for (``any``)."""
+    from besser.BUML.metamodel.structural import Class, Enumeration
+
+    entry = {"name": parameter.name}
+    if isinstance(parameter.type, Class):
+        entry["entity"] = parameter.type.name
+    elif isinstance(parameter.type, Enumeration):
+        entry["schema"] = {"enum": sorted(literal.name for literal in parameter.type.literals)}
+    elif parameter.type.name in _PARAMETER_SCHEMAS:
+        entry["schema"] = _PARAMETER_SCHEMAS[parameter.type.name]
+    return entry
+
+
 def _model_actions(domain_model) -> dict:
-    """``entity -> [{"name", "parameters", "return_type"}]`` from the MODEL.
+    """``entity -> [{"name", "parameters", "arguments", "return_type"}]`` from the MODEL;
+    ``arguments`` are the parameters a caller must send, those without a default.
 
     Both keys are read defensively - an absent ``parameters`` means "this
     serializer does not say", which disables every finding that leans on the
@@ -185,6 +236,7 @@ def _model_actions(domain_model) -> dict:
                 "name": name,
                 # None (key absent) is "unstated", which is not "takes none".
                 "parameters": entry.get("parameters"),
+                "arguments": [_argument(p) for p in method.parameters if p.default_value is None],
                 "return_type": entry.get("return_type"),
             })
         if entries:
@@ -198,7 +250,7 @@ def _fastapi_backends(output_dir: str) -> list[str]:
     found: list[str] = []
     try:
         # Imported here: this module also runs as a stdlib-only child script.
-        from besser.spec_driven_agent.execution.workspace_fs import walk_plain
+        from besser.utilities.workspace_fs import walk_plain
 
         for root, dirs, files in walk_plain(output_dir):
             dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith(".besser_"))
@@ -211,39 +263,48 @@ def _fastapi_backends(output_dir: str) -> list[str]:
 
 def _run_probe(folder: str, env: dict, model_actions: dict | None = None,
                abstract_entities: list[str] | None = None, *,
-               workspace: str | None = None) -> dict:
+               workspace: str | None = None, database: str | None = None,
+               timeout: float = _PROBE_TIMEOUT_SECONDS, rules: list | None = None) -> dict:
     """Execute the child, sandboxed with no network, on a scratch copy of
-    ``folder`` (inside the run ``workspace``); never raises."""
+    ``folder`` (inside the run ``workspace``); never raises. ``database``, a
+    SQLite file path, keeps what the probe created for the caller. ``rules``
+    are the model's invariants to test (``invariant_rules.rule_cases``)."""
+    from besser.spec_driven_agent.execution.process import timeout_cause
     from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
-    from besser.spec_driven_agent.execution.workspace_fs import copytree_plain
+    from besser.utilities.workspace_fs import copytree_plain
 
     work = tempfile.mkdtemp(prefix="besser_probe_")
     try:
         app_dir = os.path.join(work, "app")
         copytree_plain(folder, app_dir, (*_SKIP_DIRS, ".besser_*", "*.db"))
         env = dict(env)
-        env["DATABASE_URL"] = "sqlite:///" + os.path.join(work, "probe.db").replace("\\", "/")
-        if model_actions:
-            actions_path = os.path.join(work, "model_actions.json")
+        db_file = database or os.path.join(work, "probe.db")
+        env["DATABASE_URL"] = "sqlite:///" + db_file.replace("\\", "/")
+        for data, file_name, variable in ((model_actions, "model_actions.json", _ACTIONS_ENV),
+                                          (rules, "model_rules.json", _RULES_ENV)):
+            if not data:
+                continue
+            data_path = os.path.join(work, file_name)
             try:
-                with open(actions_path, "w", encoding="utf-8") as fh:
-                    json.dump(model_actions, fh)
-                env[_ACTIONS_ENV] = actions_path
+                with open(data_path, "w", encoding="utf-8") as fh:
+                    json.dump(data, fh)
+                env[variable] = data_path
             except (OSError, TypeError, ValueError):
-                logger.debug("constructibility probe: modelled actions not passed", exc_info=True)
+                logger.debug("constructibility probe: %s not passed", file_name, exc_info=True)
         if abstract_entities:
             env[_ABSTRACT_ENV] = ",".join(abstract_entities)
         try:
             result = run_confined(
                 [sys.executable, os.path.abspath(__file__)],
-                workspace=workspace or folder, writable=[work], cwd=app_dir,
-                env=env, timeout=_PROBE_TIMEOUT_SECONDS,
+                workspace=workspace or folder,
+                writable=[work, os.path.dirname(db_file)] if database else [work], cwd=app_dir,
+                env=env, timeout=timeout,
             )
         except SandboxUnavailable as exc:
             return {"boot": "probe_error", "error": str(exc)}
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             return {"boot": "probe_error",
-                    "error": f"timed out after {_PROBE_TIMEOUT_SECONDS}s"}
+                    "error": timeout_cause(exc, f"timed out after {int(timeout)}s")}
         except OSError as exc:
             return {"boot": "probe_error", "error": f"could not be launched: {exc}"}
         for line in reversed((result.stdout or "").splitlines()):
@@ -282,9 +343,9 @@ def _issues_from_report(report: dict, rel: str) -> list[str]:
         # A later success does not erase an observed unhandled exception. Nor
         # may a 400 hide a 500 merely because it came first in a verdict list.
         failure = next((a for a in attempts if a.get("outcome") == "crashed"), None)
-        if failure is None and entry.get("verdict") != "created":
+        if failure is None and entry.get("verdict") not in CONSTRUCTED:
             failure = next((a for a in attempts if a.get("missing_column")), None)
-        if entry.get("verdict") == "created" and failure is None:
+        if entry.get("verdict") in CONSTRUCTED and failure is None:
             continue
         attempt = failure or next((a for a in attempts if a.get("outcome") == "rejected"),
                                   attempts[0] if attempts else {})
@@ -309,15 +370,22 @@ def _issues_from_report(report: dict, rel: str) -> list[str]:
                           f"attempted input: {payload}")
                 if attempt.get("outcome") == "unauthorized":
                     reason += "; this endpoint requires authentication"
+                    login = report.get("auth") or {}
+                    if login.get("source"):
+                        reason += f" and still refused the probe after it logged in through {login['source']}"
+                    elif login.get("error"):
+                        reason += f", and the probe could not log in ({login['error']})"
             else:
                 unresolved = entry.get("unresolved") or []
                 reason = ("no request could be constructed; unresolved related IDs: "
                           + json.dumps(unresolved, sort_keys=True))
             text = (
                 f"{UNVERIFIED_PREFIX} {rel}: POST {entry['path']} - {reason}. "
-                "These guessed inputs do not prove this endpoint is broken. Use test_api "
-                "with valid specification-based fixtures and read the persisted result; "
-                "do not remove business validation to satisfy guessed samples"
+                "These guessed inputs do not prove this endpoint is broken. To settle it, "
+                f"one test_api scenario must POST {entry['path']} with valid specification-based "
+                "fixtures (logging in first where the API requires it) and then GET that "
+                f"record by its id under {entry['path']}; a create that is not read back "
+                "stays unverified; do not remove business validation to satisfy guessed samples"
             )
         site = entry.get("site")
         column = attempt.get("missing_column")
@@ -357,8 +425,56 @@ def _issues_from_report(report: dict, rel: str) -> list[str]:
                 "aggregate-creation workflow (such as nested creation), retaining the rule"
             )
         issues.append(text)
+    for name, entry in sorted(entities.items()):
+        issues.extend(_read_issue_text(name, entry, read, rel) for read in entry.get("reads") or []
+                      if not read.get("silent"))
+    for entry in report.get("unprobed_creates") or []:
+        issues.append(
+            f"{UNVERIFIED_PREFIX} {rel}: POST {entry['path']} - its body {entry['schema']} is no table's own and "
+            f"its handler uses {', '.join(entry['tables'])}, so the probe could not tell which record it creates. "
+            f"This does not prove the endpoint is broken. To settle it, one test_api scenario must POST "
+            f"{entry['path']} with valid specification-based fixtures (logging in first where the API requires "
+            "it) and then GET that record by its id; a create that is not read back stays unverified")
     issues.extend(_action_issue_text(entry, rel) for entry in report.get("actions") or [])
+    from besser.spec_driven_agent.validation.invariant_rules import rule_issue_text
+    issues.extend(text for text in (rule_issue_text(entry, rel) for entry in report.get("rules") or []) if text)
+    for entry in report.get("open_account_writes") or []:
+        if entry.get("routes"):
+            issues.append(
+                f"{OPEN_ACCOUNT_PREFIX} {rel}: {', '.join(entry['routes'])} changed a {entry['table']} record "
+                f"for a request with no credentials, in an app with its own login (POST {entry['login']})")
+        for taken in entry.get("fields") or []:
+            issues.append(
+                f"{OPEN_ACCOUNT_PREFIX} {rel}: {taken['route']} let one logged-in account change "
+                f"{', '.join(taken['fields'])} of another {entry['table']} record")
     return issues
+
+
+def _read_issue_text(name: str, entry: dict, read: dict, rel: str) -> str:
+    """Render one read of a created record that did not answer 2xx (see ``_read_back``).
+
+    Only a 5xx is an observed failure: an item route may refuse another caller and a
+    list may need a query parameter, so any other answer leaves the create unverified.
+    """
+    status, route = read.get("status"), read["route"]
+    body = (read.get("body") or "")[:_BODY_CHARS]
+    if not isinstance(status, int) or status >= 500:
+        text = (
+            f"{READ_PREFIX} {rel}: GET {route} - observed a server failure reading {name} after the "
+            f"probe created one ({status}: {body}). Every screen or client that lists or opens a "
+            f"{name} gets this error. Handle the read without an unhandled server failure"
+        )
+        site = read.get("site")
+        if site:
+            text += f". Fix site: {site['function']} in {rel}/{site['file']} line {site['line']}"
+        return text
+    return (
+        f"{UNVERIFIED_PREFIX} {rel}: POST {entry['path']} - the {name} it created could not be read "
+        f"back: GET {route} answered {status} ({body}). This does not prove the endpoint is broken. "
+        f"To settle it, one test_api scenario must POST {entry['path']} with valid specification-based "
+        "fixtures (logging in first where the API requires it) and then GET that record by its id; "
+        "a create that is not read back stays unverified"
+    )
 
 
 def _action_issue_text(entry: dict, rel: str) -> str:
@@ -369,6 +485,9 @@ def _action_issue_text(entry: dict, rel: str) -> str:
     elif entry["verdict"] == "crashed":
         attempt = entry["attempt"]
         body = (attempt.get("body") or "")[:_BODY_CHARS]
+        params = (attempt.get("payload") or {}).get("params")
+        if params:
+            body += f"; sent {json.dumps(params, sort_keys=True)[:_PAYLOAD_CHARS]}"
         text = (
             f"{ACTION_PREFIX} {rel}: POST {entry['route']} - observed a server/persistence "
             f"failure calling {entry['action']} on a {entry['entity']} in state "
@@ -586,6 +705,10 @@ def _association_link_schema(schema: dict, schemas: dict, _depth: int = 0) -> di
     return None
 
 
+# Required fields of these formats take increasing days in declared order.
+_DATE_FORMATS = ("date", "date-time")
+
+
 def _sample(field: str, schema: dict, day_offset: int, *,
             entity: str = "entity", ordinal: int = 1, unique: bool = False):
     """Best-effort fixture, never a claim of business-valid input.
@@ -602,7 +725,10 @@ def _sample(field: str, schema: dict, day_offset: int, *,
         if fmt == "date":
             return (_dt.date.today() + _dt.timedelta(days=day_offset)).isoformat()
         if fmt == "date-time":
-            return (_dt.datetime.now() + _dt.timedelta(days=day_offset)).isoformat()
+            # Not now: the input is quoted in findings that repair attempts compare.
+            # The day keeps declared order (start before end), the minute keeps instances distinct.
+            noon = _dt.datetime.combine(_dt.date.today() + _dt.timedelta(days=day_offset), _dt.time(12))
+            return (noon + _dt.timedelta(minutes=ordinal)).isoformat()
         if fmt == "time":
             return "12:00:00"
         if "email" in low or fmt == "email":
@@ -643,6 +769,8 @@ def _sample(field: str, schema: dict, day_offset: int, *,
         return []
     if kind == "object":
         return {}
+    if kind is None:  # an ``any`` attribute: it may be required, and null is no value for it
+        return f"p{ordinal}-{entity.lower()}-{field}"
     return None
 
 
@@ -703,7 +831,7 @@ def _build_payload(schema: dict, schemas: dict, relationships: dict, ids: dict,
     """Minimal payload: required fields only, relationships from created ids."""
     props = schema.get("properties", {})
     required = [f for f in props if f in set(schema.get("required", []))]
-    date_fields = [f for f in required if _resolve(props[f], schemas).get("format") == "date"]
+    date_fields = [f for f in required if _resolve(props[f], schemas).get("format") in _DATE_FORMATS]
     payload: dict = {}
     unresolved: list = []
     for field in required:
@@ -756,7 +884,7 @@ def _build_payload(schema: dict, schemas: dict, relationships: dict, ids: dict,
 def _variants(schema: dict, schemas: dict):
     yield ("base",)
     props = schema.get("properties", {})
-    if sum(_resolve(props.get(f, {}), schemas).get("format") == "date"
+    if sum(_resolve(props.get(f, {}), schemas).get("format") in _DATE_FORMATS
            for f in schema.get("required", [])) > 1:
         yield ("dates",)
     for field in schema.get("required", []):
@@ -767,14 +895,17 @@ def _variants(schema: dict, schemas: dict):
             yield ("bool", field, False)
 
 
-def _extract_id(body):
-    if isinstance(body, dict):
-        if isinstance(body.get("id"), (int, str)):
-            return body["id"]
-        for value in body.values():
-            if isinstance(value, dict) and isinstance(value.get("id"), (int, str)):
-                return value["id"]
-    return None
+def _record(body, entity: str | None = None) -> tuple:
+    """``(the entity record in a response, bare or one level down; its id)``, or ``(None, None)``."""
+    for key in record_keys().get(entity, ("id",)) if entity else ("id",):
+        for record in (body, *body.values()) if isinstance(body, dict) else ():
+            if isinstance(record, dict) and isinstance(record.get(key), (int, str)):
+                return record, record[key]
+    return None, None
+
+
+def _extract_id(body, entity: str | None = None):
+    return _record(body, entity)[1]
 
 
 def _outcome(status) -> str:
@@ -794,14 +925,26 @@ def _outcome(status) -> str:
 _VERDICT_ORDER = ("created", "crashed", "rejected", "unauthorized", "invalid")
 
 
-def _handler_site(app, path: str, entity: str) -> dict | None:
-    """The function serving ``POST path``, and inside it the line that
+def _routes(app):
+    """Every route of ``app`` with its full path. Newer FastAPI keeps an
+    included router as one nested entry in ``app.routes``; older versions
+    copied its routes in, so ``app.routes`` is already flat there."""
+    routes = getattr(app, "routes", [])
+    try:
+        from fastapi.routing import iter_route_contexts
+    except ImportError:
+        return routes
+    return iter_route_contexts(routes)
+
+
+def _handler_site(app, path: str, entity: str, method: str = "POST") -> dict | None:
+    """The function serving ``method path``, and inside it the line that
     constructs ``entity`` - the place the fix goes. ``also`` lists the other
     lines of that file constructing the entity (a bulk route, typically),
     which need the same change."""
     import inspect
-    for route in getattr(app, "routes", []):
-        if getattr(route, "path", None) != path or "POST" not in (getattr(route, "methods", None) or ()):
+    for route in _routes(app):
+        if getattr(route, "path", None) != path or method not in (getattr(route, "methods", None) or ()):
             continue
         fn = inspect.unwrap(route.endpoint)
         try:
@@ -828,6 +971,71 @@ def _handler_site(app, path: str, entity: str) -> dict | None:
             "also": also,
         }
     return None
+
+
+class _Unknowable(Exception):
+    """The tables behind a handler cannot be read."""
+
+
+def _foreign(read):
+    """``read()``, an attribute lookup on app code; whatever that code raises is ``_Unknowable``."""
+    try:
+        return read()
+    except Exception as exc:  # a module ``__getattr__`` or a ``__wrapped__`` cycle may raise anything
+        raise _Unknowable(f"{type(exc).__name__}: {exc}") from exc
+
+
+def _tables_behind(app, path: str, orm: dict) -> list[str]:
+    """The ORM classes the ``POST path`` handler instantiates, in its own code or in app
+    functions it calls; a class it only reads (``db.query(User)``) creates nothing.
+    Raises ``_Unknowable`` when the handler's code cannot be read."""
+    import ast
+    import inspect
+    import textwrap
+    import types
+
+    root = os.getcwd()
+    found: set = set()
+    seen: set = set()
+
+    def visit(fn) -> None:
+        fn = _foreign(lambda: inspect.unwrap(fn))
+        if not isinstance(fn, types.FunctionType) or fn.__code__ in seen:
+            return
+        seen.add(fn.__code__)
+        if fn.__code__.co_filename.startswith("<"):
+            return  # ``<frozen os>``, ``<string>``: no source file to read, so no app code to follow
+        try:
+            if os.path.commonpath([os.path.abspath(fn.__code__.co_filename), root]) != root:
+                return  # a library function: the classes it builds are not the app's tables
+        except ValueError:
+            return  # another drive
+        try:
+            tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+        except (OSError, TypeError, SyntaxError) as exc:
+            raise _Unknowable(f"{type(exc).__name__}: {exc}") from exc
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if isinstance(node.func, ast.Name):  # ``NoteRow(...)``, ``helper(...)``
+                name, value = node.func.id, fn.__globals__.get(node.func.id)
+            elif isinstance(node.func, ast.Attribute):  # ``models.NoteRow(...)``, ``service.add(...)``
+                name, base = node.func.attr, None
+                if isinstance(node.func.value, ast.Name):
+                    base = fn.__globals__.get(node.func.value.id)
+                value = (_foreign(lambda: getattr(base, name, None))
+                         if isinstance(base, types.ModuleType) else None)
+            else:
+                continue
+            if name in orm:
+                found.add(name)
+            elif isinstance(value, types.FunctionType):
+                visit(value)
+
+    for route in _routes(app):
+        if getattr(route, "path", None) == path and "POST" in (getattr(route, "methods", None) or ()):
+            visit(route.endpoint)
+    return sorted(found)
 
 
 # ---------------------------------------------------------------------------
@@ -907,6 +1115,58 @@ def _read_routes(spec: dict, creates: dict) -> dict:
     return found
 
 
+async def _read_back(app, client, spec: dict, schemas: dict, auth: dict, session: dict, entity: str,
+                     create_path: str, item_route: str | None, record_id) -> list[dict]:
+    """GET the record the probe just created through the collection route OpenAPI declares
+    on its create path and through its item route. Returned: a read that answered 5xx, with
+    its fix site, and the item read when it did not answer 2xx and the collection did not
+    list the record either. A read refused 401/403 is retried signed in, as a refused create is;
+    one still refused that is no finding is returned as ``silent``: what it hides is not known."""
+    routes = []
+    if "{" not in create_path and "get" in (spec.get("paths", {}).get(create_path) or {}):
+        routes.append((create_path, False))
+    if item_route and item_route.count("{") == 1:
+        routes.append((item_route, True))
+    unexpected, listed = [], False
+    for route, item in routes:
+        url = item_url(route, record_id)
+
+        async def get(url=url):
+            try:
+                response = await client.get(url)
+                return response, response.status_code, response.text or ""
+            except Exception as exc:  # the app raised: a server would answer 500
+                return None, "EXC", f"{type(exc).__name__}: {exc}"
+
+        response, status, text = await get()
+        response, status, text = await _sign_in(
+            client, spec, schemas, auth, session, f"GET {route}", status, get) or (response, status, text)
+        crashed = not isinstance(status, int) or status >= 500
+        answered = not crashed and 200 <= status < 300
+        if not item and answered:
+            listed = _lists_record(response, record_id, entity)
+        if crashed or (item and not answered and not listed):
+            read = {"route": route, "status": status, "body": text[:_BODY_CHARS]}
+            if crashed:
+                read["site"] = _handler_site(app, route, entity, method="GET")
+            unexpected.append(read)
+        elif status in (401, 403):
+            unexpected.append({"route": route, "status": status, "silent": True})
+    return unexpected
+
+
+def _lists_record(response, record_id, entity: str | None = None) -> bool:
+    """Whether a collection answer (a list, or an object holding one) has the record ``record_id``."""
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    rows = (body if isinstance(body, list) else
+            [row for value in body.values() if isinstance(value, list) for row in value] if isinstance(body, dict)
+            else [])
+    return any(str(_extract_id(row, entity)) == str(record_id) for row in rows)
+
+
 def _count_routes(spec: dict, creates: dict) -> dict:
     """entity -> its ``/count/`` route. An action that creates a row elsewhere
     (``produceBill``) leaves its own entity untouched; without this the probe
@@ -972,7 +1232,7 @@ def _action_routes(spec: dict, creates: dict) -> dict:
 def _action_handler_site(app, path: str) -> dict | None:
     """File/function/line of the POST handler serving ``path``."""
     import inspect
-    for route in getattr(app, "routes", []):
+    for route in _routes(app):
         if getattr(route, "path", None) != path or "POST" not in (getattr(route, "methods", None) or ()):
             continue
         fn = inspect.unwrap(route.endpoint)
@@ -1002,9 +1262,101 @@ async def _create_instance(request, schema, schemas, orm, subclasses, unique_fie
     if attempt["outcome"] != "created":
         return None, ordinal
     try:
-        return _extract_id(response.json()), ordinal
+        return _extract_id(response.json(), entity), ordinal
     except Exception:
         return None, ordinal
+
+
+async def _probe_rules(request, read_state, spec, schemas, orm, subclasses, unique_fields, creates,
+                       created_variants, ids, ordinal, rules) -> tuple[list, int]:
+    """Send each invariant's violating create (``invariant_rules.rule_cases``); ``(entries, ordinal)``.
+
+    The request is built like the create the app accepted for that class, with only the rule's
+    attributes changed; a rule of a class with no create route of its own (an abstract parent)
+    is sent to each subclass that has one, whose Create schema inherits the validator. Verdicts: ``refused`` (non-2xx, the count unchanged, and the same create
+    without the violation succeeds), ``accepted``,
+    ``stored`` (refused, yet the count grew), ``crashed`` (a 5xx where the same create without the
+    violation succeeds) or ``untested`` with a ``reason``. Stops sending after
+    ``_RULE_CHECK_SECONDS``.
+    """
+    import time
+
+    started = time.monotonic()
+    entries: list = []
+    sends = []
+    for case in rules:
+        entity = case.get("entity")
+        inherited = [] if entity in creates else [name for name in subclasses.get(entity, []) if name in creates]
+        sends.extend((case, target) for target in inherited or [entity])
+    for case, target in sends:
+        entity = case.get("entity")
+        path, schema_name = creates.get(target, (None, None))
+        entry = {key: case.get(key) for key in ("entity", "constraint", "expression", "values")}
+        entry["path"] = path
+        values = case.get("values")
+        if case.get("reason"):
+            reason = case["reason"]
+        elif path is None:
+            reason = f"the probe found no create route for {entity}"
+        elif target not in created_variants:
+            reason = f"the probe could not create a {target}, so it had no accepted request to break the rule in"
+        elif not set(values) <= set(schemas[schema_name].get("properties", {})):
+            reason = f"the create body {schema_name} has no field {', '.join(sorted(set(values)))}"
+        elif time.monotonic() - started > _RULE_CHECK_SECONDS:
+            reason = f"the rule check stops sending requests after {_RULE_CHECK_SECONDS} s"
+        else:
+            reason = None
+        if reason:
+            entries.append({**entry, "verdict": "untested", "reason": reason})
+            continue
+        ordinal += 1
+        payload, _ = _build_payload(
+            schemas[schema_name], schemas, orm.get(target, {}), ids, subclasses, created_variants[target],
+            entity=target, ordinal=ordinal, unique_fields=unique_fields.get(target, frozenset()))
+        payload.update(values)
+        count_route = path.rstrip("/") + "/count/"
+        counted = {entity: count_route} if "get" in (spec.get("paths", {}).get(count_route) or {}) else {}
+        before = (await read_state(None, None, counted))["counts"].get(entity)
+        _, attempt = await request(path, payload, ("rule", case.get("constraint")))
+        after = (await read_state(None, None, counted))["counts"].get(entity)
+        entry.update(status=attempt["status"], body=attempt["body"], payload=payload)
+        if attempt["outcome"] == "created":
+            entry["verdict"] = "accepted"
+        elif before is not None and after is not None and before != after:
+            entry["verdict"] = "stored"
+        elif attempt["outcome"] == "unauthorized":
+            entry.update(verdict="untested", reason=f"the app refused the probe's credentials ({attempt['status']})")
+        else:
+            # A refusal or a crash shows something only if the same create without the violation
+            # succeeds: an overlap or duplicate check refuses both.
+            ordinal += 1
+            control, _ = _build_payload(
+                schemas[schema_name], schemas, orm.get(target, {}), ids, subclasses, created_variants[target],
+                entity=target, ordinal=ordinal, unique_fields=unique_fields.get(target, frozenset()))
+            _, control_attempt = await request(path, control, ("rule control", case.get("constraint")))
+            if control_attempt["outcome"] != "created":
+                entry.update(verdict="untested", reason=(
+                    f"the request that breaks it was refused ({attempt['status']}), and so was the same "
+                    f"request without the violation ({control_attempt['status']})"))
+            else:
+                entry["verdict"] = "crashed" if attempt["outcome"] == "crashed" else "refused"
+        entries.append(entry)
+    return entries, ordinal
+
+
+def _action_body(arguments: list, ids: dict, subclasses: dict, entity: str, ordinal: int) -> tuple[dict, bool]:
+    """``(body, whether every argument got a value)`` for a call of a modelled action."""
+    params: dict = {}
+    for argument in arguments:
+        target = argument.get("entity")
+        if target:
+            value = next((ids[name] for name in (target, *subclasses.get(target, ())) if ids.get(name) is not None), None)
+        else:
+            schema = argument.get("schema")
+            value = schema and _sample(argument["name"], schema, 1, entity=entity, ordinal=ordinal)
+        if value is not None:
+            params[argument["name"]] = value
+    return ({"params": params} if params else {}), len(params) == len(arguments)
 
 
 async def _probe_actions(app, spec, request, read_state, schemas, orm, subclasses,
@@ -1016,7 +1368,8 @@ async def _probe_actions(app, spec, request, read_state, schemas, orm, subclasse
     action's side effects can never taint another's evidence:
 
     A. the aggregate's own first move - create it, read it, call the action
-       with the literal ``{}`` the generated button posts, read it again.
+       with a value for each parameter the model requires (``{}`` for none),
+       read it again.
        An action that reports a refusal and changes nothing did not run.
     B. the state sweep - vary a status-like create field
        and see whether the action ever succeeds in ANY state it can build.
@@ -1071,8 +1424,10 @@ async def _probe_actions(app, spec, request, read_state, schemas, orm, subclasse
                 before = await read_state(read_route, new_id, count_routes)
                 if not spend():
                     break
-                call_path = re.sub(r"\{[^/{}]+\}", str(new_id), route, count=1)
-                _, attempt = await request(call_path, {}, ("action-fresh-call", action))
+                call_path = item_url(route, new_id)
+                body, complete = _action_body(
+                    (declared.get(action) or {}).get("arguments") or [], ids, subclasses, entity, ordinal)
+                _, attempt = await request(call_path, body, ("action-fresh-call", action))
                 if attempt.get("status") == 501:
                     if index == 0:
                         calls.append({"entity": entity, "action": action, "route": route,
@@ -1090,7 +1445,8 @@ async def _probe_actions(app, spec, request, read_state, schemas, orm, subclasse
                     "decisive": bool(marker and marker[1]),
                     # None where the serializer did not state the list at all.
                     "zero_param": None if parameters is None else not parameters,
-                    "verdict": "crashed" if attempt["outcome"] == "crashed"
+                    # Without a value for every argument a crash says nothing about the action.
+                    "verdict": ("crashed" if complete else "unknown") if attempt["outcome"] == "crashed"
                                else "effective" if changed is True and attempt["outcome"] == "created"
                                else "refused" if attempt["outcome"] not in ("created",)
                                else "inert" if changed is False else "unknown",
@@ -1099,7 +1455,7 @@ async def _probe_actions(app, spec, request, read_state, schemas, orm, subclasse
                 if index == 0:
                     fresh.append(call)
                     calls.append(call)
-                if attempt["outcome"] == "crashed" and action not in crashed_actions:
+                if call["verdict"] == "crashed" and action not in crashed_actions:
                     crashed_actions.add(action)
                     reports.append({
                         "route": route, "action": action, "entity": entity, "verdict": "crashed",
@@ -1138,6 +1494,10 @@ async def _probe_actions(app, spec, request, read_state, schemas, orm, subclasse
                 break
             if action in crashed_actions:
                 continue  # pass A already watched this handler raise
+            body, complete = _action_body(
+                (declared.get(action) or {}).get("arguments") or [], ids, subclasses, entity, ordinal)
+            if not complete:
+                continue
             samples: list[tuple[str, object]] = []
             for field, literals in status_fields:
                 for literal in literals:
@@ -1158,8 +1518,8 @@ async def _probe_actions(app, spec, request, read_state, schemas, orm, subclasse
             for label, sample_id in samples:
                 if not spend():
                     break
-                call_path = re.sub(r"\{[^/{}]+\}", str(sample_id), call_path_template, count=1)
-                _, attempt = await request(call_path, {"params": {}}, ("action-call", action, label))
+                call_path = item_url(call_path_template, sample_id)
+                _, attempt = await request(call_path, body or {"params": {}}, ("action-call", action, label))
                 if attempt.get("status") == 501:
                     # The deterministic scaffold's own "no body in the model" marker
                     # (router_methods.py.j2) - action_inventory.py's static scan
@@ -1188,6 +1548,462 @@ async def _probe_actions(app, spec, request, read_state, schemas, orm, subclasse
     return reports, calls, ordinal
 
 
+# ---------------------------------------------------------------------------
+# Logging in: only through the app's own routes, as any visitor could
+# ---------------------------------------------------------------------------
+
+_REGISTER_PATH = re.compile(r"/(register|signup|sign-up|sign_up)/?$", re.I)
+_LOGIN_PATH = re.compile(r"/(login|signin|sign-in|sign_in|token)/?$", re.I)
+_TOKEN_KEYS = ("access_token", "accessToken", "token", "jwt", "id_token")
+# Whole words of a field name (adjacent pairs joined: ``isSuperUser``, ``account_type``).
+_PRIVILEGE_WORDS = frozenset({"role", "admin", "administrator", "superuser", "staff", "permission", "scope",
+                              "privilege", "manager", "owner", "moderator", "accounttype", "usertype"})
+# A required box every visitor must tick to register (terms, consent, age) grants nothing, so the
+# probe ticks one whose every word is listed below and whose name reads as a consent: it names a
+# consent document ("terms", "userAgreement"), an acceptance of a subject ("privacy_policy_accepted",
+# "marketing_opt_in"), a document and its qualifier ("privacy_policy"), "newsletter", "remember me"
+# or an age ("is_adult", "over 18", "18 or older"). Any other boolean is a choice.
+_CONSENT_DOCUMENTS = frozenset({"terms", "tos", "eula", "consent", "agreement", "privacy", "gdpr", "cookie",
+                                "cookies", "legal"})
+_CONSENT_ITSELF = frozenset({"terms", "tos", "eula", "consent", "agreement"})
+_CONSENT_SUBJECTS = _CONSENT_DOCUMENTS | {"newsletter", "marketing", "age", "adult"}
+_CONSENT_QUALIFIERS = frozenset({"policy", "conditions", "service", "use"})
+_ACCEPT_WORDS = frozenset({"accept", "accepted", "accepts", "agree", "agreed", "agrees", "acknowledge",
+                           "acknowledged", "confirm", "confirmed", "confirmation", "given", "opt", "read"})
+_CONSENT_FILLERS = frozenset({"is", "has", "i", "have", "to", "the", "of", "and", "in", "me", "user", "signup",
+                              "data", "processing", "over", "or", "older", "remember"})
+_BARE_CONSENT = (["newsletter"], ["remember", "me"], ["adult"])
+_AGE_RE = re.compile(r"\bover \d+\b|\b\d+ or older\b")
+# A required number naming a rank picks the account's standing, like a reference to another record;
+# so does one whose last word is a group or an access grant ("user_group", "access_rights").
+_RANK_WORDS = frozenset({"level", "tier", "rank", "grade", "clearance", "plan"})
+_GRANT_WORDS = frozenset({"group", "access", "authority", "rights"})
+_PROBE_USERNAME = "probe_auth_user"
+_PROBE_EMAIL = "probe.auth.user@example.com"
+_PROBE_PASSWORD = "Probe-Passw0rd-2817"
+# The account-write step's second account: registered after the probe's own, so never the first.
+_MEMBER_IDENTITY = ("probe_member_user", "probe.member.user@example.com")
+
+
+def _auth_routes(spec: dict) -> dict:
+    """Unsecured, untemplated POST register/login routes; an OAuth2 ``tokenUrl`` wins for login."""
+    found: dict = {}
+    for path, ops in spec.get("paths", {}).items():
+        op = ops.get("post")
+        if not op or op.get("security") or "{" in path:
+            continue
+        if _REGISTER_PATH.search(path):
+            found.setdefault("register", (path, op))
+        elif _LOGIN_PATH.search(path):
+            found.setdefault("login", (path, op))
+    for scheme in (spec.get("components", {}).get("securitySchemes") or {}).values():
+        token_url = ((scheme.get("flows") or {}).get("password") or {}).get("tokenUrl")
+        op = (spec.get("paths", {}).get("/" + str(token_url or "").lstrip("/")) or {}).get("post")
+        if token_url and op:
+            found["login"] = ("/" + token_url.lstrip("/"), op)
+    return found
+
+
+def _account_entities(app, spec: dict, schemas: dict, orm: dict, models) -> list[str]:
+    """The entities the app's register route creates that have a column the login route asks for:
+    the account's own, not a wish list registering starts beside it."""
+    from sqlalchemy import inspect as sa_inspect
+
+    routes = _auth_routes(spec)
+    if not {"register", "login"} <= routes.keys():
+        return []
+    asked = {field for field in _body_schema(routes["login"][1], schemas)[1].get("properties", {})
+             if "password" not in field.lower()}
+    try:
+        return [name for name in _tables_behind(app, routes["register"][0], orm)
+                if asked & set(sa_inspect(getattr(models, name)).column_attrs.keys())]
+    except _Unknowable:
+        return []
+
+
+def _body_schema(op: dict, schemas: dict) -> tuple[str | None, dict]:
+    """``(httpx body keyword, resolved body schema)``, or ``(None, {})`` without a JSON or form body."""
+    content = (op.get("requestBody") or {}).get("content") or {}
+    if "application/json" in content:
+        kind, media = "json", content["application/json"]
+    elif "application/x-www-form-urlencoded" in content or "multipart/form-data" in content:
+        kind = "data"
+        media = content.get("application/x-www-form-urlencoded") or content["multipart/form-data"]
+    else:
+        return None, {}
+    return kind, _resolve(media.get("schema") or {}, schemas)
+
+
+def _is_consent(tokens: list[str]) -> bool:
+    """Whether a boolean's name words state consent, an age or "remember me" and nothing else."""
+    known = _CONSENT_SUBJECTS | _CONSENT_QUALIFIERS | _ACCEPT_WORDS | _CONSENT_FILLERS
+    if not all(t in known or t.isdigit() for t in tokens):
+        return False
+    documents = [k for k, t in enumerate(tokens) if t in _CONSENT_DOCUMENTS]
+    if not documents and any(t in _CONSENT_QUALIFIERS for t in tokens):
+        return False  # "has_policy", "service_policy": a qualifier of no document
+    return (any(t in _CONSENT_ITSELF for t in tokens)
+            or (any(t in _ACCEPT_WORDS for t in tokens) and any(t in _CONSENT_SUBJECTS for t in tokens))
+            or any(tokens[k + 1:k + 2] in (["policy"], ["conditions"]) for k in documents)
+            or [t for t in tokens if t not in ("is", "has")] in _BARE_CONSENT
+            or bool(_AGE_RE.search(" ".join(tokens))))
+
+
+def _choice(field: str, schema: dict) -> str | None:
+    """Why a value for ``field`` would choose what kind of account the probe gets, or None.
+
+    Only plain text or numbers under a name that is no privilege, reference or
+    rank, and consent boxes, are free input; another boolean, an enum/Literal,
+    an object/array or a privilege-named field is a choice.
+    """
+    tokens = _name_tokens(field)
+    words = {*tokens, *(a + b for a, b in zip(tokens, tokens[1:]))}
+    words |= {word[:-1] for word in words if word.endswith("s")}
+    if words & _PRIVILEGE_WORDS:
+        return "a privilege-named field"
+    if "enum" in schema or "const" in schema:
+        return "one of fixed values"
+    if schema.get("type") == "boolean" and _is_consent(tokens):
+        return None
+    if schema.get("type") in ("integer", "number") and (
+            (len(tokens) > 1 and tokens[-1] == "id") or words & _RANK_WORDS or _GRANT_WORDS.intersection(tokens[-1:])):
+        return "a reference to another record or a rank"
+    if schema.get("type") not in ("string", "integer", "number"):
+        return f"a {schema.get('type') or 'untyped'} value"
+    return None
+
+
+def _credential_body(op: dict, schemas: dict,
+                     identity: tuple[str, str] = (_PROBE_USERNAME, _PROBE_EMAIL)) -> tuple[str | None, object]:
+    """``(httpx body keyword, body)`` for a register/login route, or ``(None, why)``.
+
+    ``identity`` is the ``(username, email)`` the account is registered under.
+    """
+    username, email = identity
+    kind, schema = _body_schema(op, schemas)
+    if kind is None:
+        return None, "no JSON or form request body"
+    body: dict = {}
+    for field, raw in schema.get("properties", {}).items():
+        resolved, low = _resolve(raw, schemas), field.lower()
+        choice = _choice(field, resolved)
+        if choice:
+            if field in schema.get("required", []):
+                return None, f"it requires `{field}` ({choice}), a choice the probe does not make for its account"
+        elif "password" in low:
+            body[field] = _PROBE_PASSWORD
+        elif "email" in low or resolved.get("format") == "email":
+            body[field] = email
+        elif low in ("username", "user_name", "login", "name"):
+            body[field] = username
+        elif field in schema.get("required", []):
+            # A birth date lies about 33 years back; any other date tomorrow.
+            past = "birth" in low or "dob" in _name_tokens(field)
+            body[field] = _sample(field, resolved, -12_000 if past else 1, entity="probeauth")
+    return kind, body
+
+
+def _find_token(body) -> str | None:
+    for value in (body, *(body.values() if isinstance(body, dict) else ())):
+        if isinstance(value, dict):
+            token = next((value[k] for k in _TOKEN_KEYS if isinstance(value.get(k), str) and value[k]), None)
+            if token:
+                return token
+    return None
+
+
+async def _discovered_login(client, spec: dict, schemas: dict,
+                            identity: tuple[str, str] = (_PROBE_USERNAME, _PROBE_EMAIL)
+                            ) -> tuple[dict | None, str, str]:
+    """Register (when offered) and log in a probe account; ``(headers, error, identity)``.
+
+    Empty headers mean a session cookie, which the client's jar carries. A
+    failed registration still tries the login route.
+    """
+    routes = _auth_routes(spec)
+    if not routes:
+        return None, "the OpenAPI document lists no unsecured register or login route", ""
+    token, errors, done = None, [], set()
+    for step in ("register", "login"):
+        if step not in routes:
+            continue
+        path, op = routes[step]
+        kind, body = _credential_body(op, schemas, identity)
+        if kind is None:
+            errors.append(f"POST {path}: {body}")
+            continue
+        response = await client.post(path, **{kind: body})
+        if not 200 <= response.status_code < 300:
+            errors.append(f"POST {path} answered {response.status_code}: {response.text[:120]}")
+            continue
+        done.add(step)
+        try:
+            token = _find_token(response.json()) or token
+        except ValueError:
+            pass
+    if ("login" if "login" in routes else "register") not in done:
+        return None, "; ".join(errors), ""
+    identity = ("a new account the probe registered" if "register" in done
+                else "the probe's own credentials, without registering")
+    return ({"Authorization": f"Bearer {token}"} if token else {}), "", identity
+
+
+async def _log_in(client, spec: dict, schemas: dict, retry, session: dict) -> tuple[dict, tuple | None]:
+    """Log ``client`` in after ``retry``'s request was refused 401/403.
+
+    A login counts only if that request then gets past the wall; the retried
+    result is returned with the record. A login the route still refused is kept in
+    ``session`` for the later requests (``_sign_in``). Never raises.
+    """
+    try:
+        headers, error, identity = await _discovered_login(client, spec, schemas)
+        if headers is not None:
+            record = {"source": "its register/login routes", "identity": identity,
+                      "credential": sorted(headers) or "session cookie"}
+            session.update(headers=headers, cookies=dict(client.cookies), record=record)
+            client.headers.update(headers)
+            retried = await retry()
+            if retried[1] not in (401, 403):
+                return record, retried
+            session["known"] = await _answers_the_account(client, session, retry, retried)
+            # 403 to a request that carried the account's credential: the route needs a
+            # privilege or a step (such as a CSRF token) the probe does not take.
+            refused = retried[1] == 403 and bool(headers or len(client.cookies))
+            for name in headers:
+                client.headers.pop(name, None)
+            error = (f"{identity} was refused 403 ({retried[2][:120]}), so the route needs a privilege "
+                     "or a step, such as a CSRF token, the probe does not take" if refused else
+                     f"the refused request still answered {retried[1]} after logging in ({retried[2][:120]})")
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"[:160]
+    client.cookies.clear()
+    return {"error": f"its register/login routes: {error}"[:400]}, None
+
+
+async def _sign_in(client, spec: dict, schemas: dict, auth: dict, session: dict, request: str, status,
+                   retry) -> tuple | None:
+    """``retry``'s result as a signed-in caller after ``request`` answered ``status``, or None
+    when that is no 401/403, the caller was signed in already, or is refused as well.
+
+    The first refusal registers and logs in. A route that refuses that account too says
+    nothing of the other routes, so each later refusal tries the same login again.
+    """
+    if status not in (401, 403) or auth.get("source"):
+        return None
+    if not auth:
+        # Kept apart from the create's result: evidence that auth is enforced.
+        auth.update(refused=request, anonymous_status=status)
+        record, retried = await _log_in(client, spec, schemas, retry, session)
+        auth.update(record)
+        return retried
+    if not session:
+        return None
+    client.headers.update(session["headers"])
+    client.cookies.update(session["cookies"])
+    retried = await retry()
+    if retried[1] not in (401, 403):
+        auth.pop("error", None)
+        auth.update(session["record"])
+        return retried
+    session["known"] = session["known"] or await _answers_the_account(client, session, retry, retried)
+    for name in session["headers"]:
+        client.headers.pop(name, None)
+    client.cookies.clear()
+    return None
+
+
+async def _answers_the_account(client, session: dict, retry, refused: tuple) -> bool:
+    """Whether the refusal ``refused`` of the logged-in account differs from the one its altered
+    credential gets: else the app does not know the account, whatever its login answered."""
+    def worded(answer: tuple) -> tuple:
+        return answer[1], re.sub(r"[0-9a-fA-F-]{8,}|\d+", "#", answer[2])
+
+    def altered(credential: str) -> str:  # still of the form the app issues: only its end differs
+        return credential[:-6] + "".join("A" if sign != "A" else "B" for sign in credential[-6:])
+
+    client.headers.update({name: altered(value) for name, value in session["headers"].items()})
+    client.cookies.clear()
+    client.cookies.update({name: altered(value) for name, value in session["cookies"].items()})
+    return worded(await retry()) != worded(refused)
+
+
+def _own_record_id(entity):
+    """The key of the ``entity`` row that holds the value the probe's account logs in by, or None.
+
+    Read from the probe's own database: the app may list its accounts to nobody."""
+    from sqlalchemy import Enum, String, or_, select
+    from sqlalchemy import inspect as sa_inspect
+    from sqlalchemy.engine import Engine
+    from sqlalchemy.orm import Session
+
+    mapper = sa_inspect(entity)
+    texts = [getattr(entity, attr.key) for attr in mapper.column_attrs
+             if isinstance(attr.columns[0].type, String) and not isinstance(attr.columns[0].type, Enum)]
+    # ``type``, not ``isinstance``: a lazy proxy in some module would run on being asked.
+    engines = {id(value): value for module in list(sys.modules.values())
+               for value in list(getattr(module, "__dict__", {}).values()) if issubclass(type(value), Engine)}
+    for engine in engines.values() if texts else ():
+        try:
+            with Session(engine) as database:
+                row = database.scalars(select(entity).where(
+                    or_(*(text.in_((_PROBE_USERNAME, _PROBE_EMAIL)) for text in texts)))).first()
+                if row is not None:
+                    return mapper.primary_key_from_instance(row)[0]
+        except Exception:
+            continue  # another database of the app, without this table
+    return None
+
+
+_ACCOUNT_WRITE_METHODS = ("put", "patch", "delete")
+_CREDENTIAL_WORDS = frozenset({"password", "passwd", "passphrase", "hash", "secret"})
+_CHANGED_PASSWORD = "Probe-Changed-Passw0rd-2817"
+
+
+def _sensitive_value(field: str, schema: dict, current) -> object | None:
+    """A new value for a credential or privilege field, or None when the probe would only guess."""
+    if _CREDENTIAL_WORDS.intersection(_name_tokens(field)):
+        return _CHANGED_PASSWORD if schema.get("type", "string") == "string" else None
+    if _choice(field, schema) != "a privilege-named field":
+        return None
+    literals = [v for v in schema.get("enum") or [] if v != current]
+    if literals:
+        return next((v for v in literals if "admin" in str(v).lower()), literals[-1])
+    if schema.get("type") == "boolean":
+        return current is not True
+    if schema.get("type") == "string":
+        return "admin" if current != "admin" else "administrator"
+    return None
+
+
+def _field_in(body, field: str):
+    """``field`` in a response record, at the top or in its one wrapper; ``_MISSING_FIELD`` if absent."""
+    for record in (body, *(body.values() if isinstance(body, dict) else ())):
+        if isinstance(record, dict) and field in record:
+            return record[field]
+    return _MISSING_FIELD
+
+
+_MISSING_FIELD = object()
+
+
+async def _logs_in_as(client, op: dict, schemas: dict, payload: dict, password: str) -> bool:
+    """Whether the login route accepts ``payload``'s identity with ``password``."""
+    kind, schema = _body_schema(op, schemas)
+    if kind is None:
+        return False
+    body: dict = {}
+    for field in schema.get("properties", {}):
+        if "password" in field.lower():
+            body[field] = password
+        elif field in payload:
+            body[field] = payload[field]
+        elif field in schema.get("required", []):
+            return False
+    client.cookies.clear()
+    response = await client.post(op["_path"], **{kind: body})
+    client.cookies.clear()  # the session must not make later requests of ``client`` logged in
+    return 200 <= response.status_code < 300
+
+
+async def _open_account_writes(app, spec: dict, schemas: dict, orm: dict, creates: dict, create_fresh,
+                               read_back, anonymous, member, probe_registered: bool) -> tuple[list[dict], str]:
+    """Writes to account records that the app's own login does not stop; ``(found, not_checked)``.
+
+    Asked only of an app with its own register and login routes; the account table is what
+    register instantiates, and its routes are those under its generic create path. Each write
+    gets a fresh record, created as the probe:
+
+    - ``routes``: PUT/PATCH/DELETE that answer 2xx to a request with no credentials;
+    - ``fields``: a credential or privilege field (password, role, is_admin) that ``member``, a
+      second account registered after the probe's own, changed on that other record: shown by a
+      read of the record for a privilege, by logging in as the record with the new password for a
+      credential.
+
+    A guard's own 422 (a missing header) is not a write that got through. A POST is never listed:
+    an open create is how a visitor signs up. ``not_checked`` says why the logged-in writes were
+    not asked, when the second account could not log in.
+    """
+    routes = _auth_routes(spec)
+    if not {"register", "login"} <= routes.keys():
+        return [], ""
+    try:
+        accounts = _tables_behind(app, routes["register"][0], orm)
+    except _Unknowable:
+        return [], ""
+    member_state: list[str] = []  # "" once logged in, else why not; tried once, on the first refusal
+
+    async def member_logged_in() -> bool:
+        if not member_state:
+            try:
+                if not probe_registered:  # so the second account is never the app's first
+                    await _discovered_login(anonymous, spec, schemas)
+                    anonymous.cookies.clear()
+                headers, error, _identity = await _discovered_login(member, spec, schemas, _MEMBER_IDENTITY)
+            except Exception as exc:  # the app's own exception, re-raised by the transport
+                headers, error = None, f"{type(exc).__name__}: {exc}"
+            if headers is not None:
+                member.headers.update(headers)
+            member_state.append("" if headers is not None else f"the second account could not log in: {error}"[:300])
+        return not member_state[0]
+
+    login_op = {**routes["login"][1], "_path": routes["login"][0]}
+    found: list[dict] = []
+    for table in accounts:
+        if table not in creates or _REGISTER_PATH.search(creates[table][0]):
+            continue
+        collection = creates[table][0].rstrip("/") + "/"
+        opened: list[str] = []
+        taken: list[dict] = []
+        for path, ops in sorted(spec.get("paths", {}).items()):
+            if not path.startswith(collection) or path == collection or path.count("{") > 1:
+                continue
+            for method in _ACCOUNT_WRITE_METHODS:
+                op = ops.get(method)
+                if not op:
+                    continue
+                fresh = await create_fresh(table)
+                if fresh is None:
+                    continue
+                record_id, payload = fresh
+                kind, body_schema = _body_schema(op, schemas)
+                body = {} if kind is None else {kind: [record_id] if body_schema.get("type") == "array" else payload}
+                url = item_url(path, record_id)
+                try:
+                    response = await anonymous.request(method.upper(), url, **body)
+                except Exception:
+                    continue
+                if 200 <= response.status_code < 300:
+                    opened.append(f"{method.upper()} {path}")
+                    continue
+                if method == "delete" or kind is None or "{" not in path:
+                    continue
+                changes = {}
+                for field, raw in body_schema.get("properties", {}).items():
+                    value = _sensitive_value(field, _resolve(raw, schemas), payload.get(field))
+                    if value is not None:
+                        changes[field] = value
+                if not changes or not await member_logged_in():
+                    continue
+                try:
+                    response = await member.request(method.upper(), url, **{kind: {**payload, **changes}})
+                    if not 200 <= response.status_code < 300:
+                        continue
+                    stored = await read_back(table, record_id)
+                    proven = [field for field, value in changes.items()
+                              if value != _CHANGED_PASSWORD and stored is not None
+                              and _field_in(stored, field) == value]
+                    if _CHANGED_PASSWORD in changes.values() and await _logs_in_as(
+                            anonymous, login_op, schemas, payload, _CHANGED_PASSWORD):
+                        proven += [field for field, value in changes.items() if value == _CHANGED_PASSWORD]
+                except Exception:
+                    continue
+                if proven:
+                    taken.append({"route": f"{method.upper()} {path}", "fields": sorted(proven)})
+        if opened or taken:
+            found.append({"table": table, "login": routes["login"][0], "routes": opened, "fields": taken})
+    return found, (member_state[0] if member_state else "")
+
+
 def _load_model_actions() -> dict:
     """The modelled action list the parent wrote out, if it had a model."""
     path = os.environ.get(_ACTIONS_ENV)
@@ -1199,6 +2015,19 @@ def _load_model_actions() -> dict:
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _load_model_rules() -> list:
+    """The invariant cases the parent wrote out (``invariant_rules.rule_cases``), if any."""
+    path = os.environ.get(_RULES_ENV)
+    if not path:
+        return []
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    return [case for case in data if isinstance(case, dict)] if isinstance(data, list) else []
 
 
 def _probe_cwd() -> dict:
@@ -1288,6 +2117,9 @@ def _probe_cwd() -> dict:
     abstract = {name.strip() for name in
                 (os.environ.get(_ABSTRACT_ENV) or "").split(",") if name.strip()}
     skipped_abstract: list = []
+    skipped_non_entity: list = []
+    other_tables: dict = {}  # ``<X>Create`` bodies with no ORM class ``X``
+    unprobed_creates: list = []
     for path, ops in spec.get("paths", {}).items():
         body = (ops.get("post") or {}).get("requestBody", {})
         ref = body.get("content", {}).get("application/json", {}).get("schema", {}).get("$ref", "")
@@ -1299,24 +2131,51 @@ def _probe_cwd() -> dict:
                 # concrete subclass carries the same rows.
                 skipped_abstract.append(entity)
                 continue
+            if entity not in orm:
+                other_tables[entity] = (path, schema_name)
+                continue
             creates[entity] = (path, schema_name)
+    for entity, (path, schema_name) in other_tables.items():
+        # A ``*Create`` body whose handler instantiates no table (a signup, a login form), or
+        # whose handler cannot be read, persists no record a test_api read-back could confirm:
+        # reporting it unverified is a blocker no edit clears. One table it instantiates
+        # (``NoteRow`` for ``NoteCreate``) is probed as that table; a table with its own
+        # create route is probed there.
+        try:
+            tables = [name for name in _tables_behind(app, path, orm) if name not in creates]
+        except _Unknowable:
+            tables = []
+        if len(tables) == 1:
+            creates[tables[0]] = (path, schema_name)
+        elif tables:
+            unprobed_creates.append({"path": path, "schema": schema_name, "tables": tables})
+        else:
+            skipped_non_entity.append(entity)
 
     import asyncio
 
     async def run() -> dict:
         ids: dict = {}
+        created_variants: dict = {}  # entity -> the variant of the create the app accepted
         entities: dict = {}
         pending = dict(creates)
         ordinal = 0
         transport = httpx.ASGITransport(app=app)
+        auth: dict = {}
+        session: dict = {}  # what the probe's login gave, once it logged in
         async with httpx.AsyncClient(transport=transport, base_url="http://probe") as client:
-            async def request(path, payload, variant):
+            async def post(path, payload):
                 try:
                     response = await client.post(path, json=payload)
-                    status, text = response.status_code, response.text or ""
+                    return response, response.status_code, response.text or ""
                 except Exception as exc:
-                    response, status = None, "EXC"
-                    text = f"{type(exc).__name__}: {exc}"
+                    return None, "EXC", f"{type(exc).__name__}: {exc}"
+
+            async def request(path, payload, variant):
+                response, status, text = await post(path, payload)
+                response, status, text = await _sign_in(
+                    client, spec, schemas, auth, session, f"POST {path}", status,
+                    lambda: post(path, payload)) or (response, status, text)
                 attempt = {
                     "variant": " ".join(str(v) for v in variant),
                     "status": status, "outcome": _outcome(status),
@@ -1335,7 +2194,7 @@ def _probe_cwd() -> dict:
                 back None, which makes the effect unknown, never a finding."""
                 snapshot: dict = {"entity": None, "counts": {}}
                 if read_path:
-                    url = re.sub(r"\{[^/{}]+\}", str(entity_id), read_path, count=1)
+                    url = item_url(read_path, entity_id)
                     try:
                         response = await client.get(url)
                         if response.status_code == 200:
@@ -1357,8 +2216,6 @@ def _probe_cwd() -> dict:
             while pending and progress:
                 progress = False
                 for entity, (path, schema_name) in list(pending.items()):
-                    if entity not in orm:
-                        continue  # cannot tell attributes from foreign keys: unprovable
                     schema = schemas[schema_name]
                     _, unresolved = _build_payload(
                         schema, schemas, orm[entity], ids, subclasses, ("base",))
@@ -1391,7 +2248,7 @@ def _probe_cwd() -> dict:
                                 # failures in the counterexample fixture itself.
                                 entities[target]["attempts"].append(leaf_attempt)
                                 try:
-                                    fresh_id = (_extract_id(leaf_response.json())
+                                    fresh_id = (_extract_id(leaf_response.json(), target)
                                                 if leaf_attempt["outcome"] == "created" else None)
                                 except Exception:
                                     fresh_id = None
@@ -1405,15 +2262,19 @@ def _probe_cwd() -> dict:
                                     attempts.append(attempt)
                         if attempt["outcome"] == "created":
                             try:
-                                ids[entity] = _extract_id(response.json())
+                                ids[entity] = _extract_id(response.json(), entity)
                             except Exception:
                                 ids[entity] = None
+                            created_variants[entity] = variant
                             break
                     verdict = next(
                         (v for v in _VERDICT_ORDER if any(a["outcome"] == v for a in attempts)),
                         "invalid",
                     )
                     entities[entity] = {"path": path, "verdict": verdict, "attempts": attempts}
+                    if verdict == "unauthorized" and session:
+                        # An app may open accounts by signing up only: the probe has one, its own.
+                        ids[entity] = _own_record_id(getattr(sql_alchemy, entity))
                     if verdict in ("rejected", "crashed"):
                         entities[entity]["site"] = _handler_site(app, path, entity)
                     entities[entity]["deferred_relationships"] = _deferred_relationships(
@@ -1425,20 +2286,84 @@ def _probe_cwd() -> dict:
                     schemas[schema_name], schemas, orm.get(entity, {}), ids, subclasses, ("base",))
                 entities[entity] = {"path": path, "verdict": "unresolved", "unresolved": unresolved}
 
-            actions, action_calls, _ordinal = await _probe_actions(
+            refused = {name: entry for name, entry in entities.items() if entry["verdict"] == "unauthorized"}
+            accounts = _account_entities(app, spec, schemas, orm, sql_alchemy) if refused else []
+            for name, entry in refused.items():
+                if accounts and name not in accounts:
+                    continue  # registering only wrote the login value there too
+                if ids.get(name) is not None and (auth.get("source") or session.get("known")):
+                    # The app knows the account and refused this create alone: not a wall for everyone.
+                    entry["verdict"] = "registered"
+            for name in accounts:
+                if name in refused:
+                    # A workflow that signs up and logs in there shows the same where the probe cannot.
+                    entries = _auth_routes(spec)
+                    refused[name].update(registered_by=entries["register"][0], login=entries["login"][0])
+
+            read_routes = _read_routes(spec, creates)
+            for entity, entry in entities.items():
+                if entry["verdict"] in CONSTRUCTED and ids.get(entity) is not None:
+                    reads = await _read_back(app, client, spec, schemas, auth, session, entity, entry["path"],
+                                             read_routes.get(entity), ids[entity])
+                    if reads:
+                        entry["reads"] = reads
+
+            actions, action_calls, ordinal = await _probe_actions(
                 app, spec, request, read_state, schemas, orm, subclasses, unique_fields,
                 creates, entities, ids, ordinal, _load_model_actions())
-        return {"entities": entities, "actions": actions, "action_calls": action_calls}
+
+            async def create_fresh(table):
+                """``(id, payload)`` of a new ``table`` record, created as the probe, or None."""
+                nonlocal ordinal
+                path, schema_name = creates[table]
+                new_id, ordinal = await _create_instance(
+                    request, schemas[schema_name], schemas, orm, subclasses, unique_fields,
+                    table, path, ids, ("base",), ordinal, ("account-fresh", table))
+                if new_id is None:
+                    return None
+                payload, _ = _build_payload(
+                    schemas[schema_name], schemas, orm.get(table, {}), ids, subclasses, ("base",),
+                    entity=table, ordinal=ordinal, unique_fields=unique_fields.get(table, frozenset()))
+                return new_id, payload
+
+            async def read_back(table, record_id):
+                """The record as the app serves it to the probe, or None."""
+                return (await read_state(read_routes.get(table), record_id, {}))["entity"]
+
+            async with httpx.AsyncClient(transport=transport, base_url="http://probe") as anonymous:
+                async with httpx.AsyncClient(transport=transport, base_url="http://probe") as member:
+                    # The probe's own account was registered only if a request was refused.
+                    open_writes, not_checked = await _open_account_writes(
+                        app, spec, schemas, orm, creates, create_fresh, read_back, anonymous, member,
+                        probe_registered=bool(auth))
+            # Last: a create that breaks a rule and is accepted leaves a record no other check expects.
+            rules, ordinal = await _probe_rules(
+                request, read_state, spec, schemas, orm, subclasses, unique_fields, creates,
+                created_variants, ids, ordinal, _load_model_rules())
+        return {"entities": entities, "actions": actions, "action_calls": action_calls,
+                "auth": auth, "open_account_writes": open_writes, "account_writes_not_checked": not_checked,
+                "rules": rules}
 
     try:
         result = asyncio.run(run())
     except Exception as exc:
         return {"boot": "probe_error", "error": f"{type(exc).__name__}: {exc}"[:300]}
-    return {"boot": "ok", "entities": result["entities"], "actions": result["actions"],
-            "action_calls": result["action_calls"],
-            # Named so a reader can tell "not probed because the model says
-            # it is abstract" from "probed and passed".
-            "skipped_abstract": sorted(set(skipped_abstract))}
+    report = {"boot": "ok", "entities": result["entities"], "actions": result["actions"],
+              "action_calls": result["action_calls"],
+              # Named so a reader can tell "not probed because the model says
+              # it is abstract" from "probed and passed".
+              "skipped_abstract": sorted(set(skipped_abstract)),
+              "skipped_non_entity": sorted(set(skipped_non_entity)),
+              "unprobed_creates": unprobed_creates}
+    if result["auth"]:
+        report["auth"] = result["auth"]
+    if result["open_account_writes"]:
+        report["open_account_writes"] = result["open_account_writes"]
+    if result["account_writes_not_checked"]:
+        report["account_writes_not_checked"] = result["account_writes_not_checked"]
+    if result["rules"]:
+        report["rules"] = result["rules"]
+    return report
 
 
 if __name__ == "__main__":

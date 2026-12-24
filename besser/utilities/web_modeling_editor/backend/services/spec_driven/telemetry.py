@@ -38,7 +38,9 @@ from collections import Counter
 from typing import Any, Iterable, Optional
 
 from besser.spec_driven_agent.state.agent_trace import TRACE_DIRNAME
+from besser.utilities.path_utils import safe_join
 from besser.utilities.provenance import PROVENANCE_FILENAME
+from besser.utilities.web_modeling_editor.backend.settings import BackendSettings
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +63,8 @@ MAX_PAYLOAD_BYTES = 8 * 1024
 # the store or stall the append under the lock.
 _MAX_INTERNAL_PAYLOAD_BYTES = 64 * 1024
 
+_DEFAULT_TELEMETRY_DIR = "/app/telemetry"
+
 
 def telemetry_enabled() -> bool:
     """True when the server master switch is on.
@@ -69,13 +73,18 @@ def telemetry_enabled() -> bool:
     facilitator can flip the flag without a code change and tests can
     monkeypatch it.
     """
-    value = os.environ.get("BESSER_TELEMETRY_ENABLED", "").strip().lower()
-    return value in ("1", "true")
+    return BackendSettings().telemetry_enabled
 
 
-def _telemetry_dir() -> str:
+def _configured_dir(settings: Optional[BackendSettings] = None) -> str:
+    """``BESSER_TELEMETRY_DIR``, else ``/app/telemetry`` (a set but blank value is kept)."""
+    configured = (settings or BackendSettings()).telemetry_dir
+    return _DEFAULT_TELEMETRY_DIR if configured is None else configured
+
+
+def _telemetry_dir(settings: BackendSettings) -> str:
     """The store directory, created on demand. ``""`` when unusable."""
-    directory = os.environ.get("BESSER_TELEMETRY_DIR", "/app/telemetry")
+    directory = _configured_dir(settings)
     try:
         os.makedirs(directory, exist_ok=True)
     except Exception:
@@ -109,7 +118,8 @@ def record_event(session: str, participant: str, kind: str, payload: Any) -> Non
     must be JSON-serializable (``default=str`` covers stragglers).
     """
     try:
-        if not telemetry_enabled():
+        settings = BackendSettings()
+        if not settings.telemetry_enabled:
             return
         session = sanitize_session(session)
         participant = sanitize_participant(participant)
@@ -117,7 +127,7 @@ def record_event(session: str, participant: str, kind: str, payload: Any) -> Non
             return
         if kind not in EVENT_KINDS and kind != RUN_SUMMARY_KIND:
             return
-        directory = _telemetry_dir()
+        directory = _telemetry_dir(settings)
         if not directory:
             return
 
@@ -148,7 +158,7 @@ def record_event(session: str, participant: str, kind: str, payload: Any) -> Non
             + ', "payload": ' + serialized_payload
             + "}"
         )
-        path = os.path.join(directory, f"{session}.jsonl")
+        path = safe_join(directory, f"{session}.jsonl")
         with _LOCK:
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
@@ -261,7 +271,7 @@ def read_events(participant: Optional[str] = None) -> list[dict]:
     """All stored events (optionally filtered by participant), oldest first
     within each session file. Malformed lines are skipped."""
     events: list[dict] = []
-    directory = os.environ.get("BESSER_TELEMETRY_DIR", "/app/telemetry")
+    directory = _configured_dir()
     if not os.path.isdir(directory):
         return events
     for path in sorted(glob.glob(os.path.join(directory, "*.jsonl"))):
@@ -285,6 +295,12 @@ def read_events(participant: Optional[str] = None) -> list[dict]:
     return events
 
 
+# Run outcomes the report has a column for; any other value counts as unknown.
+_COUNTED_OUTCOMES = (
+    "success", "incomplete", "completed_with_blockers", "completed_unverified", "cancelled",
+)
+
+
 class _ParticipantStats:
     """Aggregation bucket for one participant."""
 
@@ -305,7 +321,7 @@ class _ParticipantStats:
             outcome = str(run.get("outcome") or "unknown")
             if outcome.startswith("failed"):
                 counts["failed"] += 1
-            elif outcome in ("success", "incomplete"):
+            elif outcome in _COUNTED_OUTCOMES:
                 counts[outcome] += 1
             else:
                 counts["unknown"] += 1
@@ -438,7 +454,10 @@ def _render_markdown(stats: dict[str, _ParticipantStats]) -> str:
             (
                 f"- Run outcomes: {outcomes.get('success', 0)} success / "
                 f"{outcomes.get('incomplete', 0)} incomplete / "
-                f"{outcomes.get('failed', 0)} failed"
+                f"{outcomes.get('failed', 0)} failed / "
+                f"{outcomes.get('completed_with_blockers', 0)} with blockers / "
+                f"{outcomes.get('completed_unverified', 0)} not verified / "
+                f"{outcomes.get('cancelled', 0)} cancelled"
             ),
             f"- Average run duration: {round(s.avg_duration, 1)} s",
             f"- Total LLM turns: {s.total_turns}",
@@ -463,8 +482,9 @@ def _render_markdown(stats: dict[str, _ParticipantStats]) -> str:
         "",
         "| Participant | Sessions | Prompts | Runs | Success | Incomplete | "
         "Failed | Avg duration (s) | Tokens | Gen untouched % | "
-        "Gen LLM-modified % | LLM-authored % |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "Gen LLM-modified % | LLM-authored % | With blockers | Not verified | Cancelled |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- "
+        "| --- | --- | --- |",
     ]
     for participant, s in stats.items():
         outcomes = s.outcome_counts
@@ -475,7 +495,10 @@ def _render_markdown(stats: dict[str, _ParticipantStats]) -> str:
             f"| {outcomes.get('failed', 0)} | {round(s.avg_duration, 1)} "
             f"| {s.total_tokens:,} | {split['generator_untouched_pct']} "
             f"| {split['generator_llm_modified_pct']} "
-            f"| {split['llm_authored_pct']} |"
+            f"| {split['llm_authored_pct']} "
+            f"| {outcomes.get('completed_with_blockers', 0)} "
+            f"| {outcomes.get('completed_unverified', 0)} "
+            f"| {outcomes.get('cancelled', 0)} |"
         )
     lines.append("")
     return "\n".join(lines)
@@ -488,6 +511,8 @@ _CSV_COLUMNS = [
     "files_total", "generator_untouched", "generator_llm_modified",
     "llm_authored", "generator_untouched_pct", "generator_llm_modified_pct",
     "llm_authored_pct", "delivery_events", "friction_events",
+    # Appended, so the columns above keep their positions.
+    "completed_with_blockers", "completed_unverified", "cancelled",
 ]
 
 
@@ -508,6 +533,9 @@ def _render_csv(stats: dict[str, _ParticipantStats]) -> str:
             split["llm_authored"], split["generator_untouched_pct"],
             split["generator_llm_modified_pct"], split["llm_authored_pct"],
             sum(s.delivery.values()), s.friction,
+            outcomes.get("completed_with_blockers", 0),
+            outcomes.get("completed_unverified", 0),
+            outcomes.get("cancelled", 0),
         ])
     return buffer.getvalue()
 

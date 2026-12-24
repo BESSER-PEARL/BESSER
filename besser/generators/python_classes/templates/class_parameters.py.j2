@@ -1,25 +1,34 @@
 {# Template for class parameters #}
 {%- macro init_parameters(class, sort_by_timestamp) %}self
     {%- for attribute in sort_by_timestamp(class.all_attributes()) %}, {{ attribute.name }}: {{ attribute.type.name }}{% endfor %}
-    {%- for end in sort_by_timestamp(class.association_ends()) if end.is_navigable == True %}, {{ end.name }}: {% if end.multiplicity.max > 1 %}set["{{ end.type.name }}"] = None
+    {%- for link in class_links(class, inherited=true) %}, {{ link.role.name }}: "{{ link.role.type.name }}"{% endfor %}
+    {%- for end in sort_by_timestamp(navigable_ends(class)) %}, {{ end.name }}: {% if end.multiplicity.max > 1 %}set["{{ end.type.name }}"] = None
     {%- else %}"{{ end.type.name }}" = None{%- endif %}{%- endfor %}
     {%- for parent in sort_by_timestamp(class.all_parents()) %}
-    {%- for end in sort_by_timestamp(parent.association_ends()) if end.is_navigable == True %}, {{ end.name }}: {% if end.multiplicity.max > 1 %}set["{{ end.type.name }}"] = None
+    {%- for end in sort_by_timestamp(navigable_ends(parent)) %}, {{ end.name }}: {% if end.multiplicity.max > 1 %}set["{{ end.type.name }}"] = None
     {%- else %}"{{ end.type.name }}" = None{%- endif %}{%- endfor %}
     {%- endfor %}
 {%- endmacro %}
-{%- macro init_parameters_definition(class, sort_by_timestamp)%}
-        {%- if class.inherited_attributes() %}super().__init__(
-            {%- for attr in sort_by_timestamp(class.inherited_attributes()) %}{{attr.name}}{{ ", " if not loop.last else "" }}
-            {%- endfor %}
-            {%- for parent in sort_by_timestamp(class.all_parents()) %}
-            {%- for end in sort_by_timestamp(parent.association_ends()) if end.is_navigable == True %}, {{ end.name }}{% endfor %}
-            {%- endfor %})
+{#- super() follows the method resolution order, so with several parents it can reach a class that takes
+    other arguments: such a model calls each parent by its name. -#}
+{%- macro init_parameters_definition(class, sort_by_timestamp, multiple_inheritance)%}
+        {#- Every link is checked before the first is stored: a refused object must not stay in a list. -#}
+        {%- for owner in link_owners(class) if link_owners(class) | length > 1 %}self._{{ owner.name.lstrip("_") }}__{{ method_name(owner, "check_link") }}({{ class_links(owner) | map(attribute="role.name") | join(", ") }})
+        {% endfor -%}
+        {%- for parent in class.parents()|sort(attribute="name") %}
+        {%- set names = constructor_names(parent) %}
+        {%- if names %}{% if multiple_inheritance %}{{ parent.name }}.__init__(self, {% else %}super().__init__({% endif %}
+            {%- for name in names %}{{ name }}={{ name }}{{ ", " if not loop.last }}{% endfor %})
         {% endif %}
+        {%- endfor %}
         {%- for attribute in sort_by_timestamp(class.attributes) %}self.{{ attribute.name }} = {{ attribute.name }}
         {% endfor %}
-        {%- for end in sort_by_timestamp(class.association_ends()) %}
-        {%- if end.is_navigable == True %}self.{{ end.name }} = {{ end.name }}{% if end.multiplicity.max > 1 %} if {{ end.name }} is not None else set(){% endif %}
+        {%- set links = class_links(class) %}
+        {%- if links %}{% for link in links %}self.__{{ link.role.name }} = {% endfor %}None
+        self.__{{ method_name(class, "link") }}({{ links | map(attribute="role.name") | join(", ") }})
         {% endif -%}
+        {%- for link in linked_rows(class) %}self._{{ link.rows.name }} = set()
+        {% endfor -%}
+        {%- for end in sort_by_timestamp(navigable_ends(class)) %}self.{{ end.name }} = {{ end.name }}{% if end.multiplicity.max > 1 %} if {{ end.name }} is not None else set(){% endif %}
         {% endfor -%}
 {% endmacro -%}

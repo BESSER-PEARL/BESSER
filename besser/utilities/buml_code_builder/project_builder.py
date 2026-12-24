@@ -4,16 +4,27 @@ Project Builder
 This module generates Python code for complete BUML projects including all models.
 """
 
+import functools
+import json
 import logging
 import os
+import re
 import tempfile
 import uuid
 import shutil
+from collections import Counter
+from typing import Dict, List, Optional, Sequence
 from besser.BUML.metamodel.structural.structural import DomainModel
+from besser.BUML.metamodel.bpmn import BPMNModel
+from besser.BUML.metamodel.gui import GUIModel
+from besser.BUML.metamodel.kg import KnowledgeGraph
+from besser.BUML.metamodel.nn import NN
 from besser.BUML.metamodel.object.object import ObjectModel
 from besser.BUML.metamodel.project import Project
+from besser.BUML.metamodel.quantum import QuantumCircuit
 from besser.BUML.metamodel.state_machine.agent import Agent
 from besser.BUML.metamodel.state_machine.state_machine import StateMachine
+from besser.BUML.metamodel.traceability import TraceModel
 from besser.BUML.metamodel.uml_component import ComponentModel
 from besser.BUML.metamodel.uml_deployment import DeploymentModel
 from besser.utilities.buml_code_builder.common import _comment_safe, _escape_python_string, buml_header
@@ -26,19 +37,25 @@ from besser.utilities.buml_code_builder.domain_model_builder import (
 from besser.utilities.buml_code_builder.agent_model_builder import agent_model_to_code
 from besser.utilities.buml_code_builder.state_machine_builder import state_machine_to_code
 from besser.utilities.buml_code_builder.quantum_model_builder import quantum_model_to_code
+from besser.utilities.buml_code_builder.kg_model_builder import kg_model_to_code
 from besser.utilities.buml_code_builder.nn_model_builder import nn_model_to_code
 from besser.utilities.buml_code_builder.bpmn_model_builder import bpmn_model_to_code
 from besser.utilities.buml_code_builder.component_model_builder import component_model_to_code
 from besser.utilities.buml_code_builder.deployment_model_builder import deployment_model_to_code
+from besser.utilities.buml_code_builder.trace_model_builder import structural_variables, trace_model_to_code
 
 logger = logging.getLogger(__name__)
 
-try:
-    from besser.utilities.web_modeling_editor.backend.constants.user_buml_model import (
-        domain_model as reference_user_domain_model,
-    )
-except ImportError:
-    reference_user_domain_model = None
+
+@functools.lru_cache(maxsize=None)
+def _reference_user_domain_model() -> Optional[DomainModel]:
+    """The user reference domain model shipped with the editor backend, or ``None`` when it is unavailable.
+    Imported when a project is written: the generators import this package, and the backend's is slow to load."""
+    try:
+        from besser.utilities.web_modeling_editor.backend.constants.user_buml_model import domain_model
+    except ImportError:
+        return None
+    return domain_model
 
 
 def is_user_reference_domain_model(model: DomainModel) -> bool:
@@ -49,11 +66,12 @@ def is_user_reference_domain_model(model: DomainModel) -> bool:
     that merely has a class named ``User`` is an ordinary domain model. When
     the reference model is unavailable, any model with a ``User`` class counts.
     """
-    if reference_user_domain_model is None:
+    reference = _reference_user_domain_model()
+    if reference is None:
         return contains_user_class(model)
-    if model is reference_user_domain_model:
+    if model is reference:
         return True
-    reference_names = {cls.name for cls in reference_user_domain_model.get_classes()}
+    reference_names = {cls.name for cls in reference.get_classes()}
     return {cls.name for cls in model.get_classes()} == reference_names
 
 
@@ -64,7 +82,7 @@ def _is_user_reference_object_model(model: ObjectModel, user_classes: set) -> bo
     When the reference model is unavailable, falls back to the name-based
     ``is_user_object_model`` heuristic.
     """
-    if reference_user_domain_model is None:
+    if _reference_user_domain_model() is None:
         return is_user_object_model(model)
     objects = model.objects or set()
     return bool(objects) and all(obj.classifier in user_classes for obj in objects)
@@ -77,6 +95,61 @@ def _suffixed_name(base_name: str, index: int, total: int) -> str:
     return f"{base_name}_{index}"
 
 
+# The fixed "# <KIND> MODEL #" banner a model builder writes, with its borders.
+_BUILDER_BANNER = re.compile(r"^#+\n# [A-Z ]+ MODEL #\n#+\n", re.MULTILINE)
+
+
+def _editor_id_lines(project: Project) -> list:
+    """``# diagram-id`` / ``# diagram-title`` / ``# diagram-references`` /
+    ``# class-ids`` comment lines for the web editor.
+
+    ``json_to_buml_project`` records the diagram each model came from; the
+    importer restores those ids, titles and object diagram references (in
+    section order per diagram type) and the class node ids, which
+    cross-diagram references (object ``classId``, component ``realizes`` /
+    ``processModelRefs``, ...) point at.
+    """
+    diagram_ids = getattr(project, "_diagram_ids", None) or {}
+    diagram_references = getattr(project, "_diagram_references", None) or {}
+    lines = []
+    class_ids = {}
+    for model in project.models:
+        entry = diagram_ids.get(id(model))
+        if entry is None:
+            continue
+        diagram_type, diagram_id, title = entry
+        lines.append(f"# diagram-id {diagram_type}: {json.dumps(diagram_id)}")
+        # One per id, empty when untitled, so the titles line up with the ids.
+        title = title if isinstance(title, str) else ""
+        lines.append(f"# diagram-title {diagram_type}: {json.dumps(title)}")
+        if diagram_type == "ObjectDiagram":
+            references = diagram_references.get(id(model)) or {}
+            lines.append(f"# diagram-references {diagram_type}: {json.dumps(references, sort_keys=True)}")
+        index = getattr(model, "_wme_class_index", None)
+        if diagram_type == "ClassDiagram" and index:
+            class_ids[diagram_id] = {cls.name: wid for wid, cls in index.items()}
+    if class_ids:
+        lines.append(f"# class-ids {json.dumps(class_ids, sort_keys=True)}")
+    return lines
+
+
+def _section_titles(models: Sequence, titles_by_id: Dict[int, str]) -> List[str]:
+    """Return the title each model's section banner carries, in order.
+
+    A model's diagram title (``titles_by_id``, keyed by ``id(model)``: the NN
+    and KG metamodels store only a sanitized ``name``), else its name. A title
+    that siblings share gets the model's 1-based position appended,
+    ``"Graph (2)"``, so the re-imported diagrams can be told apart; a title of
+    its own is kept as it is, so it survives any number of round trips.
+    """
+    titles = [titles_by_id.get(id(m)) or getattr(m, "name", "") or "" for m in models]
+    counts = Counter(titles)
+    return [
+        f"{title} ({idx})" if title and counts[title] > 1 else title
+        for idx, title in enumerate(titles, start=1)
+    ]
+
+
 def _write_temp_to_output(temp_path: str, out_file, section_header: str = ""):
     """Read a temp file and append its content (with optional header) to *out_file*."""
     with open(temp_path, "r", encoding="utf-8") as tmp:
@@ -84,12 +157,16 @@ def _write_temp_to_output(temp_path: str, out_file, section_header: str = ""):
     # One version header per file: the project writes its own at the top.
     content = content.removeprefix(buml_header())
     if section_header:
+        # The numbered header replaces the builder's banner: with both, the
+        # importer reads each model as two sections.
+        content = _BUILDER_BANNER.sub("", content, count=1)
         out_file.write(section_header)
     out_file.write(content)
     out_file.write("\n\n")
 
 
-def project_to_code(project: Project, file_path: str, sm: str = ""):
+def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bool = False,
+                    trace: Optional[TraceModel] = None):
     """
     Generates Python code for a complete B-UML project and writes it to a specified file.
 
@@ -105,6 +182,12 @@ def project_to_code(project: Project, file_path: str, sm: str = ""):
         sm (str): Deprecated. Legacy state machine code string (kept for backward
                   compatibility). StateMachine objects in the project's model list
                   are now handled automatically.
+        emit_ids (bool): Write element ids in the structural models (see
+                  ``domain_model_to_code``). Off by default.
+        trace (TraceModel): The project trace, written as a TRACEABILITY
+                  section bound to ``trace_model``, which references the
+                  elements of the structural sections it is about. It is not one
+                  of the project's models, so it stays out of ``Project(models=...)``.
 
     Outputs:
         - A Python file containing all models in the project
@@ -125,42 +208,20 @@ def project_to_code(project: Project, file_path: str, sm: str = ""):
     agent_models = []
     gui_models = []
     quantum_models = []
+    kg_models = []
     state_machine_models = []   # StateMachine models
     nn_models = []
     bpmn_models = []
     component_models = []        # ComponentModel models (UML Component diagrams)
     deployment_models = []       # DeploymentModel models (UML Deployment diagrams)
 
-    # Import GUIModel locally to avoid circular imports
-    try:
-        from besser.BUML.metamodel.gui import GUIModel
-    except ImportError:
-        GUIModel = None
-
-    # Import QuantumCircuit locally
-    try:
-        from besser.BUML.metamodel.quantum import QuantumCircuit
-    except ImportError:
-        QuantumCircuit = None
-
-    # Import NN locally
-    try:
-        from besser.BUML.metamodel.nn import NN
-    except ImportError:
-        NN = None
-
-    # Import BPMNModel locally to avoid potential circular imports
-    try:
-        from besser.BUML.metamodel.bpmn import BPMNModel
-    except ImportError:
-        BPMNModel = None
-
     # A UserDiagram is an ObjectModel over the user reference domain model, so
     # it is recognised by its objects' classes: those of the reference model
     # itself or of a copy of it in the project.
     user_reference_classes = set()
-    if reference_user_domain_model is not None:
-        user_reference_classes.update(reference_user_domain_model.get_classes())
+    reference = _reference_user_domain_model()
+    if reference is not None:
+        user_reference_classes.update(reference.get_classes())
     for model in project.models:
         if isinstance(model, DomainModel) and is_user_reference_domain_model(model):
             user_reference_classes.update(model.get_classes())
@@ -180,14 +241,16 @@ def project_to_code(project: Project, file_path: str, sm: str = ""):
             agent_models.append(model)
         elif isinstance(model, StateMachine):
             state_machine_models.append(model)
-        elif GUIModel and isinstance(model, GUIModel):
+        elif isinstance(model, GUIModel):
             gui_models.append(model)
-        elif QuantumCircuit and isinstance(model, QuantumCircuit):
+        elif isinstance(model, QuantumCircuit):
             quantum_models.append(model)
-        elif NN and isinstance(model, NN):
+        elif isinstance(model, NN):
             nn_models.append(model)
-        elif BPMNModel and isinstance(model, BPMNModel):
+        elif isinstance(model, BPMNModel):
             bpmn_models.append(model)
+        elif isinstance(model, KnowledgeGraph):
+            kg_models.append(model)
         elif isinstance(model, ComponentModel):
             component_models.append(model)
         elif isinstance(model, DeploymentModel):
@@ -195,8 +258,8 @@ def project_to_code(project: Project, file_path: str, sm: str = ""):
 
     # If we have user object models but no user domain model, use the
     # reference one shipped with the editor backend (when available).
-    if user_object_models and not user_domain_models and reference_user_domain_model:
-        user_domain_models.append(reference_user_domain_model)
+    if user_object_models and not user_domain_models and reference:
+        user_domain_models.append(reference)
 
     # ------------------------------------------------------------------ #
     # Pair regular domain models with their object models.                #
@@ -232,12 +295,17 @@ def project_to_code(project: Project, file_path: str, sm: str = ""):
     n_agent = len(agent_models)
     n_gui = len(gui_models)
     n_quantum = len(quantum_models)
+    n_kg = len(kg_models)
     n_sm = len(state_machine_models)
     n_nn = len(nn_models)
     n_bpmn = len(bpmn_models)
 
     # Variable names collected for the final Project(...) definition
     model_vars = []
+
+    # Diagram titles json_to_buml_project kept for the NN and KG sections; see
+    # _section_titles.
+    diagram_titles = getattr(project, "_diagram_titles", {}) or {}
 
     with open(file_path, 'w', encoding='utf-8') as f:
         f.write(buml_header())
@@ -247,6 +315,9 @@ def project_to_code(project: Project, file_path: str, sm: str = ""):
             # ---------------------------------------------------------- #
             # DOMAIN MODELS (regular, non-user)                          #
             # ---------------------------------------------------------- #
+            # Association variables by association id, for the trace to reference (see structural_variables).
+            association_vars: Dict[str, str] = {}
+            user_association_vars: Dict[str, str] = {}
             for idx, (dm, om) in enumerate(domain_pairs, start=1):
                 var_name = _suffixed_name("domain_model", idx, n_domain)
                 obj_var_name = _suffixed_name("object_model", idx, n_domain)
@@ -266,7 +337,9 @@ def project_to_code(project: Project, file_path: str, sm: str = ""):
                         objectmodel=om,
                         model_var_name=var_name,
                         metadata_var_name=meta_var_name,
+                        emit_ids=emit_ids,
                         object_model_var_name=obj_var_name,
+                        variables=association_vars,
                     )
                     _write_temp_to_output(tmp_path, f, section_header=section)
                     model_vars.append(var_name)
@@ -277,6 +350,8 @@ def project_to_code(project: Project, file_path: str, sm: str = ""):
                         file_path=tmp_path,
                         model_var_name=var_name,
                         metadata_var_name=meta_var_name,
+                        emit_ids=emit_ids,
+                        variables=association_vars,
                     )
                     _write_temp_to_output(tmp_path, f, section_header=section)
                     model_vars.append(var_name)
@@ -333,6 +408,8 @@ def project_to_code(project: Project, file_path: str, sm: str = ""):
                     model_var_name=var_name,
                     metadata_var_name=meta_var,
                     object_model_var_name=obj_var,
+                    emit_ids=emit_ids,
+                    variables=user_association_vars,
                 )
                 _write_temp_to_output(tmp_path, f, section_header=section)
                 model_vars.append(var_name)
@@ -412,10 +489,10 @@ def project_to_code(project: Project, file_path: str, sm: str = ""):
             for idx, qm in enumerate(quantum_models, start=1):
                 var_name = _suffixed_name("quantum_model", idx, n_quantum)
 
-                section = ""
-                if n_quantum > 1:
-                    label = _comment_safe(getattr(qm, "name", "")) or f"Quantum {idx}"
-                    section = f"# QUANTUM MODEL {idx}: \"{label}\" #\n\n"
+                # quantum_model_to_code writes no section header, and the editor's importer finds a
+                # circuit by its header: a lone circuit gets one too.
+                label = _comment_safe(getattr(qm, "name", "")) or f"Quantum {idx}"
+                section = f"# QUANTUM MODEL {idx}: \"{label}\" #\n\n"
 
                 tmp_path = os.path.join(temp_dir, f"quantum_model_{idx}.py")
                 quantum_model_to_code(
@@ -424,6 +501,26 @@ def project_to_code(project: Project, file_path: str, sm: str = ""):
                     model_var_name=var_name,
                 )
                 _write_temp_to_output(tmp_path, f, section_header=section)
+                model_vars.append(var_name)
+
+            # ---------------------------------------------------------- #
+            # KNOWLEDGE GRAPH MODELS                                     #
+            # ---------------------------------------------------------- #
+            kg_titles = _section_titles(kg_models, diagram_titles)
+            for idx, (kgm, title) in enumerate(zip(kg_models, kg_titles), start=1):
+                var_name = _suffixed_name("kg_model", idx, n_kg)
+
+                # kg_model_to_code writes the only section header, and it
+                # carries the title, which project_to_json reads back as the
+                # diagram's title (the NN block below does the same).
+                tmp_path = os.path.join(temp_dir, f"kg_model_{idx}.py")
+                kg_model_to_code(
+                    model=kgm,
+                    file_path=tmp_path,
+                    model_var_name=var_name,
+                    title=title,
+                )
+                _write_temp_to_output(tmp_path, f)
                 model_vars.append(var_name)
 
             # ---------------------------------------------------------- #
@@ -449,12 +546,8 @@ def project_to_code(project: Project, file_path: str, sm: str = ""):
             # ---------------------------------------------------------- #
             # NN MODELS                                                  #
             # ---------------------------------------------------------- #
-            # Source of titles: json_to_buml_project attaches them to the
-            # Project as ``_nn_diagram_titles`` (id(nn) -> title) so we can
-            # round-trip the user-facing diagram title — the NN metamodel
-            # only stores a sanitized name.
-            nn_titles_by_id = getattr(project, "_nn_diagram_titles", {}) or {}
-            for idx, nm in enumerate(nn_models, start=1):
+            nn_titles = _section_titles(nn_models, diagram_titles)
+            for idx, (nm, title) in enumerate(zip(nn_models, nn_titles), start=1):
                 # Use the static "nn_model" prefix (suffixed when multiple)
                 # so the resulting Python identifier in `models=[...]` matches
                 # SECTION_CONFIG['nn_model'] in the importer. Previously we
@@ -463,14 +556,8 @@ def project_to_code(project: Project, file_path: str, sm: str = ""):
                 # silently dropping the diagram on round-trip.
                 var_name = _suffixed_name("nn_model", idx, n_nn)
 
-                # Header is written exclusively by nn_model_to_code to avoid
-                # double-headers (one from project_builder, one from the NN
-                # builder) that confused `_extract_all_sections` and erased
-                # titles even in the multi-NN case.
-                title = nn_titles_by_id.get(id(nm)) or getattr(nm, "name", None)
-                if n_nn > 1 and title and not str(title).strip().startswith(f"NN {idx}"):
-                    # Disambiguate within the file when there are siblings.
-                    title = f"{title} ({idx})"
+                # Header is written exclusively by nn_model_to_code, carrying
+                # the title, so there is one banner per section.
 
                 tmp_path = os.path.join(temp_dir, f"nn_model_{idx}.py")
                 # Thread the suffixed var_name through so the NN builder
@@ -558,6 +645,18 @@ def project_to_code(project: Project, file_path: str, sm: str = ""):
                 model_vars.append("sm")
                 f.write("\n\n")
 
+            if trace is not None:
+                # The trace references the elements the structural sections above define.
+                references = structural_variables(
+                    [(dm, _suffixed_name("domain_model", idx, n_domain)) for idx, (dm, _) in enumerate(domain_pairs, start=1)],
+                    other_models=[udm for udm, _ in user_pairs],
+                    association_variables=association_vars,
+                    other_association_variables=user_association_vars.values(),
+                )
+                tmp_path = os.path.join(temp_dir, "trace_model.py")
+                trace_model_to_code(trace, tmp_path, references=references)
+                _write_temp_to_output(tmp_path, f)
+
         finally:
             shutil.rmtree(temp_dir, ignore_errors=True)
 
@@ -569,9 +668,18 @@ def project_to_code(project: Project, file_path: str, sm: str = ""):
         f.write("######################\n\n")
         f.write("from besser.BUML.metamodel.project import Project\n")
         f.write("from besser.BUML.metamodel.structural.structural import Metadata\n\n")
+        id_lines = _editor_id_lines(project)
+        display_name = getattr(project, "_display_name", None)
+        if display_name:
+            id_lines.insert(0, f"# project-name {json.dumps(display_name)}")
+        if id_lines:
+            f.write("# Web editor ids, read back on import\n")
+            f.write("\n".join(id_lines) + "\n\n")
 
         # Write metadata and project
-        f.write(f'metadata = Metadata(description="{_escape_python_string(project.metadata.description)}")\n')
+        # ``Project(name, models)`` has no metadata, and a Metadata no description, unless given one.
+        description = (project.metadata.description if project.metadata else None) or ""
+        f.write(f'metadata = Metadata(description="{_escape_python_string(description)}")\n')
         f.write("project = Project(\n")
         f.write(f'    name="{_escape_python_string(project.name)}",\n')
         f.write(f'    models=[{", ".join(model_vars)}],\n')

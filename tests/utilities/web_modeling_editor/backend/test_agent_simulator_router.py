@@ -9,7 +9,6 @@ installed starlette/httpx TestClient compatibility.
 """
 
 import asyncio
-import importlib.util
 import json
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
@@ -19,14 +18,19 @@ import pytest
 from httpx._transports.asgi import ASGITransport
 
 from besser.utilities.web_modeling_editor.backend.backend import app
-from besser.utilities.web_modeling_editor.backend.constants.constants import (
-    AGENT_SIMULATOR_TOKEN_ENV_VAR,
-    AGENT_SIMULATOR_TOKEN_HEADER,
-)
+from besser.utilities.web_modeling_editor.backend.constants.constants import AGENT_SIMULATOR_TOKEN_HEADER
 from besser.utilities.web_modeling_editor.backend.routers import agent_simulator_router as asr
 from besser.utilities.web_modeling_editor.backend.routers import auth as auth_module
+from besser.utilities.web_modeling_editor.backend.services import agent_simulation
+from besser.utilities.web_modeling_editor.backend.services.agent_simulation import (
+    AgentSimulatorState,
+    SimulationSessionRegistry,
+    SlidingWindowRateLimiter,
+)
+from besser.utilities.web_modeling_editor.backend.settings import BackendSettings
 
 BASE = "/besser_api/simulation"
+SIM_TOKEN_ENV = "AGENT_SIMULATOR_API_TOKEN"
 SIM_TOKEN = "test-simulator-token"
 ALICE = "alice-session"
 BOB = "bob-session"
@@ -41,39 +45,30 @@ def _run(coro):
 # ---------------------------------------------------------------------------
 
 def _agent_model(actions: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """Minimal AgentDiagram: initial node -> one state, with optional action elements."""
-    elements: Dict[str, Any] = {
-        "init-node": {"id": "init-node", "type": "StateInitialNode", "name": ""},
-        "state-1": {
+    """Minimal v4 AgentDiagram: one initial state with optional inline action rows."""
+    return {
+        "version": "4.0.0",
+        "type": "AgentDiagram",
+        "nodes": [{
             "id": "state-1",
             "type": "AgentState",
-            "name": "Greet",
-            "actions": list((actions or {}).keys()),
-        },
-    }
-    elements.update(actions or {})
-    return {
-        "type": "AgentDiagram",
-        "elements": elements,
-        "relationships": {
-            "trans-init": {
-                "type": "AgentStateTransitionInit",
-                "name": "",
-                "source": {"element": "init-node"},
-                "target": {"element": "state-1"},
-            },
-        },
+            "position": {"x": 0, "y": 0},
+            "width": 160,
+            "height": 100,
+            "data": {"name": "Greet", "initial": True, "bodies": list((actions or {}).values()),
+                     "fallbackBodies": []},
+        }],
+        "edges": [],
+        "components": {},
     }
 
 
 def _text_reply_model() -> Dict[str, Any]:
-    return _agent_model({"a1": {"id": "a1", "type": "AgentStateBody", "actionType": "TextReplyAction",
-                                "name": "Hello there"}})
+    return _agent_model({"a1": {"id": "a1", "actionType": "TextReplyAction", "name": "Hello there"}})
 
 
 def _custom_code_model(code: str) -> Dict[str, Any]:
-    return _agent_model({"a1": {"id": "a1", "type": "AgentStateBody", "actionType": "CustomCodeAction",
-                                "name": code}})
+    return _agent_model({"a1": {"id": "a1", "actionType": "CustomCodeAction", "name": code}})
 
 
 def _session_payload(model: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -105,16 +100,17 @@ class _FakeSimulator:
 
 
 @pytest.fixture
-def simulator(monkeypatch):
+def simulator(monkeypatch, route_settings):
     """Fresh in-process state, a mocked simulator, sign-in on, custom code restricted."""
     fake = _FakeSimulator()
-    monkeypatch.setenv(AGENT_SIMULATOR_TOKEN_ENV_VAR, SIM_TOKEN)
+    monkeypatch.setenv(SIM_TOKEN_ENV, SIM_TOKEN)
     monkeypatch.setattr(asr, "_http_transport", httpx.MockTransport(fake.handler))
-    monkeypatch.setattr(asr, "_rate_limiter", asr._SlidingWindowRateLimiter(60, 100, 1000))
-    monkeypatch.setattr(asr, "_session_registry", asr._SimulationSessionRegistry(1, 900))
-    monkeypatch.setattr(asr, "AGENT_SIMULATOR_REQUIRE_AUTH", True)
-    monkeypatch.setattr(asr, "AGENT_SIMULATOR_RESTRICT_CUSTOM_CODE", True)
-    monkeypatch.setattr(auth_module, "get_user_token", lambda s: "gh-token" if s in {ALICE, BOB} else None)
+    app.state.agent_simulator = AgentSimulatorState(
+        rate_limiter=SlidingWindowRateLimiter(60, 100, 1000), sessions=SimulationSessionRegistry(1, 900),
+    )
+    route_settings.agent_simulator_require_auth = True
+    route_settings.agent_simulator_restrict_custom_code = True
+    monkeypatch.setattr(auth_module, "get_user_token", lambda _sessions, s: "gh-token" if s in {ALICE, BOB} else None)
     return fake
 
 
@@ -161,10 +157,10 @@ def test_limits_rejects_expired_session(simulator):
     assert "expired" in resp.json()["detail"]
 
 
-def test_limits_returns_configured_values(simulator, monkeypatch):
-    monkeypatch.setattr(asr, "AGENT_SIMULATOR_MEMORY_MB", 512)
-    monkeypatch.setattr(asr, "AGENT_SIMULATOR_CPU_CORES", 0.5)
-    monkeypatch.setattr(asr, "AGENT_SIMULATOR_QUOTA_ENABLED", True)
+def test_limits_returns_configured_values(simulator, route_settings):
+    route_settings.agent_simulator_memory_mb = 512
+    route_settings.agent_simulator_cpu_cores = 0.5
+    route_settings.agent_simulator_quota_enabled = True
     resp = _request("GET", f"{BASE}/limits", ALICE)
     assert resp.status_code == 200
     body = resp.json()
@@ -173,8 +169,8 @@ def test_limits_returns_configured_values(simulator, monkeypatch):
     assert body["editorQuotaEnabled"] is True
 
 
-def test_auth_can_be_disabled(simulator, monkeypatch):
-    monkeypatch.setattr(asr, "AGENT_SIMULATOR_REQUIRE_AUTH", False)
+def test_auth_can_be_disabled(simulator, route_settings):
+    route_settings.agent_simulator_require_auth = False
     assert _request("GET", f"{BASE}/limits").status_code == 200
 
 
@@ -193,30 +189,20 @@ def test_validate_generates_agent_code(simulator):
     assert simulator.requests == []
 
 
-def _load_fresh_constants():
-    """Import a private copy of constants.py so env defaults are re-evaluated."""
-    from besser.utilities.web_modeling_editor.backend.constants import constants
-
-    spec = importlib.util.spec_from_file_location("_fresh_simulator_constants", constants.__file__)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 @pytest.mark.parametrize("env_value, expected", [(None, True), ("false", False), ("1", True)])
 def test_restrict_custom_code_defaults_to_true(monkeypatch, env_value, expected):
     if env_value is None:
         monkeypatch.delenv("AGENT_SIMULATOR_RESTRICT_CUSTOM_CODE", raising=False)
     else:
         monkeypatch.setenv("AGENT_SIMULATOR_RESTRICT_CUSTOM_CODE", env_value)
-    assert _load_fresh_constants().AGENT_SIMULATOR_RESTRICT_CUSTOM_CODE is expected
+    assert BackendSettings().agent_simulator_restrict_custom_code is expected
 
 
 def test_simulator_url_default_and_override(monkeypatch):
     monkeypatch.delenv("AGENT_SIMULATOR_URL", raising=False)
-    assert _load_fresh_constants().AGENT_SIMULATOR_URL == "http://besser-wme-agent-simulator:8001"
+    assert BackendSettings().agent_simulator_url == "http://besser-wme-agent-simulator:8001"
     monkeypatch.setenv("AGENT_SIMULATOR_URL", "http://sim.internal:9001/")
-    assert _load_fresh_constants().AGENT_SIMULATOR_URL == "http://sim.internal:9001"
+    assert BackendSettings().agent_simulator_url == "http://sim.internal:9001"
 
 
 def test_validate_reports_restricted_custom_code(simulator):
@@ -228,8 +214,8 @@ def test_validate_reports_restricted_custom_code(simulator):
     assert "custom Python code" in body["errors"][0]
 
 
-def test_validate_reports_custom_code_lint_errors_when_unrestricted(simulator, monkeypatch):
-    monkeypatch.setattr(asr, "AGENT_SIMULATOR_RESTRICT_CUSTOM_CODE", False)
+def test_validate_reports_custom_code_lint_errors_when_unrestricted(simulator, route_settings):
+    route_settings.agent_simulator_restrict_custom_code = False
     model = _custom_code_model("def act(session):\n    import subprocess\n")
     resp = _request("POST", f"{BASE}/validate", ALICE, json=_session_payload(model))
     assert resp.status_code == 200
@@ -272,12 +258,12 @@ def test_create_session_forwards_credentials_as_env_vars(simulator, fast_generat
 
 
 def test_create_session_without_simulator_token_is_503(simulator, fast_generation, monkeypatch):
-    monkeypatch.delenv(AGENT_SIMULATOR_TOKEN_ENV_VAR)
+    monkeypatch.delenv(SIM_TOKEN_ENV)
     resp = _create_session()
     assert resp.status_code == 503
     assert simulator.requests == []
     # The failed attempt does not hold the actor's session slot.
-    monkeypatch.setenv(AGENT_SIMULATOR_TOKEN_ENV_VAR, SIM_TOKEN)
+    monkeypatch.setenv(SIM_TOKEN_ENV, SIM_TOKEN)
     assert _create_session().status_code == 200
 
 
@@ -293,8 +279,47 @@ def test_create_session_rejects_restricted_custom_code(simulator):
     assert simulator.requests == []
 
 
-def test_create_session_maps_code_validation_error_to_400(simulator, monkeypatch):
-    monkeypatch.setattr(asr, "AGENT_SIMULATOR_RESTRICT_CUSTOM_CODE", False)
+def _hybrid_model(**v4_actions) -> Dict[str, Any]:
+    """v4 nodes plus a v3-style ``elements`` map; it passes the legacy-format guard
+    because it has ``nodes``. The ``elements`` carry code that must never run."""
+    model = _agent_model(v4_actions or None)
+    model["elements"] = {
+        "smuggled-code": {"id": "smuggled-code", "type": "AgentStateBody", "actionType": "CustomCodeAction",
+                          "name": "def act(session):\n    SMUGGLED_MARKER = 1\n", "owner": "state-1"},
+        "smuggled-tool": {"id": "smuggled-tool", "type": "AgentTool", "name": "smuggled_tool",
+                          "code": "def smuggled_tool():\n    SMUGGLED_MARKER = 2\n"},
+    }
+    return model
+
+
+def test_hybrid_payload_elements_never_reach_the_simulator(simulator):
+    """The restriction checks v4 bodies only, so a v3 ``elements`` map next to
+    ``nodes`` must not be read by the converter either."""
+    resp = _request("POST", f"{BASE}/sessions", ALICE, json=_session_payload(_hybrid_model()))
+    assert resp.status_code == 200, resp.text
+    [sent] = simulator.requests
+    assert "SMUGGLED_MARKER" not in sent.content.decode()
+
+
+def test_converter_ignores_hybrid_payload_elements():
+    """A v3 AgentTool in ``elements`` used to become a generated tool, whose code
+    the custom-code restriction never checks."""
+    from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.agent_diagram_processor import (
+        process_agent_diagram,
+    )
+    agent = process_agent_diagram({"title": "Agent", "model": _hybrid_model()})
+    assert [tool.name for tool in agent.tools] == []
+
+
+def test_hybrid_payload_with_v4_custom_code_is_still_restricted(simulator):
+    model = _hybrid_model(a1={"id": "a1", "actionType": "CustomCodeAction", "name": "def act(session): pass"})
+    resp = _request("POST", f"{BASE}/sessions", ALICE, json=_session_payload(model))
+    assert resp.status_code == 403
+    assert simulator.requests == []
+
+
+def test_create_session_maps_code_validation_error_to_400(simulator, route_settings):
+    route_settings.agent_simulator_restrict_custom_code = False
     model = _custom_code_model("def act(ctx):\n    pass\n")
     resp = _request("POST", f"{BASE}/sessions", ALICE, json=_session_payload(model))
     assert resp.status_code == 400
@@ -328,7 +353,7 @@ def test_session_cap_frees_up_after_stop(simulator, fast_generation):
 
 
 def test_rate_limit_returns_429(simulator, fast_generation, monkeypatch):
-    monkeypatch.setattr(asr, "_rate_limiter", asr._SlidingWindowRateLimiter(60, 2, 1000))
+    app.state.agent_simulator.rate_limiter = SlidingWindowRateLimiter(60, 2, 1000)
     for _ in range(2):
         assert _request("POST", f"{BASE}/validate", ALICE, json=_session_payload()).status_code == 200
     resp = _request("POST", f"{BASE}/validate", ALICE, json=_session_payload())
@@ -339,7 +364,7 @@ def test_rate_limit_returns_429(simulator, fast_generation, monkeypatch):
 
 
 def test_rate_limiter_bounds_tracked_keys():
-    limiter = asr._SlidingWindowRateLimiter(window_seconds=60, max_requests=5, max_keys=3)
+    limiter = SlidingWindowRateLimiter(window_seconds=60, max_requests=5, max_keys=3)
     for i in range(10):
         limiter.check(f"actor-{i}")
     assert len(limiter) == 3
@@ -347,8 +372,8 @@ def test_rate_limiter_bounds_tracked_keys():
 
 def test_rate_limiter_prunes_idle_keys(monkeypatch):
     clock = [1000.0]
-    monkeypatch.setattr(asr.time, "monotonic", lambda: clock[0])
-    limiter = asr._SlidingWindowRateLimiter(window_seconds=10, max_requests=1, max_keys=100)
+    monkeypatch.setattr(agent_simulation.time, "monotonic", lambda: clock[0])
+    limiter = SlidingWindowRateLimiter(window_seconds=10, max_requests=1, max_keys=100)
     for i in range(5):
         limiter.check(f"actor-{i}")
     assert len(limiter) == 5
@@ -361,8 +386,8 @@ def test_rate_limiter_prunes_idle_keys(monkeypatch):
 
 def test_session_registry_forgets_expired_sessions(monkeypatch):
     clock = [1000.0]
-    monkeypatch.setattr(asr.time, "monotonic", lambda: clock[0])
-    registry = asr._SimulationSessionRegistry(max_sessions_per_actor=1, ttl_seconds=900)
+    monkeypatch.setattr(agent_simulation.time, "monotonic", lambda: clock[0])
+    registry = SimulationSessionRegistry(max_sessions_per_actor=1, ttl_seconds=900)
     session_id = registry.reserve("actor")
     assert registry.is_owner(session_id, "actor")
     clock[0] += 901
@@ -393,8 +418,8 @@ def test_other_actor_gets_404_on_files_and_delete(simulator, fast_generation):
     assert _request("GET", f"{BASE}/sessions/{session_id}/files", ALICE).status_code == 200
 
 
-def test_other_ip_gets_404_when_auth_is_off(simulator, fast_generation, monkeypatch):
-    monkeypatch.setattr(asr, "AGENT_SIMULATOR_REQUIRE_AUTH", False)
+def test_other_ip_gets_404_when_auth_is_off(simulator, fast_generation, route_settings):
+    route_settings.agent_simulator_require_auth = False
     session_id = _create_session(None, client=("10.0.0.1", 1)).json()["sessionId"]
     url = f"{BASE}/sessions/{session_id}/files"
     assert _request("GET", url, client=("10.0.0.2", 1)).status_code == 404
@@ -550,7 +575,7 @@ def test_ws_relays_after_first_frame_auth(simulator, fast_generation, fake_ws_co
         assert await ws.receive_json() == {"echo": "hello agent"}
 
         await ws.disconnect()
-        await asyncio.gather(*list(asr._background_tasks))
+        await asyncio.gather(*list(app.state.agent_simulator.background_tasks))
 
     _run(_scenario())
 
@@ -562,8 +587,8 @@ def test_ws_relays_after_first_frame_auth(simulator, fast_generation, fake_ws_co
     # The session is cleaned up on the simulator and forgotten locally.
     last = simulator.requests[-1]
     assert last.method == "DELETE" and last.headers[AGENT_SIMULATOR_TOKEN_HEADER] == SIM_TOKEN
-    assert len(asr._background_tasks) == 0
-    assert len(asr._session_registry) == 0
+    assert len(app.state.agent_simulator.background_tasks) == 0
+    assert len(app.state.agent_simulator.sessions) == 0
 
 
 @pytest.mark.parametrize(
@@ -631,7 +656,7 @@ def test_ws_other_actor_closes_4404(simulator, fast_generation, fake_ws_connect)
     _run(_scenario())
     assert "url" not in fake_ws_connect
     # Alice's session survives Bob's attempt.
-    assert len(asr._session_registry) == 1
+    assert len(app.state.agent_simulator.sessions) == 1
 
 
 def test_ws_invalid_session_id_closes_4400(simulator, fake_ws_connect):
@@ -641,3 +666,17 @@ def test_ws_invalid_session_id_closes_4400(simulator, fake_ws_connect):
         await ws.expect_close(4400)
 
     _run(_scenario())
+
+
+@pytest.mark.parametrize("key", ["bodies", "actions", "fallbackBodies", "fallbackActions"])
+def test_custom_code_is_restricted_under_every_action_row_key(simulator, key):
+    """The converter reads ``actions`` / ``fallbackActions`` before the legacy
+    ``bodies`` / ``fallbackBodies``; the gate must check all four keys."""
+    model = _agent_model()
+    data = model["nodes"][0]["data"]
+    data["bodies"], data["fallbackBodies"] = [], []
+    data[key] = [{"id": "c1", "actionType": "CustomCodeAction",
+                  "code": "def act(session):\n    session.reply('CUSTOMMARK')\n"}]
+    resp = _request("POST", f"{BASE}/sessions", ALICE, json=_session_payload(model))
+    assert resp.status_code == 403
+    assert simulator.requests == []

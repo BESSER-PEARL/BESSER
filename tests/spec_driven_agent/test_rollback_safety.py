@@ -11,16 +11,16 @@ rewinding the append-only trace to its Phase-1 state and resurrecting a stale
 checkpoint that a later resume would replay from.
 """
 import os
-import shutil
 
 import pytest
 
 from besser.BUML.metamodel.structural import (
     Class, DomainModel, PrimitiveDataType, Property,
 )
+from besser.spec_driven_agent.pipeline import phase3_repair
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
 from besser.spec_driven_agent.pipeline.orchestrator import (
-    LLMOrchestrator, _ROLLBACK_DISCARD_DIR, _SNAPSHOT_DIR,
+    LLMOrchestrator, TOOL_INPUTS_FILENAME, _ROLLBACK_DISCARD_DIR, _SNAPSHOT_DIR,
 )
 
 
@@ -85,6 +85,22 @@ def test_rollback_preserves_the_trace_and_checkpoint(orch, tmp_path):
     assert not (tmp_path / _SNAPSHOT_DIR / ".besser_checkpoint.json").exists()
 
 
+def test_rollback_keeps_the_discarded_attempts_tool_inputs(orch, tmp_path):
+    """The trace and the recipe's tool_calls still list the discarded repair's
+    writes, so the sidecar holding their untruncated inputs must keep them."""
+    root = str(tmp_path)
+    _write(root, TOOL_INPUTS_FILENAME, '{"turn": 1}\n')
+    _write(root, "app.py", "phase1")
+    orch._create_snapshot()
+    _write(root, TOOL_INPUTS_FILENAME, '{"turn": 1}\n{"turn": 9}\n')
+    _write(root, "app.py", "phase3-broken")
+
+    assert orch._restore_snapshot() is True
+    assert (tmp_path / "app.py").read_text() == "phase1"
+    assert (tmp_path / TOOL_INPUTS_FILENAME).read_text() == '{"turn": 1}\n{"turn": 9}\n'
+    assert not (tmp_path / _SNAPSHOT_DIR / TOOL_INPUTS_FILENAME).exists()
+
+
 def test_a_failing_restore_does_not_destroy_the_workspace(orch, tmp_path, monkeypatch):
     """The regression this file exists for."""
     _write(str(tmp_path), "app/main.py", "phase1")
@@ -92,14 +108,15 @@ def test_a_failing_restore_does_not_destroy_the_workspace(orch, tmp_path, monkey
     _write(str(tmp_path), "app/main.py", "phase2-work")
     _write(str(tmp_path), "app/feature.py", "phase2-work")
 
-    real_copytree = shutil.copytree
+    real_copytree = phase3_repair.copytree_plain
 
     def _explode(src, dst, *a, **kw):
-        if os.path.basename(os.path.normpath(dst)) == "app":
+        real_copytree(src, dst, *a, **kw)
+        if os.path.basename(os.path.normpath(src)) == _SNAPSHOT_DIR:
+            # The restore copy dies after writing part of the snapshot back.
             raise OSError(28, "No space left on device")
-        return real_copytree(src, dst, *a, **kw)
 
-    monkeypatch.setattr(shutil, "copytree", _explode)
+    monkeypatch.setattr(phase3_repair, "copytree_plain", _explode)
 
     assert orch._restore_snapshot() is False
     # Everything the run had produced is still there, unchanged.

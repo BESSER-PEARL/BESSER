@@ -1,0 +1,308 @@
+{
+  "version": "4.0.0",
+  "id": "converted-diagram-1778241725886",
+  "title": "",
+  "type": "StateMachineDiagram",
+  "nodes": [
+    {
+      "id": "bb23ddd6-3870-4ec8-914e-6d1ab24aa834",
+      "type": "StateInitialNode",
+      "position": {
+        "x": -850,
+        "y": -280
+      },
+      "width": 45,
+      "height": 45,
+      "measured": {
+        "width": 45,
+        "height": 45
+      },
+      "data": {
+        "name": ""
+      }
+    },
+    {
+      "id": "435d3409-1e4c-4a00-94b7-d70238304594",
+      "type": "State",
+      "position": {
+        "x": -550,
+        "y": -300
+      },
+      "width": 160,
+      "height": 100,
+      "measured": {
+        "width": 160,
+        "height": 100
+      },
+      "data": {
+        "name": "Red",
+        "bodies": [
+          {
+            "id": "6ad4504f-9589-456e-96e4-65446b921ae9",
+            "name": "light_body"
+          }
+        ],
+        "fallbackBodies": [
+          {
+            "id": "6bc3cb72-fc37-48c2-bdf9-a5a2a6e33db1",
+            "name": "fallback_body"
+          }
+        ]
+      }
+    },
+    {
+      "id": "9a0496ca-26be-473e-bd98-f27a916ed8fd",
+      "type": "State",
+      "position": {
+        "x": -70,
+        "y": -150
+      },
+      "width": 160,
+      "height": 100,
+      "measured": {
+        "width": 160,
+        "height": 100
+      },
+      "data": {
+        "name": "Green",
+        "bodies": [
+          {
+            "id": "2cc41e70-e864-4cf8-9c93-f037ee2da9dd",
+            "name": "light_body"
+          }
+        ],
+        "fallbackBodies": [
+          {
+            "id": "970541a6-dfef-4bd4-88a7-16cd3f17de9f",
+            "name": "fallback_body"
+          }
+        ]
+      }
+    },
+    {
+      "id": "557a86bb-d3ef-46bb-b766-0d8f7e785613",
+      "type": "State",
+      "position": {
+        "x": 430,
+        "y": -300
+      },
+      "width": 160,
+      "height": 100,
+      "measured": {
+        "width": 160,
+        "height": 100
+      },
+      "data": {
+        "name": "Amber",
+        "bodies": [
+          {
+            "id": "cb38bcab-92d0-4051-afdd-408e422bd01d",
+            "name": "light_body"
+          }
+        ],
+        "fallbackBodies": [
+          {
+            "id": "54829163-af16-487e-b383-2e5c3d6fbbd4",
+            "name": "fallback_body"
+          }
+        ]
+      }
+    },
+    {
+      "id": "59edd02e-7c85-40f1-90c0-e6313d8aed1f",
+      "type": "StateCodeBlock",
+      "position": {
+        "x": -970,
+        "y": 80
+      },
+      "width": 580,
+      "height": 200,
+      "measured": {
+        "width": 580,
+        "height": 200
+      },
+      "data": {
+        "name": "chronometer_finished",
+        "code": "def chronometer_finished(session: Session, event_params: dict):\n    # Python code here\n    # Return Boolean value\n    # Session can be read/written\n    seconds = event_params['seconds']\n    last_light_change_timestamp = session.get('last_light_change_timestamp')\n    current_timestamp = datetime.datetime.now()\n    if current_timestamp > (last_light_change_timestamp + seconds):\n        return True\n    return False",
+        "language": "python"
+      }
+    },
+    {
+      "id": "45d50e34-4bad-4f3f-8b41-bb46e43152a0",
+      "type": "StateCodeBlock",
+      "position": {
+        "x": -360,
+        "y": 80
+      },
+      "width": 580,
+      "height": 200,
+      "measured": {
+        "width": 580,
+        "height": 200
+      },
+      "data": {
+        "name": "light_body",
+        "code": "def light_body(session: Session):\n    # Python code here\n    session.set('last_light_change_timestamp', datetime.datetime.now())\n    # Example actions with the session\n    # session.set('x', 555)\n    # x = session.get('x')\n    # session.delete('x')\n    # Write anything else...\n    # The return is ignored",
+        "language": "python"
+      }
+    },
+    {
+      "id": "f9fcaea7-342a-4365-860c-37c412e1deec",
+      "type": "StateCodeBlock",
+      "position": {
+        "x": 250,
+        "y": 80
+      },
+      "width": 580,
+      "height": 200,
+      "measured": {
+        "width": 580,
+        "height": 200
+      },
+      "data": {
+        "name": "fallback_body",
+        "code": "def fallback_body(session: Session):\n    # Python code here\n    print('Something went wrong')\n    # The return is ignored",
+        "language": "python"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "8c4bd931-7ce2-412d-9104-527c407ca2fb",
+      "source": "bb23ddd6-3870-4ec8-914e-6d1ab24aa834",
+      "target": "435d3409-1e4c-4a00-94b7-d70238304594",
+      "type": "StateTransition",
+      "sourceHandle": "right",
+      "targetHandle": "left",
+      "data": {
+        "label": "",
+        "sourceMultiplicity": "",
+        "targetMultiplicity": "",
+        "sourceRole": "",
+        "targetRole": "",
+        "isManuallyLayouted": false,
+        "messages": [],
+        "points": [
+          {
+            "x": -805,
+            "y": -257.5
+          },
+          {
+            "x": -550,
+            "y": -257.5
+          }
+        ]
+      }
+    },
+    {
+      "id": "93a19abe-c9da-4e5b-ba66-1f3a4bc788f5",
+      "source": "435d3409-1e4c-4a00-94b7-d70238304594",
+      "target": "9a0496ca-26be-473e-bd98-f27a916ed8fd",
+      "type": "StateTransition",
+      "sourceHandle": "right",
+      "targetHandle": "left",
+      "data": {
+        "label": "chronometer_finished",
+        "name": "chronometer_finished",
+        "sourceMultiplicity": "",
+        "targetMultiplicity": "",
+        "sourceRole": "",
+        "targetRole": "",
+        "isManuallyLayouted": false,
+        "messages": [],
+        "params": [
+          "{60}"
+        ],
+        "points": [
+          {
+            "x": -390,
+            "y": -250
+          },
+          {
+            "x": -230,
+            "y": -250
+          },
+          {
+            "x": -230,
+            "y": -100
+          },
+          {
+            "x": -70,
+            "y": -100
+          }
+        ]
+      }
+    },
+    {
+      "id": "ffdc4d9d-fb7e-4332-bb95-4249c423f5b7",
+      "source": "9a0496ca-26be-473e-bd98-f27a916ed8fd",
+      "target": "557a86bb-d3ef-46bb-b766-0d8f7e785613",
+      "type": "StateTransition",
+      "sourceHandle": "right",
+      "targetHandle": "left",
+      "data": {
+        "label": "chronometer_finished",
+        "name": "chronometer_finished",
+        "sourceMultiplicity": "",
+        "targetMultiplicity": "",
+        "sourceRole": "",
+        "targetRole": "",
+        "isManuallyLayouted": false,
+        "messages": [],
+        "params": [
+          "{20}"
+        ],
+        "points": [
+          {
+            "x": 90,
+            "y": -100
+          },
+          {
+            "x": 260,
+            "y": -100
+          },
+          {
+            "x": 260,
+            "y": -250
+          },
+          {
+            "x": 430,
+            "y": -250
+          }
+        ]
+      }
+    },
+    {
+      "id": "5a968a7c-6237-4786-9002-19c051498aba",
+      "source": "557a86bb-d3ef-46bb-b766-0d8f7e785613",
+      "target": "435d3409-1e4c-4a00-94b7-d70238304594",
+      "type": "StateTransition",
+      "sourceHandle": "left",
+      "targetHandle": "right",
+      "data": {
+        "label": "chronometer_finished",
+        "name": "chronometer_finished",
+        "sourceMultiplicity": "",
+        "targetMultiplicity": "",
+        "sourceRole": "",
+        "targetRole": "",
+        "isManuallyLayouted": false,
+        "messages": [],
+        "params": [
+          "{3}"
+        ],
+        "points": [
+          {
+            "x": 430,
+            "y": -250
+          },
+          {
+            "x": -390,
+            "y": -250
+          }
+        ]
+      }
+    }
+  ],
+  "assessments": {}
+}

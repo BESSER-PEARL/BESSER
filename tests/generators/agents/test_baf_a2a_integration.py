@@ -3,6 +3,7 @@
 import ast
 import asyncio
 import json
+import operator
 import socket
 from datetime import datetime
 from types import SimpleNamespace
@@ -13,8 +14,9 @@ from besser.BUML.metamodel.gui import GUIModel, Module, Screen, Text
 from besser.BUML.metamodel.state_machine.agent import (
     Agent, AgentReply, GUIEvent, GUIReplyAction, Intent, LLMReply, ReceiveTextEvent, WebSocketPlatform,
 )
-from besser.BUML.metamodel.state_machine.state_machine import Body, Condition
+from besser.BUML.metamodel.state_machine.state_machine import Body, Condition, CustomCodeAction
 from besser.generators.agents.baf_generator import BAFGenerator, GenerationMode
+from besser.generators.agents.module_names import module_problems
 from besser.generators.docker_compose.docker_compose_generator import (
     DockerComposeGenerator, _a2a_descriptor, _a2a_descriptor_from_tags,
 )
@@ -173,6 +175,30 @@ def test_plain_agent_executes_authored_gui_transition(tmp_path, load_runtime):
     assert ns['receive'].transitions[0].is_auto()
     ns['compute']._body(session)
     assert session.get('answer') == 'authored answer: order'
+
+
+@pytest.mark.parametrize('variables, reached', [({}, 'signin'), ({'signed_in': 'no'}, 'signin'),
+                                                ({'signed_in': 'yes', 'age': 17}, 'home'),
+                                                ({'signed_in': 'yes', 'age': 18}, 'adult')])
+def test_a_transition_on_a_session_variable_that_may_be_unset(tmp_path, load_runtime, variables, reached):
+    """An unset variable is not 'yes': the "not signed in yet" transition was never taken. An ordering of one
+    raises, and must not keep BAF from the transitions after it."""
+    agent = Agent('Visitors')
+    agent._human_facing = True
+    agent.platforms.append(WebSocketPlatform())
+    home, adult, signin = (agent.new_state(name, initial=name == 'home') for name in ('home', 'adult', 'signin'))
+    home.when_variable_matches_operation('age', operator.ge, 18).go_to(adult)
+    home.when_variable_matches_operation('signed_in', operator.ne, 'yes').go_to(signin)
+    ns = load_runtime(_generate(agent, tmp_path), tmp_path)
+    session = ns['Session']('human', ns['agent'], ns['agent'].ui)
+    session._current_state = ns['home']
+    session.call_manage_transition = lambda: None
+    for name, value in variables.items():
+        session.set(name, value)
+
+    ns['home'].check_transitions(session)
+
+    assert session.current_state.name == reached
 
 
 @pytest.mark.parametrize('human_facing', [False, True])
@@ -461,6 +487,251 @@ def test_inbound_dispatch_honors_authored_transition_guard(tmp_path, load_runtim
     assert ns['default_llm'].calls == []
     result = asyncio.run(ns['handle'](message='allowed', flow='order', allow=True))
     assert result['reply'] == 'Received allowed\n\nauthored answer: allowed'
+
+
+@pytest.mark.parametrize('signature, call', [
+    ('allow_result(session)', 'allow_result'),
+    ('allow_result(session, params)', 'lambda session: allow_result(session, {})'),
+    ('is_allowed(session)', 'is_allowed'),
+])
+def test_inbound_intent_guard_names_the_function_of_the_condition(tmp_path, signature, call):
+    """Needs no BAF: also covers the name check, which took ``intake.transitions`` for a clash."""
+    agent = Agent('Intake')
+    agent.platforms.append(WebSocketPlatform())
+    intake, received = agent.new_state('intake', initial=True), agent.new_state('received')
+    intent = Intent('peer_completed', training_sentences=['completed a review'])
+    agent.intents.append(intent)
+    guard = Condition('allow_result', source=f"def {signature}:\n    return True\n")
+    intake.when_intent_matched(intent).with_condition(guard).go_to(received)
+    agent._a2a = {'outbound': [], 'inbound': [
+        {'peer': 'Peer', 'source_state': 'intake', 'target_state': 'received',
+         'flow': 'review', 'intent': intent.name},
+    ]}
+    code = _generate(agent, tmp_path, _a2a_descriptor_from_tags(agent, {'intake', 'peer'}))
+    assert f'intake.transitions[-1], peer_completed,\n    ({call}, ))' in code
+
+
+def test_a_local_name_of_an_async_function_is_no_clash():
+    agent = Agent('Votes')
+    agent.new_state('ballots', initial=True)
+    code = "ballots = agent.new_state('ballots', initial=True)\n{} collect():\n    ballots = []\n    ballots.append(1)\n"
+    assert module_problems(code.format('async def'), agent) == module_problems(code.format('def'), agent) == []
+
+
+@pytest.mark.parametrize('signature', ['allow_result(session)', 'allow_result(session, params)',
+                                       'is_allowed(session)'])
+def test_inbound_intent_guard_is_called_by_its_own_function(tmp_path, load_runtime, signature):
+    agent = Agent('Intake')
+    agent.platforms.append(WebSocketPlatform())
+    agent.new_llm(name='authored_model', provider='openai', parameters={})
+    intake, received = agent.new_state('intake', initial=True), agent.new_state('received')
+    intent = Intent('peer_completed', training_sentences=['completed a review'])
+    agent.intents.append(intent)
+    guard = Condition('allow_result', source=f"def {signature}:\n    return session.params.get('allow', False)\n")
+    intake.when_intent_matched(intent).with_condition(guard).go_to(received)
+    received.set_body(Body('received_body', actions=[AgentReply('Peer result')]))
+    agent._a2a = {'outbound': [], 'inbound': [
+        {'peer': 'Peer', 'source_state': 'intake', 'target_state': 'received',
+         'flow': 'review', 'intent': intent.name},
+    ]}
+    descriptor = _a2a_descriptor_from_tags(agent, {'intake', 'peer'})
+    ns = load_runtime(_generate(agent, tmp_path, descriptor), tmp_path)
+    reply = {'message': 'completed a review', 'flow': 'review', 'from': 'peer'}
+    assert asyncio.run(ns['handle'](**reply, allow=True)) == {'reply': 'Peer result'}
+    with pytest.raises(ValueError, match='conditions were not satisfied'):
+        asyncio.run(ns['handle'](**reply))
+
+
+@pytest.mark.parametrize('signature', ['session', 'session, params'])
+def test_inbound_intent_is_reserved_for_a2a(tmp_path, load_runtime, monkeypatch, signature):
+    """A guard with the editor's (session, params) signature was called with the session only."""
+    agent = Agent('Intake')
+    agent._human_facing = True
+    agent.platforms.append(WebSocketPlatform())
+    agent.new_llm(name='authored_model', provider='openai', parameters={})
+    intake = agent.new_state('intake', initial=True)
+    assess = agent.new_state('assess')
+    self_review = agent.new_state('self_review')
+    received = agent.new_state('received')
+    help_state = agent.new_state('help_state')
+    peer_intent = Intent('peer_completed', training_sentences=['completed a review'])
+    chat_intent = Intent('recv_help', training_sentences=['help'])
+    agent.intents.extend([peer_intent, chat_intent])
+    guard = Condition('allow_peer_result', source=f"""
+        def allow_peer_result({signature}):
+            return session.params.get('allow', False)
+    """)
+    intake.when_intent_matched(peer_intent).with_condition(guard).go_to(received)
+    intake.when_intent_matched(chat_intent).go_to(help_state)
+    intake.when_no_intent_matched().go_to(assess)
+    assess.go_to(self_review)
+    for state, reply in [(assess, 'Assessment'), (self_review, 'Self-review'),
+                         (received, 'Peer result'), (help_state, 'Help')]:
+        state.set_body(Body(f'{state.name}_body', actions=[AgentReply(reply)]))
+    agent._a2a = {'outbound': [], 'inbound': [
+        {'peer': 'Peer', 'source_state': 'intake', 'target_state': 'received',
+         'flow': 'review', 'intent': peer_intent.name},
+    ]}
+    descriptor = _a2a_descriptor_from_tags(agent, {'intake', 'peer'})
+    ns = load_runtime(_generate(agent, tmp_path, descriptor), tmp_path)
+    runtime = ns['agent']
+
+    def predict_intent(session):
+        # Mimic a classifier that selects the peer intent for a review request
+        # whenever the state offers it as a candidate.
+        expected = 'recv_help' if session.event.message == 'help' else 'peer_completed'
+        intent = next((i for i in session.current_state.intents if i.name == expected),
+                      SimpleNamespace(name='fallback_intent'))
+        return SimpleNamespace(intent=intent, state=session.current_state.name, matched_parameters=[])
+
+    monkeypatch.setattr(runtime._nlp_engine, 'predict_intent', predict_intent)
+
+    def chat(message):
+        session = ns['Session']('human', runtime, runtime.ui)
+        session._current_state = ns['intake']
+        session.call_manage_transition = lambda: session.current_state.check_transitions(session)
+        runtime.ui.sent.clear()
+        session.events.appendleft(ns['ReceiveTextEvent'](message, session.id, human=True))
+        session.call_manage_transition()
+        return session.current_state.name, runtime.ui.sent
+
+    assert chat('Please assess this migration for review') == (
+        'self_review', [('reply', 'Assessment'), ('reply', 'Self-review')])
+    reply = {'message': 'completed a review', 'flow': 'review', 'from': 'peer'}
+    assert asyncio.run(ns['handle'](**reply, allow=True)) == {'reply': 'Peer result'}
+    with pytest.raises(ValueError, match='conditions were not satisfied'):
+        asyncio.run(ns['handle'](**reply))
+    for tags in [{'from': 'other'}, {'flow': 'other'}, {'from': None}, {'flow': None}]:
+        assert asyncio.run(ns['handle'](**(reply | tags), allow=True)) == {
+            'reply': 'Assessment\n\nSelf-review'}
+    assert chat('help') == ('help_state', [('reply', 'Help')])
+
+
+@pytest.mark.parametrize('bad_proposal_field', [None, 'base_commit', 'run_id', 'instance'])
+def test_governed_candidate_selection_waits_for_distinct_weighted_ballots(
+        tmp_path, load_runtime, monkeypatch, bad_proposal_field):
+    pytest.importorskip('governancedsl')
+    from besser.utilities.web_modeling_editor.backend.services.governance.govdsl_runtime import summarize_governance
+
+    analyst = Agent('Analyst')
+    analyst._human_facing = True
+    analyst.platforms.append(WebSocketPlatform())
+    analyst.new_llm(name='authored_model', provider='openai', parameters={})
+    intake = analyst.new_state('intake', initial=True)
+    proposals = analyst.new_state('proposals')
+    ballots = analyst.new_state('ballots')
+    pending = analyst.new_state('pending')
+    result = analyst.new_state('report')
+    receive = Intent('decision_received', training_sentences=['decision received'])
+    analyst.intents.append(receive)
+    intake.when_no_intent_matched().go_to(proposals)
+    proposals.when_variable_matches_operation('candidate_slate_ready', operator.eq, 'yes').go_to(ballots)
+    ballots.go_to(pending)
+    pending.when_intent_matched(receive).go_to(result)
+    proposals.set_body(Body('proposal_body', actions=[CustomCodeAction(source='''
+def proposal_body(session):
+    session.reply(session.event.message)
+''')]))
+    ballots.set_body(Body('ballot_body', actions=[AgentReply('{candidate_slate}', use_session_vars=True)]))
+    result.set_body(Body('report_body', actions=[AgentReply('Reported {user_message}', use_session_vars=True)]))
+    analyst._a2a = {'outbound': [
+        {'peer': 'Implementer', 'state': 'proposals', 'flow': 'propose'},
+        {'peer': 'Implementer', 'state': 'ballots', 'flow': 'implementation_ballot'},
+        {'peer': 'Review Agent', 'state': 'ballots', 'flow': 'review_ballot'},
+    ], 'inbound': [{'peer': 'Implementer', 'source_state': 'pending', 'target_state': 'report',
+                    'flow': 'gateway', 'intent': receive.name}]}
+    policy = summarize_governance('''
+Scopes:
+    Tasks: chooseCandidate
+Participants:
+    Individuals:
+        Maintainer { vote value: 2.0 },
+        (Agent) ReviewAgent { confidence: 0.93 },
+        (Agent) Coder1 { confidence: 0.79 },
+        (Agent) Coder2 { confidence: 0.79 }
+MajorityPolicy ChooseCandidate {
+    Scope: chooseCandidate
+    DecisionType as StringList: Coder1Proposal, Coder2Proposal
+    Participant list: Maintainer, ReviewAgent, Coder1, Coder2
+    Conditions:
+        MinParticipants: 4
+    Parameters:
+        ratio: 0.5
+}
+''')
+    policy.update(gateway_id='gateway', merge_state='report', producers=['Implementer'])
+    analyst._governance = [policy]
+    analyst._governance_by_state = {'report': policy}
+    descriptor = _a2a_descriptor_from_tags(analyst, {'analyst', 'implementer', 'review_agent'})
+    ns = load_runtime(_generate(analyst, tmp_path, descriptor), tmp_path)
+    runtime = ns['agent']
+    ns['_peer_replica_urls'] = lambda service: {'implementer': ['first', 'second'], 'review_agent': ['review']}[service]
+    proposal_requests, ballot_requests = {}, {}
+
+    def call(url, service, message, *, flow, leaf, candidate_stage):
+        assert leaf
+        data = json.loads(message)
+        if candidate_stage == 'proposal':
+            assert (service, flow) == ('implementer', 'propose')
+            assert 'assignments' not in data
+            proposal_requests[url] = data
+            body = {'status': 'proposed', 'run_id': data['run_id'], 'base_commit': 'base-revision',
+                    'proposal_id': data['assignment']['proposal_id'], 'patch': f'patch from {url}'}
+            if url == 'second' and bad_proposal_field in ('base_commit', 'run_id'):
+                body[bad_proposal_field] = 'stale'
+        else:
+            assert flow == ('review_ballot' if url == 'review' else 'implementation_ballot')
+            ballot_requests[url] = data
+            body = {'status': 'cast', 'run_id': data['run_id'], 'choice': 'Coder2Proposal'}
+        instance = 'first' if url == 'second' and bad_proposal_field == 'instance' else url
+        return {'instance': instance, 'reply': json.dumps(body)}
+
+    monkeypatch.setitem(ns, '_a2a_request', call)
+    session = ns['Session']('human', runtime, runtime.ui)
+    session._current_state = ns['intake']
+    session.call_manage_transition = lambda: session.current_state.check_transitions(session)
+    runtime._sessions[session.id] = session
+
+    def submit(message):
+        runtime.receive_event(ns['ReceiveTextEvent'](message, session.id, human=True))
+
+    submit(json.dumps({'run_id': 'authored-session-id', 'reviewed_assessment': {'base_commit': 'base-revision'},
+                       'assignments': [{'role': 'Coder1', 'proposal_id': 'Coder1Proposal', 'strategy': 'one'},
+                                       {'role': 'Coder2', 'proposal_id': 'Coder2Proposal', 'strategy': 'two'}]}))
+    if bad_proposal_field:
+        assert session.current_state.name == 'proposals'
+        assert session.get('candidate_slate_ready') == 'no'
+        assert not session.get('candidate_slate') and not ballot_requests
+        return
+    assert session.current_state.name == 'pending'
+    assert session.get('candidate_slate_ready') == 'yes'
+    assert proposal_requests['first']['assignment']['strategy'] == 'one'
+    assert proposal_requests['second']['assignment']['strategy'] == 'two'
+    run = session.get('_a2a_candidate_run')
+    slate = run['slate']
+    assert slate['run_id'] != 'authored-session-id'
+    assert {p['instance'] for p in slate['proposals']} == {'implementer:first', 'implementer:second'}
+    assert ballot_requests == dict.fromkeys(('first', 'second', 'review'), slate)
+    assert len(run['ballots']) == 3
+    assert session.get('candidate_selection') is None
+    assert any('pending (3/4 ballots)' in message for _, message in runtime.ui.sent)
+
+    duplicate = {'status': 'cast', 'run_id': slate['run_id'], 'slate_id': slate['slate_id'],
+                 'choice': 'Coder2Proposal'}
+    store_ballot = ns['_a2a_store_candidate_ballot']
+    assert not store_ballot(run, 'Coder2', 'implementer:first', duplicate)
+    assert not store_ballot(run, 'Coder1', 'implementer:first', {**duplicate, 'slate_id': 'other-slate'})
+    assert store_ballot(run, 'Coder1', 'implementer:first', duplicate)
+    assert len(run['ballots']) == 3 and session.get('candidate_selection') is None
+
+    submit('BALLOT: Coder1Proposal')
+    decision = session.get('candidate_selection')
+    assert session.current_state.name == 'report'
+    assert decision['status'] == 'selected' and decision['outcome'] == 'Coder1Proposal'
+    assert decision['selected_proposal']['patch'] == 'patch from first'
+    assert decision['proposal_reference'].endswith(slate['proposals'][0]['sha256'])
+    assert decision['tally'] == {'support': {'Coder1Proposal': 2.0, 'Coder2Proposal': 1.255},
+                                 'denominator': 3.255, 'comparison': '>', 'threshold': 0.5}
 
 
 @pytest.mark.parametrize('mode', ['rpc', 'human', 'legacy'])

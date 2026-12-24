@@ -4,8 +4,11 @@ import tensorflow as tf
 from keras import layers
 
 from datetime import datetime
-from sklearn.metrics import classification_report
-from besser.generators.nn.utils_nn import compute_mean_std
+
+try:
+    from sklearn.metrics import classification_report
+except ImportError as error:
+    raise SystemExit(f"This script needs more packages ({error}): pip install scikit-learn")
 
 # Define the network architecture
 class NeuralNetwork(tf.keras.Model):
@@ -36,12 +39,9 @@ def prepare_datasets():
     IMAGE_SIZE = (32, 32)
 
     # Function to load and preprocess images
-    scale, _, _ = compute_mean_std("dataset/cifar10/train", num_samples=100,
-                                   target_size=IMAGE_SIZE)
-    def preprocess_image(image, label, to_scale):
-        if to_scale:
-            image = tf.cast(image, tf.float32) / 255.0
-        return image, label
+    def preprocess_image(image, label):
+        # Pixel values go from 0..255 to 0..1
+        return tf.cast(image, tf.float32) / 255.0, label
 
     # Load dataset (resizes by default)
     def load_dataset(directory, mode, image_size):
@@ -53,8 +53,7 @@ def prepare_datasets():
             shuffle=True if mode == 'train' else False,
         )
         # Apply preprocessing
-        dataset = dataset.map(
-            lambda image, label: preprocess_image(image, label, scale))
+        dataset = dataset.map(preprocess_image)
         # Prefetch for performance optimization
         AUTOTUNE = tf.data.AUTOTUNE
         dataset = dataset.prefetch(buffer_size=AUTOTUNE)
@@ -154,5 +153,5 @@ if __name__ == "__main__":
 
     # Save the neural network
     print('##### Saving the model')
-    my_model.save(f"my_model_{datetime.now().strftime('%Y%m%d_%H%M%S')}")
+    my_model.save(f"my_model_{datetime.now().strftime('%Y%m%d_%H%M%S')}.keras")
     print("The model is saved successfully")

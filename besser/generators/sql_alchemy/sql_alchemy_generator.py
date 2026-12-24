@@ -1,20 +1,61 @@
 import logging
 import os
-from jinja2 import Environment, FileSystemLoader
-
+from functools import partial
 from besser.generators.default_literals import register_default_literals
-from besser.BUML.metamodel.structural import DomainModel, AssociationClass
+from besser.BUML.metamodel.structural import AssociationClass, DomainModel, Property
 from besser.generators import GeneratorInterface
-from besser.generators.sql_alchemy.ocl_check_constraints import get_check_constraints
+from besser.generators.generator_interface import require_valid_identifiers
+from besser.generators.sql_alchemy.ocl_check_constraints import (
+    constraint_name, get_check_constraints, get_unique_invariants,
+)
+from besser.generators.python_names import (
+    discriminator_name, free_name, python_safe_model, register_table_names, require_mappable_inheritance,
+)
+from besser.utilities.generation_trace import traced_environment
 from besser.utilities.utils import sort_by_timestamp
 from besser.generators.structural_utils import (
+    end_hidden_by_attribute,
+    external_id_key,
     get_deferred_fk_associations,
     get_foreign_keys,
+    is_alternate_key,
+    is_shadowed_by_association_end,
+    is_tableless,
+    key_attribute,
     normalize_method_code,
     get_pk_py_types,
+    get_table_keys,
 )
 
 logger = logging.getLogger(__name__)
+
+#: Names a class of SQLAlchemy's declarative base cannot map: the non-dunder members of
+#: ``DeclarativeBase`` (2.0.29 and 2.1.9). 2.0 refuses ``metadata``, 2.1 warns on ``metadata`` and
+#: ``registry``, and ``_sa_registry`` breaks the mapping on both.
+DECLARATIVE_RESERVED_NAMES = ("metadata", "registry", "_sa_registry")
+
+
+def orm_attribute_names(model: DomainModel) -> dict[str, str]:
+    """The mapped attribute name of each model attribute named like ``DECLARATIVE_RESERVED_NAMES``.
+
+    The mapped attribute takes a trailing underscore, or more while that name is used in the model
+    (by an attribute, an association end or a lowercased class, the keys an answer of the API can
+    carry), so a backend can rename it back in every answer. The column keeps the model's name.
+    """
+    attributes = {attribute.name for cls in model.get_classes() for attribute in cls.attributes
+                  if not is_shadowed_by_association_end(attribute)}
+    taken = ({attribute.name for cls in model.get_classes() for attribute in cls.attributes}
+             | {end.name for association in model.associations for end in association.ends}
+             | {cls.name.lower() for cls in model.get_classes()})
+    names = {}
+    for name in DECLARATIVE_RESERVED_NAMES:
+        if name in attributes:
+            mapped = name + "_"
+            while mapped in taken:
+                mapped += "_"
+            names[name] = mapped
+            taken.add(mapped)
+    return names
 
 
 class SQLAlchemyGenerator(GeneratorInterface):
@@ -25,11 +66,24 @@ class SQLAlchemyGenerator(GeneratorInterface):
     Args:
         model (DomainModel): An instance of the DomainModel class representing the B-UML model.
         output_dir (str, optional): The output directory where the generated code will be saved. Defaults to None.
+        dbms (str, optional): The default for ``generate``'s ``dbms``, and what ``regenerate`` uses.
+            Defaults to "sqlite".
+        ocl_check_constraints (bool, optional): The default for ``generate``'s ``ocl_check_constraints``,
+            and what ``regenerate`` uses. Defaults to False.
+
+        api_names (bool, optional): Map attributes under the names the generated API uses for them, which
+            differ from the model's where Pydantic or a route cannot use those. Columns keep the model's
+            names. Set by BackendGenerator. Defaults to False.
+
+    Attributes:
+        traced_files (dict[str, FileTrace]): After ``generate()``, ``sql_alchemy.py`` with the lines rendered
+            from each class, enumeration and association that has an ``id``.
     """
 
     TYPES = {
         "int": "Integer_",
-        "str": "String_(100)",
+        # Oracle's TEXT is a CLOB, which CHECK constraints, equality filters and ORDER BY cannot compare.
+        "str": 'Text_().with_variant(String_(4000), "oracle")',
         "float": "Float_",
         "bool": "Boolean_",
         "time": "Time_",
@@ -39,10 +93,22 @@ class SQLAlchemyGenerator(GeneratorInterface):
         "any": "PickleType_",
     }
 
+    # Primary-key and unique ``str`` columns: MySQL, SQL Server and Oracle cannot index TEXT.
+    KEY_STRING_TYPE = "String_(255)"
+
+    # The longest VARCHAR(n) written for a ``max_length``; a database left out has no limit in practice.
+    # MySQL and MariaDB take 16383, but the columns of a row share 65535 bytes, up to 4 for a character.
+    MAX_STRING_LENGTH = {"mysql": 4000, "mariadb": 4000, "mssql": 8000, "oracle": 4000}
+    # The same for a primary-key or unique column: the longest one the database can index.
+    MAX_KEY_LENGTH = {"mysql": 768, "mariadb": 768, "mssql": 900, "oracle": 4000}
+
     VALID_DBMS = {"sqlite", "postgresql", "mysql", "mssql", "mariadb", "oracle"}
+    # Databases that tell the quoted column "ID" from id.
+    CASE_SENSITIVE_DBMS = {"postgresql", "oracle"}
     
     # Reserved names that conflict with template imports and definitions.
-    # These names cannot be used for classes, enumerations, attributes, or associations.
+    # These names cannot be used for classes or enumerations. An attribute with one
+    # is mapped under another name (python_safe_model).
     RESERVED_NAMES = {
         # Core template definitions
         "Base",              # Defined in template as DeclarativeBase subclass
@@ -73,8 +139,14 @@ class SQLAlchemyGenerator(GeneratorInterface):
         "Optional_",        # typing.Optional
     }
 
-    def __init__(self, model: DomainModel, output_dir: str = None):
+    regenerable = True
+
+    def __init__(self, model: DomainModel, output_dir: str = None, dbms: str = "sqlite",
+                 ocl_check_constraints: bool = False, api_names: bool = False):
         super().__init__(model, output_dir)
+        self.dbms = dbms
+        self.ocl_check_constraints = ocl_check_constraints
+        self.api_names = api_names
         # Work on an instance-level copy so per-model enum entries never leak
         # into the class-level mapping (and never mask validation errors for
         # other models generated in the same process).
@@ -97,22 +169,11 @@ class SQLAlchemyGenerator(GeneratorInterface):
 
     def get_ids(self):
         """
-        Returns a dictionary with the class names as keys and the id attributes as values.
+        Returns a dictionary with the class names as keys and the id attributes as values
+        (see ``structural_utils.key_attribute``); a class without one is left out.
         """
-        ids_dict = {}
-        for cls in self.model.get_classes():
-            # First, look for the first attribute marked with is_id
-            id_attr = next((attr.name for attr in cls.attributes if attr.is_id), None)
-
-            # If no attribute with is_id is found, check for an attribute with name "id"
-            if not id_attr:
-                id_attr = next((attr.name for attr in cls.attributes if attr.name == "id"), None)
-
-            # Only add to the dictionary if an is_id or "id" attribute is found
-            if id_attr:
-                ids_dict[cls.name] = id_attr
-
-        return ids_dict
+        keys = {cls.name: key_attribute(cls) for cls in self.model.get_classes()}
+        return {name: key.name for name, key in keys.items() if key}
 
     def separate_classes(self):
         """
@@ -155,15 +216,114 @@ class SQLAlchemyGenerator(GeneratorInterface):
         Returns:
             list: A list of class parents that use concrete table inheritance.
         """
-        concrete_parents = []
-        for class_ in self.model.get_classes():
-            if class_.is_abstract and not class_.parents() and not class_.association_ends():
-                concrete_parents.append(class_.name)
-        return concrete_parents
+        return [class_.name for class_ in self.model.get_classes() if is_tableless(class_)]
+
+    def get_deep_unions(self) -> dict[str, dict[str, list[str]]]:
+        """The abstract classes without a table whose records are not one table per descendant.
+
+        ``specialized``: the direct subclasses that have subclasses. ``elsewhere``: those that also extend a class
+        with a table, and their subclasses. Each by the name its rows carry (``polymorphic_identity``).
+        """
+        unions = {}
+        for cls in self.model.get_classes():
+            if not is_tableless(cls):
+                continue
+            children = sorted(cls.specializations(), key=lambda child: child.name)
+            specialized = [child.name.lower() for child in children if child.specializations()]
+            elsewhere = {name.lower() for child in children if len(child.parents()) > 1
+                         for name in (child.name, *(below.name for below in child.all_specializations()))}
+            if specialized or elsewhere:
+                unions[cls.name] = {"specialized": specialized, "elsewhere": sorted(elsewhere)}
+        return unions
+
+    def get_columns_beside_the_key(self, dbms: str) -> dict[str, str]:
+        """The column of each attribute that differs only in case from the generated key ``id`` of its table
+        (``ID``: ``ID_``), for a database that does not tell the two columns apart."""
+        if dbms in self.CASE_SENSITIVE_DBMS:
+            return {}
+        names = {attribute.name for cls in self.model.get_classes() for attribute in cls.attributes}
+        keys, tableless = self.get_ids(), self.get_concrete_table_inheritance()
+        return {attribute.name: free_name(attribute.name, names)
+                for cls in self.model.get_classes() for attribute in cls.attributes
+                if attribute.name != "id" and attribute.name.lower() == "id"
+                and (cls.name not in keys or any(parent.name not in tableless for parent in cls.parents()))}
+
+    def get_string_type(self, attribute: Property, is_key: bool, dbms: str) -> str:
+        """The column type of a ``str`` attribute: ``String(max_length)``, with a variant for each database that
+        cannot hold it, because the module can be used with another database than ``dbms``."""
+        length = attribute.max_length
+        if length is None:
+            return self.KEY_STRING_TYPE if is_key else self.TYPES["str"]
+        column = f"String_({length})"
+        limits = self.MAX_KEY_LENGTH if is_key else self.MAX_STRING_LENGTH
+        for database, limit in limits.items():
+            if length > limit:
+                # Oracle's TEXT is a CLOB, which cannot be compared.
+                variant = f"String_({limit})" if is_key or database == "oracle" else "Text_()"
+                column += f'.with_variant({variant}, "{database}")'
+        if length > limits.get(dbms, length):
+            logger.warning("The max_length of %s.%s is %d, more than a %s %s holds: %s.",
+                           attribute.owner.name, attribute.name, length, dbms,
+                           "key column" if is_key else "VARCHAR column",
+                           f"the column gets {limits[dbms]} characters" if is_key or dbms == "oracle"
+                           else "the column gets no length")
+        return column
+
+    def get_classes_linked_to_an_ancestor(self) -> set[str]:
+        """Classes with a foreign key to or from the table of an ancestor (a folder that contains items and is
+        one): SQLAlchemy must be told which of the two foreign keys is the inheritance."""
+        classes = {cls.name: cls for cls in self.model.get_classes()}
+        linked = set()
+        for association in self.model.associations:
+            if association.name in get_foreign_keys(self.model) and len(association.ends) == 2:
+                first, second = (end.type for end in association.ends)
+                linked |= {cls.name for cls, other in ((first, second), (second, first))
+                           if cls.name in classes and other in cls.all_parents()}
+        return linked
+
+    @staticmethod
+    def get_external_id_keys(classes: list, concrete_parents: list, fkeys: dict, ids: dict) -> tuple[dict, dict]:
+        """The external-id key of each class, as column names, and the tables that need a composite constraint.
+
+        Returns ``(keys, composite_keys)``: ``keys`` maps a class name to the columns of its
+        key (see ``external_id_key``; a one-column key is written as ``unique=True``), and
+        ``composite_keys`` maps the name of a class with a table to ``(columns, constraint name)``
+        for each key of two or more columns its table holds: its own, and that of a tableless
+        (``AbstractConcreteBase``) parent, whose columns are copied into each direct child's table.
+        An association end in a key is its foreign-key column; the primary key is left out.
+        """
+        keys = {}
+        for cls in classes:
+            fk_ends = {end.name for end in cls.association_ends() if fkeys.get(end.owner.name) == [cls.name, end.name]}
+            keys[cls.name] = [
+                member.name if member.owner is cls else f"{member.name}_id"
+                for member in external_id_key(cls, fk_ends)
+                if not (member.owner is cls and member.name == ids.get(cls.name))
+            ]
+        composite_keys, used_names = {}, set()
+        for cls in sorted(classes, key=lambda c: c.name):
+            if cls.name in concrete_parents:
+                continue
+            owners = [cls] + sorted((p for p in cls.parents() if p.name in concrete_parents), key=lambda p: p.name)
+            composite = [keys[owner.name] for owner in owners if len(keys[owner.name]) > 1]
+            if composite:
+                composite_keys[cls.name] = [
+                    (columns, constraint_name(cls.name, "_".join(columns), used_names, prefix="uq"))
+                    for columns in composite
+                ]
+        return keys, composite_keys
+
+    def get_unique_invariants(self) -> list:
+        """The OCL invariants this generator enforces as a unique column, as ``(constraint, attribute)``
+        pairs (see ``ocl_check_constraints.get_unique_invariants``). A tableless parent's are left out."""
+        classes, asso_classes = self.separate_classes()
+        concrete_parents = self.get_concrete_table_inheritance()
+        return get_unique_invariants(self.model, [cls for cls in classes if cls.name not in concrete_parents]
+                                     + asso_classes)
 
     def validate_model(self):
         """
-        Validates that the model doesn't use reserved names for classes, enumerations, or attributes.
+        Validates that the model doesn't use reserved names for classes or enumerations.
         
         Raises:
             ValueError: If any reserved names are found in the model.
@@ -174,23 +334,11 @@ class SQLAlchemyGenerator(GeneratorInterface):
         for cls in self.model.get_classes():
             if cls.name in self.RESERVED_NAMES:
                 conflicts.append(f"Class name '{cls.name}' is reserved and cannot be used.")
-            
-            # Check attribute names within classes
-            for attr in cls.attributes:
-                if attr.name in self.RESERVED_NAMES:
-                    conflicts.append(
-                        f"Attribute name '{attr.name}' in class '{cls.name}' is reserved and cannot be used."
-                    )
         
         # Check enumeration names
         for enum in self.model.get_enumerations():
             if enum.name in self.RESERVED_NAMES:
                 conflicts.append(f"Enumeration name '{enum.name}' is reserved and cannot be used.")
-        
-        # Check association names
-        for association in self.model.associations:
-            if association.name in self.RESERVED_NAMES:
-                conflicts.append(f"Association name '{association.name}' is reserved and cannot be used.")
         
         if conflicts:
             error_message = "SQLAlchemy code generation failed due to reserved name conflicts:\n" + "\n".join(
@@ -225,7 +373,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
                 + f"\n\nSupported types: {', '.join(sorted(self.TYPES))}."
             )
 
-    def generate(self, dbms: str = "sqlite", ocl_check_constraints: bool = False):
+    def generate(self, dbms: str = None, ocl_check_constraints: bool = None, methods: bool = True):
         """
         Generates SQLAlchemy code based on the provided B-UML model and saves it to the specified
         output directory.
@@ -235,14 +383,26 @@ class SQLAlchemyGenerator(GeneratorInterface):
 
         Args:
             dbms (str, optional): The database management system to be used. Values allowed:
-            "sqlite", "postgresql", "mysql", "mssql", "mariadb", or "oracle". Defaults to "sqlite".
+            "sqlite", "postgresql", "mysql", "mssql", "mariadb", or "oracle". Defaults to the generator's ``dbms``.
             ocl_check_constraints (bool, optional): Translate simple OCL invariants of the model
             (comparisons of an attribute with a literal, joined by ``and``) into ``CheckConstraint``
-            table arguments. Untranslatable constraints are skipped. Defaults to False.
+            table arguments. Untranslatable constraints are skipped. Defaults to the generator's option.
+            methods (bool, optional): Write the code of the model's methods into the classes. ``SQLGenerator``
+            turns it off: it runs the module to print the tables, and must not run code taken from the model.
+            Off also accepts a class with several abstract parents, which has a table but cannot be mapped.
+            An invariant ``<Class>.allInstances()->isUnique(<attribute>)`` makes a unique column either way.
 
         Returns:
             None, but stores the generated code as a file named sql_alchemy.py
+
+        Raises:
+            UnusableModelError: If the table of a class cannot extend that of its parents, as with two parents
+                that both have a table, or both have none.
         """
+        require_valid_identifiers(self.model)
+        dbms = self.dbms if dbms is None else dbms
+        if ocl_check_constraints is None:
+            ocl_check_constraints = self.ocl_check_constraints
         if dbms not in self.VALID_DBMS:
             raise ValueError(f"Invalid DBMS. Valid options are {', '.join(self.VALID_DBMS)}.")
         
@@ -251,42 +411,91 @@ class SQLAlchemyGenerator(GeneratorInterface):
 
         # Validate that every attribute type can be mapped to a SQLAlchemy type
         self.validate_attribute_types()
+        require_mappable_inheritance(self.model, tables_only=not methods)
+
+        # Read from the model itself: a constraint names columns, which keep the model's names.
+        check_constraints = {}
+        if ocl_check_constraints:
+            concrete_parents = self.get_concrete_table_inheritance()
+            table_classes = [cls for cls in self.model.get_classes() if cls.name not in concrete_parents]
+            check_constraints = get_check_constraints(self.model, self.TYPES, table_classes)
+
+        model = self.model
+        self.model, model_names = python_safe_model(model, api=self.api_names)
+        try:
+            self._render(dbms, check_constraints, methods, model_names)
+        finally:
+            self.model = model
+
+    def _render(self, dbms: str, check_constraints: dict, methods: bool, model_names: dict[str, str]) -> None:
+        """Write ``sql_alchemy.py``; ``model_names`` has the column of each member mapped under another name."""
+        beside_key = self.get_columns_beside_the_key(dbms)
+
+        def column(name: str) -> str:
+            return beside_key.get(name) or model_names.get(name, name)
+
+        index_names = set()
+
+        def has_free_index_name(table: str, column_name: str) -> bool:
+            """Whether SQLAlchemy's name for the index of a column is not taken yet: a database holds each name once."""
+            name = f"ix_{table}_{column_name}".lower()
+            free = name not in index_names
+            index_names.add(name)
+            return free
 
         classes, asso_classes = self.separate_classes()
         concrete_parents = self.get_concrete_table_inheritance()
+        external_id_keys, composite_keys = self.get_external_id_keys(
+            classes + asso_classes, concrete_parents, get_foreign_keys(self.model), self.get_ids())
+        unique_attributes = {}
+        for _, attribute in self.get_unique_invariants():
+            unique_attributes.setdefault(attribute.owner.name, set()).add(attribute.name)
 
-        check_constraints = {}
-        if ocl_check_constraints:
-            table_classes = [cls for cls in classes if cls.name not in concrete_parents] + asso_classes
-            check_constraints = get_check_constraints(self.model, self.TYPES, table_classes)
-
-        file_path = self.build_generation_path(file_name="sql_alchemy.py")
         templates_path = os.path.join(os.path.dirname(
             os.path.abspath(__file__)), "templates")
-        env = Environment(loader=FileSystemLoader(templates_path))
-        env.globals.update(normalize_code=normalize_method_code)
+        orm_names = orm_attribute_names(self.model)
+        env = traced_environment(templates_path)
+        env.globals.update(normalize_code=normalize_method_code,
+                           is_shadowed_by_association_end=is_shadowed_by_association_end,
+                           is_alternate_key=is_alternate_key,
+                           end_hidden_by_attribute=end_hidden_by_attribute,
+                           has_free_index_name=has_free_index_name,
+                           string_type=partial(self.get_string_type, dbms=dbms),
+                           orm_names=orm_names)
+        # The mapped attribute name of a model attribute (see orm_attribute_names)
+        env.filters['orm'] = lambda name: orm_names.get(name, name)
+        env.filters['column'] = column
+        env.filters['discriminator_name'] = discriminator_name
+        register_table_names(env, self.model)
         # default_value reaches the metamodel unvalidated from request JSON and
         # used to be interpolated raw into the generated module — which
         # SQLGenerator then EXECUTES. These emit literals, never expressions.
         register_default_literals(env)
         template = env.get_template('sql_alchemy_template.py.j2')
-        with open(file_path, mode="w", encoding="utf-8") as f:
-            generated_code = template.render(
-                classes=classes,
-                asso_classes=asso_classes,
-                referenced_asso=self.get_referenced_association_classes(asso_classes),
-                types=self.TYPES,
-                associations=self.model.associations,
-                enumerations=self.model.get_enumerations(),
-                model_name=self.model.name,
-                dbms=dbms,
-                ids=self.get_ids(),
-                pk_types=self.get_pk_py_types(),
-                fkeys=get_foreign_keys(self.model),
-                deferred_fks=get_deferred_fk_associations(self.model),
-                sort=sort_by_timestamp,
-                concrete_parents=concrete_parents,
-                check_constraints=check_constraints,
-            )
-            f.write(generated_code)
-            logger.info("Code generated in the location: %s", file_path)
+        rendered = template.render(
+            classes=classes,
+            asso_classes=asso_classes,
+            referenced_asso=self.get_referenced_association_classes(asso_classes),
+            types=self.TYPES,
+            associations=self.model.associations,
+            enumerations=self.model.get_enumerations(),
+            mapper_name=free_name("_Mapper", {type_.name for type_ in self.model.types}),
+            model_name=self.model.name,
+            dbms=dbms,
+            ids=self.get_ids(),
+            pk_types=self.get_pk_py_types(),
+            table_keys=get_table_keys(self.model),
+            fkeys=get_foreign_keys(self.model),
+            deferred_fks=get_deferred_fk_associations(self.model),
+            sort=sort_by_timestamp,
+            concrete_parents=concrete_parents,
+            deep_unions=self.get_deep_unions(),
+            linked_to_ancestor=self.get_classes_linked_to_an_ancestor(),
+            check_constraints=check_constraints,
+            methods=methods,
+            external_id_keys=external_id_keys,
+            composite_keys=composite_keys,
+            unique_attributes=unique_attributes,
+        )
+        self._write_traced("sql_alchemy.py", rendered)
+        logger.info("Code generated in the location: %s", self.build_generation_path(file_name="sql_alchemy.py"))

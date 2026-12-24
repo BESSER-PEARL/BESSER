@@ -14,7 +14,8 @@ model on the request's behalf. The free tier is gated by
 ``free_tier_available()`` / ``free_tier_model()`` and configured through the
 ``BESSER_FREE_LLM_BASE_URL``, ``BESSER_FREE_LLM_MODEL``, and
 ``BESSER_FREE_LLM_TOKEN`` environment variables (see :doc:`configuration`); the
-backend config endpoint reports it as ``free_tier: {available, model, models}``.
+backend config endpoint reports it as
+``free_tier: {available, model, models, pilot_model}``.
 
 The user pays nothing for a free-tier run, and the run card says "No cost".
 Internally, a free-tier model that draws on the deployment's provider credits
@@ -38,6 +39,99 @@ A request for the keyless tiers must not carry a key; one is silently discarded
 rather than used. A request for a commercial provider without a key is rejected
 with a provider-aware message.
 
+The model catalog
+-----------------
+
+Which providers and models the editor's key dialog offers, the endpoint of a
+gateway provider, and the rates a gateway bills are configuration, held in one
+JSON file. BESSER ships a public default,
+``besser/llm/data/model_catalog.json``. A deployment
+points ``BESSER_MODEL_CATALOG`` at its own file, which is merged over the
+default (see :doc:`configuration`). Adding, removing or repricing a model is an
+edit to that file and a restart of the backend, the Spec-Driven worker and the
+modeling agent; no code change or release.
+
+A deployment's file names only what differs from the default:
+
+.. code-block:: json
+
+   {
+     "providers": {
+       "pia": {
+         "label": "Company gateway",
+         "hint": "Your personal gateway key (starts with sk-).",
+         "key_prefix": "sk-",
+         "base_url": "https://gateway.example.internal/v1",
+         "models": [
+           {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "default": true,
+            "price": {"input": 2.2, "output": 11.0}},
+           {"id": "gpt-6-luna", "label": "GPT-6 Luna — fast & cheap",
+            "price": {"input": 0.1, "output": 0.5}}
+         ]
+       },
+       "mistral": null
+     },
+     "route_prices": {
+       "llm-proxy.example.org": {
+         "moonshotai/kimi-k3": {"input": 3.0, "output": 15.0, "cache_read": 0.3}
+       }
+     }
+   }
+
+- ``providers.<id>`` replaces that provider's entry, ``null`` removes it, and a
+  new id is added after the default ones. ``"replace": true`` at the top level
+  drops the default catalog altogether. Keys starting with ``_`` are notes.
+- A provider has a ``label``, optional ``hint`` and ``key_prefix`` for the key
+  field, and its ``models``: an ``id``, a ``label``, an optional ``default``,
+  an optional ``planning`` and an optional ``price``. The model marked ``"default": true`` is what a
+  run uses when the request names no model ("Recommended default" in the key
+  dialog, which preselects it for ``pia`` and ``local``); without one, the
+  built-in default in the table below applies, and a gateway uses its first
+  model. The model marked ``"planning": true`` serves the provider's planning
+  calls (see `The planning model`_); without one, the built-in planning model
+  applies (``claude-haiku-4-5``, ``gpt-6-luna``, ``mistral-small-latest``).
+- ``base_url`` makes the provider a **gateway**: its runs go to that
+  OpenAI-compatible endpoint, which the server resolves, so the browser never
+  holds the host. A request for a gateway carries no ``base_url`` and is not
+  subject to the custom-endpoint gate below. The public default has none, so
+  the editor offers a gateway only where a deployment's catalog defines it.
+- A model's optional ``request`` object sets how BESSER shapes requests to
+  it, over the built-in rules in the table under `Model-specific request
+  handling`_: ``forced_tool_choice`` (``false`` when ``tool_choice`` of type
+  ``tool`` / ``any`` is rejected; the call is then sent as ``auto`` plus an
+  instruction), ``thinking_can_be_disabled`` (``false`` when
+  ``thinking: {"type": "disabled"}`` is rejected) and
+  ``reasoning_effort_for_tools`` (the ``reasoning_effort`` an OpenAI model
+  needs to accept function tools, e.g. ``"none"``). A new model with one of
+  these quirks is then a catalog edit, not a release:
+
+  .. code-block:: json
+
+     {"id": "claude-sonnet-6", "label": "Claude Sonnet 6",
+      "request": {"forced_tool_choice": false, "thinking_can_be_disabled": false}}
+
+- Prices are USD per 1M tokens (``input``, ``output``, optional
+  ``cache_read`` and ``cache_write``; a missing cache rate bills at the input
+  rate). A price on a gateway model applies on that gateway; ``route_prices``
+  prices a gateway that is not a picker provider, such as the keyless tiers'
+  endpoint. A price on a vendor model overrides the published list price.
+- A model with no rate anywhere counts against the cost cap at the ``gpt-4o``
+  fallback rate, and a warning names it in the log. Add a row whenever a paid
+  model joins ``BESSER_FREE_LLM_MODEL`` or ``BESSER_FREE_LLM_ALT_MODELS``: the
+  fallback can be many times the real rate and stop a run early.
+- An endpoint that reports no token usage, on a stream or on a plain call, is
+  estimated from the size of the request and reply, with a warning in the
+  log, so the cost cap still counts the call. The estimate has no cache
+  information and errs high.
+
+``GET /besser_api/spec-driven/config`` returns the catalog's providers and
+models as ``providers`` (``id``, ``label``, ``hint``, ``key_prefix``,
+``models``), without endpoints or rates. A broken catalog file stops the
+backend at startup with a message naming the file and the field. Validation
+is strict: a key not listed above (a typo such as ``base_ur1``), a value of the
+wrong type (``"default": "true"``) or a ``base_url`` without a host is an
+error, not ignored.
+
 The fallback chain
 ------------------
 
@@ -47,45 +141,97 @@ daily quota doesn't end the run. It is ordered cloud-first:
 #. any extra model on the *primary* endpoint, listed in
    ``BESSER_FREE_LLM_ALT_MODELS`` (these share the primary's base URL and
    token, and are metered separately by the upstream aggregator);
+#. the models of the second cloud endpoint, listed in
+   ``BESSER_FREE_LLM_SECONDARY_MODELS`` (its own base URL and token, in
+   ``BESSER_FREE_LLM_SECONDARY_BASE_URL`` / ``_TOKEN``);
 #. the self-hosted fallback endpoint (``BESSER_FREE_LLM_FALLBACK_BASE_URL`` /
    ``_MODEL`` / ``_TOKEN``) — a single shared box that serves one request at a
    time, so it is a genuine last resort rather than a peer.
+
+When a model answers that the account's plan limit or prepaid balance is spent
+(not a quota of that model), the rest of the run skips every other billed model
+on the same base URL and token: they would answer the same. So it does when two
+models on that base URL and token are refused with the same 429 in words the
+client does not know as a quota, as long as the message neither names a model
+nor says "model" (digits, such as a reset time, may differ). Models marked
+``:free`` / ``-free`` are still tried.
 
 The switch is sticky for the rest of the run and is surfaced to the client as a
 ``model_update`` SSE event, so the run card shows the model actually serving it
 rather than the one the run started with. Only the server-configured tiers
 (``free``, ``sponsored``) have a fallback chain; a BYOK run never switches
-models behind your back.
+models behind your back. The ``sponsored`` tier's chain is the self-hosted
+fallback endpoint alone, and a free-tier run that explicitly chose the
+fallback model has no chain: its outage is reported, not switched away from.
+
+.. _spec-driven-route-memory:
+
+What one run learns of the chain, the next runs of the same server process
+use. A model that answered with a spent quota is skipped until the reset time
+its message names ("Your limit resets at 2026-12-10T17:10:31Z"), at most a
+week, or for ``BESSER_LLM_ROUTE_MEMORY_SECONDS`` (30 minutes) when it names
+none (a ``Retry-After`` header alone counts for at most that long); a spent plan of the account skips its billed models the same way. A
+model whose call failed twice within that time with a gateway timeout status
+(408, 504, 522, 524) or as an unknown model (a 400, 403 or 404 that says so;
+a 503 worded "not available" is an outage that passes) is skipped for that long. Only a
+real failure of a call marks a model; a skip does not renew a mark, and an
+answer from the model clears it. A route is the model on one endpoint with
+one token, so a user's own key is never skipped for the server's. The last
+step of the chain is always asked, and so is a model a run is pinned to (it
+has no chain). Each skip is a ``skipped_known_quota`` or
+``skipped_known_unavailable`` entry in the recipe's ``model_hops``. Each
+worker process keeps its own memory, and a restart clears it.
+
+Because the switch is sticky, a brief failure does not trigger it: a connection
+that fails within seconds (refused or reset) is retried on the same model with
+the usual backoff (exponential from 0.5 s, spread by +/-20% so runs throttled
+together do not retry together, and never above its cap; a server's
+``Retry-After`` is honoured as sent, up to 30 s), and the chain moves on only when the model stays unavailable
+through its retries. A 429 whose ``Retry-After`` asks for more than 60 s is
+taken as a spent quota when the chain has a next step: no retry, the chain
+moves on at once, and later runs skip the model for that long, at most
+``BESSER_LLM_ROUTE_MEMORY_SECONDS`` (see
+:ref:`memory across runs <spec-driven-route-memory>`). Without a chain (a
+BYOK run, a pinned model) it is retried as before. A planning call on the cheaper model (see
+`The planning model`_) never moves the chain: when it fails, the call is
+repeated on the run's main model, which switches only if it fails itself.
 
 Default models per provider
 ---------------------------
 
 The model is chosen per run. If the request doesn't specify one, the
-provider default is used:
+provider default is used: the model catalog's ``"default": true`` model when
+it marks one, otherwise the built-in default. The public default catalog marks
+one for ``anthropic``, ``openai`` and ``nebius``, so those are the defaults a
+stock deployment uses:
 
 .. list-table::
    :header-rows: 1
    :widths: 18 30 26 26
 
    * - Provider
-     - Default model
+     - Default model (catalog / built-in)
      - Planning model
      - Override field
    * - ``anthropic``
-     - ``claude-sonnet-5``
-     - ``claude-haiku-4-5``
+     - ``claude-sonnet-5-5`` / ``claude-sonnet-5``
+     - ``claude-haiku-5-5``
      - ``llm_model``
    * - ``openai``
-     - ``gpt-4o``
-     - ``gpt-4o-mini``
+     - ``gpt-6-sol`` / ``gpt-4o``
+     - ``gpt-6-luna``
      - ``llm_model``
    * - ``mistral``
-     - ``mistral-large-latest``
+     - ``mistral-large-latest`` (built-in; the catalog marks none)
      - ``mistral-small-latest``
      - ``llm_model``
    * - ``nebius``
-     - ``Qwen/Qwen3-30B-A3B-Instruct-2507``
+     - ``Qwen/Qwen3-30B-A3B-Instruct-2507`` (both)
      - the main model
+     - ``llm_model``
+   * - ``pia`` / ``gateway``
+     - the catalog's default for that gateway, else its first model
+     - ``gpt-6-luna``, unless the model reads as open-weight (see below)
      - ``llm_model``
    * - ``free``
      - server-configured (``BESSER_FREE_LLM_MODEL``)
@@ -93,19 +239,22 @@ provider default is used:
      - ``llm_model``, restricted to the server's allowlist
    * - ``sponsored``
      - server-configured (``BESSER_SPONSORED_LLM_MODEL``)
-     - ``gpt-4o-mini``, unless the model reads as open-weight
+     - ``gpt-6-luna``, unless the model reads as open-weight
      - ``llm_model``
 
+``GET /besser_api/spec-driven/config`` reports the resolved defaults of the
+four BYOK providers as ``default_models``.
+
 For the free tier, ``llm_model`` may only name a model the server has
-configured — the primary, one of ``BESSER_FREE_LLM_ALT_MODELS``, or the
-fallback. Any other value pins the run to the primary.
+configured — the primary, one of ``BESSER_FREE_LLM_ALT_MODELS``, one of
+``BESSER_FREE_LLM_SECONDARY_MODELS``, or the fallback. Any other value pins the run to the primary.
 
 ``nebius`` is `Nebius Token Factory <https://tokenfactory.nebius.com/>`_
 (formerly Nebius AI Studio), reached over its OpenAI-compatible Chat
 Completions API. Its endpoint is **fixed server-side**
 (``https://api.tokenfactory.nebius.com/v1/``, overridable only by the operator
 through ``NEBIUS_BASE_URL``), so a Nebius run carries no ``base_url`` and is
-not subject to the custom-endpoint gate that ``local`` / ``PIA`` runs are.
+not subject to the custom-endpoint gate that ``local`` runs are.
 Because the whole customization loop is tool-driven, any ``llm_model`` chosen
 here must support OpenAI-style function calling.
 
@@ -133,58 +282,135 @@ a request shaped for them, which the client does automatically:
        tools with reasoning on, so it cannot run the tool loop on
        ``/v1/chat/completions``. A run on it fails with a message asking for a
        tool-capable model.
-   * - ``claude-fable-5-1``, ``claude-opus-5-5``
-     - A forced tool call (planning, gap analysis, requirements ledger,
-       recovery steps) is sent as ``tool_choice: auto`` with an instruction
+   * - ``claude-fable-5-1``, ``claude-fable-5-2``, ``claude-mythos-5-1``,
+       ``claude-mythos-5-2``, ``claude-opus-5-5``, ``claude-sonnet-5-5``
+     - A forced tool call (planning, gap analysis, requirements ledger) is sent as ``tool_choice: auto`` with an instruction
        naming the tool, plus ``strict: true`` when it is the only tool, and is
        asked again once if the reply skips the tool. ``thinking`` is never
        sent.
-   * - ``claude-fable-5``
+   * - ``claude-fable-5``, ``claude-mythos-5``
      - Forced tool calls keep ``tool_choice``, but without
        ``thinking: disabled``, which the model rejects.
-   * - ``claude-opus-5``, ``claude-sonnet-5``, ``claude-haiku-4-5``, and the
+   * - ``claude-opus-5``, ``claude-sonnet-5``, ``claude-haiku-5-5``, ``claude-haiku-4-5``, and the
        4.x models
      - Forced tool calls use ``tool_choice`` with thinking disabled.
+   * - ``Qwen/Qwen3-30B-A3B-Instruct-2507`` (any id containing
+       ``qwen3-30b-a3b-instruct-2507``)
+     - ``temperature=0.7`` and ``top_p=0.8``, plus ``top_k=20`` and
+       ``min_p=0`` in ``extra_body``: the values its
+       ``generation_config.json`` publishes.
+   * - ``qwen3-coder`` ids (the keyless tier, self-hosted Ollama)
+     - ``temperature=0.7`` and ``top_p=0.8`` only; no ``extra_body``, since
+       those endpoints are not verified to accept it.
 
+On an OpenAI-compatible route, a model that refuses a ``tool_choice`` naming a
+tool (a 400 or 422 whose message names ``tool_choice``: GLM, DeepSeek in
+thinking mode, and on the free tier's gateway Muse Spark 1.3) gets that forced
+call again as ``tool_choice: auto`` with the same instruction, asked once more
+if the reply skips the tool, and every later forced call of the run on that
+model goes the same way. A warning in the log names the model. Before, the
+refusal left the run without its checklist, its requirements ledger or its
+generator choice. A model that also refuses the tools still fails the run with
+the message asking for a tool-capable model.
+
+Rows match a lowercased substring of the model id, longest marker first.
+Every ``gpt-5`` or later model (and ``o1`` / ``o3`` / ``o4``) gets
+``max_completion_tokens`` instead of ``max_tokens``, not only the ids listed.
 No sampling parameters (``temperature``, ``top_p``, ``top_k``) are sent to any
-Anthropic or OpenAI model. A reply that a provider safety classifier stops (Anthropic's
+other model, Anthropic and OpenAI ones included.
+
+Claude models from Fable 5.1, Opus 5.5, Sonnet 5.5 and Haiku 5.5 on bind each
+thinking block to the conversation that produced it, and reject a replayed
+block whose earlier messages or system prompt changed. The agent therefore
+drops every thinking block from the history it sends whenever it rewrites that
+history: at a context compaction, at a history eviction, and when a run is
+resumed (the resumed prompt is rebuilt from the workspace). Text and tool
+calls are kept.
+
+A reply that a provider safety classifier stops (Anthropic's
 ``stop_reason: "refusal"``, OpenAI's ``finish_reason: "content_filter"``) ends
 the run with that reason and its category rather than an opaque provider
 error.
 
 Every model above has a price, so ``max_cost_usd`` counts its real spend.
-Prices come first from a per-gateway table of published rates (currently
-Command Code's), then from a vendored copy of litellm's published price table.
+Prices come first from the gateway rates in the model catalog (the default
+holds Command Code's), then from a rate the catalog sets on a vendor model,
+then from a vendored copy of litellm's published price table.
 A route to a paid vendor API (Anthropic, the official OpenAI endpoint,
 Mistral, Nebius) is always billed: the name-based open-weight test that prices
-self-hosted models at zero is skipped there. A paid model id found in no table
-is billed at the ``gpt-4o`` rate, a deliberately middle-tier fallback. After a
-fallback-chain switch, tokens from then on are billed at the fallback model's
-rate; spend so far is kept.
+self-hosted models at zero is skipped there. A route the server pays a gateway
+for (the ``free`` and ``sponsored`` tiers' cloud endpoints and a catalog
+gateway such as ``pia``) prices a model at zero only when its id carries an
+explicit ``:free`` / ``-free`` marker: a tagless family name such as
+``devstral`` there is a billed call, not a local checkout. Only a custom or
+local base URL (and the free tier's self-hosted fallback) keeps the name-based
+test. The usage's ``pricing`` records which of the three it was priced for as
+``route_kind`` (``vendor``, ``server_paid_gateway`` or ``self_hosted``). A paid
+model id found in no table is billed at the ``gpt-4o`` rate, a deliberately
+middle-tier fallback. After a fallback-chain switch, tokens from then on are
+billed at the fallback model's rate; spend so far is kept.
 
-A provider timeout is not retried at length: when the tier has a fallback
-chain the run switches to the next model at once, and without one it is
-retried twice before the run fails.
+A call that waited out the provider timeout, or that a gateway answered with a
+timeout status (408, 504, 522, 524) after waiting, is not retried at length: when the
+tier has a fallback chain the run switches to the next model at once, and
+without one it is retried twice before the run fails. A connection that fails
+within seconds gets the normal retries.
+
+A request the provider refuses as longer than the model's context window (an
+HTTP 400, 413 or 422, or an error sent inside a stream) is a context overflow,
+which the run recovers from once by shrinking its history (see
+:doc:`how_it_works`). It is recognised by its words wherever they sit: in a
+JSON error, in a text body, or in an upstream error that a gateway wrapped in
+its own, for example ``context_length_exceeded``, "prompt is too long",
+"maximum context length" or "exceeds the available context size". Any other
+refusal is not retried, and an outage or rate limit that uses the same words
+is not an overflow.
+
+On an OpenAI-compatible route other than a vendor's own API (the ``free``
+tier, the ``sponsored`` tier unless it points at ``api.openai.com``, a catalog
+gateway such as ``pia``, a self-hosted server) every call is
+read as a stream, also those whose reply is not shown as it is written: the
+Phase 3 repair turns, the planning calls and the forced tool calls. The reply
+is assembled into the same text, tool calls and usage as before. A proxy such
+as Cloudflare answers 524 when no byte reaches it for about 125 s, so a reply
+that a slow or self-hosted model needs minutes to write could not arrive as
+one plain response; a stream sends bytes from the first token. A queued
+request on a self-hosted server that serves one request at a time still sends
+no byte until its turn comes. A stream that sends no data for the call's
+timeout (``BESSER_LLM_CALL_TIMEOUT_SECONDS``, 300 s by default) is stopped and
+handled as a timeout, as above, also when the server or a proxy keeps it open
+with keep-alive lines: those do not count as data. An error the endpoint sends inside the stream
+(``{"error": {"code": 502, ...}}``) is handled as the same error sent as an
+HTTP status: its numeric code is the status, so it is retried or moves the
+chain on, and a context-length error is a context overflow. OpenAI's own API,
+Mistral and Nebius keep plain requests.
 
 The planning model
 ------------------
 
 The cheap **planning** call (the *gap* phase, see :doc:`how_it_works`) uses the
 small sibling model above rather than the main one, so planning never costs
-more than it needs to. Cheap routing is skipped when it would not help or would
+more than it needs to. The sibling is the model the catalog marks
+``"planning": true`` for the run's provider (``openai``'s for a gateway or the
+sponsored tier); the public default marks the ones in the table above. A
+catalog that marks none for a provider keeps its built-in cheap model:
+``claude-haiku-4-5`` on Anthropic, ``gpt-6-luna`` on OpenAI,
+``mistral-small-latest`` on Mistral. Cheap routing is skipped when it would not help or would
 not work: when the main model is already on the cheap tier (a ``haiku`` model
-on Anthropic, a ``mini`` / ``nano`` model on OpenAI), and — on the
-OpenAI-compatible providers — when the model reads as self-hosted or
-open-weight, whose endpoint has no such sibling. That last test is name-based
-(a ``name:size`` tag, or a known open-weight family). The ``free`` tier always
-runs its planning calls on its own model. ``nebius`` opts out explicitly:
+on Anthropic, a ``mini`` / ``nano`` / ``luna`` model on OpenAI, a ``small``
+model on Mistral), and — on the OpenAI-compatible providers — when the model
+reads as self-hosted or open-weight, whose endpoint has no such sibling. That
+last test is name-based (a ``name:size`` tag, or a known open-weight family).
+The ``free`` tier runs its planning calls on its own model unless
+``BESSER_LLM_PLANNING_MODEL`` names another, which applies to every provider.
+``nebius`` opts out explicitly:
 its default is already a small-activation MoE, and the OpenAI cheap sibling
 does not exist on that endpoint.
 
 .. important::
    The sponsored tier is served through an OpenAI-compatible aggregator, so a
    *paid* sponsored model id does **not** match the open-weight test and its
-   planning call is routed to ``gpt-4o-mini`` — which that aggregator may not
+   planning call is routed to ``gpt-6-luna`` — which that aggregator may not
    serve. On such a deploy, set ``BESSER_LLM_PLANNING_MODEL`` explicitly: to
    another model id the gateway does serve, or to ``primary`` to disable cheap
    routing entirely and plan on the main model.

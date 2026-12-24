@@ -20,6 +20,9 @@ What we save
   no matching ``tool_use`` and the provider rejects it with a 400.
 * Running costs, turn counter, compaction counter, tool-call log,
   validation issues, selected generator, inventory.
+* Loop control (``loop_state``, ``repair_progress``): stall, nudge and
+  truncation counters and the blocker sets a repair reached, so a resume
+  continues the run's allowances instead of starting fresh ones.
 * A project fingerprint (hash of primary-model names + instruction
   prefix). The resume endpoint refuses to load a checkpoint if the
   fingerprint doesn't match — it's cheap protection against
@@ -47,14 +50,19 @@ import logging
 import os
 from dataclasses import dataclass, field
 from typing import Any
-from besser.spec_driven_agent.execution.workspace_fs import open_plain, write_atomic_plain
+from besser.utilities.workspace_fs import open_plain, write_atomic_plain
 
 logger = logging.getLogger(__name__)
 
 CHECKPOINT_FILENAME = ".besser_checkpoint.json"
 # Version 2 distinguishes a state-only repair checkpoint from a Phase 2
 # conversation. Older runners must reject it, not replay repairs as Phase 2.
-CHECKPOINT_SCHEMA_VERSION = 2
+# Version 3 adds ``loop_state``; a version 2 checkpoint loads without it.
+CHECKPOINT_SCHEMA_VERSION = 3
+# ``loop_state`` keys: counters, flags, and lists of what the model has already seen.
+_LOOP_COUNTERS = ("truncation_retries", "end_turn_task_nudges", "no_source_progress", "no_information_progress")
+_LOOP_FLAGS = ("inspection_nudged", "quiet_reminded")
+_LOOP_SEEN = ("inspected", "observed_results", "observed_plans", "quiet_read")
 # Shared by snapshot persistence and source scans that must exclude old output.
 _SNAPSHOT_DIR = ".besser_snapshot"
 
@@ -86,10 +94,44 @@ class Checkpoint:
     api_scenarios: list[dict] = field(default_factory=list)
     phase: str = "phase2"
     source_revision: str = ""
-    phase2_stop_reason: str = "max_turns"
+    phase2_stop_reason: str = ""
     phase2_exited_cleanly: bool = False
-    # Scheduling/progress only, never cached validation or API success.
+    # Phase 2 was cut at its share of a budget (``_hand_off_phase2_share``).
+    phase2_cut_at_share: bool = False
+    # Scheduling/progress only, never cached validation or API success:
+    # ``attempts_run`` and ``seen_states`` (digests of the blocker sets reached).
     repair_progress: dict = field(default_factory=dict)
+    # Phase 2 loop control (``LLMOrchestrator._run_phase2``), so a resume continues the
+    # run's stall, nudge and truncation allowances instead of starting fresh ones.
+    loop_state: dict = field(default_factory=dict)
+    # Whole-application generators the run refuses (#666); a resume keeps them.
+    locked_generators: list[str] = field(default_factory=list)
+    # What the run builds (planning/target.py), so a resume keeps its gates.
+    target: dict | None = None
+    # A modify run's own state (``ModifyRunMixin._modify_checkpoint_state``);
+    # ``None`` for a create run, so a resume knows which kind it continues.
+    modify: dict | None = None
+    # Files a generator wrote (``ToolExecutor._generator_files``): the scaffold
+    # guardrail and the recipe's ``source`` tags.
+    generator_files: list[str] = field(default_factory=list)
+    # What the workspace held when the run started (``None``: an older
+    # checkpoint). The run never deletes these as files the app wrote.
+    files_at_start: list[str] | None = None
+    # The READMEs BESSER wrote (``scaffold_repair.besser_readmes``): another one is the agent's.
+    own_readmes: list[str] = field(default_factory=list)
+    # The paths the model has seen, in part or whole (``ToolExecutor.evidence_snapshot``).
+    write_evidence: dict = field(default_factory=dict)
+    # The requirements ledger (``None``: not extracted). Phase 2 and Phase 3
+    # hold the run to one list; a resume must not extract a second one.
+    requirements: list[dict] | None = None
+    # The routing answer's ``unsupported_stack`` (``None``: no routing answer);
+    # it picks the prompt's stack idioms.
+    routed_stack: str | None = None
+    # The architecture the run planned (``planning/architecture.py``): an LLM call, not asked again.
+    architecture: dict | None = None
+    # Set once the packaged run's installed and built folders were removed
+    # (``mark_dependencies_removed``): a resume must install them again.
+    dependencies_removed: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -114,7 +156,20 @@ class Checkpoint:
             "source_revision": self.source_revision,
             "phase2_stop_reason": self.phase2_stop_reason,
             "phase2_exited_cleanly": self.phase2_exited_cleanly,
+            "phase2_cut_at_share": self.phase2_cut_at_share,
             "repair_progress": self.repair_progress,
+            "loop_state": self.loop_state,
+            "locked_generators": self.locked_generators,
+            "target": self.target,
+            "modify": self.modify,
+            "generator_files": self.generator_files,
+            "files_at_start": self.files_at_start,
+            "own_readmes": self.own_readmes,
+            "write_evidence": self.write_evidence,
+            "requirements": self.requirements,
+            "routed_stack": self.routed_stack,
+            "architecture": self.architecture,
+            "dependencies_removed": self.dependencies_removed,
         }
 
 
@@ -155,6 +210,15 @@ def api_scenario_snapshot(records, *, include_reports: bool = False) -> list[dic
              "previous_status": str(item.get("previous_status", ""))[:40]}
             for item in history[-10:] if isinstance(item, dict)
         ]
+        submitted = record.get("submitted_requests")
+        if submitted is not None:
+            # The model's own list of a correction the harness added passing checks to: a
+            # convenience, so an invalid one is dropped, never a reason to lose the checkpoint.
+            try:
+                _validate_requests(submitted)
+                saved["submitted_requests"] = copy.deepcopy(submitted)
+            except ValueError as exc:
+                logger.warning("Saved API scenario %r: its submitted_requests are dropped: %s", identifier, exc)
         if include_reports:
             saved["report"] = copy.deepcopy(record.get("report") or {"status": "unverified"})
         output.append(saved)
@@ -305,6 +369,40 @@ def save_checkpoint(
         return None
 
 
+def _phase2_stop_reason(data: dict, phase: str) -> str:
+    """The saved Phase 2 stop reason. A Phase 3 checkpoint with a clean Phase 2 exit and "max_turns"
+    loads as "completed": older runs whose Phase 2 was skipped saved that then-default."""
+    reason = str(data.get("phase2_stop_reason", ""))
+    if phase == "phase3" and data.get("phase2_exited_cleanly") is True and reason == "max_turns":
+        return "completed"
+    return reason
+
+
+def _is_count(value: Any) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _is_list_of(value: Any, kind: type) -> bool:
+    return isinstance(value, list) and all(isinstance(item, kind) for item in value)
+
+
+def _check_loop_state(state: Any) -> None:
+    """Raise ``ValueError`` unless ``state`` has the shape ``Checkpoint.loop_state`` documents."""
+    if not isinstance(state, dict):
+        raise ValueError("Invalid loop state")
+    if (not all(_is_count(state.get(key, 0)) for key in _LOOP_COUNTERS)
+            or state.get("quiet_calls") is not None and not _is_count(state["quiet_calls"])
+            or not all(isinstance(state.get(key, False), bool) for key in _LOOP_FLAGS)
+            or not isinstance(state.get("progress_revision", ""), str)):
+        raise ValueError("Invalid loop state counter")
+    for key in _LOOP_SEEN:
+        seen = state.get(key, [])
+        # ``inspected`` holds (path, content digest) pairs; the others hold strings.
+        if not (_is_list_of(seen, list) and all(len(item) == 2 and _is_list_of(item, str) for item in seen)
+                if key == "inspected" else _is_list_of(seen, str)):
+            raise ValueError("Invalid loop state history")
+
+
 def load_checkpoint(output_dir: str) -> Checkpoint | None:
     """Read and parse a checkpoint file. Returns ``None`` if missing
     or unreadable or from an incompatible schema version.
@@ -319,7 +417,7 @@ def load_checkpoint(output_dir: str) -> Checkpoint | None:
         logger.warning("Failed to read checkpoint at %s: %s", path, exc)
         return None
 
-    if data.get("schema_version") not in {1, CHECKPOINT_SCHEMA_VERSION}:
+    if data.get("schema_version") not in {1, 2, CHECKPOINT_SCHEMA_VERSION}:
         logger.warning(
             "Checkpoint at %s has schema version %s, expected %s — "
             "refusing to load to avoid silent corruption",
@@ -337,18 +435,21 @@ def load_checkpoint(output_dir: str) -> Checkpoint | None:
         revision = data.get("source_revision", "")
         if not isinstance(progress, dict) or not isinstance(revision, str):
             raise ValueError("Invalid repair progress or source revision")
-        for key in ("attempts_run", "no_progress_streak"):
-            if type(progress.get(key, 0)) is not int or progress.get(key, 0) < 0:
-                raise ValueError("Invalid repair progress counter")
-        states = progress.get("seen_states", [])
-        if not isinstance(states, list) or any(
-            not isinstance(item, list) or len(item) != 3
-            or not isinstance(item[0], str) or not isinstance(item[1], str)
-            or not isinstance(item[2], list)
-            or any(not isinstance(message, str) for message in item[2])
-            for item in states
-        ):
+        if data["schema_version"] < 3 and progress:
+            # Older runs kept other keys here (``no_progress_streak``, ``seen_states`` of another
+            # shape) that nothing reads any more; their attempt count still counts.
+            progress = {"attempts_run": progress.get("attempts_run", 0)}
+        if not _is_count(progress.get("attempts_run", 0)):
+            raise ValueError("Invalid repair progress counter")
+        if not _is_list_of(progress.get("seen_states", []), str):
             raise ValueError("Invalid repair progress states")
+        loop_state = data.get("loop_state", {})
+        _check_loop_state(loop_state)
+        modify = data.get("modify") if isinstance(data.get("modify"), dict) else None
+        # Older checkpoints kept them in a modify run's state only.
+        generator_files = data.get("generator_files", (modify or {}).get("generator_files"))
+        if not isinstance(generator_files, list):
+            generator_files = []
         return Checkpoint(
             schema_version=data["schema_version"],
             run_id=data.get("run_id", ""),
@@ -369,13 +470,44 @@ def load_checkpoint(output_dir: str) -> Checkpoint | None:
             api_scenarios=data.get("api_scenarios", []),
             phase=phase,
             source_revision=revision,
-            phase2_stop_reason=str(data.get("phase2_stop_reason", "max_turns")),
+            phase2_stop_reason=_phase2_stop_reason(data, phase),
             phase2_exited_cleanly=data.get("phase2_exited_cleanly") is True,
+            phase2_cut_at_share=data.get("phase2_cut_at_share") is True,
             repair_progress=progress,
+            loop_state=loop_state,
+            locked_generators=[t for t in data.get("locked_generators") or [] if isinstance(t, str)],
+            target=data.get("target"),
+            modify=modify,
+            generator_files=[p for p in generator_files if isinstance(p, str)],
+            files_at_start=(
+                [p for p in data["files_at_start"] if isinstance(p, str)]
+                if isinstance(data.get("files_at_start"), list) else None),
+            own_readmes=[r for r in data.get("own_readmes") or [] if isinstance(r, str)],
+            write_evidence=data.get("write_evidence") if isinstance(data.get("write_evidence"), dict) else {},
+            requirements=(
+                [r for r in data["requirements"] if isinstance(r, dict)]
+                if isinstance(data.get("requirements"), list) else None),
+            routed_stack=data.get("routed_stack") if isinstance(data.get("routed_stack"), str) else None,
+            architecture=_planned_architecture(data.get("architecture")),
+            dependencies_removed=data.get("dependencies_removed") is True,
         )
     except (KeyError, ValueError, TypeError) as exc:
         logger.warning("Checkpoint at %s has unexpected shape: %s", path, exc)
         return None
+
+
+def _planned_architecture(value: Any) -> dict | None:
+    """The saved architecture record, or None when a field its readers index is missing."""
+    return value if isinstance(value, dict) and {"status", "plan", "to_build"} <= value.keys() else None
+
+
+def mark_dependencies_removed(output_dir: str) -> bool:
+    """Record in the checkpoint that the run's installed dependencies were removed; False when it has none."""
+    checkpoint = load_checkpoint(output_dir)
+    if checkpoint is None:
+        return False
+    checkpoint.dependencies_removed = True
+    return save_checkpoint(output_dir, checkpoint) is not None
 
 
 def delete_checkpoint(output_dir: str) -> None:

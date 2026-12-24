@@ -7,6 +7,8 @@ interface Props {
   styles?: CSSProperties;
 }
 
+const agentOnThisHost = (port: number): string => `ws://${window.location.hostname}:${port}`;
+
 export const AgentComponent: React.FC<Props> = ({
   id,
   "agent-name": agentName = "",
@@ -18,29 +20,30 @@ export const AgentComponent: React.FC<Props> = ({
   const [isConnected, setIsConnected] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesRef = useRef<HTMLDivElement>(null);
 
   // GUI components store ``agent-name`` verbatim from the diagram title (e.g.
   // "Library Agent"), but BUML Agent names — and therefore the JSON map keys
-  // — are Python-safe identifiers ("Library_Agent"). We do one normalization:
-  // space→underscore. Backend emits exactly one canonical key per agent, so
-  // this lookup is deterministic.
+  // — have underscores ("Library_Agent"). We do one normalization, the backend's
+  // own: a space or a hyphen becomes an underscore. Backend emits exactly one
+  // canonical key per agent, so this lookup is deterministic.
   const agentUrl = useMemo(() => {
     const raw = import.meta.env.VITE_AGENT_URLS as string | undefined;
     if (raw && agentName) {
       try {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object") {
-          const key = agentName in parsed ? agentName : agentName.replace(/\s+/g, "_");
+          const key = agentName in parsed ? agentName : agentName.replace(/[ -]/g, "_");
           if (parsed[key]) {
-            return parsed[key] as string;
+            // A number is a port of the host the page was opened on.
+            return typeof parsed[key] === "number" ? agentOnThisHost(parsed[key]) : (parsed[key] as string);
           }
         }
       } catch {
         // Fall through to the single-URL variable if the map can't be parsed.
       }
     }
-    return import.meta.env.VITE_AGENT_URL || "ws://localhost:8765";
+    return import.meta.env.VITE_AGENT_URL || agentOnThisHost(8765);
   }, [agentName]);
 
   useEffect(() => {
@@ -170,9 +173,9 @@ export const AgentComponent: React.FC<Props> = ({
     };
   }, [agentName, agentUrl]);
 
-  // Scroll to bottom when new messages arrive
+  // Show the newest message by scrolling the chat alone: scrollIntoView also scrolls the page down to the chat
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    messagesRef.current?.scrollTo({ top: messagesRef.current.scrollHeight, behavior: "smooth" });
   }, [messages]);
 
   const sendMessage = () => {
@@ -223,18 +226,18 @@ export const AgentComponent: React.FC<Props> = ({
   const containerStyle: CSSProperties = {
     width: styles?.width || "100%",
     height: styles?.height || "500px",
-    border: "1px solid #ddd",
+    border: "1px solid var(--bsr-border, #ddd)",
     borderRadius: "8px",
     display: "flex",
     flexDirection: "column",
-    backgroundColor: "#fff",
+    backgroundColor: "var(--bsr-surface, #fff)",
     ...styles,
   };
 
   const headerStyle: CSSProperties = {
     padding: "15px",
-    borderBottom: "1px solid #ddd",
-    backgroundColor: "#f5f5f5",
+    borderBottom: "1px solid var(--bsr-border, #ddd)",
+    backgroundColor: "var(--bsr-raised, #f5f5f5)",
     borderRadius: "8px 8px 0 0",
     display: "flex",
     alignItems: "center",
@@ -246,7 +249,7 @@ export const AgentComponent: React.FC<Props> = ({
     alignItems: "center",
     gap: "8px",
     fontSize: "12px",
-    color: isConnected ? "#27ae60" : isConnecting ? "#f39c12" : "#e74c3c",
+    color: isConnected ? "var(--bsr-ok, #166534)" : isConnecting ? "var(--bsr-warn, #92400e)" : "var(--bsr-danger, #b91c1c)",
   };
 
   const messagesStyle: CSSProperties = {
@@ -265,13 +268,13 @@ export const AgentComponent: React.FC<Props> = ({
     wordWrap: "break-word",
     whiteSpace: "pre-wrap", // keep the line breaks of multi-line agent replies
     alignSelf: sender === "user" ? "flex-end" : "flex-start",
-    backgroundColor: sender === "user" ? "#007bff" : "#e9ecef",
-    color: sender === "user" ? "#fff" : "#333",
+    backgroundColor: sender === "user" ? "var(--bsr-primary, #2563eb)" : "var(--bsr-raised, #e9ecef)",
+    color: sender === "user" ? "#fff" : "var(--bsr-text, #333)",
   });
 
   const inputContainerStyle: CSSProperties = {
     padding: "15px",
-    borderTop: "1px solid #ddd",
+    borderTop: "1px solid var(--bsr-border, #ddd)",
     display: "flex",
     gap: "10px",
   };
@@ -279,24 +282,24 @@ export const AgentComponent: React.FC<Props> = ({
   const inputStyle: CSSProperties = {
     flex: 1,
     padding: "10px",
-    border: "1px solid #ddd",
+    border: "1px solid var(--bsr-border, #ddd)",
     borderRadius: "6px",
-    fontSize: "14px",
+    fontSize: "max(14px, var(--bsr-control-text, 0px))",
+    minWidth: 0,
   };
 
   const buttonStyle: CSSProperties = {
     padding: "10px 20px",
-    backgroundColor: "#007bff",
-    color: "#fff",
+    backgroundColor: isConnected ? "var(--bsr-primary, #2563eb)" : "var(--bsr-raised, #e9ecef)",
+    color: isConnected ? "#fff" : "var(--bsr-muted, #475569)",
     border: "none",
     borderRadius: "6px",
     cursor: isConnected ? "pointer" : "not-allowed",
     fontSize: "14px",
-    opacity: isConnected ? 1 : 0.6,
   };
 
   return (
-    <div id={id} style={containerStyle}>
+    <div id={id} className="bsr-runtime" style={containerStyle}>
       {/* Header */}
       <div style={headerStyle}>
         <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
@@ -306,11 +309,13 @@ export const AgentComponent: React.FC<Props> = ({
             style={{ 
               width: "32px", 
               height: "32px", 
+              flexShrink: 0,
               borderRadius: "50%",
               objectFit: "contain",
+              filter: "var(--bsr-icon-filter, none)",
             }} 
           />
-          <h3 style={{ margin: 0, fontSize: "18px" }}>{agentTitle}</h3>
+          <h3 style={{ margin: 0, fontSize: "18px", overflowWrap: "anywhere" }}>{agentTitle}</h3>
         </div>
         <div style={statusStyle}>
           <span>{isConnected ? "●" : "○"}</span>
@@ -319,9 +324,9 @@ export const AgentComponent: React.FC<Props> = ({
       </div>
 
       {/* Messages */}
-      <div style={messagesStyle}>
+      <div ref={messagesRef} style={messagesStyle}>
         {messages.length === 0 && (
-          <div style={{ textAlign: "center", color: "#999", padding: "20px" }}>
+          <div style={{ textAlign: "center", color: "var(--bsr-muted, color-mix(in srgb, currentColor 70%, transparent))", padding: "20px" }}>
             {isConnected
               ? "Start a conversation with the agent..."
               : isConnecting
@@ -334,7 +339,6 @@ export const AgentComponent: React.FC<Props> = ({
             {msg.text}
           </div>
         ))}
-        <div ref={messagesEndRef} />
       </div>
 
       {/* Input */}

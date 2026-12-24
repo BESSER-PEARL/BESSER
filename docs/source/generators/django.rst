@@ -2,6 +2,11 @@ Django Generator
 ================
 
 BESSER provides a code generator for `Django web applications <https://www.djangoproject.com/>`_.
+It runs Django's ``startproject`` and ``startapp`` commands, so install Django with the extra:
+``pip install "besser[django]"``.
+Those commands run with a minimal environment (``PATH``, ``HOME``, locale, ``PYTHONPATH`` and similar):
+API keys, tokens and other secrets in the calling process's environment are not passed to them.
+
 You can create the application in two ways:
 
 1. :doc:`Django App with Admin Panel </generators/django/django_admin_panel>` — A Django application with database models and CRUD functionality, accessible via Django’s admin panel.
@@ -92,6 +97,71 @@ Go to the project folder and run the following command.
     # Run docker-compose
     docker-compose up
 
+The container creates and applies the migrations when it starts, and stops with Django's message when that fails.
+
+.. _django_required_columns:
+
+Generating an existing project again
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A project that keeps its migrations and its database needs a new migration for every column that is new in
+``models.py``. Projects generated with version 9.0.3 or earlier have no columns for ``time``, ``timedelta`` and ``any``
+attributes, so these are new too. Django cannot add a column that is required and has no default without a value for the
+rows that exist: ``makemigrations`` asks for one, and fails in the container, where nobody can answer. Either
+
+- give the attribute a default value in the model and generate again, or
+- run ``makemigrations`` once in a terminal and enter a one-off value. With containers, go around the start script:
+
+.. code-block:: bash
+
+    docker-compose run --rm --entrypoint python web manage.py makemigrations
+
+.. _django_association_class_migration:
+
+**Models with an association class** need more than that: version 9.0.3 and earlier stored the links without the
+association class, and its records without the two objects they belong to. For ``OrderLine`` (with a ``quantity``) between
+``Order`` (end ``orders``) and ``Product`` (end ``products``):
+
+- the two foreign keys of ``OrderLine`` are required, so ``makemigrations`` asks for a value for the rows that exist;
+- Django cannot turn ``Order.products`` into a field through ``OrderLine``: the migration that ``makemigrations`` writes
+  stops with *"you cannot ... add or remove through= on M2M fields"*;
+- when an end holds one object, the foreign key that stored the link (``Person.employer``) is **removed with its values**.
+
+Back up the database. With no data to keep, delete it and the migrations and start again. To keep the links, write the
+first migration by hand, then run ``makemigrations`` for the rest and ``migrate``. The old records of the association
+class cannot be matched to a link, so this one deletes them and gives each link the attribute values you choose:
+
+.. code-block:: python
+
+    # <app>/migrations/0002_links_in_orderline.py (0001_initial: your last migration)
+    import django.db.models.deletion
+    from django.db import migrations, models
+
+    def move_links(apps, schema_editor):
+        Order, OrderLine = apps.get_model("shop", "Order"), apps.get_model("shop", "OrderLine")
+        OrderLine.objects.all().delete()  # these belong to no order and no product
+        for order in Order.objects.all():
+            for product in order.products.all():
+                OrderLine.objects.create(orders=order, products=product, quantity=1)
+
+    def link(to, **options):
+        return models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name="orderlines", to=to, **options)
+
+    class Migration(migrations.Migration):
+        atomic = False  # PostgreSQL does not change a table in the transaction that filled it
+        dependencies = [("shop", "0001_initial")]
+        operations = [
+            migrations.AddField("orderline", "orders", link("shop.order", null=True)),
+            migrations.AddField("orderline", "products", link("shop.product", null=True)),
+            migrations.RunPython(move_links),
+            migrations.RemoveField("order", "products"),
+            migrations.AlterField("orderline", "orders", link("shop.order")),
+            migrations.AlterField("orderline", "products", link("shop.product")),
+        ]
+
+For an end that holds one object the loop is ``for person in Person.objects.exclude(employer=None)``, with
+``employer=person.employer``, and ``RemoveField`` takes ``person.employer`` away.
+
 Access the Web Application
 --------------------------
 
@@ -110,6 +180,67 @@ Login Credentials:
 If you have generated the full web app, you can also check the home page and different forms at:
 
 `http://localhost:8000 <http://localhost:8000>`_
+
+Attributes
+----------
+
+Each attribute becomes a model field:
+
+- ``str`` is a ``CharField``, ``int`` an ``IntegerField``, ``float`` a ``FloatField``, ``bool`` a ``BooleanField``,
+  ``date`` a ``DateField``, ``datetime`` a ``DateTimeField``, ``time`` a ``TimeField``, ``timedelta`` a
+  ``DurationField``, ``any`` a ``JSONField``, and an enumeration a ``CharField`` with its literals as choices.
+  An attribute whose type is a class has no field: generation stops and asks for an association instead.
+- An optional attribute gets ``null=True, blank=True``, so the admin and the forms accept an empty value.
+- A default value becomes ``default=...``. A date, a time or a duration is read from its ISO text
+  (``2024-01-31``, ``2024-01-31T08:30``, ``08:30``, ``P1DT2H``); a duration may also be a number of seconds or
+  ``1 day, 2:00:00``. The default of an attribute with several values is left out, with a warning in the log: the
+  field holds one value.
+
+Association Classes
+-------------------
+
+An association class, such as ``Enrollment`` on the association between ``Student`` and ``Course``, has a required
+``ForeignKey`` to each of the two classes, named after the ends (``student``, ``course``), and a ``UniqueConstraint`` on
+the pair. When the opposite end holds one object, that foreign key is unique by itself. Deleting a student deletes the
+enrollments with it.
+
+``ana.enrollments`` lists the links of a student. A many-to-many association keeps its ``ManyToManyField``, now
+``through="Enrollment"``: ``ana.course.all()`` reads it, and the forms and the admin edit the ``Enrollment`` instead. An
+end that holds one object has no field of its own: read ``person.jobs.first().employer``. The names follow the rules of
+the :ref:`Python classes <python_association_classes>`. When the association class has an attribute ``student_id``, which
+is also what Django calls the value of a foreign key ``student``, the foreign key is ``linked_student`` and the attribute
+keeps its column. An end called ``objects`` is ``linked_objects`` here, because Django keeps that name for the manager.
+
+.. versionchanged:: 9.1.0
+   The foreign keys are new. A project with a database needs :ref:`a migration <django_association_class_migration>`.
+
+Value Ranges
+------------
+
+The value range of an ``int`` or ``float`` attribute (``min_value`` / ``max_value``, see
+:ref:`buml-property-value-range`) is checked like an OCL invariant: the generated model's ``clean()`` method
+adds a validation error on the attribute when its value falls outside the range, so the admin and the
+generated forms refuse it (``full_clean()`` runs ``clean()``; ``save()`` does not call it on its own).
+A field that is ``None`` is not compared, by a range or by an invariant on one attribute.
+
+Maximum Length
+--------------
+
+A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) becomes
+``models.CharField(max_length=n)``. Without one the field keeps ``max_length=255``.
+
+Trace Links
+-----------
+
+The generator records which lines of the files it renders come from which model element: after ``generate()``,
+``generator.traced_files`` maps each such path (relative to the output directory, e.g.
+``<project>/<app>/models.py``) to the line ranges rendered from every element that has an ``id`` (as every element
+drawn in the web editor does). ``models.py`` has regions for enumerations and their literals, classes, attributes,
+methods and the ``ForeignKey`` / ``ManyToManyField`` / ``OneToOneField`` lines of associations; ``forms.py``,
+``views.py``, ``urls.py`` and ``admin.py`` have one region per class (and per method action, or association field).
+The per-class HTML pages are traced as a whole to the class and the GUI screen listing it, and ``home.html`` to the
+main screen. Files written by ``django-admin`` (``manage.py``, ``settings.py``...) stay file-level. Recording
+traces does not change the generated files; see :doc:`traceable_generator`.
 
 Example
 -------

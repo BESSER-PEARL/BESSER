@@ -1,9 +1,11 @@
 """Reported-failure parsing for FIX/MODIFY runs.
 
 When a user pastes a traceback or reports a broken endpoint and asks for a
-fix, that reported failure IS the run's success criterion. This module
-turns the user's words into a concrete, matchable :class:`ReportedTarget`
-so the orchestrator can:
+fix, that reported failure IS the run's success criterion. Whether the
+newest message reports a failure, and which entity it is about, is decided
+by the modify run's routing call (``is_failure_report`` / ``reported_entity``
+on ``choose_generator``). This module turns that report into a concrete,
+matchable :class:`ReportedTarget` so the orchestrator can:
 
 * feed the concrete defect into the customize loop as an explicit
   instruction (not only the user's paraphrase);
@@ -11,16 +13,14 @@ so the orchestrator can:
   warning to blocker, so the fix loop is driven to resolve them;
 * gate the run's success on the target actually being addressed.
 
-Scope: this is the backend generator's LOCAL detector. It mirrors the
-*spirit* of the modeling-agent's ``_looks_like_fix_request`` /
-``_FIX_INTENT_RE`` (a separate codebase) rather than importing it. It is
-used only on the ``modify()`` path — from-scratch ``run()`` never touches
-it.
+Scope: used only on the ``modify()`` path; from-scratch ``run()`` never
+touches it.
 
 Design rule (shared with ``contract_checks``): **precision over recall**.
-A target we cannot ground in concrete vocabulary falls back to a soft
-target, which frames the loop honestly without inventing a specific
-defect to chase.
+Entities are model classes, handler nouns (``createWatchlist``) or the
+routing call's ``reported_entity``, never bare URL segments such as ``api``
+or ``v1``. A target with no entity is soft: it frames the loop honestly
+without inventing a defect to chase.
 """
 
 from __future__ import annotations
@@ -28,34 +28,18 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from besser.spec_driven_agent.planning.requirements_ledger import latest_user_message
 
-# Strong, unambiguous fix / error vocabulary — mirrors the modeling-agent's
-# ``_FIX_INTENT_RE`` in spirit (fix/error/traceback/exception/bug/broken/
-# crash/fails/not working/regenerate) plus a bare HTTP 4xx/5xx status code.
-_FIX_INTENT_RE = re.compile(
-    r"\b(?:fix|fixes|fixed|fixing|"
-    r"error|errors|traceback|stack\s?trace|exception|"
-    r"bug|bugs|broken|crash(?:es|ed|ing)?|"
-    r"fails?|failing|failed|"
-    r"not\s+working|does(?:n['’]?t| not)\s+work|"
-    r"regressed?|returns?\s+(?:a\s+)?[45]\d{2}|"
-    r"update\s+the\s+code|re-?generate|re-?run)\b"
-    r"|\b[45]\d{2}\b"
-    # A bare exception-class token (``NameError``, ``ValidationError``) — a
-    # pasted traceback often names the class without the standalone word
-    # "error". The suffix must attach to a longer identifier, so the plain
-    # word "error"/"exception" is handled by the alternation above, not here.
-    r"|\b[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception)\b",
-    re.IGNORECASE,
-)
+# A reported HTTP status; the last one in the message is the observed one
+# ("unknown ids should return 404, but POST /loans returns 500").
+_STATUS_RE = re.compile(r"(?<![/\w])([45]\d\d)\b")
+
 
 # HTTP method + path, e.g. ``POST /createWatchlist`` or ``GET /watchlists/{id}``.
 _HTTP_METHOD_PATH_RE = re.compile(
     r"\b(GET|POST|PUT|PATCH|DELETE)\b\s*(/[\w\-/{}.:]*)",
     re.IGNORECASE,
 )
-# Bare HTTP status (already gated to 4xx/5xx by the intent regex).
-_STATUS_RE = re.compile(r"\b([45]\d{2})\b")
 # camelCase handler, e.g. ``createWatchlist`` / ``getWatchlistItems``.
 _HANDLER_CAMEL_RE = re.compile(
     r"\b(create|get|update|delete|list|post|put|patch|add|remove|fetch|save)"
@@ -98,15 +82,13 @@ class ReportedTarget:
     exception: str | None = None
     source_file: str | None = None
     entities: tuple[str, ...] = field(default_factory=tuple)
+    # The entities the message itself names (its path, handler names, model classes); without
+    # them only the routing call's guess named one, which frames the run but promotes nothing.
+    stated: tuple[str, ...] = field(default_factory=tuple)
 
     @property
     def is_soft(self) -> bool:
         return self.kind == "soft" or not self.entities
-
-
-def looks_like_fix_request(instructions: str) -> bool:
-    """True when the instructions carry fix / error / failure vocabulary."""
-    return bool(_FIX_INTENT_RE.search(instructions or ""))
 
 
 def _forms(name: str) -> set[str]:
@@ -158,61 +140,37 @@ def _canonical_class_names(domain_model) -> list[str]:
         return []
 
 
-def _derive_entities(
-    candidates: set[str], class_names: list[str],
-) -> tuple[str, ...]:
-    """Map raw candidate nouns onto canonical model class names.
+def _class_entities(candidates: set[str], class_names: list[str]) -> list[str]:
+    """The model classes the candidate nouns name (singular/plural forms), sorted.
 
-    A candidate that matches a class name (via singular/plural forms) is
-    canonicalised to that class name (so it lines up with the acceptance
-    matrix, which is keyed on class names). Candidates that match no class
-    are still kept — the reported failure may name a feature that never
-    became a class, and matching on the raw noun is better than nothing.
+    Canonical class names line up with the acceptance matrix, which is keyed
+    on them.
     """
     class_by_form: dict[str, str] = {}
     for cls in class_names:
         for form in _forms(cls):
             class_by_form[form] = cls
-
-    # Class-matched entities lead (they line up with the acceptance matrix
-    # and read best in the descriptor); unmatched raw nouns trail.
     matched: list[str] = []
-    unmatched: list[str] = []
-    seen: set[str] = set()
     for cand in sorted(candidates):
-        matched_class = None
-        for sc in _singular_candidates(cand):
-            if sc in class_by_form:
-                matched_class = class_by_form[sc]
-                break
-        chosen = matched_class or cand
-        key = chosen.lower()
-        if not key or key in seen:
-            continue
-        seen.add(key)
-        (matched if matched_class else unmatched).append(chosen)
-    return tuple(matched + unmatched)
+        cls = next((class_by_form[sc] for sc in _singular_candidates(cand) if sc in class_by_form), None)
+        if cls and cls not in matched:
+            matched.append(cls)
+    return matched
 
 
 def parse_reported_target(
-    instructions: str, domain_model=None,
-) -> ReportedTarget | None:
-    """Parse a user-reported failure into a :class:`ReportedTarget`.
+    instructions: str, domain_model=None, reported_entity: str = "",
+) -> ReportedTarget:
+    """Parse a reported failure into a :class:`ReportedTarget`.
 
-    Returns ``None`` when the instructions are not a fix request. Always
-    returns a target (possibly soft) when they are — the caller decides
-    what to do with a soft target.
+    Call it only for a failure report (the routing call's
+    ``is_failure_report``); ``reported_entity`` is that call's answer. Always
+    returns a target, possibly soft.
     """
-    text = (instructions or "").strip()
-    if not looks_like_fix_request(text):
-        return None
-
+    text = latest_user_message(instructions)
     class_names = _canonical_class_names(domain_model)
-
-    status = None
-    m_status = _STATUS_RE.search(text)
-    if m_status:
-        status = m_status.group(1)
+    statuses = _STATUS_RE.findall(text)
+    status = statuses[-1] if statuses else None
 
     method = path = None
     m_http = _HTTP_METHOD_PATH_RE.search(text)
@@ -230,24 +188,26 @@ def parse_reported_target(
     if m_file:
         source_file = m_file.group(1).replace("\\", "/")
 
-    # Collect candidate entity nouns from handler names, the endpoint path,
-    # and any class name mentioned verbatim.
-    candidates: set[str] = set()
-    for m in _HANDLER_CAMEL_RE.finditer(text):
-        candidates.add(m.group(2))
-    for m in _HANDLER_SNAKE_RE.finditer(text):
-        candidates.add(m.group(1))
+    # A handler name names its entity (``createWatchlist``) even outside the
+    # model; a path segment or a word counts only when it names a model class.
+    handler_nouns = {m.group(2) for m in _HANDLER_CAMEL_RE.finditer(text)}
+    handler_nouns |= {m.group(1) for m in _HANDLER_SNAKE_RE.finditer(text)}
+    candidates = set(handler_nouns)
     if path:
-        for seg in path.split("/"):
-            seg = seg.strip("{}")
-            if seg and not seg.isdigit():
-                candidates.add(seg)
+        candidates |= {seg.strip("{}") for seg in path.split("/") if seg.strip("{}")}
     low_text = text.lower()
-    for cls in class_names:
-        if any(_mentions_form(low_text, form) for form in _forms(cls)):
-            candidates.add(cls)
+    candidates |= {cls for cls in class_names
+                   if any(_mentions_form(low_text, form) for form in _forms(cls))}
+    stated = _class_entities(candidates, class_names) + [
+        n for n in sorted(handler_nouns) if not _class_entities({n}, class_names)]
+    if reported_entity.strip():
+        candidates.add(reported_entity.strip())
 
-    entities = _derive_entities(candidates, class_names)
+    classes = _class_entities(candidates, class_names)
+    # Unmatched nouns the user or the routing call named, after the classes.
+    named = [n for n in sorted(handler_nouns) + [reported_entity.strip()]
+             if n and not _class_entities({n}, class_names)]
+    entities = tuple(dict.fromkeys(classes + named))
 
     # Strongest-signal-first classification.
     if status or path or method:
@@ -273,6 +233,7 @@ def parse_reported_target(
         exception=exception,
         source_file=source_file,
         entities=entities,
+        stated=tuple(dict.fromkeys(stated)),
     )
 
 

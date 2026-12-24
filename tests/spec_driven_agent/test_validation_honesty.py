@@ -22,7 +22,11 @@ from besser.spec_driven_agent.execution import sandbox as sandbox_mod
 from besser.spec_driven_agent.pipeline.orchestrator import (
     LLMOrchestrator, _check_did_not_run, _classify_issue,
 )
-from besser.spec_driven_agent.validation.issues import is_completion_issue, required_check_unverified
+from besser.spec_driven_agent.validation.issues import (
+    is_completion_issue,
+    is_not_confirmed,
+    required_check_unverified,
+)
 
 
 def _model():
@@ -60,7 +64,7 @@ def test_a_skipped_check_is_a_warning_not_a_blocker(orch, tmp_path, monkeypatch)
     assert "SKIPPED" in note
     assert not is_completion_issue(_classify_issue(note)), "optional linters do not block completion"
     required = _classify_issue(required_check_unverified("frontend build [.]", "shell tools are disabled"))
-    assert required.severity == "warning" and is_completion_issue(required)
+    assert required.severity == "warning" and is_not_confirmed(required) and not is_completion_issue(required)
     orch.auto_fix_issues = True
     orch._phase2_exited_cleanly = True
     orch._checkpoint_phase = "phase3"
@@ -78,7 +82,8 @@ def test_a_skipped_check_is_a_warning_not_a_blocker(orch, tmp_path, monkeypatch)
     assembled = LLMOrchestrator(llm_client=orch.client, domain_model=_model(), output_dir=str(tmp_path), assembly_issues=[loss])
     loss["diagnostic"] = "changed after construction"
     findings = [item for item in assembled._collect_validation_issues() if "model assembly" in item.message]
-    assert len(findings) == 1 and findings[0].severity == "warning" and is_completion_issue(findings[0])
+    # Withholds "verified" here; the runner counts it as a known loss (blocker, incomplete).
+    assert len(findings) == 1 and findings[0].severity == "warning" and is_not_confirmed(findings[0])
     assert "GUIModel [gui-1]" in findings[0].message and "processor_failed: ValueError" in findings[0].message
     assembled._validation_issues = findings
     assembled._save_checkpoint_for_turn(1, [], "Create the GUI")
@@ -110,7 +115,8 @@ def test_requirement_judgment_is_stable_until_source_changes(orch, tmp_path, mon
     assert len(calls) == 2
 
     # Citation-only mistakes can recover once, without editing a working app
-    # or rerolling the already-missing requirement.
+    # or rerolling the already-missing requirement; a fresh judgment's
+    # citations are repaired in the same pass.
     orch._requirements.append({"id": 2, "text": "Value is stored", "kind": "attribute"})
     original = {"id": 1, "text": "An action works", "kind": "action", "status": "missing", "evidence": ""}
     rounds = []
@@ -129,18 +135,20 @@ def test_requirement_judgment_is_stable_until_source_changes(orch, tmp_path, mon
 
     monkeypatch.setattr(ledger, "judge_coverage", citation_judge)
     orch._collect_requirement_issues()
-    assert orch._requirement_verdicts[1]["status"] == "unverified"
+    assert rounds == [[1, 2], [2]]
+    assert [item["status"] for item in orch._requirement_verdicts] == ["missing", "implemented"]
     orch._collect_requirement_issues()
     orch._collect_requirement_issues()
     assert rounds == [[1, 2], [2]]
-    assert [item["status"] for item in orch._requirement_verdicts] == ["missing", "implemented"]
 
     # Stopping between the initial judgment and citation retry cannot spend a
     # second request, consume the retry, or convert unknown evidence to success.
-    (tmp_path / "extra.py").write_text("other = 1\n", encoding="utf-8")
+    (tmp_path / "app.py").write_text("value = 3\n", encoding="utf-8")  # the verified citation no longer holds
     rounds.clear()
+    monkeypatch.setattr(orch, "_should_continue", lambda: not rounds)
     orch._collect_requirement_issues()
     assert len(rounds) == 1 and orch._requirement_verdicts[1]["status"] == "unverified"
+    monkeypatch.setattr(orch, "_should_continue", None)
     monkeypatch.setattr(orch, "max_cost_usd", 0)
     assert orch._collect_requirement_issues() and len(rounds) == 1
     monkeypatch.setattr(orch, "max_cost_usd", 10)
@@ -156,7 +164,7 @@ def test_failed_requirement_extraction_stays_unknown_and_retries_once(orch, monk
 
     calls = []
     monkeypatch.setattr(ledger, "_is_real_provider", lambda client: True)
-    monkeypatch.setattr(ledger, "extract_requirements", lambda *args: calls.append(args))
+    monkeypatch.setattr(ledger, "extract_requirements", lambda *args, **_: calls.append(args))
     monkeypatch.setattr(orch, "_should_continue", lambda: False)
     orch._planner_instructions("Build a booking app")
     assert calls == [] and orch._requirement_extraction_attempts == 0
@@ -165,7 +173,7 @@ def test_failed_requirement_extraction_stays_unknown_and_retries_once(orch, monk
     assert orch._requirements is None
     for _ in range(3):
         issues = orch._collect_requirement_issues()
-        assert issues and _classify_issue(issues[0]).severity == "blocker"
+        assert issues and is_not_confirmed(issues[0]) and _classify_issue(issues[0]).severity == "warning"
     assert len(calls) == 2
 
 
@@ -180,7 +188,7 @@ def test_conversion_losses_remain_obligations_until_current_code_evidence(orch, 
         "source": {"diagram_title": "Users", "element_id": "ocl-1"},
     }
     orch.domain_model.conversion_issues = [diagnostic]
-    monkeypatch.setattr(ledger, "extract_requirements", lambda *_: [])
+    monkeypatch.setattr(ledger, "extract_requirements", lambda *_, **__: [])
     planned = orch._planner_instructions("Users must have a nonnegative count.")
     assert expression in planned
     assert orch._requirements == []  # recovery does not pretend extraction found the rule
@@ -195,8 +203,7 @@ def test_conversion_losses_remain_obligations_until_current_code_evidence(orch, 
     orch.enable_requirements_ledger = False
     disabled = orch._collect_requirement_issues()
     assert disabled and expression in disabled[0]
-    assert all(_classify_issue(item).severity == "warning" and is_completion_issue(_classify_issue(item))
-               for item in disabled)
+    assert all(_classify_issue(item).severity == "warning" and is_not_confirmed(item) for item in disabled)
     orch.enable_requirements_ledger = True
 
     def judge(requirements, digest, client, **kwargs):
@@ -241,12 +248,14 @@ def test_conversion_losses_remain_obligations_until_current_code_evidence(orch, 
     ], str(tmp_path))
     assert verdict[0]["status"] == "implemented"
 
-    # Exhausted runtime must not bypass the completion gate silently, either.
+    # Exhausted runtime must not bypass the completion gate silently, either: nothing was
+    # checked, so the run is reported as not verified (not as a defect to repair).
     orch._start_time = 0
     orch.max_runtime_seconds = 1
     orch._run_phase3_validation()
-    assert any(item.severity == "blocker" and "validation did not run" in item.message
+    assert any(is_not_confirmed(item) and "validation did not run" in item.message
                for item in orch._validation_issues)
+    assert ("requirements", "too little time was left", False) in orch.verification_gaps()
 
 
 def test_core_rejects_oversized_spec_before_work(orch):
@@ -413,13 +422,15 @@ def test_required_frontend_build_respects_permissions_and_current_source(orch, t
     monkeypatch.setattr("shutil.which", lambda name: "/tools/npm")
     monkeypatch.setattr(sandbox_mod, "run_confined", build)
     monkeypatch.setenv("OPENAI_API_KEY", "never-pass-this-to-build")
-    options = dict(source_revision=orch._workspace_revision, successful_builds=cache, can_run=lambda: True)
+    options = dict(source_revision=orch._workspace_revision, build_verdicts=cache, can_run=lambda: True)
     for enabled, allowed in ((False, True), (True, False), (True, True)):
         findings = collect_frontend_build_issues(str(tmp_path), enabled=enabled, allow_shell=allowed, **options)
-        assert len(findings) == 1 and is_completion_issue(_classify_issue(findings[0]))
+        # Never a pass: a blocker when the install is allowed, otherwise not confirmed.
+        assert len(findings) == 1 and (is_completion_issue(_classify_issue(findings[0]))
+                                       or is_not_confirmed(findings[0]))
         assert _classify_issue(findings[0]).severity == ("blocker" if enabled and allowed else "warning")
         if enabled and allowed:
-            assert findings[0].startswith("verification setup:") and "install_dependencies" in findings[0]
+            assert findings[0].startswith("verification setup:") and "run_command" in findings[0]
     assert calls == [], "missing permission/dependencies must never launch npm or install"
     monkeypatch.setattr("shutil.which", lambda name: None)
     findings = collect_frontend_build_issues(str(tmp_path), enabled=True, allow_shell=True, **options)
@@ -437,6 +448,10 @@ def test_required_frontend_build_respects_permissions_and_current_source(orch, t
     mode["outcome"] = "fail"
     findings = collect_frontend_build_issues(str(tmp_path), enabled=True, allow_shell=True, **options)
     assert _classify_issue(findings[0]).severity == "blocker"
+    builds = len(calls)
+    assert collect_frontend_build_issues(str(tmp_path), enabled=True, allow_shell=True, **options) == findings
+    assert len(calls) == builds, "a failure is a verdict on this source too"
+    source.write_text("export const value = 4;")
     mode["outcome"] = "timeout"
     findings = collect_frontend_build_issues(str(tmp_path), enabled=True, allow_shell=True, **options)
     assert _classify_issue(findings[0]).severity == "warning" and "timed out" in findings[0]

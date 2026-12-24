@@ -36,8 +36,28 @@ posix_only = pytest.mark.skipif(os.name == "nt", reason="the supervisor is POSIX
 linux_only = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux mount plan")
 
 
+# Stands in for bwrap: reports its pid on --info-fd as bwrap does, then runs the rest.
+_FAKE_BWRAP = """import json, os, sys
+assert sys.argv[1] == "--info-fd", sys.argv
+os.write(int(sys.argv[2]), json.dumps({"child-pid": os.getpid()}).encode())
+os.close(int(sys.argv[2]))
+os.execv(sys.argv[3], sys.argv[3:])
+"""
+
+
 @pytest.fixture
-def fake_bwrap(monkeypatch):
+def bwrap_stand_in(monkeypatch, tmp_path_factory):
+    """Path of an executable that stands in for bwrap. There is no real sandbox to
+    limit; the session's call is asserted in test_shell_private_network.py."""
+    bwrap = tmp_path_factory.mktemp("fake_bwrap") / "bwrap"
+    bwrap.write_text(f"#!{sys.executable}\n{_FAKE_BWRAP}", encoding="utf-8")
+    bwrap.chmod(0o755)
+    monkeypatch.setattr(shell_session, "limit_sandbox_processes", lambda pid: None)
+    return str(bwrap)
+
+
+@pytest.fixture
+def fake_bwrap(monkeypatch, bwrap_stand_in):
     """The supervisor runs as if it were the sandbox's init. Returns the list
     of sandboxes started."""
     started = []
@@ -48,7 +68,7 @@ def fake_bwrap(monkeypatch):
             super().__init__(argv, cwd, **kwargs)
 
     monkeypatch.setattr(shell_session, "sandboxed_command",
-                        lambda argv, **_: SandboxedCommand(argv, False, "bwrap"))
+                        lambda argv, **_: SandboxedCommand([bwrap_stand_in, *argv], False, "bwrap"))
     monkeypatch.setattr(shell_session, "_SessionProcess", _Counted)
     return started
 
@@ -232,13 +252,14 @@ def test_close_sessions_for_the_run_folder(tmp_path, fake_bwrap):
 @posix_only
 def test_an_idle_session_is_torn_down_and_the_next_command_is_told(
         tmp_path, fake_bwrap, monkeypatch):
-    monkeypatch.setenv(shell_session.IDLE_ENV, "1")
+    monkeypatch.setenv("BESSER_LLM_SHELL_SESSION_IDLE_SECONDS", "1")
     session = ShellSession(str(tmp_path))
     try:
         _run(session, "export KEPT=yes")
         supervisor = session._proc.proc
         assert _wait_for(lambda: session._proc is None, 8), "the reaper never fired"
-        assert supervisor.poll() is not None
+        # The reaper detaches the process first and closes it after, outside the lock.
+        assert _wait_for(lambda: supervisor.poll() is not None, 5)
 
         result = _run(session, "echo $KEPT")
         assert result.stdout == "yes\n", "the harness keeps env across a restart"
@@ -249,7 +270,7 @@ def test_an_idle_session_is_torn_down_and_the_next_command_is_told(
 
 @posix_only
 def test_a_busy_session_is_not_reaped(tmp_path, fake_bwrap, monkeypatch):
-    monkeypatch.setenv(shell_session.IDLE_ENV, "1")
+    monkeypatch.setenv("BESSER_LLM_SHELL_SESSION_IDLE_SECONDS", "1")
     session = ShellSession(str(tmp_path))
     try:
         assert _run(session, "sleep 3; echo done", timeout=10).stdout == "done\n"
@@ -259,7 +280,7 @@ def test_a_busy_session_is_not_reaped(tmp_path, fake_bwrap, monkeypatch):
 
 @posix_only
 def test_past_the_cap_a_command_runs_in_a_one_off_sandbox(tmp_path, fake_bwrap, monkeypatch):
-    monkeypatch.setenv(shell_session.MAX_ENV, "1")
+    monkeypatch.setenv("BESSER_LLM_SHELL_SESSION_MAX", "1")
     first, second = ShellSession(str(tmp_path / "a")), ShellSession(str(tmp_path / "b"))
     os.makedirs(first.workspace)
     os.makedirs(second.workspace)
@@ -280,7 +301,7 @@ def test_past_the_cap_a_command_runs_in_a_one_off_sandbox(tmp_path, fake_bwrap, 
 
 @posix_only
 def test_a_cap_of_zero_gives_every_command_its_own_sandbox(tmp_path, fake_bwrap, monkeypatch):
-    monkeypatch.setenv(shell_session.MAX_ENV, "0")
+    monkeypatch.setenv("BESSER_LLM_SHELL_SESSION_MAX", "0")
     session = ShellSession(str(tmp_path))
     _run(session, "true")
     _run(session, "true")
@@ -324,11 +345,11 @@ def _fake_supervisor(script: str) -> list[str]:
     "sys.stdout.buffer.write(struct.pack('>I', 50) + b'{broken'.ljust(50)); sys.stdout.buffer.flush()",
 ])
 def test_a_malformed_reply_ends_the_session_instead_of_being_trusted(
-        tmp_path, monkeypatch, reply):
+        tmp_path, monkeypatch, bwrap_stand_in, reply):
     argv = _fake_supervisor("send({'ready': True}); sys.stdin.buffer.read(4)\n"
                             + reply + "\ntime.sleep(30)\n")
     monkeypatch.setattr(shell_session, "sandboxed_command",
-                        lambda *_a, **_k: SandboxedCommand(argv, False, "bwrap"))
+                        lambda *_a, **_k: SandboxedCommand([bwrap_stand_in, *argv], False, "bwrap"))
     session = ShellSession(str(tmp_path))
     try:
         result = _run(session, "echo hi")
@@ -338,10 +359,10 @@ def test_a_malformed_reply_ends_the_session_instead_of_being_trusted(
         session.close()
 
 
-def test_a_supervisor_that_never_answers_is_killed(tmp_path, monkeypatch):
+def test_a_supervisor_that_never_answers_is_killed(tmp_path, monkeypatch, bwrap_stand_in):
     argv = _fake_supervisor("send({'ready': True}); time.sleep(120)\n")
     monkeypatch.setattr(shell_session, "sandboxed_command",
-                        lambda *_a, **_k: SandboxedCommand(argv, False, "bwrap"))
+                        lambda *_a, **_k: SandboxedCommand([bwrap_stand_in, *argv], False, "bwrap"))
     monkeypatch.setattr(shell_session, "_RESPONSE_GRACE", 1)
     session = ShellSession(str(tmp_path))
     started = time.monotonic()
@@ -485,14 +506,6 @@ def test_unconfined_exit_codes_survive_the_state_capture(tmp_path, unconfined):
     assert _run(session, chained).returncode == 5
 
 
-def test_install_dependencies_leaves_the_shell_where_it_was(tmp_path, unconfined):
-    (tmp_path / "sub").mkdir()
-    ex = te.ToolExecutor(workspace=str(tmp_path), allow_shell=True)
-    ex._run_command({"command": "cd sub"})
-    ex._install_dependencies({"command": "cd .."})
-    assert ex._shell.relative_cwd() == "sub"
-
-
 # --------------------------------------------------------------------------- #
 # Harness-side state limits
 # --------------------------------------------------------------------------- #
@@ -572,12 +585,11 @@ def test_the_tool_text_describes_one_terminal_per_run():
     tools = {t["name"]: t for t in get_tools_for(has_domain_model=True, allow_shell=True)}
     doc = tools["run_command"]["description"]
     assert "does not outlive" not in doc
-    for fact in ("`cd`", "keeps running", "one-off sandbox", "restarted", "cwd"):
+    for fact in ("`cd`", "keeps running", "one-off sandbox", "restarted", "workspace root"):
         assert fact in doc
+    assert "cd_hint" not in doc and "ran_in" not in doc
     working_dir = tools["run_command"]["input_schema"]["properties"]["working_dir"]
-    assert "default" not in working_dir, "a filled-in default would pin every command to the root"
-    assert "does not move" in working_dir["description"]
-    assert "leaves the shell's directory" in tools["install_dependencies"]["description"]
+    assert "Default: the workspace root" in working_dir["description"]
 
 
 def test_the_runbook_says_the_server_stays_up(tmp_path):

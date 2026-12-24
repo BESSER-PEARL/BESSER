@@ -1,8 +1,9 @@
 import logging
 import os
-from jinja2 import Environment, FileSystemLoader
 from besser.BUML.metamodel.deployment import DeploymentModel, IPRangeType, ServiceType, Protocol
 from besser.generators import GeneratorInterface
+from besser.utilities.generation_trace import trace_source, traced_environment
+from besser.utilities.template_escaping import register_escaping_filters
 
 logger = logging.getLogger(__name__)
 
@@ -14,12 +15,16 @@ class TerraformGenerator(GeneratorInterface):
     Args:
         deployment_model (DeploymentModel): The deployment model containing multiple public clusters.
         output_dir (str, optional): The output directory where the generated code will be saved. Defaults to None.
+
+    Attributes:
+        traced_files (dict[str, FileTrace]): After ``generate()``, each file written (``<provider>_<cluster>/<file>``)
+            with its cluster as source, and the lines rendered from each deployment, container, service, ingress,
+            network and subnetwork that has an ``id``.
     """
 
     def __init__(self, deployment_model: DeploymentModel, output_dir: str = None):
         super().__init__(deployment_model, output_dir)
         self.deployment_model = deployment_model
-        os.makedirs(self.output_dir, exist_ok=True)
         self.env = self.setup_environment()
 
     def setup_environment(self):
@@ -27,10 +32,11 @@ class TerraformGenerator(GeneratorInterface):
         Sets up the Jinja2 environment and adds custom filters.
         """
         templates_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
-        env = Environment(loader=FileSystemLoader(templates_path), trim_blocks=True, lstrip_blocks=True)
+        env = traced_environment(templates_path, trim_blocks=True, lstrip_blocks=True)
         env.filters['class_name'] = self.get_class_name
         env.filters['to_str'] = self.convert_type
         env.filters['set_dict_item'] = self.set_dict_item
+        register_escaping_filters(env)
         return env
 
     @staticmethod
@@ -73,20 +79,20 @@ class TerraformGenerator(GeneratorInterface):
         output_base_dir = self.build_generation_dir()
 
         for public_cluster in self.deployment_model.clusters:
-            try:
-                # Read the configuration file .conf line by line
-                with open(public_cluster.config_file, 'r') as file:
-                    config_lines = file.readlines()
-            except OSError as e:
-                logger.error("Error reading configuration file %s: %s", public_cluster.config_file, e)
-                continue
-
             # Dictionary mapping template file names to output file names
             template_to_file_map = self.get_template_to_file_map(public_cluster.provider.value)
 
             if not template_to_file_map:
                 logger.warning("Unsupported provider '%s' for cluster '%s'; skipping it.",
                                public_cluster.provider.value, public_cluster.name)
+                continue
+
+            try:
+                # Read the configuration file .conf line by line
+                with open(public_cluster.config_file, 'r', encoding='utf-8-sig') as file:
+                    config_lines = file.readlines()
+            except OSError as e:
+                logger.error("Error reading configuration file %s: %s", public_cluster.config_file, e)
                 continue
 
             # Create a directory path with the provider and cluster name
@@ -102,10 +108,11 @@ class TerraformGenerator(GeneratorInterface):
                     logger.exception("Error loading template %s", template_name)
                     raise
 
-                generated_code = template.render(public_cluster=public_cluster, config_lines=config_lines)
+                rendered = template.render(public_cluster=public_cluster, config_lines=config_lines)
                 try:
-                    with open(file_path, mode="w") as f:
-                        f.write(generated_code)
+                    self._write_traced(os.path.relpath(file_path, output_base_dir), rendered,
+                                       trace_source(public_cluster, f"{template_name}#cluster"),
+                                       output_dir=output_base_dir)
                 except OSError:
                     logger.exception("Error writing to file %s", file_path)
                     raise

@@ -7,10 +7,10 @@ import inspect
 import json
 import logging
 import re
-import uuid
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 logger = logging.getLogger(__name__)
+from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 from besser.BUML.metamodel.gui import (
     Alert,
     Button,
@@ -20,6 +20,7 @@ from besser.BUML.metamodel.gui import (
     GUIModel,
     Image,
     InputField,
+    InputFieldType,
     Link,
     Menu,
     Screen,
@@ -40,6 +41,7 @@ from besser.utilities.buml_code_builder.common import (
     build_data_binding,
 )
 from besser.BUML.metamodel.gui.dashboard import (
+    DEFAULT_AGENT_TITLE,
     AgentComponent,
     BarChart,
     FieldColumn,
@@ -89,9 +91,9 @@ def gui_buml_to_json(buml_content: str, context_code: Optional[str] = None) -> D
         return _empty_gui_project()
     try:
         return _serialize_gui_model(gui_model)
-    except Exception as exc:  # pragma: no cover - defensive fallback
-        logger.error("Failed to serialize GUI model: %s", exc)
-        return _empty_gui_project()
+    except Exception as exc:
+        # An empty page here would look like an imported GUI.
+        raise ValueError(f"Failed to read the GUI model: {exc}") from exc
 def extract_gui_section(content: str) -> str:
     """
     Extract the GUI MODEL section from BUML project content.
@@ -167,29 +169,6 @@ def _namespace_of(*modules) -> Dict[str, Any]:
     return namespace
 
 
-def _strip_imports(code: str) -> str:
-    """Remove import statements from generated BUML code.
-
-    The sandbox provides the metamodel names directly and withholds
-    ``__import__``, so an import line would fail rather than resolve.
-    Multi-line parenthesised imports are handled as a block.
-    """
-    cleaned_lines = []
-    in_import_block = False
-    for line in code.splitlines():
-        stripped = line.lstrip()
-        if in_import_block:
-            if ")" in line:
-                in_import_block = False
-            continue
-        if stripped.startswith(("import ", "from ")):
-            if "(" in line and ")" not in line:
-                in_import_block = True
-            continue
-        cleaned_lines.append(line)
-    return "\n".join(cleaned_lines)
-
-
 def _bind_domain_aliases(namespace: Dict[str, Any]) -> None:
     """Bind ``ClassName_attributeName`` for every attribute a class exposes.
 
@@ -235,8 +214,6 @@ def _parse_gui_model(content: str, context_code: Optional[str] = None) -> Option
         "bind_data_source": bind_data_source,
         "bind_association_end": bind_association_end,
     }
-    cleaned_content = _strip_imports(content)
-
     # Execute the domain context first so the GUI code can name the domain
     # elements it binds to, then bind the ClassName_attributeName aliases
     # the GUI section uses before running it.
@@ -258,7 +235,7 @@ def _parse_gui_model(content: str, context_code: Optional[str] = None) -> Option
             "tuple": tuple,
         }
         try:
-            context_vars = safe_load_buml(_strip_imports(context_code), context_names)
+            context_vars = safe_load_buml(context_code, context_names)
         except Exception as exc:
             raise ValueError(f"Failed to execute domain context: {exc}") from exc
         # Carry over what the domain code *built* -- the DomainModel and the
@@ -271,7 +248,7 @@ def _parse_gui_model(content: str, context_code: Optional[str] = None) -> Option
             allowed_names[context_name] = context_value
         _bind_domain_aliases(allowed_names)
     try:
-        local_vars = safe_load_buml(cleaned_content, allowed_names)
+        local_vars = safe_load_buml(content, allowed_names)
     except Exception as exc:
         raise ValueError(f"Failed to execute GUI BUML content: {exc}") from exc
     gui_candidates = [
@@ -289,15 +266,24 @@ def _serialize_gui_model(gui_model: GUIModel) -> Dict[str, Any]:
     """Serialize a GUIModel instance into GrapesJS JSON structure."""
     pages: List[Dict[str, Any]] = []
     seen_screen_ids: set[str] = set()
+    menu_ids: set[str] = set()
     modules = sorted(gui_model.modules or [], key=lambda m: getattr(m, "name", ""))
-    for module in modules:
-        for screen in _sorted_screens(module.screens):
-            page = _serialize_screen(screen)
-            page_id = page.get("id")
-            if page_id and page_id in seen_screen_ids:
-                continue
-            seen_screen_ids.add(page_id)
-            pages.append(page)
+    screens = [screen for module in modules for screen in _sorted_screens(module.screens)]
+    # The editor's first page is the main one: that is how json_to_buml reads it back.
+    for screen in sorted(screens, key=lambda scr: not scr.is_main_page):
+        page = _serialize_screen(screen)
+        page_id = page.get("id")
+        if page_id and page_id in seen_screen_ids:
+            continue
+        seen_screen_ids.add(page_id)
+        for menu in page["frames"][0]["component"].get("components", []):
+            # One menu shown on every screen: each page has a component of its own, with an id of its own.
+            if menu.get("type") == "menu":
+                attributes = menu["attributes"]
+                if attributes["id"] in menu_ids:
+                    attributes["id"] = f"{attributes['id']}-{page_id}"
+                menu_ids.add(attributes["id"])
+        pages.append(page)
     if not pages:
         return _empty_gui_project()
     styles = _denormalize_styles(getattr(gui_model, "style_entries", None) or [])
@@ -348,6 +334,8 @@ def _serialize_screen(screen: Screen) -> Dict[str, Any]:
         "name": screen.description or screen.name or screen_id,
         "frames": [frame],
     }
+    if screen.route_path:
+        page["route_path"] = screen.route_path
     if page_attrs:
         page["attributes"] = page_attrs
     return page
@@ -356,7 +344,7 @@ def _serialize_component(element: ViewComponent) -> Dict[str, Any]:
     component_type = getattr(element, "component_type", None) or _infer_component_type(
         element
     )
-    tag_name = getattr(element, "tag_name", None)
+    tag_name = getattr(element, "tag_name", None) or ("button" if isinstance(element, Button) else None)
     classes = _serialize_classes(getattr(element, "css_classes", None))
     attributes = _normalize_attributes(dict(getattr(element, "custom_attributes", {}) or {}))
     component_id = getattr(element, "component_id", None) or _generate_id(
@@ -409,7 +397,8 @@ def _serialize_form_children(form: Form) -> List[Dict[str, Any]]:
 
     ``parse_form`` folds the labels into ``InputField.label`` and the button
     into ``Form.submit_label``; rebuilding them keeps the form visible as
-    authored. Editor ``gui-input-*`` inputs render their own label.
+    authored. Editor ``gui-input-*`` inputs render their own label; any other
+    radio group is written as its caption and one labelled radio per option.
     """
     children: List[Dict[str, Any]] = []
     for field in _sorted_elements(getattr(form, "inputFields", None) or []):
@@ -422,6 +411,13 @@ def _serialize_form_children(form: Form) -> List[Dict[str, Any]]:
             str(kind or "").startswith("gui-input-")
             for kind in (serialized.get("type"), attrs.get("data-gui-component"))
         )
+        # The editor's radio block keeps its shape (its data-gui-type is its own attribute)
+        editor_block = self_labelled or "data-gui-type" in (field.custom_attributes or {})
+        if field.field_type == InputFieldType.RadioGroup and field.options and not editor_block:
+            if label:
+                children.append({"tagName": "label", "components": [{"type": "textnode", "content": label}]})
+            children.extend(_radio_buttons(field, attrs))
+            continue
         if label and not self_labelled:
             label_node: Dict[str, Any] = {"tagName": "label", "components": [{"type": "textnode", "content": label}]}
             field_id = attrs.get("id")
@@ -429,12 +425,33 @@ def _serialize_form_children(form: Form) -> List[Dict[str, Any]]:
                 label_node["attributes"] = {"for": field_id}
             children.append(label_node)
         children.append(serialized)
+    submit_attributes = {"type": "submit"}
+    submit_classes = (form.custom_attributes or {}).get("data-submit-class")
+    if submit_classes:
+        submit_attributes["class"] = submit_classes
     children.append({
         "tagName": "button",
-        "attributes": {"type": "submit"},
+        "attributes": submit_attributes,
         "components": [{"type": "textnode", "content": getattr(form, "submit_label", None) or "Submit"}],
     })
     return children
+def _radio_buttons(field: InputField, attrs: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """A RadioGroup as the editor canvas shows it: a ``<label>`` around a radio
+    per option, all sharing the group's name (read back as one group)."""
+    shared = {key: attrs[key] for key in ("name", "data-field-name") if attrs.get(key)}
+    shared.setdefault("name", field.name)
+    buttons = []
+    for index, option in enumerate(field.options):
+        radio = {"type": "radio", **shared, "value": option.value}
+        if index == 0 and attrs.get("id"):
+            radio["id"] = attrs["id"]
+        if field.required:
+            radio["required"] = ""
+        buttons.append({"tagName": "label", "components": [
+            {"tagName": "input", "attributes": radio},
+            {"type": "textnode", "content": f" {option.label or option.value}"},
+        ]})
+    return buttons
 # ---------------------------------------------------------------------------
 # Attribute builders
 # ---------------------------------------------------------------------------
@@ -477,16 +494,19 @@ def _apply_component_specific_attributes(element: ViewComponent, attrs: Dict[str
 def _apply_chart_data_binding_attributes(component: ViewComponent, attrs: Dict[str, Any]) -> None:
     binding = getattr(component, "data_binding", None)
     if not binding:
+        # The model is the source of truth for the endpoint: an endpoint stored
+        # in the editor's attributes must not outlive the binding.
+        attrs.pop("data-endpoint", None)
         return
     domain = getattr(binding, "domain_concept", None)
     if domain and getattr(domain, "name", None):
-        attrs.setdefault("data-source", domain.name)
+        attrs.setdefault("data-source", _element_ref(domain))
     label_name = (
-        getattr(getattr(binding, "label_field", None), "name", None)
+        _element_ref(getattr(binding, "label_field", None))
         or getattr(binding, "label_field_name", None)
     )
     data_name = (
-        getattr(getattr(binding, "data_field", None), "name", None)
+        _element_ref(getattr(binding, "data_field", None))
         or getattr(binding, "data_field_name", None)
     )
     if label_name:
@@ -504,6 +524,99 @@ def _apply_chart_data_binding_attributes(component: ViewComponent, attrs: Dict[s
         attrs.setdefault("data-field-path", binding.data_field_path)
     if binding.filter_expression:
         attrs.setdefault("filter", str(binding.filter_expression))
+    # Assigned, not defaulted: editing or clearing ``endpoint=`` in B-UML must win
+    # over the value stored when the component was last saved in the editor.
+    if binding.endpoint:
+        attrs["data-endpoint"] = binding.endpoint
+    else:
+        attrs.pop("data-endpoint", None)
+
+
+# The series keys the model owns (written from its Series and their bindings);
+# any other key of a stored series (``data``: the editor's sample values,
+# ``_expanded``, ...) is editor-only and kept.
+_SERIES_MODEL_KEYS = frozenset({
+    "name", "data-source", "label-field", "data-field", "label-field-path", "data-field-path",
+    "filter", "aggregation", "data-endpoint", "features", "values",
+})
+
+
+def _series_color(series: Any) -> Optional[str]:
+    color = getattr(getattr(series, "styling", None), "color", None)
+    if not color:
+        return None
+    return (getattr(color, "primary_color", None) or getattr(color, "line_color", None)
+            or getattr(color, "bar_color", None) or getattr(color, "background_color", None))
+
+
+def _series_entry(series: Any) -> Dict[str, Any]:
+    """One series as the editor's series manager stores it (read back by chart_parsers)."""
+    entry: Dict[str, Any] = {"name": series.label or series.name}
+    color = _series_color(series)
+    if color:
+        entry["color"] = color
+    _apply_chart_data_binding_attributes(series, entry)
+    return _clean_dict(entry)
+
+
+def _stored_series(raw: Any) -> List[Dict[str, Any]]:
+    """The ``series`` stored in a chart's editor attributes (a JSON string or a list)."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            logger.warning("Ignoring a chart's stored series: not valid JSON")
+            return []
+    return [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
+
+
+def _merge_series_entry(series: Any, entry: Dict[str, Any], stored: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """``entry`` (from the model) over ``stored`` (from the editor), in the stored key order.
+
+    The model's keys win; a model key the entry lacks was removed in B-UML and is
+    dropped, unless the series has no binding at all (its data source did not
+    resolve), in which case the stored binding is kept as the editor had it.
+    """
+    if not stored:
+        return entry
+    merged = dict(stored)
+    if series.data_binding is not None:
+        for key in _SERIES_MODEL_KEYS - entry.keys():
+            merged.pop(key, None)
+    merged.update(entry)
+    return merged
+
+
+def _apply_chart_series_attributes(chart: Any, attrs: Dict[str, Any]) -> None:
+    """Write the chart's series as the editor's ``series`` attribute.
+
+    The model is the source of truth for the series list, as for a map's layers
+    (``_apply_map_attributes``): a series added in B-UML is exported, one deleted
+    there does not come back. Editor-only keys of a stored series (its sample
+    ``data``) are kept on the series it matches: the one at the same position when
+    the counts are equal, else the first unused one with the same name.
+    """
+    series_list = list(chart.series or [])
+    raw = attrs.get("series")
+    stored = _stored_series(raw)
+    if not series_list and not stored:
+        return
+    if len(stored) == len(series_list):
+        matches = stored
+    else:
+        unused = list(stored)
+        matches = []
+        for series in series_list:
+            name = series.label or series.name
+            match = next((item for item in unused if item.get("name") in (name, series.name)), None)
+            if match is not None:
+                unused.remove(match)
+            matches.append(match)
+    entries = [_merge_series_entry(series, _series_entry(series), match)
+               for series, match in zip(series_list, matches)]
+    attrs["series"] = entries if isinstance(raw, list) else json.dumps(entries)
+
+
 def _apply_button_attributes(button: Button, attrs: Dict[str, Any]) -> None:
     attrs.setdefault("button-label", button.label or button.name or "Button")
     action_type = attrs.get("action-type")
@@ -563,6 +676,7 @@ def _apply_data_list_attributes(data_list: DataList, attrs: Dict[str, Any]) -> N
         attrs.setdefault("data-field", value_field)
 def _apply_line_chart_attributes(chart: LineChart, attrs: Dict[str, Any]) -> None:
     _apply_chart_data_binding_attributes(chart, attrs)
+    _apply_chart_series_attributes(chart, attrs)
     attrs.setdefault("chart-title", chart.title or chart.name)
     if chart.primary_color:
         attrs.setdefault("chart-color", chart.primary_color)
@@ -574,6 +688,7 @@ def _apply_line_chart_attributes(chart: LineChart, attrs: Dict[str, Any]) -> Non
     attrs.setdefault("animate", chart.animate)
 def _apply_bar_chart_attributes(chart: BarChart, attrs: Dict[str, Any]) -> None:
     _apply_chart_data_binding_attributes(chart, attrs)
+    _apply_chart_series_attributes(chart, attrs)
     attrs.setdefault("chart-title", chart.title or chart.name)
     if chart.primary_color:
         attrs.setdefault("chart-color", chart.primary_color)
@@ -584,6 +699,7 @@ def _apply_bar_chart_attributes(chart: BarChart, attrs: Dict[str, Any]) -> None:
     attrs.setdefault("stacked", chart.stacked)
 def _apply_pie_chart_attributes(chart: PieChart, attrs: Dict[str, Any]) -> None:
     _apply_chart_data_binding_attributes(chart, attrs)
+    _apply_chart_series_attributes(chart, attrs)
     attrs.setdefault("chart-title", chart.title or chart.name)
     attrs.setdefault("show-legend", chart.show_legend)
     attrs.setdefault("show-labels", chart.show_labels)
@@ -592,6 +708,7 @@ def _apply_pie_chart_attributes(chart: PieChart, attrs: Dict[str, Any]) -> None:
     attrs.setdefault("padding-angle", chart.padding_angle)
 def _apply_radar_chart_attributes(chart: RadarChart, attrs: Dict[str, Any]) -> None:
     _apply_chart_data_binding_attributes(chart, attrs)
+    _apply_chart_series_attributes(chart, attrs)
     attrs.setdefault("chart-title", chart.title or chart.name)
     attrs.setdefault("chart-color", chart.primary_color or "#8884d8")
     attrs.setdefault("show-grid", chart.show_grid)
@@ -599,6 +716,7 @@ def _apply_radar_chart_attributes(chart: RadarChart, attrs: Dict[str, Any]) -> N
     attrs.setdefault("show-radius-axis", chart.show_radius_axis)
 def _apply_radial_bar_chart_attributes(chart: RadialBarChart, attrs: Dict[str, Any]) -> None:
     _apply_chart_data_binding_attributes(chart, attrs)
+    _apply_chart_series_attributes(chart, attrs)
     attrs.setdefault("chart-title", chart.title or chart.name)
     attrs.setdefault("start-angle", chart.start_angle)
     attrs.setdefault("end-angle", chart.end_angle)
@@ -624,11 +742,14 @@ def _apply_table_attributes(chart: Table, attrs: Dict[str, Any]) -> None:
 
         elif isinstance(col, LookupColumn):
             column_dict["columnType"] = "lookup"
-            # Store the relationship end name as lookupPath
-            column_dict["lookupPath"] = col.path.name if hasattr(col.path, "name") else str(col.path)
-            # Store the target class ID as lookupEntity
+            # The relationship end name. ``field`` is the key the editor and
+            # parse_columns read; ``lookupPath`` stays for compatibility.
+            path_name = col.path.name if hasattr(col.path, "name") else str(col.path)
+            column_dict["field"] = path_name
+            column_dict["lookupPath"] = path_name
+            # The target class, by id when it has one (the editor keys it by id)
             if hasattr(col.path, "type") and hasattr(col.path.type, "name"):
-                column_dict["lookupEntity"] = col.path.type.name
+                column_dict["lookupEntity"] = _element_ref(col.path.type)
             # Store the attribute name as lookupField
             column_dict["lookupField"] = col.field.name if hasattr(col.field, "name") else str(col.field)
 
@@ -705,7 +826,7 @@ def _apply_map_attributes(map_comp: Map, attrs: Dict[str, Any]) -> None:
 
 def _apply_agent_component_attributes(agent: AgentComponent, attrs: Dict[str, Any]) -> None:
     attrs.setdefault("agent-name", getattr(agent, "agent_name", None) or "")
-    attrs.setdefault("agent-title", getattr(agent, "agent_title", None) or "BESSER Agent")
+    attrs.setdefault("agent-title", getattr(agent, "agent_title", None) or DEFAULT_AGENT_TITLE)
 def _apply_alert_attributes(alert: Alert, attrs: Dict[str, Any]) -> None:
     """Expose Alert traits so parse_alert can rebuild them on re-import.
 
@@ -724,13 +845,20 @@ def _apply_alert_attributes(alert: Alert, attrs: Dict[str, Any]) -> None:
     if content:
         attrs.setdefault("data-content", content)
     attrs.setdefault("data-dismissible", "true" if getattr(alert, "dismissible", False) else "false")
+def _option_list_attribute(items: List[str]) -> str:
+    """Option values or labels as ``data-options`` keeps them: comma-separated,
+    or a JSON list when one of them holds a comma."""
+    return json.dumps(items, ensure_ascii=False) if any("," in item for item in items) else ",".join(items)
+
+
 def _apply_input_field_attributes(field: InputField, attrs: Dict[str, Any]) -> None:
     """Expose InputField traits so parse_input_field can rebuild them on re-import.
 
     Emits the ``data-*`` keys read by
     ``json_to_buml/gui_processors/component_parsers.parse_input_field`` (data-gui-type,
-    data-label, data-placeholder, data-required, data-default-checked, data-options,
-    data-min, data-max, data-step, data-multiple). Only non-empty values are emitted.
+    data-label, data-placeholder, data-required, data-default-checked, data-options
+    (the option values), data-option-labels (when they differ), data-min, data-max,
+    data-step, data-multiple). Only non-empty values are emitted.
     """
     attrs.setdefault("placeholder", field.description or "")
     field_type = getattr(field, "field_type", None)
@@ -750,13 +878,15 @@ def _apply_input_field_attributes(field: InputField, attrs: Dict[str, Any]) -> N
     if default_value is not None:
         # parse_input_field reads the boolean default from data-default-checked.
         attrs.setdefault("data-default-checked", default_value)
-    option_labels = [
-        str(getattr(opt, "label", None) or getattr(opt, "value", ""))
+    options = [
+        (str(getattr(opt, "value", None) or getattr(opt, "label", "")), str(getattr(opt, "label", None) or ""))
         for opt in (getattr(field, "options", None) or [])
     ]
-    option_labels = [label for label in option_labels if label]
-    if option_labels:
-        attrs.setdefault("data-options", ",".join(option_labels))
+    options = [(value, label or value) for value, label in options if value]
+    if options:
+        attrs.setdefault("data-options", _option_list_attribute([value for value, _ in options]))
+        if any(value != label for value, label in options):
+            attrs.setdefault("data-option-labels", _option_list_attribute([label for _, label in options]))
     if getattr(field, "min_value", None) is not None:
         attrs.setdefault("data-min", field.min_value)
     if getattr(field, "max_value", None) is not None:
@@ -791,7 +921,7 @@ def _apply_form_attributes(form: Form, attrs: Dict[str, Any]) -> None:
         attrs.setdefault("data-columns", form.columns)
     domain = getattr(getattr(form, "data_binding", None), "domain_concept", None)
     if domain is not None:
-        attrs.setdefault("data-source", domain.name)
+        attrs.setdefault("data-source", _element_ref(domain))
 def _apply_image_attributes(image: Image, attrs: Dict[str, Any]) -> None:
     if getattr(image, "source", None):
         attrs.setdefault("src", image.source)
@@ -982,7 +1112,11 @@ def _stylesheet_to_styles(
                 continue
             rule: Dict[str, Any] = {"selectors": [], "style": _split_declarations(body)}
             match = _SIMPLE_SELECTOR.match(prelude)
-            if match:
+            # A bare ``#id`` rule left in the stylesheet was a ``selectorsAdd`` overlay (a plain
+            # one is the element's own styling and never reaches the stylesheet). Emitting it as
+            # ``selectors`` would turn it into element styling on the way back in.
+            is_overlay_on_id = not at_rule_type and re.fullmatch(r"#[\w-]+", prelude) is not None
+            if match and not is_overlay_on_id:
                 rule["selectors"] = [
                     name if name.startswith("#") else name[1:]
                     for name in re.findall(r"[.#][\w-]+", match.group(1))
@@ -1045,8 +1179,14 @@ def _slugify(name: Optional[str]) -> str:
         return ""
     cleaned = re.sub(r"[^a-zA-Z0-9]+", "-", name.strip())
     return cleaned.strip("-").lower()
+def _element_ref(element: Any) -> Optional[str]:
+    """How the editor refers to a domain element: its id when it has one, else its name."""
+    element_id = getattr(element, "id", None)
+    if isinstance(element_id, str) and element_id:
+        return element_id
+    return getattr(element, "name", None)
 def _generate_id(prefix: str) -> str:
-    return f"{prefix}-{uuid.uuid4().hex[:10]}"
+    return f"{prefix}-{new_id().replace('-', '')[:10]}"
 def _enum_value(value: Any) -> Optional[str]:
     if value is None:
         return None

@@ -50,7 +50,7 @@ Repository Boundaries
   Editor and the standalone SDK. Changes should focus on the B-UML metamodel,
   generators, utilities, and backend services.
 * The web editor frontend lives in
-  `BESSER-WEB-MODELING-EDITOR <https://github.com/BESSER-PEARL/BESSER-WEB-MODELING-EDITOR>`_.
+  `BESSER-Web-Modeling-Editor <https://github.com/BESSER-PEARL/BESSER-Web-Modeling-Editor>`_.
   Only modify the vendored submodule under
   ``besser/utilities/web_modeling_editor/frontend`` when explicitly instructed.
 * When adding backend capabilities for the editor, update corresponding
@@ -64,7 +64,7 @@ Quality Assurance
 
      python -m pytest tests/
 
-  This is what CI runs (with ``--ignore=tests/generators/nn -x``).
+  CI runs ``python -m pytest tests/ -n auto -q --tb=short`` (``-n auto`` is pytest-xdist, in the ``dev`` extra).
   See :doc:`contributor_guide` for the full testing guidance.
 * Build the documentation (``cd docs && make html``) when altering files under
   ``docs/`` or when the change impacts user-facing guidance.

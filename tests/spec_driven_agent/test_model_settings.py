@@ -11,6 +11,7 @@ never change the request for another, and gpt-5.6 measures 12/12 on the current
 no-sampling configuration.
 """
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -44,9 +45,13 @@ def _captured_kwargs(provider) -> dict:
     choice.message.tool_calls = None
     choice.finish_reason = "stop"
     response.choices = [choice]
+    # A gateway's reply is read as a stream even by chat().
+    chunk = SimpleNamespace(usage=None, model=provider.model, choices=[SimpleNamespace(
+        delta=SimpleNamespace(content="hi", tool_calls=None), finish_reason="stop")])
 
     provider._client = MagicMock()
-    provider._client.chat.completions.create.return_value = response
+    provider._client.chat.completions.create.side_effect = (
+        lambda **kw: iter([chunk]) if kw.get("stream") else response)
     provider.chat(system="s", messages=[{"role": "user", "content": "u"}], tools=[])
     return provider._client.chat.completions.create.call_args.kwargs
 
@@ -194,7 +199,10 @@ class TestSamplingReachesTheRequest:
         # affects non-streaming calls.
         provider = NebiusProvider(api_key="k", model=NEBIUS_QWEN)
         provider._client = MagicMock()
-        provider._client.chat.completions.create.return_value = iter(())
+        # A complete stream ends on a finish_reason; one without is retried as cut.
+        provider._client.chat.completions.create.return_value = iter([SimpleNamespace(
+            usage=None, model=NEBIUS_QWEN,
+            choices=[SimpleNamespace(delta=SimpleNamespace(content="hi", tool_calls=None), finish_reason="stop")])])
         list(provider.chat_stream(system="s",
                                   messages=[{"role": "user", "content": "u"}],
                                   tools=[]))
@@ -209,8 +217,10 @@ class TestUnknownModelsAreUntouched:
     @pytest.mark.parametrize("model", ["gpt-4o", "mistral-large-latest"])
     def test_request_carries_no_sampling_keys(self, model):
         kwargs = _captured_kwargs(OpenAIProvider(api_key="k", model=model))
-        for key in ("temperature", "top_p", "extra_body", "top_k", "min_p"):
+        for key in ("temperature", "top_p", "top_k", "min_p"):
             assert key not in kwargs
+        # OpenAI's own API gets the run's prompt cache key and nothing else there.
+        assert set(kwargs.get("extra_body", {})) <= {"prompt_cache_key"}
 
     def test_gpt_5_6_gets_no_temperature(self):
         # OpenAI reasoning models reject temperature/top_p, and this model is
@@ -218,7 +228,7 @@ class TestUnknownModelsAreUntouched:
         kwargs = _captured_kwargs(OpenAIProvider(api_key="k", model="gpt-5.6-terra"))
         assert "temperature" not in kwargs
         assert "top_p" not in kwargs
-        assert "extra_body" not in kwargs
+        assert set(kwargs.get("extra_body", {})) <= {"prompt_cache_key"}
 
 
 # ======================================================================
@@ -311,3 +321,54 @@ class TestContextWindowsStayInCompaction:
         # the self-hosted qwen3 row -- which is why namespaced ids skip the
         # measured table.
         assert compaction.effective_threshold(NEBIUS_QWEN) > compaction.COMPACT_TOKEN_THRESHOLD
+
+
+class TestPlanningCallOutputCeiling:
+    """A planning call (``model_override``) is held to the planning model's
+    own output ceiling, not the raised ceiling of the agent loop (#677)."""
+
+    def test_openai_planning_call_is_capped_and_the_primary_is_not(self):
+        provider = OpenAIProvider(api_key="k", model="gpt-4o", max_tokens=32768)
+        response = MagicMock()
+        response.usage = None
+        response.choices = [MagicMock(finish_reason="stop")]
+        response.choices[0].message.content = "ok"
+        response.choices[0].message.tool_calls = None
+        provider._client = MagicMock()
+        provider._client.chat.completions.create.return_value = response
+
+        provider.chat(system="s", messages=[{"role": "user", "content": "u"}],
+                      tools=[], model_override="gpt-4o-mini")
+        assert provider._client.chat.completions.create.call_args.kwargs["max_tokens"] == 16384
+        provider.chat(system="s", messages=[{"role": "user", "content": "u"}], tools=[])
+        assert provider._client.chat.completions.create.call_args.kwargs["max_tokens"] == 32768
+
+    def test_a_lower_client_ceiling_still_wins_on_a_planning_call(self):
+        provider = OpenAIProvider(api_key="k", model="gpt-4o", max_tokens=4096)
+        assert provider._request_max_tokens("gpt-4o-mini") == 4096
+
+    def test_claude_planning_call_is_capped(self):
+        client = ClaudeLLMClient(api_key="k", model="claude-sonnet-5", max_tokens=32768)
+        client._client = MagicMock()
+        client._client.messages.create.return_value = MagicMock(
+            stop_reason="end_turn", content=[])
+        client.chat(system="s", messages=[{"role": "user", "content": "u"}],
+                    tools=[], model_override="claude-haiku-4-5")
+        assert client._client.messages.create.call_args.kwargs["max_tokens"] == 16384
+
+
+@pytest.mark.parametrize("model", ["gpt-5.6-luna", "gpt-6-luna"])
+def test_a_luna_primary_plans_on_itself(model, monkeypatch):
+    # luna is OpenAI's cheap tier: routing its planning calls to gpt-4o-mini
+    # buys an older model, and for gpt-6-luna a pricier one.
+    monkeypatch.delenv("BESSER_LLM_PLANNING_MODEL", raising=False)
+    assert OpenAIProvider(api_key="k", model=model).planning_model is None
+    assert OpenAIProvider(api_key="k", model="gpt-6-sol").planning_model is not None
+
+
+def test_openai_plans_on_gpt_6_luna(monkeypatch):
+    # Live 2026-10-22 against gpt-4o-mini: forced tool calls work for all three
+    # planning uses, verdicts at least as good, $0.10/$0.50 vs $0.15/$0.60 per
+    # 1M tokens, and 128000 output tokens vs 16384.
+    monkeypatch.delenv("BESSER_LLM_PLANNING_MODEL", raising=False)
+    assert OpenAIProvider(api_key="k", model="gpt-4o").planning_model == "gpt-6-luna"

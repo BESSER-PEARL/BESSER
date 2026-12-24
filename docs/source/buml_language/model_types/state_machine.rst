@@ -47,6 +47,20 @@ to ``True``. Conditions can be created from a Python callable or from a raw sour
     # From a source string (deserialized from JSON)
     cond = Condition(name="is_adult", source='lambda session: session.get("age") >= 18')
 
+An ``Event`` can carry code in the same way, through the optional ``callable`` and ``source``
+arguments; it is available as ``Event.code``.
+
+
+Automatic transitions
+^^^^^^^^^^^^^^^^^^^^^
+
+``go_to`` alone makes a transition that waits for neither an event nor a condition.
+It is the only transition of its state:
+
+.. code-block:: python
+
+    checked.go_to(shipped)
+
 
 Validation
 ^^^^^^^^^^
@@ -62,6 +76,9 @@ The following rules are enforced:
 
 - **Final states with outgoing transitions** (error): a final state marks the end
   of execution and must not have outgoing transitions.
+- **Several transitions without an event and a condition** (error): only one such
+  transition of a state could ever fire. The model keeps them, so a draft can be exported
+  and imported; ``auto_transition_problems()`` returns these messages alone.
 - **Unreachable states** (warning): a non-initial state with no incoming transitions
   can never be visited during execution.
 

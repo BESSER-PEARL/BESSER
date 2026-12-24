@@ -150,7 +150,6 @@
 
 {%- macro print_imports(model, modules_details, generation_type) %}
 {%- set si = namespace(sequential_imported=False) -%}
-{%- set tfa_needed = namespace(value=False) -%}
 {% if generation_type == "sequential"%}from keras.models import Sequential{%- set si.sequential_imported = True -%} {% endif %}
 import tensorflow as tf
 from keras import layers
@@ -158,43 +157,51 @@ from keras import layers
 {% if module_name.endswith("nn") and si.sequential_imported == False %}from keras.models import Sequential{%- set si.sequential_imported = True -%} {% endif %}{% endfor %}
 {% if model.train_data is not none %}
 from datetime import datetime
-{% if model.train_data.task_type != "regression" %}from sklearn.metrics import classification_report
-{%- else -%}from sklearn.metrics import mean_absolute_error{%- endif %}
-{% if model.train_data.input_format == "csv" %}import pandas as pd{%- endif %}
+{%- set reads_csv = model.train_data.input_format == "csv" %}
+{%- set normalizes_images = model.train_data.input_format == "images" and model.train_data.image.normalize %}
+
+try:
+    from sklearn.metrics import {{ "mean_absolute_error" if model.train_data.task_type == "regression" else "classification_report" }}
+    {%- if reads_csv %}
+    import pandas as pd
+    {%- endif %}
+    {%- if normalizes_images %}
+    import PIL  # compute_mean_std reads the images with Pillow
+    from besser.generators.nn.utils_nn import compute_mean_std
+    {%- endif %}
+except ImportError as error:
+    raise SystemExit(f"This script needs more packages ({error}): pip install scikit-learn
+        {%- if reads_csv %} pandas{% endif %}{% if normalizes_images %} besser pillow{% endif %}")
 {%- endif %}
-{%- for module_name, module_details in modules_details.items() -%}
-{%- if module_name.endswith("layer") and module_details[0].split("=")[1].strip().startswith("tfa") -%}
-{%- set tfa_needed.value = True -%}
-{%- endif -%}
-{%- if module_name.endswith("nn") -%}
-{%- for subnn_key, subnn_value in module_details.items() -%}
-{%- if subnn_key != "in_out_variable" and "tfa.layers" in subnn_value[0] -%}
-{%- set tfa_needed.value = True -%}
-{%- endif -%}
-{%- endfor -%}
-{%- endif -%}
-{%- endfor -%}
-{% if tfa_needed.value %}import tensorflow_addons as tfa
-{% endif -%}
-{% if model.train_data.input_format == "images" %}from besser.generators.nn.utils_nn import compute_mean_std{%- endif %}
+{%- if "adaptive_layers." in modules_details | string %}
+
+# Adaptive pooling is part of Keras since 3.13. With TensorFlow 2.15 or older it comes from tensorflow_addons.
+if hasattr(layers, "AdaptiveAveragePooling2D"):
+    adaptive_layers = layers
+else:
+    try:
+        from tensorflow_addons import layers as adaptive_layers
+    except ImportError:
+        raise SystemExit("Adaptive pooling needs Keras 3.13 or later: pip install --upgrade tensorflow keras")
+{%- endif %}
 {% endmacro -%}
 
 
 {%- macro print_sequential(model, modules_details) %}
     {%- for module_name, module_details in modules_details.items() %}
         {%- if module_name.endswith("nn") %}
-{{ module_name.rsplit('_', 2)[0] }} = Sequential([
+{% trace element_of(modules_details, module_name), "sub_nn" %}{{ module_name.rsplit('_', 2)[0] }} = Sequential([
     {%- for subnn_key, subnn_value in module_details.items() %}
         {%- if subnn_key not in ["in_out_variable", "subnn_input", "subnn_output"] %}
             {%- if "layers.ZeroPadding" in subnn_value[0] %}
-    {{ subnn_value[0].split("#")[0].split('=', 1)[1].strip() }},
-    {{ subnn_value[0].split("#")[1].split('=', 1)[1].strip() }},
+    {% trace element_of(module_details, subnn_key), "layer" %}{{ subnn_value[0].split("#")[0].split('=', 1)[1].strip() }},
+    {{ subnn_value[0].split("#")[1].split('=', 1)[1].strip() }},{% endtrace %}
             {%- else %}
-    {{ subnn_value[0].split('=', 1)[1].strip() }},
+    {% trace element_of(module_details, subnn_key), "layer" %}{{ subnn_value[0].split('=', 1)[1].strip() }},{% endtrace %}
             {%- endif -%}
         {%- endif -%}
     {%- endfor %}
-])
+]){% endtrace %}
         {%- endif -%}
     {%- endfor %}
 
@@ -202,16 +209,16 @@ from datetime import datetime
     {%- for module_name, module_details in modules_details.items() %}
         {%- if module_name not in ["_lambda_needed"] %}
             {%- if module_name.endswith("nn") %}
-    {{ module_name.rsplit('_', 2)[0] }},
+    {% trace element_of(modules_details, module_name), "sub_nn" %}{{ module_name.rsplit('_', 2)[0] }},{% endtrace %}
             {%- elif module_name.endswith("activ") or module_name.endswith("layer") %}
             {%- if "layers.ZeroPadding" in module_details[0] %}
-    {{ module_details[0].split("#")[0].strip() }}
-    {{ module_details[0].split("#")[1].strip() }}
+    {% trace element_of(modules_details, module_name), "layer" %}{{ module_details[0].split("#")[0].strip() }}
+    {{ module_details[0].split("#")[1].strip() }}{% endtrace %}
             {%- else %}
-    {{ module_details[0].split('=', 1)[1].strip() }},
+    {% trace element_of(modules_details, module_name), "layer" %}{{ module_details[0].split('=', 1)[1].strip() }},{% endtrace %}
             {%- endif -%}
             {%- else %}
-    {{ module_details[0] }},
+    {% trace element_of(modules_details, module_name), "tensorop" %}{{ module_details[0] }},{% endtrace %}
             {%- endif -%}
         {%- endif -%}
     {%- endfor %}
@@ -225,28 +232,28 @@ from datetime import datetime
         {%- for module_name, module_details in modules_details.items() -%}
         {%- if module_name.endswith("nn") %}
 
-        self.{{ module_name[:-3] }} = Sequential([
+        {% trace element_of(modules_details, module_name), "sub_nn" %}self.{{ module_name[:-3] }} = Sequential([
             {%- for subnn_key, subnn_value in module_details.items() %}
             {%- if subnn_key not in ["in_out_variable", "subnn_input", "subnn_output"] %}
             {%- if "layers.ZeroPadding" in subnn_value[0] %}
-            {{ subnn_value[0].split("#")[0].split('=', 1)[1].strip() }},
-            {{ subnn_value[0].split("#")[1].split('=', 1)[1].strip() }},
+            {% trace element_of(module_details, subnn_key), "layer" %}{{ subnn_value[0].split("#")[0].split('=', 1)[1].strip() }},
+            {{ subnn_value[0].split("#")[1].split('=', 1)[1].strip() }},{% endtrace %}
             {%- else %}
-            {{ subnn_value[0].split('=', 1)[1].strip() }},
+            {% trace element_of(module_details, subnn_key), "layer" %}{{ subnn_value[0].split('=', 1)[1].strip() }},{% endtrace %}
             {%- endif -%}
             {%- endif -%}
             {%- endfor %}
-        ])
+        ]){% endtrace %}
 
         {%- elif module_name.endswith("layer") %}
         {%- if module_details[3] is defined and module_details[3].is_layer_call %}
         {# Skip layer definition if is_layer_call is True - it will be called in forward #}
         {%- else %}
         {%- if "#" in module_details[0] %}
-        {{ module_details[0].split("#")[0].strip() }}
-        {{ module_details[0].split("#")[1].strip() }}
+        {% trace element_of(modules_details, module_name), "layer" %}{{ module_details[0].split("#")[0].strip() }}
+        {{ module_details[0].split("#")[1].strip() }}{% endtrace %}
         {%- else %}
-        {{ module_details[0] }}
+        {% trace element_of(modules_details, module_name), "layer" %}{{ module_details[0] }}{% endtrace %}
         {%- endif -%}
         {%- endif -%}
         {%- elif module_name.endswith("activ") %}
@@ -270,34 +277,34 @@ from datetime import datetime
     {%- if module_name.endswith("op") %}
         {%- set split_outputs = get_split_output_vars(module_name[:-3], modules_details) -%}
         {%- if split_outputs %}
-        {{ split_outputs }} = {{ module_details[0] }}
+        {% trace element_of(modules_details, module_name), "tensorop" %}{{ split_outputs }} = {{ module_details[0] }}{% endtrace %}
         {%- elif not module_details[0].startswith("SKIP:") and module_details[1] != module_details[0] %}
             {%- set tensorop = module_details[2] if module_details|length > 2 else None -%}
             {%- if tensorop and tensorop.tns_type == 'split' and tensorop.split_sizes is defined %}
                 {%- set num_splits = tensorop.split_sizes|length if tensorop.split_sizes is iterable and tensorop.split_sizes is not string else tensorop.split_sizes -%}
                 {%- if num_splits == 1 %}
-        [{{ module_details[1] }}] = {{ module_details[0] }}
+        {% trace element_of(modules_details, module_name), "tensorop" %}[{{ module_details[1] }}] = {{ module_details[0] }}{% endtrace %}
                 {%- else %}
-        {{ module_details[1] }} = {{ module_details[0] }}
+        {% trace element_of(modules_details, module_name), "tensorop" %}{{ module_details[1] }} = {{ module_details[0] }}{% endtrace %}
                 {%- endif -%}
             {%- else %}
-        {{ module_details[1] }} = {{ module_details[0] }}
+        {% trace element_of(modules_details, module_name), "tensorop" %}{{ module_details[1] }} = {{ module_details[0] }}{% endtrace %}
             {%- endif -%}
         {%- endif %}
     {%- elif module_name.endswith("nn") %}
         {%- set vars = get_sequential_vars(module_name, module_details["in_out_variable"], module_details) -%}
         {%- set output_var = vars.split('|||')[0] -%}
         {%- set input_var = vars.split('|||')[1] %}
-        {{ output_var }} = self.{{ module_name[:-3] }}({{ input_var }})
+        {% trace element_of(modules_details, module_name), "sub_nn_forward" %}{{ output_var }} = self.{{ module_name[:-3] }}({{ input_var }}){% endtrace %}
     {%- elif module_name.endswith("activ") %}
         {%- if module_details[0].startswith("CALL:") %}
-        {{ module_details[1] }} = self.{{ module_details[0][5:] }}({{ module_details[2] }})
+        {% trace element_of(modules_details, module_name), "layer_forward" %}{{ module_details[1] }} = self.{{ module_details[0][5:] }}({{ module_details[2] }}){% endtrace %}
         {%- elif not module_details[0].startswith("DEF:") %}
         {%- set base_layer_name = module_name[:-6] if module_name.endswith("_activ") else module_name %}
         {%- set layer_name = base_layer_name|strip_counter_suffix if strip_layer_counter_suffix else base_layer_name %}
-        {{ module_details[1] }} = self.{{ layer_name }}({{ module_details[2] }})
+        {% trace element_of(modules_details, module_name), "layer_forward" %}{{ module_details[1] }} = self.{{ layer_name }}({{ module_details[2] }}){% endtrace %}
         {%- endif %}
-    {%- else %}
+    {%- else %}{% trace element_of(modules_details, module_name), "layer_forward" %}
         {%- if "layers.ZeroPadding" in module_details[0] %}
         {{ module_details[1] }} = self.{{ layer_name }}_pad({{ module_details[2] }})
         {{ module_details[1] }} = self.{{ layer_name }}({{ module_details[1] }})
@@ -357,7 +364,7 @@ from datetime import datetime
             {%- endif %}
         {%- else %}
         {{ module_details[1] }} = self.{{ layer_name }}({{ module_details[2] }})
-    {%- endif %}
+    {%- endif %}{% endtrace %}
     {%- endif %}
     {%- if module_name.endswith("nn") %}
         {%- set vars = get_sequential_vars(module_name, module_details["in_out_variable"], module_details) -%}
@@ -392,24 +399,10 @@ from datetime import datetime
         {%- endif %}
 {% endmacro -%}
 
-{%- macro from_logits(modules_details) %}
-    {%- set last_module = modules_details.items() | last -%}
-    {%- if last_module[0].endswith("layer") -%}
-        {%- if last_module[1][-1].actv_func is none -%}
-    {%- set from_logits =  namespace(flag=True) -%}
-        {%- else -%}
-    {%- set from_logits =  namespace(flag=False) -%}
-        {%- endif -%}
-    {%- elif last_module[0].endswith("nn") -%}
-    {%- set last_layer_sub_nn = last_module[1].items() | last -%}
-    {%- if last_layer_sub_nn[1][-1].actv_func is none -%}
-    {%- set from_logits =  namespace(flag=True) -%}
-    {%- else -%}
-    {%- set from_logits =  namespace(flag=False) -%}
-    {%- endif %}
-    {%- endif %}
-    {{ from_logits.flag }}
-{% endmacro -%}
+{#- The raw score 0 is the probability 0.5. -#}
+{%- macro binary_threshold(configuration, output_activation) -%}
+    {{ 0 if configuration.loss_function == "binary_crossentropy" and output_activation not in ("sigmoid", "softmax") else 0.5 }}
+{%- endmacro -%}
 
 
 {%- macro get_loss_function(configuration, from_logits) %}
@@ -463,7 +456,7 @@ IMAGE_SIZE = {{ IMAGE_SIZE }}
 
 # Function to load and preprocess images
 {%- if train_data.image.normalize %}
-scale, mean, std = compute_mean_std("{{ train_data.path_data }}", 
+scale, mean, std = compute_mean_std({{ train_data.path_data | str_literal }}, 
                                     num_samples=100, target_size=IMAGE_SIZE)
 def preprocess_image(image, label, to_scale, mean, std):
     if to_scale:
@@ -472,12 +465,9 @@ def preprocess_image(image, label, to_scale, mean, std):
     return image, label
 
 {%- else %}
-scale, _, _ = compute_mean_std("{{ train_data.path_data }}", num_samples=100,
-                               target_size=IMAGE_SIZE)
-def preprocess_image(image, label, to_scale):
-    if to_scale:
-        image = tf.cast(image, tf.float32) / 255.0
-    return image, label
+def preprocess_image(image, label):
+    # Pixel values go from 0..255 to 0..1
+    return tf.cast(image, tf.float32) / 255.0, label
 {%- endif %}
 
 
@@ -495,8 +485,7 @@ def load_dataset(directory, mode, image_size):
     dataset = dataset.map(
         lambda image, label: preprocess_image(image, label, scale, mean, std))
     {%- else %}
-    dataset = dataset.map(
-        lambda image, label: preprocess_image(image, label, scale))
+    dataset = dataset.map(preprocess_image)
     {%- endif %}
     # Prefetch for performance optimization
     AUTOTUNE = tf.data.AUTOTUNE
@@ -504,8 +493,8 @@ def load_dataset(directory, mode, image_size):
     return dataset
 
 # Load datasets
-train_loader = load_dataset("{{ train_data.path_data }}", "train", IMAGE_SIZE)
-test_loader = load_dataset("{{ test_data.path_data }}", "test", IMAGE_SIZE)
+train_loader = load_dataset({{ train_data.path_data | str_literal }}, "train", IMAGE_SIZE)
+test_loader = load_dataset({{ test_data.path_data | str_literal }}, "test", IMAGE_SIZE)
 
    {%- else -%}
     def load_dataset(csv_file):
@@ -513,7 +502,7 @@ test_loader = load_dataset("{{ test_data.path_data }}", "test", IMAGE_SIZE)
     data = pd.read_csv(csv_file)
     # Extract features and targets
     features = data.iloc[:, :-1].values.astype("float32")
-    targets = data.iloc[:, -1].values.astype("float32")
+    targets = data.iloc[:, -1].values.astype("{{ 'int64' if train_data.task_type in ('binary', 'multi_class') else 'float32' }}")
     # Convert to TensorFlow tensors
     features_tensor = tf.convert_to_tensor(features)
     targets_tensor = tf.convert_to_tensor(targets)
@@ -523,8 +512,8 @@ test_loader = load_dataset("{{ test_data.path_data }}", "test", IMAGE_SIZE)
     return dataset
 
 # Load training and test data
-train_dataset = load_dataset("{{ train_data.path_data }}")
-test_dataset = load_dataset("{{ test_data.path_data }}")
+train_dataset = load_dataset({{ train_data.path_data | str_literal }})
+test_dataset = load_dataset({{ test_data.path_data | str_literal }})
 
 # Create data loaders
 def create_data_loader(dataset, mode):
@@ -643,7 +632,7 @@ print("Mean Absolute Error (MAE):", mae)
 
 {% macro save_model(model) -%}
 print('##### Saving the model')
-{{ model.name }}.save(f"{{ model.name | lower }}_{datetime.now().strftime('%Y%m%d_%H%M%S')}")
+{{ model.name }}.save(f"{{ model.name | lower }}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.keras")
 print("The model is saved successfully")
 {% endmacro -%}
 
@@ -688,7 +677,7 @@ print('Training finished')
 {%- endmacro -%}
 
 
-{% macro evaluate_model_body(model, prediction_task) -%}
+{% macro evaluate_model_body(model, prediction_task, output_activation) -%}
 print('##### Evaluating the model')
 predicted_labels = []
 true_labels = []
@@ -698,7 +687,7 @@ for inputs, labels in test_loader:
     outputs = model(inputs, training=False)
     true_labels.extend(labels.numpy())
     {% if prediction_task == "binary" -%}
-    predicted = (outputs.numpy() > 0.5).astype(int)
+    predicted = (outputs.numpy() > {{ binary_threshold(model.configuration, output_activation) }}).astype(int)
     {%- elif prediction_task == "multi_class" -%}
     predicted = tf.argmax(outputs, axis=-1).numpy()
     if labels.shape.rank > 1 and labels.shape[-1] == 1:
@@ -722,6 +711,11 @@ metrics = {{ model.configuration.metrics }}
 report = classification_report(true_labels, predicted_labels,
                                output_dict=True)
 for metric in metrics:
+{%- if "accuracy" in model.configuration.metrics %}
+    if metric == "accuracy":  # one value for the whole report, not one per class
+        print(f"Accuracy: {report['accuracy']}")
+        continue
+{%- endif %}
     {%- if prediction_task == "binary" %}
     print(f"{metric.capitalize()}:", report['1'][metric])
     {%- elif prediction_task == 'multi_class' %}

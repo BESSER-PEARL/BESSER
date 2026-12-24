@@ -7,7 +7,7 @@ the customise (Phase 2) loop to execute.
 Model selection:
     The call prefers the provider's cheap planning sibling
     (``llm_client.planning_model`` — Haiku for Anthropic keys,
-    gpt-4o-mini for OpenAI keys, overridable via the
+    gpt-6-luna for OpenAI keys, overridable via the
     ``BESSER_LLM_PLANNING_MODEL`` env var, ``primary`` to disable). If
     the cheap model is unavailable on the user's gateway the call is
     retried once on the primary model, so cheap routing can never fail
@@ -45,8 +45,11 @@ import logging
 import re
 from typing import Any, Callable
 
+from besser.spec_driven_agent.agent.compaction import fitted_output
 from besser.spec_driven_agent.planning.action_inventory import ActionEndpoint, format_action_inventory
 from besser.spec_driven_agent.model_serializer import ordered_literals, serialize_domain_model
+from besser.spec_driven_agent.planning.target import Target
+from besser.llm import clean_json_response, extract_json, parse_json_safely
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +60,8 @@ _MAX_INVENTORY_CHARS = 8_000
 _MAX_MODEL_JSON_CHARS = 12_000
 _MAX_ACTION_INVENTORY_CHARS = 8_000
 _MAX_TASKS = 16
+# The planner labels each task; only "change" fits a scaffold whose stack is fixed.
+_TASK_KINDS = ("change", "removes_scaffold", "switches_framework")
 
 
 # Forced-tool schema for the planning reply. Structured-by-construction
@@ -75,7 +80,24 @@ _SUBMIT_TASKS_TOOL = {
         "properties": {
             "tasks": {
                 "type": "array",
-                "items": {"type": "string"},
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "task": {"type": "string"},
+                        "kind": {
+                            "type": "string",
+                            "enum": list(_TASK_KINDS),
+                            "description": (
+                                "change: work on top of the scaffold. removes_scaffold: "
+                                "deletes or replaces generated code wholesale, never "
+                                "adding or wiring new work, even a new frontend. "
+                                "switches_framework: "
+                                "moves the app to another framework than the scaffold's."
+                            ),
+                        },
+                    },
+                    "required": ["task", "kind"],
+                },
                 "maxItems": _MAX_TASKS,
                 "description": (
                     "One-line imperative tasks, each anchored to a "
@@ -100,6 +122,9 @@ def analyze_gaps_via_llm(
     modify_mode: bool = False,
     workspace_files: list[str] | None = None,
     action_endpoints: list[ActionEndpoint] | None = None,
+    target: Target | None = None,
+    assistant_notes: str = "",
+    can_call: Callable[[], bool] | None = None,
 ) -> list[str] | None:
     """Return a focused task list for Phase 2.
 
@@ -133,6 +158,12 @@ def analyze_gaps_via_llm(
         action_endpoints: Source-derived operation routes and their handler
             locations. Presence in the domain model is not an implementation;
             this inventory identifies the actual executable extension points.
+        target: What the run builds (``planning/target.py``): named to the
+            planner, and, when it is not a web app, in the from-scratch task.
+        assistant_notes: The modeling agent's notes that came with the request:
+            shown apart from it, as context and never as the user's words.
+        can_call: The run's stop and spend gate, asked before every paid
+            planner call; ``None`` sends them all.
 
     Returns:
         ``None`` on failure, ``[]`` when no work is needed, otherwise
@@ -167,6 +198,14 @@ def analyze_gaps_via_llm(
                 "write). Every entity, attribute, type, and relationship in "
                 "your code must match the model."
             ]
+        elif target is not None and not target.is_web_app and target.description:
+            fallback = [
+                f"No BESSER generator was used. Build the {target.description} "
+                "from scratch, in the stack the user asked for, using the domain "
+                "model as your specification. "
+                "Every entity, attribute, type, and relationship in your code "
+                "must match the model."
+            ]
         else:
             fallback = [
                 "No BESSER generator was used. Build the entire application "
@@ -195,13 +234,14 @@ def analyze_gaps_via_llm(
         action_inventory=(format_action_inventory(action_endpoints)
                           if action_endpoints is not None
                           else "Action handlers were not inventoried; inspect their implementations."),
+        target_line=_target_line(target),
+        assistant_notes=assistant_notes,
     )
 
-    tasks = _call_planner(llm_client, user_prompt)
+    tasks = _call_planner(llm_client, user_prompt, can_call)
     if tasks is None:
         return None
-    cleaned = _dedupe([t.strip() for t in tasks if isinstance(t, str) and t.strip()])[:_MAX_TASKS]
-    cleaned = _sanitize_tasks(cleaned, generator_used)
+    cleaned = _dedupe(_drop_scaffold_conflicts(tasks))[:_MAX_TASKS]
     cleaned = _drop_present_enumerations(cleaned, domain_model)
     cleaned = _drop_present_attributes(cleaned, domain_model)
     cleaned = _note_present_regex_validations(cleaned, domain_model)
@@ -209,12 +249,22 @@ def analyze_gaps_via_llm(
     cleaned = _note_dependent_rule_placement(cleaned, domain_model)
     cleaned = _note_model_only_tasks(cleaned, workspace_files or [])
     cleaned = _note_present_relationships(cleaned, domain_model)
-    cleaned = _dedupe(_note_action_placement(cleaned, action_endpoints or []))
+    # Only a handler still to implement: an implemented one is not where the task's work is.
+    stubs = [endpoint for endpoint in action_endpoints or [] if endpoint.stub_reason]
+    cleaned = _dedupe(_note_action_placement(cleaned, stubs))
     # Harness-owned, prepended: a spec-vs-model gap the planner may miss or
     # (worse) judge "nothing to do" — this must survive even an empty list,
     # since [] can short-circuit Phase 2 entirely (see the module docstring).
     cleaned = _dedupe(_note_derived_enum_initial_state(domain_model, instructions) + cleaned)
-    cleaned = _dedupe(_note_rejected_constraints(domain_model, cleaned) + cleaned)
+    # A rejected OCL constraint is not added here: the orchestrator seeds one
+    # recovery item per rejected constraint (_deterministic_gap_tasks), the one
+    # the requirements judge can close. A second copy here was a duplicate.
+    if tasks and not cleaned:
+        # Only the planner may say "the scaffold covers it": a list the
+        # sanitizers emptied means no usable checklist, not "skip Phase 2".
+        logger.warning("Gap analyzer: the sanitizers dropped all %d planner task(s); no checklist",
+                       len(tasks))
+        return None
     _emit_phase_details(on_phase_details, cleaned)
     return cleaned
 
@@ -294,13 +344,15 @@ def _note_action_placement(tasks: list[str], endpoints: list[ActionEndpoint]) ->
     every action endpoint returning 501. Annotate explicit action references
     without discarding requirements or guessing that an ORM method is
     connected. Harness-owned action tasks enforce omissions independently of
-    this hint.
+    this hint. A task that only mentions the action (a Cancel button) is
+    annotated too, since it needs the route; ``merge_action_tasks`` folds a
+    task into the handler's own item only when it names the handler.
     """
     noted = []
     for task in tasks:
         matches = [item for item in endpoints if re.search(
             rf"\b{_class_name_pattern(item.action)}\b", task, re.IGNORECASE,
-        )]
+        ) or re.search(rf"\b{re.escape(item.function)}\b", task)]
         if matches:
             locations = "; ".join(
                 f"{item.http_method} {item.route} is served by {item.path} "
@@ -314,22 +366,6 @@ def _note_action_placement(tasks: list[str], endpoints: list[ActionEndpoint]) ->
             )
         noted.append(task)
     return noted
-
-
-# Scaffold families for the task sanitizer (mirrors the orchestrator's
-# framework-switch enforcement).
-_GAP_SCAFFOLD_RIVALS = {
-    "generate_fastapi_backend": ("flask", "django"),
-    "generate_web_app": ("flask", "django"),
-    "generate_rest_api": ("flask", "django"),
-    "generate_django": ("flask", "fastapi"),
-}
-
-_DELETE_SCAFFOLD_RE = re.compile(
-    r"\b(delete|remove|drop|uninstall|replace)\b.{0,60}\b(scaffold|"
-    r"generated|frontend|react|output|backend framework)\b",
-    re.IGNORECASE,
-)
 
 
 def _task_key(text: str) -> str:
@@ -356,45 +392,57 @@ def _dedupe(tasks: list) -> list:
     return kept
 
 
-def _sanitize_tasks(tasks: list, generator_used: str | None) -> list:
-    """Drop checklist items that would demolish the scaffold.
+def _drop_scaffold_conflicts(tasks: list) -> list[str]:
+    """The task texts, without the ones the planner labelled as fighting the scaffold.
 
     A planner can propose e.g. 'delete react frontend scaffold' and 'install
-    Flask' — a checklist that would fight the Phase-2 HARD CONSTRAINTS and
-    the framework-switch blocker for the whole run. The prompt forbids it;
-    this filter guarantees it. Phase 2 keeps the scaffold's stack even when
-    the user named another, so a rival-framework task is dropped either way.
+    Flask': a checklist that would fight the Phase-2 HARD CONSTRAINTS and the
+    framework-switch blocker for the whole run. The prompt forbids it and the
+    planner labels every task (``_TASK_KINDS``), so its own label drops it;
+    "Add a Delete button to each row" is a change. The text fallbacks ask for
+    the same objects; a task with no usable label is kept, with a warning.
     """
-    rivals = _GAP_SCAFFOLD_RIVALS.get(generator_used or "", ())
-    kept: list = []
-    for task in tasks:
-        low = task.lower()
-        if _DELETE_SCAFFOLD_RE.search(task):
-            logger.info("Gap sanitizer dropped scaffold-demolition task: %r", task[:100])
+    kept: list[str] = []
+    unlabelled = 0
+    for item in tasks:
+        if isinstance(item, dict):
+            text = str(item.get("task") or "").strip()
+            kind = str(item.get("kind") or "").strip().lower().replace("-", "_").replace(" ", "_")
+        else:
+            text, kind = (item.strip() if isinstance(item, str) else ""), ""
+        if not text:
             continue
-        rival_hit = next((r for r in rivals if r in low), None)
-        if rival_hit:
-            logger.info(
-                "Gap sanitizer dropped rival-framework (%s) task: %r",
-                rival_hit, task[:100],
-            )
+        if kind in ("removes_scaffold", "switches_framework"):
+            logger.warning("Gap analyzer dropped a task the planner labelled %s: %r", kind, text[:100])
             continue
-        kept.append(task)
+        if kind != "change":
+            unlabelled += 1
+        kept.append(text)
+    if unlabelled:
+        logger.warning("Gap analyzer: %d task(s) came back without a valid kind; kept unchecked", unlabelled)
     return kept
 
 
 # An add/create/define verb within three tokens of "enum": proposes the
 # enumeration itself, as opposed to using one ("add a cancel endpoint that
-# moves BookingCommercialStatus ...").
+# moves BookingCommercialStatus ..."). A UI or API word next to "enum" makes
+# the enumeration a means, not the object ("add a status enum dropdown",
+# "create a filter by enum value"), so the task is real work.
+_ENUM_USE_WORDS = (
+    r"(?:drop-?downs?|selects?|selectors?|pickers?|filters?|fields?|values?|columns?|badges?|chips?|"
+    r"inputs?|options?|radios?|labels?|params?|parameters?|query|forms?|endpoints?)\b"
+)
 _ADD_ENUM_RE = re.compile(
-    r"\b(?:add|create|introduce|define|declare)\b(?:\s+\S+){0,3}?\s+enum",
+    rf"\b(?:add|create|introduce|define|declare)\b(?:\s+(?!{_ENUM_USE_WORDS})\S+){{0,3}}?"
+    rf"\s+enum\w*\b(?!\s+{_ENUM_USE_WORDS})",
     re.IGNORECASE,
 )
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def _drop_present_enumerations(tasks: list, domain_model) -> list:
-    """Drop add-enumeration tasks whose literal set the model already has.
+    """Annotate add-enumeration tasks whose literal set the model already has;
+    the task may ask for more, so it is never dropped.
 
     A planner may propose adding 'commercialStatus' with AWAITING_PAYMENT/
     CONFIRMED/CANCELLED while the model already carries an enumeration with
@@ -420,10 +468,10 @@ def _drop_present_enumerations(tasks: list, domain_model) -> list:
                 None,
             )
             if match:
-                logger.info(
-                    "Gap sanitizer dropped enumeration already in the model as %s: %r",
-                    match, task[:100],
-                )
+                logger.info("Gap sanitizer annotated enumeration already in the model as %s: %r",
+                            match, task[:100])
+                kept.append(f"{task.rstrip()} (NOTE: the model already has this enumeration as "
+                            f"{match}; use it, do not add another.)")
                 continue
         kept.append(task)
     return kept
@@ -437,18 +485,6 @@ def _drop_present_enumerations(tasks: list, domain_model) -> list:
 _ADD_VERB_RE = re.compile(r"\b(?:add|create|introduce|define|declare)\b", re.IGNORECASE)
 _ATTR_KEYWORD_RE = re.compile(r"\battributes?\b", re.IGNORECASE)
 _QUOTED_IDENT_RE = re.compile(r"['\"`]([A-Za-z_][A-Za-z0-9_]*)['\"`]")
-
-# Naming the attribute is not the same as asking for the BEHAVIOUR behind it:
-# "add a computed 'commercialStatus' attribute ... transitioning from
-# 'awaiting payment' to 'confirmed' when the bill is settled" names an
-# existing attribute, but the transition LOGIC the model does not encode is
-# the real ask. This downgrades a drop to an annotation so the requirement
-# itself is never lost.
-_ATTR_BEHAVIOR_RE = re.compile(
-    r"\b(?:derive[ds]?\s+from|computed?\s+from|transition\w*|based\s+on|"
-    r"calculat\w+|whenever|logic)\b",
-    re.IGNORECASE,
-)
 _TYPE_SYNONYMS = {"boolean": "bool", "string": "str", "text": "str", "integer": "int"}
 _TYPE_WORD_RE = re.compile(
     r"\b(float|double|int|integer|str|string|text|bool|boolean|date|datetime|time)\b",
@@ -492,55 +528,6 @@ def _mentions_rejected_constraint(task: str, rejected_names: set) -> bool:
     return any(re.search(rf"\b{re.escape(n)}\b", task, re.IGNORECASE) for n in rejected_names)
 
 
-# A model can reject many constraints; the checklist is a scarce resource.
-_MAX_REJECTED_CONSTRAINT_TASKS = 6
-
-
-def _note_rejected_constraints(domain_model, tasks: list) -> list[str]:
-    """Harness-owned tasks for OCL invariants the converter threw away.
-
-    The generator leaves a TODO where it could not enforce a constraint
-    (``pydantic_classes/ocl_utils.py``), which makes the omission visible but
-    does not make it anyone's job; if the planner does not raise it, the rule
-    ships as a comment. Rejected invariants are exactly the rules the
-    deterministic path cannot express, so the agent implements them.
-
-    Only constraints no existing task already names are added, since the
-    planner's own phrasing carries the spec's wording and already gets
-    placement advice. The rejection reason rides along: it usually says
-    which property name did not resolve, and that is the model-vs-spec
-    delta the agent needs in order to write the check against the ends the
-    model actually declares rather than the ones the OCL text assumed.
-    """
-    issues = getattr(domain_model, "conversion_issues", None) or []
-    added: list[str] = []
-    for issue in issues:
-        if not isinstance(issue, dict):
-            continue
-        name = issue.get("name")
-        expression = issue.get("expression") or issue.get("original_text") or ""
-        if not name or not expression:
-            continue
-        if any(_mentions_rejected_constraint(t, {str(name)}) for t in tasks):
-            continue
-        context = issue.get("context") or ""
-        reason = (issue.get("reason") or "").removeprefix("Warning: ")
-        reason = reason.replace(f" in '{expression}'", "", 1).strip()
-        where = f"that create or update {context}" if context else "for this operation"
-        added.append(
-            f"Enforce the '{name}' rule, which the model records but no generated code "
-            f"checks: {expression}. The OCL converter rejected it"
-            + (f" ({reason})" if reason else "")
-            + f", so pydantic_classes.py carries only a TODO for it. Implement the check "
-            f"in the router handlers {where}, after loading the related rows via the "
-            f"database session, and write it against the relationship names the model "
-            f"actually declares - the ones in the OCL text above may not exist."
-        )
-        if len(added) >= _MAX_REJECTED_CONSTRAINT_TASKS:
-            break
-    return added
-
-
 def _mentioned_classes(sentence: str, classes: list) -> list:
     """Model classes named in ``sentence``, tolerating a Create, Update,
     Read or Response schema suffix (``BookingCreate`` still names
@@ -554,8 +541,9 @@ def _mentioned_classes(sentence: str, classes: list) -> list:
 
 
 def _drop_present_attributes(tasks: list, domain_model) -> list:
-    """Drop (or, when behaviour is also being asked for, annotate) an
-    add-attribute task whose (class, attribute) pair the model already has.
+    """Annotate an add-attribute task whose (class, attribute) pair the model
+    already has. The task may also ask for behaviour, a rule or screen work on
+    the attribute, so it is never dropped.
 
     Example: "Add a 'extraCharges' attribute to the ReservedRoom class" when
     ReservedRoom already declares extraCharges and the generated ORM and
@@ -565,10 +553,7 @@ def _drop_present_attributes(tasks: list, domain_model) -> list:
     the NAMED class's OWN attributes: not a same-named attribute on an
     unrelated class, not a class the sentence never mentions. A type word
     (float/int/bool/...) that contradicts the model's actual type blocks the
-    match entirely - that names a real gap, not a duplicate. Only a task
-    that is PURELY a declaration is dropped; one that also asks for derived
-    behaviour (see ``_ATTR_BEHAVIOR_RE``) is annotated instead, so the
-    requirement is never silently lost.
+    match entirely - that names a real gap, not a duplicate.
     """
     if domain_model is None:
         return tasks
@@ -585,7 +570,7 @@ def _drop_present_attributes(tasks: list, domain_model) -> list:
                 or _mentions_rejected_constraint(task, rejected):
             noted.append(task)
             continue
-        decision = None  # "drop" | "annotate"
+        present = False
         for sentence in _sentences(task):
             if not (_ADD_VERB_RE.search(sentence) and _ATTR_KEYWORD_RE.search(sentence)):
                 continue
@@ -602,19 +587,16 @@ def _drop_present_attributes(tasks: list, domain_model) -> list:
                     type_name = getattr(getattr(attr_by_lower[quoted[0].lower()], "type", None), "name", None)
                     if type_name and word != str(type_name).lower():
                         continue  # names a type the model disagrees with - a real gap
-                decision = "annotate" if _ATTR_BEHAVIOR_RE.search(sentence) else "drop"
+                present = True
                 break
-            if decision:
+            if present:
                 break
-        if decision == "drop":
-            logger.info("Gap sanitizer dropped already-present attribute task: %r", task[:100])
-            continue
-        if decision == "annotate":
+        if present:
             noted.append(
                 f"{task.rstrip()} (NOTE: the model already declares this "
                 "attribute and the generator already carries it into the generated "
-                "ORM/Pydantic code - focus on the requested BEHAVIOUR, not on "
-                "re-adding the field.)"
+                "ORM/Pydantic code - do not re-add the field; do the rest of this "
+                "task, and drop it as already done if nothing else remains.)"
             )
             logger.info("Gap sanitizer annotated already-present attribute task: %r", task[:100])
             continue
@@ -861,12 +843,45 @@ def _note_derived_enum_initial_state(domain_model, instructions: str) -> list[st
     return tasks
 
 
+def derived_attributes(domain_model) -> list[tuple]:
+    """``(class, attribute)`` of each derived attribute the scaffold leaves at its default
+    (:func:`derived_attribute_tasks`), by class and attribute name."""
+    if domain_model is None:
+        return []
+    enums = {enum.name for enum in domain_model.get_enumerations()}
+    return [(cls, attr) for cls in sorted(domain_model.get_classes(), key=lambda c: c.name)
+            for attr in sorted(cls.attributes, key=lambda a: a.name)
+            if attr.is_derived and not attr.is_id and attr.type.name not in enums]
+
+
+def derived_attribute_tasks(domain_model) -> list[str]:
+    """The one task that names every derived attribute the scaffold does not compute.
+
+    The generators keep a derived attribute at its default (a column with a
+    constant default, sql_alchemy/templates/helpers.py.j2, or a field of an
+    in-memory record); computing it is left to the agent. A derived enumeration
+    is a state the app moves, not a value to compute:
+    ``_note_derived_enum_initial_state`` covers it.
+    """
+    derived = [f"{cls.name}.{attr.name}" for cls, attr in derived_attributes(domain_model)]
+    if not derived:
+        return []
+    many = len(derived) > 1
+    return [
+        f"Compute the model's derived attribute{'s' if many else ''} {', '.join(derived)}: nothing in "
+        f"the scaffold computes {'them, so each' if many else 'it, so it'} keeps its default value. "
+        f"Derive {'each' if many else 'it'} from the data it depends on whenever its record is read, or "
+        "update it in every write that changes that data, and never accept it from the client."
+    ]
+
+
 # File paths named inside a task: a dotted basename, optionally preceded
 # by directory segments. Restricted to extensions the generators actually
 # emit so prose like ``domain_model.get_classes`` or a bare ``Booking.`` is
-# not mistaken for a file.
+# not mistaken for a file. A name after ``*`` is the tail of a glob
+# (``routers/*_methods.py``), not a file.
 _TASK_PATH_RE = re.compile(
-    r"(?<![\w/\\.])((?:[\w.\-]+[/\\])*[\w.\-]+"
+    r"(?<![\w/\\.*])((?:[\w.\-]+[/\\])*[\w.\-]+"
     r"\.(?:py|tsx|ts|jsx|js|css|scss|html|json|ya?ml|md|sql|txt|toml|cfg|ini|sh))"
     r"(?![\w/\\])",
     re.IGNORECASE,
@@ -906,6 +921,16 @@ def _nearest_existing(path: str, workspace_files: list[str]) -> list[str]:
     return [real for _, real in scored[:_MAX_NEAREST]]
 
 
+def _normalize_task_path(path: str) -> str:
+    """``/``-separated, without a leading ``./`` (a dot-directory keeps its dot)."""
+    return re.sub(r"^(?:\./)+", "", path.replace("\\", "/"))
+
+
+def task_paths(text: str) -> list[str]:
+    """The file paths a task's text names, normalised, in order of first mention."""
+    return list(dict.fromkeys(_normalize_task_path(token) for token in _TASK_PATH_RE.findall(text)))
+
+
 def _resolve_task_paths(tasks: list, workspace_files: list) -> list:
     """Repair the file paths a task list names, against the real tree.
 
@@ -927,7 +952,7 @@ def _resolve_task_paths(tasks: list, workspace_files: list) -> list:
     if not workspace_files:
         return tasks
 
-    real = {f.replace("\\", "/").lstrip("./") for f in workspace_files}
+    real = {_normalize_task_path(f) for f in workspace_files}
     by_suffix: dict[str, set] = {}
     for full in real:
         parts = full.split("/")
@@ -939,13 +964,15 @@ def _resolve_task_paths(tasks: list, workspace_files: list) -> list:
         text = task
         missing: list[str] = []
         for token in dict.fromkeys(_TASK_PATH_RE.findall(task)):
-            norm = token.replace("\\", "/").lstrip("./")
+            norm = _normalize_task_path(token)
             if norm in real:
                 continue
             matches = by_suffix.get(norm, set())
             if len(matches) == 1:
                 target = next(iter(matches))
-                text = text.replace(token, target)
+                # Whole tokens only: a plain replace would also rewrite the
+                # tail of a right path that ends in this token.
+                text = re.sub(rf"(?<![\w/\\.]){re.escape(token)}(?![\w/\\])", lambda _: target, text)
                 logger.info(
                     "Gap sanitizer repaired task path %r -> %r", token, target
                 )
@@ -953,15 +980,19 @@ def _resolve_task_paths(tasks: list, workspace_files: list) -> list:
                 missing.append(norm)
         if missing:
             notes = []
+            offered = False
             for path in missing:
                 nearest = _nearest_existing(path, sorted(real))
+                offered = offered or bool(nearest)
                 notes.append(
                     f"{path} does not exist in the workspace"
                     + (f" (nearest existing: {', '.join(nearest)})" if nearest else "")
                 )
+            # Creating comes first: the task may be the one that adds the file.
             text = f"{text.rstrip().rstrip('.')}. NOTE: " + "; ".join(notes) + (
-                ". Do not search for it — edit the nearest existing file, or "
-                "create the file if the task genuinely needs a new one."
+                ". Create a missing file if this task adds it"
+                + ("; otherwise make the change in the nearest existing file named above" if offered else "")
+                + ". Do not search for it."
             )
             logger.info(
                 "Gap sanitizer flagged unresolved path(s) %s in task: %r",
@@ -1076,7 +1107,9 @@ def _relationship_names_by_class(domain_model) -> dict:
             bucket = names.setdefault(cls_name, set())
             if getattr(other, "name", None):
                 bucket.add(other.name.lower())
-            if getattr(assoc, "name", None):
+            # An association named after this class is not told apart from the
+            # class itself in a sentence; the other class still reaches it by that name.
+            if getattr(assoc, "name", None) and assoc.name.lower() != cls_name.lower():
                 bucket.add(assoc.name.lower())
     return names
 
@@ -1127,7 +1160,7 @@ def _note_present_relationships(tasks: list, domain_model) -> list:
                     continue
                 low = sentence.lower()
                 match = next(
-                    (rel for rel in idents if re.search(rf"\b{re.escape(rel)}\b", low)), None,
+                    (rel for rel in sorted(idents) if re.search(rf"\b{re.escape(rel)}\b", low)), None,
                 )
                 if match:
                     hit = (cls.name, match)
@@ -1152,29 +1185,41 @@ def _note_present_relationships(tasks: list, domain_model) -> list:
     return noted
 
 
-def _call_planner(llm_client, user_prompt: str) -> list | None:
+def _call_planner(llm_client, user_prompt: str,
+                  can_call: Callable[[], bool] | None = None) -> list | None:
     """Run the planning call: cheap model first, primary on error, one
     repair retry on an unparseable reply. Returns the raw task list or
-    ``None`` on failure."""
+    ``None`` on failure, or once ``can_call`` refuses a call."""
     structured = _chat_supports_kwargs(llm_client, "force_tool", "model_override")
     planning_model = getattr(llm_client, "planning_model", None) if structured else None
 
+    def _refused(call: str) -> bool:
+        if can_call is None or can_call():
+            return False
+        logger.warning("Gap analyzer: %s not sent (stopped or budget exhausted); no checklist", call)
+        return True
+
     def _chat(prompt: str, model_override: str | None):
         messages = [{"role": "user", "content": prompt}]
-        if structured:
-            return llm_client.chat(
-                system=_SYSTEM_PROMPT,
-                messages=messages,
-                tools=[_SUBMIT_TASKS_TOOL],
-                force_tool="submit_tasks",
-                model_override=model_override,
-            )
-        return llm_client.chat(system=_SYSTEM_PROMPT, messages=messages, tools=[])
+        tools = [_SUBMIT_TASKS_TOOL] if structured else []
+        # Raises ContextBudgetExceeded, unsent, when a known served window cannot hold it.
+        with fitted_output(llm_client, _SYSTEM_PROMPT, tools, messages, model_override):
+            if structured:
+                return llm_client.chat(
+                    system=_SYSTEM_PROMPT,
+                    messages=messages,
+                    tools=tools,
+                    force_tool="submit_tasks",
+                    model_override=model_override,
+                )
+            return llm_client.chat(system=_SYSTEM_PROMPT, messages=messages, tools=tools)
 
     response = None
+    if _refused("the planning call"):
+        return None
     try:
         response = _chat(user_prompt, planning_model)
-    except Exception:
+    except Exception as first_error:
         if planning_model:
             # The cheap sibling may not exist on this gateway — retry
             # once on the primary model before giving up.
@@ -1182,13 +1227,15 @@ def _call_planner(llm_client, user_prompt: str) -> list | None:
                 "Gap analyzer: planning model %r failed; retrying on primary",
                 planning_model,
             )
+            if _refused("the primary fallback"):
+                return None
             try:
                 response = _chat(user_prompt, None)
-            except Exception:
-                logger.warning("Gap analyzer LLM call failed; no checklist")
+            except Exception as error:
+                logger.warning("Gap analyzer LLM call failed; no checklist: %s", error)
                 return None
         else:
-            logger.warning("Gap analyzer LLM call failed; no checklist")
+            logger.warning("Gap analyzer LLM call failed; no checklist: %s", first_error)
             return None
 
     tasks = _extract_tasks(response)
@@ -1199,9 +1246,11 @@ def _call_planner(llm_client, user_prompt: str) -> list | None:
     repair_prompt = (
         f"{user_prompt}\n\n"
         "Your previous reply could not be parsed. Reply with ONLY a JSON "
-        "array of task strings (or call the submit_tasks tool). No prose, "
-        "no markdown."
+        'array of {"task": ..., "kind": ...} objects (or call the submit_tasks '
+        "tool). No prose, no markdown."
     )
+    if _refused("the repair retry"):
+        return None
     try:
         response = _chat(repair_prompt, planning_model)
         tasks = _extract_tasks(response)
@@ -1210,12 +1259,18 @@ def _call_planner(llm_client, user_prompt: str) -> list | None:
         tasks = None
     if tasks is not None:
         return tasks
+    if not structured:
+        # The repair retry already was a plain call; a third would be identical.
+        logger.warning("Gap analyzer unparseable after repair retry; no checklist")
+        return None
 
     # Final fallback, NO tools: some OpenAI-compatible gateways (ollama
     # for certain models, e.g. devstral) reject a FORCED tool_choice with
     # an error even though ordinary tool calling works, which would drop
     # the checklist (and with it the end_turn gate). A plain call asking for
     # a bare JSON array sidesteps the gateway quirk entirely.
+    if _refused("the plain fallback"):
+        return None
     try:
         response = llm_client.chat(
             system=_SYSTEM_PROMPT,
@@ -1341,8 +1396,12 @@ _SYSTEM_PROMPT = (
     "deleting the scaffold, or removing the generated frontend. Every task "
     "EXTENDS the existing stack, even when the user named a different "
     "framework or language: implement the requested behavior in the "
-    "scaffold's stack.\n"
+    "scaffold's stack. Label each task's kind honestly: a task labelled "
+    "removes_scaffold or switches_framework is dropped.\n"
     "  * Skip anything the generator already provided correctly.\n"
+    "  * Never target the generated API client (src/api/generated/): "
+    "regeneration writes it and the write tools refuse it. A route it lacks "
+    "is called with its apiRequest from a page or another module.\n"
     "  * Use the ACTION IMPLEMENTATION INVENTORY to locate actual operation "
     "handlers. A modeled method may still be an HTTP 501 placeholder. Put "
     "action work in its real handler (or wire the handler to a service), not "
@@ -1354,9 +1413,8 @@ _SYSTEM_PROMPT = (
     "model's structure, basic CRUD endpoints/screens, and any explicit method "
     "bodies supplied in the model. "
     "If, and only if, the user's own words asked for one of the following, "
-    "check whether it is missing from the scaffold — emit concrete tasks for "
-    "missing behavior and do NOT "
-    "return an empty array: authentication, login/registration, "
+    "check whether it is missing from the scaffold and emit a concrete task "
+    "for each missing one: authentication, login/registration, "
     "JWT/session/token handling, authorization, roles/permissions, security, "
     "payments, email, file upload, custom business logic, custom UI "
     "styling/theming/colours, third-party integrations. Never propose one "
@@ -1373,12 +1431,28 @@ _SYSTEM_PROMPT = (
     "them.\n"
     "  * Return an EMPTY array ONLY when the scaffold genuinely and fully "
     "covers the request — i.e. a plain CRUD API/UI over exactly the model "
-    "with no extra features requested. When in doubt, emit tasks.\n"
+    "with no extra features requested. An empty array skips the coding "
+    "pass, so if you cannot tell whether the scaffold already does "
+    "something the request names, add a task for it.\n"
     f"  * Hard cap: {_MAX_TASKS} tasks. Prioritise correctness over completeness.\n\n"
     "Call the submit_tasks tool with your final list. If tool calling is "
-    "unavailable, return ONLY a JSON array of task strings — no prose, no "
-    "markdown."
+    "unavailable, return ONLY a JSON array of {\"task\": ..., \"kind\": ...} "
+    "objects (kind: change, removes_scaffold or switches_framework) — no prose, "
+    "no markdown."
 )
+
+
+def _target_line(target: Target | None) -> str:
+    """What the user wants built, for the planner; empty when the target is unknown."""
+    if target is None or not target.description:
+        return ""
+    if target.is_web_app:
+        # The harness seeds that item itself (orchestrator._deterministic_gap_tasks).
+        return (f"WHAT THE USER WANTS BUILT: {target.description} (a web app used through screens). "
+                "If the inventory has no frontend, the coding agent already has a task to build it with "
+                "a screen per entity: add UI tasks only for what the request names beyond that.\n\n")
+    ui = "used through screens" if target.has_user_interface else "no user interface"
+    return f"WHAT THE USER WANTS BUILT: {target.description} ({ui}).\n\n"
 
 
 def _build_user_prompt(
@@ -1387,12 +1461,20 @@ def _build_user_prompt(
     model_json: str,
     inventory: str,
     action_inventory: str = "",
+    target_line: str = "",
+    assistant_notes: str = "",
 ) -> str:
     # Only derived inventories are clipped; user requirements must not disappear.
     inventory_clipped = _clip(inventory, _MAX_INVENTORY_CHARS, "inventory")
     actions_clipped = _clip(action_inventory, _MAX_ACTION_INVENTORY_CHARS, "action inventory")
+    # Not the user's words: a feature named only here is no task (r9/r11/r12-p61 got auth tasks from them).
+    notes = (f"ASSISTANT'S NOTES (context for how to build what the request names; NOT the user's words "
+             f"and never a source of tasks the request does not name):\n{assistant_notes}\n\n"
+             if assistant_notes else "")
     return (
         f"USER REQUEST:\n{instructions}\n\n"
+        f"{notes}"
+        f"{target_line}"
         f"DETERMINISTIC GENERATOR THAT RAN: {generator_used}\n\n"
         f"DOMAIN MODEL (JSON):\n{model_json}\n\n"
         f"FILE INVENTORY (paths + sizes):\n{inventory_clipped}\n\n"
@@ -1400,8 +1482,8 @@ def _build_user_prompt(
         "Work in two passes.\n\n"
         "PASS 1 — USER REQUEST vs DOMAIN MODEL. Re-read the request and "
         "enumerate every concrete thing it names:\n"
-        "  - operations an entity must support (\"a booking can be "
-        "cancelled\", \"produces a bill\") — one method each, using the "
+        "  - operations an entity must support (\"an order can be "
+        "cancelled\", \"produces an invoice\") — one method each, using the "
         "user's own count and names;\n"
         "  - status or state vocabularies, INCLUDING the exact words used. "
         "Two independent dimensions of status are TWO enumerations, not one "
@@ -1411,14 +1493,14 @@ def _build_user_prompt(
         "\"cannot overlap\", \"must be a valid ...\") — one enforced "
         "constraint each;\n"
         "  - facts that belong to a RELATIONSHIP rather than to either "
-        "entity (\"the price agreed for that room in that booking\") — a "
+        "entity (\"the quantity of that product in that order\") — a "
         "link attribute, which needs its own table or column;\n"
         "  - screens, roles, integrations, styling.\n"
         "For each item, check whether it appears in the DOMAIN MODEL JSON "
         "above. Match on MEANING and on member sets, not on exact names: an "
         "enumeration whose literals are the vocabulary the request describes "
         "IS that element even when its name carries a prefix "
-        "(BookingCommercialStatus for 'commercial status'); the same goes for "
+        "(OrderPaymentStatus for 'payment status'); the same goes for "
         "attributes and methods named with a prefix or different casing. "
         "Every item that does NOT appear is a gap the modelling step "
         "lost: emit a task stating the exact names and values from the "
@@ -1426,8 +1508,9 @@ def _build_user_prompt(
         "PASS 2 — DOMAIN MODEL vs FILE INVENTORY. What the model does carry "
         "but the scaffold did not implement, plus anything the request asks "
         "for that the deterministic generator never emits.\n\n"
-        "Then submit the combined list as a JSON array of short task strings "
-        f"(max {_MAX_TASKS}), Pass-1 gaps FIRST — they are invisible "
+        f"Then submit the combined list as at most {_MAX_TASKS} "
+        '{"task", "kind"} objects (kind: change, removes_scaffold or '
+        "switches_framework), Pass-1 gaps FIRST — they are invisible "
         "everywhere else. Tie every task to either a specific model element "
         "or a specific line of the user's request. Submit an empty array "
         "only if the scaffold "
@@ -1442,6 +1525,22 @@ def _clip(text: str, limit: int, label: str) -> str:
         return text
     head = text[:limit]
     return f"{head}\n…[{label} truncated at {limit} chars]"
+
+
+def _planner_conversion_issue(issue: Any) -> Any:
+    """A rejected-constraint diagnostic without the copies of its own expression.
+
+    The converter sets ``original_text`` to the expression it parsed and quotes
+    that expression again inside ``reason``; the planner needs it once.
+    """
+    if not isinstance(issue, dict) or not issue.get("expression"):
+        return issue
+    expression = issue["expression"]
+    compact = {key: value for key, value in issue.items()
+               if not (key == "original_text" and value == expression)}
+    if isinstance(compact.get("reason"), str):
+        compact["reason"] = compact["reason"].replace(f" in '{expression}'", "", 1)
+    return compact
 
 
 def _safe_serialize_model(domain_model) -> str:
@@ -1467,13 +1566,16 @@ def _safe_serialize_model(domain_model) -> str:
         fallback = {}
         issues = getattr(domain_model, "conversion_issues", None)
         if issues:
-            fallback["conversion_issues"] = issues
+            fallback["conversion_issues"] = [_planner_conversion_issue(i) for i in issues]
         try:
             names = [c.name for c in domain_model.get_classes()]
             fallback["classes"] = [{"name": n} for n in names]
         except Exception:
             pass
         return json.dumps(fallback, default=str)
+
+    if data.get("conversion_issues"):
+        data = {**data, "conversion_issues": [_planner_conversion_issue(i) for i in data["conversion_issues"]]}
 
     def _dump(payload: Any) -> str:
         return json.dumps(payload, default=str, separators=(",", ":"))
@@ -1554,36 +1656,18 @@ def _extract_text(response: dict[str, Any]) -> str:
 
 
 def _parse_task_array(text: str) -> list | None:
-    """Best-effort parse of a JSON array from a model response.
-
-    Tries the whole (fence-stripped) text as JSON first, then falls
-    back to extracting the first ``[...]`` block for replies with
-    surrounding prose.
-    """
-    if not text:
+    """The task list in a model response (fenced, bare or in prose): a JSON
+    array, or the ``submit_tasks`` schema's own ``{"tasks": [...]}``, which a
+    gateway that ignores tool_choice may send as text."""
+    tasks = extract_json(text, list)
+    if tasks is not None:
+        return tasks
+    wrapped = extract_json(text, dict)
+    tasks = wrapped.get("tasks") if wrapped else None
+    if not isinstance(tasks, list):
         return None
-    cleaned = text
-    if cleaned.startswith("```"):
-        cleaned = cleaned.split("\n", 1)[1] if "\n" in cleaned else cleaned[3:]
-        if cleaned.endswith("```"):
-            cleaned = cleaned[:-3]
-    cleaned = cleaned.strip()
-
-    # Whole-text parse first — immune to brackets inside task strings.
-    try:
-        parsed = json.loads(cleaned)
-        if isinstance(parsed, list):
-            return parsed
-    except json.JSONDecodeError:
-        pass
-
-    start = cleaned.find("[")
-    end = cleaned.rfind("]")
-    if start == -1 or end == -1 or end <= start:
+    # Like a bare [], an empty list means "scaffold sufficient" only when it
+    # is the whole reply, never an example quoted in prose.
+    if not tasks and parse_json_safely(clean_json_response(text)) != wrapped:
         return None
-    candidate = cleaned[start : end + 1]
-    try:
-        parsed = json.loads(candidate)
-    except json.JSONDecodeError:
-        return None
-    return parsed if isinstance(parsed, list) else None
+    return tasks

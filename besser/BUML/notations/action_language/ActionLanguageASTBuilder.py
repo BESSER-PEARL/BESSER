@@ -1,10 +1,12 @@
 # Generated from D:/Projects/BESSER/besser/BUML/notations/action_language/BESSERActionLanguage.g4 by ANTLR 4.13.2
+import re
+
 from antlr4 import *
 # from win32comext.mapi.mapi import FORCE_SAVE
 
 
 from .BESSERActionLanguageLexer import BESSERActionLanguageLexer
-from .helpers import functions_for_sequence_type, base_classes, UnknownClassifier
+from .helpers import BALSyntaxError, SyntaxErrorListener, functions_for_sequence_type, base_classes, UnknownClassifier
 from ...metamodel.action_language.action_language import FunctionDefinition, Parameter, While, DoWhile, For, Iterator, \
     Statement, Block, Condition, AnyType, SequenceType, RealType, StringType, IntType, BoolType, Assignment, Ternary, \
     Or, And, Equal, LessEq, InstanceOf, Plus, Remain, Mult, Not, UnaryMinus, Cast, NullCoalessing, ArrayAccess, \
@@ -21,15 +23,23 @@ else:
 
 
 def parse_bal(domain_model: DomainModel, the_class: Class, code:str):
+    """The definition of the method of ``the_class`` that ``code`` writes; BALSyntaxError when it is no valid BAL."""
     if "." in __name__:
         from .BESSERActionLanguageParser import BESSERActionLanguageParser
     else:
         from BESSERActionLanguageParser import BESSERActionLanguageParser
     lexer = BESSERActionLanguageLexer(InputStream(code))
-    stream = CommonTokenStream(lexer)
-    parser = BESSERActionLanguageParser(stream)
+    parser = BESSERActionLanguageParser(CommonTokenStream(lexer))
+    listener = SyntaxErrorListener()
+    for recognizer in (lexer, parser):
+        recognizer.removeErrorListeners()
+        recognizer.addErrorListener(listener)
 
-    tree = parser.function_definition()
+    tree = parser.method_code().function_definition()
+    if listener.error is not None:
+        name = tree.name.text if tree is not None and tree.name is not None else "(unnamed)"
+        method = name if the_class is None else f"{the_class.name}.{name}"
+        raise BALSyntaxError(f"Method {method} has errors in its code:\n{listener.error}")
 
     visitor = BESSERActionLanguageVisitor(domain_model, the_class)
     return visitor.visit(tree)
@@ -62,7 +72,7 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
         definition = FunctionDefinition(
             ctx.name.text,
             parameters,
-            self.visit(ctx.return_type),
+            self.visit(ctx.return_type) if ctx.return_type is not None else Nothing(),
             self.visit(ctx.body)
         )
 
@@ -115,21 +125,21 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
 
     # Visit a parse tree produced by BESSERActionLanguageParser#for.
     def visitFor(self, ctx:BESSERActionLanguageParser.ForContext):
-        iterators:set[Iterator] = set()
-        for it in ctx.iterators:
-            iterators.add(self.visit(it))
+        iterators = [self.visit(it) for it in ctx.iterators]
         return For(iterators, self.visit(ctx.body))
 
 
     # Visit a parse tree produced by BESSERActionLanguageParser#iterator.
     def visitIterator(self, ctx:BESSERActionLanguageParser.IteratorContext):
-        self.__do_assign = True
-        var_name = self.visit(ctx.var_name)
-        self.__do_assign = False
         sequence = self.visit(ctx.sequence)
+        # a new variable, also when an earlier loop used the name
+        var_name = ImplicitDecl(ctx.var_name.name.text, None, None)
+        self.__symbols[var_name.name] = var_name
         if isinstance(self.__current_type, SequenceType):
             var_name.declared_type = self.__current_type.elementsType
             var_name.multiplicity = Multiplicity(True, False)
+        else:
+            var_name.declared_type = AnyType()
         self.__current_type = None
         return Iterator(var_name, sequence)
 
@@ -144,6 +154,8 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
         children: list[Statement] = list()
         for elem in ctx.stmts:
             children.append(self.visit(elem))
+        if ctx.last is not None:
+            children.append(self.visit(ctx.last))
         self.__current_type = None
         return Block(children)
 
@@ -333,8 +345,9 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
     def visitInstanceof(self, ctx:BESSERActionLanguageParser.InstanceofContext):
         if ctx.instance is None or ctx.the_type is None:
             return self.visitChildren(ctx)
+        instance = self.visit(ctx.instance)
         self.__current_type = BoolType()
-        return InstanceOf(self.visit(ctx.instance), self.visit(ctx.the_type))
+        return InstanceOf(instance, self.visit(ctx.the_type))
 
 
     # Visit a parse tree produced by BESSERActionLanguageParser#arithmetic.
@@ -353,17 +366,15 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
         match ctx.op.text:
             case '+':
                 if isinstance(left_type, StringType) or isinstance(right_type, StringType):
-                    self.__current_type = StringType
+                    self.__current_type = StringType()
                     return Concatenation(left, right)
                 elif isinstance(left_type, RealType):
-                    self.__current_type = RealType
+                    self.__current_type = RealType()
                 return Plus(left, right)
 
             case '-':
-                if isinstance(left_type, StringType) or isinstance(right_type, StringType):
-                    return None
-                elif isinstance(left_type, RealType):
-                    self.__current_type = RealType
+                if isinstance(left_type, RealType):
+                    self.__current_type = RealType()
                 return Minus(left, right)
 
 
@@ -375,22 +386,14 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
         left_type = self.__current_type
         right = self.visit(ctx.right)
         if isinstance(left_type, RealType):
-            self.__current_type = RealType
+            self.__current_type = RealType()
         match ctx.op.text:
             case '*':
                 return Mult(left, right)
             case '/':
                 return Div(left, right)
-
-
-    # Visit a parse tree produced by BESSERActionLanguageParser#remain.
-    def visitRemain(self, ctx:BESSERActionLanguageParser.RemainContext):
-        if ctx.left is None or ctx.right is None:
-            return self.visitChildren(ctx)
-        left = self.visit(ctx.left)
-        right = self.visit(ctx.right)
-        self.__current_type = IntType()
-        return Remain(left, right)
+            case '%':
+                return Remain(left, right)
 
 
     # Visit a parse tree produced by BESSERActionLanguageParser#primary.
@@ -465,6 +468,7 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
         elif isinstance(self.__current_type, SequenceType):
             fns = functions_for_sequence_type(self.__current_type)
             fn_type = fns.get(ctx.name.text)
+            self.__current_type = fn_type.return_type if fn_type is not None else None
             return StandardLibCall(receiver, ctx.name.text, fn_type, args)
         else:
             return StandardLibCall(receiver, ctx.name.text, FunctionType(None, AnyType()), args)
@@ -493,7 +497,8 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
             elif prop_type.name in base_classes:
                 the_type = base_classes[prop_type.name]
 
-            if prop.multiplicity.max > 1:
+            # an attribute is stored as one value, whatever its multiplicity
+            if isinstance(prop_type, Class) and prop.multiplicity.max > 1:
                 the_type = SequenceType(the_type)
             self.__current_type = the_type
         else:
@@ -530,7 +535,8 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
             elif prop_type.name in base_classes:
                 the_type = base_classes[prop_type.name]
 
-            if prop.multiplicity.max > 1:
+            # an attribute is stored as one value, whatever its multiplicity
+            if isinstance(prop_type, Class) and prop.multiplicity.max > 1:
                 the_type = SequenceType(the_type)
             self.__current_type = the_type
         else:
@@ -575,6 +581,7 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
         elif isinstance(self.__current_type, SequenceType):
             fns = functions_for_sequence_type(self.__current_type)
             fn_type = fns.get(ctx.name.text)
+            self.__current_type = fn_type.return_type if fn_type is not None else None
             return StandardLibCall(receiver, ctx.name.text, fn_type, args)
         else:
             return StandardLibCall(receiver, ctx.name.text, FunctionType(None, AnyType()), args)
@@ -606,10 +613,9 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
                 return ProcedureCall(f, args)
             else:
                 self.__current_type = AnyType()
-                return ProcedureCall(None, args)
+                return ProcedureCall(Reference(decl, symbol=ctx.name.text), args)
         self.__current_type = AnyType()
-        f = FunctionDefinition(decl.name)
-        return ProcedureCall(f, args)
+        return ProcedureCall(Reference(None, symbol=ctx.name.text), args)
 
 
     # Visit a parse tree produced by BESSERActionLanguageParser#this.
@@ -647,7 +653,7 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
     # Visit a parse tree produced by BESSERActionLanguageParser#string_literal.
     def visitString_literal(self, ctx:BESSERActionLanguageParser.String_literalContext):
         self.__current_type = StringType()
-        return StringLiteral(ctx.value.text[1:-1])
+        return StringLiteral(re.sub(r"\\(.)", r"\1", ctx.value.text[1:-1]))
 
 
     # Visit a parse tree produced by BESSERActionLanguageParser#bool_literal.
@@ -692,8 +698,10 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
 
     # Visit a parse tree produced by BESSERActionLanguageParser#range_literal.
     def visitRange_literal(self, ctx:BESSERActionLanguageParser.Range_literalContext):
+        first = self.visit(ctx.first)
+        last = self.visit(ctx.last)
         self.__current_type = SequenceType(IntType())
-        return RangeLiteral(self.visit(ctx.first), self.visit(ctx.last))
+        return RangeLiteral(first, last)
 
 
     # Visit a parse tree produced by BESSERActionLanguageParser#symbol.

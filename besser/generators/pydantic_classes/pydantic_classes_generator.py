@@ -1,21 +1,30 @@
 import logging
 import os
-import re
-import unicodedata
-from jinja2 import Environment, FileSystemLoader
 from besser.BUML.metamodel.structural import DomainModel, AssociationClass
+from besser.generators.association_classes import with_association_class_links
 from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
+from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.pk_types import pk_python_types
+from besser.generators.python_names import attribute_type_names, python_safe_model
 from besser.generators.structural_utils import (
+    ascii_identifier,
     get_deferred_fk_associations,
     get_foreign_keys,
     is_server_owned_attribute,
+    is_shadowed_by_association_end,
 )
-from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
+from besser.generators.pydantic_classes.ocl_utils import (
+    ENFORCED_AT_COMMIT_TEMPLATE, ENFORCED_BY_UNIQUE_COLUMN_TEMPLATE, build_constraints_map,
+    format_enforced_at_commit_comment, rule_attributes, skip_rules_on_server_owned_attributes,
+)
+from besser.generators.template_names import TemplateNames
 from besser.utilities.utils import sort_by_timestamp
+from besser.utilities.generation_trace import traced_environment
 
 logger = logging.getLogger(__name__)
+
+_TEMPORAL_TYPES = ("date", "datetime", "time", "timedelta")
 
 
 class PydanticGenerator(GeneratorInterface):
@@ -31,12 +40,46 @@ class PydanticGenerator(GeneratorInterface):
                                             are enabled. If set to False, only the ID of the linked entity will be used.
                                             The default value is False.
         output_dir (str, optional): The output directory where the generated code will be saved. Defaults to None.
+
+    Attributes:
+        traced_files (dict[str, FileTrace]): After ``generate()``, ``pydantic_classes.py`` with the lines rendered
+            from each class and enumeration that has an ``id``.
     """
-    def __init__(self, model: DomainModel, backend: bool = False, nested_creations: bool = False, output_dir: str = None):
+    regenerable = True
+
+    def __init__(self, model: DomainModel, backend: bool = False, nested_creations: bool = False, output_dir: str = None,
+                 rules_checked_at_commit: bool = False):
         super().__init__(model, output_dir)
-        self.domain_model = model
         self.backend = backend
+        # Set by BackendGenerator, whose database.py checks the rules collect_invariants translates.
+        self.rules_checked_at_commit = rules_checked_at_commit
         self.nested_creations = nested_creations
+
+    def _note_rules_checked_at_commit(self, constraints_map: dict) -> None:
+        """Replace the TODO of each skipped rule the backend's database.py checks before a commit,
+        or a unique column of its tables enforces."""
+        # Imported here: the backend package imports this generator.
+        from besser.generators.backend.ocl_invariants import collect_invariants
+        from besser.generators.sql_alchemy import SQLAlchemyGenerator
+        checked = {inv["name"] for inv in collect_invariants(self.domain_model)}
+        unique = {constraint.name for constraint, _ in SQLAlchemyGenerator(self.domain_model).get_unique_invariants()}
+        for entries in constraints_map.values():
+            for entry in entries:
+                name = entry.get("constraint_name")
+                if entry.get("skipped") and not entry.get("server_owned") and name in checked | unique:
+                    entry["comment_lines"] = format_enforced_at_commit_comment(
+                        name, " ".join(entry["constraint"].expression.split()),
+                        ENFORCED_BY_UNIQUE_COLUMN_TEMPLATE if name in unique else ENFORCED_AT_COMMIT_TEMPLATE)
+
+    @property
+    def domain_model(self) -> DomainModel:
+        """DomainModel: The model being generated. It is ``model``, not a copy of it, so that the model
+        a run uses (without the "..." placeholders) is the one the generator reads."""
+        return self.model
+
+    @domain_model.setter
+    def domain_model(self, model: DomainModel):
+        self.model = model
 
     def generate(self):
         """
@@ -47,31 +90,38 @@ class PydanticGenerator(GeneratorInterface):
         Returns:
             None, but store the generated code as a file named pydantic_classes.py
         """
-        file_path = self.build_generation_path(file_name="pydantic_classes.py")
+        require_valid_identifiers(self.model)
+        model = self.model
+        self.model, model_names = python_safe_model(model)
+        if not self.backend:  # the schemas of a backend carry the links as ids and <AssocClass>LinkCreate
+            self.model = with_association_class_links(self.model, keep_direct=True)
+        try:
+            self._render(model_names)
+        finally:
+            self.model = model
+
+    def _render(self, model_names: dict[str, str]) -> None:
+        """Write ``pydantic_classes.py``; ``model_names`` has the JSON key of each field with another name."""
         templates_path = os.path.join(os.path.dirname(
             os.path.abspath(__file__)), "templates")
-        def ascii_identifier(name: str) -> str:
-            normalized = unicodedata.normalize("NFKD", name)
-            ascii_name = normalized.encode("ascii", "ignore").decode("ascii")
-            ascii_name = re.sub(r"\W", "_", ascii_name)
-            if ascii_name and ascii_name[0].isdigit():
-                ascii_name = f"_{ascii_name}"
-            return ascii_name
-
-        env = Environment(
-            loader=FileSystemLoader(templates_path),
+        env = traced_environment(
+            templates_path,
             trim_blocks=True,
             lstrip_blocks=True,
             keep_trailing_newline=True,
-            extensions=['jinja2.ext.do']
+            extensions=['jinja2.ext.do'],
         )
         env.filters["ascii_identifier"] = ascii_identifier
         env.globals["is_server_owned_attribute"] = is_server_owned_attribute
+        env.globals["is_shadowed_by_association_end"] = is_shadowed_by_association_end
         register_default_literals(env)
-        template = env.get_template('pydantic_classes_template.py.j2')
-
         # Use DomainModel's built-in method to sort classes by inheritance (parents before children)
         sorted_classes = self.domain_model.classes_sorted_by_inheritance()
+
+        # In a backend the classes are written <Class>Create, so only the enumerations can take a template's name.
+        types = [*self.domain_model.get_enumerations(), *(() if self.backend else sorted_classes)]
+        names = TemplateNames(env, {type_.name for type_ in types} - {"id"})
+        template = env.get_template('pydantic_classes_template.py.j2')
 
         # Build constraints map for OCL validation. The Pydantic template can
         # render model-level validators and leave a NOTE comment for the
@@ -79,6 +129,10 @@ class PydanticGenerator(GeneratorInterface):
         constraints_map = build_constraints_map(
             self.domain_model, include_model_level=True, include_skipped=True
         )
+        if self.backend:
+            skip_rules_on_server_owned_attributes(constraints_map, self.domain_model)
+        if self.rules_checked_at_commit:
+            self._note_rules_checked_at_commit(constraints_map)
 
         class_names = {cls.name for cls in sorted_classes}
 
@@ -97,40 +151,43 @@ class PydanticGenerator(GeneratorInterface):
             target_types = sorted({
                 pk_types.get(end.type.name, "int") for end in cls.association.ends
             })
+            link_attributes = [attr for attr in sort_by_timestamp(cls.attributes) if not is_server_owned_attribute(attr)]
+            # A rule that reads an end is left to <AssocClass>Create: a link payload has a target, not the two ends.
+            carried = {attr.name for attr in link_attributes}
+            link_rules = [rule for rule in constraints_map.get(cls.name, ())
+                          if rule_attributes(rule) and rule_attributes(rule) <= carried]
             assoc_link_meta.append({
                 "link_class": link_class,
                 "target_type": (target_types[0] if len(target_types) == 1
                                 else "Union[" + ", ".join(target_types) + "]"),
-                "attributes": [
-                    {
-                        "name": attr.name,
-                        "type_name": attr.type.name,
-                        "optional": attr.is_optional,
-                    }
-                    for attr in sort_by_timestamp(cls.attributes)
-                    if not is_server_owned_attribute(attr)
-                ],
+                "owner": cls.name,
+                "attributes": link_attributes,
+                "rules": link_rules,
             })
             assoc_end_fields[cls.name] = [
                 {"name": end.name, "type_name": end.type.name}
                 for end in sorted(cls.association.ends, key=lambda e: e.name)
             ]
 
-        with open(file_path, mode="w", newline='\n', encoding="utf-8") as f:
-            generated_code = template.render(
-                domain=self.domain_model,
-                sorted_classes=sorted_classes,
-                backend=self.backend,
-                nested_creations=self.nested_creations,
-                constraints_map=constraints_map,
-                fkeys=get_foreign_keys(self.domain_model),
-                deferred_fks=get_deferred_fk_associations(self.domain_model),
-                class_names=class_names,
-                pk_types=pk_types,
-                assoc_by_association=assoc_by_association,
-                assoc_link_meta=assoc_link_meta,
-                assoc_end_fields=assoc_end_fields,
-                sort_by_timestamp=sort_by_timestamp,
-            )
-            f.write(generated_code)
-            logger.info("Code generated in the location: %s", file_path)
+        rendered = template.render(
+            domain=self.domain_model,
+            sorted_classes=sorted_classes,
+            backend=self.backend,
+            nested_creations=self.nested_creations,
+            constraints_map=constraints_map,
+            fkeys=get_foreign_keys(self.domain_model),
+            deferred_fks=get_deferred_fk_associations(self.domain_model),
+            class_names=class_names,
+            pk_types=pk_types,
+            assoc_by_association=assoc_by_association,
+            assoc_link_meta=assoc_link_meta,
+            assoc_end_fields=assoc_end_fields,
+            sort_by_timestamp=sort_by_timestamp,
+            model_names=model_names,
+            temporal_types=_TEMPORAL_TYPES,
+            uses_temporal_default=any(attribute.default_value is not None and attribute.type.name in _TEMPORAL_TYPES
+                                      for cls in sorted_classes for attribute in cls.attributes),
+            uses_timedelta="timedelta" in attribute_type_names(self.domain_model),
+        )
+        self._write_traced("pydantic_classes.py", names.resolve(rendered))
+        logger.info("Code generated in the location: %s", self.build_generation_path(file_name="pydantic_classes.py"))

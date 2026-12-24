@@ -18,7 +18,9 @@ from besser.spec_driven_agent.agent.compaction import COMPACT_TOKEN_THRESHOLD
 from besser.spec_driven_agent.agent.history_eviction import (
     evict_stale_file_bodies,
     DEFAULT_PRESERVE_RECENT,
+    EVICTED_EDIT_BODY,
     without_rejected_edit_drafts,
+    without_thinking_blocks,
 )
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
@@ -98,6 +100,50 @@ def test_recovery_omits_only_rejected_drafts_without_changing_history_or_results
 
 @pytest.mark.parametrize("tool,key", [("write_file", "content"), ("modify_file", "new_text"),
                                      ("replace_file_lines", "new_text")])
+def _reused_id_history(first_result: str) -> list[dict]:
+    """Two turns from a gateway that numbers its tool-call ids per reply.
+
+    Chat Completions pairs a tool result with the call in the assistant
+    message right before it, so ``call_0`` in two turns is legal."""
+    return [
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": [_write_use("call_0", "a.py", "GOOD BODY")]},
+        {"role": "user", "content": [_result("call_0", first_result)]},
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "call_0", "name": "read_file", "input": {"path": "b.py"}}]},
+        {"role": "user", "content": [_result("call_0", json.dumps({"content": _big()}))]},
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "call_0", "name": "modify_file",
+             "input": {"path": "c.py", "old_text": "x", "new_text": "BAD DRAFT"}}]},
+        {"role": "user", "content": [_result("call_0", json.dumps({"error": "old_text not found"}))]},
+    ]
+
+
+def test_a_reused_tool_call_id_never_marks_a_landed_edit_rejected():
+    """With ids matched across the whole history, the later refusal of
+    ``call_0`` relabelled the EARLIER successful write as a rejected draft
+    ("NOT applied", is_error) - telling the model to redo landed work - and
+    rewrote an already-sent message, so the prompt cache missed from it."""
+    history = _reused_id_history(json.dumps({"success": True}))
+
+    projected = without_rejected_edit_drafts(history)
+
+    assert projected[1] == history[1] and projected[2] == history[2]
+    assert projected[5]["content"][0]["input"]["new_text"].startswith("[Rejected draft omitted")
+    assert projected[6]["content"][0]["is_error"] is True
+
+
+def test_a_reused_tool_call_id_stubs_only_the_read_result():
+    history = _reused_id_history(json.dumps({"success": True, "note": "w" * 2_000}))
+
+    evicted, count = evict_stale_file_bodies(history, preserve_recent=0)
+
+    assert evicted[2]["content"][0] is history[2]["content"][0]  # the write's result
+    assert "elided" in evicted[4]["content"][0]["content"]       # the read's result
+    assert count == 1
+
+
+@pytest.mark.parametrize("tool,key", [("write_file", "content"), ("modify_file", "new_text")])
 def test_write_file_body_is_stubbed_in_old_messages(tool, key):
     body = _big()
     use = _write_use("t1", "app/main.py", body)
@@ -115,7 +161,7 @@ def test_write_file_body_is_stubbed_in_old_messages(tool, key):
     assert new_use["type"] == "tool_use"
     assert new_use["id"] == "t1"          # id preserved -> pairing intact
     assert new_use["input"]["path"] == "app/main.py"  # path preserved
-    assert "elided" in new_use["input"][key]
+    assert new_use["input"][key] == EVICTED_EDIT_BODY
     assert "does not mean it was applied" in new_use["input"][key]
     assert body not in json.dumps(out)    # the body is gone from the context
 
@@ -181,7 +227,7 @@ def test_object_shaped_tool_use_blocks_are_handled():
     new_use = out[0]["content"][0]
     assert isinstance(new_use, dict)          # object -> dict (both clients accept)
     assert new_use["id"] == "t1" and new_use["name"] == "write_file"
-    assert "elided" in new_use["input"]["content"]
+    assert new_use["input"]["content"] == EVICTED_EDIT_BODY
 
 
 def test_purity_input_is_not_mutated():
@@ -250,6 +296,39 @@ def test_checkpoint_eviction_fires_only_when_enabled(tmp_path, monkeypatch):
     assert getattr(orch, "_eviction_count", 0) == 1
 
 
+def test_an_eviction_and_a_compaction_are_written_to_the_run_log(tmp_path, monkeypatch):
+    """Both rewrite the history the provider caches: a turn after one is expected to miss the cache."""
+    monkeypatch.setattr(orch_mod, "_HISTORY_EVICTION_ENABLED", True)
+    orch = LLMOrchestrator(llm_client=_MockClient(), domain_model=_simple_model(), output_dir=str(tmp_path))
+    orch.total_turns = 7
+    messages = [
+        {"role": "user", "content": "build it"},
+        {"role": "assistant", "content": [_write_use("t1", "app/main.py", _big(4000))]},
+        {"role": "user", "content": [_result("t1", '{"status":"written"}')]},
+        # Not a file body: eviction leaves it, so the history still needs compacting.
+        {"role": "assistant", "content": [{"type": "text", "text": "running the tests"}]},
+        {"role": "user", "content": "y" * (COMPACT_TOKEN_THRESHOLD * 4)},
+    ] + _padding(DEFAULT_PRESERVE_RECENT)
+
+    orch._maybe_compact(messages)
+
+    records = [json.loads(line) for line in (tmp_path / ".besser_trace.jsonl").read_text(
+        encoding="utf-8").splitlines()]
+    events = [(r["event"], r["payload"]) for r in records if r["event"] in ("eviction", "compaction")]
+    assert [kind for kind, _ in events] == ["eviction", "compaction"]
+    eviction, compaction = (payload for _, payload in events)
+    assert eviction["turn"] == compaction["turn"] == 7
+    assert eviction["stubbed"] >= 1
+    assert compaction["tokens_after"] < compaction["tokens_before"]
+
+
+def test_a_history_left_as_it_is_writes_no_event(tmp_path):
+    orch = LLMOrchestrator(llm_client=_MockClient(), domain_model=_simple_model(), output_dir=str(tmp_path))
+    orch._maybe_compact([{"role": "user", "content": "build it"}])
+    trace = tmp_path / ".besser_trace.jsonl"
+    assert not trace.exists() or "compaction" not in trace.read_text(encoding="utf-8")
+
+
 def test_pairing_count_is_preserved():
     body = _big()
     msgs = []
@@ -266,3 +345,80 @@ def test_pairing_count_is_preserved():
         return sum(len(m["content"]) for m in ms if isinstance(m.get("content"), list))
     assert block_count(out) == block_count(msgs)
     assert n >= 1
+
+
+# ----------------------------------------------------------------------
+# Thinking blocks: bound to the conversation that produced them
+# ----------------------------------------------------------------------
+
+def _thinking(text="plan", *, as_object=False):
+    if as_object:
+        return _Obj(type="thinking", thinking=text, signature="sig")
+    return {"type": "thinking", "thinking": text, "signature": "sig"}
+
+
+def test_thinking_blocks_are_removed_and_everything_else_is_kept():
+    use = _read_use("t1", "a.py")
+    messages = [
+        {"role": "user", "content": "build it"},
+        {"role": "assistant", "content": [
+            _thinking(), {"type": "text", "text": "reading"}, use]},
+        {"role": "user", "content": [_result("t1", "body")]},
+        {"role": "assistant", "content": [
+            _thinking(as_object=True), {"type": "redacted_thinking", "data": "x"}]},
+    ]
+    before = copy.deepcopy(messages[:3])
+
+    stripped, removed = without_thinking_blocks(messages)
+
+    assert removed == 3
+    assert stripped[1]["content"] == [{"type": "text", "text": "reading"}, use]
+    assert stripped[2] is messages[2]
+    # A turn that held only reasoning still has content: an empty assistant
+    # message is a 400 on both providers.
+    assert stripped[3]["content"] == [{"type": "text", "text": "(reasoning omitted)"}]
+    assert messages[:3] == before  # pure
+
+
+def test_a_history_without_thinking_blocks_is_returned_as_is():
+    messages = [{"role": "user", "content": "hi"},
+                {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}]
+    stripped, removed = without_thinking_blocks(messages)
+    assert removed == 0 and stripped is messages
+
+
+def test_a_compaction_does_not_replay_the_kept_turns_thinking(tmp_path):
+    """Keep-tail compaction: the retained turns' thinking blocks were produced
+    with the full history present. Replayed after the summary they fail the
+    request on Claude models that check a block's conversation (HTTP 400,
+    "bound to a different conversation"), which ended Phase 2 as an API error.
+    """
+    orch = LLMOrchestrator(
+        llm_client=_MockClient(), domain_model=_simple_model(), output_dir=str(tmp_path))
+    filler = "y" * (COMPACT_TOKEN_THRESHOLD * 5)
+    messages = [
+        {"role": "user", "content": "build it"},
+        {"role": "assistant", "content": [_thinking("early"), _read_use("t1", "a.py")]},
+        {"role": "user", "content": [_result("t1", filler)]},
+        {"role": "assistant", "content": [_thinking("late"), _read_use("t2", "b.py")]},
+        {"role": "user", "content": [_result("t2", "small")]},
+    ]
+
+    result = orch._maybe_compact(messages)
+
+    assert orch._compaction_count == 1
+    kinds = [block["type"] for message in result if isinstance(message["content"], list)
+             for block in message["content"]]
+    assert "tool_use" in kinds and "tool_result" in kinds  # the tail is still there
+    assert "thinking" not in kinds
+
+
+def test_an_uncompacted_history_keeps_its_thinking(tmp_path):
+    orch = LLMOrchestrator(
+        llm_client=_MockClient(), domain_model=_simple_model(), output_dir=str(tmp_path))
+    messages = [
+        {"role": "user", "content": "build it"},
+        {"role": "assistant", "content": [_thinking(), _read_use("t1", "a.py")]},
+        {"role": "user", "content": [_result("t1", "small")]},
+    ]
+    assert orch._maybe_compact(messages) is messages

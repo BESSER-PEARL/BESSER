@@ -118,24 +118,21 @@ def test_a_linked_comment_round_trips_with_the_normalized_expression():
     payload = _diagram({"CorrectProduct": CORRECT_PRODUCT_ORIGINAL})
     result = constraint_simplification(payload)
     changed = next(item for item in result["constraints"] if item["changed"])
-    box = payload["model"]["elements"][changed["elementId"]]
-    box["constraint"] = changed["expression"]
-    comment_id = "original-expression"
-    payload["model"]["elements"][comment_id] = {
-        "id": comment_id,
-        "name": changed["original"],
-        "type": "Comments",
-        "owner": None,
-        "bounds": {"x": 0, "y": 0, "width": 160, "height": 80},
-    }
-    payload["model"]["relationships"]["link-original"] = {
+    box = next(node for node in payload["model"]["nodes"] if node["id"] == changed["elementId"])
+    box["data"]["expression"] = changed["expression"]
+    payload["model"]["nodes"].append({
+        "id": "original-expression",
+        "type": "comment",
+        "position": {"x": 0, "y": 0},
+        "data": {"name": changed["original"]},
+    })
+    payload["model"]["edges"].append({
         "id": "link-original",
-        "name": "",
-        "type": "Link",
-        "owner": None,
-        "source": {"direction": "Left", "element": comment_id, "multiplicity": "", "role": ""},
-        "target": {"direction": "Right", "element": changed["elementId"], "multiplicity": "", "role": ""},
-    }
+        "type": "CommentLink",
+        "source": "original-expression",
+        "target": box["id"],
+        "data": {"points": []},
+    })
 
     loaded = process_class_diagram(payload)
     constraint = next(c for c in loaded.constraints if c.name == "CorrectProduct")
@@ -144,23 +141,41 @@ def test_a_linked_comment_round_trips_with_the_normalized_expression():
     assert constraint.description is None
 
     exported = class_buml_to_json(loaded)
-    comments = [element for element in exported["elements"].values() if element.get("type") == "Comments"]
-    assert [element["name"] for element in comments] == [CORRECT_PRODUCT_ORIGINAL]
-    links = [
-        relationship for relationship in exported["relationships"].values()
-        if relationship.get("type") == "Link"
-    ]
-    assert len(links) == 1
-    ends = {links[0]["source"]["element"], links[0]["target"]["element"]}
-    boxes = [
-        element for element in exported["elements"].values()
-        if element.get("type") == "ClassOCLConstraint"
-    ]
-    assert len(boxes) == 1
-    assert boxes[0]["constraint"] == CORRECT_PRODUCT_NORMAL
-    assert "description" not in boxes[0]
-    assert comments[0]["id"] in ends
-    assert boxes[0]["id"] in ends
+    comments = [node for node in exported["nodes"] if node["type"] == "comment"]
+    assert [node["data"]["name"] for node in comments] == [CORRECT_PRODUCT_ORIGINAL]
+    links = [edge for edge in exported["edges"] if edge["type"] == "CommentLink"]
+    boxes = [node for node in exported["nodes"] if node["type"] == "ClassOCLConstraint"]
+    assert [(link["source"], link["target"]) for link in links] == [(comments[0]["id"], boxes[0]["id"])]
+    assert boxes[0]["data"]["expression"] == CORRECT_PRODUCT_NORMAL
+    assert "description" not in boxes[0]["data"]
+
+
+def _box(text: str) -> dict:
+    """The ecommerce diagram with one OCL box holding ``text`` as it is."""
+    payload = _diagram({"Placeholder": ALREADY_SIMPLE})
+    box = next(node for node in payload["model"]["nodes"] if node["type"] == "ClassOCLConstraint")
+    box["data"]["expression"] = text
+    return payload
+
+
+def test_a_box_with_several_invariants_keeps_the_ones_that_do_not_change():
+    from besser.utilities.web_modeling_editor.backend.services.ocl.constraint_simplification import (
+        constraint_simplification,
+    )
+
+    text = (
+        "context Product inv A: not (self.price <= 0) inv B: self.maxDiscount <= 60\n"
+        "-- a big enough category\n"
+        "context Category inv C: not (self.customer->size() < 3) -- three"
+    )
+    item, = constraint_simplification(_box(text))["constraints"]
+    assert item["original"] == text
+    assert item["expression"] == (
+        "context Product inv A: self.price > 0\n"
+        "context Product inv B: self.maxDiscount <= 60\n"
+        "-- a big enough category\n"
+        "context Category inv C: self.customer->size() >= 3 -- three"
+    )
 
 
 def test_python_export_keeps_the_original_expression_on_the_constraint(tmp_path):
@@ -190,5 +205,5 @@ def test_simplification_rejects_a_diagram_that_is_not_a_class_diagram():
     with pytest.raises(ConversionError):
         constraint_simplification({
             "title": "Flow",
-            "model": {"type": "StateMachineDiagram", "elements": {}},
+            "model": {"type": "StateMachineDiagram", "nodes": [], "edges": []},
         })

@@ -1,6 +1,6 @@
 """Tests for the Component model code builder.
 
-Covers exec round-trip, AgenticEdge with permissions, Subsystem children,
+Covers exec round-trip, agent collaboration, Subsystem children,
 Skill/Tool subtype promotion, layout passthrough, cross-diagram-ref
 emission, banner stability, determinism.
 """
@@ -13,6 +13,7 @@ from besser.BUML.metamodel.uml_component import (
     AgenticComponentModel,
     AgenticEdge,
     AgenticEdgeKind,
+    CollaborationDirection,
     Component,
     ComponentDependency,
     ComponentModel,
@@ -21,7 +22,6 @@ from besser.BUML.metamodel.uml_component import (
     InterfaceProvided,
     LLM,
     Locality,
-    Permission,
     RAG,
     Skill,
     Subsystem,
@@ -61,28 +61,22 @@ class TestComponentModelBuilder:
         assert len(rebuilt.relationships) == 1
         assert isinstance(next(iter(rebuilt.relationships)), ComponentDependency)
 
-    def test_agentic_edge_with_permissions_round_trips(self):
-        a = AgenticComponent(name="Solver", agent_category=AgentCategory.SOLUTION)
-        b = AgenticComponent(name="Worker", agent_category=AgentCategory.SOLUTION)
-        p1 = Permission(name="p1", scope="repo:read")
-        p2 = Permission(name="p2", scope="repo:write")
-        edge = AgenticEdge(
-            source=a, target=b, kind=AgenticEdgeKind.DELEGATES,
-            permissions=[p1, p2],
-        )
-        model = AgenticComponentModel(
-            name="Delegation", components={a, b},
-            permissions={p1, p2}, relationships={edge},
-        )
+    @pytest.mark.parametrize("direction", [None, *CollaborationDirection])
+    def test_collaboration_round_trips_as_one_typed_relationship(self, direction):
+        a = AgenticComponent("Solver")
+        b = AgenticComponent("Worker")
+        model = AgenticComponentModel("Team", components={a, b}, relationships={
+            AgenticEdge(a, b, kind=AgenticEdgeKind.COLLABORATES, collaboration_direction=direction,
+                        layout={"id": "solver-worker"}),
+        })
         source = component_model_to_code(model)
+        assert "permission" not in source.lower()
         rebuilt = _exec_and_get_model(source)
-        # AgenticEdge survives with kind + permissions resolved by identity.
-        edges = [r for r in rebuilt.relationships if isinstance(r, AgenticEdge)]
-        assert len(edges) == 1
-        rebuilt_edge = edges[0]
-        assert rebuilt_edge.kind is AgenticEdgeKind.DELEGATES
-        scopes = sorted(p.scope for p in rebuilt_edge.permissions)
-        assert scopes == ["repo:read", "repo:write"]
+        edge, = rebuilt.relationships
+        assert edge.kind is AgenticEdgeKind.COLLABORATES
+        assert edge.collaboration_direction is direction
+        assert edge.layout["id"] == "solver-worker"
+        assert (edge.source.name, edge.target.name) == ("Solver", "Worker")
 
     def test_subsystem_children_round_trip(self):
         c1 = Component(name="A")

@@ -18,16 +18,12 @@ import zipfile
 from typing import Any, Dict
 
 import pytest
-import httpx
-from httpx._transports.asgi import ASGITransport
-
-from besser.utilities.web_modeling_editor.backend.backend import app
 
 # ---------------------------------------------------------------------------
-# Test-client helper
+# Test helpers
 # ---------------------------------------------------------------------------
 
-BASE_URL = "http://testserver"
+# HTTP calls go through the ``client`` fixture from conftest.py.
 
 
 def _run(coro):
@@ -35,78 +31,61 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-class _Client:
-    """Thin synchronous wrapper around httpx.AsyncClient for ASGI testing."""
-
-    def __init__(self):
-        self._transport = ASGITransport(app=app)
-
-    async def _request(self, method: str, url: str, **kwargs) -> httpx.Response:
-        async with httpx.AsyncClient(transport=self._transport, base_url=BASE_URL) as ac:
-            return await ac.request(method, url, **kwargs)
-
-    def get(self, url: str, **kwargs) -> httpx.Response:
-        return _run(self._request("GET", url, **kwargs))
-
-    def post(self, url: str, **kwargs) -> httpx.Response:
-        return _run(self._request("POST", url, **kwargs))
-
-
-client = _Client()
+def _v4_node(node_id: str, node_type: str, data: Dict[str, Any]) -> Dict[str, Any]:
+    return {"id": node_id, "type": node_type, "position": {"x": 0, "y": 0},
+            "width": 160, "height": 100, "data": data}
 
 
 # ---------------------------------------------------------------------------
 # Fixtures -- minimal valid diagram payloads
 # ---------------------------------------------------------------------------
 
-@pytest.fixture(autouse=True)
-def isolate_backend_test_artifacts(tmp_path, monkeypatch):
-    """Keep generated test artifacts out of the repository root."""
-    monkeypatch.chdir(tmp_path)
-
-
 @pytest.fixture
 def class_diagram_model():
-    """Minimal valid class diagram model with two classes and an association."""
+    """Minimal v4 class diagram model with two classes and an association."""
     return {
+        "version": "4.0.0",
         "type": "ClassDiagram",
-        "elements": {
-            "class-1": {
-                "type": "Class",
-                "name": "Author",
-                "attributes": ["attr-1"],
-                "methods": [],
+        "nodes": [
+            {
+                "id": "class-1", "type": "class",
+                "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+                "measured": {"width": 160, "height": 100},
+                "data": {
+                    "name": "Author", "stereotype": None,
+                    "attributes": [
+                        {"id": "attr-1", "name": "name", "attributeType": "str", "visibility": "public"},
+                    ],
+                    "methods": [],
+                },
             },
-            "attr-1": {
-                "type": "Attribute",
-                "name": "+ name: str",
+            {
+                "id": "class-2", "type": "class",
+                "position": {"x": 300, "y": 0}, "width": 160, "height": 100,
+                "measured": {"width": 160, "height": 100},
+                "data": {
+                    "name": "Book", "stereotype": None,
+                    "attributes": [
+                        {"id": "attr-2", "name": "title", "attributeType": "str", "visibility": "public"},
+                    ],
+                    "methods": [],
+                },
             },
-            "class-2": {
-                "type": "Class",
-                "name": "Book",
-                "attributes": ["attr-2"],
-                "methods": [],
-            },
-            "attr-2": {
-                "type": "Attribute",
-                "name": "+ title: str",
-            },
-        },
-        "relationships": {
-            "rel-1": {
+        ],
+        "edges": [
+            {
+                "id": "rel-1",
+                "source": "class-1", "target": "class-2",
                 "type": "ClassBidirectional",
-                "source": {
-                    "element": "class-1",
-                    "multiplicity": "1..*",
-                    "role": "authors",
-                },
-                "target": {
-                    "element": "class-2",
-                    "multiplicity": "0..*",
-                    "role": "books",
+                "sourceHandle": "Right", "targetHandle": "Left",
+                "data": {
+                    "name": "writes",
+                    "sourceRole": "authors", "sourceMultiplicity": "1..*",
+                    "targetRole": "books", "targetMultiplicity": "0..*",
+                    "points": [],
                 },
             },
-        },
+        ],
     }
 
 
@@ -114,15 +93,15 @@ def class_diagram_model():
 def spring_class_diagram_input(class_diagram_model):
     """``class_diagram_input`` with identifiers, which JPA entities require."""
     model = copy.deepcopy(class_diagram_model)
+    nodes_by_id = {node["id"]: node for node in model["nodes"]}
     for class_key, attribute_key in (("class-1", "id-1"), ("class-2", "id-2")):
-        model["elements"][attribute_key] = {
-            "type": "Attribute",
+        nodes_by_id[class_key]["data"]["attributes"].append({
+            "id": attribute_key,
             "name": "id",
             "visibility": "public",
             "attributeType": "int",
             "isId": True,
-        }
-        model["elements"][class_key]["attributes"].append(attribute_key)
+        })
     return {
         "title": "LibraryModel",
         "model": model,
@@ -142,22 +121,25 @@ def class_diagram_input(class_diagram_model):
 
 @pytest.fixture
 def single_class_model():
-    """Simplest possible class diagram with one class and one attribute."""
+    """Simplest possible v4 class diagram: one class with one attribute."""
     return {
+        "version": "4.0.0",
         "type": "ClassDiagram",
-        "elements": {
-            "class-1": {
-                "type": "Class",
-                "name": "Person",
-                "attributes": ["attr-1"],
-                "methods": [],
+        "nodes": [
+            {
+                "id": "class-1", "type": "class",
+                "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+                "measured": {"width": 160, "height": 100},
+                "data": {
+                    "name": "Person", "stereotype": None,
+                    "attributes": [
+                        {"id": "attr-1", "name": "name", "attributeType": "str", "visibility": "public"},
+                    ],
+                    "methods": [],
+                },
             },
-            "attr-1": {
-                "type": "Attribute",
-                "name": "+ name: str",
-            },
-        },
-        "relationships": {},
+        ],
+        "edges": [],
     }
 
 
@@ -173,44 +155,50 @@ def single_class_input(single_class_model):
 
 @pytest.fixture
 def state_machine_model():
-    """Minimal state machine diagram model.
+    """Minimal v4 state machine diagram model.
 
-    Uses the frontend's actual JSON structure where initial state is
-    determined by a StateInitialNode element with a StateTransition
-    relationship pointing to the first real state.
+    A StateInitialNode with a StateTransition into the first real state
+    establishes the initial state.
     """
     return {
+        "version": "4.0.0",
         "type": "StateMachineDiagram",
-        "elements": {
-            "init-node": {
-                "type": "StateInitialNode",
-                "name": "",
+        "nodes": [
+            {
+                "id": "init-node", "type": "StateInitialNode",
+                "position": {"x": 0, "y": 0}, "width": 45, "height": 45,
+                "measured": {"width": 45, "height": 45},
+                "data": {"name": ""},
             },
-            "state-1": {
-                "type": "State",
-                "name": "Idle",
-                "bodies": [],
+            {
+                "id": "state-1", "type": "State",
+                "position": {"x": 100, "y": 0}, "width": 160, "height": 100,
+                "measured": {"width": 160, "height": 100},
+                "data": {"name": "Idle", "bodies": [], "fallbackBodies": []},
             },
-            "state-2": {
-                "type": "State",
-                "name": "Active",
-                "bodies": [],
+            {
+                "id": "state-2", "type": "State",
+                "position": {"x": 400, "y": 0}, "width": 160, "height": 100,
+                "measured": {"width": 160, "height": 100},
+                "data": {"name": "Active", "bodies": [], "fallbackBodies": []},
             },
-        },
-        "relationships": {
-            "trans-init": {
+        ],
+        "edges": [
+            {
+                "id": "trans-init",
+                "source": "init-node", "target": "state-1",
                 "type": "StateTransition",
-                "name": "",
-                "source": {"element": "init-node"},
-                "target": {"element": "state-1"},
+                "sourceHandle": "Right", "targetHandle": "Left",
+                "data": {"name": "", "points": []},
             },
-            "trans-1": {
+            {
+                "id": "trans-1",
+                "source": "state-1", "target": "state-2",
                 "type": "StateTransition",
-                "name": "",
-                "source": {"element": "state-1"},
-                "target": {"element": "state-2"},
+                "sourceHandle": "Right", "targetHandle": "Left",
+                "data": {"name": "", "points": []},
             },
-        },
+        ],
     }
 
 
@@ -225,21 +213,27 @@ def state_machine_input(state_machine_model):
 
 @pytest.fixture
 def enumeration_model():
-    """Class diagram with an enumeration type."""
+    """V4 class diagram with an enumeration type (stereotype='enumeration')."""
     return {
+        "version": "4.0.0",
         "type": "ClassDiagram",
-        "elements": {
-            "enum-1": {
-                "type": "Enumeration",
-                "name": "Color",
-                "attributes": ["lit-1", "lit-2", "lit-3"],
-                "methods": [],
+        "nodes": [
+            {
+                "id": "enum-1", "type": "class",
+                "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+                "measured": {"width": 160, "height": 100},
+                "data": {
+                    "name": "Color", "stereotype": "enumeration",
+                    "attributes": [
+                        {"id": "lit-1", "name": "RED", "attributeType": "str", "visibility": "public"},
+                        {"id": "lit-2", "name": "GREEN", "attributeType": "str", "visibility": "public"},
+                        {"id": "lit-3", "name": "BLUE", "attributeType": "str", "visibility": "public"},
+                    ],
+                    "methods": [],
+                },
             },
-            "lit-1": {"type": "EnumerationLiteral", "name": "RED"},
-            "lit-2": {"type": "EnumerationLiteral", "name": "GREEN"},
-            "lit-3": {"type": "EnumerationLiteral", "name": "BLUE"},
-        },
-        "relationships": {},
+        ],
+        "edges": [],
     }
 
 
@@ -250,14 +244,14 @@ def enumeration_model():
 class TestHealthEndpoints:
     """Tests for health check and API info endpoints."""
 
-    def test_health_check(self):
+    def test_health_check(self, client):
         """GET /health returns 200 with ok status."""
         response = client.get("/health")
         assert response.status_code == 200
         data = response.json()
         assert data["status"] == "ok"
 
-    def test_api_root(self):
+    def test_api_root(self, client):
         """GET /besser_api/ returns API metadata and supported generators list."""
         response = client.get("/besser_api/")
         assert response.status_code == 200
@@ -282,7 +276,7 @@ class TestHealthEndpoints:
 class TestGenerateOutput:
     """Tests for the /generate-output code generation endpoint."""
 
-    def test_generate_python_from_class_diagram(self, class_diagram_input):
+    def test_generate_python_from_class_diagram(self, client, class_diagram_input):
         """Generate Python classes from a valid class diagram."""
         response = client.post("/besser_api/generate-output", json=class_diagram_input)
         assert response.status_code == 200
@@ -294,14 +288,42 @@ class TestGenerateOutput:
         assert "Author" in body
         assert "Book" in body
 
-    def test_generate_python_single_class(self, single_class_input):
+    @pytest.mark.parametrize("generator, missing", [
+        ("web_app", "GUINoCodeDiagram"),
+        ("react", "GUINoCodeDiagram"),
+        ("flutter", "GUINoCodeDiagram"),
+        ("terraform", "deployment model"),
+    ])
+    def test_generators_needing_a_second_model_answer_400(self, client, class_diagram_input, generator, missing):
+        """A class diagram alone crashed these generators' constructors: a bare 500."""
+        response = client.post("/besser_api/generate-output", json={**class_diagram_input, "generator": generator})
+        assert response.status_code == 400, response.text
+        assert missing in response.json()["detail"]
+
+    def test_generator_subprocess_timeout_answers_504(self, client, class_diagram_input, monkeypatch):
+        """A generator child process that runs past its limit is a 504 naming the limit, not a hung request."""
+        import subprocess
+        from unittest import mock
+
+        def _timeout(cmd, *args, timeout=None, **kwargs):
+            raise subprocess.TimeoutExpired(cmd, timeout)
+
+        monkeypatch.setenv("BESSER_GENERATOR_SUBPROCESS_TIMEOUT", "3")
+        with mock.patch("besser.generators.sql.sql_generator.subprocess.run", side_effect=_timeout):
+            response = client.post("/besser_api/generate-output", json={**class_diagram_input, "generator": "sql"})
+        assert response.status_code == 504, response.text
+        detail = response.json()["detail"]
+        assert "timed out" in detail and "3 seconds" in detail
+        assert "python" not in detail.lower()
+
+    def test_generate_python_single_class(self, client, single_class_input):
         """Generate Python from a single-class diagram."""
         response = client.post("/besser_api/generate-output", json=single_class_input)
         assert response.status_code == 200
         body = response.text
         assert "Person" in body
 
-    def test_generate_sql_from_class_diagram(self, class_diagram_input):
+    def test_generate_sql_from_class_diagram(self, client, class_diagram_input):
         """Generate SQL from a class diagram."""
         payload = {
             **class_diagram_input,
@@ -315,7 +337,7 @@ class TestGenerateOutput:
         body = response.text
         assert "CREATE TABLE" in body.upper() or "create table" in body.lower()
 
-    def test_generate_pydantic_from_class_diagram(self, class_diagram_input):
+    def test_generate_pydantic_from_class_diagram(self, client, class_diagram_input):
         """Generate Pydantic models from a class diagram."""
         payload = {**class_diagram_input, "generator": "pydantic"}
         response = client.post("/besser_api/generate-output", json=payload)
@@ -326,7 +348,7 @@ class TestGenerateOutput:
         assert "Author" in body
         assert "Book" in body
 
-    def test_generate_sqlalchemy_from_class_diagram(self, class_diagram_input):
+    def test_generate_sqlalchemy_from_class_diagram(self, client, class_diagram_input):
         """Generate SQLAlchemy models from a class diagram."""
         payload = {**class_diagram_input, "generator": "sqlalchemy"}
         response = client.post("/besser_api/generate-output", json=payload)
@@ -334,7 +356,7 @@ class TestGenerateOutput:
         content_disp = response.headers.get("content-disposition", "")
         assert "sql_alchemy.py" in content_disp
 
-    def test_generate_jsonschema_from_class_diagram(self, class_diagram_input):
+    def test_generate_jsonschema_from_class_diagram(self, client, class_diagram_input):
         """Generate JSON Schema from a class diagram."""
         payload = {**class_diagram_input, "generator": "jsonschema"}
         response = client.post("/besser_api/generate-output", json=payload)
@@ -344,7 +366,27 @@ class TestGenerateOutput:
         # Should be valid JSON
         json.loads(response.text)
 
-    def test_generate_with_unsupported_generator(self, class_diagram_input):
+    def test_generate_alloy_from_class_diagram(self, client, class_diagram_input):
+        """Generate the Alloy specification of a class diagram, with the modules it opens."""
+        payload = {**class_diagram_input, "generator": "alloy"}
+        response = client.post("/besser_api/generate-output", json=payload)
+        assert response.status_code == 200
+        assert "alloy_specification.zip" in response.headers.get("content-disposition", "")
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            names = archive.namelist()
+        assert "model.als" in names
+        assert "strings.als" in names
+
+    def test_generate_alloy_rejects_an_untranslatable_class_diagram(self, client, class_diagram_input):
+        """An attribute type without an Alloy translation is a client error."""
+        payload = copy.deepcopy({**class_diagram_input, "generator": "alloy"})
+        rows = [row for node in payload["model"]["nodes"] for row in node["data"].get("attributes", [])]
+        next(row for row in rows if row["id"] == "attr-1")["attributeType"] = "time"
+        response = client.post("/besser_api/generate-output", json=payload)
+        assert response.status_code == 400
+        assert "Attributes of type 'time' are not supported" in response.json()["detail"]
+
+    def test_generate_with_unsupported_generator(self, client, class_diagram_input):
         """Request with an unsupported generator returns 400."""
         payload = {**class_diagram_input, "generator": "nonexistent_generator"}
         response = client.post("/besser_api/generate-output", json=payload)
@@ -353,27 +395,27 @@ class TestGenerateOutput:
         assert "detail" in data
         assert "nonexistent_generator" in data["detail"]
 
-    def test_generate_with_missing_generator(self):
+    def test_generate_with_missing_generator(self, client):
         """Request with no generator field defaults to None and returns 400."""
         payload = {
             "title": "Test",
-            "model": {"type": "ClassDiagram", "elements": {}, "relationships": {}},
+            "model": {"version": "4.0.0", "type": "ClassDiagram", "nodes": [], "edges": []},
         }
         response = client.post("/besser_api/generate-output", json=payload)
         assert response.status_code == 400
 
-    def test_generate_with_empty_model(self):
+    def test_generate_with_empty_model(self, client):
         """An empty class diagram model should still work (produces empty output)."""
         payload = {
             "title": "EmptyModel",
-            "model": {"type": "ClassDiagram", "elements": {}, "relationships": {}},
+            "model": {"version": "4.0.0", "type": "ClassDiagram", "nodes": [], "edges": []},
             "generator": "python",
         }
         response = client.post("/besser_api/generate-output", json=payload)
         # Should succeed -- empty model generates an empty/stub file
         assert response.status_code == 200
 
-    def test_generate_with_sql_dialect_config(self, class_diagram_input):
+    def test_generate_with_sql_dialect_config(self, client, class_diagram_input):
         """SQL generation respects dialect config."""
         payload = {
             **class_diagram_input,
@@ -383,14 +425,9 @@ class TestGenerateOutput:
         response = client.post("/besser_api/generate-output", json=payload)
         assert response.status_code == 200
 
-    def test_generate_django_returns_zip(self, class_diagram_input):
-        """Django generator returns a ZIP archive.
-
-        Note: The Django generator may fail with a 500 on some platforms
-        if the generated project directory structure does not match the
-        expected layout (e.g., path separator differences). We accept
-        either 200 (success with ZIP) or 500 (known environment issue).
-        """
+    def test_generate_django_returns_zip(self, client, class_diagram_input):
+        """The generated ZIP must contain a usable project and app layout."""
+        pytest.importorskip("django")
         payload = {
             **class_diagram_input,
             "generator": "django",
@@ -401,28 +438,27 @@ class TestGenerateOutput:
             },
         }
         response = client.post("/besser_api/generate-output", json=payload)
-        if response.status_code == 200:
-            assert "application/zip" in response.headers.get("content-type", "")
-        else:
-            # Django generation may fail in test environments due to
-            # temp directory cleanup timing or path issues.
-            assert response.status_code in (400, 500)
+        assert response.status_code == 200, response.text[:300]
+        assert "application/zip" in response.headers.get("content-type", "")
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            assert {"manage.py", "testproject/settings.py", "testapp/models.py"} <= set(archive.namelist())
+            compile(archive.read("testapp/models.py"), "models.py", "exec")
 
-    def test_generate_backend_returns_zip(self, class_diagram_input):
+    def test_generate_backend_returns_zip(self, client, class_diagram_input):
         """Backend (FastAPI) generator returns a ZIP archive."""
         payload = {**class_diagram_input, "generator": "backend"}
         response = client.post("/besser_api/generate-output", json=payload)
         assert response.status_code == 200
         assert "application/zip" in response.headers.get("content-type", "")
 
-    def test_generate_java_returns_zip(self, class_diagram_input):
+    def test_generate_java_returns_zip(self, client, class_diagram_input):
         """Java generator returns a ZIP archive."""
         payload = {**class_diagram_input, "generator": "java"}
         response = client.post("/besser_api/generate-output", json=payload)
         assert response.status_code == 200
         assert "application/zip" in response.headers.get("content-type", "")
 
-    def test_generate_spring_applies_the_submitted_config(self, spring_class_diagram_input):
+    def test_generate_spring_applies_the_submitted_config(self, client, spring_class_diagram_input):
         """The Spring dialog's fields must reach the generator, not be dropped."""
         payload = {
             **spring_class_diagram_input,
@@ -451,7 +487,7 @@ class TestGenerateOutput:
             assert "<version>3.4.4</version>" in pom
             assert "<java.version>21</java.version>" in pom
 
-    def test_generate_spring_without_config_uses_defaults(self, spring_class_diagram_input):
+    def test_generate_spring_without_config_uses_defaults(self, client, spring_class_diagram_input):
         """No config at all must still produce a project (the registry default path)."""
         payload = {**spring_class_diagram_input, "generator": "spring"}
         response = client.post("/besser_api/generate-output", json=payload)
@@ -461,7 +497,7 @@ class TestGenerateOutput:
             names = archive.namelist()
             assert "src/main/java/com/example/Application.java" in names
 
-    def test_generate_spring_rejects_a_traversing_project_name(self, spring_class_diagram_input):
+    def test_generate_spring_rejects_a_traversing_project_name(self, client, spring_class_diagram_input):
         """``project_name`` is a directory name; it must not escape the temp dir."""
         payload = {
             **spring_class_diagram_input,
@@ -473,7 +509,7 @@ class TestGenerateOutput:
         with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
             assert "pom.xml" in archive.namelist()
 
-    def test_generate_spring_rejects_an_invalid_package_name(self, spring_class_diagram_input):
+    def test_generate_spring_rejects_an_invalid_package_name(self, client, spring_class_diagram_input):
         payload = {
             **spring_class_diagram_input,
             "generator": "spring",
@@ -490,7 +526,7 @@ class TestGenerateOutput:
 class TestValidateDiagram:
     """Tests for the /validate-diagram endpoint."""
 
-    def test_validate_valid_class_diagram(self, class_diagram_input):
+    def test_validate_valid_class_diagram(self, client, class_diagram_input):
         """A well-formed class diagram validates successfully."""
         response = client.post("/besser_api/validate-diagram", json=class_diagram_input)
         assert response.status_code == 200
@@ -499,14 +535,14 @@ class TestValidateDiagram:
         assert isinstance(data["errors"], list)
         assert len(data["errors"]) == 0
 
-    def test_validate_single_class(self, single_class_input):
+    def test_validate_single_class(self, client, single_class_input):
         """A single-class diagram validates successfully."""
         response = client.post("/besser_api/validate-diagram", json=single_class_input)
         assert response.status_code == 200
         data = response.json()
         assert data["isValid"] is True
 
-    def test_validate_class_diagram_with_enum(self, enumeration_model):
+    def test_validate_class_diagram_with_enum(self, client, enumeration_model):
         """A class diagram with enumerations validates successfully."""
         payload = {
             "title": "EnumModel",
@@ -517,21 +553,23 @@ class TestValidateDiagram:
         data = response.json()
         assert data["isValid"] is True
 
-    def test_validate_invalid_class_name_with_spaces(self):
+    def test_validate_invalid_class_name_with_spaces(self, client):
         """A class name containing spaces triggers a validation error."""
         payload = {
             "title": "BadModel",
             "model": {
+                "version": "4.0.0",
                 "type": "ClassDiagram",
-                "elements": {
-                    "class-1": {
-                        "type": "Class",
-                        "name": "Bad Class Name",
-                        "attributes": [],
-                        "methods": [],
+                "nodes": [
+                    {
+                        "id": "class-1", "type": "class",
+                        "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+                        "measured": {"width": 160, "height": 100},
+                        "data": {"name": "Bad Class Name", "stereotype": None,
+                                 "attributes": [], "methods": []},
                     },
-                },
-                "relationships": {},
+                ],
+                "edges": [],
             },
         }
         response = client.post("/besser_api/validate-diagram", json=payload)
@@ -540,21 +578,23 @@ class TestValidateDiagram:
         assert data["isValid"] is False
         assert len(data["errors"]) > 0
 
-    def test_validate_empty_class_name(self):
+    def test_validate_empty_class_name(self, client):
         """An empty class name triggers a validation error."""
         payload = {
             "title": "BadModel",
             "model": {
+                "version": "4.0.0",
                 "type": "ClassDiagram",
-                "elements": {
-                    "class-1": {
-                        "type": "Class",
-                        "name": "",
-                        "attributes": [],
-                        "methods": [],
+                "nodes": [
+                    {
+                        "id": "class-1", "type": "class",
+                        "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+                        "measured": {"width": 160, "height": 100},
+                        "data": {"name": "", "stereotype": None,
+                                 "attributes": [], "methods": []},
                     },
-                },
-                "relationships": {},
+                ],
+                "edges": [],
             },
         }
         response = client.post("/besser_api/validate-diagram", json=payload)
@@ -563,11 +603,31 @@ class TestValidateDiagram:
         assert data["isValid"] is False
         assert len(data["errors"]) > 0
 
-    def test_validate_unsupported_diagram_type(self):
+    @pytest.mark.parametrize("reference_title", ["", "   ", None])
+    def test_validate_object_diagram_with_untitled_reference(self, client, reference_title):
+        """Migrated projects carry an empty reference ``title``; validation must
+        fall back to a default name instead of failing "Name cannot be empty"."""
+        fixture_path = os.path.join(
+            os.path.dirname(__file__), "..", "..", "..", "fixtures", "v4", "object_diagram_basic.json",
+        )
+        with open(fixture_path, encoding="utf-8") as handle:
+            payload = json.load(handle)
+        reference = payload["model"]["referenceDiagramData"]
+        if reference_title is None:
+            reference.pop("title", None)
+        else:
+            reference["title"] = reference_title
+        response = client.post("/besser_api/validate-diagram", json=payload)
+        assert response.status_code == 200
+        data = response.json()
+        assert data["errors"] == []
+        assert data["isValid"] is True
+
+    def test_validate_unsupported_diagram_type(self, client):
         """Unsupported diagram type returns isValid=False."""
         payload = {
             "title": "Unknown",
-            "model": {"type": "UnknownDiagramType", "elements": {}, "relationships": {}},
+            "model": {"version": "4.0.0", "type": "UnknownDiagramType", "nodes": [], "edges": []},
         }
         response = client.post("/besser_api/validate-diagram", json=payload)
         assert response.status_code == 200
@@ -575,27 +635,29 @@ class TestValidateDiagram:
         assert data["isValid"] is False
         assert any("Unsupported" in err for err in data["errors"])
 
-    def test_validate_state_machine_valid(self, state_machine_input):
+    def test_validate_state_machine_valid(self, client, state_machine_input):
         """A valid state machine with an initial state passes validation."""
         response = client.post("/besser_api/validate-diagram", json=state_machine_input)
         assert response.status_code == 200
         data = response.json()
         assert data["isValid"] is True
 
-    def test_validate_state_machine_no_initial_state(self):
+    def test_validate_state_machine_no_initial_state(self, client):
         """State machine without an initial state (no StateInitialNode) fails validation."""
         payload = {
             "title": "NoInitialSM",
             "model": {
+                "version": "4.0.0",
                 "type": "StateMachineDiagram",
-                "elements": {
-                    "state-1": {
-                        "type": "State",
-                        "name": "StateA",
-                        "bodies": [],
+                "nodes": [
+                    {
+                        "id": "state-1", "type": "State",
+                        "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+                        "measured": {"width": 160, "height": 100},
+                        "data": {"name": "StateA", "bodies": [], "fallbackBodies": []},
                     },
-                },
-                "relationships": {},
+                ],
+                "edges": [],
             },
         }
         response = client.post("/besser_api/validate-diagram", json=payload)
@@ -605,14 +667,15 @@ class TestValidateDiagram:
         # The first state must be initial; without StateInitialNode it fails
         assert len(data["errors"]) > 0
 
-    def test_validate_state_machine_no_states(self):
+    def test_validate_state_machine_no_states(self, client):
         """State machine with no states fails validation."""
         payload = {
             "title": "EmptySM",
             "model": {
+                "version": "4.0.0",
                 "type": "StateMachineDiagram",
-                "elements": {},
-                "relationships": {},
+                "nodes": [],
+                "edges": [],
             },
         }
         response = client.post("/besser_api/validate-diagram", json=payload)
@@ -621,36 +684,42 @@ class TestValidateDiagram:
         assert data["isValid"] is False
         assert any("no states" in err.lower() for err in data["errors"])
 
-    def test_validate_state_machine_duplicate_names(self):
+    def test_validate_state_machine_duplicate_names(self, client):
         """State machine with duplicate state names fails validation."""
         payload = {
             "title": "DupSM",
             "model": {
+                "version": "4.0.0",
                 "type": "StateMachineDiagram",
-                "elements": {
-                    "init-node": {
-                        "type": "StateInitialNode",
-                        "name": "",
+                "nodes": [
+                    {
+                        "id": "init-node", "type": "StateInitialNode",
+                        "position": {"x": 0, "y": 0}, "width": 45, "height": 45,
+                        "measured": {"width": 45, "height": 45},
+                        "data": {"name": ""},
                     },
-                    "state-1": {
-                        "type": "State",
-                        "name": "Alpha",
-                        "bodies": [],
+                    {
+                        "id": "state-1", "type": "State",
+                        "position": {"x": 100, "y": 0}, "width": 160, "height": 100,
+                        "measured": {"width": 160, "height": 100},
+                        "data": {"name": "Alpha", "bodies": [], "fallbackBodies": []},
                     },
-                    "state-2": {
-                        "type": "State",
-                        "name": "Alpha",
-                        "bodies": [],
+                    {
+                        "id": "state-2", "type": "State",
+                        "position": {"x": 400, "y": 0}, "width": 160, "height": 100,
+                        "measured": {"width": 160, "height": 100},
+                        "data": {"name": "Alpha", "bodies": [], "fallbackBodies": []},
                     },
-                },
-                "relationships": {
-                    "trans-init": {
+                ],
+                "edges": [
+                    {
+                        "id": "trans-init",
+                        "source": "init-node", "target": "state-1",
                         "type": "StateTransition",
-                        "name": "",
-                        "source": {"element": "init-node"},
-                        "target": {"element": "state-1"},
+                        "sourceHandle": "Right", "targetHandle": "Left",
+                        "data": {"name": "", "points": []},
                     },
-                },
+                ],
             },
         }
         response = client.post("/besser_api/validate-diagram", json=payload)
@@ -659,7 +728,7 @@ class TestValidateDiagram:
         assert data["isValid"] is False
         assert any("Alpha" in err for err in data["errors"])
 
-    def test_validate_gui_diagram_always_valid(self):
+    def test_validate_gui_diagram_always_valid(self, client):
         """GUINoCodeDiagram always returns valid (no metamodel validation)."""
         payload = {
             "title": "TestGUI",
@@ -670,7 +739,7 @@ class TestValidateDiagram:
         data = response.json()
         assert data["isValid"] is True
 
-    def test_validate_returns_warnings_list(self, class_diagram_input):
+    def test_validate_returns_warnings_list(self, client, class_diagram_input):
         """Validation response always includes a warnings list."""
         response = client.post("/besser_api/validate-diagram", json=class_diagram_input)
         assert response.status_code == 200
@@ -678,7 +747,30 @@ class TestValidateDiagram:
         assert "warnings" in data
         assert isinstance(data["warnings"], list)
 
-    def test_validate_missing_model_field(self):
+    def test_design_check_warnings_leave_an_older_model_valid_and_generating(self, client, single_class_model):
+        """A model saved before the #756 design checks, which trips only their warnings, still generates."""
+        model = copy.deepcopy(single_class_model)
+        # 'id' not the identifier
+        model["nodes"][0]["data"]["attributes"].append(
+            {"id": "attr-2", "name": "id", "attributeType": "int", "visibility": "public"}
+        )
+        model["nodes"].append({  # isolated
+            "id": "class-2", "type": "class", "position": {"x": 300, "y": 0}, "width": 160, "height": 100,
+            "data": {"name": "Note", "attributes": [], "methods": []},
+        })
+        payload = {"title": "SavedBefore756", "model": model, "generator": "python"}
+
+        validation = client.post("/besser_api/validate-diagram", json=payload).json()
+        assert validation["isValid"] is True
+        assert validation["errors"] == []
+        assert any("is not the identifier" in w for w in validation["warnings"])
+        assert any("Isolated class" in w for w in validation["warnings"])
+
+        response = client.post("/besser_api/generate-output", json=payload)
+        assert response.status_code == 200
+        assert "class Person" in response.text
+
+    def test_validate_missing_model_field(self, client):
         """Request with empty model dict should handle gracefully."""
         payload = {"title": "NoModel", "model": {}}
         response = client.post("/besser_api/validate-diagram", json=payload)
@@ -687,14 +779,15 @@ class TestValidateDiagram:
         # No type -> unsupported
         assert data["isValid"] is False
 
-    def test_validate_object_diagram_missing_reference(self):
+    def test_validate_object_diagram_missing_reference(self, client):
         """Object diagram without reference class data returns error."""
         payload = {
             "title": "ObjTest",
             "model": {
+                "version": "4.0.0",
                 "type": "ObjectDiagram",
-                "elements": {},
-                "relationships": {},
+                "nodes": [],
+                "edges": [],
             },
         }
         response = client.post("/besser_api/validate-diagram", json=payload)
@@ -703,8 +796,27 @@ class TestValidateDiagram:
         assert data["isValid"] is False
         assert any("reference" in err.lower() for err in data["errors"])
 
-    def test_validate_user_diagram_runs_ocl_check(self, monkeypatch):
-        """UserDiagram validation should execute OCL checking with object model context."""
+    def test_validate_user_diagram_has_no_reference_model_warnings(self, client, monkeypatch):
+        """A user diagram is not warned about BESSER's own user reference model.
+
+        The editor asks before generating a model with warnings (WME #752); the
+        user cannot edit the reference model, so its warnings were a question
+        on every JSON Object generation from a user diagram.
+        """
+        from besser.utilities.web_modeling_editor.backend.routers import validation_router as vr
+
+        monkeypatch.setattr(vr.user_reference_domain_model, "validate", lambda raise_exception=True: {
+            "success": True, "errors": [], "warnings": ["a warning on the reference model"]})
+        payload = {"title": "UserProfile", "model": {"version": "4.0.0", "type": "UserDiagram", "nodes": [], "edges": []}}
+
+        data = client.post("/besser_api/validate-diagram", json=payload).json()
+
+        assert data["isValid"] is True
+        assert data["warnings"] == []
+
+    def test_validate_user_diagram_runs_ocl_check(self, client, monkeypatch, route_settings):
+        """With evaluation enabled, UserDiagram validation evaluates OCL against the object model."""
+        route_settings.ocl_evaluation_enabled = True
         from besser.utilities.web_modeling_editor.backend.routers import validation_router as vr
 
         class _DummyObjectModel:
@@ -719,9 +831,9 @@ class TestValidateDiagram:
         def _fake_process_object_diagram(_input_data, _domain_model):
             return _DummyObjectModel()
 
-        def _fake_check_ocl_constraint(_domain_model, object_model=None):
+        def _fake_check_ocl_constraint(_domain_model, object_model=None, evaluate=True):
             observed["called"] = True
-            observed["with_object_model"] = object_model is not None
+            observed["with_object_model"] = object_model is not None and evaluate
             return {
                 "success": True,
                 "message": "OCL executed",
@@ -735,9 +847,10 @@ class TestValidateDiagram:
         payload = {
             "title": "UserProfile",
             "model": {
+                "version": "4.0.0",
                 "type": "UserDiagram",
-                "elements": {},
-                "relationships": {},
+                "nodes": [],
+                "edges": [],
             },
         }
 
@@ -766,42 +879,45 @@ class TestValidateDiagram:
     @classmethod
     def _conference_payload(cls, slot_role: str) -> Dict[str, Any]:
         """Event / Session / Room / ScheduleSlot (DateTime start/end) + the issue's invariant."""
-        elements: Dict[str, Any] = {}
+        nodes = []
         for cid, name, attrs in [
             ("c-event", "Event", [("title", "str")]),
             ("c-session", "Session", [("title", "str")]),
             ("c-room", "Room", [("name", "str")]),
-            ("c-slot", "ScheduleSlot", [("startTime", "DateTime"), ("endTime", "DateTime")]),
+            ("c-slot", "ScheduleSlot", [("startTime", "datetime"), ("endTime", "datetime")]),
         ]:
-            elements[cid] = {
-                "type": "Class", "name": name, "methods": [],
-                "attributes": [f"{cid}-{attr}" for attr, _ in attrs],
-            }
-            for attr, attr_type in attrs:
-                elements[f"{cid}-{attr}"] = {"type": "Attribute", "name": f"+ {attr}: {attr_type}"}
-        elements["ocl-1"] = {"type": "ClassOCLConstraint", "constraint": cls._OVERLAP_OCL}
+            nodes.append(_v4_node(cid, "class", {
+                "name": name, "methods": [],
+                "attributes": [
+                    {"id": f"{cid}-{attr}", "name": attr, "attributeType": attr_type,
+                     "visibility": "public"}
+                    for attr, attr_type in attrs
+                ],
+            }))
+        nodes.append(_v4_node("ocl-1", "ClassOCLConstraint", {"expression": cls._OVERLAP_OCL}))
 
         def _rel(rid, target, role):
             return {
-                "id": rid, "type": "ClassBidirectional", "name": rid,
-                "source": {"element": "c-session", "role": "", "multiplicity": "0..*"},
-                "target": {"element": target, "role": role, "multiplicity": "1"},
+                "id": rid, "type": "ClassBidirectional", "source": "c-session", "target": target,
+                "data": {"name": rid, "sourceRole": "", "sourceMultiplicity": "0..*",
+                         "targetRole": role, "targetMultiplicity": "1", "points": []},
             }
 
         return {
             "title": "Conference",
             "model": {
+                "version": "4.0.0",
                 "type": "ClassDiagram",
-                "elements": elements,
-                "relationships": {
-                    "SessionRoom": _rel("SessionRoom", "c-room", ""),
-                    "SessionSlot": _rel("SessionSlot", "c-slot", slot_role),
-                    "SessionEvent": _rel("SessionEvent", "c-event", ""),
-                },
+                "nodes": nodes,
+                "edges": [
+                    _rel("SessionRoom", "c-room", ""),
+                    _rel("SessionSlot", "c-slot", slot_role),
+                    _rel("SessionEvent", "c-event", ""),
+                ],
             },
         }
 
-    def test_validate_datetime_overlap_invariant(self):
+    def test_validate_datetime_overlap_invariant(self, client):
         """The issue's invariant is accepted once the role names it navigates exist."""
         response = client.post(
             "/besser_api/validate-diagram", json=self._conference_payload("scheduleSlot")
@@ -814,7 +930,7 @@ class TestValidateDiagram:
         assert len(data["valid_constraints"]) == 1
         assert "NoRoomTimeOverlap" in data["valid_constraints"][0]
 
-    def test_validate_datetime_overlap_invariant_unnamed_role_hint(self):
+    def test_validate_datetime_overlap_invariant_unnamed_role_hint(self, client):
         """An unnamed end defaults to the lower-cased class name ('scheduleslot'),
         so 's1.scheduleSlot' fails; the warning now says which name exists."""
         response = client.post("/besser_api/validate-diagram", json=self._conference_payload(""))
@@ -824,7 +940,7 @@ class TestValidateDiagram:
         assert "Property 'scheduleSlot' not found in context 'Session'" in warning
         assert "did you mean 'scheduleslot'?" in warning
 
-    def test_validate_forwards_ocl_checker_warnings(self, monkeypatch):
+    def test_validate_forwards_ocl_checker_warnings(self, client, monkeypatch):
         """Constraints the checker could not evaluate surface as diagram warnings."""
         from besser.utilities.web_modeling_editor.backend.routers import validation_router as vr
 
@@ -854,7 +970,7 @@ class TestValidateDiagram:
 class TestExportBuml:
     """Tests for the /export-buml endpoint."""
 
-    def test_export_class_diagram_as_buml(self, class_diagram_input):
+    def test_export_class_diagram_as_buml(self, client, class_diagram_input):
         """Export a class diagram as executable BUML Python code."""
         response = client.post("/besser_api/export-buml", json=class_diagram_input)
         assert response.status_code == 200
@@ -868,14 +984,14 @@ class TestExportBuml:
         # Should contain BUML metamodel imports
         assert "DomainModel" in body or "domain_model" in body.lower()
 
-    def test_export_single_class_as_buml(self, single_class_input):
+    def test_export_single_class_as_buml(self, client, single_class_input):
         """Export a single-class diagram as BUML."""
         response = client.post("/besser_api/export-buml", json=single_class_input)
         assert response.status_code == 200
         body = response.text
         assert "Person" in body
 
-    def test_export_state_machine_as_buml(self, state_machine_input):
+    def test_export_state_machine_as_buml(self, client, state_machine_input):
         """Export a state machine diagram as BUML Python code."""
         response = client.post("/besser_api/export-buml", json=state_machine_input)
         assert response.status_code == 200
@@ -885,22 +1001,22 @@ class TestExportBuml:
         assert "Idle" in body
         assert "Active" in body
 
-    def test_export_unsupported_diagram_type(self):
+    def test_export_unsupported_diagram_type(self, client):
         """Exporting an unsupported diagram type returns 400."""
         payload = {
             "title": "Unknown",
-            "model": {"type": "UnknownType", "elements": {}, "relationships": {}},
+            "model": {"version": "4.0.0", "type": "UnknownType", "nodes": [], "edges": []},
         }
         response = client.post("/besser_api/export-buml", json=payload)
         assert response.status_code == 400
         data = response.json()
         assert "detail" in data
 
-    def test_export_missing_diagram_type(self):
+    def test_export_missing_diagram_type(self, client):
         """Exporting without a diagram type returns 400."""
         payload = {
             "title": "NoType",
-            "model": {"elements": {}, "relationships": {}},
+            "model": {"version": "4.0.0", "nodes": [], "edges": []},
         }
         response = client.post("/besser_api/export-buml", json=payload)
         assert response.status_code == 400
@@ -913,13 +1029,13 @@ class TestExportBuml:
 class TestGetJsonModel:
     """Tests for the /get-json-model endpoint (BUML file upload to JSON)."""
 
-    def _upload_buml_content(self, content: str, filename: str = "model.py"):
+    def _upload_buml_content(self, client, content: str, filename: str = "model.py"):
         """Helper to upload BUML content as a file."""
         file_bytes = content.encode("utf-8")
         files = {"buml_file": (filename, file_bytes, "text/plain")}
         return client.post("/besser_api/get-json-model", files=files)
 
-    def test_upload_class_diagram_buml(self):
+    def test_upload_class_diagram_buml(self, client):
         """Upload a BUML domain model file and get back JSON.
 
         The parse_buml_content function execs the file in a sandbox and
@@ -933,24 +1049,24 @@ class TestGetJsonModel:
             "person = Class(name='Person', attributes={Property(name='name', type=str_type)})\n"
             "domain_model = DomainModel('TestModel', types={person})\n"
         )
-        response = self._upload_buml_content(buml_code, "domain_model.py")
+        response = self._upload_buml_content(client, buml_code, "domain_model.py")
         assert response.status_code == 200
         data = response.json()
         assert data["diagramType"] == "ClassDiagram"
         assert "model" in data
         assert data["model"]["type"] == "ClassDiagram"
 
-    def test_upload_invalid_content(self):
+    def test_upload_invalid_content(self, client):
         """Upload non-BUML content returns 400 (invalid Python syntax)."""
-        response = self._upload_buml_content("this is not valid python code }{}{", "bad.py")
+        response = self._upload_buml_content(client, "this is not valid python code }{}{", "bad.py")
         assert response.status_code == 400
 
-    def test_upload_empty_file(self):
+    def test_upload_empty_file(self, client):
         """Upload an empty file returns 400."""
-        response = self._upload_buml_content("", "empty.py")
+        response = self._upload_buml_content(client, "", "empty.py")
         assert response.status_code == 400
 
-    def test_component_buml_with_relationships_round_trips(self):
+    def test_component_buml_with_relationships_round_trips(self, client):
         from besser.BUML.metamodel.uml_component import (
             Component, ComponentDependency, ComponentModel, Interface, InterfaceProvided,
         )
@@ -962,14 +1078,14 @@ class TestGetJsonModel:
         model = ComponentModel("Shop", components={frontend, backend}, interfaces={api},
                                relationships={ComponentDependency(frontend, backend),
                                               InterfaceProvided(backend, api)})
-        response = self._upload_buml_content(component_model_to_code(model), "shop.py")
+        response = self._upload_buml_content(client, component_model_to_code(model), "shop.py")
         assert response.status_code == 200, response.text
         data = response.json()
         assert data["diagramType"] == "ComponentDiagram"
-        assert {r["type"] for r in data["model"]["relationships"].values()} == {
-            "ComponentDependency", "ComponentInterfaceProvided"}
+        assert {e["type"] for e in data["model"]["edges"]} == {
+            "ComponentDependency", "ComponentProvidedInterface"}
 
-    def test_deployment_buml_with_relationships_round_trips(self):
+    def test_deployment_buml_with_relationships_round_trips(self, client):
         from besser.BUML.metamodel.uml_deployment import (
             Artifact, CommunicationPath, DeploymentDependency, DeploymentModel, Node,
         )
@@ -983,11 +1099,11 @@ class TestGetJsonModel:
         model = DeploymentModel("Infra", nodes={web, db}, artifacts={lib},
                                 relationships={CommunicationPath(web, db),
                                                DeploymentDependency(app, lib)})
-        response = self._upload_buml_content(deployment_model_to_code(model), "infra.py")
+        response = self._upload_buml_content(client, deployment_model_to_code(model), "infra.py")
         assert response.status_code == 200, response.text
         data = response.json()
         assert data["diagramType"] == "DeploymentDiagram"
-        assert {r["type"] for r in data["model"]["relationships"].values()} == {
+        assert {e["type"] for e in data["model"]["edges"]} == {
             "DeploymentAssociation", "DeploymentDependency"}
 
 
@@ -998,14 +1114,14 @@ class TestGetJsonModel:
 class TestMiddlewareAndRequestValidation:
     """Tests for middleware behavior and request validation."""
 
-    def test_security_headers_present(self):
+    def test_security_headers_present(self, client):
         """Security headers are set on responses."""
         response = client.get("/health")
         assert response.headers.get("x-content-type-options") == "nosniff"
         assert response.headers.get("x-frame-options") == "DENY"
         assert response.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
 
-    def test_invalid_json_body(self):
+    def test_invalid_json_body(self, client):
         """Sending malformed JSON returns 422 (Pydantic validation error)."""
         response = client.post(
             "/besser_api/generate-output",
@@ -1014,12 +1130,12 @@ class TestMiddlewareAndRequestValidation:
         )
         assert response.status_code == 422
 
-    def test_missing_required_fields(self):
+    def test_missing_required_fields(self, client):
         """Missing required fields (title, model) returns 422."""
         response = client.post("/besser_api/generate-output", json={})
         assert response.status_code == 422
 
-    def test_request_too_large(self):
+    def test_request_too_large(self, client):
         """Requests exceeding MAX_REQUEST_SIZE (50MB) are rejected with 413."""
         # Simulate with content-length header (the middleware checks the header
         # before reading the body).
@@ -1031,7 +1147,7 @@ class TestMiddlewareAndRequestValidation:
         )
         assert response.status_code == 413
 
-    def test_nonexistent_endpoint_returns_404(self):
+    def test_nonexistent_endpoint_returns_404(self, client):
         """Request to non-existent path returns 404."""
         response = client.get("/besser_api/does-not-exist")
         assert response.status_code in (404, 405)
@@ -1044,7 +1160,7 @@ class TestMiddlewareAndRequestValidation:
 class TestEdgeCases:
     """Tests for edge cases and special diagram features."""
 
-    def test_generate_class_diagram_with_enumeration(self, enumeration_model):
+    def test_generate_class_diagram_with_enumeration(self, client, enumeration_model):
         """Generating Python code from a diagram with enumerations."""
         payload = {
             "title": "EnumDiagram",
@@ -1056,25 +1172,28 @@ class TestEdgeCases:
         body = response.text
         assert "Color" in body
 
-    def test_generate_class_with_methods(self):
+    def test_generate_class_with_methods(self, client):
         """Generate code for a class that has methods."""
         payload = {
             "title": "MethodModel",
             "model": {
+                "version": "4.0.0",
                 "type": "ClassDiagram",
-                "elements": {
-                    "class-1": {
-                        "type": "Class",
-                        "name": "Calculator",
-                        "attributes": [],
-                        "methods": ["method-1"],
+                "nodes": [
+                    {
+                        "id": "class-1", "type": "class",
+                        "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+                        "measured": {"width": 160, "height": 100},
+                        "data": {
+                            "name": "Calculator", "stereotype": None,
+                            "attributes": [],
+                            "methods": [
+                                {"id": "method-1", "name": "+ add(a: int, b: int): int"},
+                            ],
+                        },
                     },
-                    "method-1": {
-                        "type": "Method",
-                        "name": "+ add(a: int, b: int): int",
-                    },
-                },
-                "relationships": {},
+                ],
+                "edges": [],
             },
             "generator": "python",
         }
@@ -1083,37 +1202,45 @@ class TestEdgeCases:
         body = response.text
         assert "Calculator" in body
 
-    def test_generate_with_inheritance(self):
+    def test_generate_with_inheritance(self, client):
         """Generate code for classes with inheritance relationship."""
         payload = {
             "title": "InheritModel",
             "model": {
+                "version": "4.0.0",
                 "type": "ClassDiagram",
-                "elements": {
-                    "class-1": {
-                        "type": "Class",
-                        "name": "Animal",
-                        "attributes": ["attr-1"],
-                        "methods": [],
+                "nodes": [
+                    {
+                        "id": "class-1", "type": "class",
+                        "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+                        "measured": {"width": 160, "height": 100},
+                        "data": {
+                            "name": "Animal", "stereotype": None,
+                            "attributes": [
+                                {"id": "attr-1", "name": "species", "attributeType": "str", "visibility": "public"},
+                            ],
+                            "methods": [],
+                        },
                     },
-                    "attr-1": {
-                        "type": "Attribute",
-                        "name": "+ species: str",
+                    {
+                        "id": "class-2", "type": "class",
+                        "position": {"x": 0, "y": 200}, "width": 160, "height": 100,
+                        "measured": {"width": 160, "height": 100},
+                        "data": {
+                            "name": "Dog", "stereotype": None,
+                            "attributes": [], "methods": [],
+                        },
                     },
-                    "class-2": {
-                        "type": "Class",
-                        "name": "Dog",
-                        "attributes": [],
-                        "methods": [],
-                    },
-                },
-                "relationships": {
-                    "rel-1": {
+                ],
+                "edges": [
+                    {
+                        "id": "rel-1",
+                        "source": "class-2", "target": "class-1",
                         "type": "ClassInheritance",
-                        "source": {"element": "class-2"},
-                        "target": {"element": "class-1"},
+                        "sourceHandle": "Top", "targetHandle": "Bottom",
+                        "data": {"points": []},
                     },
-                },
+                ],
             },
             "generator": "python",
         }
@@ -1123,21 +1250,25 @@ class TestEdgeCases:
         assert "Animal" in body
         assert "Dog" in body
 
-    def test_generate_abstract_class(self):
+    def test_generate_abstract_class(self, client):
         """Generate code for an abstract class."""
         payload = {
             "title": "AbstractModel",
             "model": {
+                "version": "4.0.0",
                 "type": "ClassDiagram",
-                "elements": {
-                    "class-1": {
-                        "type": "AbstractClass",
-                        "name": "Shape",
-                        "attributes": [],
-                        "methods": [],
+                "nodes": [
+                    {
+                        "id": "class-1", "type": "class",
+                        "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+                        "measured": {"width": 160, "height": 100},
+                        "data": {
+                            "name": "Shape", "stereotype": "abstract",
+                            "attributes": [], "methods": [],
+                        },
                     },
-                },
-                "relationships": {},
+                ],
+                "edges": [],
             },
             "generator": "python",
         }
@@ -1146,7 +1277,7 @@ class TestEdgeCases:
         body = response.text
         assert "Shape" in body
 
-    def test_validate_duplicate_enumeration_literal(self):
+    def test_validate_duplicate_enumeration_literal(self, client):
         """Duplicate enumeration literals cause a validation error.
 
         The ConversionError raised by the processor is caught by the
@@ -1156,18 +1287,24 @@ class TestEdgeCases:
         payload = {
             "title": "DupLiterals",
             "model": {
+                "version": "4.0.0",
                 "type": "ClassDiagram",
-                "elements": {
-                    "enum-1": {
-                        "type": "Enumeration",
-                        "name": "Status",
-                        "attributes": ["lit-1", "lit-2"],
-                        "methods": [],
+                "nodes": [
+                    {
+                        "id": "enum-1", "type": "class",
+                        "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+                        "measured": {"width": 160, "height": 100},
+                        "data": {
+                            "name": "Status", "stereotype": "enumeration",
+                            "attributes": [
+                                {"id": "lit-1", "name": "ACTIVE", "attributeType": "str", "visibility": "public"},
+                                {"id": "lit-2", "name": "ACTIVE", "attributeType": "str", "visibility": "public"},
+                            ],
+                            "methods": [],
+                        },
                     },
-                    "lit-1": {"type": "EnumerationLiteral", "name": "ACTIVE"},
-                    "lit-2": {"type": "EnumerationLiteral", "name": "ACTIVE"},
-                },
-                "relationships": {},
+                ],
+                "edges": [],
             },
         }
         response = client.post("/besser_api/validate-diagram", json=payload)
@@ -1176,22 +1313,28 @@ class TestEdgeCases:
         assert data["isValid"] is False
         assert len(data["errors"]) > 0
 
-    def test_validate_empty_enumeration_literal_name(self):
+    def test_validate_empty_enumeration_literal_name(self, client):
         """Empty enumeration literal name causes a validation error."""
         payload = {
             "title": "EmptyLit",
             "model": {
+                "version": "4.0.0",
                 "type": "ClassDiagram",
-                "elements": {
-                    "enum-1": {
-                        "type": "Enumeration",
-                        "name": "Status",
-                        "attributes": ["lit-1"],
-                        "methods": [],
+                "nodes": [
+                    {
+                        "id": "enum-1", "type": "class",
+                        "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+                        "measured": {"width": 160, "height": 100},
+                        "data": {
+                            "name": "Status", "stereotype": "enumeration",
+                            "attributes": [
+                                {"id": "lit-1", "name": "", "attributeType": "str", "visibility": "public"},
+                            ],
+                            "methods": [],
+                        },
                     },
-                    "lit-1": {"type": "EnumerationLiteral", "name": ""},
-                },
-                "relationships": {},
+                ],
+                "edges": [],
             },
         }
         response = client.post("/besser_api/validate-diagram", json=payload)
@@ -1207,7 +1350,7 @@ class TestEdgeCases:
 class TestDeprecatedEndpoints:
     """Tests for backwards-compatible deprecated endpoints."""
 
-    def test_check_ocl_redirects_to_validate(self, class_diagram_input):
+    def test_check_ocl_redirects_to_validate(self, client, class_diagram_input):
         """/check-ocl delegates to /validate-diagram and returns same structure."""
         response = client.post("/besser_api/check-ocl", json=class_diagram_input)
         assert response.status_code == 200
@@ -1224,7 +1367,7 @@ class TestDeprecatedEndpoints:
 class TestProjectGeneration:
     """Tests for the /generate-output-from-project endpoint."""
 
-    def test_project_generation_missing_generator(self):
+    def test_project_generation_missing_generator(self, client):
         """Project generation without generator in settings returns 400."""
         payload = {
             "id": "proj-1",
@@ -1236,9 +1379,10 @@ class TestProjectGeneration:
                     {
                         "title": "Main",
                         "model": {
+                            "version": "4.0.0",
                             "type": "ClassDiagram",
-                            "elements": {},
-                            "relationships": {},
+                            "nodes": [],
+                            "edges": [],
                         },
                     }
                 ],
@@ -1248,7 +1392,7 @@ class TestProjectGeneration:
         response = client.post("/besser_api/generate-output-from-project", json=payload)
         assert response.status_code == 400
 
-    def test_project_generation_unsupported_generator(self):
+    def test_project_generation_unsupported_generator(self, client):
         """Project generation with unsupported generator returns 400."""
         payload = {
             "id": "proj-1",
@@ -1260,9 +1404,10 @@ class TestProjectGeneration:
                     {
                         "title": "Main",
                         "model": {
+                            "version": "4.0.0",
                             "type": "ClassDiagram",
-                            "elements": {},
-                            "relationships": {},
+                            "nodes": [],
+                            "edges": [],
                         },
                     }
                 ],
@@ -1272,7 +1417,7 @@ class TestProjectGeneration:
         response = client.post("/besser_api/generate-output-from-project", json=payload)
         assert response.status_code == 400
 
-    def test_project_generation_python_from_class_diagram(self, class_diagram_model):
+    def test_project_generation_python_from_class_diagram(self, client, class_diagram_model):
         """Generate Python code from a project with a class diagram."""
         payload = {
             "id": "proj-1",
@@ -1297,7 +1442,7 @@ class TestProjectGeneration:
         assert "Author" in body
         assert "Book" in body
 
-    def test_project_backend_generation_runs_nn_implemented_method(self):
+    def test_project_backend_generation_runs_nn_implemented_method(self, client):
         """A method implemented by a project NNDiagram becomes an endpoint running that network."""
         fixture = os.path.join(
             os.path.dirname(__file__), os.pardir, "converters", "nn", "fixtures", "tutorial_example.json"
@@ -1306,20 +1451,26 @@ class TestProjectGeneration:
             nn_model = json.load(f)
 
         class_model = {
+            "version": "4.0.0",
             "type": "ClassDiagram",
-            "elements": {
-                "cls-classifier": {
-                    "id": "cls-classifier", "name": "Classifier", "type": "Class", "owner": None,
-                    "bounds": {"x": 0, "y": 0, "width": 160, "height": 100},
-                    "attributes": [], "methods": ["meth-predict"],
+            "nodes": [
+                {
+                    "id": "cls-classifier", "type": "class",
+                    "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+                    "data": {
+                        "name": "Classifier", "stereotype": None, "attributes": [],
+                        "methods": [
+                            {
+                                "id": "meth-predict", "name": "predict", "visibility": "public",
+                                "parameters": [{"id": "p-pixels", "name": "pixels", "parameterType": "any"}],
+                                "returnType": "any", "attributeType": "any",
+                                "implementationType": "neural_network", "neuralNetworkId": "nn-diagram-1",
+                            },
+                        ],
+                    },
                 },
-                "meth-predict": {
-                    "id": "meth-predict", "name": "+ predict(pixels: any): any", "type": "ClassMethod",
-                    "owner": "cls-classifier", "bounds": {"x": 0, "y": 40, "width": 159, "height": 30},
-                    "implementationType": "neural_network", "neuralNetworkId": "nn-diagram-1",
-                },
-            },
-            "relationships": {},
+            ],
+            "edges": [],
         }
         payload = {
             "id": "proj-nn",
@@ -1383,9 +1534,7 @@ class TestDockerComposeRouting:
 
     def test_single_docker_compose_uses_deploymentuml_handler(self, monkeypatch):
         from besser.utilities.web_modeling_editor.backend.models import DiagramInput
-        from besser.utilities.web_modeling_editor.backend.routers import (
-            generation_router as router,
-        )
+        from besser.utilities.web_modeling_editor.backend.services.generation import dispatch
 
         async def fake_deployment_handler(*_args, **_kwargs):
             return "docker-compose-handler"
@@ -1394,18 +1543,19 @@ class TestDockerComposeRouting:
             pytest.fail("Docker Compose must not use the core class-diagram handler")
 
         monkeypatch.setattr(
-            router, "_handle_deployment_diagram_generation", fake_deployment_handler
+            dispatch, "_handle_deployment_diagram_generation", fake_deployment_handler
         )
         monkeypatch.setattr(
-            router, "_handle_class_diagram_generation", fake_class_handler
+            dispatch, "_handle_class_diagram_generation", fake_class_handler
         )
 
-        result = _run(router.generate_code_output(DiagramInput(
+        result = _run(dispatch.generate_from_diagram(DiagramInput(
             title="Deployment",
             model={
+                "version": "4.0.0",
                 "type": "DeploymentDiagram",
-                "elements": {},
-                "relationships": {},
+                "nodes": [],
+                "edges": [],
             },
             generator="docker_compose",
         )))
@@ -1416,62 +1566,55 @@ class TestDockerComposeRouting:
         self, monkeypatch, class_diagram_model
     ):
         from besser.utilities.web_modeling_editor.backend.models import DiagramInput
-        from besser.utilities.web_modeling_editor.backend.routers import (
-            generation_router as router,
-        )
+        from besser.utilities.web_modeling_editor.backend.services.generation import dispatch
+
+        from besser.utilities.web_modeling_editor.backend.services.exceptions import ValidationError
 
         async def fake_deployment_handler(*_args, **_kwargs):
             pytest.fail("Terraform must not enter the DeploymentUML handler")
 
-        async def fake_class_handler(*_args, **_kwargs):
-            return "master-fallback"
-
         monkeypatch.setattr(
-            router, "_handle_deployment_diagram_generation", fake_deployment_handler
-        )
-        monkeypatch.setattr(
-            router, "_handle_class_diagram_generation", fake_class_handler
+            dispatch, "_handle_deployment_diagram_generation", fake_deployment_handler
         )
 
-        result = _run(router.generate_code_output(DiagramInput(
-            title="Core deployment",
-            model=class_diagram_model,
-            generator="terraform",
-        )))
-
-        assert result == "master-fallback"
+        # No diagram carries its deployment model: refused up front (it reached
+        # the class-diagram handler and crashed there).
+        with pytest.raises(ValidationError, match="deployment model"):
+            _run(dispatch.generate_from_diagram(DiagramInput(
+                title="Core deployment",
+                model=class_diagram_model,
+                generator="terraform",
+            )))
 
     def test_project_docker_compose_uses_project_handler(self, monkeypatch):
-        from besser.utilities.web_modeling_editor.backend.routers import (
-            generation_router as router,
-        )
+        from besser.utilities.web_modeling_editor.backend.services.generation import dispatch
 
         async def fake_project_handler(*_args, **_kwargs):
             return "docker-compose-project-handler"
 
         monkeypatch.setattr(
-            router, "_handle_deployment_project_generation", fake_project_handler
+            dispatch, "_handle_deployment_project_generation", fake_project_handler
         )
 
         project = self._project_input(
             "docker_compose",
             "DeploymentDiagram",
             {
+                "version": "4.0.0",
                 "type": "DeploymentDiagram",
-                "elements": {},
-                "relationships": {},
+                "nodes": [],
+                "edges": [],
             },
         )
 
-        result = _run(router.generate_code_output_from_project(project))
+        result = _run(dispatch.generate_from_project(project))
 
         assert result == "docker-compose-project-handler"
 
     def test_project_docker_compose_maps_governance_dsl_validation_to_422(self, monkeypatch):
         from fastapi import HTTPException
-        from besser.utilities.web_modeling_editor.backend.routers import (
-            generation_router as router,
-        )
+        from besser.utilities.web_modeling_editor.backend.routers import generation_router
+        from besser.utilities.web_modeling_editor.backend.services.generation import dispatch
         from besser.utilities.web_modeling_editor.backend.services.exceptions import (
             GovernanceDslValidationError,
         )
@@ -1483,7 +1626,7 @@ class TestDockerComposeRouting:
             )
 
         monkeypatch.setattr(
-            router,
+            dispatch,
             "_handle_deployment_project_generation",
             fake_project_handler,
         )
@@ -1492,14 +1635,15 @@ class TestDockerComposeRouting:
             "docker_compose",
             "DeploymentDiagram",
             {
+                "version": "4.0.0",
                 "type": "DeploymentDiagram",
-                "elements": {},
-                "relationships": {},
+                "nodes": [],
+                "edges": [],
             },
         )
 
         with pytest.raises(HTTPException) as exc_info:
-            _run(router.generate_code_output_from_project(project))
+            _run(generation_router.generate_code_output_from_project(project))
 
         assert exc_info.value.status_code == 422
         assert "merging gateway 'gw1'" in exc_info.value.detail
@@ -1508,9 +1652,7 @@ class TestDockerComposeRouting:
     def test_project_terraform_bypasses_project_handler(
         self, monkeypatch, class_diagram_model
     ):
-        from besser.utilities.web_modeling_editor.backend.routers import (
-            generation_router as router,
-        )
+        from besser.utilities.web_modeling_editor.backend.services.generation import dispatch
 
         async def fake_project_handler(*_args, **_kwargs):
             pytest.fail("Terraform must not enter the Docker Compose project handler")
@@ -1520,9 +1662,9 @@ class TestDockerComposeRouting:
             return "master-fallback"
 
         monkeypatch.setattr(
-            router, "_handle_deployment_project_generation", fake_project_handler
+            dispatch, "_handle_deployment_project_generation", fake_project_handler
         )
-        monkeypatch.setattr(router, "generate_code_output", fake_generate)
+        monkeypatch.setattr(dispatch, "generate_from_diagram", fake_generate)
 
         project = self._project_input(
             "terraform",
@@ -1530,11 +1672,27 @@ class TestDockerComposeRouting:
             class_diagram_model,
         )
 
-        result = _run(router.generate_code_output_from_project(project))
+        result = _run(dispatch.generate_from_project(project))
 
         assert result == "master-fallback"
 
     _DEPLOYMENT = {
+        "version": "4.0.0",
+        "type": "DeploymentDiagram",
+        "nodes": [
+            {"id": "host", "type": "deploymentNode", "position": {"x": 0, "y": 0},
+             "width": 300, "height": 200,
+             "data": {"name": "Host", "stereotype": "node", "isComponentHeaderShown": True}},
+            {"id": "app", "type": "deploymentArtifact", "parentId": "host",
+             "position": {"x": 10, "y": 40}, "width": 160, "height": 40,
+             "data": {"name": "App", "manifests": []}},
+        ],
+        "edges": [],
+    }
+
+    # The same deployment in the legacy v3 editor shape, rejected with HTTP 400.
+    _DEPLOYMENT_V3 = {
+        "version": "3.0.0",
         "type": "DeploymentDiagram",
         "elements": {
             "host": {"id": "host", "name": "Host", "type": "DeploymentNode", "owner": None,
@@ -1555,29 +1713,68 @@ class TestDockerComposeRouting:
         with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
             return set(archive.namelist())
 
-    def test_single_docker_compose_returns_the_registered_zip(self):
+    def test_single_docker_compose_returns_the_registered_zip(self, client):
         response = client.post("/besser_api/generate-output", json={
             "title": "Deployment", "model": self._DEPLOYMENT, "generator": "docker_compose",
         })
         assert self._zip_names(response) == {"docker-compose.yml", "BESSER_GENERATION.md"}
 
-    def test_project_docker_compose_returns_zip_with_provenance(self):
+    def test_project_docker_compose_returns_zip_with_provenance(self, client):
         project = self._project_input("docker_compose", "DeploymentDiagram", self._DEPLOYMENT)
         response = client.post("/besser_api/generate-output-from-project",
                                json=project.model_dump(mode="json"))
         assert self._zip_names(response) == {"docker-compose.yml", "BESSER_GENERATION.md"}
 
-    def test_project_docker_compose_reports_an_invalid_deployment_as_400(self):
+    def test_project_docker_compose_reports_an_invalid_deployment_as_400(self, client):
         model = copy.deepcopy(self._DEPLOYMENT)
-        model["relationships"]["bad"] = {
-            "id": "bad", "name": "", "type": "DeploymentAssociation", "owner": None,
-            "source": {"element": "host"}, "target": {"element": "app"},
-        }
+        model["edges"].append({
+            "id": "bad", "type": "DeploymentAssociation", "source": "host", "target": "app",
+            "sourceHandle": "right", "targetHandle": "left", "data": {"points": []},
+        })
         project = self._project_input("docker_compose", "DeploymentDiagram", model)
         response = client.post("/besser_api/generate-output-from-project",
                                json=project.model_dump(mode="json"))
         assert response.status_code == 400
         assert "bad" in response.json()["detail"]
+
+    def test_single_docker_compose_rejects_a_legacy_v3_deployment(self, client):
+        response = client.post("/besser_api/generate-output", json={
+            "title": "Deployment", "model": self._DEPLOYMENT_V3, "generator": "docker_compose",
+        })
+        assert response.status_code == 400
+        assert "legacy v3 editor format" in response.json()["detail"]
+
+    def test_project_docker_compose_rejects_a_legacy_v3_deployment(self, client):
+        project = self._project_input("docker_compose", "DeploymentDiagram", self._DEPLOYMENT)
+        payload = project.model_dump(mode="json")
+        payload["diagrams"]["DeploymentDiagram"][0]["model"] = self._DEPLOYMENT_V3
+        response = client.post("/besser_api/generate-output-from-project", json=payload)
+        assert response.status_code == 400
+        assert "legacy v3 editor format" in response.json()["detail"]
+
+    @pytest.mark.parametrize("diagram_type, element_type", [
+        ("ComponentDiagram", "Component"),
+        ("DeploymentDiagram", "DeploymentNode"),
+    ])
+    def test_validate_rejects_legacy_v3_component_and_deployment(self, client, diagram_type, element_type):
+        response = client.post("/besser_api/validate-diagram", json={
+            "title": "Legacy",
+            "model": {
+                "version": "3.0.0", "type": diagram_type,
+                "elements": {"x": {"id": "x", "name": "X", "type": element_type, "owner": None,
+                                   "bounds": {"x": 0, "y": 0, "width": 160, "height": 100}}},
+                "relationships": {},
+            },
+        })
+        assert response.status_code == 400
+        assert "legacy v3 editor format" in response.json()["detail"]
+
+    def test_validate_reads_a_v4_deployment(self, client):
+        response = client.post("/besser_api/validate-diagram", json={
+            "title": "Deployment", "model": self._DEPLOYMENT,
+        })
+        assert response.status_code == 200, response.text
+        assert response.json()["isValid"] is True, response.json()
 
     def test_configuration_error_maps_to_500_with_its_message(self):
         from fastapi import HTTPException
@@ -1607,9 +1804,9 @@ class TestRecommendationEndpoints:
     def _bypass_github_auth(self, monkeypatch):
         """Neutralize the GitHub OAuth gate so the test can drive real logic."""
         from besser.utilities.web_modeling_editor.backend.routers import generation_router as gr
-        monkeypatch.setattr(gr, "get_user_token", lambda _session: "fake-token")
+        monkeypatch.setattr(gr, "get_user_token", lambda _sessions, _session: "fake-token")
 
-    def test_recommend_agent_config_llm_success_normalizes_output(self, monkeypatch):
+    def test_recommend_agent_config_llm_success_normalizes_output(self, client, monkeypatch):
         """LLM recommendation endpoint returns normalized config payload."""
         from besser.utilities.web_modeling_editor.backend.routers import generation_router as gr
 
@@ -1640,7 +1837,7 @@ class TestRecommendationEndpoints:
         monkeypatch.setattr(gr, "call_openai_chat", _fake_call_openai_chat)
 
         payload = {
-            "userProfileModel": {"type": "UserDiagram", "elements": {}, "relationships": {}},
+            "userProfileModel": {"version": "4.0.0", "type": "UserDiagram", "nodes": [], "edges": []},
             "userProfileName": "Alice",
             "model": "gpt-5-mini",
             "currentConfig": {},
@@ -1665,7 +1862,7 @@ class TestRecommendationEndpoints:
         assert data["config"]["system"]["agentPlatform"] == "streamlit"
         assert data["config"]["modality"]["inputModalities"] == ["text", "speech"]
 
-    def test_recommend_agent_config_llm_invalid_payload_returns_400(self):
+    def test_recommend_agent_config_llm_invalid_payload_returns_400(self, client):
         """LLM recommendation requires a userProfileModel object."""
         response = client.post(
             "/besser_api/recommend-agent-config-llm",
@@ -1675,7 +1872,7 @@ class TestRecommendationEndpoints:
         assert response.status_code == 400
         assert "userProfileModel" in response.json().get("detail", "")
 
-    def test_recommend_agent_config_llm_parse_error_returns_500(self, monkeypatch):
+    def test_recommend_agent_config_llm_parse_error_returns_500(self, client, monkeypatch):
         """Invalid LLM text should surface as a parse failure mapped to 500."""
         from besser.utilities.web_modeling_editor.backend.routers import generation_router as gr
 
@@ -1683,7 +1880,7 @@ class TestRecommendationEndpoints:
         monkeypatch.setattr(gr, "call_openai_chat", lambda *_args, **_kwargs: "not-json")
 
         payload = {
-            "userProfileModel": {"type": "UserDiagram", "elements": {}, "relationships": {}},
+            "userProfileModel": {"version": "4.0.0", "type": "UserDiagram", "nodes": [], "edges": []},
             "userProfileName": "Alice",
         }
         response = client.post(
@@ -1694,7 +1891,7 @@ class TestRecommendationEndpoints:
         assert response.status_code == 500
         assert "Failed to parse LLM recommendation response" in response.json().get("detail", "")
 
-    def test_recommend_agent_config_llm_runtime_error_returns_400(self, monkeypatch):
+    def test_recommend_agent_config_llm_runtime_error_returns_400(self, client, monkeypatch):
         """Runtime errors from the LLM client should map to HTTP 400."""
         from besser.utilities.web_modeling_editor.backend.routers import generation_router as gr
 
@@ -1705,7 +1902,7 @@ class TestRecommendationEndpoints:
         monkeypatch.setattr(gr, "call_openai_chat", _raise_runtime_error)
 
         payload = {
-            "userProfileModel": {"type": "UserDiagram", "elements": {}, "relationships": {}},
+            "userProfileModel": {"version": "4.0.0", "type": "UserDiagram", "nodes": [], "edges": []},
         }
         response = client.post(
             "/besser_api/recommend-agent-config-llm",
@@ -1715,7 +1912,7 @@ class TestRecommendationEndpoints:
         assert response.status_code == 400
         assert "Missing OpenAI API key" in response.json().get("detail", "")
 
-    def test_agent_config_manual_mapping_success(self):
+    def test_agent_config_manual_mapping_success(self, client):
         """Manual mapping endpoint returns mapping metadata."""
         response = client.get(
             "/besser_api/agent-config-manual-mapping",
@@ -1729,7 +1926,7 @@ class TestRecommendationEndpoints:
         assert "rules" in data["mapping"]
         assert isinstance(data["mapping"]["rules"], list)
 
-    def test_recommend_agent_config_mapping_success(self, monkeypatch):
+    def test_recommend_agent_config_mapping_success(self, client, monkeypatch):
         """Manual recommendation endpoint returns config and matching metadata."""
         from besser.utilities.web_modeling_editor.backend.routers import generation_router as gr
 
@@ -1745,7 +1942,7 @@ class TestRecommendationEndpoints:
         monkeypatch.setattr(gr, "build_manual_mapping_recommendation", _fake_manual_mapping)
 
         payload = {
-            "userProfileModel": {"type": "UserDiagram", "elements": {}, "relationships": {}},
+            "userProfileModel": {"version": "4.0.0", "type": "UserDiagram", "nodes": [], "edges": []},
             "userProfileName": "Bob",
             "currentConfig": {},
         }
@@ -1762,7 +1959,7 @@ class TestRecommendationEndpoints:
         assert data["matchedRules"][0]["id"] == "older_adults_readability"
         assert data["signals"]["age"] == 70
 
-    def test_recommend_agent_config_mapping_invalid_payload_returns_400(self):
+    def test_recommend_agent_config_mapping_invalid_payload_returns_400(self, client):
         """Manual recommendation endpoint validates userProfileModel presence/type."""
         response = client.post(
             "/besser_api/recommend-agent-config-mapping",
@@ -1781,48 +1978,56 @@ class TestRecommendationEndpoints:
 
     @staticmethod
     def _build_user_profile_diagram_payload(age: int) -> Dict[str, Any]:
-        """Return a real UserDiagram JSON with a User root and a Personal_Information
+        """Return a real v4 UserDiagram with a User root and a Personal_Information
         child object holding ``age``. The reference user_buml_model.User class
         looks up children via the ``Personal_Information_end`` association, so
         the User class needs an instance with that attribute populating the
         ``age`` slot to drive the manual mapping rules deterministically.
         """
         return {
+            "version": "4.0.0",
             "type": "UserDiagram",
-            "elements": {
-                "user-1": {
-                    "id": "user-1",
-                    "type": "UserModelName",
-                    "name": "alice",
-                    "className": "User",
-                    "attributes": [],
+            "nodes": [
+                {
+                    "id": "user-1", "type": "UserModelName",
+                    "position": {"x": 0, "y": 0}, "width": 200, "height": 100,
+                    "measured": {"width": 200, "height": 100},
+                    "data": {
+                        "name": "alice",
+                        "className": "User",
+                        "attributes": [],
+                    },
                 },
-                "pi-1": {
-                    "id": "pi-1",
-                    "type": "UserModelName",
-                    "name": "alice_personal_info",
-                    "className": "Personal_Information",
-                    "attributes": ["pi-1-age"],
+                {
+                    "id": "pi-1", "type": "UserModelName",
+                    "position": {"x": 300, "y": 0}, "width": 200, "height": 100,
+                    "measured": {"width": 200, "height": 100},
+                    "data": {
+                        "name": "alice_personal_info",
+                        "className": "Personal_Information",
+                        "attributes": [
+                            {
+                                "id": "pi-1-age",
+                                "name": "age",
+                                "attributeOperator": "==",
+                                "attributeValue": str(age),
+                            },
+                        ],
+                    },
                 },
-                "pi-1-age": {
-                    "id": "pi-1-age",
-                    "type": "UserModelAttribute",
-                    "name": "age",
-                    "attributeOperator": "==",
-                    "attributeValue": str(age),
-                },
-            },
-            "relationships": {
-                "link-pi": {
+            ],
+            "edges": [
+                {
+                    "id": "link-pi",
+                    "source": "user-1", "target": "pi-1",
                     "type": "ObjectLink",
-                    "name": "Personal_Information_end",
-                    "source": {"element": "user-1"},
-                    "target": {"element": "pi-1"},
+                    "sourceHandle": "Right", "targetHandle": "Left",
+                    "data": {"name": "Personal_Information_end", "points": []},
                 },
-            },
+            ],
         }
 
-    def test_recommend_agent_config_mapping_end_to_end_no_llm(self, monkeypatch):
+    def test_recommend_agent_config_mapping_end_to_end_no_llm(self, client, monkeypatch):
         """End-to-end: real ``_generate_user_profile_document`` + real
         ``build_manual_mapping_recommendation``. A profile with age >= 60 must
         trigger the ``older_adults_readability`` rule, which sets
@@ -1833,7 +2038,7 @@ class TestRecommendationEndpoints:
         )
         # The mapping endpoint does not require GitHub auth, but neutralize the
         # gate proactively in case item #1 adds it: our header is fake.
-        monkeypatch.setattr(gr, "get_user_token", lambda _session: "fake-token")
+        monkeypatch.setattr(gr, "get_user_token", lambda _sessions, _session: "fake-token")
 
         payload = {
             "userProfileModel": self._build_user_profile_diagram_payload(age=72),
@@ -1867,7 +2072,7 @@ class TestRecommendationEndpoints:
         # The age signal must be detected from the Personal_Information.age slot.
         assert data.get("signals", {}).get("age") == 72
 
-    def test_recommend_agent_config_llm_real_normalization_clamps_out_of_range(self, monkeypatch):
+    def test_recommend_agent_config_llm_real_normalization_clamps_out_of_range(self, client, monkeypatch):
         """End-to-end LLM path: real ``_generate_user_profile_document`` and real
         ``normalize_recommended_agent_config`` — only the OpenAI HTTP call
         (``call_openai_chat``) is mocked. Out-of-range LLM values (size=999,
@@ -1877,7 +2082,7 @@ class TestRecommendationEndpoints:
         from besser.utilities.web_modeling_editor.backend.routers import (
             generation_router as gr,
         )
-        monkeypatch.setattr(gr, "get_user_token", lambda _session: "fake-token")
+        monkeypatch.setattr(gr, "get_user_token", lambda _sessions, _session: "fake-token")
 
         canned_llm_response = {
             "presentation": {
@@ -1946,7 +2151,7 @@ class TestRecommendationEndpointsAuth:
     with HTTP 401.
     """
 
-    def test_recommend_agent_config_llm_requires_session(self):
+    def test_recommend_agent_config_llm_requires_session(self, client):
         response = client.post(
             "/besser_api/recommend-agent-config-llm",
             json={"userProfileModel": {}},
@@ -1955,13 +2160,13 @@ class TestRecommendationEndpointsAuth:
         detail = response.json().get("detail", "")
         assert "GitHub" in detail
 
-    def test_agent_config_manual_mapping_requires_session(self):
+    def test_agent_config_manual_mapping_requires_session(self, client):
         response = client.get("/besser_api/agent-config-manual-mapping")
         assert response.status_code == 401
         detail = response.json().get("detail", "")
         assert "GitHub" in detail
 
-    def test_recommend_agent_config_mapping_requires_session(self):
+    def test_recommend_agent_config_mapping_requires_session(self, client):
         response = client.post(
             "/besser_api/recommend-agent-config-mapping",
             json={"userProfileModel": {}},
@@ -1980,43 +2185,44 @@ class TestStandaloneChatbotDeploy:
 
     @staticmethod
     def _minimal_agent_diagram() -> Dict[str, Any]:
-        """Return a minimal valid AgentDiagram (StateInitialNode + AgentState
-        connected by AgentStateTransitionInit). Element ids are strings to
-        match the frontend's Apollon JSON shape.
+        """Return a minimal valid v4 AgentDiagram (StateInitialNode + AgentState
+        connected by AgentStateTransitionInit).
         """
         return {
+            "version": "4.0.0",
             "type": "AgentDiagram",
-            "elements": {
-                "init-node": {
-                    "id": "init-node",
-                    "type": "StateInitialNode",
-                    "name": "",
+            "nodes": [
+                {
+                    "id": "init-node", "type": "StateInitialNode",
+                    "position": {"x": 0, "y": 0}, "width": 45, "height": 45,
+                    "measured": {"width": 45, "height": 45},
+                    "data": {"name": ""},
                 },
-                "state-1": {
-                    "id": "state-1",
-                    "type": "AgentState",
-                    "name": "Greet",
-                    "bodies": [],
-                    "fallbackBodies": [],
+                {
+                    "id": "state-1", "type": "AgentState",
+                    "position": {"x": 100, "y": 0}, "width": 160, "height": 100,
+                    "measured": {"width": 160, "height": 100},
+                    "data": {"name": "Greet", "bodies": [], "fallbackBodies": []},
                 },
-            },
-            "relationships": {
-                "trans-init": {
+            ],
+            "edges": [
+                {
+                    "id": "trans-init",
+                    "source": "init-node", "target": "state-1",
                     "type": "AgentStateTransitionInit",
-                    "name": "",
-                    "source": {"element": "init-node"},
-                    "target": {"element": "state-1"},
+                    "sourceHandle": "Right", "targetHandle": "Left",
+                    "data": {"name": "", "points": []},
                 },
-            },
+            ],
         }
 
-    def test_deploy_target_agent_invokes_chatbot_path(self, monkeypatch):
+    def test_deploy_target_agent_invokes_chatbot_path(self, client, monkeypatch):
         """``deploy_target='agent'`` should drive the standalone-chatbot
         deployment branch: response.deployment_type == 'chatbot' and the
         mocked PyGithub helper must be called with a render.yaml that
         contains ``python -u "<slug>.py"`` (the chatbot startCommand).
         """
-        from besser.utilities.web_modeling_editor.backend.services.deployment import (
+        from besser.utilities.web_modeling_editor.backend.routers import (
             github_deploy_api as deploy_mod,
         )
         from besser.utilities.web_modeling_editor.backend.routers import (
@@ -2024,8 +2230,8 @@ class TestStandaloneChatbotDeploy:
         )
 
         # Auth gate: pass through to the chatbot path with a fake token.
-        monkeypatch.setattr(deploy_mod, "get_user_token", lambda _session: "fake-token")
-        monkeypatch.setattr(gr, "get_user_token", lambda _session: "fake-token")
+        monkeypatch.setattr(deploy_mod, "get_user_token", lambda _sessions, _session: "fake-token")
+        monkeypatch.setattr(gr, "get_user_token", lambda _sessions, _session: "fake-token")
 
         captured: Dict[str, Any] = {
             "create_calls": 0,
@@ -2050,6 +2256,9 @@ class TestStandaloneChatbotDeploy:
 
             async def get_branches(self, *_args, **_kwargs):
                 return ["main"]
+
+            async def get_default_branch(self, *_args, **_kwargs):
+                return "main"
 
             async def create_repository(self, *_args, **kwargs):
                 captured["create_calls"] += 1
@@ -2078,16 +2287,21 @@ class TestStandaloneChatbotDeploy:
                     "branch": branch,
                     "commit_message": commit_message,
                 })
-                return {"total_files": 7, "commit_sha": "deadbeef"}
+                return {"total_files": 7, "commit_sha": "deadbeef", "own_commit_sha": "deadbeef",
+                        "status": "pushed", "conflict_branch": None, "warnings": []}
 
             def get_deployment_urls(self, owner: str, repo_name: str):
+                # The two links GitHubService.get_deployment_urls always returns.
                 return {
+                    "github": f"https://github.com/{owner}/{repo_name}",
+                    "render": "https://render.com/deploy",
                     "render_dashboard": "https://dashboard.render.com/blueprints",
                 }
 
             def generate_readme_content(self, name, deploy_instructions=False,
-                                        owner="", repo_name="", deployment_type="webapp"):
+                                        owner="", repo_name="", deployment_type="webapp", description=""):
                 captured["deployment_type_in_readme"] = deployment_type
+                captured["description_in_readme"] = description
                 return f"# {name}\n"
 
         fake_service = _FakeGithubService()
@@ -2125,6 +2339,7 @@ class TestStandaloneChatbotDeploy:
         body = {
             "id": "proj-1",
             "name": "ChatProj",
+            "description": "Answers library questions.",
             "type": "Project",
             "diagrams": {
                 "AgentDiagram": [
@@ -2156,6 +2371,8 @@ class TestStandaloneChatbotDeploy:
         assert data["success"] is True
         # The README was rendered with deployment_type='chatbot'.
         assert captured["deployment_type_in_readme"] == "chatbot"
+        # ...and with the project's description (#750).
+        assert captured["description_in_readme"] == "Answers library questions."
 
         # PyGithub helper saw exactly one create + one push call.
         assert captured["create_calls"] == 1
@@ -2179,8 +2396,10 @@ class TestStandaloneChatbotDeploy:
 class TestFeedbackEndpoint:
     """Tests for the feedback submission endpoint."""
 
-    def test_submit_valid_feedback(self):
-        """Submit valid feedback returns success."""
+    def test_submit_valid_feedback(self, client, monkeypatch, tmp_path):
+        """With email disabled, feedback must be stored exactly once locally."""
+        monkeypatch.setenv("FEEDBACK_EMAIL", "")
+        monkeypatch.setenv("SMTP_PASSWORD", "")
         payload = {
             "satisfaction": "happy",
             "category": "usability",
@@ -2190,10 +2409,33 @@ class TestFeedbackEndpoint:
             "user_agent": "pytest-test-client",
         }
         response = client.post("/besser_api/feedback", json=payload)
-        # Should succeed (200) or depend on feedback service config
-        assert response.status_code in (200, 500)
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "success"
+        [backup] = (tmp_path / "feedback_data").glob("*.jsonl")
+        [line] = backup.read_text(encoding="utf-8").splitlines()
+        assert json.loads(line) == payload
 
-    def test_submit_feedback_invalid_satisfaction(self):
+    def test_feedback_is_sent_off_the_event_loop(self, monkeypatch):
+        """Sending the mail on the event loop froze every other request of the server
+        until the mail server answered."""
+        import asyncio
+        import threading
+
+        from besser.utilities.web_modeling_editor.backend.models import FeedbackSubmission
+        from besser.utilities.web_modeling_editor.backend.routers import deployment_router
+
+        threads = []
+
+        def record(feedback):
+            threads.append(threading.get_ident())
+            return {"status": "success", "message": "ok"}
+
+        monkeypatch.setattr(deployment_router, "submit_feedback", record)
+        asyncio.run(deployment_router.feedback_endpoint(FeedbackSubmission(
+            satisfaction="happy", feedback="x", timestamp="2025-01-01T00:00:00Z", user_agent="pytest")))
+        assert threads and threading.get_ident() not in threads
+
+    def test_submit_feedback_invalid_satisfaction(self, client):
         """Invalid satisfaction value returns 422."""
         payload = {
             "satisfaction": "invalid_value",
@@ -2204,13 +2446,13 @@ class TestFeedbackEndpoint:
         response = client.post("/besser_api/feedback", json=payload)
         assert response.status_code == 422
 
-    def test_submit_feedback_missing_required(self):
+    def test_submit_feedback_missing_required(self, client):
         """Missing required fields returns 422."""
         response = client.post("/besser_api/feedback", json={})
         assert response.status_code == 422
 
 
-def test_validation_does_not_return_internal_error_text(monkeypatch):
+def test_validation_does_not_return_internal_error_text(client, monkeypatch):
     """A bug in conversion must not describe our internals to the caller.
 
     The validation errors a diagram earns are meant to be read by the person who
@@ -2227,7 +2469,7 @@ def test_validation_does_not_return_internal_error_text(monkeypatch):
 
     response = client.post("/besser_api/validate-diagram", json={
         "title": "Diagram",
-        "model": {"type": "ClassDiagram", "elements": {}, "relationships": {}},
+        "model": {"version": "4.0.0", "type": "ClassDiagram", "nodes": [], "edges": []},
     })
 
     assert response.status_code == 200

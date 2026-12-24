@@ -2,6 +2,8 @@
 Quantum Model Builder: Generates Python code for BESSER QuantumCircuit models.
 """
 
+import itertools
+
 from besser.utilities.buml_code_builder.common import _comment_safe, _escape_python_string, buml_header, safe_var_name
 from besser.BUML.metamodel.quantum.quantum import (
     QuantumCircuit, HadamardGate, PauliXGate, PauliYGate, PauliZGate,
@@ -9,9 +11,14 @@ from besser.BUML.metamodel.quantum.quantum import (
     ControlState, Measurement, InputGate, QFTGate, PhaseGradientGate,
     ArithmeticGate, ModularArithmeticGate, ComparisonGate, CustomGate,
     DisplayOperation, TimeDependentGate, SpacerGate, PostSelection,
-    PrimitiveGate, ParametricGate, OrderGate, ScalarGate, FunctionGate
+    PrimitiveGate, ParametricGate, OrderGate, ScalarGate, FunctionGate,
+    PhaseGateZ, IdentityGate, CNOT, CXGate, CYGate, CZGate, CHGate, CPhaseGate, CRXGate, CRYGate, CRZGate,
+    RXXGate, RYYGate, RZZGate, RZXGate, BellGate, iSwapGate, SqrtSwapGate
 )
 
+# Gates whose constructor takes their control qubit
+_CONTROLLED_GATES = (CNOT, CXGate, CYGate, CZGate, CHGate)
+_CONTROLLED_ROTATIONS = (CPhaseGate, CRXGate, CRYGate, CRZGate)
 
 
 def quantum_model_to_code(model: QuantumCircuit, file_path: str, model_var_name: str = "qc"):
@@ -35,13 +42,16 @@ def quantum_model_to_code(model: QuantumCircuit, file_path: str, model_var_name:
         f.write("    ArithmeticGate, ModularArithmeticGate, ComparisonGate, CustomGate,\n")
         f.write("    DisplayOperation, TimeDependentGate, SpacerGate, PostSelection,\n")
         f.write("    PrimitiveGate, ParametricGate, OrderGate, ScalarGate, FunctionGate,\n")
-        f.write("    GateDefinition\n")
+        f.write("    GateDefinition, PhaseGateZ, IdentityGate, CNOT, CXGate, CYGate, CZGate, CHGate,\n")
+        f.write("    CPhaseGate, CRXGate, CRYGate, CRZGate, RXXGate, RYYGate, RZZGate, RZXGate,\n")
+        f.write("    BellGate, iSwapGate, SqrtSwapGate\n")
         f.write(")\n\n")
 
-        _write_circuit(f, model, model_var_name)
+        # Gate variables are numbered in writing order, so the same model gives the same code.
+        _write_circuit(f, model, model_var_name, itertools.count(1))
 
-def _write_circuit(f, model: QuantumCircuit, var_name: str):
-    """Helper to write a circuit definition."""
+def _write_circuit(f, model: QuantumCircuit, var_name: str, numbers):
+    """Helper to write a circuit definition; ``numbers`` numbers its gate variables."""
     f.write(f"# Quantum Circuit: {_comment_safe(model.name)}\n")
     total_qubits = sum(reg.size for reg in model.qregs)
     f.write(f"{var_name} = QuantumCircuit(name='{_escape_python_string(model.name)}', qubits={total_qubits})\n\n")
@@ -54,23 +64,28 @@ def _write_circuit(f, model: QuantumCircuit, var_name: str):
 
     # Operations
     for op in model.operations:
-        _write_operation(f, op, var_name)
+        _write_operation(f, op, numbers, var_name)
 
     f.write("\n")
 
-def _write_operation(f, op, qc_var="qc", target_list=None):
+def _write_operation(f, op, numbers, qc_var="qc", target_list=None):
     """
     Helper to write a single operation.
 
     Args:
         f: File handle
         op: The operation object
+        numbers: The iterator that numbers the file's gate variables
         qc_var: Name of the QuantumCircuit variable to add to (if target_list is None)
         target_list: Name of the list variable to append to (if not None)
+
+    Raises:
+        ValueError: When the operation is of a type that has no code here.
     """
 
     # Generate a unique variable name for this gate instance
-    gate_var = f"gate_{type(op).__name__}_{id(op)}"
+    number = next(numbers)
+    gate_var = f"gate_{type(op).__name__}_{number}"
 
     # === Specific Gate Classes (check these first as they're subclasses) ===
     if isinstance(op, HadamardGate):
@@ -87,6 +102,17 @@ def _write_operation(f, op, qc_var="qc", target_list=None):
         f.write(f"{gate_var} = TGate(target_qubit={op.target_qubits[0]})\n")
     elif isinstance(op, SwapGate):
         f.write(f"{gate_var} = SwapGate(qubit1={op.target_qubits[0]}, qubit2={op.target_qubits[1]})\n")
+
+    elif isinstance(op, (PhaseGateZ, IdentityGate)):
+        f.write(f"{gate_var} = {type(op).__name__}(target_qubit={op.target_qubits[0]})\n")
+    elif isinstance(op, (BellGate, iSwapGate, SqrtSwapGate)):
+        f.write(f"{gate_var} = {type(op).__name__}(qubit1={op.target_qubits[0]}, qubit2={op.target_qubits[1]})\n")
+    elif isinstance(op, (RXXGate, RYYGate, RZZGate, RZXGate)):
+        f.write(f"{gate_var} = {type(op).__name__}(qubit1={op.target_qubits[0]}, qubit2={op.target_qubits[1]}, theta={op.theta})\n")
+    elif isinstance(op, _CONTROLLED_GATES):
+        f.write(f"{gate_var} = {type(op).__name__}(control_qubit={op.control_qubits[0]}, target_qubit={op.target_qubits[0]})\n")
+    elif isinstance(op, _CONTROLLED_ROTATIONS):
+        f.write(f"{gate_var} = {type(op).__name__}(control_qubit={op.control_qubits[0]}, target_qubit={op.target_qubits[0]}, theta={op.theta})\n")
 
     # === Parametric Gates (specific subclasses first) ===
     elif isinstance(op, RXGate):
@@ -107,12 +133,12 @@ def _write_operation(f, op, qc_var="qc", target_list=None):
         f.write(f"{gate_var} = PhaseGradientGate(target_qubits={op.target_qubits}, inverse={op.inverse})\n")
 
     # === Arithmetic Gates ===
-    elif isinstance(op, ArithmeticGate):
-        input_qubits_str = f", input_qubits={op.input_qubits}" if op.input_qubits else ""
-        f.write(f"{gate_var} = ArithmeticGate(operation='{_escape_python_string(op.operation_type)}', target_qubits={op.target_qubits}{input_qubits_str})\n")
     elif isinstance(op, ModularArithmeticGate):
         input_qubits_str = f", input_qubits={op.input_qubits}" if op.input_qubits else ""
         f.write(f"{gate_var} = ModularArithmeticGate(operation='{_escape_python_string(op.operation_type)}', target_qubits={op.target_qubits}, modulo={op.modulo}{input_qubits_str})\n")
+    elif isinstance(op, ArithmeticGate):
+        input_qubits_str = f", input_qubits={op.input_qubits}" if op.input_qubits else ""
+        f.write(f"{gate_var} = ArithmeticGate(operation_type='{_escape_python_string(op.operation_type)}', target_qubits={op.target_qubits}{input_qubits_str})\n")
     elif isinstance(op, ComparisonGate):
         input_qubits_str = f", input_qubits={op.input_qubits}" if op.input_qubits else ""
         f.write(f"{gate_var} = ComparisonGate(operation='{_escape_python_string(op.operation)}', target_qubits={op.target_qubits}{input_qubits_str})\n")
@@ -124,11 +150,6 @@ def _write_operation(f, op, qc_var="qc", target_list=None):
     # === Scalar Gates ===
     elif isinstance(op, ScalarGate):
         f.write(f"{gate_var} = ScalarGate(scalar_type='{_escape_python_string(op.scalar_type)}')\n")
-        if target_list:
-            f.write(f"{target_list}.append({gate_var})\n")
-        else:
-            f.write(f"{qc_var}.add_operation({gate_var})\n\n")
-        return  # ScalarGate has no controls
 
     # === Time-Dependent Gates ===
     elif isinstance(op, TimeDependentGate):
@@ -152,53 +173,54 @@ def _write_operation(f, op, qc_var="qc", target_list=None):
 
     # === Input Gates ===
     elif isinstance(op, InputGate):
-        value_str = f", value='{_escape_python_string(str(op.value))}'" if op.value is not None else ""
+        value_str = f", value={op.value!r}" if op.value is not None else ""
         f.write(f"{gate_var} = InputGate(input_type='{_escape_python_string(op.input_type)}', target_qubits={op.target_qubits}{value_str})\n")
 
     # === Custom/User-Defined Gates ===
-    elif isinstance(op, CustomGate):
-        f.write(f"{gate_var} = CustomGate(name='{_escape_python_string(op.name)}', target_qubits={op.target_qubits})\n")
-
-    elif isinstance(op, FunctionGate):
+    elif isinstance(op, (CustomGate, FunctionGate)):
         # Handle nested circuit definition
         # Gate names may hold ``^`` or ``(`` (the editor allows them).
         name_part = safe_var_name(op.name)
         if op.definition and op.definition.circuit:
             # Generate nested circuit code
-            nested_qc_var = f"qc_{name_part}_{id(op)}"
-            _write_circuit(f, op.definition.circuit, nested_qc_var)
+            nested_qc_var = f"qc_{name_part}_{number}"
+            _write_circuit(f, op.definition.circuit, nested_qc_var, numbers)
 
             # Create GateDefinition
-            def_var = f"def_{name_part}_{id(op)}"
+            def_var = f"def_{name_part}_{number}"
             f.write(f"{def_var} = GateDefinition(name='{_escape_python_string(op.name)}', circuit={nested_qc_var})\n")
 
-            f.write(f"{gate_var} = FunctionGate(name='{_escape_python_string(op.name)}', target_qubits={op.target_qubits}, definition={def_var})\n")
+            f.write(f"{gate_var} = {type(op).__name__}(name='{_escape_python_string(op.name)}', target_qubits={op.target_qubits}, definition={def_var})\n")
 
         elif op.gates:
             # Handle explicit gates list
-            gates_list_var = f"gates_{name_part}_{id(op)}"
+            gates_list_var = f"gates_{name_part}_{number}"
             f.write(f"{gates_list_var} = []\n")
 
             # Recursively write each gate in the list
             for g in op.gates:
-                _write_operation(f, g, qc_var=None, target_list=gates_list_var)
+                _write_operation(f, g, numbers, qc_var=None, target_list=gates_list_var)
 
-            f.write(f"{gate_var} = FunctionGate(name='{_escape_python_string(op.name)}', target_qubits={op.target_qubits}, gates={gates_list_var})\n")
+            f.write(f"{gate_var} = {type(op).__name__}(name='{_escape_python_string(op.name)}', target_qubits={op.target_qubits}, gates={gates_list_var})\n")
         else:
-            f.write(f"{gate_var} = FunctionGate(name='{_escape_python_string(op.name)}', target_qubits={op.target_qubits})\n")
+            f.write(f"{gate_var} = {type(op).__name__}(name='{_escape_python_string(op.name)}', target_qubits={op.target_qubits})\n")
 
     # === Generic PrimitiveGate (fallback) ===
     elif isinstance(op, PrimitiveGate):
         f.write(f"{gate_var} = PrimitiveGate(type_name='{_escape_python_string(op.type_name)}', target_qubits={op.target_qubits})\n")
 
     else:
-        # Fallback for generic or unhandled gates
-        f.write(f"# Unknown gate type: {type(op).__name__}\n")
-        return
+        raise ValueError(f"No B-UML code for a quantum operation of type {type(op).__name__}.")
 
     # Add controls (for gates that support them)
     if hasattr(op, 'control_qubits') and op.control_qubits:
+        # The constructor set the first control of a CXGate and the like, as a full control
+        in_constructor = isinstance(op, _CONTROLLED_GATES + _CONTROLLED_ROTATIONS)
+        if in_constructor and op.control_states[:1] == [ControlState.ANTI_CONTROL]:
+            f.write(f"{gate_var}.control_states[0] = ControlState.ANTI_CONTROL\n")
         for i, control_qubit in enumerate(op.control_qubits):
+            if in_constructor and i == 0:
+                continue
             state = op.control_states[i] if op.control_states and i < len(op.control_states) else ControlState.CONTROL
             state_str = "ControlState.CONTROL" if state == ControlState.CONTROL else "ControlState.ANTI_CONTROL"
             f.write(f"{gate_var}.control_qubits.append({control_qubit})\n")

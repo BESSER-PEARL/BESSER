@@ -1,14 +1,18 @@
+import ast
 import logging
 import os
 import json
 import re
-from jinja2 import Environment, FileSystemLoader
-from besser.BUML.metamodel.structural import (
-    DomainModel, IntegerType, StringType, Class,
-    BooleanType, FloatType, DateType,
-    DateTimeType, TimeType,
-)
+from datetime import timedelta
+from besser.BUML.metamodel.structural import DomainModel, Class, Enumeration
 from besser.generators import GeneratorInterface
+from besser.generators.association_classes import LinkAssociation, with_association_class_links
+from besser.generators.attribute_defaults import TEMPORAL_TYPES, default_values, has_default, temporal_default
+from besser.generators.default_literals import InvalidDefaultValueError, enum_default, python_default
+from besser.generators.generator_interface import path_inside
+from besser.generators.json.json_trace import JsonTraceBuilder, write_json_traced
+from besser.utilities import sort_by_timestamp
+from besser.utilities.generation_trace import trace_source, traced_environment
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +28,17 @@ class JSONSchemaGenerator(GeneratorInterface):
         mode (str, optional): The generation mode, either 'regular' or 'smart_data'. Defaults to 'regular'.
     """
 
+    # B-UML primitive name -> JSON Schema type; None: a value of any type
+    TYPES = {"str": "string", "int": "integer", "float": "number", "bool": "boolean",
+             "date": "string", "datetime": "string", "time": "string", "timedelta": "string", "any": None}
+    # B-UML primitive name -> format of the string that holds the value
+    FORMATS = {"date": "date", "datetime": "date-time", "time": "time", "timedelta": "duration"}
+    # B-UML primitive name -> value in the smart_data example files; any other type gets a text
+    EXAMPLES = {"int": 10, "float": 3.14, "bool": True, "date": "2025-06-25", "datetime": "2025-06-25T08:00:00Z",
+                "time": "08:00:00Z", "timedelta": "PT8H"}
+
+    regenerable = True
+
     def __init__(self, model: DomainModel, output_dir: str = None, mode: str = 'regular'):
         super().__init__(model, output_dir)
         self.mode = mode
@@ -37,30 +52,43 @@ class JSONSchemaGenerator(GeneratorInterface):
             property_type: The B-UML type to map.
 
         Returns:
-            tuple: (type, format) where format is None if not applicable
+            tuple: (type, format), each None if not applicable
         """
-        # Check if it's an enumeration instance
-        if hasattr(property_type, '__class__') and property_type.__class__.__name__ == 'Enumeration':
+        if isinstance(property_type, Enumeration):
             return "string", None
+        return self.TYPES.get(property_type.name, "string"), self.FORMATS.get(property_type.name)
 
-        # For BUML types, they are usually type objects/classes, not instances
-        # Check the actual type or class name
-        if property_type == IntegerType or (hasattr(property_type, '__name__') and property_type.__name__ == 'IntegerType'):
-            return "integer", None
-        elif property_type == StringType or (hasattr(property_type, '__name__') and property_type.__name__ == 'StringType'):
-            return "string", None
-        elif property_type == BooleanType or (hasattr(property_type, '__name__') and property_type.__name__ == 'BooleanType'):
-            return "boolean", None
-        elif property_type == FloatType or (hasattr(property_type, '__name__') and property_type.__name__ == 'FloatType'):
-            return "number", None
-        elif property_type == DateTimeType or (hasattr(property_type, '__name__') and property_type.__name__ == 'DateTimeType'):
-            return "string", "date-time"
-        elif property_type == DateType or (hasattr(property_type, '__name__') and property_type.__name__ == 'DateType'):
-            return "string", "date"
-        elif property_type == TimeType or (hasattr(property_type, '__name__') and property_type.__name__ == 'TimeType'):
-            return "string", "time"
-        else:
-            return "string", None
+    @staticmethod
+    def _json_default(attr):
+        """The default of ``attr`` as the JSON value its schema accepts. A date-time or time needs an offset
+        there: one without is written as UTC.
+
+        Raises:
+            InvalidDefaultValueError: If the default is no value of the attribute's type.
+        """
+        owner = f"{attr.owner.name}.{attr.name}" if attr.owner else attr.name
+        type_name = attr.type.name
+
+        def convert(raw):
+            if isinstance(attr.type, Enumeration):
+                enum_default(raw, type_name, members=attr.type.literals, owner=owner)
+                return str(raw).strip().removeprefix(f"{type_name}.")
+            if type_name in TEMPORAL_TYPES:
+                value = temporal_default(raw, type_name, owner=owner)
+                if isinstance(value, timedelta):
+                    return f"PT{value.total_seconds():.15g}S"
+                if type_name in ("datetime", "time") and value.tzinfo is None:
+                    return f"{value.isoformat()}Z"
+                return value.isoformat()
+            if type_name in ("int", "float", "bool", "str"):
+                literal = python_default(raw, type_name, owner=owner)
+                if literal in ("nan", "inf", "-inf"):
+                    raise InvalidDefaultValueError(f"default value {raw!r} for {owner}: JSON has no such number")
+                return ast.literal_eval(literal)
+            return raw if isinstance(raw, (bool, int, float, str)) else str(raw)
+
+        values = [convert(raw) for raw in default_values(attr)]
+        return values if attr.multiplicity.max > 1 else values[0]
 
     def _get_property_description(self, attr, prop_type):
         """
@@ -88,18 +116,21 @@ class JSONSchemaGenerator(GeneratorInterface):
         else:
             return f"Property. Model:'{model_url}'. {attr.name} value"
 
-    def _prepare_smart_data_schema_for_class(self, class_def):
+    def _prepare_smart_data_schema_for_class(self, class_def, trace: JsonTraceBuilder = None):
         """
         Prepares schema data for Smart Data format for a specific class.
 
         Args:
             class_def: The class to prepare the schema for.
+            trace: Optional collector that is told which part of the schema each attribute and
+                association end is rendered into.
 
         Returns:
             dict: A dictionary containing the schema data.
         """
         # Build class-specific properties
         class_properties = {}
+        properties_path = ("allOf", 2, "properties")  # where class_properties ends up in the schema
 
         # Add the mandatory type property
         class_properties["type"] = {
@@ -109,18 +140,20 @@ class JSONSchemaGenerator(GeneratorInterface):
         }
 
         # Process class attributes
-        for attr in class_def.attributes:
+        for attr in sort_by_timestamp(class_def.attributes):
             prop_type, prop_format = self._get_property_type(attr.type)
-            prop_def = {"type": prop_type}
+            prop_def = {"type": prop_type} if prop_type else {}
 
             if prop_format is not None:
                 prop_def["format"] = prop_format
+            if attr.max_length is not None:
+                prop_def["maxLength"] = attr.max_length
 
             # Use the proper description format
             prop_def["description"] = self._get_property_description(attr, prop_type)
 
             if hasattr(attr.type, '__class__') and attr.type.__class__.__name__ == 'Enumeration':
-                prop_def["enum"] = [lit.name for lit in attr.type.literals]
+                prop_def["enum"] = [lit.name for lit in sort_by_timestamp(attr.type.literals)]
                 prop_def["type"] = "string"
 
             if hasattr(attr, 'multiplicity') and attr.multiplicity.max > 1:
@@ -130,10 +163,12 @@ class JSONSchemaGenerator(GeneratorInterface):
                 }
 
             class_properties[attr.name] = prop_def
+            if trace:
+                trace.add(attr, "attribute", properties_path + (attr.name,))
 
         # Process association ends for this class
-        for association in self.model.associations:
-            class_ends = [end for end in association.ends if end.type == class_def]
+        for association in sort_by_timestamp(self.model.associations):
+            class_ends = [end for end in sort_by_timestamp(association.ends) if end.type == class_def]
 
             if not class_ends:
                 continue
@@ -148,6 +183,13 @@ class JSONSchemaGenerator(GeneratorInterface):
 
                 if not prop_name:
                     continue
+
+                if trace:
+                    # The end replaces an attribute of the same name, and the association is what it is rendered from.
+                    path = properties_path + (prop_name,)
+                    trace.drop_path(path)
+                    trace.add(association, "association", path)
+                    trace.add(other_end, "association_end", path)
 
                 relationship_description = (
                     f"Relationship. Model:'https://schema.org/URL'. Reference to {other_end.type.name}"
@@ -203,6 +245,99 @@ class JSONSchemaGenerator(GeneratorInterface):
 
         return schema_data
 
+    def _prepare_schema(self, trace: JsonTraceBuilder = None):
+        """Builds the regular-mode schema: one entry per class under both
+        ``properties`` and ``definitions``, plus the enumerations.
+
+        ``trace`` optionally collects which part of the schema each element is rendered into."""
+        enumerations = sorted(self.model.get_enumerations(), key=lambda e: e.name)
+
+        def ref(name):
+            return {"$ref": f"#/definitions/{name}"}
+
+        def class_schema(class_def):
+            properties = {}
+            local = []  # (element, label, path inside the class schema), traced at each place the class is dumped
+            parents = sorted(class_def.parents(), key=lambda c: c.name)
+            properties_path = ("allOf", len(parents), "properties")  # the object block follows the parent refs
+
+            def claim(path, *elements):
+                # A property replaces an earlier one of the same name: only the last is in the document.
+                local[:] = [entry for entry in local if entry[2] != path]
+                local.extend((element, label, path) for element, label in elements)
+
+            for parent in parents:
+                generalization = next((g for g in class_def.generalizations if g.general is parent), None)
+                if generalization is not None:
+                    local.append((generalization, "generalization", ("allOf", parents.index(parent))))
+            required = []
+            for attr in sort_by_timestamp(class_def.attributes):
+                if isinstance(attr.type, (Class, Enumeration)):
+                    prop_def = ref(attr.type.name)
+                else:
+                    keywords = zip(("type", "format"), self._get_property_type(attr.type))
+                    prop_def = {keyword: value for keyword, value in keywords if value}
+                if attr.value_range_constraint() is not None:
+                    bounds = {"minimum": attr.min_value, "maximum": attr.max_value}
+                    prop_def.update({keyword: bound for keyword, bound in bounds.items() if bound is not None})
+                if attr.max_length is not None:
+                    prop_def["maxLength"] = attr.max_length
+                if attr.multiplicity.max > 1:
+                    prop_def = {"type": "array", "items": prop_def}
+                if has_default(attr):
+                    if "$ref" in prop_def:
+                        prop_def = {"allOf": [prop_def]}  # draft-07 ignores what stands beside a $ref
+                    prop_def["default"] = self._json_default(attr)
+                elif not (attr.is_optional or attr.is_derived or isinstance(attr.type, Class)):
+                    required.append(attr.name)
+                properties[attr.name] = prop_def
+                claim(properties_path + (attr.name,), (attr, "attribute"))
+            for end in sort_by_timestamp(class_def.association_ends()):
+                if end.is_navigable:
+                    end_def = ref(end.type.name)
+                    properties[end.name] = (
+                        {"type": "array", "items": end_def} if end.multiplicity.max > 1 else end_def
+                    )
+                    claim(properties_path + (end.name,), (end.owner, "association"), (end, "association_end"))
+                    # An end holds the whole other object, which may hold this one: it is not required.
+                    required = [name for name in required if name != end.name]
+                    if isinstance(end.owner, LinkAssociation) and end is end.owner.role:
+                        required.append(end.name)  # nothing requires a link, so the objects it needs end there
+            for child in sorted(class_def.specializations(), key=lambda c: c.name):
+                properties[child.name] = ref(child.name)
+                claim(properties_path + (child.name,))
+            if trace is not None:
+                trace_by_class[class_def.name] = local
+            return {"allOf": [ref(parent.name) for parent in parents]
+                    + [{"type": "object", "properties": properties, "required": required}]}
+
+        trace_by_class = {}
+        classes = {c.name: class_schema(c) for c in self.model.classes_sorted_by_inheritance()}
+        definitions = {enum.name: {"type": "string",
+                                   "enum": [lit.name for lit in sort_by_timestamp(enum.literals)]}
+                       for enum in enumerations}
+        definitions.update(classes)
+        if trace is not None:
+            for class_def in self.model.classes_sorted_by_inheritance():
+                for root in (("properties",), ("definitions",)):
+                    class_path = root + (class_def.name,)
+                    trace.add(class_def, "class", class_path)
+                    for element, label, path in trace_by_class[class_def.name]:
+                        trace.add(element, label, class_path + path)
+            for enum in enumerations:
+                if enum.name in classes:
+                    continue  # a class of the same name replaced the enumeration's definition
+                trace.add(enum, "enumeration", ("definitions", enum.name))
+                for position, literal in enumerate(sort_by_timestamp(enum.literals)):
+                    trace.add(literal, "literal", ("definitions", enum.name, "enum", position))
+        return {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "title": "Generated JSON Schema",
+            "type": "object",
+            "properties": classes,
+            "definitions": definitions,
+        }
+
     def generate(self):
         """
         Generates JSONSchema code based on the provided B-UML model and saves it to the specified output directory.
@@ -214,10 +349,18 @@ class JSONSchemaGenerator(GeneratorInterface):
         """
         templates_path = os.path.join(os.path.dirname(
             os.path.abspath(__file__)), "templates")
-        env = Environment(loader=FileSystemLoader(templates_path))
+        env = traced_environment(templates_path)
 
         env.filters['tojson_ordered'] = self.tojson_ordered
+        model = self.model
+        self.model = with_association_class_links(model, keep_direct=True)
+        try:
+            self._render(env)
+        finally:
+            self.model = model
 
+    def _render(self, env):
+        """Write the schema, or the schemas and examples of the smart data mode."""
         if self.mode == 'smart_data':
             # Smart Data mode - generate a schema for each class
             template = env.get_template('smart_data_schema.json.j2')
@@ -227,7 +370,7 @@ class JSONSchemaGenerator(GeneratorInterface):
 
             for class_def in classes:
                 # Create a directory for each class
-                class_dir = os.path.join(self.output_dir, class_def.name)
+                class_dir = path_inside(self.output_dir, class_def.name)
                 os.makedirs(class_dir, exist_ok=True)
 
                 # Create examples directory
@@ -235,39 +378,38 @@ class JSONSchemaGenerator(GeneratorInterface):
                 os.makedirs(examples_dir, exist_ok=True)
 
                 # Prepare schema data for this class
-                schema_data = self._prepare_smart_data_schema_for_class(class_def)
+                schema_trace = JsonTraceBuilder("smart_data_schema.json.j2")
+                schema_data = self._prepare_smart_data_schema_for_class(class_def, schema_trace)
 
                 # Generate schema.json file
                 file_path = os.path.join(class_dir, "schema.json")
-                with open(file_path, mode="w", encoding='utf-8') as f:
-                    generated_code = template.render(schema=schema_data)
-                    f.write(generated_code)
+                generated_code = template.render(schema=schema_data)
+                write_json_traced(self, f"{class_def.name}/schema.json", generated_code, schema_data, schema_trace,
+                                  trace_source(class_def, "smart_data_schema.json.j2#schema"),
+                                  output_dir=self.output_dir)
 
-                # Generate all required example files
-                base_example = self.generate_base_example(class_def)
+                # Generate all required example files; each is generated from the class as a whole, and its
+                # keys from the class's attributes and association ends.
+                example_trace = JsonTraceBuilder("example.json")
+                base_example = self.generate_base_example(class_def, example_trace)
+                example_source = trace_source(class_def, "example.json#example")
+
+                def write_example(file_name, document):
+                    write_json_traced(self, f"{class_def.name}/examples/{file_name}", json.dumps(document, indent=2),
+                                      document, example_trace, example_source, output_dir=self.output_dir)
 
                 # example.json (key-value format)
-                example_path = os.path.join(examples_dir, "example.json")
-                with open(example_path, mode="w", encoding='utf-8') as f:
-                    f.write(json.dumps(base_example, indent=2))
+                write_example("example.json", base_example)
 
                 # example-normalized.json (NGSI v2 normalized format)
-                normalized_example = self.generate_normalized_example(base_example)
-                normalized_path = os.path.join(examples_dir, "example-normalized.json")
-                with open(normalized_path, mode="w", encoding='utf-8') as f:
-                    f.write(json.dumps(normalized_example, indent=2))
+                write_example("example-normalized.json", self.generate_normalized_example(base_example))
 
                 # example.jsonld (JSON-LD format)
-                jsonld_example = self.generate_jsonld_example(base_example)
-                jsonld_path = os.path.join(examples_dir, "example.jsonld")
-                with open(jsonld_path, mode="w", encoding='utf-8') as f:
-                    f.write(json.dumps(jsonld_example, indent=2))
+                write_example("example.jsonld", self.generate_jsonld_example(base_example))
 
                 # example-normalized.jsonld (NGSI-LD normalized format)
-                normalized_jsonld_example = self.generate_normalized_jsonld_example(base_example)
-                normalized_jsonld_path = os.path.join(examples_dir, "example-normalized.jsonld")
-                with open(normalized_jsonld_path, mode="w", encoding='utf-8') as f:
-                    f.write(json.dumps(normalized_jsonld_example, indent=2))
+                write_example("example-normalized.jsonld",
+                              self.generate_normalized_jsonld_example(base_example))
 
                 # Create ADOPTERS.yaml and notes.yaml in each class directory
                 adopters_file_path = os.path.join(class_dir, "ADOPTERS.yaml")
@@ -285,13 +427,11 @@ class JSONSchemaGenerator(GeneratorInterface):
             template = env.get_template('json_schema.json.j2')
             file_path = self.build_generation_path(file_name="json_schema.json")
 
-            with open(file_path, mode="w") as f:
-                generated_code = template.render(
-                    classes=self.model.classes_sorted_by_inheritance(),
-                    enumerations = self.model.get_enumerations(),
-                )
-                f.write(generated_code)
-                logger.info("Code generated in the location: %s", file_path)
+            schema_trace = JsonTraceBuilder("json_schema.json.j2")
+            schema = self._prepare_schema(schema_trace)
+            generated_code = template.render(schema=schema)
+            write_json_traced(self, "json_schema.json", generated_code, schema, schema_trace)
+            logger.info("Code generated in the location: %s", file_path)
 
     def generate_example(self, schema_str):
         """Generates an example JSON based on the rendered schema string."""
@@ -325,8 +465,10 @@ class JSONSchemaGenerator(GeneratorInterface):
 
         return json.dumps(example_obj, indent=4)
 
-    def generate_base_example(self, class_def):
-        """Generate a base example in key-value format."""
+    def generate_base_example(self, class_def, trace: JsonTraceBuilder = None):
+        """Generate a base example in key-value format.
+
+        ``trace`` optionally collects which key each attribute and association end is rendered into."""
         example = {
             "id": f"urn:ngsi-ld:{class_def.name}:{class_def.name}-001",
             "type": class_def.name
@@ -342,12 +484,16 @@ class JSONSchemaGenerator(GeneratorInterface):
         })
 
         # Add class attributes
-        for attr in class_def.attributes:
-            example[attr.name] = self._get_example_value_for_attribute(attr)
+        for attr in sort_by_timestamp(class_def.attributes):
+            value = self._get_example_value_for_attribute(attr)
+            example[attr.name] = [value] if attr.multiplicity.max > 1 else value
+            if trace:
+                trace.drop_path((attr.name,))
+                trace.add(attr, "attribute", (attr.name,))
 
         # Add association relationships
-        for association in self.model.associations:
-            class_ends = [end for end in association.ends if end.type == class_def]
+        for association in sort_by_timestamp(self.model.associations):
+            class_ends = [end for end in sort_by_timestamp(association.ends) if end.type == class_def]
             if not class_ends:
                 continue
 
@@ -359,6 +505,10 @@ class JSONSchemaGenerator(GeneratorInterface):
                 other_end = other_ends[0]
                 if other_end.name:
                     example[other_end.name] = f"urn:ngsi-ld:{other_end.name}:{other_end.name}-01"
+                    if trace:
+                        trace.drop_path((other_end.name,))
+                        trace.add(association, "association", (other_end.name,))
+                        trace.add(other_end, "association_end", (other_end.name,))
 
         return example
 
@@ -389,6 +539,11 @@ class JSONSchemaGenerator(GeneratorInterface):
                 elif isinstance(value, (int, float)):
                     normalized[key] = {
                         "type": "Number",
+                        "value": value
+                    }
+                elif isinstance(value, list):
+                    normalized[key] = {
+                        "type": "StructuredValue",
                         "value": value
                     }
                 else:
@@ -443,22 +598,9 @@ class JSONSchemaGenerator(GeneratorInterface):
 
     def _get_example_value_for_attribute(self, attr):
         """Get example value for a specific attribute."""
-        if hasattr(attr.type, '__class__') and attr.type.__class__.__name__ == 'Enumeration':
-            return next(iter(attr.type.literals)).name if attr.type.literals else "enum-value"
-        elif attr.type == IntegerType or (hasattr(attr.type, '__name__') and attr.type.__name__ == 'IntegerType'):
-            return 10
-        elif attr.type == FloatType or (hasattr(attr.type, '__name__') and attr.type.__name__ == 'FloatType'):
-            return 3.14
-        elif attr.type == BooleanType or (hasattr(attr.type, '__name__') and attr.type.__name__ == 'BooleanType'):
-            return True
-        elif attr.type == DateTimeType or (hasattr(attr.type, '__name__') and attr.type.__name__ == 'DateTimeType'):
-            return "2025-06-25T08:00:00Z"
-        elif attr.type == DateType or (hasattr(attr.type, '__name__') and attr.type.__name__ == 'DateType'):
-            return "2025-06-25"
-        elif attr.type == TimeType or (hasattr(attr.type, '__name__') and attr.type.__name__ == 'TimeType'):
-            return "08:00:00Z"
-        else:  # StringType or default
-            return f"example-{attr.name}"
+        if isinstance(attr.type, Enumeration):
+            return sort_by_timestamp(attr.type.literals)[0].name if attr.type.literals else "enum-value"
+        return self.EXAMPLES.get(attr.type.name, f"example-{attr.name}")
 
     @staticmethod
     def tojson_ordered(value, indent=4, base_indent=0):
@@ -537,6 +679,8 @@ def get_example_value(prop, details):
             return "2023-10-01T12:00:00Z"
         elif fmt == 'time':
             return "14:30:00Z"
+        elif fmt == 'duration':
+            return "PT8H"
         else:
             return f"example-{prop}"
 

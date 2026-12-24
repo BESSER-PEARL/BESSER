@@ -1,0 +1,26 @@
+# Files of this folder that stay out of the image
+{% if frontend %}
+**/node_modules
+dist
+build
+{% else %}
+**/__pycache__
+**/*.py[cod]
+**/.venv
+**/venv
+**/.pytest_cache
+**/*.db
+**/*.db-journal
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite
+**/*.sqlite3
+**/.env
+**/.env.*
+!**/.env.example
+{% endif %}
+**/*.log
+**/.env.local
+**/.env.*.local
+**/.DS_Store
+.git

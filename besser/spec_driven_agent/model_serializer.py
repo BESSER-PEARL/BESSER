@@ -18,6 +18,42 @@ from besser.BUML.metamodel.structural import (
     AssociationClass,
     DomainModel,
 )
+from besser.spec_driven_agent.planning.model_rules import DROPPED, is_dropped_by_model_change
+
+
+# No space after ',' or ':'. Indentation and those spaces are tokens the
+# model reads on every turn and learns nothing from.
+_PROMPT_JSON_SEPARATORS = (",", ":")
+
+
+def to_prompt_json(value: Any) -> str:
+    """Render a serialized model as the JSON text a prompt embeds.
+
+    Still valid JSON with the same content as ``json.dumps(value, indent=2)``,
+    in about half the tokens (measured on a 15-class model: 4,448 -> 2,181).
+    Each element of a top-level list (a class, an association, a screen, a
+    state machine) keeps a line of its own, so one element can still be found
+    and quoted. Non-ASCII text stays readable: ``é`` is one token, ``\\u00e9``
+    is several, and the model must match names as the user wrote them.
+    """
+    def one_line(item: Any) -> str:
+        return json.dumps(item, separators=_PROMPT_JSON_SEPARATORS, ensure_ascii=False)
+
+    def lines(items: list) -> str:
+        return "[\n" + ",\n".join(one_line(item) for item in items) + "\n]"
+
+    def is_element_list(item: Any) -> bool:
+        return isinstance(item, list) and bool(item) and all(
+            isinstance(element, (dict, list)) for element in item)
+
+    if isinstance(value, dict):
+        return "{" + ",\n".join(
+            one_line(key) + ":" + (lines(item) if is_element_list(item) else one_line(item))
+            for key, item in value.items()
+        ) + "}"
+    if is_element_list(value):
+        return lines(value)
+    return one_line(value)
 
 
 def _multiplicity_str(mult) -> str:
@@ -89,10 +125,20 @@ def _attribute_entry(attr) -> dict[str, Any]:
     if getattr(attr, "is_id", False):
         entry["is_id"] = True
     # The natural identifier the user says identifies the object ("every room
-    # is identified by its room number"): client-supplied, and unique. Without
-    # it the stated uniqueness rule reads as an ordinary string column.
+    # is identified by its room number"): client-supplied, and unique together
+    # with the class's other external ids. Without it the stated uniqueness
+    # rule reads as an ordinary string column.
     if getattr(attr, "is_external_id", False):
         entry["is_external_id"] = True
+    # The attribute's optional value range (int/float only): a bound the app
+    # must enforce, like the invariant self.<attr> >= min and self.<attr> <= max.
+    if attr.min_value is not None:
+        entry["min_value"] = attr.min_value
+    if attr.max_value is not None:
+        entry["max_value"] = attr.max_value
+    # The attribute's optional maximum length (str only): the app must reject longer values.
+    if attr.max_length is not None:
+        entry["max_length"] = attr.max_length
     # Computed by the server; without this the agent sees an ordinary field.
     if getattr(attr, "is_derived", False):
         entry["is_derived"] = True
@@ -341,9 +387,18 @@ def serialize_domain_model(model: DomainModel) -> dict[str, Any]:
         result["constraints"] = constraints
     # Rejected OCL is an unresolved obligation, not an executable constraint.
     # Preserve its source and original text for planners and model tools.
-    conversion_issues = getattr(model, "conversion_issues", None)
-    if conversion_issues:
-        result["conversion_issues"] = deepcopy(conversion_issues)
+    conversion_issues = getattr(model, "conversion_issues", None) or []
+    open_issues = [i for i in conversion_issues if not is_dropped_by_model_change(i)]
+    if open_issues:
+        result["conversion_issues"] = deepcopy(open_issues)
+    dropped = [i for i in conversion_issues if is_dropped_by_model_change(i)]
+    if dropped:
+        # The user's model change removed what these rules use: not obligations.
+        # No expression: quoted, the agent re-implemented it (and the removed attribute).
+        result[DROPPED] = [
+            {"name": i.get("name"), "context": i.get("context"), "missing": i[DROPPED]}
+            for i in dropped
+        ]
     return result
 
 

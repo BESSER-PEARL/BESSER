@@ -228,6 +228,28 @@ def test_baf_generator_single_rag_still_uses_explicit_instance(tmp_path):
 
 
 
+@pytest.mark.parametrize("config", [
+    {"explanationStyle": "narrative"},
+    {"presentation": {"explanationStyle": "narrative"}},
+])
+def test_explanation_only_rule_generates_personalized_model(tmp_path, config):
+    from unittest.mock import patch
+    from besser.BUML.metamodel.state_machine.agent import AgentReply
+
+    agent = Agent("explanation_agent")
+    agent.platforms.append(WebSocketPlatform())
+    state = agent.new_state(name="exhibit", initial=True)
+    state.set_body(Body("exhibit_body", actions=[AgentReply("The fortress protected the city.")]))
+    with patch("besser.generators.agents.agent_personalization.call_openai_chat", return_value=
+               "1. Imagine approaching the city: the fortress protects the people inside.") as mock_chat:
+        BAFGenerator(model=agent, config=config, output_dir=str(tmp_path),
+                     openai_api_key="k", generation_mode=GenerationMode.PERSONALIZED_ONLY).generate()
+    mock_chat.assert_called_once()
+    exported = (tmp_path / "personalized_agent_model.py").read_text(encoding="utf-8")
+    assert "Imagine approaching the city" in exported
+    assert (tmp_path / "personalized_agent_model.json").is_file()
+
+
 def test_baf_generator_hybrid_rag(tmp_path):
     """A RAG with use_hybrid_rag emits HybridRAG with its bm25_weight (and the
     matching import); a plain RAG keeps emitting RAG without it."""
@@ -291,3 +313,26 @@ def test_config_yaml_sqlite_database_written_as_file(agent_model, tmpdir):
     assert sql["db1"] == {"dialect": "sqlite", "file": "shop.db"}
     assert sql["db2"]["database"] == "crm" and "file" not in sql["db2"]
     assert sql["db3"] == {"dialect": "sqlite", "file": "kept.db"}
+
+
+def test_baf_generator_escapes_entity_description(agent_model, tmpdir):
+    """A quote, backslash or line break in an entity description keeps the agent file valid Python."""
+    import ast
+
+    description = "the user's city \\ region\nsecond line"
+    agent_model.new_entity("city", entries={"Paris": ["paris"]}, description=description)
+    output_dir = tmpdir.mkdir("output")
+    BAFGenerator(
+        model=agent_model,
+        output_dir=str(output_dir),
+        generation_mode=GenerationMode.CODE_ONLY,
+    ).generate()
+
+    with open(os.path.join(str(output_dir), f"{agent_model.name}.py"), encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    descriptions = [
+        kw.value.value
+        for node in ast.walk(tree) if isinstance(node, ast.Call)
+        for kw in node.keywords if kw.arg == "description" and isinstance(kw.value, ast.Constant)
+    ]
+    assert description in descriptions

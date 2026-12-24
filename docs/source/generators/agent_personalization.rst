@@ -39,7 +39,8 @@ optional — unspecified fields fall back to the defaults defined in
     agent_config = {
         "presentation": {
             "agentLanguage": "english",       # see allowed values below
-            "agentStyle": "formal",
+            "conversationalTone": "formal",
+            "explanationStyle": "direct",
             "languageComplexity": "simple",
             "sentenceLength": "concise",
             "interfaceStyle": {
@@ -47,7 +48,7 @@ optional — unspecified fields fall back to the defaults defined in
                 "font": "sans",
                 "lineSpacing": 1.8,
                 "alignment": "left",
-                "color": "var(--apollon-primary-contrast)",
+                "color": "var(--besser-primary-contrast)",
                 "contrast": "high",
             },
             "voiceStyle": {"gender": "female", "speed": 1.0},
@@ -67,7 +68,7 @@ optional — unspecified fields fall back to the defaults defined in
         "system": {
             "agentPlatform": "streamlit",
             "intentRecognitionTechnology": "llm-based",
-            "llm": {"provider": "openai", "model": "gpt-5-mini"},
+            "llm": {"provider": "openai", "model": "gpt-5.5"},
         },
     }
 
@@ -75,8 +76,13 @@ The full list of allowed values is defined in
 ``RECOMMENDATION_ALLOWED_VALUES`` and includes:
 
 - ``agentLanguage``: ``original``, ``english``, ``french``, ``german``,
-  ``spanish``, ``luxembourgish``, ``portuguese``
-- ``agentStyle``: ``original``, ``formal``, ``informal``, ``friendly``, ``technical``
+  ``spanish``, ``luxembourgish``, ``portuguese``, ``italian``
+- ``conversationalTone``: ``original``, ``formal``, ``informal``, ``friendly``, ``technical``
+  — how the agent *addresses* the user.
+- ``explanationStyle``: ``original``, ``direct``, ``step-by-step``, ``narrative``
+  — how information is *explained*; independent of the tone. Facts, names,
+  numbers, opening hours, links and the core message are preserved, and
+  practical answers (opening hours, prices, navigation) stay direct.
 - ``languageComplexity``: ``original``, ``simple``, ``medium``, ``complex``
 - ``sentenceLength``: ``original``, ``concise``, ``verbose``
 - ``font``: ``sans``, ``serif``, ``monospace``, ``neutral``, ``grotesque``, ``condensed``
@@ -90,7 +96,7 @@ The full list of allowed values is defined in
   (legacy spelling, still accepted), ``replicate``, ``ollama``,
   ``mistral``, ``deepseek``, ``google``, ``meta``, ``anthropic``,
   ``qwen``, ``xai``, ``groq``, ``together``, ``openrouter``
-- ``openaiModels``: ``gpt-5.5``, ``gpt-5``, ``gpt-5-mini``, ``gpt-5-nano``
+- ``openaiModels``: ``gpt-5.5``, ``gpt-5``, ``gpt-5-nano``
 - ``ollamaModels``: ``llama3``, ``llama3.1``, ``mistral``, ``qwen2.5``, ``gemma3``, ``phi4``, ``gemma3n:e2b``
 - ``mistralModels``: ``mistral-small-latest``, ``mistral-large-latest``, ``open-mistral-nemo``
 - ``deepseekModels``: ``deepseek-chat``, ``deepseek-reasoner``
@@ -116,6 +122,13 @@ embedding ``model`` (e.g. ``nomic-embed-text``).
    ``flatten_agent_config_structure`` normalises any sectioned input into the
    flat shape before templates are rendered, so both are equivalent.
 
+.. note::
+
+   ``agentStyle`` is the former name of ``conversationalTone``. Saved
+   configurations that still use it are accepted — it is read as
+   ``conversationalTone`` when that key is absent — but it is never written back.
+   Use ``conversationalTone`` in new configurations.
+
 
 Personalized Code Generation
 ----------------------------
@@ -123,9 +136,10 @@ Personalized Code Generation
 Pass the configuration to the :doc:`BAF Generator <baf>` via the ``config``
 parameter. Provide an OpenAI key either via ``openai_api_key`` or the
 ``OPENAI_API_KEY`` environment variable when ``agentLanguage``,
-``agentStyle``, ``languageComplexity``, ``sentenceLength`` or
-``useAbbreviations`` differ from ``original`` — those fields are applied by
-re-writing message content through an LLM call.
+``conversationalTone``, ``explanationStyle``, ``languageComplexity`` or
+``sentenceLength`` differ from ``original`` (or a ``userProfileModel`` is
+present) — those fields are applied by re-writing message content through an
+LLM call.
 
 .. code-block:: python
 
@@ -151,6 +165,48 @@ In ``FULL`` mode the generator produces, in addition to the usual
 personalization artefacts. ``CODE_ONLY`` skips personalization entirely. See
 :doc:`baf` for the full mode reference.
 
+When the personalization asks the LLM (``agentLanguage``, ``conversationalTone``, ``explanationStyle``,
+``languageComplexity``, ``sentenceLength`` or ``userProfileModel``; ``personalization_uses_llm(config)`` tells), the
+generator's ``ai_files`` lists the files that now hold LLM-written text, so a generation trace records them as AI output
+rather than deterministic template output.
+
+Order of the steps
+~~~~~~~~~~~~~~~~~~
+
+The LLM steps run on every personalizable reply in a **fixed order** (``replace_reply_batch``), each one working on
+the output of the previous one; a step is skipped when its field is ``original`` or absent:
+
+1. ``agentLanguage`` — translation (intent training sentences and option labels are translated in the same pass).
+2. ``conversationalTone`` — how the agent addresses the user.
+3. ``sentenceLength``
+4. ``userProfileModel`` — content adaptation to the user profile.
+5. ``explanationStyle`` — direct / step-by-step / narrative; it receives the tone, language, complexity and
+   sentence-length settings as constraints so it does not undo them.
+6. ``languageComplexity`` — always last, so no later rewrite can undo the requested reading level.
+
+An invalid ``explanationStyle`` value raises ``ValueError`` before any call is made. After every step, a Markdown line
+whose inline formatting was changed is restored to its previous text.
+
+What Gets Personalized
+~~~~~~~~~~~~~~~~~~~~~~
+
+- **Plain text replies** (``AgentReply``): the whole text.
+- **Markdown replies** (``WebSocketReplyMarkdown``): the prose, line by line. Markdown
+  formatting is never lost: list markers, heading hashes and quote markers are kept
+  outside the text the LLM sees, and a rewrite that drops or changes a line's inline
+  markup (bold, emphasis, links, inline code, ``{placeholders}``) is undone for that line.
+  Left exactly as written, because they never reach the LLM: **table rows**, **fenced code
+  blocks**, **indented code** (lines indented by four spaces or more that are not list
+  items; nested list items are personalized), blank lines and rules. A table or an
+  indented block in a Markdown reply therefore stays in the source language.
+- **Option buttons** (``WebSocketReplyOptions``): the button texts are only
+  *translated*, never restyled, because a click comes back as the label's text. An intent
+  training sentence equal to a button text gets the same translation, so a click keeps
+  matching its intent. The optional ``label`` shown with the buttons is personalized like
+  any reply.
+- **Not personalized**: HTML and speech replies, LLM / RAG / database replies (they
+  generate their own text) and custom code.
+
 
 Recommendation Backends
 -----------------------
@@ -160,7 +216,7 @@ backend also exposes two endpoints that **recommend** a configuration from a
 :doc:`user profile <../buml_language/model_types/user_diagram>`.
 
 Rule-based manual mapping
-^^^^^^^^^^^^^^^^^^^^^^^^^
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The manual mapping lives in
 ``besser/utilities/web_modeling_editor/backend/services/utils/agent_config_manual_mapping_utils.py``.
@@ -183,7 +239,7 @@ merged onto the defaults via ``merge_dicts``. This backend is deterministic
 and does not require an OpenAI key.
 
 LLM-based recommendation
-^^^^^^^^^^^^^^^^^^^^^^^^
+~~~~~~~~~~~~~~~~~~~~~~~~
 
 The LLM backend sends the normalised user-profile document, the allowed values,
 the default configuration, and an optional ``currentConfig`` to an OpenAI model
@@ -191,8 +247,9 @@ and asks it to return a valid configuration JSON. The output is parsed by
 ``extract_json_object`` (robust to light markdown wrapping) and validated by
 ``normalize_recommended_agent_config`` before being returned to the caller.
 
-The LLM backend requires an OpenAI API key. The model name is caller-selectable
-(``gpt-5.5``, ``gpt-5``, ``gpt-5-mini``, ``gpt-5-nano``).
+The LLM backend requires an OpenAI API key. The model name is caller-selectable:
+any OpenAI model with the caller's own key, only ``gpt-6-luna`` (the default) on
+the server's.
 
 
 Variants
@@ -263,11 +320,15 @@ key. The key is looked up in this order:
 1. ``openai_api_key`` constructor argument on ``BAFGenerator``.
 2. ``openai_api_key`` / ``openaiApiKey`` / ``OPENAI_API_KEY`` / ``apiKey``
    inside the ``config`` dict (top-level or under ``system``).
-3. ``OPENAI_API_KEY`` environment variable.
+3. ``OPENAI_API_KEY`` environment variable. In the web editor backend this is the
+   server's key: the request then needs a GitHub session and is limited, see
+   :doc:`../web_editor_backend`.
+
+A Spec-Driven run passes its own key as ``openai_api_key`` in the config when its provider is OpenAI.
 
 If no key is found and a pipeline stage needs one, ``configure_agent`` raises
-``RuntimeError`` with the failing stage. The BAF generator then continues with
-any non-LLM fields already applied. For deployments to external hosting
+``RuntimeError`` and the agent is left as modeled. A Spec-Driven run then generates
+the web app without these features and says so. For deployments to external hosting
 (GitHub + Render), the generated ``render.yaml`` declares ``OPENAI_API_KEY``
 as a secret env var the user is expected to set on Render's side.
 

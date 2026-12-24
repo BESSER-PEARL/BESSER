@@ -27,6 +27,7 @@ from besser.BUML.metamodel.state_machine.agent import (
     WebSocketPlatform,
 )
 from besser.generators.agents.baf_generator import BAFGenerator, GenerationMode
+from besser.utilities.buml_code_builder.common import identifier_part
 
 
 @pytest.fixture
@@ -121,6 +122,8 @@ class TestBAFGeneratorReasoning:
         with open(tools_path, "r", encoding="utf-8") as f:
             tools_code = f.read()
         assert "def ping" in tools_code
+        # Tools are loaded from tools.py, never registered inline.
+        assert "agent.new_tool(" not in agent_code
 
     def test_emits_skill_registration(self, reasoning_agent_model, tmp_path):
         agent_path = _generate(reasoning_agent_model, str(tmp_path))
@@ -135,6 +138,10 @@ class TestBAFGeneratorReasoning:
         with open(skill_file, "r", encoding="utf-8") as f:
             skill_content = f.read()
         assert "Always greet the user by name when introduced." in skill_content
+        # Skills are not registered inline: no ``new_skill(..., content=...)``
+        # call (BAF's new_skill takes the text as positional ``source``).
+        assert "agent.new_skill(" not in agent_code
+        assert "content=" not in agent_code
 
     def test_emits_workspace_registration(self, reasoning_agent_model, tmp_path):
         path = _generate(reasoning_agent_model, str(tmp_path))
@@ -178,6 +185,8 @@ class TestBAFGeneratorReasoning:
         assert "from baf.library.state import new_reasoning_state" not in code
         assert "agent.load_tools(" not in code
         assert "agent.load_skills(" not in code
+        assert "agent.new_tool(" not in code
+        assert "agent.new_skill(" not in code
         assert "agent.new_workspace(" not in code
 
     def test_test_mode_still_generates_reasoning_assets(self, reasoning_agent_model, tmp_path):
@@ -193,3 +202,21 @@ class TestBAFGeneratorReasoning:
         workspace_dir = os.path.join(str(tmp_path), "tmp", "cinema")
         assert os.path.isdir(workspace_dir)
 
+
+
+def test_a_skill_name_with_path_segments_stays_inside_skills(tmp_path):
+    """A skill name is not a path: ``../`` in it must not write (or create folders) outside the output."""
+    out = tmp_path / "jobs" / "run1" / "out"
+    out.mkdir(parents=True)
+    agent = Agent("Bot")
+    agent.platforms.append(WebSocketPlatform())
+    agent.new_state("initial", initial=True)
+    evil = "../../../../newdir/deeper/pwned"
+    agent.new_skill(name=evil, content="attacker content")
+    agent.new_skill(name="GreetByName", content="Say hello.")
+
+    BAFGenerator(agent, output_dir=str(out)).generate()
+
+    assert not (tmp_path / "newdir").exists()
+    assert {p.name for p in (out / "skills").iterdir()} == {f"{identifier_part(evil)}.md", "GreetByName.md"}
+    assert (out / "skills" / f"{identifier_part(evil)}.md").read_text(encoding="utf-8") == "attacker content"

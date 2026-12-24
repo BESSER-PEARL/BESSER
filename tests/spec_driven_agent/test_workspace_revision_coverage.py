@@ -6,8 +6,8 @@ the pre-fix method, ``App.vue``, ``Page.svelte``, ``main.dart``,
 ``Program.cs``, ``App.swift``, ``Dockerfile.backend``, ``Dockerfile.frontend``,
 ``go.mod`` and ``Makefile`` were all invisible, and so was DELETING one.
 
-``_UNSUPPORTED_STACK_RE`` names vue, svelte, flutter, swift, csharp and golang
-as stacks Phase 2 builds from scratch, so those runs wrote files every turn and
+Vue, Svelte, Flutter, Swift, C# and Go have no BESSER generator, so Phase 2
+builds them from scratch: those runs wrote files every turn and
 registered zero source progress: the Phase 2 inspection handoff fired at turn
 20 of 120 claiming the model had only inspected, a Phase 3 attempt repairing
 ``Dockerfile.backend`` counted as no-progress, and ``_validate_app``'s
@@ -72,8 +72,8 @@ def _write(orch: LLMOrchestrator, rel: str, text: str) -> str:
     return path
 
 
-# The stacks _UNSUPPORTED_STACK_RE hands to Phase 2, plus the build files a
-# Phase 3 repair edits.
+# Stacks no BESSER generator builds (Phase 2 writes them), plus the build
+# files a Phase 3 repair edits.
 UNSEEN_BEFORE = [
     "frontend/src/App.vue",
     "frontend/src/Page.svelte",
@@ -167,4 +167,46 @@ def test_excluded_dirs_stay_excluded(orch):
     before = orch._workspace_revision()
     _write(orch, "node_modules/left-pad/index.js", "module.exports = 1\n")
     _write(orch, "__pycache__/main.cpython-311.pyc", "bytes\n")
+    assert orch._workspace_revision() == before
+
+
+# ------------------------- output-dir names that are also ordinary folder names
+
+
+@pytest.mark.parametrize("rel", [
+    "frontend/src/features/coverage/CoverageForm.jsx",  # an insurance app's feature folder
+    "backend/coverage/router.py",
+    "backend/obj/models.py",                            # a domain package named obj
+    "frontend/src/htmlcov/View.tsx",
+])
+def test_source_under_an_output_dir_name_is_still_tracked(orch, rel):
+    """``coverage`` / ``obj`` / ``htmlcov`` matched at any depth, so an edit
+    here kept the revision, and every revision-keyed cache (``_validate_app``,
+    the runtime probe, the Phase 3 unchanged-state guard) served a stale result."""
+    _write(orch, "frontend/package.json", "{}\n")
+    _write(orch, "backend/requirements.txt", "fastapi\n")
+    _write(orch, rel, "first version\n")
+    before = orch._workspace_revision()
+    _write(orch, rel, "second version\n")
+    assert orch._workspace_revision() != before, f"editing {rel} registered no progress"
+
+
+@pytest.mark.parametrize("rel", [
+    "frontend/coverage/lcov-report/index.html",  # jest/vitest, next to package.json
+    "coverage/lcov.info",                        # a test run from the workspace root
+    "htmlcov/index.html",
+    "backend/htmlcov/index.html",                # coverage.py, next to requirements.txt
+    "src/Api/obj/project.assets.json",           # MSBuild, next to Api.csproj
+    "backend/.pytest_cache/v/cache/nodeids",     # dot-named caches, at any depth
+    "frontend/.dart_tool/package_config.json",
+])
+def test_tool_output_dirs_are_still_not_progress(orch, rel):
+    """The other direction: a test, lint or build run's own report is no edit."""
+    _write(orch, "frontend/package.json", "{}\n")
+    _write(orch, "backend/requirements.txt", "fastapi\n")
+    _write(orch, "src/Api/Api.csproj", "<Project/>\n")
+    before = orch._workspace_revision()
+    _write(orch, rel, "generated v1")
+    assert orch._workspace_revision() == before
+    _write(orch, rel, "generated v2, quite different")
     assert orch._workspace_revision() == before

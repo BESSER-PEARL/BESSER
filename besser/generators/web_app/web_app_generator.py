@@ -1,3 +1,4 @@
+import logging
 import os
 from jinja2 import Environment, FileSystemLoader
 from besser.BUML.metamodel.gui import GUIModel
@@ -5,8 +6,12 @@ from besser.BUML.metamodel.structural import DomainModel
 from besser.generators.backend import BackendGenerator
 from besser.generators.react import ReactGenerator
 from besser.generators import GeneratorInterface
+from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
+from besser.generators.web_app.streamlit_ports import DEFAULT_PORT, assign_ports, configured_port, with_port
+from besser.utilities.app_name import is_default_name, resolve_app_name
 from besser.utilities.buml_code_builder.common import safe_var_name
 
+logger = logging.getLogger(__name__)
 
 WEBAPP_DB_MOUNT = "/app/webapp_data"
 """Where each agent container mounts the backend's ``sqlite_data`` volume.
@@ -40,9 +45,8 @@ def agent_slug(name) -> str:
 def resolve_intent_recognition_technology(agent_config) -> str:
     """Read the intent-recognition technology from flat or structured agent config.
 
-    Mirrors ``_resolve_intent_recognition_technology`` in the GitHub/Render deploy
-    pipeline (``github_deploy_api.py``) so local Docker builds agree with Render
-    builds on when the classical (PyTorch-based) intent classifier is in play.
+    The chatbot's Render blueprint reads it too, so local Docker builds agree with
+    Render builds on when the classical (PyTorch-based) intent classifier is in play.
     """
     if not isinstance(agent_config, dict):
         return ""
@@ -80,7 +84,9 @@ class WebAppGenerator(GeneratorInterface):
         agent_model: **Deprecated.** Single-agent back-compat shim. Prefer ``agent_models``.
         agent_config: **Deprecated.** Single-agent back-compat shim. Prefer ``agent_configs``.
         agent_config_yamls (dict, optional): Mapping of ``agent.name`` -> user-authored
-            ``config.yaml`` text, written instead of the default agent config.
+            ``config.yaml`` text, written instead of the default agent config. The port of its
+            Streamlit UI is set when it names none, or 5000 as another agent's does, so that
+            the agents of an app can run at the same time.
         link_agent_database (bool, optional): Connect every agent to the web app's
             database (default ``True``). The agent's ``db1`` -- the database a
             ``DBReply`` with ``db_selection_type='default'`` queries -- becomes the
@@ -89,14 +95,41 @@ class WebAppGenerator(GeneratorInterface):
             A user-authored ``db1`` that holds no ``YOUR-...`` placeholder is kept.
             Pass ``False`` when the services do not share a volume (e.g. separate
             hosting services); the agent config then keeps its placeholders.
+        app_name (str, optional): The application's name as its users see it: the
+            browser tab title, the README headings and the API title. Without it, or when
+            it is an editor default (``New_Project``), the app is named after the domain
+            model, and when that is a default too (``Class_Diagram_2``), ``Generated app``.
+        built_with_besser (bool, optional): Put a small "Built with BESSER" link at the
+            foot of the web app (default ``True``).
+        uniform_responses (bool, optional): Passed to the :class:`BackendGenerator` of
+            ``backend/``: its ``POST`` and ``PUT`` answer what ``GET /x/{x_id}/`` answers
+            for every class. Defaults to False. The React app does not read those answers.
+        tests (bool, optional): Also write the backend's API tests in ``backend/tests/`` (see the
+            ``tests`` option of :class:`BackendGenerator`). Defaults to False.
     """
+
+    regenerable = True
+    # The backend it writes in backend/ loads hand-written code from this file (see BackendGenerator).
+    extension_file = "backend/extensions.py"
+    # ... and the React app it writes in frontend/ loads hand-written UI from this one (see ReactGenerator).
+    frontend_extension_file = "frontend/src/extensions.tsx"
 
     def __init__(self, model: DomainModel, gui_model: GUIModel, output_dir: str = None,
                  agent_models=None, agent_configs=None,
                  agent_model=None, agent_config=None,
-                 agent_config_yamls=None, link_agent_database: bool = True):
+                 agent_config_yamls=None, link_agent_database: bool = True, app_name: str = None,
+                 built_with_besser: bool = True,
+                 read_aloud_audio: bool = False, openai_api_key: str = None, read_aloud_budget=None,
+                 uniform_responses: bool = False, tests: bool = False):
         super().__init__(model, output_dir)
+        self.tests = tests
+        self.read_aloud_audio = read_aloud_audio
+        self.openai_api_key = openai_api_key
+        self.read_aloud_budget = read_aloud_budget
         self.gui_model = gui_model
+        self.app_name = app_name
+        self.uniform_responses = uniform_responses
+        self.built_with_besser = built_with_besser
         self.link_agent_database = link_agent_database
         if agent_model is not None and not agent_models:
             agent_models = [agent_model]
@@ -111,6 +144,14 @@ class WebAppGenerator(GeneratorInterface):
         self.env = Environment(loader=FileSystemLoader(templates_path), trim_blocks=True,
                                lstrip_blocks=True, extensions=['jinja2.ext.do'])
         self.env.filters['agent_slug'] = agent_slug
+
+    def _regeneration_refusal(self) -> "str | None":
+        from besser.generators.agents.baf_generator import _config_has_personalization_content
+
+        for agent in self.agent_models:
+            if _config_has_personalization_content(self.agent_configs.get(getattr(agent, "name", None))):
+                return "a personalized agent calls an LLM, so its output differs from run to run."
+        return None
 
     @property
     def agent_model(self):
@@ -137,18 +178,44 @@ class WebAppGenerator(GeneratorInterface):
         if self.agent_models:
             self._generate_agent(self.env)
         self._generate_docker_files(self.env)
+        self._generate_readme(self.env)
+
+    def generate_model_output(self):
+        """Write only the output derived from the domain model alone, as ``generate`` writes it:
+        the backend and the frontend's typed API client
+        (``backend/`` and ``frontend/src/api/generated/``). Needs no GUI model."""
+        with self._placeholders_pruned():
+            self._generate_backend(self.env)
+            self._generate_backend_dockerfile(self.env)
+            self._generate_dockerignore(self.env, "backend")
+            frontend_dir = os.path.join(self.output_dir, "frontend") if self.output_dir else "frontend"
+            client = ReactGenerator(self.model, None, output_dir=frontend_dir, app_name=self.app_name)
+            client.generate_api_client()
+            self._merge_traced_files(client, "frontend")
 
     def _generate_frontend(self, env):
         # Generate frontend code in 'frontend' subfolder
         frontend_dir = os.path.join(self.output_dir, "frontend") if self.output_dir else "frontend"
-        frontend_gen = ReactGenerator(self.model, self.gui_model, output_dir=frontend_dir)
+        frontend_gen = ReactGenerator(self.model, self.gui_model, output_dir=frontend_dir, app_name=self.app_name,
+                                      built_with_besser=self.built_with_besser,
+                                  read_aloud_audio=self.read_aloud_audio, openai_api_key=self.openai_api_key,
+                                  read_aloud_budget=self.read_aloud_budget)
         frontend_gen.generate()
+        self._merge_traced_files(frontend_gen, "frontend")
 
     def _generate_backend(self, env):
         # Generate backend code in 'backend' subfolder
         backend_dir = os.path.join(self.output_dir, "backend") if self.output_dir else "backend"
-        backend_gen = BackendGenerator(self.model, output_dir=backend_dir)
+        # Without a project name the backend keeps its default title, "<model name> API".
+        api_title = f"{self._title()} API" if self.app_name and not is_default_name(self.app_name) else None
+        backend_gen = BackendGenerator(self.model, output_dir=backend_dir, api_title=api_title,
+                                       uniform_responses=self.uniform_responses, tests=self.tests, readme=False)
         backend_gen.generate()
+        self._merge_traced_files(backend_gen, "backend")
+
+    def _title(self) -> str:
+        """The application's name as its users read it."""
+        return resolve_app_name(self.app_name, self.model.name)[0]
 
     def _generate_agent(self, env):
         """Generate agent code for every configured agent model.
@@ -161,9 +228,10 @@ class WebAppGenerator(GeneratorInterface):
         agents_root = os.path.join(self.output_dir, "agents") if self.output_dir else "agents"
         os.makedirs(agents_root, exist_ok=True)
         default_db = self.agent_default_db()
+        config_yamls = [self.agent_config_yamls.get(getattr(agent, "name", None)) for agent in self.agent_models]
 
         seen_slugs = set()
-        for agent in self.agent_models:
+        for agent, cfg_yaml, port in zip(self.agent_models, config_yamls, assign_ports(config_yamls)):
             slug = agent_slug(agent)
             # Defensive dedupe in case the upstream uniqueness guards fail.
             base = slug
@@ -176,9 +244,25 @@ class WebAppGenerator(GeneratorInterface):
             agent_dir = os.path.join(agents_root, slug)
             os.makedirs(agent_dir, exist_ok=True)
             cfg = self.agent_configs.get(getattr(agent, "name", None))
-            cfg_yaml = self.agent_config_yamls.get(getattr(agent, "name", None))
-            BAFGenerator(agent, output_dir=agent_dir, config=cfg, config_yaml=cfg_yaml,
-                         default_db=default_db).generate()
+            agent_gen = BAFGenerator(agent, output_dir=agent_dir, config=cfg, config_yaml=cfg_yaml,
+                                     default_db=default_db)
+            agent_gen.generate()
+            if configured_port(cfg_yaml) not in (None, port):
+                logger.warning("Agent '%s': another agent of the app has port %s for its Streamlit UI too, so this "
+                               "one's config.yaml gets port %s.", agent.name, configured_port(cfg_yaml), port)
+            self._set_streamlit_port(os.path.join(agent_dir, "config.yaml"), port)
+            self._merge_traced_files(agent_gen, f"agents/{slug}")
+
+    @staticmethod
+    def _set_streamlit_port(config_path: str, port: int) -> None:
+        """Put the Streamlit UI of a generated agent on ``port``, unless its ``config.yaml`` does already."""
+        if not os.path.isfile(config_path):
+            return
+        with open(config_path, encoding="utf-8", newline="") as f:
+            config_yaml = f.read()
+        if (configured_port(config_yaml) or DEFAULT_PORT) != port:
+            with open(config_path, "w", encoding="utf-8", newline="") as f:
+                f.write(with_port(config_yaml, port))
 
     def agent_default_db(self):
         """The ``db1`` entry pointing the agents at the web app's SQLite database.
@@ -190,6 +274,22 @@ class WebAppGenerator(GeneratorInterface):
             return None
         return {"dialect": "sqlite", "file": webapp_database_file(self.model.name)}
 
+    def _generate_readme(self, env):
+        """Write the README that tells how to run the generated application."""
+        readme_path = os.path.join(self.output_dir, "README.md")
+        with open(readme_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(env.get_template("README.md.j2").render(
+                title=self._title(),
+                agent_models=self.agent_models,
+            ))
+
+    def _generate_backend_dockerfile(self, env):
+        backend_dockerfile_template = env.get_template('backend.Dockerfile.j2')
+        backend_dockerfile_path = os.path.join(self.output_dir, 'backend', 'Dockerfile')
+        os.makedirs(os.path.dirname(backend_dockerfile_path), exist_ok=True)
+        with open(backend_dockerfile_path, 'w') as f:
+            f.write(backend_dockerfile_template.render())
+
     def _generate_docker_files(self, env):
         """
         Generates Docker-related files for deployment.
@@ -200,7 +300,7 @@ class WebAppGenerator(GeneratorInterface):
         # Generate docker-compose.yml
         docker_compose_template = env.get_template('docker-compose.yml.j2')
         docker_compose_path = os.path.join(self.output_dir, 'docker-compose.yml')
-        with open(docker_compose_path, 'w') as f:
+        with open(docker_compose_path, 'w', encoding='utf-8') as f:
             f.write(docker_compose_template.render(
                 agent_models=self.agent_models,
                 # Back-compat: keep the scalar variable populated so any out-of-tree
@@ -218,12 +318,7 @@ class WebAppGenerator(GeneratorInterface):
         with open(frontend_dockerfile_path, 'w') as f:
             f.write(frontend_dockerfile_template.render())
 
-        # Generate backend Dockerfile
-        backend_dockerfile_template = env.get_template('backend.Dockerfile.j2')
-        backend_dockerfile_path = os.path.join(self.output_dir, 'backend', 'Dockerfile')
-        os.makedirs(os.path.dirname(backend_dockerfile_path), exist_ok=True)
-        with open(backend_dockerfile_path, 'w') as f:
-            f.write(backend_dockerfile_template.render())
+        self._generate_backend_dockerfile(env)
 
         # Generate one Dockerfile per agent under agents/<slug>/Dockerfile
         if self.agent_models:
@@ -235,4 +330,19 @@ class WebAppGenerator(GeneratorInterface):
                 cfg = self.agent_configs.get(getattr(agent, "name", None))
                 needs_torch = resolve_intent_recognition_technology(cfg) == "classical"
                 with open(agent_dockerfile_path, 'w') as f:
-                    f.write(agent_dockerfile_template.render(agent_model=agent, needs_torch=needs_torch))
+                    f.write(agent_dockerfile_template.render(
+                        agent_model=agent, needs_torch=needs_torch, baf_version=BAF_VERSION,
+                        pyarrow_requirement=PYARROW_REQUIREMENT))
+
+        self._generate_ignore_files(env)
+
+    def _generate_ignore_files(self, env):
+        """Keep what a local run leaves behind (database, virtualenv, node_modules) out of git and of the images."""
+        with open(os.path.join(self.output_dir, '.gitignore'), 'w') as f:
+            f.write(env.get_template('gitignore.j2').render())
+        for folder in ['frontend', 'backend', *(os.path.join('agents', agent_slug(agent)) for agent in self.agent_models)]:
+            self._generate_dockerignore(env, folder)
+
+    def _generate_dockerignore(self, env, folder):
+        with open(os.path.join(self.output_dir, folder, '.dockerignore'), 'w') as f:
+            f.write(env.get_template('dockerignore.j2').render(frontend=folder == 'frontend'))

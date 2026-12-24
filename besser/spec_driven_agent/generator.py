@@ -43,7 +43,7 @@ from besser.spec_driven_agent.providers.llm_client import (
     create_llm_client,
 )
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
-from besser.spec_driven_agent.execution.workspace_fs import walk_plain
+from besser.utilities.workspace_fs import walk_plain
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +75,7 @@ class LLMGenerator(GeneratorInterface):
         llm_model: Model ID (default depends on provider).
         provider: LLM provider to use: ``"anthropic"``, ``"openai"``,
             ``"mistral"``, or ``"nebius"``.
-        gui_model: Optional GUI model (for React/Flutter/WebApp generators).
+        gui_model: Optional GUI model (for the React/WebApp generators).
         agent_model: Optional agent model (for BAF generator).
         agent_config: Optional agent config dict.
         output_dir: Where to write generated files (default: ./output).
@@ -83,12 +83,11 @@ class LLMGenerator(GeneratorInterface):
         max_cost_usd: Maximum estimated cost in USD before stopping (default: 5.0).
         max_runtime_seconds: Maximum wall-clock time in seconds (default: 1200 = 20 min).
         base_url: Custom API base URL (for gateways/proxies).
-        allow_shell_tools: Give the LLM ``run_command`` / ``install_dependencies``,
-            which execute arbitrary shell commands in the output directory.
+        allow_shell_tools: Give the LLM ``run_command``, which executes arbitrary shell commands in the output directory.
             **Off by default** — opt in only for a workspace you would run
             untrusted code in. The hosted deployment keeps this off.
         enable_toolchain_validation: Let validation shell out to ``tsc`` /
-            ``cargo`` / ``kotlinc`` when they are installed. Off by default;
+            ``cargo`` / ``kotlinc`` / ``javac`` when they are installed. Off by default;
             slower and dependent on what the host happens to have.
     """
 
@@ -141,13 +140,15 @@ class LLMGenerator(GeneratorInterface):
         self.state_machines = state_machines
         self.quantum_circuit = quantum_circuit
         self.primary_kind = primary_kind
-        # Both OFF unless the caller asks: run_command / install_dependencies
-        # execute arbitrary shell commands in the workspace.
+        # OFF unless the caller asks: run_command executes arbitrary shell commands in the workspace.
         self.allow_shell_tools = allow_shell_tools
         self.enable_toolchain_validation = enable_toolchain_validation
         self.max_turns = max_turns
         self.max_cost_usd = max_cost_usd
         self.max_runtime_seconds = max_runtime_seconds
+
+        # Also personalizes a web app's agent: an OpenAI key, never one for another service.
+        self._openai_api_key = api_key if provider == "openai" and not base_url else None
 
         # Create client via factory (handles API key resolution per provider)
         self.llm_client: LLMProvider = create_llm_client(
@@ -180,6 +181,7 @@ class LLMGenerator(GeneratorInterface):
             gui_model=self.gui_model,
             agent_model=self.agent_model,
             agent_config=self.agent_config,
+            openai_api_key=self._openai_api_key,
             object_model=self.object_model,
             state_machines=self.state_machines,
             quantum_circuit=self.quantum_circuit,
@@ -227,7 +229,12 @@ class LLMGenerator(GeneratorInterface):
             print(response)  # "Fixed: added auth.py with JWT logic"
 
         Returns:
-            The LLM's explanation of what it did or what you should do.
+            The LLM's explanation of what it did or what you should do, or
+            "Fix cycle stopped: <reason>" when the cost cap, the runtime cap,
+            cancellation or a failed call ended the cycle first.
+
+        Raises:
+            InvalidApiKeyError: the provider rejected the API key.
         """
         if not hasattr(self, '_orchestrator') or self._orchestrator is None:
             raise RuntimeError("Call generate() first before fix_error()")

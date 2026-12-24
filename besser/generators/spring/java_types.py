@@ -13,6 +13,8 @@ name, a Java type, a field or a SQL identifier is therefore funnelled through
 """
 
 import re
+from datetime import date, datetime, time, timedelta
+from typing import Any
 
 from besser.BUML.metamodel.structural import (
     UNLIMITED_MAX_MULTIPLICITY,
@@ -25,11 +27,14 @@ from besser.BUML.metamodel.structural import (
     FloatType,
     IntegerType,
     Multiplicity,
+    Property,
     StringType,
     TimeDeltaType,
     TimeType,
     Type,
 )
+from besser.generators.attribute_defaults import TEMPORAL_TYPES, default_values, temporal_default
+from besser.generators.default_literals import InvalidDefaultValueError, python_default
 
 #: Single source of truth for the B-UML primitive type -> Java type mapping.
 #: Shared by the entity, repository, service and controller generators so that
@@ -235,3 +240,92 @@ def get_id_attribute(cls: Class):
             "marked with 'is_id=True' (directly or inherited)."
         )
     return sorted(id_attributes, key=lambda attr: attr.name)[0]
+
+
+#: A value of each Java type that the generated controller tests set on a sample entity. Fixed values keep the
+#: generated tests byte-identical across runs.
+SAMPLE_JAVA_VALUES: dict[str, str] = {
+    "String": '"sample"',
+    "Boolean": "true",
+    "Integer": "1",
+    "Float": "1.5f",
+    "LocalDate": "LocalDate.of(2024, 1, 15)",
+    "LocalDateTime": "LocalDateTime.of(2024, 1, 15, 9, 30)",
+    "LocalTime": "LocalTime.of(9, 30)",
+    "Duration": "Duration.ofMinutes(90)",
+}
+
+#: Escapes of the characters a Java string literal cannot hold as they are.
+_JAVA_STRING_ESCAPES: dict[str, str] = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+
+
+def java_string_literal(value: str) -> str:
+    """str: ``value`` as a quoted Java string literal.
+
+    Backslashes are doubled, which also keeps a ``\\uXXXX`` in a model name from being read as a
+    Unicode escape by the Java compiler; other control characters become octal escapes.
+    """
+    escaped = "".join(
+        _JAVA_STRING_ESCAPES.get(char) or (f"\\{ord(char):03o}" if ord(char) < 0x20 else char)
+        for char in str(value)
+    )
+    return f'"{escaped}"'
+
+
+#: The largest value of a Java ``int`` and ``float``; a literal beyond it does not compile.
+_MAX_INTEGER = 2**31 - 1
+_MAX_FLOAT = 3.4028234e38
+
+
+def java_default(attribute: Property) -> str:
+    """str: The default of ``attribute`` as a Java expression of its type; for an attribute with several
+    values, the elements separated by commas.
+
+    Raises:
+        InvalidDefaultValueError: If the default is no value of the attribute's type.
+    """
+    return ", ".join(_java_value(attribute, raw) for raw in default_values(attribute))
+
+
+def _java_value(attribute: Property, raw: Any) -> str:
+    """str: One value ``raw`` of ``attribute`` as a Java expression."""
+    type_name = attribute.type.name
+    owner = f"{attribute.owner.name}.{attribute.name}" if attribute.owner else attribute.name
+
+    if isinstance(attribute.type, Enumeration):
+        constant = to_java_field_name(str(raw).strip().removeprefix(f"{type_name}."))
+        if constant not in {to_java_field_name(literal.name) for literal in attribute.type.literals}:
+            raise InvalidDefaultValueError(f"enum default {raw!r} for {owner} is not a member of {type_name}")
+        return f"{to_java_class_name(type_name)}.{constant}"
+    if type_name in TEMPORAL_TYPES:
+        return _java_temporal(temporal_default(raw, type_name, owner=owner))
+    if type_name in (StringType.name, AnyType.name):
+        return java_string_literal(raw)
+    if type_name == BooleanType.name:
+        try:
+            return python_default(raw, type_name).lower()
+        except InvalidDefaultValueError as exc:
+            raise InvalidDefaultValueError(f"default value for {owner}: {exc}") from None
+    if type_name in (IntegerType.name, FloatType.name):
+        literal = python_default(raw, type_name, owner=owner)
+        # Written this way, "nan" is refused as well.
+        if not abs(float(literal)) <= (_MAX_INTEGER if type_name == IntegerType.name else _MAX_FLOAT):
+            raise InvalidDefaultValueError(f"default value {raw!r} for {owner} does not fit in a Java "
+                                           f"{JAVA_TYPES[type_name]}")
+        return literal if type_name == IntegerType.name else f"{literal}f"
+    raise InvalidDefaultValueError(f"default value {raw!r} for {owner}: an attribute of type {type_name} "
+                                   "has no default in Java")
+
+
+def _java_temporal(value: date | datetime | time | timedelta) -> str:
+    """str: The ``java.time`` factory call that makes ``value``."""
+    if isinstance(value, timedelta):
+        seconds, nanos = value.days * 86400 + value.seconds, value.microseconds * 1000
+        return f"Duration.ofSeconds({seconds}{f', {nanos}' if nanos else ''})"
+    parts = [value.year, value.month, value.day] if isinstance(value, date) else []
+    if isinstance(value, (datetime, time)):
+        parts += [value.hour, value.minute, value.second]
+        if value.microsecond:
+            parts.append(value.microsecond * 1000)
+    java_type = JAVA_TYPES[type(value).__name__]
+    return f"{java_type}.of({', '.join(map(str, parts))})"

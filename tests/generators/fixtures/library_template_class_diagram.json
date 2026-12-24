@@ -1,0 +1,487 @@
+{
+  "title": "Library",
+  "model": {
+    "version": "4.0.0",
+    "id": "converted-diagram-1778241725884",
+    "title": "",
+    "type": "ClassDiagram",
+    "nodes": [
+      {
+        "id": "class_oho5ergc3_mjikkmod",
+        "type": "class",
+        "position": {
+          "x": -434,
+          "y": -345
+        },
+        "width": 240,
+        "height": 215,
+        "measured": {
+          "width": 240,
+          "height": 215
+        },
+        "data": {
+          "name": "Book",
+          "methods": [
+            {
+              "id": "method_rb01uirsh_mjikkmod",
+              "name": "decrease_stock",
+              "visibility": "public",
+              "attributeType": "",
+              "code": "def decrease_stock(self, qty: int):\n    \"\"\"\n    Decrease the available stock by the given quantity.\n\n    :param qty: Number of items to remove from stock\n    :raises ValueError: If qty is negative or exceeds available stock\n    \"\"\"\n    if qty <= 0:\n        raise ValueError(\"Quantity must be a positive integer\")\n\n    if qty > self.stock:\n        raise ValueError(\n            f\"Cannot decrease stock by {qty}. Only {self.stock} items available.\"\n        )\n\n    self.stock -= qty\n\n",
+              "implementationType": "code",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false,
+              "returnType": "",
+              "parameters": [
+                {
+                  "name": "qty",
+                  "parameterType": "int",
+                  "id": "method_rb01uirsh_mjikkmod-param-0"
+                }
+              ]
+            }
+          ],
+          "attributes": [
+            {
+              "id": "attr_a87fqdtdi_mjikkmod",
+              "name": "title",
+              "visibility": "public",
+              "attributeType": "str",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            },
+            {
+              "id": "attr_v6ve12d44_mjikkmod",
+              "name": "pages",
+              "visibility": "public",
+              "attributeType": "int",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            },
+            {
+              "id": "attr_edi3c3l8k_mjikkmod",
+              "name": "stock",
+              "visibility": "public",
+              "attributeType": "int",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            },
+            {
+              "id": "attr_mczftcqfb_mjikkmod",
+              "name": "price",
+              "visibility": "public",
+              "attributeType": "float",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            },
+            {
+              "id": "attr_785suq5yn_mjikkmod",
+              "name": "release",
+              "visibility": "public",
+              "attributeType": "date",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            },
+            {
+              "id": "attr_urp7jb0c0_mjikkmod",
+              "name": "genre",
+              "visibility": "public",
+              "attributeType": "Genre",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            }
+          ]
+        }
+      },
+      {
+        "id": "class_06blhjj3h_mjikkmod",
+        "type": "class",
+        "position": {
+          "x": -60,
+          "y": -150
+        },
+        "width": 350,
+        "height": 185,
+        "measured": {
+          "width": 350,
+          "height": 185
+        },
+        "data": {
+          "name": "Library",
+          "methods": [
+            {
+              "id": "35ef5329-889b-40f0-89ce-9836936fd8a9",
+              "name": "cheapest_book_by",
+              "visibility": "public",
+              "attributeType": "str",
+              "code": "def cheapest_book_by(author:Author) -> str {\n    cheapest:Book = null;\n\tprice = 1000000000.0;\n\tfor(book in this.books){\n        if(book.authors.contains(author)\n\t\t\t&& book.price <= price){\n            cheapest = book;\n\t\t\tprice = book.price;\n\t\t}\n    }\n\treturn cheapest.title;\n}",
+              "implementationType": "bal",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false,
+              "returnType": "str",
+              "parameters": [
+                {
+                  "name": "author",
+                  "parameterType": "Author",
+                  "id": "35ef5329-889b-40f0-89ce-9836936fd8a9-param-0"
+                }
+              ]
+            }
+          ],
+          "attributes": [
+            {
+              "id": "attr_eryfh37kl_mjikkmod",
+              "name": "name",
+              "visibility": "public",
+              "attributeType": "str",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            },
+            {
+              "id": "f9608e0e-745d-4113-85ad-cd06b1900c09",
+              "name": "web_page",
+              "visibility": "public",
+              "attributeType": "str",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            },
+            {
+              "id": "4391886d-13b5-4fa0-9894-09f1894af27f",
+              "name": "address",
+              "visibility": "public",
+              "attributeType": "str",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            },
+            {
+              "id": "a487fd85-dec0-47b9-bd37-71ff92026963",
+              "name": "telephone",
+              "visibility": "public",
+              "attributeType": "str",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            }
+          ]
+        }
+      },
+      {
+        "id": "class_d3f0di6lb_mjikkmoe",
+        "type": "class",
+        "position": {
+          "x": 10,
+          "y": -380
+        },
+        "width": 220,
+        "height": 95,
+        "measured": {
+          "width": 220,
+          "height": 95
+        },
+        "data": {
+          "name": "Author",
+          "methods": [],
+          "attributes": [
+            {
+              "id": "attr_p3zqpt65k_mjikkmoe",
+              "name": "name",
+              "visibility": "public",
+              "attributeType": "str",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            },
+            {
+              "id": "4321afe8-8ec2-48da-a0ec-b2ce9ccaf1db",
+              "name": "birth",
+              "visibility": "public",
+              "attributeType": "date",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            }
+          ]
+        }
+      },
+      {
+        "id": "50ffa27f-f8a9-438b-b81b-174266f39952",
+        "type": "class",
+        "position": {
+          "x": -710,
+          "y": -220
+        },
+        "width": 160,
+        "height": 350,
+        "measured": {
+          "width": 160,
+          "height": 350
+        },
+        "data": {
+          "name": "Genre",
+          "methods": [],
+          "attributes": [
+            {
+              "id": "bfadf7ef-e6a4-43e3-b267-672be745c9c7",
+              "name": "Poetry",
+              "visibility": "public",
+              "attributeType": "str",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            },
+            {
+              "id": "15d10eca-11e8-4894-8b27-d815dbc62596",
+              "name": "Thriller",
+              "visibility": "public",
+              "attributeType": "str",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            },
+            {
+              "id": "55346119-1f08-48c5-9629-b5223ea766e0",
+              "name": "History",
+              "visibility": "public",
+              "attributeType": "str",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            },
+            {
+              "id": "67e73142-470c-4795-8864-96f08365ce49",
+              "name": "Technology",
+              "visibility": "public",
+              "attributeType": "str",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            },
+            {
+              "id": "4ba07b68-1fd2-40fc-ad63-05766965aaad",
+              "name": "Romance",
+              "visibility": "public",
+              "attributeType": "str",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            },
+            {
+              "id": "52114e47-c8c1-404a-847c-0b877de007e0",
+              "name": "Horror",
+              "visibility": "public",
+              "attributeType": "str",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            },
+            {
+              "id": "65937dfa-011b-425e-a292-7d66dff5cd36",
+              "name": "Adventure",
+              "visibility": "public",
+              "attributeType": "str",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            },
+            {
+              "id": "994869fb-9b98-450f-add4-a2ee88a15c7f",
+              "name": "Philosophy",
+              "visibility": "public",
+              "attributeType": "str",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            },
+            {
+              "id": "45fa6842-da64-4878-b875-c536f06f1d50",
+              "name": "Cookbooks",
+              "visibility": "public",
+              "attributeType": "str",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            },
+            {
+              "id": "6d81aaec-327a-42b9-89db-a17e54bb7b5a",
+              "name": "Fantasy",
+              "visibility": "public",
+              "attributeType": "str",
+              "code": "",
+              "implementationType": "none",
+              "isOptional": false,
+              "isDerived": false,
+              "isId": false,
+              "isExternalId": false
+            }
+          ],
+          "stereotype": "Enumeration"
+        }
+      },
+      {
+        "id": "de57bf9a-a91f-4c69-9ad0-4879e2222edd",
+        "type": "ClassOCLConstraint",
+        "position": {
+          "x": -710,
+          "y": -380
+        },
+        "width": 210,
+        "height": 90,
+        "measured": {
+          "width": 210,
+          "height": 90
+        },
+        "data": {
+          "name": "",
+          "expression": "context Book inv inv1: self.pages> 10"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "rel_z26fdxrdq_mjikkmoe",
+        "source": "class_06blhjj3h_mjikkmod",
+        "target": "class_oho5ergc3_mjikkmod",
+        "type": "ClassBidirectional",
+        "sourceHandle": "left",
+        "targetHandle": "right",
+        "data": {
+          "label": "books",
+          "name": "books",
+          "sourceMultiplicity": "1..*",
+          "targetMultiplicity": "*",
+          "sourceRole": "library",
+          "targetRole": "books",
+          "sourceNavigable": true,
+          "targetNavigable": true,
+          "isManuallyLayouted": false,
+          "messages": [],
+          "points": [
+            {
+              "x": -60,
+              "y": -57.5
+            },
+            {
+              "x": -127,
+              "y": -57.5
+            },
+            {
+              "x": -127,
+              "y": -237.5
+            },
+            {
+              "x": -194,
+              "y": -237.5
+            }
+          ]
+        }
+      },
+      {
+        "id": "rel_0ys2qxzq1_mjikkmoe",
+        "source": "class_d3f0di6lb_mjikkmoe",
+        "target": "class_oho5ergc3_mjikkmod",
+        "type": "ClassBidirectional",
+        "sourceHandle": "left",
+        "targetHandle": "right",
+        "data": {
+          "label": "books",
+          "name": "books",
+          "sourceMultiplicity": "1..*",
+          "targetMultiplicity": "*",
+          "sourceRole": "authors",
+          "targetRole": "books",
+          "sourceNavigable": true,
+          "targetNavigable": true,
+          "isManuallyLayouted": false,
+          "messages": [],
+          "points": [
+            {
+              "x": 10,
+              "y": -315
+            },
+            {
+              "x": -194,
+              "y": -315
+            }
+          ]
+        }
+      }
+    ],
+    "assessments": {}
+  }
+}

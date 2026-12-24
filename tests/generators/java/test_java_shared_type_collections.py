@@ -1,10 +1,8 @@
 """Two associations to the same class must not produce two identical add helpers."""
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
-import pytest
 from besser.BUML.metamodel.structural import (
     BinaryAssociation, Class, DomainModel, Multiplicity, Property, StringType,
 )
@@ -41,13 +39,9 @@ def test_a_single_collection_keeps_the_type_based_helper(tmp_path):
     assert "public void addObservation(Observation observation)" in source
 
 
-def test_role_based_helpers_compile(tmp_path):
+def test_role_based_helpers_compile(tmp_path, javac):
     """Compile the two-collection output when a JDK is on the machine, as
     test_java_generator.test_generated_java_compiles does."""
-    javac = shutil.which("javac")
-    if javac is None:
-        pytest.skip("no JDK available")
-
     _country_source(tmp_path, [("reporter", "observations_as_reporter"),
                                ("partner", "observations_as_partner")])
     sources = [str(p) for p in Path(str(tmp_path)).glob("*.java")]

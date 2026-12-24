@@ -11,6 +11,7 @@ import re
 
 from besser.BUML.metamodel.ocl.ocl import OCLConstraint
 from besser.BUML.metamodel.structural import DomainModel, Metadata
+from besser.BUML.notations.ocl.api import blank_comments
 from besser.BUML.notations.ocl.normalization.normalize import normalize
 from besser.BUML.notations.ocl.pretty_printer import pretty_print
 
@@ -37,7 +38,7 @@ def simplify_constraint(constraint: OCLConstraint, model: DomainModel,
             multiplicities.
         source_text: The expression currently shown for this constraint,
             header included. Defaults to ``constraint.expression``. The
-            header is kept; only the body is replaced.
+            header and the ``--`` comments are kept; the body is replaced.
 
     Returns:
         The original expression when the normalized body differs, otherwise
@@ -61,11 +62,17 @@ def simplify_constraint(constraint: OCLConstraint, model: DomainModel,
 
 
 def _with_body(source_text: str, body: str) -> str:
-    """Keep the ``context … inv …:`` header and replace the body."""
-    match = _HEADER_RE.search(source_text)
+    """Keep the ``context … inv …:`` header and the ``--`` comments, and replace the body."""
+    code = blank_comments(source_text)
+    match = _HEADER_RE.search(code)
     if match is None:
         return body
-    return f"{source_text[:match.end()].rstrip()} {body}"
+    comments = [
+        line[len(kept.rstrip()):].strip()
+        for line, kept in zip(source_text[match.end():].splitlines(), code[match.end():].splitlines())
+        if line != kept
+    ]
+    return " ".join([source_text[:match.end()].rstrip(), body, *comments]).rstrip()
 
 
 def _remember_original(constraint, original: str) -> None:

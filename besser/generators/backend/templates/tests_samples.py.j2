@@ -1,0 +1,123 @@
+"""Valid sample objects of {{ model.name }}, through the API: for your own tests and for filling a database.
+
+    def test_a_cancelled_booking(client, make):          # the fixtures of conftest.py
+        booking = make("Booking", status="CANCELLED")    # your values win over the sample's
+        ...
+
+make(client, "<Class>", **values) posts a valid object and answers it as the API does. The objects its
+required association ends name are made first, unless you give that end yourself (room=room["id"]).
+Every call uses fresh values (numbered texts and numbers, dates a day apart); an attribute an OCL
+constraint reads keeps one value that satisfies it. A create the API refuses raises AssertionError with
+the status and the answer. `client` is the TestClient of conftest.py, or any client with
+post(path, json=...), such as httpx.Client(base_url=...).
+
+seed(client) makes several objects of every class, linked to each other. To fill a running backend:
+
+    python tests/samples.py http://localhost:8000
+
+Generated with the model: do not edit, your changes would be overwritten.
+"""
+
+import datetime
+import itertools
+import sys
+
+# By class name in lower case: the route, the name of the key, the values of the n-th object made and
+# the association ends the create schema requires ("as": one id, a list of ids, or a list of links).
+SAMPLES = {
+{% for sample in samples %}
+    {{ sample.cls.name | lower | pprint }}: {
+        'class': {{ sample.cls.name | pprint }}, "path": {{ ("/" ~ (sample.cls.name | lower) ~ "/") | pprint }}, "id": {{ sample.pk | pprint }},
+        'values': lambda n: {{ "{" }}{% for name, source in sample.values %}{{ name | pprint }}: {{ source }}{% if not loop.last %}, {% endif %}{% endfor %}{{ "}" }},
+        'requires': {{ sample.ends | pprint }},
+    },
+{% endfor %}
+}
+
+# The classes make() has no sample of, and why.
+UNAVAILABLE = {
+{% for name, reason in unavailable.items() %}
+    {{ name | pprint }}: {{ reason | pprint }},
+{% endfor %}
+}
+
+# The classes of SAMPLES, each after the classes its required ends name.
+ORDER = {{ samples | map(attribute="cls.name") | map("lower") | list | pprint }}
+
+_numbers = itertools.count(1)
+
+
+def reset(start=1):
+    """Number the next object made ``start``. The 'make' fixture does it before each test."""
+    global _numbers
+    _numbers = itertools.count(start)
+
+
+def _day(n):
+    return (datetime.date(2024, 1, 1) + datetime.timedelta(days=n)).isoformat()
+
+
+def _sample(name):
+    key = str(name).lower()
+    if key in SAMPLES:
+        return SAMPLES[key]
+    if key in UNAVAILABLE:
+        raise LookupError(f"make({name!r}): {UNAVAILABLE[key]}")
+    raise LookupError(f"make({name!r}): {name} is not a class of this API. Classes: {', '.join(sorted(SAMPLES))}")
+
+
+def make(client, name, /, **values):
+    """Post a valid object of the class ``name`` and answer it; ``values`` replace the sample's."""
+    sample = _sample(name)
+    payload = sample["values"](next(_numbers))
+    for end in sample["requires"]:
+        if end["end"] in values:
+            continue
+        ids = [make(client, target)[SAMPLES[target]["id"]] for target in end["of"]]
+        if end["as"] == "id":
+            payload[end["end"]] = ids[0]
+        elif end["as"] == "ids":
+            payload[end["end"]] = ids
+        else:
+            payload[end["end"]] = [{"target": target, **link} for target, link in zip(ids, end["with"])]
+    payload.update(values)
+    response = client.post(sample["path"], json=payload)
+    if response.status_code not in (200, 201):
+        raise AssertionError(f"make({name!r}): POST {sample['path']} answered {response.status_code}: "
+                             f"{response.text[:500]} (sent {payload})")
+    body = response.json()
+    # The API answers the object, or {"<class>": object, "<end>_ids": [...]} when it has to-many ends.
+    inner = body.get(str(name).lower()) if isinstance(body, dict) else None
+    return inner if isinstance(inner, dict) else body
+
+
+def seed(client, per_class=3):
+    """Make ``per_class`` objects of every class, each linked to the last object made of the classes its
+    required ends name when several objects may share one. Answers the objects by class, and by class
+    the refusal that stopped it (an AssertionError of make)."""
+    made, refused = {}, {}
+    for name in ORDER:
+        made[name] = []
+        for _ in range(per_class):
+            given = {end["end"]: made[end["of"][0]][-1][SAMPLES[end["of"][0]]["id"]]
+                     for end in SAMPLES[name]["requires"] if end.get("shared") and made.get(end["of"][0])}
+            try:
+                made[name].append(make(client, name, **given))
+            except AssertionError as exc:
+                refused[name] = str(exc)
+                break
+    return made, refused
+
+
+if __name__ == "__main__":
+    import httpx
+
+    with httpx.Client(base_url=sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8000", timeout=30) as api:
+        # Number after the objects the database already holds, so a second run does not repeat a key.
+        reset(api.get("/statistics").json()["total_entities"] + 1)
+        created, problems = seed(api)
+    for class_name in ORDER:
+        print(f"{class_name}: {len(created[class_name])} created")
+        if class_name in problems:
+            print(f"  {problems[class_name]}")
+    sys.exit(1 if problems else 0)

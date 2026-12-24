@@ -13,7 +13,6 @@ These tests verify:
 """
 import os
 import pytest
-from jinja2 import Environment, FileSystemLoader
 
 from besser.BUML.metamodel.structural import (
     DomainModel,
@@ -87,16 +86,7 @@ def _render_models_template(
     fkeys: dict,
 ) -> str:
     """Render models.py.j2 in-memory and return the generated code string."""
-    templates_path = os.path.join(
-        os.path.dirname(os.path.abspath(__file__)),
-        "..", "..", "..",
-        "besser", "generators", "django", "templates",
-    )
-    templates_path = os.path.normpath(templates_path)
-
-    env = Environment(loader=FileSystemLoader(templates_path))
-    env.tests["is_primitive_data_type"] = DjangoGenerator.is_primitive_data_type
-    template = env.get_template("models.py.j2")
+    template = DjangoGenerator(model, project_name="site", app_name="shop").env.get_template("models.py.j2")
     return template.render(
         model=model,
         sort_by_timestamp=sort_by_timestamp,

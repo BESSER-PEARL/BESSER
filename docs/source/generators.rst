@@ -51,7 +51,7 @@ Choosing a Generator
    * - **Spring Boot**
      - Structural
      - ZIP (Maven project)
-     - You need a Java REST backend with JPA entities, repositories and controllers
+     - You need a Java REST backend with JPA entities, repositories, controllers and JUnit tests
    * - **REST API**
      - Structural
      - Python files
@@ -64,10 +64,11 @@ Choosing a Generator
      - Structural
      - .py
      - You need Pydantic validation models with OCL constraints
-   * - **Test Cases**
+   * - **Python Test Cases**
      - Structural
      - .py (pytest + Hypothesis)
-     - You want an auto-generated pytest + Hypothesis test suite for your model
+     - You want a pytest + Hypothesis test suite for the Python classes of your model (a Spring Boot project
+       gets its own JUnit tests)
    * - **Java**
      - Structural
      - .java files
@@ -118,6 +119,10 @@ Choosing a Generator
      - Neural Network
      - .py
      - You need a TensorFlow neural network
+   * - **Time-Series Forecaster**
+     - Neural Network
+     - .py
+     - You need a network that forecasts a series: training, prediction and a backtest
    * - **Qiskit**
      - Quantum Circuit
      - .py
@@ -140,6 +145,11 @@ Choosing a Generator
      - ZIP (docker-compose.yml)
      - You need Docker Compose output for a Deployment diagram, or a project ZIP
        with baked BAF agents for a multi-agent system runtime
+   * - **Alloy**
+     - Structural + OCL
+     - .als files (ZIP in the editor)
+     - You need an `Alloy <https://alloytools.org/>`_ specification of a class diagram
+       and its OCL constraints, to analyze it in the Alloy Analyzer
 
 None of the above a fit? If you need a customised codebase — extra features
 (auth, JWT, Docker, tests) or a stack with no built-in generator (Rails, Rust,
@@ -176,6 +186,8 @@ Generate code for various frameworks and programming languages:
    generators/java
    generators/flutter
    generators/react
+   generators/gui_tts
+   generators/alloy
 
 Data & API
 ----------
@@ -193,6 +205,16 @@ Generate database schemas, APIs, and data formats:
    generators/rdf
    generators/terraform
 
+Regenerating After a Model Change
+---------------------------------
+
+Change your model without losing the edits you made in the generated code:
+
+.. toctree::
+   :maxdepth: 1
+
+   generators/regenerating
+
 Machine Learning
 ----------------
 
@@ -203,6 +225,7 @@ Generate machine learning model code:
 
    generators/pytorch
    generators/tensorflow
+   generators/forecaster
 
 Quantum Computing
 -----------------
@@ -255,3 +278,4 @@ Create custom code generators:
    :maxdepth: 1
 
    generators/build_generator
+   generators/traceable_generator

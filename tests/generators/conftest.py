@@ -8,12 +8,35 @@ Fixtures defined here are automatically available to all tests under
 the ``tests/generators/`` directory without explicit imports.
 """
 
+import shutil
+import subprocess
+
 import pytest
 from besser.BUML.metamodel.structural import (
     Class, DomainModel, Property, BinaryAssociation, Multiplicity,
     Generalization, Enumeration, EnumerationLiteral,
     StringType, IntegerType, DateType,
 )
+
+
+@pytest.fixture
+def javac():
+    """Path of a ``javac`` that runs, or skip the test.
+
+    ``shutil.which`` alone is not enough: macOS ships a ``/usr/bin/javac`` stub
+    that is on the PATH without any JDK and exits 1 with "Unable to locate a
+    Java Runtime".
+    """
+    path = shutil.which("javac")
+    if path is None:
+        pytest.skip("no JDK available")
+    try:
+        works = subprocess.run([path, "-version"], capture_output=True, timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        works = False
+    if not works:
+        pytest.skip(f"{path} does not run (no JDK behind it)")
+    return path
 
 
 # ---------------------------------------------------------------------------

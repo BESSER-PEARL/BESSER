@@ -50,6 +50,13 @@ def parse_iso_timestamp(value: _Any) -> _Optional[_datetime.datetime]:
     return parsed
 
 
+def display_order_key(element: _Any) -> tuple:
+    """Sort key part for GUI elements: those with a ``display_order`` first, in that order, then the
+    others. Comparing ``None`` with a number raises, so a screen may mix both only through this key."""
+    order = getattr(element, "display_order", None)
+    return (order is None, order if order is not None else 0)
+
+
 def sort_by_timestamp(obj_set: set) -> list:
     """
     Sorts a set of objects by their `timestamp` attribute.
@@ -62,9 +69,11 @@ def sort_by_timestamp(obj_set: set) -> list:
 
     Returns:
     list: A list of the objects sorted by their `timestamp` in ascending order.
-    Ties (only possible with explicitly passed timestamps) are broken by name.
+    Ties (only possible with explicitly passed timestamps) are broken by name, then by id
+    (several classes can share the placeholder name ``"..."``).
     """
-    return sorted(obj_set, key=lambda x: (x.timestamp, str(getattr(x, "name", "") or "")))
+    return sorted(obj_set, key=lambda x: (x.timestamp, str(getattr(x, "name", "") or ""),
+                                          str(getattr(x, "id", "") or "")))
 
 
 class ModelSerializer():

@@ -5,6 +5,8 @@ BESSER requires Python **3.11 or newer**. CI tests Python **3.11 and 3.12**;
 use one of those versions for the documented setup. Optional dependencies may
 have additional platform or Python version constraints.
 
+To run the web editor on your own machine instead, see :doc:`web_editor_all_in_one`.
+
 Install from PyPI
 -----------------
 
@@ -60,11 +62,50 @@ Optional dependencies
 
 .. code-block:: console
 
-   # OpenAI and Anthropic clients for the Spec-Driven Agent
+   # OpenAI and Anthropic clients, tiktoken, Pygments and pygit2 (the merge of a
+   # model change into edited generated files), for the Spec-Driven Agent;
+   # deep-translator, for an agent whose configuration names a language
    python -m pip install "besser[agents]"
 
    # Neural-network dependencies
    python -m pip install "besser[nn]"
+
+   # pyshacl, for the Knowledge Graph OWL/SHACL consistency check
+   python -m pip install "besser[kg]"
+
+   # The B-OCL interpreter, to evaluate OCL constraints on object models
+   python -m pip install "besser[ocl]"
+
+   # pygit2, for generator.regenerate() (a model change that keeps your edits)
+   python -m pip install "besser[regen]"
+
+   # Alembic, for `besser migrate` (a model change that keeps the rows of a database)
+   python -m pip install "besser[migrate]"
+
+   # The MCP SDK, for `besser mcp` (the command-line tools served to an AI agent)
+   python -m pip install "besser[mcp]"
+
+   # Django, for the Django generator
+   python -m pip install "besser[django]"
+
+   # The Docker SDK, for the DockerHub build and push of BackendGenerator
+   python -m pip install "besser[docker]"
+
+   # PostgreSQL, MySQL, Oracle and SQL Server drivers, to run generated apps
+   # against those databases from the same environment
+   python -m pip install "besser[db]"
+
+   # pytest, to run the test suite of a source checkout
+   python -m pip install -e ".[dev]"
+
+Extras combine: ``pip install "besser[agents,django]"``.
+
+.. versionchanged:: 8.7.0
+   pytest, Django, docker, bocl, tiktoken, uvicorn, python-multipart and the
+   database drivers are no longer part of the base install; install the
+   matching extra above. The editor backend's requirements file still
+   includes all of them. PyYAML joined the base install: the Docker Compose
+   generator needs it.
 
 The hosted editor backend has its own requirements. Its runtime setup is
 covered by :doc:`contributor_guide` and the

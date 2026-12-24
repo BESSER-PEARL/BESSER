@@ -5,9 +5,6 @@ Utils module for utility functions.
 from .layout_calculator import (
     calculate_center_point,
     determine_connection_direction,
-    calculate_connection_points,
-    calculate_path_points,
-    calculate_relationship_bounds,
 )
 from .resource_manager import validate_generator
 from .agent_config_recommendation_utils import (
@@ -27,15 +24,13 @@ from .user_profile_utils import (
     build_user_model_node,
     build_user_model_hierarchy,
     normalize_user_model_output,
+    extract_user_profile_names,
     generate_user_profile_document,
 )
 
 __all__ = [
     "calculate_center_point",
     "determine_connection_direction",
-    "calculate_connection_points",
-    "calculate_path_points",
-    "calculate_relationship_bounds",
     "validate_generator",
     "RECOMMENDATION_ALLOWED_VALUES",
     "load_default_agent_recommendation_config",
@@ -49,5 +44,6 @@ __all__ = [
     "build_user_model_node",
     "build_user_model_hierarchy",
     "normalize_user_model_output",
+    "extract_user_profile_names",
     "generate_user_profile_document",
 ]

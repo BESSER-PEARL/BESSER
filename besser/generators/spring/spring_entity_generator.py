@@ -1,22 +1,25 @@
 """Writes the JPA entity and enumeration classes of a generated Spring Boot project."""
 
+import re
 from collections import defaultdict
-from typing import Any, List, Tuple
+from typing import List, Tuple
 
 from besser.BUML.metamodel.structural import (
     BinaryAssociation,
     Class,
-    DateTimeType,
-    DateType,
     DomainModel,
     Enumeration,
+    Method,
+    MethodImplementationType,
     Property,
-    StringType,
-    TimeDeltaType,
-    TimeType,
 )
+from besser.generators.association_classes import LinkAssociation, class_links, linked_rows
+from besser.generators.attribute_defaults import has_default
+from besser.utilities.generation_trace import trace_source
 from besser.generators.spring._sub_generator import SpringSubGenerator, build_environment
+from besser.generators.spring.state_machine_method import prepare_state_machine
 from besser.generators.spring.java_types import (
+    java_default,
     java_type_for,
     java_type_import,
     java_visibility,
@@ -36,6 +39,10 @@ AssociationView = Tuple[BinaryAssociation, Property, Property]
 GENERATED_ID_TYPES = ("Integer", "Long")
 
 
+
+# The editor stores a method's Python code with its header: "def name(self, ...):".
+_PYTHON_DEF = re.compile(r"\s*(async\s+)?def\s+\w+\s*\(")
+
 class SpringEntityGenerator(SpringSubGenerator):
     """Generates the ``entity`` package of a Spring Boot project (internal helper)."""
 
@@ -47,8 +54,15 @@ class SpringEntityGenerator(SpringSubGenerator):
         self.package_name: str = validate_java_package(package_name)
         self.association_views: dict[str, List[AssociationView]] = self._build_association_views(model)
         self.relation_owners: dict[BinaryAssociation, str] = self._get_relation_owner_map(model)
+        # Class name -> the entities whose tables store its fields, and each of these -> the columns of its table.
+        self._tables: defaultdict[str, set[str]] = defaultdict(set)
+        self._columns: defaultdict[str, set[str]] = defaultdict(set)
+        # The end of an association class -> its column; a table -> the columns of its unique keys.
+        self._link_columns: dict[Property, str] = {}
+        self._link_keys: defaultdict[str, List[List[str]]] = defaultdict(list)
 
     def generate(self):
+        self._map_tables()
         for enum in sorted(self.enumerations, key=lambda e: e.name):
             self._generate_enum_file(enum)
 
@@ -112,6 +126,53 @@ class SpringEntityGenerator(SpringSubGenerator):
 
         return owners
 
+    def _map_tables(self):
+        """Find the table of each class: JPA stores an entity and all its subclasses in one table, and the fields
+        of an abstract class in the tables of its subclasses."""
+        self._tables.clear()
+        self._columns.clear()
+        for cls in self.concrete_classes():
+            line = [cls]
+            while parents := line[-1].parents() - set(line):
+                line.append(min(parents, key=lambda parent: parent.name))  # the one the Java class extends
+            table = [member.name for member in line if not member.is_abstract][-1]
+            for member in line:
+                self._tables[member.name].add(table)
+                self._columns[table].update(to_snake_case(attr.name) for attr in member.attributes)
+        self._map_links()
+
+    def _map_links(self):
+        """Name the foreign keys of the association classes and find the table with the unique key of each: the
+        same two objects are linked once, and an object whose opposite end holds one object is linked once."""
+        self._link_columns.clear()
+        self._link_keys.clear()
+        for cls in self.classes:
+            links = class_links(cls)
+            for link in links:
+                self._link_columns[link.role] = self._foreign_key_column(cls, link.role)
+            for table in self._tables[cls.name] if links else ():
+                self._link_keys[table].extend(
+                    [[self._link_columns[link.role]] for link in links if link.is_unique]
+                    or [[self._link_columns[link.role] for link in links]])
+
+    def _has_table(self, cls: Class) -> bool:
+        """Whether the entity ``cls`` names its table: Hibernate 6.6 refuses ``@Table`` on the subclass of an entity."""
+        return cls.name in self._tables[cls.name]
+
+    def _foreign_key_column(self, holder: Class, role: Property) -> str:
+        """The column of the table of ``holder`` that stores the end ``role``.
+
+        It is named after the role, as two associations may lead to the same class (the origin and the
+        destination of a flight), and gives way to any other column of that name in the table.
+        """
+        tables = [self._columns[table] for table in self._tables[holder.name]]
+        column = f"{to_snake_case(role.name)}_id"
+        while any(column in columns for columns in tables):
+            column += "_fk"
+        for columns in tables:
+            columns.add(column)
+        return column
+
     def _prepare_relations(self, views: List[AssociationView]) -> List[dict]:
         relations: List[dict] = []
 
@@ -123,9 +184,6 @@ class SpringEntityGenerator(SpringSubGenerator):
             relation: str | None = None
             mapped_by: str | None = None
             owning: bool = True
-            # The foreign key lives in the table of whichever side holds the
-            # single-valued end, so the column is named after the other one.
-            join_column: str = f"{to_snake_case(target.type.name)}_id"
 
             if not source_many and not target_many:
                 relation = "OneToOne"
@@ -134,9 +192,6 @@ class SpringEntityGenerator(SpringSubGenerator):
                     mapped_by = to_java_field_name(source.name)
             elif not source_many and target_many:
                 relation = "OneToMany"
-                # A unidirectional @OneToMany puts the foreign key in the target
-                # table, pointing back at the source.
-                join_column = f"{to_snake_case(source.type.name)}_id"
                 if bidirectional:
                     owning = False
                     mapped_by = to_java_field_name(source.name)
@@ -150,31 +205,38 @@ class SpringEntityGenerator(SpringSubGenerator):
 
             target_type: str = to_java_class_name(target.type.name)
             join_table: str = to_snake_case(assoc.name)
-            source_column: str = f"{to_snake_case(source.type.name)}_id"
-            target_column: str = f"{to_snake_case(target.type.name)}_id"
 
             annotations: List[str] = [
                 f"@{relation}" + (f'(mappedBy = "{mapped_by}")' if mapped_by else "")
             ]
-            if relation == "ManyToOne" or (owning and relation in ("OneToOne", "OneToMany")):
+            if isinstance(assoc, LinkAssociation):
+                if target is assoc.role:
+                    annotations = ["@ManyToOne(optional = false)",
+                                   f'@JoinColumn(name = "{self._link_columns[target]}", nullable = false)']
+                else:
+                    # A link goes with the objects it links. It shows them in JSON; they do not show it.
+                    annotations = [f'@OneToMany(mappedBy = "{mapped_by}", cascade = CascadeType.REMOVE)', "@JsonIgnore"]
+            elif owning and relation != "ManyToMany":
+                # A unidirectional @OneToMany puts the foreign key in the target
+                # table, pointing back at the source.
+                join_column = (self._foreign_key_column(target.type, source) if relation == "OneToMany"
+                               else self._foreign_key_column(source.type, target))
                 annotations.append(f'@JoinColumn(name = "{join_column}")')
             elif relation == "ManyToMany" and owning:
                 annotations.append(
                     f'@JoinTable(name = "{join_table}",\n'
-                    f'        joinColumns = @JoinColumn(name = "{source_column}"),\n'
-                    f'        inverseJoinColumns = @JoinColumn(name = "{target_column}"))'
+                    f'        joinColumns = @JoinColumn(name = "{to_snake_case(source.name)}_id"),\n'
+                    f'        inverseJoinColumns = @JoinColumn(name = "{to_snake_case(target.name)}_id"))'
                 )
 
             relations.append({
+                "element": assoc,
                 "assoc": join_table,
                 "source_property": to_java_field_name(source.name),
                 "target_property": to_java_field_name(target.name),
-                "source_column": source_column,
-                "target_column": target_column,
                 "annotations": annotations,
                 "relation": relation,
                 "mapped_by": mapped_by,
-                "join_column": join_column,
                 "owning": owning,
                 "is_list": target_many,
                 "type": f"List<{target_type}>" if target_many else target_type,
@@ -182,6 +244,19 @@ class SpringEntityGenerator(SpringSubGenerator):
             })
 
         return relations
+
+    @staticmethod
+    def _prepare_linked(cls: Class) -> List[dict]:
+        """The objects at the other ends of the association classes that link ``cls``, read from the links."""
+        return [{
+            "element": link.other.end,
+            "accessor": to_java_accessor_suffix(link.other.end.name),
+            "type": to_java_class_name(link.other.end.type.name),
+            "is_list": is_many(link.other.end.multiplicity),
+            "rows": to_java_field_name(link.rows.name),
+            "link_type": to_java_class_name(link.link_class.name),
+            "link_accessor": to_java_accessor_suffix(link.other.role.name),
+        } for link in linked_rows(cls) if link.other.end.is_navigable]
 
     # ------------------------------------------------------------------
     # Classes
@@ -193,6 +268,7 @@ class SpringEntityGenerator(SpringSubGenerator):
         entity_template = env.get_template("entity.java.j2")
 
         relations: List[dict] = self._prepare_relations(views)
+        linked: List[dict] = self._prepare_linked(cls)
         attributes: List[dict] = sorted(
             self._prepare_attributes(cls),
             key=lambda a: (not a["is_id"], not a["is_enum"], not a["is_list"], a["name"]),
@@ -201,20 +277,38 @@ class SpringEntityGenerator(SpringSubGenerator):
             self._get_specific_imports_for_class(cls, relations)
         )
         parents = sorted(cls.parents(), key=lambda parent: parent.name)
+        methods: List[dict] = self._prepare_methods(cls)
+        machines: List[dict] = [method["machine"] for method in methods if method["machine"]]
+        if machines:
+            imports |= {"jakarta.persistence.Column", "jakarta.persistence.EnumType", "jakarta.persistence.Enumerated"}
+        # Jackson serializes every getter-shaped method of an entity the controllers return: a method that
+        # throws or fires a transition must not run on each GET.
+        if any(method["unsupported"] or method["machine"] for method in methods):
+            imports.add("com.fasterxml.jackson.annotation.JsonIgnore")
+
+        if linked_rows(cls):
+            imports |= {"com.fasterxml.jackson.annotation.JsonIgnore", "jakarta.persistence.CascadeType"}
+        unique_keys = self._link_keys.get(cls.name, [])
+        if unique_keys:
+            imports.add("jakarta.persistence.UniqueConstraint")
 
         context = {
             "class_name": class_name,
             "package_name": self.package_name,
             "imports": sorted(imports),
             "is_abstract": cls.is_abstract,
-            "table_name": pluralize(to_snake_case(cls.name)),
+            "table_name": pluralize(to_snake_case(cls.name)) if self._has_table(cls) else None,
             "parent": to_java_class_name(parents[0].name) if parents else None,
             "attributes": attributes,
-            "methods": self._prepare_methods(cls),
+            "methods": methods,
+            "machines": machines,
             "relations": relations,
+            "linked": linked,
+            "unique_keys": unique_keys,
         }
 
-        self.write(f"{class_name}.java", entity_template.render(**context))
+        self.write(f"{class_name}.java", entity_template.render(**context),
+                   trace_source(cls, "entity.java.j2#class"))
 
     def _prepare_attributes(self, cls: Class) -> List[dict]:
         attributes: List[dict] = []
@@ -229,12 +323,15 @@ class SpringEntityGenerator(SpringSubGenerator):
                 attr_type = f"List<{attr_type}>"
 
             attributes.append({
+                "element": attr,
                 "is_id": attr.is_id,
                 # Hibernate can only auto-generate identifiers of an integral
                 # type; a natural key such as an ISBN is supplied by the caller.
                 "is_generated": attr.is_id and attr_type in GENERATED_ID_TYPES,
                 "column_name": to_snake_case(attr.name),
                 "is_optional": attr.is_optional,
+                # A str column's maximum length (@Column(length = n)); a collection has no single column
+                "max_length": attr.max_length if not is_list else None,
                 "is_enum": is_enum,
                 "is_list": is_list,
                 # Rendered as a prefix so that package-private access (which has
@@ -243,35 +340,10 @@ class SpringEntityGenerator(SpringSubGenerator):
                 "type": attr_type,
                 "name": to_java_field_name(attr.name),
                 "accessor": to_java_accessor_suffix(attr.name),
-                "default_value": self._prepare_default_value(attr, is_enum),
+                "default_value": java_default(attr) if has_default(attr) else "",
             })
 
         return attributes
-
-    @staticmethod
-    def _prepare_default_value(attr: Property, is_enum: bool) -> Any:
-        if not attr.default_value:
-            return ""
-
-        type_name = attr.type.name
-        if type_name == DateType.name:
-            return (f"LocalDate.of({attr.default_value['year']}, {attr.default_value['month']}, "
-                    f"{attr.default_value['day']})")
-        if type_name == DateTimeType.name:
-            return (f"LocalDateTime.of({attr.default_value['year']}, {attr.default_value['month']}, "
-                    f"{attr.default_value['day']}, {attr.default_value['hour']}, "
-                    f"{attr.default_value['minute']}, {attr.default_value['second']})")
-        if type_name == TimeType.name:
-            return (f"LocalTime.of({attr.default_value['hour']}, {attr.default_value['minute']}, "
-                    f"{attr.default_value['second']})")
-        if type_name == TimeDeltaType.name:
-            return f"Duration.ofSeconds({attr.default_value})"
-        if type_name == StringType.name:
-            escaped = str(attr.default_value).replace("\\", "\\\\").replace('"', '\\"')
-            return f'"{escaped}"'
-        if is_enum:
-            return f"{to_java_class_name(attr.type.name)}.{to_java_field_name(attr.default_value)}"
-        return attr.default_value
 
     def _prepare_methods(self, cls: Class) -> List[dict]:
         methods: List[dict] = []
@@ -285,15 +357,45 @@ class SpringEntityGenerator(SpringSubGenerator):
                 for parameter in method.parameters
             ]
 
+            machine, unsupported = None, self._untranslated_body(method)
+            if unsupported is None and method.implementation_type == MethodImplementationType.STATE_MACHINE:
+                machine = prepare_state_machine(method, cls.name, self.warn)
+            if unsupported:
+                self.warn(f"{cls.name}.{method.name}(): {unsupported}; "
+                          "the generated method throws UnsupportedOperationException")
+
             methods.append({
+                "element": method,
                 "name": to_java_field_name(method.name),
                 "visibility": java_visibility(method.visibility) or "public",
                 "return_type": java_type_for(method.type, self.model_type_names) if method.type else "void",
-                "code": method.code,
+                "unsupported": unsupported,
+                "machine": machine,
+                "code": None if unsupported or machine else (method.code or "").strip() or None,
                 "parameters": parameters,
             })
 
         return methods
+
+    def _untranslated_body(self, method: Method) -> str | None:
+        """str | None: Why the method's body in the model cannot become Java, or None when it can.
+
+        A body written in Python (the editor's method code, a ``def`` header) or BAL has no translation to Java,
+        so it is never copied into the Java source. Any other body is taken as Java and copied as before.
+        """
+        if method.implementation_type == MethodImplementationType.STATE_MACHINE:
+            if method.state_machine is None:
+                return "its state machine is not part of the model the project was generated from"
+            if not method.state_machine.states:
+                return "its state machine has no states"
+            return None
+        if not (method.code or "").strip():
+            return None
+        if method.implementation_type == MethodImplementationType.BAL:
+            return "its body in the model is BESSER Action Language (BAL) code, which is not translated to Java"
+        if _PYTHON_DEF.match(method.code):
+            return "its body in the model is Python code, which is not translated to Java"
+        return None
 
     # ------------------------------------------------------------------
     # Enumerations
@@ -313,19 +415,21 @@ class SpringEntityGenerator(SpringSubGenerator):
             ),
         }
 
-        self.write(f"{enum_name}.java", enum_template.render(**context))
+        self.write(f"{enum_name}.java", enum_template.render(**context),
+                   trace_source(enum, "enum.java.j2#enumeration"))
 
     # ------------------------------------------------------------------
     # Imports
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _get_mapping_imports(cls: Class, attributes: List[dict]) -> set[str]:
+    def _get_mapping_imports(self, cls: Class, attributes: List[dict]) -> set[str]:
         """The ``jakarta.persistence`` imports the class mapping actually uses."""
         if cls.is_abstract:
             imports = {"jakarta.persistence.MappedSuperclass"}
         else:
-            imports = {"jakarta.persistence.Entity", "jakarta.persistence.Table"}
+            imports = {"jakarta.persistence.Entity"}
+            if self._has_table(cls):
+                imports.add("jakarta.persistence.Table")
 
         if any(attr["is_id"] for attr in attributes):
             imports.add("jakarta.persistence.Id")
@@ -354,7 +458,7 @@ class SpringEntityGenerator(SpringSubGenerator):
             if is_many(attr.multiplicity):
                 imports.add("java.util.List")
                 imports.add("java.util.ArrayList")
-                if attr.default_value:
+                if has_default(attr):
                     imports.add("java.util.Arrays")
 
         for method in cls.methods:

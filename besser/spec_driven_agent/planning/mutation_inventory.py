@@ -12,11 +12,23 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 from besser.spec_driven_agent.parsed_source import parse_source
-from besser.spec_driven_agent.execution.workspace_fs import walk_plain
+from besser.utilities.workspace_fs import walk_plain
 
 
 _SKIP = {"node_modules", "venv", "env", "dist", "build", "__pycache__", "tests", "test", "fixtures", "verification"}
 _WRITES = {"post", "put", "patch", "delete"}
+
+
+def route_pattern(route: str) -> re.Pattern:
+    """The concrete paths a route template serves: ``/order/{order_id}/pay`` matches ``/order/7/pay``."""
+    parts = re.split(r"(\{[^{}]+\})", route)
+    return re.compile("".join((".*" if part.endswith(":path}") else "[^/]+")
+                              if part.startswith("{") else re.escape(part) for part in parts))
+
+
+def route_serves(route: str, path: str) -> bool:
+    """Whether the request ``path`` is one the template ``route`` serves, trailing slash aside."""
+    return bool(route_pattern(route.rstrip("/")).fullmatch(urlsplit(path).path.rstrip("/")))
 
 
 def _name(node):
@@ -53,7 +65,8 @@ def _type_names(annotation, depth=0):
     return result
 
 
-def _source_files(root):
+def source_files(root):
+    """The workspace's parsed Python under ``root`` (a resolved path), and what was skipped."""
     parsed, unknown = {}, []
     for directory, dirs, files in walk_plain(root):
         dirs[:] = sorted(name for name in dirs if name not in _SKIP and not name.startswith("."))
@@ -75,29 +88,48 @@ def _source_files(root):
                     unknown.append(f"excluded/outsize source: {relative}")
                     continue
                 parsed[path] = parse_source(path.read_text(encoding="utf-8-sig"))
-            except (OSError, UnicodeError, SyntaxError) as exc:
+            except (OSError, UnicodeError, SyntaxError, ValueError) as exc:  # ValueError: NUL byte, older 3.11
                 unknown.append(f"unreadable source: {relative} ({type(exc).__name__})")
     return parsed, unknown
 
 
-def _bindings(tree):
+def router_bindings(tree):
+    """Each module-level ``FastAPI()`` / ``APIRouter()``: name -> (kind, own prefix, call).
+
+    The prefix is ``""`` when absent and ``None`` when not a literal.
+    """
     result = {}
     for statement in tree.body:
         value = _value(statement)
         if not isinstance(value, ast.Call) or _name(value.func) not in {"FastAPI", "APIRouter"}:
             continue
-        prefix_node = _keyword(value, "prefix")
-        prefix = "" if prefix_node is None else _string(prefix_node)
-        if any(keyword.arg is None for keyword in value.keywords):
-            prefix = None
+        prefix = _literal_prefix(value, _keyword(value, "prefix"))
         for target in _targets(statement):
             if isinstance(target, ast.Name):
-                result[target.id] = (_name(value.func), prefix)
+                result[target.id] = (_name(value.func), prefix, value)
     return result
 
 
-def _mounts(parsed, bindings, unknown):
-    mounts = {}
+def _literal_prefix(call, node):
+    if any(keyword.arg is None for keyword in call.keywords):
+        return None
+    return "" if node is None else _string(node)
+
+
+def _join(*parts):
+    kept = [part.strip("/") for part in parts if part.strip("/")]
+    return "/" + "/".join(kept) if kept else ""
+
+
+def include_prefixes(parsed, bindings, unknown):
+    """Where each binding of :func:`router_bindings` is served: per (file, name),
+    the prefixes its ``include_router`` chain (any depth, with each call's
+    ``prefix=``) or an app's ``mount`` puts before its own prefix.
+
+    An app included nowhere is served at the root (``[""]``); a router included
+    nowhere, or through a non-literal prefix, gets ``None`` (unknown).
+    """
+    parents = {}
     for path, tree in parsed.items():
         aliases = {}
         for statement in tree.body:
@@ -112,23 +144,45 @@ def _mounts(parsed, bindings, unknown):
                     aliases[alias.asname or alias.name.split(".")[0]] = (alias.name.split(".")[-1], False)
         for statement in tree.body:
             call = statement.value if isinstance(statement, ast.Expr) else None
-            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute) or call.func.attr != "include_router":
+            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
                 continue
             receiver = _name(call.func.value)
+            if call.func.attr == "mount":  # a sub-application; StaticFiles and the like serve no route
+                target = call.args[1] if len(call.args) > 1 else _keyword(call, "app")
+                if (isinstance(target, ast.Name) and bindings[path].get(target.id, ("",))[0] == "FastAPI"
+                        and receiver in bindings[path]):
+                    mount = call.args[0] if call.args else _keyword(call, "path")
+                    prefix = None if any(keyword.arg is None for keyword in call.keywords) else _string(mount)
+                    parents.setdefault((path, target.id), []).append(((path, receiver), prefix))
+                continue
+            if call.func.attr != "include_router":
+                continue
             target = call.args[0] if call.args else _keyword(call, "router")
-            base = _name(target.value) if isinstance(target, ast.Attribute) else _name(target)
-            module, direct = aliases.get(base, (None, False))
-            candidates = [candidate for candidate in parsed if candidate.stem == module and candidate.is_relative_to(path.parent)]
-            if len(candidates) != 1 or bindings[path].get(receiver, (None,))[0] != "FastAPI":
+            if isinstance(target, ast.Name) and target.id in bindings[path]:
+                child = (path, target.id)
+            else:
+                base = _name(target.value) if isinstance(target, ast.Attribute) else _name(target)
+                module, direct = aliases.get(base, (None, False))
+                candidates = [candidate for candidate in parsed if candidate.stem == module and candidate.is_relative_to(path.parent)]
+                child = (candidates[0], "router" if direct else _name(target)) if len(candidates) == 1 else None
+            if child is None or receiver not in bindings[path]:
                 unknown.append(f"unresolved router mount: {path.name}:{statement.lineno}")
                 continue
-            binding = "router" if direct else _name(target)
-            prefix_node = _keyword(call, "prefix")
-            prefix = "" if prefix_node is None else _string(prefix_node)
-            if any(keyword.arg is None for keyword in call.keywords):
-                prefix = None
-            mounts.setdefault((candidates[0], binding), []).append(prefix)
-    return mounts
+            parents.setdefault(child, []).append(((path, receiver), _literal_prefix(call, _keyword(call, "prefix"))))
+
+    def served(key, seen):
+        if key not in parents:
+            return [""] if bindings.get(key[0], {}).get(key[1], ("",))[0] == "FastAPI" else [None]
+        result = []
+        for parent, prefix in parents[key]:
+            parent_prefix = bindings[parent[0]][parent[1]][1]
+            bases = [None] if parent in seen else served(parent, seen | {key})
+            result.extend(None if None in (base, parent_prefix, prefix) else _join(base, parent_prefix, prefix)
+                          for base in bases)
+        return result
+
+    keys = {(path, name) for path, names in bindings.items() for name in names} | set(parents)
+    return {key: served(key, frozenset({key})) for key in keys}
 
 
 def _input_shape(value, previous):
@@ -225,16 +279,20 @@ def _observed_inputs(routes, relations, schema_fields, records, current_revision
                     continue
                 if backend and not Path(site.rsplit(":", 1)[0]).is_relative_to(Path(backend)):
                     continue
-                parts = re.split(r"(\{[^{}]+\})", route)
-                pattern = "".join((".*" if part.endswith(":path}") else "[^/]+")
-                                  if part.startswith("{") else re.escape(part) for part in parts)
-                if re.fullmatch(pattern, urlsplit(path).path):
+                if route_pattern(route).fullmatch(urlsplit(path).path):
                     matches.append(route_index)
             if len(matches) != 1:
                 unmatched += 1
                 continue
             state = freshness if ran else "unexecuted"
-            shape, keys, complete = _input_shape(request["json"], previous[:index]) if "json" in request else ({"$": {"no JSON"}}, set(), True)
+            form, files = request.get("form"), request.get("files")
+            if "json" not in request and (isinstance(form, dict) or isinstance(files, dict)):
+                # Form and file fields are the write's inputs; a file is named by its field only.
+                fields = {**(form if isinstance(form, dict) else {}),
+                          **{name: "file" for name in (files if isinstance(files, dict) else {})}}
+                shape, keys, complete = _input_shape(fields, previous[:index])
+            else:
+                shape, keys, complete = _input_shape(request["json"], previous[:index]) if "json" in request else ({"$": {"no JSON"}}, set(), True)
             bucket = observations.setdefault(matches[0], [])
             bucket.append((state, status if ran else None, shape, keys, complete, f"S{number}[{index}]"))
         omitted |= len(requests) > 20 or len(responses) > 20
@@ -292,17 +350,42 @@ def _observed_inputs(routes, relations, schema_fields, records, current_revision
     return result
 
 
+def _request_shape_lines(used_schemas, schema_fields, schema_names) -> list[str]:
+    """The "Request shapes" block: each write body schema and the schemas nested in it."""
+    lines = ["Request shapes (inherited fields included):"]
+    pending = set(used_schemas)
+    rendered = set()
+    while pending:
+        name = sorted(pending)[0]
+        pending.remove(name)
+        rendered.add(name)
+        fields = schema_fields(name)
+        if fields is None:
+            lines.append(f"- {name}: UNKNOWN ambiguous/unresolved schema")
+            continue
+        lines.append(f"- {name}: " + ", ".join(f"{field}:{annotation}" for field, annotation in sorted(fields.items())))
+        for annotation in fields.values():
+            try:
+                nested = _type_names(parse_source(annotation, mode="eval"))
+            except SyntaxError:
+                nested = set()
+            pending |= (nested & schema_names) - rendered
+    return lines
+
+
 def build_mutation_manifest(output_dir: str, *, max_chars: int = 14_000,
-                            scenario_records=None, current_revision: str | None = None) -> str:
+                            scenario_records=None, current_revision: str | None = None,
+                            coverage: bool = True) -> str:
     """Describe potential invariant entry points; unknowns are not passing checks.
 
     Optional retained scenario records add bounded input observations. Reports
     without a matching non-None revision remain historical/unknown, not proof.
+    ``coverage=False`` renders only the request shapes: no invariant to cover.
     """
     if max_chars < 500:
         return "Mutation coverage OMITTED: character budget too small; no coverage verified."[:max(0, max_chars)]
     root = Path(output_dir).resolve()
-    parsed, unknown = _source_files(root)
+    parsed, unknown = source_files(root)
     classes, orm, relations = {}, {}, []
     for path, tree in parsed.items():
         for statement in tree.body:
@@ -328,7 +411,7 @@ def build_mutation_manifest(output_dir: str, *, max_chars: int = 14_000,
                     secondary = _keyword(value, "secondary")
                     native = _name(secondary.value) if isinstance(secondary, ast.Attribute) and secondary.attr == "__table__" else None
                     relations.append((entity, role, linked, native))
-    if not relations:
+    if not relations and coverage:
         return (f"Mutation coverage UNKNOWN: no relationship map could be built; {len(unknown)} source items unresolved. "
                 + "; ".join(unknown[:5]))[:max_chars] if unknown else ""
 
@@ -363,8 +446,8 @@ def build_mutation_manifest(output_dir: str, *, max_chars: int = 14_000,
             break
         schema_names |= added
 
-    bindings = {path: _bindings(tree) for path, tree in parsed.items()}
-    mounts = _mounts(parsed, bindings, unknown)
+    bindings = {path: router_bindings(tree) for path, tree in parsed.items()}
+    served = include_prefixes(parsed, bindings, unknown)
     routes, used_schemas = [], set()
     for path, tree in parsed.items():
         for function in tree.body:
@@ -393,13 +476,13 @@ def build_mutation_manifest(output_dir: str, *, max_chars: int = 14_000,
                 if not methods:
                     continue
                 binding = _name(decorator.func.value)
-                kind, router_prefix = bindings[path].get(binding, (None, None))
+                router_prefix = bindings[path].get(binding, (None, None))[1]
                 route_node = decorator.args[0] if decorator.args else _keyword(decorator, "path")
                 route = _string(route_node)
                 if route is None:
                     unknown.append(f"dynamic write route: {path.relative_to(root).as_posix()}:{function.lineno}")
                     continue
-                includes = [""] if kind == "FastAPI" else mounts.get((path, binding), [None])
+                includes = served.get((path, binding), [None])
                 for include in includes:
                     resolved = router_prefix is not None and include is not None
                     full = "/" + "/".join(part.strip("/") for part in (include or "", router_prefix or "", route) if part.strip("/"))
@@ -424,6 +507,10 @@ def build_mutation_manifest(output_dir: str, *, max_chars: int = 14_000,
             groups.setdefault(key, set()).add(f"{owner}.{role}->{target}")
 
     routes.sort(key=lambda item: (item[1], item[0], item[2]))
+    shape_lines = _request_shape_lines(used_schemas, schema_fields, schema_names)
+    if not coverage:
+        output = "\n".join(shape_lines) if len(shape_lines) > 1 else ""
+        return output if len(output) <= max_chars else output[:max_chars].rsplit("\n", 1)[0]
     lines = [
         "### Relationship mutation coverage (static candidates; NOT verification)",
         "For each specification invariant, use the groups below to inspect all relevant public writes, including reverse input fields, bulk, link/unlink and deletion. A candidate may only read data: inspect its handler/shared service before deciding it affects the rule.",
@@ -439,24 +526,7 @@ def build_mutation_manifest(output_dir: str, *, max_chars: int = 14_000,
     if scenario_records is not None:
         records = scenario_records.values() if isinstance(scenario_records, dict) else scenario_records
         lines.append(_observed_inputs(routes, relations, schema_fields, records, current_revision))
-    lines.append("Request shapes (inherited fields included):")
-    pending = set(used_schemas)
-    rendered = set()
-    while pending:
-        name = sorted(pending)[0]
-        pending.remove(name)
-        rendered.add(name)
-        fields = schema_fields(name)
-        if fields is None:
-            lines.append(f"- {name}: UNKNOWN ambiguous/unresolved schema")
-            continue
-        lines.append(f"- {name}: " + ", ".join(f"{field}:{annotation}" for field, annotation in sorted(fields.items())))
-        for annotation in fields.values():
-            try:
-                nested = _type_names(parse_source(annotation, mode="eval"))
-            except SyntaxError:
-                nested = set()
-            pending |= (nested & schema_names) - rendered
+    lines.extend(shape_lines)
     lines.append("Write catalog (source references; full path only when mount resolved):")
     for index, (method, route, site, schemas, affected, resolved) in enumerate(routes, 1):
         flags = []

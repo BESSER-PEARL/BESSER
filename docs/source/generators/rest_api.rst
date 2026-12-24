@@ -18,7 +18,7 @@ Parameters
 ----------
 
 - ``model``: The input B-UML structural model (required).
-- ``http_methods``: List of HTTP methods to generate (default: ``["GET", "POST", "PUT", "PATCH", "DELETE"]``).
+- ``http_methods``: List of HTTP methods to generate, in upper or lower case (default: ``["GET", "POST", "PUT", "PATCH", "DELETE"]``, without ``PATCH`` when ``backend=True``). Another value is ignored with a warning in the log, and an error is raised when none is left.
 - ``backend``: When ``True``, generates the modular FastAPI application layer used by the :doc:`BackendGenerator <backend>` instead of the standalone ``rest_api.py`` (default: ``False``).
 - ``port``: Port number embedded in the generated FastAPI app's ``uvicorn.run`` call (optional, default 8000).
 - ``output_dir``: Output directory (default: ``output/`` in the current directory).
@@ -56,6 +56,16 @@ The ``sql_alchemy.py`` and ``pydantic_classes.py`` modules that ``main_api.py`` 
 generated in this mode — they remain the caller's responsibility, as the :doc:`Backend generator
 <backend>` demonstrates.
 
+In ``rest_api.py``:
+
+- the records are kept in memory, one list per class;
+- ``/<class>/{id}/`` takes the class's own identifier (``is_id=True``), with its type; a class without one gets an
+  integer ``id``;
+- ``PATCH /<class>/{id}/{attribute}?updated_data=<value>`` answers ``422`` for a value the class does not accept, and
+  ``400`` for an attribute it does not have;
+- ``POST`` and ``PUT`` refuse a many-to-many id (``404``) or a many-to-one record (``400``) that does not exist yet,
+  unless the generator runs with ``nested_creations=True``.
+
 The generated output for the library example is shown below.
 
 .. literalinclude:: ../../../tests/BUML/metamodel/structural/library/output/rest_api.py
@@ -79,8 +89,8 @@ When you run the code generated, the OpenAPI specifications will be generated:
                "tags": [
                    "author"
                ],
-               "summary": "Get Author",
-               "operationId": "get_author_author__get",
+               "summary": "Get All Author",
+               "operationId": "get_all_author_author__get",
                "responses": {
                    "200": {
                        "description": "Successful Response",
@@ -91,7 +101,7 @@ When you run the code generated, the OpenAPI specifications will be generated:
                                        "$ref": "#/components/schemas/Author"
                                    },
                                    "type": "array",
-                                   "title": "Response Get Author Author Get"
+                                   "title": "Response Get All Author Author Get"
                                }}}}}}}}}
 
 .. note::
@@ -102,6 +112,10 @@ When you run the code generated, the OpenAPI specifications will be generated:
 Association classes
 -------------------
 
+In the standalone ``rest_api.py`` an association class is posted with the two objects it links
+(``{"id": 1, "grade": 5, "student": {...}, "course": {...}}``), as the :doc:`Pydantic classes <pydantic>` require; a
+linked object that does not exist is answered ``400``. The rest of this section is about ``backend=True``.
+
 When a binary association carries an **association class** (e.g. ``Booking`` — ``Room``
 through ``ReservedRoom`` with attributes ``agreed_price`` and ``additional_charges``),
 the generated API manages the link through the association class instead of a plain
@@ -109,8 +123,11 @@ join table:
 
 - The Create/Update payload of each navigable end carries **link objects** instead of
   bare ids: ``"rooms": [{"target": 101, "agreed_price": 95.0, "additional_charges": 5.0}]``
-  (``target`` is the primary key of the linked entity; plain ids are still accepted, in
-  which case the association attributes are left unset). To-one ends through an
+  (``target`` is the primary key of the linked entity). A plain id is accepted too: it
+  keeps a link that exists, and creates one with the association attributes left unset.
+  When the association class has an attribute that is required and has no default, a
+  plain id cannot create a link: the request is answered ``422`` naming the missing
+  attributes. To-one ends through an
   association class are optional at creation time — the link can be established later
   from the other side or via the association class's own endpoint.
 - ``PUT`` reconciles links: removed targets delete the association row, new targets

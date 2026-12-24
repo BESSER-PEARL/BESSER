@@ -2,7 +2,7 @@ import inspect
 import textwrap
 from typing import Any, Callable, List, Optional
 
-from besser.BUML.metamodel.structural import NamedElement, Model, Method, Parameter, Type
+from besser.BUML.metamodel.structural import NamedElement, Metadata, Model, Method, Parameter, Type, ValidationIssue
 from abc import ABC, abstractmethod
 
 
@@ -168,12 +168,22 @@ class Event(NamedElement):
 
     Args:
        name (str): The name of the event.
+       callable (Callable, optional): The function containing the event's code.
+       source (str, optional): Raw Python source code for the event. If both *callable* and
+           *source* are given, *callable* takes precedence.
 
     Attributes:
        name (str): Inherited from NamedElement, represents the name of the event.
+       code (str): The Python source code of the event (None if it has none).
     """
-    def __init__(self, name: str):
+    def __init__(self, name: str, callable: Callable = None, source: str = None):
         super().__init__(name)
+        if callable is not None:
+            self.code: Optional[str] = inspect.getsource(callable)
+        elif source is not None:
+            self.code = textwrap.dedent(source)
+        else:
+            self.code = None
 
 
 class Condition(Method):
@@ -398,6 +408,19 @@ class State(NamedElement):
     def when_condition(self, condition: Condition) -> TransitionBuilder:
         return TransitionBuilder(source=self, conditions=[condition])
 
+    def go_to(self, dest: 'State') -> None:
+        """Create a transition with no event and no condition (see :meth:`Transition.is_auto`).
+
+        Only one of a state can ever fire. A second one is kept, so that a draft can be saved, and
+        :meth:`StateMachine.validate` reports it.
+
+        Args:
+            dest (State): the destination state
+        """
+        if dest not in self.sm.states:
+            raise ValueError(f'State {dest.name} not found in state machine {self.sm.name}')
+        self.transitions.append(Transition(name=self._t_name(), source=self, dest=dest, event=None, conditions=[]))
+
     def __repr__(self):
         return f"State(name='{self.name}', initial={self.initial}, final={self.final})"
 
@@ -407,16 +430,18 @@ class StateMachine(Model):
 
     Args:
         name (str): the state machine name
+        metadata (Metadata): Metadata information for the state machine, such as its description (None as default).
 
     Attributes:
         name (str): Inherited from Model, represents the name of the state machine.
+        metadata (Metadata): Inherited from Model, metadata information for the state machine (None as default).
         visibility (str): Inherited from Model, determines the kind of visibility of the state machine (public as default).
         states (list[State]): the states of the state machine
         properties (list[ConfigProperty]): the configuration properties of the state machine.
     """
 
-    def __init__(self, name: str):
-        super().__init__(name)
+    def __init__(self, name: str, metadata: Metadata = None):
+        super().__init__(name, metadata=metadata)
         self.states: list[State] = []
         self.properties: list[ConfigProperty] = []
 
@@ -506,11 +531,26 @@ class StateMachine(Model):
 
         self._validate_unreachable_states(warnings)
         self._validate_final_states_with_transitions(errors)
+        errors.extend(self.auto_transition_problems())
 
         result = {"success": len(errors) == 0, "errors": errors, "warnings": warnings}
         if errors and raise_exception:
             raise ValueError("\n".join(errors))
         return result
+
+    def auto_transition_problems(self) -> list[str]:
+        """list[str]: One message per state with several transitions that have no event and no condition."""
+        problems: list[str] = []
+        for state in self.states:
+            autos = [transition for transition in state.transitions if transition.is_auto()]
+            if len(autos) > 1:
+                targets = ", ".join(f"'{transition.dest.name}'" for transition in autos)
+                problems.append(ValidationIssue(
+                    f"State '{state.name}' has {len(autos)} transitions without an event or a guard (to {targets}): "
+                    "only one of them could ever fire. Name the event of the others, or remove them.",
+                    *autos[1:],
+                ))
+        return problems
 
     def _validate_unreachable_states(self, warnings: list[str]):
         """Validate that all non-initial states have at least one incoming transition."""

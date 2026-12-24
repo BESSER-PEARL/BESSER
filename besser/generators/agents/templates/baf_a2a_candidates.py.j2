@@ -1,0 +1,237 @@
+# Candidate selection keeps its assignments, replica bindings and ballots in the analyst session.
+from hashlib import sha256
+
+
+def _a2a_candidate_object(text):
+    text = text.strip() if isinstance(text, str) else ''
+    if text.startswith(('```json\n', '```\n')) and text.endswith('```'):
+        text = text.split('\n', 1)[1][:-3].strip()
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _a2a_candidate_calls(requests, stage):
+    async def collect():
+        replies = await asyncio.gather(*(
+            asyncio.to_thread(_a2a_request, url, edge['service'], json.dumps(payload),
+                              flow=edge['flow'], leaf=True, candidate_stage=stage)
+            for edge, url, payload in requests.values()), return_exceptions=True)
+        results = {}
+        for (role, (edge, url, _)), reply in zip(requests.items(), replies):
+            if isinstance(reply, Exception):
+                logger.warning('Candidate %s call to %s for %s failed: %s', stage, edge['service'], role, reply)
+                continue
+            instance = reply.get('instance')
+            if not isinstance(instance, str) or not instance.strip():
+                logger.warning('Candidate %s response from %s has no instance ID', stage, edge['service'])
+                continue
+            actor = edge['service'] + ':' + instance
+            results[role] = (url, actor, _a2a_candidate_object(reply.get('reply')))
+        return results
+
+    return _a2a_sync(collect())
+
+
+def _a2a_collect_proposals(session, gateway, cfg, edges, task):
+    policy = cfg['candidate_policy']
+    assignments = task['assignments']
+    roles = [a.get('role') for a in assignments]
+    producers = {e['service']: e for e in edges if e['service'] in cfg['producers'] and e.get('flow')}
+    assessment = task.get('reviewed_assessment')
+    base = assessment.get('base_commit') if isinstance(assessment, dict) else None
+    original = _a2a_candidate_object(task.get('migration_request'))
+    if isinstance(task.get('migration_request'), dict):
+        original = task['migration_request']
+    expected_base = original.get('base_commit')
+    session.set('candidate_slate_ready', 'no')
+    session.set('candidate_slate', '')
+    session.set('candidate_selection', None)
+    session.set('_a2a_candidate_run', None)
+    if (not isinstance(base, str) or not base.strip() or (expected_base and base != expected_base)
+            or not all(isinstance(role, str) for role in roles)
+            or len(set(roles)) != len(roles)
+            or any(policy['participants'].get(role, {}).get('kind') != 'agent' for role in roles)):
+        session.reply('Candidate slate pending. The reviewed revision and distinct eligible assignments are required.')
+        return
+
+    run_id = str(uuid4())
+    requests = {}
+    urls = {service: iter(_peer_replica_urls(service)) for service in producers}
+    request = {key: value for key, value in task.items() if key != 'assignments'}
+    for role, assignment in zip(roles, assignments):
+        service = policy['participants'][role]['service']
+        if service not in producers and len(producers) == 1:
+            service = next(iter(producers))
+        url = next(urls[service], None) if service in urls else None
+        if url:
+            requests[role] = (producers[service], url, {**request, 'run_id': run_id, 'base_commit': base,
+                                                        'assignment': assignment})
+
+    bindings, proposals, seen_patches = {}, [], set()
+    replies = _a2a_candidate_calls(requests, 'proposal')
+    for role, assignment in zip(roles, assignments):
+        if role not in replies:
+            continue
+        url, actor, proposal = replies[role]
+        patch = proposal.get('patch')
+        if (proposal.get('status') != 'proposed' or proposal.get('run_id') != run_id
+                or proposal.get('proposal_id') != assignment['proposal_id'] or proposal.get('base_commit') != base
+                or not isinstance(patch, str) or not patch.strip()
+                or any(other_actor == actor for _, other_actor in bindings.values())):
+            logger.warning('Rejected candidate proposal for %s in run %s from %s', role, run_id, actor)
+            continue
+        digest = sha256(patch.encode()).hexdigest()
+        if digest in seen_patches:
+            logger.warning('Rejected duplicate patch for %s in candidate run %s', role, run_id)
+            continue
+        seen_patches.add(digest)
+        bindings[role] = (url, actor)
+        proposals.append({**proposal, 'participant': role, 'instance': actor, 'sha256': digest})
+        logger.info('Candidate proposal collected: run=%s participant=%s instance=%s proposal=%s',
+                    run_id, role, actor, proposal['proposal_id'])
+    if len(proposals) != len(assignments):
+        session.reply(f'Candidate slate pending. Received {len(proposals)} of {len(assignments)} attributable proposals.')
+        return
+
+    slate = {'run_id': run_id, 'base_commit': base, 'reviewed_assessment': assessment, 'proposals': proposals}
+    slate['slate_id'] = sha256(json.dumps(slate, sort_keys=True).encode()).hexdigest()
+    session.set('_a2a_candidate_run', {'gateway': gateway, 'config': cfg, 'slate': slate,
+                                       'bindings': bindings, 'ballots': {}})
+    session.set('candidate_slate', json.dumps(slate))
+    session.set('candidate_slate_ready', 'yes')
+    logger.info('Candidate slate ready: run=%s slate=%s', run_id, slate['slate_id'])
+
+
+def _a2a_store_candidate_ballot(run, role, actor, ballot):
+    slate = run['slate']
+    policy = run['config']['candidate_policy']
+    binding = run['bindings'].get(role)
+    if (not binding or binding[1] != actor or ballot.get('status') != 'cast'
+            or ballot.get('run_id') != slate['run_id'] or ballot.get('slate_id') != slate['slate_id']
+            or ballot.get('choice') not in policy['options']):
+        return False
+    run['ballots'][role] = {'voter': role, 'source': policy['participants'][role]['kind'],
+                            'instance': actor, 'vote': ballot['choice'], 'weight': policy['participants'][role]['weight']}
+    logger.info('Candidate ballot recorded: run=%s slate=%s participant=%s instance=%s choice=%s',
+                slate['run_id'], slate['slate_id'], role, actor, ballot['choice'])
+    return True
+
+
+def _a2a_collect_candidate_ballots(session, edges, run):
+    voters = run['config']['candidate_policy']['participants']
+    routes = {e['service']: e for e in edges if e.get('flow')}
+    requests = {}
+    for role, voter in voters.items():
+        if voter['kind'] != 'agent':
+            continue
+        if role in run['bindings']:
+            url, actor = run['bindings'][role]
+            service = actor.split(':', 1)[0]
+        else:
+            service = voter['service']
+            urls = _peer_replica_urls(service) if service in routes else []
+            url = urls[0] if len(urls) == 1 else None
+        if url and service in routes:
+            requests[role] = (routes[service], url, run['slate'])
+
+    for role, (url, actor, ballot) in _a2a_candidate_calls(requests, 'ballot').items():
+        if role not in run['bindings']:
+            if any(bound_actor == actor for _, bound_actor in run['bindings'].values()):
+                continue
+            run['bindings'][role] = (url, actor)
+        # The call carries the full slate; authored ballot replies may echo just the run ID.
+        ballot.setdefault('slate_id', run['slate']['slate_id'])
+        if not _a2a_store_candidate_ballot(run, role, actor, ballot):
+            logger.warning('Rejected candidate ballot from %s for %s', actor, role)
+    run['accepting_ballots'] = True
+    _a2a_reply_pending_ballots(session, run)
+
+
+def _a2a_reply_pending_ballots(session, run):
+    policy = run['config']['candidate_policy']
+    missing = ', '.join(role for role in policy['participants'] if role not in run['ballots'])
+    choices = ', '.join(policy['options'])
+    session.reply(f"Candidate selection pending ({len(run['ballots'])}/{policy['minimum_participants']} ballots). "
+                  f"Awaiting {missing}. Reply with a candidate ID: {choices}.")
+
+
+def _a2a_candidate_stage(session, edges, message):
+    task = _a2a_candidate_object(message)
+    run = session.get('_a2a_candidate_run')
+    if run and task.get('slate_id') == run['slate']['slate_id']:
+        _a2a_collect_candidate_ballots(session, edges, run)
+        return True
+
+    assignments = task.get('assignments')
+    if not isinstance(assignments, list) or not assignments or not all(isinstance(a, dict) for a in assignments):
+        return False
+    proposal_ids = [a.get('proposal_id') for a in assignments]
+    if not all(isinstance(proposal_id, str) for proposal_id in proposal_ids):
+        return False
+    services = {edge['service'] for edge in edges}
+    matches = [(gateway, cfg) for gateway, cfg in _MERGES.items() if cfg.get('candidate_policy')
+               and sorted(proposal_ids) == cfg['candidate_policy']['options']
+               and services.intersection(cfg['producers'])]
+    if len(matches) != 1:
+        if matches:
+            session.reply('Candidate selection pending. The assignments match more than one governed gateway.')
+        return bool(matches)
+    gateway, cfg = matches[0]
+    _a2a_collect_proposals(session, gateway, cfg, edges, task)
+    return True
+
+
+def _a2a_receive_candidate_ballot(session, message):
+    run = session.get('_a2a_candidate_run')
+    if not run or not run.get('accepting_ballots'):
+        return False
+    states = _A2A_PROFILES.get(session.get('user_profile'), _A2A_STATES)
+    cfg, slate = run['config'], run['slate']
+    routes = [e for e in _A2A_INBOUND if e.get('flow') == run['gateway']
+              and e.get('target_state') == cfg['state']
+              and states.get(e.get('source_state')) is session.current_state]
+    if not routes:
+        return False
+    policy = cfg['candidate_policy']
+    humans = [role for role, voter in policy['participants'].items() if voter['kind'] == 'human']
+    if len(humans) != 1:
+        session.reply('Candidate selection pending. This chat must bind to one eligible human voter.')
+        return True
+    role = humans[0]
+    actor = f'chat:{session.id}'
+    run['bindings'].setdefault(role, (None, actor))
+    choice = re.sub(r'^ballot:\s*', '', message.strip(), flags=re.IGNORECASE)
+    accepted = _a2a_store_candidate_ballot(run, role, actor, {'status': 'cast', 'choice': choice,
+                                                              'run_id': slate['run_id'], 'slate_id': slate['slate_id']})
+    if not accepted or len(run['ballots']) < policy['minimum_participants']:
+        _a2a_reply_pending_ballots(session, run)
+        return True
+
+    candidates = [{'id': p['proposal_id'], 'producer': p['instance']} for p in slate['proposals']]
+    decision = tally(cfg['policy_type'], cfg['ratio'], candidates, list(run['ballots'].values()),
+                     effective_weights=True)
+    outcome = decision['outcome']
+    proposal = next((p for p in slate['proposals'] if p['proposal_id'] == outcome), None)
+    reference = f"{slate['run_id']}/{outcome}#{proposal['sha256']}" if proposal else None
+    result = {'policy': policy['name'], 'status': 'selected' if outcome else 'unresolved', 'outcome': outcome,
+              'run_id': slate['run_id'], 'slate_id': slate['slate_id'], 'base_commit': slate['base_commit'],
+              'proposal_reference': reference, 'selected_proposal': proposal,
+              'tally': {'support': decision['scores'], 'denominator': decision['denominator'],
+                        'comparison': decision['comparison'], 'threshold': decision['ratio']},
+              'ballots': list(run['ballots'].values())}
+    run['accepting_ballots'] = False
+    session.set('candidate_selection', result)
+    logger.info('Candidate selection: run=%s outcome=%s tally=%s', slate['run_id'], outcome, result['tally'])
+    if outcome:
+        session.reply(f"Selected {outcome} with {decision['scores'][outcome]} / {decision['denominator']} "
+                      f"total weight ({decision['comparison']} {decision['ratio']}). Proposal: {reference}")
+    else:
+        session.reply('Candidate selection reached quorum without a winner under the configured policy.')
+    selected_service = proposal['instance'].split(':', 1)[0] if proposal else None
+    route = next((edge for edge in routes if edge['service'] == selected_service), routes[0])
+    _a2a_queue_reply(session, route['service'], json.dumps(result), route['flow'])
+    session.call_manage_transition()
+    return True

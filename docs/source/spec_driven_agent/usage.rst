@@ -46,7 +46,7 @@ The agent is also a normal BESSER generator: ``LLMGenerator`` implements
        instructions="Build a FastAPI backend with JWT auth and PostgreSQL",
        api_key="sk-ant-...",              # or the provider's env var
        provider="anthropic",              # "anthropic" | "openai" | "mistral" | "nebius"
-       llm_model="claude-sonnet-4-6",     # optional; provider default otherwise
+       llm_model="claude-sonnet-5-5",     # optional; provider default otherwise
        output_dir="./my_app",
    )
    output_path = gen.generate()
@@ -64,6 +64,14 @@ to do:
 
    response = gen.fix_error("ImportError: No module named 'auth'")
 
+A fix request runs up to 10 LLM turns. It gets a fresh ``max_runtime_seconds``
+window, but shares the run's ``max_cost_usd``: once the cap is spent it makes no
+call. A provider quota that was exhausted during the run is tried again. When
+the cap, the runtime, cancellation, an API error, a truncated or declined reply
+or the turn limit stops it, ``response`` starts with
+``Fix cycle stopped:`` and the reason. An invalid API key raises
+``InvalidApiKeyError``.
+
 .. note::
    The library defaults are **not** the hosted-editor defaults. ``LLMGenerator``
    ships ``max_cost_usd=5.0`` and ``max_runtime_seconds=1200``, against the
@@ -76,8 +84,8 @@ to do:
 .. note::
    ``allow_shell_tools`` and ``enable_toolchain_validation`` both default to
    ``False``, on every path — library, CLI and hosted alike. A library run does
-   **not** get ``run_command`` / ``install_dependencies`` unless you ask for
-   them, and the refusal is enforced when the tool is called, not merely by
+   **not** get ``run_command`` unless you ask for
+   it, and the refusal is enforced when the tool is called, not merely by
    leaving it out of the advertised list. Opt in deliberately, and only where
    running model-authored commands on that machine is acceptable::
 
@@ -101,6 +109,9 @@ Troubleshooting a run
      - Only applies when using BYOK (never the keyless free tier). The provider
        rejected the API key. Check the key, and that it matches the selected
        provider (``anthropic`` / ``openai`` / ``mistral`` / ``nebius``).
+       A key the provider starts to refuse in the middle of a run (expired, revoked,
+       over a limit) gives an ``INCOMPLETE`` warning instead, and the files written
+       so far are delivered. Check the key or enter another one before the next run.
    * - ``COST_CAP`` warning
      - The run reached ``max_cost_usd`` and stopped early. Whatever it
        produced so far is still returned (a ``done`` event follows). Raise the
@@ -112,14 +123,17 @@ Troubleshooting a run
        delivered.
    * - ``INCOMPLETE`` warning
      - The customization loop was cut short (a provider rate-limit, the turn
-       cap, or a provider failure after files were already written). Output is
-       still returned; the ``done`` event sets ``incomplete`` so the client
-       can say so.
+       cap, or a provider failure or a refused key after files were already written), or it
+       finished and validation left a defect that stops the app working, or a
+       fix run could not confirm the reported failure fixed. Output is still
+       returned; the ``done`` event sets ``incomplete`` so the client can say so.
    * - ``UPSTREAM_LLM`` error
      - The provider failed before the run wrote any file (rate limit,
-       overload, timeout). Usually transient — retry. A timeout switches
+       overload, timeout). Usually transient — retry. A timeout (or a
+       gateway's slow 504 / 524) switches
        straight to the fallback model when the tier has a fallback chain;
-       otherwise it is retried twice before the run fails.
+       otherwise it is retried twice before the run fails. A connection that
+       fails within seconds is retried on the same model first.
    * - The model declined the request
      - A provider safety stop (Anthropic ``refusal``, OpenAI
        ``content_filter``) ends the customization loop with the reason and
@@ -133,16 +147,24 @@ Troubleshooting a run
        ``GET /besser_api/spec-driven/runs/{id}/events?after=N`` to replay what you missed
        and follow the rest live.
    * - The model changed mid-run
-     - A ``model_update`` event means the free tier's fallback chain took over
+     - A ``model_update`` event means the keyless tier's fallback chain (``free``
+       or ``sponsored``) took over
        after the primary endpoint failed or ran out of quota. The switch is
        sticky for the rest of the run.
    * - "It finished, but the app is broken"
      - Check ``blockerCount`` on the ``done`` event: a non-zero value means the
        run completed but Phase 3 could not repair everything it found. The
-       editor follows the event's ``incomplete`` flag: a run with
-       ``incomplete: false`` is shown as complete even when some checks could
-       not be verified, so read the recipe's findings for those.
+       editor follows the event's ``incomplete`` flag. A run with
+       ``incomplete: false`` and ``unverified: true`` was not verified: a whole
+       class of checks left no evidence, and ``unverifiedReason`` says which.
+       Findings that are not confirmed are counted in ``notConfirmedCount`` and
+       listed under ``notVerified`` in the ``verification`` report. The event's
+       ``outcome`` names how the run ended in one word: ``completed_with_blockers``
+       when a blocker remains that does not make it incomplete (a requirement
+       found missing, a failed test workflow).
    * - "What counts against my budget?"
-     - Only the paid LLM calls (the planning pass, the customize loop, and any
-       Phase 3 fix turns). The deterministic scaffold, the validators, and the
+     - Only the paid LLM calls (generator selection, the planning pass, a
+       modify run's model sync, the customize loop, requirement extraction and
+       judging, and any Phase 3 fix turns). The deterministic scaffold, the
+       validators, and the
        download are free.

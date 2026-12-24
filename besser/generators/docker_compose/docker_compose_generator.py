@@ -5,8 +5,9 @@ import os
 import re
 from copy import deepcopy
 
-from jinja2 import Environment, FileSystemLoader
+from jinja2 import Environment
 
+from besser.BUML.metamodel.state_machine.agent import VariableOperationMatcher
 from besser.BUML.metamodel.structural import UNLIMITED_MAX_MULTIPLICITY
 from besser.BUML.metamodel.uml_component import AgentCategory
 from besser.BUML.metamodel.uml_deployment import (
@@ -20,21 +21,33 @@ from besser.BUML.metamodel.uml_deployment import (
 )
 from besser.generators import GeneratorInterface
 from besser.generators.agents.baf_generator import BAFGenerator
-from besser.generators.docker_compose.agent_dependencies import baf_dependency_extras
+from besser.generators.agents.agent_dependencies import baf_dependency_extras
 from besser.generators.docker_compose.runtime_config import (
     CONTAINER_BIND_HOST,
     human_listener_ports,
     resolve_runtime_yaml,
 )
 # Tested tally engine; its source is baked into governed agents.
+from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
 from besser.generators.agents import governance_engine as _gov_engine
 from besser.utilities import sort_by_timestamp
+from besser.utilities.generation_trace import trace_source, traced_environment
 
 logger = logging.getLogger(__name__)
 
-# BESSER Agentic Framework release the BAF generator's templates target (the
-# agent simulator image pins the same version). Baked agent images install it.
-BAF_VERSION = "4.5.1"
+# BESSER Agentic Framework release the BAF generator's templates target (see
+# besser.generators.agents.baf_version). Baked agent images install it.
+
+
+# Stereotypes of what an artifact uses but does not run itself: an LLM API, a vector DB, a RAG store.
+_CAPABILITY_STEREOTYPES = frozenset({'llm', 'db', 'rag', 'tool', 'skill'})
+
+
+def _is_service(artifact: Artifact) -> bool:
+    """Whether the compose file runs ``artifact``: not a ``DeploymentComponent`` (the manifested Component
+    shown on the diagram), and not a capability, which is hosted elsewhere."""
+    return (not isinstance(artifact, DeploymentComponent)
+            and not _CAPABILITY_STEREOTYPES.intersection(artifact.stereotypes))
 
 
 def _safe_service_name(name: str) -> str:
@@ -255,6 +268,12 @@ def _governed_merge_states(agent, service_names: set, self_id: str) -> list:
         return []
     tags = getattr(agent, '_a2a', None) or {}
     inbound = tags.get('inbound', []) if isinstance(tags, dict) else []
+    has_slate_stage = any(
+        isinstance(condition, VariableOperationMatcher) and condition.var_name == 'candidate_slate_ready'
+        for state in agent.states for transition in state.transitions
+        for condition in (transition.conditions if isinstance(transition.conditions, (list, tuple))
+                          else (transition.conditions,))
+    )
     states = []
     for state_name, gov in by_state.items():
         star = _governance_star_from(gov, service_names, self_id)
@@ -287,6 +306,15 @@ def _governed_merge_states(agent, service_names: set, self_id: str) -> list:
             'unresolved': (star_gov.get('unresolved') if star_gov else []) or [],
             'self': (star_gov.get('self_service') if star_gov else self_id),
         }
+        candidate_policy = gov.get('candidate_policy')
+        if has_slate_stage and is_voting and candidate_policy and gov_payload.get('requires_human'):
+            merge_config['candidate_policy'] = {
+                **candidate_policy,
+                'participants': {
+                    participant: {**voter, 'service': _safe_service_name(participant)}
+                    for participant, voter in candidate_policy['participants'].items()
+                },
+            }
         states.append({
             'name': state_name,
             # The owner dispatches an incoming PUSH message to this block when the producer's
@@ -408,6 +436,7 @@ def _complete_descriptor(descriptor: dict, agent, service_names: set, self_id: s
     if star is not None:
         descriptor['peers'], descriptor['to_peers'], descriptor['governance'] = star
     descriptor['states'] = _governed_merge_states(agent, service_names, self_id)
+    descriptor['candidate_selection'] = any(s['merge_config'].get('candidate_policy') for s in descriptor['states'])
     _union_merge_state_peers(descriptor)
     descriptor['merge_sends'] = _merge_sends_for(agent, service_names, self_id)
     _prefer_ui_single_merge_governance(descriptor, getattr(agent, '_human_facing', None) is True, agent)
@@ -565,6 +594,11 @@ class DockerComposeGenerator(GeneratorInterface):
     ``Artifact.manifests`` is emitted as a ``# manifests:`` comment only; it is
     not resolved against the Component model.
 
+    Tracing: ``traced_files`` holds ``docker-compose.yml`` with the lines of each service (its artifact) and
+    network (its node), each ``<service>/Dockerfile`` with its artifact as source, and the traces of each
+    baked agent's :class:`BAFGenerator` under ``<service>/``. The traces of a baked file an LLM
+    personalization wrote are left out and the file is listed in ``ai_files`` instead.
+
     Raises:
         ValueError: (from ``generate``) when two artifacts normalise to the same
             Compose service name, or, when agent models are supplied, when an
@@ -584,17 +618,16 @@ class DockerComposeGenerator(GeneratorInterface):
         self.agent_configs_by_id = deepcopy(agent_configs_by_id or {})
         self.agent_config_yamls_by_id = dict(agent_config_yamls_by_id or {})
         self._runtime_by_service = {}
+        # The model elements the last _build_view turned into each service / network, by compose name.
+        self._service_elements = {}
+        self._network_elements = {}
 
     def generate(self):
         file_path = self.build_generation_path(file_name="docker-compose.yml")
         templates_path = os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "templates"
         )
-        env = Environment(
-            loader=FileSystemLoader(templates_path),
-            trim_blocks=True,
-            lstrip_blocks=True,
-        )
+        env = traced_environment(templates_path, trim_blocks=True, lstrip_blocks=True)
         # entry/human-facing — the set whose service publishes host ports + runs the UI;
         # a2a_servers — the set whose service runs the A2A server (≥1 inbound peer). The two
         # are decoupled: a hybrid (a human-facing merge owner) is in BOTH.
@@ -603,8 +636,9 @@ class DockerComposeGenerator(GeneratorInterface):
         self._prepare_runtime_configs(human_facing_services)
         services, networks = self._build_view(self.model, human_facing_services)
         template = env.get_template("docker-compose.yml.j2")
-        with open(file_path, mode="w", encoding="utf-8") as f:
-            f.write(template.render(services=services, networks=networks))
+        self._write_traced("docker-compose.yml", template.render(
+            services=services, networks=networks,
+            service_elements=self._service_elements, network_elements=self._network_elements))
         logger.info("docker-compose.yml generated at %s", file_path)
         # Bake a BAF build context per resolvable agentic LOCAL artifact.
         self._bake_agent_contexts(env, human_facing_services, a2a_server_services)
@@ -744,7 +778,7 @@ class DockerComposeGenerator(GeneratorInterface):
                 for service, runtime in sorted(self._runtime_by_service.items())
             }
             runtime = self._runtime_by_service[svc_name]
-            BAFGenerator(
+            baf = BAFGenerator(
                 agent,
                 output_dir=ctx_dir,
                 config=runtime['config'],
@@ -752,7 +786,10 @@ class DockerComposeGenerator(GeneratorInterface):
                 a2a_descriptor=descriptor if has_boundaries else None,
                 deployment_component_metadata=True,
                 bind_host=CONTAINER_BIND_HOST,
-            ).generate()
+            )
+            baf.generate()
+            # A file the agent's LLM personalization wrote joins ai_files, without its regions.
+            self._merge_traced_files(baf, svc_name)
             if has_boundaries:
                 logger.info("[docker_compose] A2A-wired (%s): %s -> to_peers=%s",
                             descriptor['role'], svc_name, descriptor['to_peers'])
@@ -761,11 +798,10 @@ class DockerComposeGenerator(GeneratorInterface):
             agent_script = f"{agent.name}.py"
             with open(os.path.join(ctx_dir, agent_script), encoding="utf-8") as f:
                 dependency_extras = baf_dependency_extras(f.read())
-            with open(os.path.join(ctx_dir, "Dockerfile"),
-                      mode="w", encoding="utf-8") as f:
-                f.write(dockerfile_tpl.render(agent_script=agent_script,
-                                              dependency_extras=dependency_extras,
-                                              baf_version=BAF_VERSION))
+            self._write_traced(f"{svc_name}/Dockerfile", dockerfile_tpl.render(
+                agent_script=agent_script, dependency_extras=dependency_extras, baf_version=BAF_VERSION,
+                pyarrow_requirement=PYARROW_REQUIREMENT),
+                trace_source(art, "Dockerfile.j2#dockerfile"))
             logger.info("[docker_compose] baked build context: %s", ctx_dir)
 
     def _compute_service_flags(self) -> tuple:
@@ -855,8 +891,10 @@ class DockerComposeGenerator(GeneratorInterface):
                 src_key = id(rel.source)
                 if src_key not in art_replicas:
                     mult = rel.multiplicity
-                    if mult.max > 1:
-                        art_replicas[src_key] = mult.max
+                    # "*" sets no upper bound: run as many as the model asks for at least.
+                    replicas = mult.min if mult.max == UNLIMITED_MAX_MULTIPLICITY else mult.max
+                    if replicas > 1:
+                        art_replicas[src_key] = replicas
 
         # ----- Pass 4a: DeploymentDependency → depends_on -------------------
         # source depends_on target (source must start after target is running).
@@ -864,11 +902,10 @@ class DockerComposeGenerator(GeneratorInterface):
         for rel in all_rels:
             if isinstance(rel, DeploymentDependency):
                 if isinstance(rel.source, Artifact) and isinstance(rel.target, Artifact):
-                    # A DeploymentComponent is not rendered as a service, so a dependency
-                    # on it (the Artifact -> Component manifest arrow) would point at a
-                    # non-existent service -- and, sharing the artifact's name, degenerate
-                    # into a self-reference. Skip it, and skip self-dependencies.
-                    if isinstance(rel.target, DeploymentComponent):
+                    # Compose refuses a depends_on that names no service. A DeploymentComponent
+                    # (the Artifact -> Component manifest arrow) may also share the artifact's
+                    # name and become a self-reference; those are skipped too.
+                    if not _is_service(rel.target):
                         continue
                     svc_target = _safe_service_name(rel.target.name)
                     if svc_target == _safe_service_name(rel.source.name):
@@ -896,23 +933,12 @@ class DockerComposeGenerator(GeneratorInterface):
                         _add_net(id(art), link)
 
         # ----- Build service dicts -------------------------------------------
-        # Capability/resource stereotype tokens — these artifacts represent
-        # externally hosted services (LLM API, vector DB, RAG store), not
-        # deployable containers.
-        _CAP_TOKENS = frozenset(['llm', 'db', 'rag', 'tool', 'skill'])
         _entry = entry_services or set()
 
         services = []
         service_owner: dict = {}
         for art in all_artifacts:
-            # A DeploymentComponent is the manifested Component shown on the
-            # diagram, not a deployable unit.
-            if isinstance(art, DeploymentComponent):
-                continue
-
-            # Capability/resource artifacts are hosted externally, not built
-            # as Docker images.
-            if any(t in _CAP_TOKENS for t in art.stereotypes):
+            if not _is_service(art):
                 continue
 
             svc_name = _safe_service_name(art.name)
@@ -937,6 +963,7 @@ class DockerComposeGenerator(GeneratorInterface):
                 image = f"{svc_name}:latest"
                 is_hybrid = True
 
+            self._service_elements[svc_name] = art
             services.append({
                 'name': svc_name,
                 'build': build,
@@ -960,6 +987,7 @@ class DockerComposeGenerator(GeneratorInterface):
             if net_name not in seen_nets:
                 seen_nets.add(net_name)
                 kind_comment = f"  # kind: {node.kind.value}" if node.kind else ""
+                self._network_elements[net_name] = node
                 networks.append({'name': net_name, 'kind_comment': kind_comment})
         for link in cp_nets:
             if link not in seen_nets:

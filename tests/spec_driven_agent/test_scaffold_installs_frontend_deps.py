@@ -10,6 +10,7 @@ requires the validator to report the workspace rather than change it, and that
 separation is deliberate. These tests pin the install to Phase 1 and pin the
 permission it runs under.
 """
+import json
 import os
 import subprocess
 
@@ -160,3 +161,61 @@ def test_no_sandbox_means_no_install_and_no_abort(tmp_path, monkeypatch, caplog)
 
     assert not (frontend / "node_modules").exists()
     assert "sandbox unavailable" in caplog.text
+
+
+@pytest.mark.parametrize("lockfile", ["package-lock.json", "npm-shrinkwrap.json"])
+def test_a_lockfile_is_installed_with_npm_ci(tmp_path, monkeypatch, lockfile):
+    """S06: with a lockfile the install takes exactly the locked versions; a continued
+    repository's package.json cannot widen them."""
+    frontend = _scaffold(tmp_path)
+    (frontend / lockfile).write_text("{}")
+    recorder = _Recorder()
+    monkeypatch.setattr("shutil.which", lambda name: "/tools/npm")
+    monkeypatch.setattr(orchestrator_module, "run_confined", recorder)
+
+    _orchestrator(tmp_path, allow_shell=True)._install_scaffold_frontend_dependencies()
+
+    assert recorder.calls[0][0][1] == "ci"
+
+
+def test_the_install_runs_no_package_scripts(tmp_path, monkeypatch):
+    """S06: a dependency's install script is code from the registry. The generated frontend
+    builds and renders without any (kill experiment in the S51 image, ENGINEERING.md)."""
+    for lockfile in (None, "package-lock.json"):
+        root = tmp_path / str(lockfile)
+        frontend = _scaffold(root)
+        if lockfile:
+            (frontend / lockfile).write_text("{}")
+        recorder = _Recorder()
+        monkeypatch.setattr("shutil.which", lambda name: "/tools/npm")
+        monkeypatch.setattr(orchestrator_module, "run_confined", recorder)
+
+        _orchestrator(root, allow_shell=True)._install_scaffold_frontend_dependencies()
+
+        assert "--ignore-scripts" in recorder.calls[0][0], recorder.calls
+
+
+def _lock(**sections):
+    return json.dumps({"lockfileVersion": 3, "packages": {"": sections}})
+
+
+@pytest.mark.parametrize("declared, command", [
+    ({"react": "^19.2.0"}, "ci"),
+    ({"react": "^19.2.0", "dayjs": "^1.11.0"}, "install"),
+])
+def test_a_lockfile_behind_its_package_json_is_installed_with_npm_install(tmp_path, monkeypatch, caplog,
+                                                                        declared, command):
+    """The generated frontend ships a lockfile. ``npm ci`` refuses it once an earlier run or a person
+    added a package to package.json alone, and the edit run then had no frontend dependencies."""
+    frontend = _scaffold(tmp_path)
+    (frontend / "package.json").write_text(json.dumps({"dependencies": declared}))
+    (frontend / "package-lock.json").write_text(_lock(dependencies={"react": "^19.2.0"}))
+    recorder = _Recorder()
+    monkeypatch.setattr("shutil.which", lambda name: "/tools/npm")
+    monkeypatch.setattr(orchestrator_module, "run_confined", recorder)
+
+    with caplog.at_level("WARNING"):
+        _orchestrator(tmp_path, allow_shell=True)._install_scaffold_frontend_dependencies()
+
+    assert recorder.calls[0][0][1] == command
+    assert ("behind its package.json" in caplog.text) == (command == "install")

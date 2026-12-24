@@ -6,17 +6,23 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from besser.llm import extract_json
+from besser.utilities.web_modeling_editor.backend.constants.personalization_languages import (
+    PERSONALIZATION_LANGUAGES,
+)
+
 logger = logging.getLogger(__name__)
 
 RECOMMENDATION_ALLOWED_VALUES = {
-    "agentLanguage": ["original", "english", "french", "german", "spanish", "luxembourgish", "portuguese"],
-    "agentStyle": ["original", "formal", "informal", "friendly", "technical"],
+    "agentLanguage": list(PERSONALIZATION_LANGUAGES),
+    "conversationalTone": ["original", "formal", "informal", "friendly", "technical"],
+    "explanationStyle": ["original", "direct", "step-by-step", "narrative"],
     "languageComplexity": ["original", "simple", "medium", "complex"],
     "sentenceLength": ["original", "concise", "verbose"],
-    "font": ["sans", "serif", "monospace", "neutral", "grotesque", "condensed"],
+    "font": ["sans", "serif", "monospace", "neutral", "grotesque", "condensed", "hyperlegible", "lexend", "dyslexia", "verdana", "fredoka"],
     "alignment": ["left", "center", "justify"],
     "color": [
-        "var(--apollon-primary-contrast)",
+        "var(--besser-primary-contrast)",
         "#000000",
         "#ffffff",
         "#1a73e8",
@@ -38,7 +44,7 @@ RECOMMENDATION_ALLOWED_VALUES = {
         "mistral", "deepseek", "google", "meta", "anthropic",
         "qwen", "xai", "groq", "together", "openrouter",
     ],
-    "openaiModels": ["gpt-5.5", "gpt-5", "gpt-5-mini", "gpt-5-nano"],
+    "openaiModels": ["gpt-5.5", "gpt-5", "gpt-5-nano"],
     "ollamaModels": ["llama3", "llama3.1", "mistral", "qwen2.5", "gemma3", "phi4", "gemma3n:e2b"],
     "mistralModels": ["mistral-small-latest", "mistral-large-latest", "open-mistral-nemo"],
     "deepseekModels": ["deepseek-chat", "deepseek-reasoner"],
@@ -73,7 +79,8 @@ def load_default_agent_recommendation_config() -> Dict[str, Any]:
     fallback = {
         "presentation": {
             "agentLanguage": "original",
-            "agentStyle": "original",
+            "conversationalTone": "original",
+            "explanationStyle": "original",
             "languageComplexity": "original",
             "sentenceLength": "concise",
             "interfaceStyle": {
@@ -81,7 +88,7 @@ def load_default_agent_recommendation_config() -> Dict[str, Any]:
                 "font": "sans",
                 "lineSpacing": 1.5,
                 "alignment": "left",
-                "color": "var(--apollon-primary-contrast)",
+                "color": "var(--besser-primary-contrast)",
                 "contrast": "medium",
             },
             "voiceStyle": {
@@ -135,21 +142,9 @@ def extract_json_object(raw_text: str) -> Dict[str, Any]:
     if not isinstance(raw_text, str) or not raw_text.strip():
         raise ValueError("Empty LLM response")
 
-    text = raw_text.strip()
-    if text.startswith("```"):
-        lines = text.splitlines()
-        if len(lines) >= 3:
-            text = "\n".join(lines[1:-1]).strip()
-
-    start = text.find("{")
-    end = text.rfind("}")
-    if start == -1 or end == -1 or end <= start:
+    parsed = extract_json(raw_text, dict)
+    if parsed is None:
         raise ValueError("LLM response does not contain a valid JSON object")
-
-    candidate = text[start : end + 1]
-    parsed = json.loads(candidate)
-    if not isinstance(parsed, dict):
-        raise ValueError("LLM response JSON root must be an object")
     return parsed
 
 
@@ -181,7 +176,13 @@ def normalize_recommended_agent_config(
 ) -> Dict[str, Any]:
     """Normalize recommendation to a safe structured config with allowed frontend values."""
     defaults = load_default_agent_recommendation_config()
-    merged = merge_dicts(defaults, raw_config if isinstance(raw_config, dict) else {})
+    raw_config = deepcopy(raw_config) if isinstance(raw_config, dict) else {}
+    raw_presentation = raw_config.get("presentation")
+    if isinstance(raw_presentation, dict):
+        if "conversationalTone" not in raw_presentation and "agentStyle" in raw_presentation:
+            raw_presentation["conversationalTone"] = raw_presentation["agentStyle"]
+        raw_presentation.pop("agentStyle", None)
+    merged = merge_dicts(defaults, raw_config)
 
     presentation = merged.get("presentation") if isinstance(merged.get("presentation"), dict) else {}
     modality = merged.get("modality") if isinstance(merged.get("modality"), dict) else {}
@@ -217,10 +218,15 @@ def normalize_recommended_agent_config(
                 RECOMMENDATION_ALLOWED_VALUES["agentLanguage"],
                 default_presentation["agentLanguage"],
             ),
-            "agentStyle": _pick_allowed(
-                presentation.get("agentStyle"),
-                RECOMMENDATION_ALLOWED_VALUES["agentStyle"],
-                default_presentation["agentStyle"],
+            "conversationalTone": _pick_allowed(
+                presentation.get("conversationalTone"),
+                RECOMMENDATION_ALLOWED_VALUES["conversationalTone"],
+                default_presentation["conversationalTone"],
+            ),
+            "explanationStyle": _pick_allowed(
+                presentation.get("explanationStyle"),
+                RECOMMENDATION_ALLOWED_VALUES["explanationStyle"],
+                default_presentation["explanationStyle"],
             ),
             "languageComplexity": _pick_allowed(
                 presentation.get("languageComplexity"),
@@ -328,3 +334,28 @@ def normalize_recommended_agent_config(
     }
 
     return normalized
+
+
+def compute_recommended_changes(
+    default_config: Dict[str, Any],
+    recommended_config: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """Return a flat list of fields that differ between default and recommended configs.
+
+    Each entry has the shape ``{"field": "section.key", "from": <default>, "to": <recommended>}``.
+    Only scalar leaf values are compared; nested containers (interfaceStyle, voiceStyle) are
+    expanded one level so individual sub-fields appear in the list.
+    """
+    changes: List[Dict[str, Any]] = []
+
+    def _collect(defaults: Dict[str, Any], recommended: Dict[str, Any], prefix: str) -> None:
+        for key, default_val in defaults.items():
+            rec_val = recommended.get(key)
+            path = f"{prefix}.{key}" if prefix else key
+            if isinstance(default_val, dict) and isinstance(rec_val, dict):
+                _collect(default_val, rec_val, path)
+            elif rec_val != default_val and rec_val is not None:
+                changes.append({"field": path, "from": default_val, "to": rec_val})
+
+    _collect(default_config, recommended_config, "")
+    return changes

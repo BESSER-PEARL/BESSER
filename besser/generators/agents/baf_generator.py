@@ -1,3 +1,4 @@
+import ast
 import copy
 import logging
 import os
@@ -5,24 +6,64 @@ import textwrap
 from enum import Enum
 from typing import Optional
 
-from jinja2 import Environment, FileSystemLoader
+from jinja2 import Environment
 import json
+import keyword
 import re
+import tempfile
 
-from besser.BUML.metamodel.state_machine.agent import Agent, GUIReplyAction
+from besser.BUML.metamodel.state_machine.agent import (
+    RAG, Agent, AgentState, Auto, GUIReplyAction, IntentMatcher, LLMWrapper, SimpleIntentClassifierConfiguration,
+    llm_provider_key,
+)
+from besser.BUML.metamodel.state_machine.state_machine import Body, CustomCodeAction
+from besser.utilities.template_escaping import register_escaping_filters
 from besser.BUML.metamodel.structural import Method
+from besser.BUML.metamodel.traceability import LLM
 from besser.generators import GeneratorInterface
+from besser.generators.generator_interface import InvalidIdentifierError, path_inside
 
-from besser.generators.agents.agent_personalization import configure_agent, flatten_agent_config_structure
+from besser.generators.agents.agent_dependencies import baf_requirements
+from besser.generators.agents.agent_personalization import (
+    DEFAULT_OPENAI_MODEL, configure_agent, flatten_agent_config_structure, personalization_uses_llm,
+)
+from besser.generators.agents.coding_agent_guide import CODING_AGENT_GUIDE
 from besser.generators.agents.deployment_components import materialize_deployment_components
+from besser.generators.agents.module_names import (
+    any_condition, condition_argument, defined_function, equals_a_value, module_problems, needs_set_variable,
+    resource_variables,
+    takes_params,  # noqa: F401 (imported from here by others)
+)
 
 # BESSER utilities
 from besser.utilities.buml_code_builder.agent_model_builder import agent_model_to_code
-from besser.utilities.buml_code_builder.common import safe_var_name
+from besser.utilities.buml_code_builder.common import identifier_part, safe_var_name
 from besser.utilities.buml_code_builder.gui_model_builder import gui_model_to_code
+from besser.utilities.generation_trace import extract_trace_regions, trace_source, traced_environment
 from besser.utilities.path_utils import normalize_relative_path
 
 logger = logging.getLogger(__name__)
+
+
+def llm_variables(agent: Agent) -> dict[str, str]:
+    """The variable of each LLM of ``agent`` in the generated module, by its name (see ``resource_variables``)."""
+    return resource_variables(agent)["llm"]
+
+
+def api_key_of(llm: LLMWrapper) -> Optional[tuple[str, str, str]]:
+    """Whose API key ``llm`` needs, and where BAF reads it: the section under ``nlp`` in ``config.yaml`` and the field.
+    None for a model that runs on the user's computer."""
+    provider = llm_provider_key(llm)
+    if provider in ("ollama", "huggingface"):
+        return None
+    if provider == "huggingface_api":
+        return "Hugging Face", "huggingface", "token"
+    return type(llm).__name__.removeprefix("LLM"), provider, "api_key"
+
+
+def embeds_with_openai(rag: RAG) -> bool:
+    """Whether the generated agent embeds the documents of ``rag`` with OpenAI, which needs its key."""
+    return not (rag.vector_store and rag.vector_store.embedding_provider == "ollama")
 
 
 # Keys that represent personalization content. These mirror the structured
@@ -43,7 +84,9 @@ _PERSONALIZATION_CONFIG_KEYS = frozenset({
     "content",
     # Flattened presentation fields.
     "agentLanguage",
-    "agentStyle",
+    "agentStyle",  # Legacy saved configuration
+    "conversationalTone",
+    "explanationStyle",
     "languageComplexity",
     "sentenceLength",
     "interfaceStyle",
@@ -131,6 +174,32 @@ def sqlite_database_to_file(config_yaml: str) -> str:
                     lines[j] = _DATABASE_KEY.sub(r'\1file\2', lines[j], count=1)
                     break
     return ''.join(lines)
+
+
+_SESSION_PARAMETER = re.compile(r'(def\s+\w+\s*\(\s*session\b)(\s*:\s*[^,)=]+)?')
+
+
+def session_typed(code: str) -> str:
+    """The source of a body function with its parameter written ``session: Session``.
+
+    BAF compares the signature of a body with its own and raises ``BodySignatureError``, when the agent
+    starts, for any other annotation: none, ``AgentSession`` or a quoted one.
+    """
+    return _SESSION_PARAMETER.sub(r'\1: Session', textwrap.dedent(code), count=1)
+
+
+def body_function_name(body: Body) -> str:
+    """The name of the function generated for ``body``, which runs its actions in order.
+
+    Functions of the user are defined beside it: a body that is named after one of them gets another name.
+    """
+    functions = {defined_function(action.code) for action in body.actions if isinstance(action, CustomCodeAction)}
+    return f"{body.name}_actions" if len(body.actions) > 1 and body.name in functions else body.name
+
+
+def rag_folder(name: str, index: int = 0) -> str:
+    """The generated folder that takes the PDF files of the RAG ``name``, the agent's ``index``-th."""
+    return (name or '').strip().lower().replace(' ', '_').replace('-', '_') or f"rag_{index}"
 
 
 DEFAULT_DB_NAME = 'db1'
@@ -337,6 +406,47 @@ def collect_gui_modules(agent: Agent) -> dict[str, GUIReplyAction]:
     return modules
 
 
+def profile_slug(name: str) -> str:
+    """The suffix that keeps the states and intents of personalization profile *name* apart."""
+    return re.sub(r'\W', '_', name)
+
+
+def require_agent_identifiers(agent: Agent) -> None:
+    """Refuse an agent whose states, intents, entities or bodies could not be Python names.
+
+    The generated agent uses these names as written, so ``ask?`` does not parse
+    and ``f();x`` would run as code.
+
+    Raises:
+        InvalidIdentifierError: With every offending name, one per line.
+    """
+    bodies = [body for state in agent.states for body in (state.body, state.fallback_body) if body]
+    named = [("State", agent.states), ("Intent", agent.intents), ("Entity", agent.entities), ("Body", bodies)]
+    errors = [
+        f"{label} name {element.name!r} cannot be used in the generated Python code. Use letters, "
+        f"digits and '_' only, not starting with a digit, and no Python keyword."
+        for label, elements in named for element in elements
+        if not element.name.isidentifier() or keyword.iskeyword(element.name)
+    ]
+    if errors:
+        raise InvalidIdentifierError("Cannot generate the agent:\n" + "\n".join(errors))
+
+
+def require_parsing(file_name: str, code: str) -> None:
+    """Refuse a generated file that does not parse, such as one with a syntax error in a code action.
+
+    Raises:
+        ValueError: With the line that does not parse.
+    """
+    try:
+        ast.parse(code)
+    except SyntaxError as exc:
+        raise ValueError(
+            f"The generated file '{file_name}' is not valid Python: {exc.msg} "
+            f"(line {exc.lineno}: {(exc.text or '').strip()!r}). Check the custom code of the agent."
+        ) from exc
+
+
 class GenerationMode(Enum):
     FULL = "full"
     PERSONALIZED_ONLY = "personalized_only"
@@ -369,7 +479,27 @@ class BAFGenerator(GeneratorInterface):
             changed only when its ``db1`` is missing or still holds placeholders (see
             :func:`link_default_database`). ``WebAppGenerator`` uses it to connect the
             agent to the web app's database.
+
+    Attributes:
+        traced_files (dict[str, FileTrace]): After ``generate()``, each file written with the elements it
+            was rendered from: in ``<agent>.py`` the lines of each intent, entity, state (its creation and
+            its behaviour) with its body, fallback body and transitions, in ``tools.py`` those of each
+            tool; ``config.yaml`` and ``readme.txt`` name the agent as source, a skill file its skill, a
+            ``guis/`` module its GUI model. Only elements with an ``id`` are recorded.
+        ai_files (set[str]): The files, by path relative to the output directory, an LLM produced or
+            modified in this run: the personalization step (``configure_agent`` with an OpenAI key)
+            rewrites the agent's replies and training sentences, so ``personalized_agent_model.py``,
+            ``personalized_agent_model.json`` and ``<agent>.py`` are listed when it asked the LLM
+            (``personalization_uses_llm``). Their regions are not deterministic template output:
+            pass this set as ``ai_files`` to ``build_generation_trace``, which records them as AI
+            evidence of an LLM call instead of a rule. Empty when no LLM was involved.
+        ai_llm (LLM): The LLM the personalization step asked (OpenAI's ``DEFAULT_OPENAI_MODEL``), when
+            ``ai_files`` is not empty; pass it as ``llm`` to ``build_generation_trace``.
     """
+    # A personalized agent is the exception: see _regeneration_refusal.
+    regenerable = True
+    agent_guide = CODING_AGENT_GUIDE
+
     def __init__(
         self,
         model: Agent,
@@ -386,6 +516,7 @@ class BAFGenerator(GeneratorInterface):
         default_db: Optional[dict] = None,
     ):
         super().__init__(model, output_dir)
+        self.ai_files: set[str] = set()
         self.bind_host = bind_host
         self.default_db = dict(default_db) if default_db else None
         self.config = flatten_agent_config_structure(config) if isinstance(config, dict) else config
@@ -418,6 +549,120 @@ class BAFGenerator(GeneratorInterface):
                     else loaded_config
                 )
 
+    @classmethod
+    def check_model(cls, model: Agent, **options) -> list[str]:
+        """Why no agent that runs can be generated from ``model``; empty when one can."""
+        with tempfile.TemporaryDirectory(prefix="besser_agent_") as folder:
+            try:
+                cls(model, output_dir=folder, **options).generate()
+            except ValueError as exc:
+                return [str(exc)]
+        return []
+
+    def _write_agent_module(self, agent_file: str, rendered: str) -> str:
+        """Write the rendered agent module and return its code.
+
+        Raises:
+            ValueError: It would not run (see ``require_parsing`` and ``module_problems``).
+        """
+        code, _ = extract_trace_regions(rendered)
+        require_parsing(agent_file, code)
+        problems = module_problems(code, self.model)
+        if problems:
+            raise ValueError("; ".join(problems))
+        self._write_traced(agent_file, rendered, trace_source(self.model, "baf_agent_template.py.j2#agent"))
+        return code
+
+    def _regeneration_refusal(self) -> Optional[str]:
+        if _config_has_personalization_content(self.config):
+            return "personalization calls an LLM and draws random ids, so each run writes another agent"
+        if self.config_yaml is not None:
+            return "its config.yaml is yours, and the record would keep a copy of the keys in it"
+        return None
+
+    def _intent_classifier_llm_name(self) -> str:
+        """Name of the LLM the default LLM intent classifier uses; ``''`` when none is configured."""
+        config = self.config if isinstance(self.config, dict) else {}
+        llm_config = config.get('llm') if isinstance(config.get('llm'), dict) else {}
+        if llm_config.get('name'):
+            return llm_config['name']
+        if self.model.default_llm_name:
+            return self.model.default_llm_name
+        if self.model.llms:
+            return self.model.llms[0].name
+        if llm_config.get('model'):
+            return llm_config['model']
+        return 'gpt-4o-mini' if self.a2a_descriptor else ''
+
+    def _uses_classical_ic_fallback(self, ic_llm_name: str) -> bool:
+        """True when no intent classifier is chosen and no LLM is configured for one.
+
+        BAF's LLM classifier looks the LLM up by name and swallows the KeyError
+        of an empty name, so every message would fall back; the template then
+        emits BAF's classical (PyTorch) classifier instead.
+        """
+        config = self.config if isinstance(self.config, dict) else {}
+        technology_chosen = config.get('intentRecognitionTechnology') in ('llm-based', 'classical')
+        return not technology_chosen and self.model.default_ic_config is None and not ic_llm_name
+
+    def _uses_classical_ic(self, ic_llm_name: str, state: Optional[AgentState] = None) -> bool:
+        """True when BAF's classical classifier matches the intents of ``state``: by the state's own configuration,
+        else by the default of the agent (chosen or as fallback), which is also the answer without a state."""
+        ic_config = state.ic_config if state is not None and state.ic_config is not None \
+            else self.model.default_ic_config
+        if ic_config is not None:
+            return isinstance(ic_config, SimpleIntentClassifierConfiguration)
+        config = self.config if isinstance(self.config, dict) else {}
+        return (config.get('intentRecognitionTechnology') == 'classical'
+                or self._uses_classical_ic_fallback(ic_llm_name))
+
+    def _api_key_places(self) -> dict[str, str]:
+        """Where ``config.yaml`` holds the API keys the generated agent needs, as BAF names them -> the environment
+        variable the provider's client reads as well, "" when it has none. BAF reaches most providers with OpenAI's
+        client, which reads the variable of OpenAI for each of them."""
+        keys = [api_key_of(llm) for llm in self.model.llms]
+        if any(embeds_with_openai(rag) for rag in self.model.rags) or (self.a2a_descriptor and not keys):
+            keys.append(("OpenAI", "openai", "api_key"))  # A2A: the LLM an agent without one gets
+        variables = {"anthropic": "ANTHROPIC_API_KEY", "replicate": "REPLICATE_API_TOKEN", "huggingface": ""}
+        return {f"nlp.{key[1]}.{key[2]}": variables.get(key[1], "OPENAI_API_KEY") for key in sorted(filter(None, keys))}
+
+    def _agent_and_variants(self) -> list[Agent]:
+        """The agent and its personalized variants, which are generated into the same module."""
+        mappings = self.config.get('personalizationMapping') if isinstance(self.config, dict) else None
+        variants = (mapping.get('agent_model', mapping.get('model')) for mapping in mappings or [])
+        return [self.model, *(variant for variant in variants if variant)]
+
+    def _intents_known_by_name(self, ic_llm_name: str) -> list[str]:
+        """The intents without a training phrase that a state with the classical classifier, which learns from them,
+        waits for.
+
+        BAF does not start when no intent of such a state has one, so the template gives such an intent its name as the
+        only phrase. An intent that another agent sends (A2A) is left out: BAF never classifies it.
+        """
+        received = {(edge.get('source_state'), edge.get('target_state'), edge.get('intent'))
+                    for edge in (self.a2a_descriptor or {}).get('inbound_edges', [])}
+        agents = self._agent_and_variants()
+        global_states = [state for state, _ in self.model.global_initial_states]
+        awaited = []
+        # BAF adds the global intents to every other state that waits for something, also to the one that routes to
+        # the variants, which has the default classifier.
+        reads_global_intents = len(agents) > 1 and self._uses_classical_ic(ic_llm_name)
+        for state in (state for agent in agents for state in agent.states):
+            if not self._uses_classical_ic(ic_llm_name, state):
+                continue
+            for transition in state.transitions:
+                conditions = transition.conditions if isinstance(transition.conditions, list) else [transition.conditions]
+                awaited += [
+                    condition.intent for condition in conditions if isinstance(condition, IntentMatcher)
+                    and (state.name, transition.dest.name, condition.intent.name) not in received
+                ]
+                auto = transition.is_auto() or any(isinstance(condition, Auto) for condition in conditions)
+                if not auto and state not in global_states:
+                    reads_global_intents = True
+        if reads_global_intents:
+            awaited += [intent for _, intent in self.model.global_initial_states]
+        return sorted({intent.name for intent in awaited if not intent.training_sentences} - {'fallback_intent'})
+
     def generate(self):
         """
         Generates the BAF agent code and saves it to the specified output directory.
@@ -440,32 +685,22 @@ class BAFGenerator(GeneratorInterface):
         def is_type(obj, type_name: str):
             return type(obj).__name__ == type_name
 
+        def uses_action(name: str) -> bool:
+            """Whether a state of the agent, or of a personalized variant of it, runs an action of this class."""
+            return any(is_class(action, name) for agent in self._agent_and_variants() for state in agent.states
+                       for body in (state.body, state.fallback_body) if body for action in body.actions)
+
         def replace_agent_session_with_session_in_signature(func: Method) -> str:
             if func:
                 # Replace 'AgentSession' with 'Session' in the code
-                code = func.code.replace('AgentSession', 'Session')
-                # Extract function name using regex. The first parameter only needs to be
-                # named 'session'; its type annotation is irrelevant here (and may be
-                # quoted, e.g. session: 'Session', unquoted, e.g. session: Session, or
-                # absent altogether).
+                code = session_typed(func.code.replace('AgentSession', 'Session'))
+                # Extract function name using regex (the first parameter is named 'session').
                 match = re.search(r'def\s+(\w+)\s*\(\s*session\b', code)
                 if match:
                     code = code + "\n" + f"{func.name} = {match.group(1)}\n"
-                return textwrap.dedent(code)
+                return code
             else:
                 return None
-
-        def extract_function_name(code: str) -> str:
-            if not code:
-                return ''
-            match = re.search(r'def\s+(\w+)\s*\(', code)
-            return match.group(1) if match else ''
-
-        def rag_slug(name: str, index: int) -> str:
-            slug = (name or '').strip().lower().replace(' ', '_').replace('-', '_')
-            if not slug:
-                slug = f"rag_{index}"
-            return slug
 
         def resolve_rag_var_name(agent: Agent, rag_db_name: str) -> str:
             """Return the generated RAG variable name for ``rag_db_name``.
@@ -482,7 +717,7 @@ class BAFGenerator(GeneratorInterface):
 
             for rag in agent.rags:
                 if rag.name == rag_db_name:
-                    return safe_var_name(rag.name)
+                    return env.globals['rag_variables'][rag.name]
 
             logger.warning(
                 "RAGReply in agent '%s' references unknown rag_db_name '%s'. Falling back to session.run_rag().",
@@ -490,6 +725,15 @@ class BAFGenerator(GeneratorInterface):
                 rag_db_name,
             )
             return ''
+
+        def llm_var(name: str) -> str:
+            """Return the variable of the LLM called *name*."""
+            variable = env.globals['llm_variables'].get(name)
+            if variable is None:
+                raise ValueError(
+                    f"The agent refers to LLM {name!r}, which is not registered on agent '{self.model.name}'.")
+            return variable
+
         generate_personalized_assets = self.generation_mode in (
             GenerationMode.FULL,
             GenerationMode.PERSONALIZED_ONLY,
@@ -500,26 +744,36 @@ class BAFGenerator(GeneratorInterface):
         )
 
         templates_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
-        env = Environment(
-            loader=FileSystemLoader(templates_path),
-            trim_blocks=True,
-            lstrip_blocks=True,
-        )
+        env = traced_environment(templates_path, trim_blocks=True, lstrip_blocks=True)
         env.globals['is_class'] = is_class
         env.globals['is_type'] = is_type
         env.globals['replace_bot_session_with_session_in_signature'] = replace_agent_session_with_session_in_signature
-        env.globals['extract_function_name'] = extract_function_name
+        env.globals['extract_function_name'] = defined_function
+        env.globals['body_function_name'] = body_function_name
+        env.globals['session_typed'] = session_typed
+        env.globals['needs_set_variable'] = needs_set_variable
+        env.globals['uses_action'] = uses_action
+        env.globals['equals_a_value'] = equals_a_value
+        env.globals['any_condition'] = any_condition
         # Shared helper so generated identifiers match the code builder and are
         # always valid Python (handles leading digits, dashes, dots, spaces, …).
         env.globals['safe_var_name'] = safe_var_name
+        env.globals['llm_var'] = llm_var
+        env.globals['api_key_of'] = api_key_of
+        env.globals['embeds_with_openai'] = embeds_with_openai
+        env.globals['condition_argument'] = condition_argument
         env.globals['resolve_rag_var_name'] = resolve_rag_var_name
         env.globals['extract_braced_vars'] = extract_braced_vars
         env.filters['python_repr'] = repr
         env.filters['json_literal'] = json_literal
         env.filters['yaml_scalar'] = yaml_scalar
+        env.filters['profile_slug'] = profile_slug
+        register_escaping_filters(env)
         agent_template = env.get_template('baf_agent_template.py.j2')
+        if generate_code_assets:
+            require_agent_identifiers(self.model)
         gui_modules = collect_gui_modules(self.model)
-        agent_path = self.build_generation_path(file_name=f"{self.model.name}.py")
+        agent_file = f"{self.model.name}.py"
         personalized_agent_path = self.build_generation_path(file_name="personalized_agent_model.py")
         personalized_json_path = self.build_generation_path(file_name="personalized_agent_model.json")
         config_for_personalization = dict(self.config) if self.config else None
@@ -533,12 +787,18 @@ class BAFGenerator(GeneratorInterface):
             # config consumed by ``configure_agent``. We no longer ship a
             # generator for the legacy format, so skip the pass entirely when
             # only legacy rules are present.
+            llm_personalized = False
             if 'personalizationrules' not in config_for_personalization:
                 configure_agent(
                     self.model,
                     config_for_personalization,
                     openai_api_key=self.openai_api_key,
                 )
+                llm_personalized = personalization_uses_llm(config_for_personalization)
+            if llm_personalized:
+                # The model now holds LLM-written text: record it, so a trace does not call it deterministic.
+                self.ai_files.update((agent_file, "personalized_agent_model.py"))
+                self.ai_llm = LLM(DEFAULT_OPENAI_MODEL, "openai")
 
             # Persist personalized agent python for downstream conversion.
             agent_model_to_code(self.model, personalized_agent_path)
@@ -559,6 +819,8 @@ class BAFGenerator(GeneratorInterface):
                 personalized_json = agent_buml_to_json(personalized_code)
                 with open(personalized_json_path, "w", encoding="utf-8") as jf:
                     json.dump(personalized_json, jf, indent=2)
+                if llm_personalized:
+                    self.ai_files.add("personalized_agent_model.json")
                 logger.info("Personalized agent JSON generated at %s", personalized_json_path)
             except Exception:
                 logger.exception("Failed to convert personalized agent to JSON")
@@ -573,74 +835,97 @@ class BAFGenerator(GeneratorInterface):
                             personalized_json_path,
                         )
 
-            if not generate_code_assets:
-                return
+        if not generate_code_assets:
+            return
 
         deployment_component_bindings = None
         if self.deployment_component_metadata and generate_code_assets:
             deployment_component_bindings = materialize_deployment_components(
                 self.model, self.build_generation_dir())
 
+        # Resolved after personalization, which can change the model's LLMs.
+        variables = resource_variables(self.model)
+        env.globals['llm_variables'], env.globals['rag_variables'] = variables['llm'], variables['rag']
+        env.globals['api_key_places'] = self._api_key_places()
+        ic_llm_name = self._intent_classifier_llm_name()
+        classical_ic_fallback = self._uses_classical_ic_fallback(ic_llm_name)
+        if classical_ic_fallback:
+            logger.warning(
+                "Agent '%s' has no intent classifier set and no LLM configured: it uses BAF's classical "
+                "intent classifier, which needs PyTorch.",
+                self.model.name,
+            )
+        intents_known_by_name = self._intents_known_by_name(ic_llm_name)
+        if intents_known_by_name:
+            logger.warning(
+                "The classical intent classifier of agent '%s' recognizes these intents only by their name, because "
+                "they have no training phrase: %s. Add phrases to them, or choose the LLM-based intent classifier.",
+                self.model.name, ", ".join(intents_known_by_name),
+            )
+
         if config_for_personalization and 'personalizationMapping' in config_for_personalization:
+            for mapping in config_for_personalization['personalizationMapping']:
+                profile_agent = mapping.get('agent_model', mapping.get('model'))
+                if profile_agent:
+                    require_agent_identifiers(profile_agent)
             logger.info("Generating agent with personalization mappings")
-            with open(agent_path, mode="w", encoding="utf-8") as f:
-                generated_code = agent_template.render(
-                    agent=self.model,
-                    config=self.config,
-                    personalization_mapping=config_for_personalization['personalizationMapping'],
-                    test_mode=self.test_mode,
-                    gui_modules=list(gui_modules),
-                    a2a=self.a2a_descriptor,
-                    deployment_component_bindings=deployment_component_bindings,
-                )
-                f.write(generated_code)
+            rendered = agent_template.render(
+                agent=self.model,
+                config=self.config,
+                personalization_mapping=config_for_personalization['personalizationMapping'],
+                test_mode=self.test_mode,
+                gui_modules=list(gui_modules),
+                a2a=self.a2a_descriptor,
+                deployment_component_bindings=deployment_component_bindings,
+                ic_llm_name=ic_llm_name,
+                classical_ic_fallback=classical_ic_fallback,
+                intents_known_by_name=intents_known_by_name,
+            )
+            agent_code = self._write_agent_module(agent_file, rendered)
         else:
-            with open(agent_path, mode="w", encoding="utf-8") as f:
-                # TODO: how to handle llm variable names that are used in bodies?
-                generated_code = agent_template.render(
-                    agent=self.model,
-                    config=self.config,
-                    test_mode=self.test_mode,
-                    gui_modules=list(gui_modules),
-                    a2a=self.a2a_descriptor,
-                    deployment_component_bindings=deployment_component_bindings,
-                )
-                f.write(generated_code)
-            logger.info("Agent script generated at %s", agent_path)
+            # TODO: how to handle llm variable names that are used in bodies?
+            rendered = agent_template.render(
+                agent=self.model,
+                config=self.config,
+                test_mode=self.test_mode,
+                gui_modules=list(gui_modules),
+                a2a=self.a2a_descriptor,
+                deployment_component_bindings=deployment_component_bindings,
+                ic_llm_name=ic_llm_name,
+                classical_ic_fallback=classical_ic_fallback,
+                intents_known_by_name=intents_known_by_name,
+            )
+            agent_code = self._write_agent_module(agent_file, rendered)
+            logger.info("Agent script generated at %s", self.build_generation_path(agent_file))
         if generate_code_assets:
             config_path = self.build_generation_path(file_name="config.yaml")
-            with open(config_path, mode="w", encoding="utf-8") as f:
-                if self.config_yaml is not None:
-                    config_yaml = sqlite_database_to_file(self.config_yaml)
-                    if self.default_db:
-                        config_yaml = link_default_database(config_yaml, self.default_db)
-                    f.write(config_yaml)
-                else:
-                    config_template = env.get_template('baf_config_template.py.j2')
-                    properties = sorted(self.model.properties, key=lambda prop: prop.section)
-                    f.write(config_template.render(properties=properties, agent=self.model,
-                                                   bind_host=self.bind_host,
-                                                   default_db=self.default_db))
+            if self.config_yaml is not None:
+                config_yaml = sqlite_database_to_file(self.config_yaml)
+                if self.default_db:
+                    config_yaml = link_default_database(config_yaml, self.default_db)
+                self._write_file("config.yaml", config_yaml, trace_source(self.model, "config.yaml#agent"))
+            else:
+                config_template = env.get_template('baf_config_template.py.j2')
+                properties = sorted(self.model.properties, key=lambda prop: prop.section)
+                self._write_traced("config.yaml", config_template.render(
+                    properties=properties, agent=self.model, bind_host=self.bind_host, default_db=self.default_db),
+                    trace_source(self.model, "baf_config_template.py.j2#config"))
             logger.info("Agent config file generated at %s", config_path)
             # Generate readme.txt using the Jinja2 template
             readme_template = env.get_template('readme.txt.j2')
             readme_path = self.build_generation_path(file_name="readme.txt")
-            with open(readme_path, mode="w", encoding="utf-8") as f:
-                generated_code = readme_template.render(agent=self.model)
-                f.write(generated_code)
+            self._write_traced("readme.txt", readme_template.render(
+                agent=self.model, classical_ic_fallback=classical_ic_fallback,
+                intents_known_by_name=intents_known_by_name, requirements=baf_requirements(agent_code)),
+                trace_source(self.model, "readme.txt.j2#readme"))
             logger.info("Agent readme file generated at %s", readme_path)
 
             # Generate tools.py — one file containing all tool function definitions
             tools = getattr(self.model, 'tools', []) or []
             if tools and not self.deployment_component_metadata:
                 tools_path = self.build_generation_path(file_name="tools.py")
-                with open(tools_path, mode="w", encoding="utf-8") as f:
-                    f.write("# Auto-generated tool definitions\n\n")
-                    for tool in tools:
-                        f.write(tool.code)
-                        if not tool.code.endswith('\n'):
-                            f.write('\n')
-                        f.write('\n')
+                require_parsing("tools.py", self._write_traced(
+                    "tools.py", env.get_template('tools.py.j2').render(tools=tools)))
                 logger.info("Tools file generated at %s", tools_path)
 
             # Generate skills/ directory — one .md file per skill
@@ -649,9 +934,8 @@ class BAFGenerator(GeneratorInterface):
                 skills_dir = os.path.join(self.build_generation_dir(), "skills")
                 os.makedirs(skills_dir, exist_ok=True)
                 for skill in skills:
-                    skill_file = os.path.join(skills_dir, f"{skill.name}.md")
-                    with open(skill_file, mode="w", encoding="utf-8") as f:
-                        f.write(skill.content)
+                    self._write_file(f"skills/{identifier_part(skill.name)}.md", skill.content,
+                                       trace_source(skill, "skill.md#skill"))
                 logger.info("Skills directory generated at %s", skills_dir)
 
             # Test sessions run generated agents in an isolated sandbox folder.
@@ -667,7 +951,7 @@ class BAFGenerator(GeneratorInterface):
             if rag_configs:
                 rag_base_dir = self.build_generation_dir()
                 for idx, rag in enumerate(rag_configs):
-                    target_dir = os.path.join(rag_base_dir, rag_slug(getattr(rag, 'name', ''), idx))
+                    target_dir = path_inside(rag_base_dir, rag_folder(getattr(rag, "name", ""), idx))
                     os.makedirs(target_dir, exist_ok=True)
                     readme_path = os.path.join(target_dir, "README.txt")
                     if not os.path.exists(readme_path):
@@ -707,4 +991,7 @@ class BAFGenerator(GeneratorInterface):
             gui_model_to_code(gui_model, gui_file_path, model_var_name="gui_model")
             with open(gui_file_path, mode="a", encoding="utf-8") as gf:
                 gf.write(gui_template.render(gui_action=gui_action))
+            with open(gui_file_path, encoding="utf-8", newline="") as gf:
+                gui_code = gf.read()
+            self._write_traced(f"guis/{module}.py", gui_code, trace_source(gui_model, "agent_gui.py.j2#gui"))
         logger.info("GUIs directory generated at %s", guis_dir)

@@ -61,6 +61,14 @@ body derived from the header keyword:
 * ``«pre» <method-name>`` — precondition (the box draws a link to the method it constrains)
 * ``«post» <method-name>`` — postcondition
 
+One header may hold several invariants; each becomes a constraint of its own:
+
+.. code-block:: text
+
+  context Account
+  inv not_negative: self.balance >= 0
+  inv limited: self.balance < 100000
+
 The optional **description** field next to the textbox accepts a plain-language
 explanation; the validator surfaces that text as the violation reason instead
 of the raw OCL when the constraint fails.
@@ -71,8 +79,16 @@ without a role name is named after its class **in lower case**: the end towards
 ``ScheduleSlot`` is ``scheduleslot``, so ``s.scheduleSlot`` only resolves once
 that role is named ``scheduleSlot``. When a name differs only in case, the
 editor's warning suggests the existing one.
+Each name is looked up on the class it is navigated from: ``self.dept.age``
+needs an ``age`` in the class of ``dept``, whatever the class of ``self`` has.
+To reach an attribute of a subclass, cast first:
+``self.oclAsType(Manager).bonus > 0``.
 
 Both ``Session::allInstances()`` and ``Session.allInstances()`` are accepted.
+An enumeration value is written ``Enumeration::LITERAL``, with the names of the
+enumeration and of its literal as they appear in the diagram:
+``self.activity = ExerciseType::OTHER``. A name that matches no enumeration, or
+no literal of it, is reported as an error.
 Iterators may declare several variables (``forAll(s1, s2 | ...)``), and
 ``Date``, ``DateTime`` and ``Time`` attributes can be compared with ``=``,
 ``<>``, ``<``, ``<=``, ``>`` and ``>=``. For example, this invariant forbids two
@@ -95,10 +111,16 @@ Validating constraints against an object diagram
 ------------------------------------------------
 
 On a class diagram, ``/validate-diagram`` checks that each constraint parses.
-On an object (or user) diagram it also evaluates each invariant on the objects
-with the `B-OCL Interpreter <https://github.com/BESSER-PEARL/B-OCL-Interpreter>`_
-(the ``bocl`` package). Preconditions and postconditions are only
-syntax-checked.
+On an object (or user) diagram a server with ``BESSER_ENABLE_OCL_EVALUATION``
+on also evaluates each invariant on the objects with the
+`B-OCL Interpreter <https://github.com/BESSER-PEARL/B-OCL-Interpreter>`_
+(the ``bocl`` package). The setting is off by default: invariants are then
+checked for syntax only, each is listed as *Syntax valid; not evaluated against
+the object diagram: evaluation is disabled on this server*, and an object
+diagram gets a warning saying so (see :doc:`/web_editor_backend`).
+The :ref:`value ranges <buml-property-value-range>` of the attributes are
+compared with the objects' values in both cases.
+Preconditions and postconditions are only syntax-checked.
 
 The interpreter cannot yet evaluate the following constructs. They parse, but
 the interpreter would crash on them or return a wrong result:
@@ -107,7 +129,8 @@ the interpreter would crash on them or return a wrong result:
   nested loop whose body refers to an outer iterator variable;
 * ``self`` inside a loop body;
 * comparisons between objects (``s1 <> s2``, ``s1.room = s2.room``);
-* comparisons of ``Date``, ``DateTime`` or ``Time`` values.
+* comparisons of ``Date``, ``DateTime`` or ``Time`` values;
+* comparisons of enumeration values (``self.activity = ExerciseType::OTHER``);
 * the ``closure`` iterator (``self.parents->closure(parents)``).
 
 An invariant that uses any of them is listed as *Syntax valid; not evaluated

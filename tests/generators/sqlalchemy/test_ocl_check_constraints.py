@@ -18,9 +18,10 @@ from besser.BUML.metamodel.structural import (
     FloatType, Generalization, IntegerType, Multiplicity, Property, StringType,
 )
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
-from besser.generators.sql_alchemy.ocl_check_constraints import get_check_constraints
+from besser.generators.sql_alchemy.ocl_check_constraints import get_check_constraints, translate_value_range
 
-TYPES = {"int": "Integer_", "str": "String_(100)", "float": "Float_", "bool": "Boolean_"}
+TYPES = SQLAlchemyGenerator.TYPES
+STR = TYPES["str"]
 
 
 def _book_model(*invariants, language="OCL"):
@@ -51,8 +52,9 @@ def _translate(*invariants, **kwargs):
     ("0 < self.pages", "_sa_column('pages', Integer_) > 0"),
     ("self.price > 1.5", "_sa_column('price', Float_) > 1.5"),
     ("self.price <> 2", "_sa_column('price', Float_) != 2"),
-    ("self.title <> ''", "_sa_column('title', String_(100)) != ''"),
-    ("self.title = 'a\"b'", "_sa_column('title', String_(100)) == 'a\"b'"),
+    ("self.pages > -1", "_sa_column('pages', Integer_) > -1"),
+    ("self.title <> ''", f"_sa_column('title', {STR}) != ''"),
+    ("self.title = 'a\"b'", f"_sa_column('title', {STR}) == 'a\"b'"),
     ("self.inPrint = true", "_sa_column('inPrint', Boolean_) == True"),
 ])
 def test_simple_invariants_are_translated(body, expected):
@@ -68,7 +70,6 @@ def test_simple_invariants_are_translated(body, expected):
     "self.pages > 'x'",                             # type mismatch
     "self.inPrint > true",                          # ordering on booleans
     "self.total > 0",                               # derived attribute
-    "self.pages > -1",                              # not parseable by the OCL parser today
     "self.pages > 0 and self.title.size() > 0",     # partially translatable -> skipped whole
     "this is not OCL",                              # syntax error
 ])
@@ -131,6 +132,23 @@ def test_sqlalchemy_output_unchanged_by_default(tmpdir):
     assert "CheckConstraint" not in code
 
 
+def test_the_generators_options_are_the_defaults_of_generate(tmpdir):
+    model, _ = _book_model("self.pages > 0")
+    output_dir = str(tmpdir.mkdir("out"))
+    generator = SQLAlchemyGenerator(model=model, output_dir=output_dir, dbms="postgresql", ocl_check_constraints=True)
+    path = os.path.join(output_dir, "sql_alchemy.py")
+
+    generator.generate()
+    with open(path, encoding="utf-8") as f:
+        code = f.read()
+    assert "postgresql+psycopg2://" in code and "CheckConstraint" in code
+
+    generator.generate(dbms="mysql", ocl_check_constraints=False)
+    with open(path, encoding="utf-8") as f:
+        code = f.read()
+    assert "mysql+pymysql://" in code and "CheckConstraint" not in code
+
+
 def test_sqlalchemy_check_constraints_are_enforced(tmpdir):
     model, _ = _book_model("self.pages > 0", "self.title <> ''", "self.title.size() > 0")
     path, code = _generate(model, tmpdir, ocl_check_constraints=True)
@@ -172,3 +190,78 @@ def test_association_class_keeps_unique_constraint_next_to_checks(tmpdir):
     module = _import(path, "_ocl_checks_assoc_generated")
     constraint_types = {type(c).__name__ for c in module.Base.metadata.tables["loan"].constraints}
     assert {"UniqueConstraint", "CheckConstraint"} <= constraint_types
+
+
+# ---------------------------------------------------------------------------
+# Value ranges of int and float attributes (min_value / max_value)
+# ---------------------------------------------------------------------------
+
+def _range_model():
+    person = Class(name="Person", attributes={
+        Property(name="age", type=IntegerType, min_value=0, max_value=130),
+        Property(name="score", type=FloatType, min_value=-1.5),
+        Property(name="level", type=IntegerType, max_value=-1),
+        Property(name="shoe", type=IntegerType),
+        Property(name="total", type=IntegerType, is_derived=True, min_value=0),
+        Property(name="marks", type=IntegerType, multiplicity=Multiplicity(0, "*"), min_value=0, max_value=20),
+    })
+    return DomainModel(name="People", types={person}), person
+
+
+def test_value_ranges_are_translated_to_column_expressions():
+    model, person = _range_model()
+    result = {c["name"]: c["expression"] for c in get_check_constraints(model, TYPES, [person])["Person"]}
+    expressions = sorted(result.values())
+    assert expressions == sorted([
+        "_sa_and(_sa_column('age', Integer_) >= 0, _sa_column('age', Integer_) <= 130)",
+        "_sa_column('score', Float_) >= -1.5",
+        "_sa_column('level', Integer_) <= -1",
+    ])
+    assert all(len(name) <= 30 for name in result)
+
+
+def test_value_range_of_a_column_without_a_numeric_type_is_not_translated():
+    age = Property(name="age", type=IntegerType, min_value=0)
+    assert translate_value_range(age, TYPES) == "_sa_column('age', Integer_) >= 0"
+    assert translate_value_range(age, {name: sql for name, sql in TYPES.items() if name != "int"}) is None
+
+
+def test_value_range_of_a_class_without_table_is_skipped():
+    model, person = _range_model()
+    assert get_check_constraints(model, TYPES, []) == {}
+
+
+def test_value_range_and_invariant_on_one_attribute_both_become_checks():
+    model, person = _range_model()
+    model.constraints = {Constraint(name="adult", context=person, expression="context Person inv: self.age >= 18",
+                                    language="OCL")}
+    names = [c["name"] for c in get_check_constraints(model, TYPES, [person])["Person"]]
+    assert len(names) == len(set(names)) == 4
+
+
+def test_value_range_checks_are_enforced(tmpdir):
+    model, _ = _range_model()
+    path, code = _generate(model, tmpdir, ocl_check_constraints=True)
+    assert "CheckConstraint" in code
+
+    module = _import(path, "_value_range_generated")
+    engine = create_engine("sqlite://")
+    module.Base.metadata.create_all(engine)
+    table = module.Base.metadata.tables["person"]
+    row = {"age": 30, "score": 0.5, "level": -3, "shoe": 99, "total": 0}
+    with engine.begin() as conn:
+        conn.execute(insert(table).values(**row))
+        conn.execute(insert(table).values(**{**row, "age": 0}))      # bounds are inclusive
+        conn.execute(insert(table).values(**{**row, "age": 130}))
+        conn.execute(insert(table).values(**{**row, "score": -1.5}))
+    for bad in ({"age": -1}, {"age": 131}, {"score": -2.0}, {"level": 0}):
+        with pytest.raises(IntegrityError, match="CHECK constraint failed"):
+            with engine.begin() as conn:
+                conn.execute(insert(table).values(**{**row, **bad}))
+    engine.dispose()
+
+
+def test_value_range_checks_are_off_by_default(tmpdir):
+    model, _ = _range_model()
+    _, code = _generate(model, tmpdir)
+    assert "CheckConstraint" not in code

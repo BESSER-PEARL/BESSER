@@ -35,12 +35,12 @@ validation models. Here's a snippet from the generated files:
        return book_list
 
 ``database.py``: The shared engine and session setup (the SQLite file defaults to
-``data/Library model.db`` and can be overridden with the ``DATABASE_URL`` environment variable):
+``data/Library_model.db`` and can be overridden with the ``DATABASE_URL`` environment variable):
 
 .. code-block:: python
 
    def init_db():
-       SQLALCHEMY_DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./data/Library model.db")
+       SQLALCHEMY_DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./data/Library_model.db")
        ...
        SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
        Base.metadata.create_all(bind=engine)
@@ -55,7 +55,7 @@ validation models. Here's a snippet from the generated files:
     __tablename__ = "book"
     id: Mapped[int] = mapped_column(primary_key=True)
     pages: Mapped[int] = mapped_column(Integer)
-    title: Mapped[str] = mapped_column(String(100))
+    title: Mapped[str] = mapped_column(Text().with_variant(String(4000), "oracle"))
     release: Mapped[datetime] = mapped_column(DateTime)
 
 
@@ -73,7 +73,8 @@ validation models. Here's a snippet from the generated files:
     library_id: int
     authors: Optional[List[Union["AuthorCreate", int]]] = None
 
-After launching the main_api.py file, the server will be up and running, and the client can interact with the backend service through the defined REST API endpoints.
+After installing the dependencies (``pip install -r requirements.txt``) and launching the main_api.py file
+(``python main_api.py``), the server will be up and running, and the client can interact with the backend service through the defined REST API endpoints.
 It will create a SQLite database according to the defined models in the sql_alchemy.py file.
 
 .. image:: ../img/library_database.png

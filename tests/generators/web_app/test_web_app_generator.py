@@ -6,6 +6,7 @@ from besser.BUML.metamodel.structural import (
 )
 from besser.BUML.metamodel.gui import GUIModel, Module, Screen, Text
 from besser.generators.web_app import WebAppGenerator
+from besser.spec_driven_agent.pipeline.constants import REGENERATED_PATHS
 
 
 @pytest.fixture
@@ -113,6 +114,8 @@ def test_web_app_generator_creates_docker_compose(domain_model, gui_model, tmpdi
         content = f.read()
 
     assert len(content) > 0, "docker-compose.yml should not be empty"
+    # Compose warns on every command that "the attribute `version` is obsolete".
+    assert "version:" not in content
 
 
 def test_web_app_generator_creates_dockerfiles(domain_model, gui_model, tmpdir):
@@ -201,3 +204,18 @@ def test_standalone_agent_config_stays_on_localhost(tmpdir):
         ws = yaml.safe_load(f)["platforms"]["websocket"]
     assert ws["host"] == "localhost"
     assert ws["streamlit"]["host"] == "localhost"
+
+
+def test_the_model_output_alone_holds_every_backend_and_client_file(domain_model, gui_model, tmp_path):
+    """generate() wrote backend/.dockerignore and generate_model_output() did not. The Spec-Driven Agent checks
+    a stored backend against the latter, so it dropped every store and merged no edited file after a model change."""
+    def written(folder):
+        return {path.relative_to(folder).as_posix(): path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+
+    WebAppGenerator(domain_model, gui_model, output_dir=str(tmp_path / "all")).generate()
+    WebAppGenerator(domain_model, None, output_dir=str(tmp_path / "model")).generate_model_output()
+
+    prefixes = REGENERATED_PATHS["generate_web_app"]
+    expected = {rel: content for rel, content in written(tmp_path / "all").items()
+                if f"web_app/{rel}".startswith(prefixes)}
+    assert written(tmp_path / "model") == expected

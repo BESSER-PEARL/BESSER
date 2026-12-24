@@ -294,7 +294,7 @@ def test_json_round_trip_keeps_events_and_omits_them_when_absent():
 
     bare = ecommerce_model()
     bare_json = class_buml_to_json(bare)
-    assert all("violatingEvents" not in element for element in bare_json["elements"].values())
+    assert all("violatingEvents" not in node["data"] for node in bare_json["nodes"])
 
     model = ecommerce_model()
     constraint = parse_ocl(INVARIANTS["CorrectProduct"], model)
@@ -304,7 +304,7 @@ def test_json_round_trip_keeps_events_and_omits_them_when_absent():
     model.add_constraint(constraint)
     analyze_invariant(constraint)
     exported = class_buml_to_json(model)
-    boxes = [element for element in exported["elements"].values() if element.get("type") == "ClassOCLConstraint"]
+    boxes = [node["data"] for node in exported["nodes"] if node["type"] == "ClassOCLConstraint"]
     assert len(boxes) == 1
     assert {event["kind"] for event in boxes[0]["violatingEvents"]} == {
         "InsertObject", "UpdateAttribute",
@@ -315,7 +315,11 @@ def test_json_round_trip_keeps_events_and_omits_them_when_absent():
     restored = next(c for c in loaded.constraints if c.name == "CorrectProduct")
     assert _events(restored) == TABLE_4_7["CorrectProduct"]
     assert restored.expression == constraint.expression
-    assert loaded.ocl_element_ids["CorrectProduct"]
+
+    # A list computed for another text is not passed off as current.
+    boxes[0]["expression"] = boxes[0]["expression"].replace("60", "50")
+    edited = process_class_diagram({"title": "Ecommerce", "model": exported})
+    assert _events(next(iter(edited.constraints))) == set()
 
 
 def test_python_export_recreates_the_events(tmp_path):
@@ -336,6 +340,12 @@ def test_python_export_recreates_the_events(tmp_path):
     exec(code, namespace)
     recreated = next(c for c in namespace["domain_model"].constraints if c.name == "AtLeastThreeCustomers")
     assert _events(recreated) == TABLE_4_7["AtLeastThreeCustomers"]
+
+    # The editor's import runs the file in its sandbox.
+    from besser.utilities.web_modeling_editor.backend.services.converters import parse_buml_content
+
+    imported = next(iter(parse_buml_content(code).constraints))
+    assert _events(imported) == TABLE_4_7["AtLeastThreeCustomers"]
 
 
 def test_preanalysis_endpoint_matches_the_running_example():
@@ -394,7 +404,8 @@ def test_a_second_run_ignores_events_stored_by_the_first():
     assert first["warnings"] == []
 
     for item in first["constraints"]:
-        box = payload["model"]["elements"][item["elementId"]]
+        box = next(node["data"] for node in payload["model"]["nodes"] if node["id"] == item["elementId"])
+        assert item["source"] == box["expression"]
         box["violatingEvents"] = item["events"] + [{
             "kind": "InsertClass",
             "class": "Sale",
@@ -409,8 +420,8 @@ def test_a_second_run_ignores_events_stored_by_the_first():
     # The caller's diagram still holds the previous list; only the computation drops it.
     assert any(
         event.get("kind") == "InsertClass"
-        for element in payload["model"]["elements"].values()
-        for event in element.get("violatingEvents") or []
+        for node in payload["model"]["nodes"]
+        for event in node["data"].get("violatingEvents") or []
     )
 
 
@@ -421,7 +432,7 @@ def test_preanalysis_rejects_a_diagram_that_is_not_a_class_diagram():
     )
 
     with pytest.raises(ConversionError):
-        incremental_preanalysis({"title": "Flow", "model": {"type": "StateMachineDiagram", "elements": {}}})
+        incremental_preanalysis({"title": "Flow", "model": {"type": "StateMachineDiagram", "nodes": [], "edges": []}})
 
 
 def test_event_from_dict_returns_none_for_a_missing_element():

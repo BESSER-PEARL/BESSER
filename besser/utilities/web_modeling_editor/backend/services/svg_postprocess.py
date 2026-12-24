@@ -1,6 +1,6 @@
 """Post-processing for SVG diagrams returned by the headless render service.
 
-The WME Node renderer (Apollon + ELK) sizes the root ``<svg>`` to the diagram's
+The WME Node renderer (headless editor + ELK) sizes the root ``<svg>`` to the diagram's
 node/edge geometry, but it does **not** account for association-end *labels*
 (role names and multiplicities) that are drawn outside that box. For a
 self-referential association the loop is routed on the node's left edge and its
@@ -16,6 +16,7 @@ the content already fits, the SVG is returned unchanged.
 import logging
 import re
 import xml.etree.ElementTree as ET
+from xml.parsers import expat
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,8 @@ _FONT_SIZE = 16.0
 _PADDING = 8.0
 # Ignore sub-pixel overflow so SVGs that already fit are returned untouched.
 _TOLERANCE = 1.0
+# An opening tag; a quoted attribute value may contain ">".
+_OPENING_TAG = re.compile(r"""<(?:[^>"']|"[^"]*"|'[^']*')*>""")
 
 
 def _to_float(value, default=None):
@@ -112,6 +115,17 @@ def _collect_bounds(element, ox, oy, boxes):
         _collect_bounds(child, child_ox, child_oy, boxes)
 
 
+def _root_tag_span(svg):
+    """Start and end of the root opening tag, after any XML declaration, comment or doctype."""
+    offsets = []
+    parser = expat.ParserCreate()
+    parser.StartElementHandler = lambda *_: offsets.append(parser.CurrentByteIndex)
+    parser.Parse(svg, True)
+    # expat counts UTF-8 bytes, not characters.
+    start = len(svg.encode("utf-8")[:offsets[0]].decode("utf-8"))
+    return _OPENING_TAG.match(svg, start).span()
+
+
 def fit_svg_viewbox_to_content(svg: str) -> str:
     """Expand the root ``<svg>`` viewport so overflowing labels are not clipped.
 
@@ -132,7 +146,9 @@ def fit_svg_viewbox_to_content(svg: str) -> str:
     if root_w is None or root_h is None:
         return svg  # nothing reliable to anchor the current viewport to
 
-    boxes = [(0.0, 0.0, root_w, root_h)]
+    view_box = [_to_float(number, 0.0) for number in (root.get("viewBox") or "").split()]
+    left, top, width, height = view_box if len(view_box) == 4 else (0.0, 0.0, root_w, root_h)
+    boxes = [(left, top, left + width, top + height)]
     for child in root:
         _collect_bounds(child, 0.0, 0.0, boxes)
 
@@ -142,10 +158,10 @@ def fit_svg_viewbox_to_content(svg: str) -> str:
     max_y = max(b[3] for b in boxes)
 
     overflow = (
-        min_x < -_TOLERANCE
-        or min_y < -_TOLERANCE
-        or max_x > root_w + _TOLERANCE
-        or max_y > root_h + _TOLERANCE
+        min_x < left - _TOLERANCE
+        or min_y < top - _TOLERANCE
+        or max_x > left + width + _TOLERANCE
+        or max_y > top + height + _TOLERANCE
     )
     if not overflow:
         return svg
@@ -159,12 +175,12 @@ def fit_svg_viewbox_to_content(svg: str) -> str:
     view_box = f"{round(min_x, 2)} {round(min_y, 2)} {new_w} {new_h}"
 
     # Rewrite only the root opening tag; leave the body byte-for-byte intact.
-    end = svg.index(">") + 1
-    head, body = svg[:end], svg[end:]
+    start, end = _root_tag_span(svg)
+    prolog, head, body = svg[:start], svg[start:end], svg[end:]
     head = re.sub(r'\swidth="[^"]*"', f' width="{new_w}"', head, count=1)
     head = re.sub(r'\sheight="[^"]*"', f' height="{new_h}"', head, count=1)
     if "viewBox" in head:
         head = re.sub(r'\sviewBox="[^"]*"', f' viewBox="{view_box}"', head, count=1)
     else:
         head = head[:-1] + f' viewBox="{view_box}">'
-    return head + body
+    return prolog + head + body

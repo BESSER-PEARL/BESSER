@@ -1,25 +1,84 @@
 """
 This module generates Django code using Jinja2 templates based on BUML models.
 """
+import importlib.util
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
-from jinja2 import Environment, FileSystemLoader
 from besser.BUML.metamodel.gui import GUIModel, Module, Button, DataList, DataSourceElement
-from besser.BUML.metamodel.structural import DomainModel, PrimitiveDataType, Enumeration
+from besser.BUML.metamodel.structural import AssociationClass, DomainModel, PrimitiveDataType, Enumeration, Property
+from besser.generators.association_classes import (
+    class_links, linked_rows, unused_name, with_association_class_links,
+)
+from besser.generators.attribute_defaults import TEMPORAL_TYPES, has_default, temporal_default
 from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
+from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
-from besser.generators.structural_utils import normalize_method_code
+from besser.generators.sql_alchemy.ocl_check_constraints import constraint_name, get_unique_invariants
+from besser.generators.structural_utils import external_id_key, normalize_method_code
 from besser.utilities import sort_by_timestamp
+from besser.utilities.generation_trace import traced_environment, trace_source
+from besser.utilities.subprocess_env import safe_subprocess_env
 
 logger = logging.getLogger(__name__)
 
 ##############################
 #    Django Generator
 ##############################
+# One plain literal, as startproject writes it (in double quotes when black is on PATH, as startproject
+# then formats its files): the record is a file, so it must not supply code.
+_SECRET_KEY_LINE = re.compile(rb"""^SECRET_KEY = (?:'[^'\\\r\n]*'|"[^"\\\r\n]*")(?=\r?$)""", re.MULTILINE)
+_RECORDED_SECRET_KEY = b"SECRET_KEY = 'not-in-the-record'"
+
+#: The Django field of each B-UML primitive type.
+_FIELD_CLASSES = {
+    "str": "CharField", "int": "IntegerField", "float": "FloatField", "bool": "BooleanField", "date": "DateField",
+    "datetime": "DateTimeField", "time": "TimeField", "timedelta": "DurationField", "any": "JSONField",
+}
+
+
+def _field_class(attribute: Property) -> str:
+    """The class of the model field that stores ``attribute``.
+
+    Raises:
+        ValueError: The attribute's type is a class: a model field cannot hold one.
+    """
+    if isinstance(attribute.type, Enumeration):
+        return "CharField"
+    if attribute.type.name not in _FIELD_CLASSES:
+        raise ValueError(f"Attribute '{attribute.owner.name}.{attribute.name}' has type '{attribute.type.name}', "
+                         "which no Django field stores: draw an association to that class instead.")
+    return _FIELD_CLASSES[attribute.type.name]
+
+
+def _temporal_literal(raw, type_name: str, *, owner: str = "") -> str:
+    """The default of a date, time or duration as a Python expression, with ``datetime`` imported as ``_datetime``:
+    a field of the model may be called ``datetime``."""
+    return repr(temporal_default(raw, type_name, owner=owner)).replace("datetime.", "_datetime.")
+
+
+def _signature_types(model: DomainModel) -> list[str]:
+    """The names of ``datetime`` types that the parameters and results of the methods use."""
+    methods = [method for cls in model.get_classes() for method in cls.methods]
+    types = [method.type for method in methods] + [param.type for method in methods for param in method.parameters]
+    return sorted(TEMPORAL_TYPES & {type_.name for type_ in types if type_ is not None})
+
+
+def _has_field_default(attribute: Property) -> bool:
+    """Whether the field of ``attribute`` gets its default: a field holds one value, so it cannot take the default
+    of an attribute with several."""
+    return has_default(attribute) and attribute.multiplicity.max <= 1
+
+
+def _has_temporal_default(model: DomainModel) -> bool:
+    return any(attribute.type.name in TEMPORAL_TYPES and _has_field_default(attribute)
+               for cls in model.get_classes() for attribute in cls.attributes)
+
+
 class DjangoGenerator(GeneratorInterface):
     """
     DjangoGenerator is responsible for generating Django executable code based on
@@ -39,6 +98,8 @@ class DjangoGenerator(GeneratorInterface):
         output_dir (str, optional): Directory where generated code will be saved. Defaults to None.
     """
 
+    regenerable = True
+
     def __init__(self, model: DomainModel, project_name: str, app_name: str,
                  gui_model: GUIModel = None, containerization: bool = False,
                  module: Module = None, output_dir: str = None):
@@ -51,11 +112,17 @@ class DjangoGenerator(GeneratorInterface):
         self.one_to_one = {}
         self.fkeys = {}
         self.many_to_many = {}
+        # Many-to-many association held by an association class -> the class with its field
+        self.through = {}
         # Jinja environment configuration
         templates_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
-        self.env = Environment(loader=FileSystemLoader(templates_path), trim_blocks=True,
-                               lstrip_blocks=True, extensions=['jinja2.ext.do'])
-        self.env.globals.update(normalize_code=normalize_method_code)
+        self.env = traced_environment(templates_path, trim_blocks=True,
+                                      lstrip_blocks=True, extensions=['jinja2.ext.do'])
+        self.env.globals.update(normalize_code=normalize_method_code, sort_by_timestamp=sort_by_timestamp,
+                                linked_rows=linked_rows, unused_name=unused_name)
+        self.env.globals.update(TEMPORAL_TYPES=TEMPORAL_TYPES, field_class=_field_class,
+                                temporal_literal=_temporal_literal, has_temporal_default=_has_temporal_default,
+                                signature_types=_signature_types)
         register_default_literals(self.env)
         # Register custom Jinja2 tests once for all methods
         self.env.tests['is_Button'] = self.is_button
@@ -63,6 +130,12 @@ class DjangoGenerator(GeneratorInterface):
         self.env.tests['is_ModelElement'] = self.is_model_element
         self.env.tests['is_primitive_data_type'] = self.is_primitive_data_type
         self.env.tests['is_enumeration'] = self.is_enumeration
+        self.env.tests['has_field_default'] = _has_field_default
+
+    def _linked_model(self) -> DomainModel:
+        """The model with the foreign keys of its association classes. The GUI model keeps referring to the classes of
+        ``self.model``: the templates find a class by its name."""
+        return with_association_class_links(self.model, keep_direct=True, key_fields=True)
 
     @property
     def gui_model(self) -> GUIModel:
@@ -110,6 +183,16 @@ class DjangoGenerator(GeneratorInterface):
         """Absolute path of the generated Django app directory."""
         return os.path.join(self._project_dir(), self.app_name)
 
+    def _write_rendered(self, file_path: str, rendered: str, *sources) -> None:
+        """Write a render (without its trace markers) and record what it was rendered from."""
+        base = self._base_dir()
+        self._write_traced(os.path.relpath(file_path, base), rendered, *sources, output_dir=base)
+
+    def _write_page(self, file_path: str, rendered: str, source: DataSourceElement, screen, template: str) -> None:
+        """Write the page of a class listed on a screen: it is generated from both."""
+        self._write_rendered(file_path, rendered, trace_source(source.dataSourceClass, f"{template}#class"),
+                             trace_source(screen, f"{template}#screen"))
+
     def _templates_dir(self) -> str:
         """Absolute path of the app templates directory (created on demand)."""
         path = os.path.join(self._app_dir(), "templates")
@@ -141,7 +224,58 @@ class DjangoGenerator(GeneratorInterface):
         """Check if the given value is an instance of Enumeration class."""
         return isinstance(value, Enumeration)
 
+    def _settings_path(self) -> str:
+        return f"{self.project_name}/{self.project_name}/settings.py"
+
+    def _keep_generated_values(self, previous: dict[str, bytes], generated: dict[str, bytes]) -> dict[str, bytes]:
+        """``startproject`` draws a new ``SECRET_KEY`` each run; rotating it would log every user out.
+
+        Once a record exists this carries over its placeholder, so the merge leaves the file's own line alone.
+        """
+        settings = self._settings_path()
+        key = _SECRET_KEY_LINE.search(previous[settings]) if settings in previous else None
+        if not key or settings not in generated:
+            return generated
+        return {**generated, settings: _SECRET_KEY_LINE.sub(lambda _: key.group(0), generated[settings], count=1)}
+
+    def _without_secrets(self, files: dict[str, bytes]) -> dict[str, bytes]:
+        settings = self._settings_path()
+        if settings not in files:
+            return files
+        return {**files, settings: _SECRET_KEY_LINE.sub(lambda _: _RECORDED_SECRET_KEY, files[settings], count=1)}
+
     ## DjangoGeneratorModelsFile:
+    @staticmethod
+    def get_external_id_keys(model: DomainModel, fkeys: dict, one_to_one: dict) -> dict:
+        """Class name -> (fields of its external-id key, see ``external_id_key``; the
+        ``UniqueConstraint`` name when there are two or more fields, else ``None``).
+
+        A key field may be a foreign key or one-to-one field the class holds.
+        """
+        keys, used_names = {}, set()
+        for cls in sorted(model.get_classes(), key=lambda c: c.name):
+            fk_ends = {end.name for end in cls.association_ends()
+                       if (fkeys.get(end.owner.name) == cls.name and end.multiplicity.max <= 1)
+                       or one_to_one.get(end.owner.name) == cls.name}
+            fields = [member.name for member in external_id_key(cls, fk_ends)]
+            name = constraint_name(cls.name, "_".join(fields), used_names, prefix="uq") if len(fields) > 1 else None
+            keys[cls.name] = (fields, name)
+        return keys
+
+    @staticmethod
+    def get_link_keys(model: DomainModel, external_id_keys: dict) -> dict:
+        """Class name -> the ``(fields, UniqueConstraint name)`` that allow one link between two objects.
+
+        A foreign key of an object that has one link at most is unique by itself, which covers the pair.
+        """
+        keys, used_names = {}, {name for _, name in external_id_keys.values() if name}
+        for cls in sorted(model.get_classes(), key=lambda c: c.name):
+            links = class_links(cls)
+            fields = [[link.role.name] for link in links if link.is_unique] or [[link.role.name for link in links]]
+            keys[cls.name] = [(key, constraint_name(cls.name, "_".join(key), used_names, prefix="uq"))
+                              for key in fields if links]
+        return keys
+
     def generate_models(self):
 
         """
@@ -154,8 +288,15 @@ class DjangoGenerator(GeneratorInterface):
         Returns:
             None, but stores the generated code as a file named models.py.
         """
-        for association in self.model.associations:
+        model = self._linked_model()
+        link_classes = {cls.association: cls for cls in model.get_classes() if isinstance(cls, AssociationClass)}
+        for association in model.associations:
             ends = sorted(association.ends, key=lambda e: e.name)  # stable side choice
+            many_to_many = self.many_to_many
+            if association in link_classes:  # the foreign keys of the association class hold these links
+                if any(end.multiplicity.max == 1 for end in ends):
+                    continue
+                many_to_many = self.through
 
             # One-to-one
             if ends[0].multiplicity.max == 1 and ends[1].multiplicity.max == 1:
@@ -178,29 +319,43 @@ class DjangoGenerator(GeneratorInterface):
             # Many to many
             elif ends[0].multiplicity.max > 1 and ends[1].multiplicity.max > 1:
                 if ends[1].is_navigable and not ends[0].is_navigable:
-                    self.many_to_many[association.name] = ends[0].type.name
+                    many_to_many[association.name] = ends[0].type.name
                 elif not ends[1].is_navigable and ends[0].is_navigable:
-                    self.many_to_many[association.name] = ends[1].type.name
+                    many_to_many[association.name] = ends[1].type.name
                 elif ends[0].multiplicity.min >= 1:
-                    self.many_to_many[association.name] = ends[1].type.name
+                    many_to_many[association.name] = ends[1].type.name
                 else:
-                    self.many_to_many[association.name] = ends[0].type.name
+                    many_to_many[association.name] = ends[0].type.name
+
+        for cls in model.classes_sorted_by_inheritance():
+            for attribute in sort_by_timestamp(cls.attributes):
+                if has_default(attribute) and not _has_field_default(attribute):
+                    logger.warning("%s.%s holds several values and its Django field one: its default is left out.",
+                                   cls.name, attribute.name)
 
         file_path = os.path.join(self._app_dir(), "models.py")
         template = self.env.get_template('models.py.j2')
 
         # Build constraints map for OCL validation (reuses the same OCL parser
         # as PydanticGenerator; see ocl_utils.py for the extraction logic).
-        constraints_map = build_constraints_map(self.model)
+        constraints_map = build_constraints_map(model)
+        # Every class has a table of its own (multi-table inheritance).
+        unique_fields = {}
+        for _, attribute in get_unique_invariants(model, list(model.get_classes())):
+            unique_fields.setdefault(attribute.owner.name, set()).add(attribute.name)
 
-        with open(file_path, mode="w", encoding="utf-8") as f:
-            generated_code = template.render(model=self.model,
-                                            sort_by_timestamp=sort_by_timestamp,
-                                            one_to_one = self.one_to_one,
-                                            many_to_many = self.many_to_many,
-                                            fkeys = self.fkeys,
-                                            constraints_map = constraints_map)
-            f.write(generated_code)
+        external_id_keys = self.get_external_id_keys(model, self.fkeys, self.one_to_one)
+        generated_code = template.render(model=model,
+                                         through=self.through,
+                                         link_keys=self.get_link_keys(model, external_id_keys),
+                                         sort_by_timestamp=sort_by_timestamp,
+                                         one_to_one = self.one_to_one,
+                                         many_to_many = self.many_to_many,
+                                         fkeys = self.fkeys,
+                                         constraints_map = constraints_map,
+                                         unique_fields=unique_fields,
+                                         external_id_keys=external_id_keys)
+        self._write_rendered(file_path, generated_code)
 
     ## DjangoGeneratorURLsFile:
     def generate_urls(self):
@@ -221,7 +376,7 @@ class DjangoGenerator(GeneratorInterface):
 
         if self.module is None:
             # User did not specify a module, so select the first module from the set of modules
-            self.module = next(iter(self.gui_model.modules))
+            self.module = sort_by_timestamp(self.gui_model.modules)[0]
 
         screens = sort_by_timestamp(self.module.screens)
 
@@ -237,14 +392,13 @@ class DjangoGenerator(GeneratorInterface):
         else:
             logger.warning("No main page found.")
 
-        with open(file_path, mode="w", encoding="utf-8") as f:
-            generated_code = template.render(
-                app=self.gui_model,
-                screens=screens,
-                screen=main_page,
-                model=self.model,
-            )
-            f.write(generated_code)
+        generated_code = template.render(
+            app=self.gui_model,
+            screens=screens,
+            screen=main_page,
+            model=self.model,
+        )
+        self._write_rendered(file_path, generated_code)
 
 
     ## DjangoGeneratorFormsFile:
@@ -265,7 +419,7 @@ class DjangoGenerator(GeneratorInterface):
         template = self.env.get_template('forms.py.j2')
         if self.module is None:
             # User did not specify a module, so select the first module from the set of modules
-            self.module = next(iter(self.gui_model.modules))
+            self.module = sort_by_timestamp(self.gui_model.modules)[0]
 
         screens = sort_by_timestamp(self.module.screens)
 
@@ -283,19 +437,19 @@ class DjangoGenerator(GeneratorInterface):
             logger.warning("No main page found.")
             screens = list(screens)  # Convert set to list
 
-        with open(file_path, mode="w", encoding="utf-8") as f:
-            generated_code = template.render(
-                app=self.gui_model,
-                sort_by_timestamp=sort_by_timestamp,
-                screens=screens,
-                screen=main_page,
-                model=self.model,
-                associations=self.model.associations,
-                one_to_one = one_to_one,
-                many_to_many = many_to_many,
-                fkeys = fkeys
-            )
-            f.write(generated_code)
+        model = self._linked_model()
+        generated_code = template.render(
+            app=self.gui_model,
+            sort_by_timestamp=sort_by_timestamp,
+            screens=screens,
+            screen=main_page,
+            model=model,
+            associations=model.associations,
+            one_to_one = one_to_one,
+            many_to_many = many_to_many,
+            fkeys = fkeys
+        )
+        self._write_rendered(file_path, generated_code)
 
 
     ##  views Generator:
@@ -315,7 +469,7 @@ class DjangoGenerator(GeneratorInterface):
         template = self.env.get_template('views.py.j2')
         if self.module is None:
             # User did not specify a module, so select the first module from the set of modules
-            self.module = next(iter(self.gui_model.modules))
+            self.module = sort_by_timestamp(self.gui_model.modules)[0]
 
         screens = sort_by_timestamp(self.module.screens)
 
@@ -332,16 +486,15 @@ class DjangoGenerator(GeneratorInterface):
             logger.warning("No main page found.")
             screens = list(screens)  # Convert set to list
 
-        with open(file_path, mode="w", encoding="utf-8") as f:
-            generated_code = template.render(
-                app=self.gui_model,
-                screens=screens,
-                screen=main_page,
-                BUMLClasses=self.model.get_classes(),
-                model=self.model,
-                associations=self.model.associations
-            )
-            f.write(generated_code)
+        generated_code = template.render(
+            app=self.gui_model,
+            screens=screens,
+            screen=main_page,
+            BUMLClasses=self.model.get_classes(),
+            model=self.model,
+            associations=self.model.associations
+        )
+        self._write_rendered(file_path, generated_code)
 
 
   ##  Home Page Template Generator:
@@ -361,7 +514,7 @@ class DjangoGenerator(GeneratorInterface):
         template = self.env.get_template('home_page.py.j2')
         if self.module is None:
             # User did not specify a module, so select the first module from the set of modules
-            self.module = next(iter(self.gui_model.modules))
+            self.module = sort_by_timestamp(self.gui_model.modules)[0]
 
         screens = sort_by_timestamp(self.module.screens)
 
@@ -378,13 +531,12 @@ class DjangoGenerator(GeneratorInterface):
             logger.warning("Main page not found in the screens list.")
             screens = list(screens)  # Convert set to list
 
-        with open(file_path, mode="w", encoding="utf-8") as f:
-            generated_code = template.render(
-                app=self.gui_model,
-                screens=screens,
-                screen=main_page,
-            )
-            f.write(generated_code)
+        generated_code = template.render(
+            app=self.gui_model,
+            screens=screens,
+            screen=main_page,
+        )
+        self._write_rendered(file_path, generated_code, trace_source(main_page, "home_page.py.j2#screen"))
 
     ## base Pages Template Generator:
     def generate_base_pages(self):
@@ -400,17 +552,17 @@ class DjangoGenerator(GeneratorInterface):
 
         # Select the first module if none was specified
         if self.module is None:
-            self.module = next(iter(self.gui_model.modules))
+            self.module = sort_by_timestamp(self.gui_model.modules)[0]
 
         screens = self.module.screens
 
         # Generate HTML files for each screen in screens
-        for module in self.gui_model.modules:
-            for screen in module.screens:
+        for module in sort_by_timestamp(self.gui_model.modules):
+            for screen in sort_by_timestamp(module.screens):
             # Loop through view elements to find `source_name`
-                for component in screen.view_elements:
+                for component in sort_by_timestamp(screen.view_elements):
                     if self.is_list(component):  # Ensure it's a List component
-                        for source in component.list_sources:
+                        for source in sort_by_timestamp(component.list_sources):
                             if self.is_model_element(source):
                                 # Format the file name based on `source.dataSourceClass.name`
                                 source_name = source.dataSourceClass.name
@@ -426,8 +578,7 @@ class DjangoGenerator(GeneratorInterface):
 
 
                                 # Write to the HTML file
-                                with open(file_path, mode="w", encoding="utf-8") as f:
-                                    f.write(rendered_html)
+                                self._write_page(file_path, rendered_html, source, screen, "basePageFile.py.j2")
 
 
     # List Pages Template Generator
@@ -443,17 +594,18 @@ class DjangoGenerator(GeneratorInterface):
 
         # Select the first module if none was specified
         if self.module is None:
-            self.module = next(iter(self.gui_model.modules))
+            self.module = sort_by_timestamp(self.gui_model.modules)[0]
 
         screens = self.module.screens
+        model = self._linked_model()
 
         # Generate HTML files for each screen in screens
-        for module in self.gui_model.modules:
-            for screen in module.screens:
+        for module in sort_by_timestamp(self.gui_model.modules):
+            for screen in sort_by_timestamp(module.screens):
                 # Loop through view elements to find `source_name`
-                for component in screen.view_elements:
+                for component in sort_by_timestamp(screen.view_elements):
                     if self.is_list(component):  # Ensure it's a List component
-                        for source in component.list_sources:
+                        for source in sort_by_timestamp(component.list_sources):
                             if self.is_model_element(source):
                                 # Format the file name based on `source.dataSourceClass.name`
                                 source_name = source.dataSourceClass.name
@@ -464,7 +616,7 @@ class DjangoGenerator(GeneratorInterface):
                                 rendered_html = template.render(
                                     app=self.gui_model,
                                     sort_by_timestamp=sort_by_timestamp,
-                                    model=self.model,
+                                    model=model,
                                     screens=screens,
                                     screen=screen,
                                     source_name=source_name,
@@ -474,8 +626,7 @@ class DjangoGenerator(GeneratorInterface):
                                 )
 
                                 # Write to the HTML file
-                                with open(file_path, mode="w", encoding="utf-8") as f:
-                                    f.write(rendered_html)
+                                self._write_page(file_path, rendered_html, source, screen, "list_page.py.j2")
 
 
     ## Form Pages Template Generator:
@@ -493,17 +644,18 @@ class DjangoGenerator(GeneratorInterface):
 
         # Select the first module if none was specified
         if self.module is None:
-            self.module = next(iter(self.gui_model.modules))
+            self.module = sort_by_timestamp(self.gui_model.modules)[0]
 
         screens = self.module.screens
+        model = self._linked_model()
 
         # Generate HTML files for each screen in screens
-        for module in self.gui_model.modules:
-            for screen in module.screens:
+        for module in sort_by_timestamp(self.gui_model.modules):
+            for screen in sort_by_timestamp(module.screens):
                 # Loop through view elements to find `source_name`
-                for component in screen.view_elements:
+                for component in sort_by_timestamp(screen.view_elements):
                     if self.is_list(component):  # Ensure it's a List component
-                        for source in component.list_sources:
+                        for source in sort_by_timestamp(component.list_sources):
                             if self.is_model_element(source):
                                 # Format the file name based on `source.dataSourceClass.name`
                                 source_name = source.dataSourceClass.name
@@ -514,7 +666,7 @@ class DjangoGenerator(GeneratorInterface):
                                 rendered_html = template.render(
                                     app=self.gui_model,
                                     sort_by_timestamp=sort_by_timestamp,
-                                    model=self.model,
+                                    model=model,
                                     screens=screens,
                                     screen=screen,
                                     source_name=source_name,
@@ -524,8 +676,7 @@ class DjangoGenerator(GeneratorInterface):
                                 )
 
                                 # Write to the HTML file
-                                with open(file_path, mode="w", encoding="utf-8") as f:
-                                    f.write(rendered_html)
+                                self._write_page(file_path, rendered_html, source, screen, "form_page.py.j2")
 
 
     ## project urls file Generator:
@@ -546,19 +697,17 @@ class DjangoGenerator(GeneratorInterface):
         file_path = os.path.join(project_pkg_dir, "urls.py")
         template = self.env.get_template('project_urls.py.j2')
 
-        with open(file_path, mode="w", encoding="utf-8") as f:
-            generated_code = template.render(app=self.app_name)
-            f.write(generated_code)
+        generated_code = template.render(app=self.app_name)
+        self._write_rendered(file_path, generated_code)
 
     def create_file_from_template(self, template_name, output_name):
         """Create a file from a Jinja2 template."""
         template = self.env.get_template(template_name)
         file_path = os.path.join(self._project_dir(), output_name)
-        with open(file_path, mode="w", newline='\n', encoding='utf-8') as f:
-            f.write(template.render(app_name=self.app_name,
-                                    project_name=self.project_name,
-                                    model=self.model,
-                                    sort=sort_by_timestamp))
+        self._write_rendered(file_path, template.render(app_name=self.app_name,
+                                                        project_name=self.project_name,
+                                                        model=self.model,
+                                                        sort=sort_by_timestamp))
 
     def update_settings(self):
         """Update the configuration in settings.py."""
@@ -669,6 +818,7 @@ JAZZMIN_SETTINGS = {{
 
     def generate(self, *args):
         """Generates the Django project, app, and necessary configurations."""
+        require_valid_identifiers(self.model)
 
         try:
             # Step 1: Initialize Django project and app. Everything is anchored
@@ -700,14 +850,26 @@ JAZZMIN_SETTINGS = {{
                     )
                 shutil.rmtree(project_dir)
 
-            # startapp imports the new settings module; keep its .pyc files
-            # out of the generated tree.
-            subprocess_env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}
-            subprocess.run(['django-admin', 'startproject', self.project_name],
-                           cwd=base_dir, check=True, env=subprocess_env)
+            # The children get an allowlisted environment, never the server's
+            # secrets (provider keys, OAuth secrets). It also sets
+            # PYTHONDONTWRITEBYTECODE: startapp imports the new settings
+            # module; keep its .pyc files out of the generated tree.
+            subprocess_env = safe_subprocess_env()
+            # `python -m django` is django-admin run by this interpreter, so it
+            # works when the environment's scripts directory is not on PATH. -P keeps
+            # the output folder off sys.path, so a "django" package in it is not run.
+            if importlib.util.find_spec('django') is None:
+                raise RuntimeError(
+                    'The Django generator needs Django: pip install "besser[django]"'
+                )
+            from besser.generators.settings import subprocess_timeout  # pydantic-settings is slow to load
+
+            subprocess.run([sys.executable, '-P', '-m', 'django', 'startproject', self.project_name],
+                           cwd=base_dir, check=True, env=subprocess_env,
+                           timeout=subprocess_timeout())
             subprocess.run([sys.executable, 'manage.py', 'startapp',
                                 self.app_name], cwd=project_dir, check=True,
-                           env=subprocess_env)
+                           env=subprocess_env, timeout=subprocess_timeout())
 
             # Step 2: Update settings.py
             self.update_settings()

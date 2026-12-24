@@ -48,7 +48,7 @@ automatically:
     from besser.BUML.metamodel.nn import NN
 
     classifier = NN(name="ImageClassifier")
-    predict = Method(name="predict", parameters={Parameter(name="image", type=StringType)},
+    predict = Method(name="predict", parameters=[Parameter(name="image", type=StringType)],
                      type=StringType, neural_network=classifier)
     assert predict.implementation_type == MethodImplementationType.NEURAL_NETWORK
 
@@ -56,6 +56,94 @@ In the web modeling editor, choose the implementation type in the method's popup
 the linked diagram from the project (the NN option lists the project's NN diagrams).
 The :doc:`Backend <../../generators/backend>` and :doc:`Web App <../../generators/full_web_app>`
 generators turn NN-implemented methods into endpoints that run the network.
+
+.. _buml-property-value-range:
+
+Attribute Value Ranges
+----------------------
+
+An ``int`` or ``float`` attribute can declare the values it accepts with the optional
+``min_value`` and ``max_value`` of its ``Property``. Both are inclusive and default to ``None``
+(unbounded), and either can be set alone. A range such as *age in [0..130]* is then part of the
+attribute instead of a separate OCL invariant.
+
+The setters fail fast with a ``ValueError`` when:
+
+- a bound is not a finite number (``bool`` is rejected too);
+- the attribute's type is not ``int`` or ``float`` (string, boolean, date, enumeration, class...);
+- the attribute is ``int`` and a bound is fractional (``1.5``); a whole float such as ``130.0``
+  is stored as ``130``;
+- ``min_value`` is greater than ``max_value``.
+
+Changing the type of an attribute that has a range re-checks the bounds against the new type,
+so ``age.type = StringType`` raises while ``age`` has a bound; clear the bounds first.
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.structural import (
+        Class, DomainModel, FloatType, IntegerType, Property,
+    )
+
+    age = Property(name="age", type=IntegerType, min_value=0, max_value=130)
+    price = Property(name="price", type=FloatType, min_value=0.0)   # lower bound only
+    person = Class(name="Person", attributes={age, price})
+    model = DomainModel(name="Shop", types={person})
+
+    age.value_range_constraint().expression
+    # 'context Person inv Person_age_range: self.age >= 0 and self.age <= 130'
+    [c.name for c in model.value_range_constraints()]
+    # ['Person_age_range', 'Person_price_range']
+
+``Property.value_range_constraint()`` returns the OCL invariant equivalent to the range (one side
+when one bound is set, ``None`` without a range), and ``DomainModel.value_range_constraints()``
+returns those invariants for every attribute with a range. They are derived from the attributes
+and are not stored in ``DomainModel.constraints``.
+
+A range is enforced on a stored, single-valued attribute only: a derived attribute or one with a
+multiplicity above 1 keeps its bounds but has no invariant (``value_range_constraint()`` returns
+``None``), so no generator checks it. A ``default_value`` outside the enforced range (a number, or
+the text of one, as the editor stores it) is reported by ``DomainModel.validate()`` as a warning.
+When the editor backend validates an object diagram, a slot outside its attribute's range is
+reported like a broken invariant. The values are compared as numbers and nothing is evaluated, so
+this does not depend on ``BESSER_ENABLE_OCL_EVALUATION``; ``besser validate --ocl`` does the same
+(see :ref:`OCL constraints <cli-ocl>`).
+
+In the web modeling editor's class diagram JSON, the bounds are the optional ``minValue`` and
+``maxValue`` of a ``ClassAttribute``; they are written only when set, and a bound the metamodel
+rejects makes the conversion fail with a message naming the class and the attribute.
+
+.. _buml-property-max-length:
+
+Attribute Maximum Length
+------------------------
+
+A ``str`` attribute can declare the most characters it accepts with the optional ``max_length``
+of its ``Property`` (``None`` by default: any length). The generators turn it into ``VARCHAR(n)``
+or the equivalent limit of their target.
+
+The setter fails fast with a ``ValueError`` when:
+
+- the length is not a whole number (``bool`` and ``50.0`` are rejected);
+- the length is below ``1``;
+- the attribute's type is not ``str`` (``int``, ``bool``, date, enumeration, class...).
+
+Changing the type of an attribute that has a length re-checks it against the new type, so
+``name.type = IntegerType`` raises while ``name`` has a length; clear the length first.
+``DomainModel.validate()`` warns about a ``str`` default value longer than its ``max_length``.
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
+
+    code = Property(name="code", type=StringType, max_length=10)
+    name = Property(name="name", type=StringType, max_length=50)
+    note = Property(name="note", type=StringType)   # no length: plain str
+    item = Class(name="Item", attributes={code, name, note})
+
+In the web modeling editor's class diagram JSON, the length is the optional ``maxLength`` of a
+``ClassAttribute``; it is written only when set, and a length that is not a whole number of at
+least 1, or that sits on a non-``str`` attribute, makes the conversion fail with a message naming
+the class and the attribute.
 
 Association Navigability
 ------------------------
@@ -99,6 +187,44 @@ In the web modeling editor, every plain association is drawn as an *Association*
 a *Navigable* toggle; compositions and aggregations carry the same per-end toggle. Diagrams saved with the
 former *Unidirectional* association type are loaded as an *Association* whose source end is not navigable.
 
+Editing a class
+---------------
+
+Use ``add_attribute()``, ``add_method()`` and ``add_parameter()`` to add individual
+members. These methods check names and set the member's owner. Mutating the
+underlying set or list directly bypasses those checks.
+
+Adding an existing attribute, method, or parameter to a new owner moves it
+from the previous owner. Assigning a complete collection follows the same
+rule. Create separate objects when two classes need a method with the same
+signature. A rejected transfer leaves the previous owner unchanged.
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.structural import Class, IntegerType, Property, StringType
+
+    book = Class("Book")
+    book.add_attribute(Property("book_id", IntegerType, is_id=True))
+    title = Property("title", StringType)
+    book.add_attribute(title)
+    assert title.owner is book
+
+    subtitle = Property("subtitle", StringType)
+    subtitle.multiplicity.min = 0
+    book.add_attribute(subtitle)
+    assert subtitle.is_optional and not title.is_optional
+
+Assign a complete collection, such as ``book.attributes = {title, subtitle}``,
+to replace the existing members. A second identifier or a duplicate attribute
+name raises ``ValueError`` before the class takes ownership of the new attributes.
+
+When changing a generalization's parent or child, assign ``general`` or ``specific``.
+If the proposed change would introduce conflicting association roles, BESSER
+raises ``ValueError`` and keeps the original relationship.
+
+The same holds for the class an association end refers to: ``author_end.type = person`` moves the
+association from the old class to ``person``.
+
 Validation
 ----------
 
@@ -107,16 +233,147 @@ The structural metamodel performs validation at multiple levels:
 - **Construction validation**: ``NamedElement.name`` setters reject ``None``, empty, or
   whitespace-only names and warn when the name is a Python keyword.
 - **Attribute shadowing**: ``DomainModel.validate()`` checks that subclass attributes do not
-  shadow inherited attributes from parent classes. A warning is raised if a subclass defines
-  an attribute with the same name as one already present in a superclass.
+  shadow inherited attributes from parent classes. An error is reported if a subclass defines
+  an attribute with the same name as one already present in a superclass. A class that inherits
+  attributes of the same name from two parents gets a warning. An attribute of a common ancestor
+  counts once.
+- **Rules checked at construction**: a duplicate name, a second identifier or a wrong multiplicity is
+  refused when the element is added. ``DomainModel.validate()`` checks them again, for elements renamed
+  or changed later.
+- **Method names**: ``DomainModel.validate()`` reports an error for a class that defines a method with
+  the name of one of its attributes (inherited ones included) or association ends, and a warning when
+  the method or the association end is inherited. Overriding a method is allowed.
 - **Association navigability**: ``DomainModel.validate()`` reports binary associations with no
   navigable end, and compositions whose part end is not navigable (see
   `Association Navigability`_).
+- **Placeholders**: a class or an enumeration literal named ``"..."`` is kept in the model but
+  ignored by ``DomainModel.validate()`` and by the code generators (see `Placeholders`_).
 
 .. code-block:: python
 
-    result = domain_model.validate()
-    # result contains errors and warnings about the model structure
+    result = domain_model.validate(raise_exception=False)
+    for error in result["errors"]:
+        print(error)
+
+Placeholders
+~~~~~~~~~~~~
+
+The web editor names a class or an enumeration literal ``"..."`` to show that the diagram hides elements,
+for instance the subclasses of a specialization tree. ``PLACEHOLDER_NAME`` is that name and
+``NamedElement.is_placeholder`` tells whether an element carries it. Several classes can share the name,
+one per hidden part of the diagram.
+
+A placeholder stays in the model, so the diagram converts back unchanged. Validation and the code
+generators do not see it: ``DomainModel.without_placeholders()`` returns the model itself when it has none,
+and otherwise a copy without the ``"..."`` classes (and the generalizations and associations that reach
+them) and without the ``"..."`` literals. The model it is called on is not modified.
+
+.. code-block:: python
+
+    kind = Enumeration(name="Kind", literals={EnumerationLiteral(name="WILD"), EnumerationLiteral(name="...")})
+    model = DomainModel(name="Zoo", types={Class(name="Animal"), Class(name="..."), Class(name="..."), kind})
+
+    model.validate()                     # no error: "..." is not checked
+    visible = model.without_placeholders()
+    [c.name for c in visible.get_classes()]   # ['Animal']
+    [l.name for l in visible.get_type_by_name("Kind").literals]   # ['WILD']
+
+An enumeration whose only literal is ``"..."`` has no literals left and gets the *Empty enumeration* warning.
+
+.. _structural-design-checks:
+
+Design checks
+~~~~~~~~~~~~~
+
+``DomainModel.validate()`` also reports design mistakes that pass construction but
+break, or degrade, the generated code. An **error** is a defect for every code
+generator; a **warning** is legal UML that breaks a specific family of generators,
+named in the message. The web editor's *Validate* shows both, and the Spec-Driven
+Agent turns the fatal ones into blockers (see :ref:`spec-driven-model-contract`).
+Each message says what is wrong, why it breaks generation, and how to fix it.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 10 60
+
+   * - Check
+     - Severity
+     - Example message (abridged)
+   * - Name that is not an identifier
+     - error
+     - Attribute '2nd_name' of class 'Item' is not a valid identifier: generated code uses the
+       name as written, so it will not parse.
+   * - Attribute typed by a type outside the model
+     - error
+     - Attribute 'color' of class 'Car' has type 'Color', which is not in the domain model.
+   * - Inherited attributes with one name
+     - warning
+     - Inherited attributes share a name: class 'StaffCustomer' inherits more than one attribute
+       named 'email', from 'Customer' and 'Employee'. The generated Python, Java, SQLAlchemy and
+       Django code does not work with both.
+   * - Inherited method and attribute or association end with one name
+     - warning
+     - Inherited member name clash: class 'OnlineOrder' has an attribute or association end
+       'total' with the name of a method it inherits from 'Order'.
+   * - Mandatory creation cycle
+     - warning
+     - Mandatory creation cycle: Brand -> BrandURL -> Brand. … Relax one of the association
+       ends in the cycle to an optional multiplicity (0..1 or 0..*). Reported when no class of the
+       cycle can be created first with every link it requires: two ``1..*`` ends of one many-to-many, a
+       class that requires another object of its own, or several associations that close a circle (where
+       one of them is a one-to-one, the generated API may store an object without that link). A
+       one-to-many or a one-to-one required on both ends is no cycle by itself: one object is created
+       first, the other names it.
+   * - Attribute and association end with one name
+     - warning
+     - Attribute and association end share a name: class 'Book' has an attribute and an
+       association end both named 'author'.
+   * - Python keyword name
+     - warning
+     - Python keyword name: Attribute 'from' of class 'Item' is the Python keyword 'from'.
+   * - Class names that differ only in case
+     - warning
+     - Class names differ only in case: 'Order', 'order'. … map to the same table 'order'.
+   * - Attribute names that differ only in case
+     - warning
+     - Attribute names differ only in case: 'Name', 'name' in class 'Person'.
+   * - Join table name clash
+     - warning
+     - Join table name clash: class 'Enrollment' and many-to-many association 'Enrollment'
+       map to the same table 'enrollment'. … The generated join table is called
+       ``enrollment_`` instead.
+   * - Foreign key column clash
+     - warning
+     - Foreign key column clash: attribute 'author_id' of class 'Book' has the name of the
+       foreign key generated for association end 'author'.
+   * - ``id`` attributes
+     - warning
+     - Subclass declares 'id': … / Attribute 'id' is not the identifier: …
+   * - Empty enumeration
+     - warning
+     - Empty enumeration: 'Status' has no literals.
+   * - Class-typed attribute
+     - warning
+     - Class-typed attribute: attribute 'writer' of class 'Book' has the class 'Author' as its
+       type. … Replace the attribute with an association.
+   * - Isolated class
+     - warning
+     - Isolated class: 'Empty' has no attributes, methods, associations or generalizations.
+   * - Abstract class without concrete subclass
+     - warning
+     - Abstract class without concrete subclass: 'Shape' is abstract and no concrete class
+       specializes it.
+   * - Part with several mandatory owners
+     - warning
+     - Part with several mandatory owners: class 'Line' is a mandatory part of 'Invoice' and
+       'Order'.
+   * - Part with several wholes
+     - warning
+     - Part with several wholes: in composition 'order_lines', each 'Order' is a part of many
+       'OrderLine'. … If the diamond is at the wrong end, move it to 'Order'.
+   * - Duplicate associations
+     - warning
+     - Classes 'Book' and 'Author' are connected by 2 associations.
 
 
 Supported notations

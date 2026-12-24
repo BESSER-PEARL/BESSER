@@ -235,6 +235,26 @@ def test_mutation_inventory_marks_unknowns_and_budget_omissions_without_executin
     assert len(clipped) <= 700 and "TRUNCATED" in clipped and "UNVERIFIED" in clipped
 
 
+def test_mutation_inventory_resolves_nested_routers(tmp_path):
+    # The include_router chain is resolved through routers, not only from the app.
+    d = _mk(tmp_path, {
+        "backend/main.py": (
+            "app = FastAPI()\n"
+            "class Item(Base):\n    __tablename__ = 'item'\n"
+            "class Owner(Base):\n    __tablename__ = 'owner'\n"
+            "Item.owners = relationship('Owner')\n"
+            "api = APIRouter(prefix='/api')\n"
+            "items = APIRouter(prefix='/item')\n"
+            "@items.delete('/{id}/')\ndef delete_item(id: int):\n    return Item()\n"
+            "api.include_router(items, prefix='/v1')\n"
+            "app.include_router(api)\n"
+        ),
+    })
+    manifest = build_mutation_manifest(d)
+    assert "DELETE /api/v1/item/{id}/" in manifest
+    assert "UNKNOWN mount" not in manifest and "unresolved router mount" not in manifest
+
+
 def test_mutation_observations_use_executed_paths_body_shapes_and_freshness_not_scenario_names(tmp_path):
     d = _mk(tmp_path, {
         "backend/main.py": (
@@ -286,3 +306,26 @@ def test_mutation_observations_use_executed_paths_body_shapes_and_freshness_not_
     assert "NOT invariant coverage" in manifest and "not a requirement to test every route" in manifest
     unknown = build_mutation_manifest(d, scenario_records=records[:1])
     assert "unknown-revision" in unknown and "current supplied JSON=NONE observed" in unknown
+
+
+def test_mutation_observations_read_the_fields_of_a_form_or_file_write(tmp_path):
+    # A form or multipart write sent fields: it is not a write that sent no body.
+    d = _mk(tmp_path, {
+        "backend/main.py": (
+            "app = FastAPI()\n"
+            "class Document(Base):\n    __tablename__ = 'document'\n"
+            "class Owner(Base):\n    __tablename__ = 'owner'\n"
+            "Document.owner = relationship('Owner')\n"
+            "@app.post('/documents/')\ndef upload_document(title: str = Form(...)):\n    return Document()\n"
+        ),
+    })
+    records = [{"scenario_id": "upload", "revision": "now",
+                "scenario": {"backend": "backend", "requests": [{
+                    "method": "POST", "path": "/documents/", "form": {"title": "Notes"},
+                    "files": {"upload": {"filename": "a.txt", "content": "hello"}}}]},
+                "report": {"boot": "ok", "status": "passed", "responses": [
+                    {"index": 0, "method": "POST", "path": "/documents/", "status": 201, "json": {"id": 1}}]}}]
+    manifest = build_mutation_manifest(d, scenario_records=records, current_revision="now")
+    post = next(line for line in manifest.splitlines() if "POST /documents/: requests=" in line)
+    assert '"title"=string:nonempty' in post and '"upload"=' in post
+    assert "no JSON" not in post

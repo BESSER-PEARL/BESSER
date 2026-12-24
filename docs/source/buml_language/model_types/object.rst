@@ -44,20 +44,38 @@ Python Code Example
 
 The following example shows how to create object instances from a structural model:
 
+.. literalinclude:: ../../../../examples/documentation/object_model.py
+   :language: python
+
+For objects linked to each other, see the :doc:`../../examples/object_example`.
+
+Linking objects
+---------------
+
+Set an association end to link objects, on either of the two: ``book.author = ana`` is also in ``ana.books``.
+
 .. code-block:: python
 
-    from besser.BUML.metamodel.object import *
-    from besser.BUML.metamodel.structural import DomainModel, Class, Property, StringType
+    ana.books = {emma, persuasion}   # an object, or a set of objects
+    ana.books = {persuasion}         # replaces the set: emma has no author any more
+    persuasion.author = jane         # moves the book: it leaves ana.books
+    jane.books = None                # or set(): no books
+    ana.add_link(emma, "books")      # keeps every other link
 
-    # Assuming a Person class with name attribute
-    person_class = Class(name="Person", attributes={Property(name="name", type=StringType)})
+The end then has these objects and no others, and a link that goes is taken from both objects. An object whose end holds
+one object moves when it is linked to another. ``add_link`` never takes a link away, so it can also build a model that
+breaks a multiplicity, which ``validate()`` then reports. Reading an end without objects raises ``AttributeError``.
+``with removed_links() as removed:`` lists the links that go while its body runs.
 
-    # Create an instance
-    john = Object(name="john", classifier=person_class)
-    john_name = DataValue(classifier=person_class, attribute=name_attr, value="John")
-    john.add_slot(AttributeLink(attribute=name_attr, value=john_name))
+.. versionchanged:: 9.1.0
+   The old link stayed on the other object, and ``None`` was refused. ``add_link`` and ``removed_links`` are new.
 
-    object_model = ObjectModel(name="TestInstances", instances={john})
+Validation
+----------
+
+``ObjectModel.validate()`` compares the objects with their classes. It reports two objects with
+one name, an object of an abstract class, a value for an attribute the class does not have, an
+unknown enumeration literal, and links that break the ends or multiplicities of their association.
 
 Supported Notations (additional)
 ---------------------------------

@@ -1,6 +1,8 @@
 """Parse a WME-authored Governance DSL snippet during Docker Compose generation."""
 import io
 import logging
+import re
+from decimal import Decimal
 
 from besser.utilities.web_modeling_editor.backend.services.exceptions import (
     ConfigurationError,
@@ -116,6 +118,33 @@ def _summarize_policy(policy) -> dict:
     }
 
 
+def _candidate_policy(policy, text):
+    from governancedsl.metamodel import Agent, Human, MinimumParticipant, StringList
+
+    if not isinstance(policy.decision_type, StringList) or type(policy).__name__ not in _VOTING_POLICY_TYPES:
+        return None
+    minimums = [c.min_participants for c in policy.conditions if isinstance(c, MinimumParticipant)]
+    if not minimums or not all(isinstance(p, (Agent, Human)) for p in policy.participants):
+        return None
+
+    participants = {}
+    declarations = dict(re.findall(r"\(Agent\)\s+(\w+)\s*\{([^}]*)\}", text))
+    for person in sorted(policy.participants, key=lambda p: p.name):
+        if isinstance(person, Agent):
+            fields = declarations.get(person.name, "")
+            # Normalize missing attributes to the defaults used by the policy evaluator.
+            autonomy = person.autonomy_level if re.search(r"\bautonomy level\s*:", fields) else 0
+            explainability = person.explainability if re.search(r"\bexplainability\s*:", fields) else 0
+            weight = (Decimal(str(person.confidence)) * Decimal("0.5")
+                      + Decimal(str(autonomy)) * Decimal("0.3")
+                      + Decimal(str(explainability)) * Decimal("0.2"))
+            participants[person.name] = {"kind": "agent", "weight": float(weight)}
+        else:
+            participants[person.name] = {"kind": "human", "weight": person.vote_value}
+    return {"name": policy.name, "options": sorted(policy.decision_type.options),
+            "minimum_participants": max(minimums), "participants": participants}
+
+
 def _build_instruction(summary: dict):
     """Return (human_summary, llm_instruction).
 
@@ -172,7 +201,8 @@ def summarize_governance(dsl_text):
     if not dsl_text or not dsl_text.strip():
         return None
 
-    policies = _parse_policies(_strip_comments(dsl_text))
+    text = _strip_comments(dsl_text)
+    policies = _parse_policies(text)
     if len(policies) > 1:
         logger.warning(
             "[governance] %d policies parsed from one gateway's DSL; only the first (%s) is wired",
@@ -182,6 +212,7 @@ def summarize_governance(dsl_text):
 
     summary = _summarize_policy(policies[0])
     human_summary, instruction = _build_instruction(summary)
+    candidate_policy = _candidate_policy(policies[0], text)
     return {
         "instruction": instruction,
         "summary": human_summary,
@@ -190,4 +221,5 @@ def summarize_governance(dsl_text):
         "participants": summary["participants"],
         "ratio": summary["ratio"],
         "raw": dsl_text,
+        **({"candidate_policy": candidate_policy} if candidate_policy else {}),
     }

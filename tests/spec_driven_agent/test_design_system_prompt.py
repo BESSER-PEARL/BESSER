@@ -176,7 +176,8 @@ def test_a_design_replaces_the_conflicting_rules(tmp_path):
     assert "define them as concrete CSS" not in prompt
     assert "overriding `--ds-*` values" in prompt
     assert "except a designed page (see Design system)" in prompt
-    assert "(a designed page:\n   `replace_file_lines` on the block instead)" in prompt
+    # After the shared edit-recovery ladder, whose write_file rung a designed page does not take.
+    assert "A designed page is the exception: replace_file_lines on the block instead." in prompt
 
 
 def test_the_orchestrator_hands_the_design_to_the_prompt(tmp_path):

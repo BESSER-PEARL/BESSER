@@ -129,16 +129,15 @@ def test_fix_loop_runs_when_under_all_budgets(tmp_path) -> None:
     orch._start_time = time.monotonic()
     turns_before = orch.total_turns
     orch._invoke_phase3_fix_loop([_BLOCKER], is_first_attempt=True)
-    # end_turn with no edit is re-prompted once (modify_file forced), then
-    # the attempt ends: two calls, both accounted as fix turns.
-    assert client.calls == 2
-    assert orch.total_turns == turns_before + 2
+    # end_turn ends the attempt: one call, accounted as a fix turn.
+    assert client.calls == 1
+    assert orch.total_turns == turns_before + 1
 
     # Repair continuation is budgeted by the run's total turns too; it must
-    # never get a fresh allowance after Phase 2 has spent that budget.
-    orch.total_turns = orch.max_turns
+    # never get a fresh allowance after Phase 2 has reached the turn guard.
+    orch.total_turns = orch._turn_guard()
     assert orch._invoke_phase3_fix_loop([_BLOCKER], is_first_attempt=False) == 0
-    assert client.calls == 2
+    assert client.calls == 1
 
 
 # ---------------------------------------------------------------------------
@@ -149,11 +148,9 @@ def test_fix_loop_runs_when_under_all_budgets(tmp_path) -> None:
 def test_auto_fix_flag_defaults_on() -> None:
     # CI/dev environments don't set BESSER_LLM_ENABLE_AUTO_FIX, so the
     # deploy-wide default must be ON — that's the whole enablement.
-    from besser.utilities.web_modeling_editor.backend.constants.constants import (
-        LLM_ENABLE_AUTO_FIX,
-    )
+    from besser.utilities.web_modeling_editor.backend.settings import get_settings
 
-    assert LLM_ENABLE_AUTO_FIX is True
+    assert get_settings().llm_enable_auto_fix is True
 
 
 def test_runner_passes_auto_fix_flag_to_orchestrator() -> None:
@@ -168,4 +165,4 @@ def test_runner_passes_auto_fix_flag_to_orchestrator() -> None:
     )
 
     source = inspect.getsource(runner)
-    assert "auto_fix_issues=LLM_ENABLE_AUTO_FIX" in source
+    assert "auto_fix_issues=settings.llm_enable_auto_fix" in source

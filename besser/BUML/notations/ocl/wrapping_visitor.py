@@ -13,11 +13,9 @@ break any consumer that needs the AST in its proper shape:
    receiver's actual type, so ``self.employer.minSalary`` would look up
    ``minSalary`` on ``Employee`` (the constraint context) instead of on
    ``Department`` (the type of ``self.employer``).
-4. **Incomplete iterator-variable typing in ``visitArrowIterator``**: the
-   base visitor types an untyped variable (``forAll(e | …)``) from association
-   ends, ``allInstances()``, ``select`` and ``reject``; this subclass also
-   follows ``asSet`` and the ordered-collection operations, and records the
-   inferred type on the ``IteratorExp``.
+4. **Untyped iterators in ``visitArrowIterator``**: the base visitor types
+   the variable of ``forAll(e | …)`` in its scope only; this subclass also
+   records the inferred type on the ``IteratorExp``.
 
 This subclass overrides the affected methods to fix all of the above. Until
 the fixes are upstreamed into ``BOCLVisitorImpl`` itself, all consumers
@@ -26,10 +24,9 @@ should parse via ``WrappingVisitor`` (or via :func:`parse_ocl`, which uses it).
 
 from besser.BUML.metamodel.ocl.ocl import (
     IteratorExp, LoopExp, OperationCallExpression,
-    OrderedSetType, PropertyCallExpression, SequenceType, SetType, TypeExp,
-    VariableExp,
+    OrderedSetType, PropertyCallExpression, SequenceType, SetType, VariableExp,
 )
-from besser.BUML.metamodel.structural import Class, Property
+from besser.BUML.metamodel.structural import Class
 from besser.BUML.notations.ocl.BOCLParser import BOCLParser
 from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
 from besser.BUML.notations.ocl.visitor import BOCLVisitorImpl
@@ -51,51 +48,6 @@ class WrappingVisitor(BOCLVisitorImpl):
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
-    def _receiver_type(self, receiver):
-        """Return the static type of `receiver`, or None if it cannot be inferred."""
-        if isinstance(receiver, VariableExp):
-            if receiver.name == "self":
-                return self.context_class
-            return self.iterators_context.get(receiver.name)
-        if isinstance(receiver, PropertyCallExpression):
-            return receiver.property.type
-        if isinstance(receiver, Property):  # implicit-source navigation
-            return receiver.type
-        if isinstance(receiver, OperationCallExpression) and receiver.operation == "UNION":
-            # ``X->union(Y).attr`` navigates the element type, as an implicit collect.
-            return self._infer_collection_element_type(receiver)
-        return None
-
-    def _infer_collection_element_type(self, source):
-        """Best-effort element type for `source` when treated as a collection.
-
-        ``self.employee`` (an association end) → ``Employee``.
-        ``Employee.allInstances()`` → ``Employee``.
-        ``X->select(...)`` / ``X->reject(...)`` / ``X->collect(...)`` →
-        same as the select/reject/collect's source.
-        """
-        if isinstance(source, PropertyCallExpression):
-            return source.property.type
-        if isinstance(source, (VariableExp, Property)):
-            return self._receiver_type(source)
-        if isinstance(source, OperationCallExpression):
-            if source.operation == "ALLInstances":
-                type_exp = source.source
-                if isinstance(type_exp, TypeExp):
-                    return self._get_class_by_name(type_exp.name)
-            if source.operation == "UNION":
-                element = self._infer_collection_element_type(source.source)
-                if element is None and source.arguments:
-                    element = self._infer_collection_element_type(source.arguments[0])
-                return element
-            if source.operation == "ASSET" or source.operation in _ORDERED_OPERATIONS:
-                return self._infer_collection_element_type(source.source)
-            return None
-        if isinstance(source, LoopExp):
-            # select / reject / collect / closure preserve element type.
-            return self._infer_collection_element_type(source.source)
-        return None
-
     def _check_closure(self, loop):
         """Validate a ``closure`` loop and set its result type.
 
@@ -105,7 +57,7 @@ class WrappingVisitor(BOCLVisitorImpl):
         """
         if len(loop.iterator) > 1:
             raise BOCLSyntaxError(["'closure' takes exactly one iterator variable"])
-        element = self._infer_collection_element_type(loop.source)
+        element = self._receiver_type(loop.source)
         body = loop.body[0]
         if (isinstance(body, VariableExp) and body.name != "self"
                 and body.name not in self.iterators_context):
@@ -116,7 +68,7 @@ class WrappingVisitor(BOCLVisitorImpl):
             ])
         body_type = None
         if not (isinstance(body, LoopExp) and body.name == "collect"):
-            body_type = self._infer_collection_element_type(body)
+            body_type = self._receiver_type(body)
         if isinstance(element, Class) and body_type is not None and not (
                 body_type is element
                 or isinstance(body_type, Class) and element in body_type.all_parents()):
@@ -131,22 +83,9 @@ class WrappingVisitor(BOCLVisitorImpl):
         kind, result_type = ("OrderedSet", OrderedSetType) if ordered else ("Set", SetType)
         loop.type = result_type(f"{kind}({element.name})" if element is not None else kind)
 
-    def _wrap_navigation(self, receiver, name, ctx):
-        """Resolve `name` against the receiver's type, falling back to the
-        constraint's scopes, then return a ``PropertyCallExpression``."""
-        prop = None
-        target_type = self._receiver_type(receiver)
-        if target_type is not None:
-            prop = self._resolve_property(name, target_type)
-        if prop is None:
-            prop = self._resolve_property(name)
-        if prop is None:
-            prop = self._resolve_property_in_iterators(name)
-        if prop is None:
-            ctx_name = self.context_class.name if self.context_class else "?"
-            raise BOCLSyntaxError([
-                f"Property '{name}' not found in context '{ctx_name}'"
-            ])
+    def _wrap_navigation(self, receiver, name):
+        """The navigation ``receiver.name`` as a ``PropertyCallExpression``."""
+        prop = self._navigated_property(receiver, name)
         pce = PropertyCallExpression(prop.name, prop)
         pce.source = receiver
         return pce
@@ -156,19 +95,19 @@ class WrappingVisitor(BOCLVisitorImpl):
     # ------------------------------------------------------------------
     def visitDotNavigation(self, ctx):
         receiver = self.visit(ctx.expression())
-        return self._wrap_navigation(receiver, ctx.ID().getText(), ctx)
+        return self._wrap_navigation(receiver, ctx.ID().getText())
 
     def visitDotSizeNavigation(self, ctx):
         receiver = self.visit(ctx.expression())
-        return self._wrap_navigation(receiver, "size", ctx)
+        return self._wrap_navigation(receiver, "size")
 
     def visitDotDateNavigation(self, ctx):
         receiver = self.visit(ctx.expression())
-        return self._wrap_navigation(receiver, ctx.DATE().getText(), ctx)
+        return self._wrap_navigation(receiver, ctx.DATE().getText())
 
     def visitDotClosureNavigation(self, ctx):
         receiver = self.visit(ctx.expression())
-        return self._wrap_navigation(receiver, "closure", ctx)
+        return self._wrap_navigation(receiver, "closure")
 
     # ``visitAllInstancesExp`` (``X.allInstances()``), ``visitArrowasSet``,
     # ``visitIntersection`` and ``visitIsunique`` live on ``BOCLVisitorImpl``:
@@ -183,31 +122,26 @@ class WrappingVisitor(BOCLVisitorImpl):
 
         var_decl = ctx.iteratorVarDecl()
         ids = var_decl.ID()
-        registered = []  # iterator names we added to the scope, to clean up
+        outer_iterators = dict(self.iterators_context)  # a variable may hide an outer one
         i = 0
         while i < len(ids):
             var_name = ids[i].getText()
-            iter_type = None
 
             # Explicit ``e: T`` annotation — second ID is the type name.
             if i + 1 < len(ids):
                 type_name = ids[i + 1].getText()
                 explicit = self._get_class_by_name(type_name)
                 if explicit is not None:
-                    iter_type = explicit
                     self.iterators_context[var_name] = explicit
                     loop.addIterator(IteratorExp(var_name, explicit))
-                    registered.append(var_name)
                     i += 2
                     continue
 
             # No annotation — infer from the iterated source.
-            inferred = self._infer_collection_element_type(source)
-            iter_type = inferred if inferred is not None else self.context_class
+            inferred = self._receiver_type(source)
             stored_type = inferred if inferred is not None else "NotMentioned"
-            self.iterators_context[var_name] = iter_type
+            self.iterators_context[var_name] = inferred
             loop.addIterator(IteratorExp(var_name, stored_type))
-            registered.append(var_name)
             i += 1
 
         body = self.visit(ctx.expression(1))
@@ -215,8 +149,7 @@ class WrappingVisitor(BOCLVisitorImpl):
         if op_name == "closure":
             self._check_closure(loop)
 
-        for var_name in registered:
-            self.iterators_context.pop(var_name, None)
+        self.iterators_context = outer_iterators
         return loop
 
     def visitIdExpr(self, ctx):
@@ -231,27 +164,37 @@ class WrappingVisitor(BOCLVisitorImpl):
                         return prop
         return super().visitIdExpr(ctx)
 
-    def visitIsunique(self, ctx):
-        # ``isUnique(body)`` has an implicit iterator, same as ``forAll(body)``.
-        # Without it, ``name`` resolves against the constraint context.
-        source = self.visit(ctx.expression(0))
-        self._implicit_iterator_types.append(self._infer_collection_element_type(source))
-        try:
-            argument = self.visit(ctx.expression(1))
-        finally:
-            self._implicit_iterator_types.pop()
-        call = OperationCallExpression(name="ISUNIQUE", operation="ISUNIQUE", arguments=[argument])
-        call.source = source
-        return call
-
     def visitArrowIteratorShort(self, ctx: BOCLParser.ArrowIteratorShortContext):
         source = self.visit(ctx.expression(0))
         loop = LoopExp(ctx.iteratorOp().getText(), None)
         loop.source = source
 
-        self._implicit_iterator_types.append(self._infer_collection_element_type(source))
+        self._implicit_iterator_types.append(self._receiver_type(source))
         loop.add_body(self.visit(ctx.expression(1)))
         self._implicit_iterator_types.pop()
         if loop.name == "closure":
             self._check_closure(loop)
         return loop
+
+
+class CollectionTypingVisitor(WrappingVisitor):
+    """``WrappingVisitor`` that also types ``->union(...)`` and the body of ``->isUnique(...)``.
+
+    Used by the constraint simplification and the incremental pre-analysis, which read those
+    types. Everything else keeps parsing with :class:`WrappingVisitor`.
+    """
+
+    def _receiver_type(self, receiver):
+        if isinstance(receiver, OperationCallExpression) and receiver.operation == "UNION":
+            return self._receiver_type(receiver.source) or self._receiver_type(receiver.arguments[0])
+        return super()._receiver_type(receiver)
+
+    def visitIsunique(self, ctx):
+        # ``isUnique(body)`` has an implicit iterator, like ``forAll(body)``.
+        source = self.visit(ctx.expression(0))
+        self._implicit_iterator_types.append(self._receiver_type(source))
+        argument = self.visit(ctx.expression(1))
+        self._implicit_iterator_types.pop()
+        call = OperationCallExpression(name="ISUNIQUE", operation="ISUNIQUE", arguments=[argument])
+        call.source = source
+        return call

@@ -32,25 +32,46 @@ real-PK routing, method-code normalization and the error-response shape
 monolith, just relocated.
 """
 
+import ast
 import logging
 import os
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
-from jinja2 import Environment, FileSystemLoader
+from jinja2 import Environment
+from besser.utilities.generation_trace import trace_source, traced_environment
 
 from besser.BUML.metamodel.structural import AssociationClass, DomainModel
 from besser.BUML.notations.action_language.ActionLanguageASTBuilder import parse_bal
 from besser.generators.default_literals import register_default_literals
 from besser.generators.action_language.RESTGenerator import bal_to_rest
 from besser.generators.backend.nn_methods import collect_nn_modules, nn_method_code
+from besser.generators.backend.ocl_invariants import collect_invariants
+from besser.generators.python_names import (
+    discriminator_name, free_name, generated_names, is_reserved_word, parameter_variables, python_safe_model,
+    register_table_names, router_modules,
+)
+from besser.generators.sql_alchemy.sql_alchemy_generator import orm_attribute_names
 from besser.generators.structural_utils import (
+    create_schema_accepts_end,
     get_deferred_fk_associations,
     get_foreign_keys,
     get_pk_py_types,
+    key_attribute,
+    NAME_WORDS_PATTERN,
+    PASSWORD_TRAILING_WORDS,
+    PASSWORD_WORD_PATTERN,
+    is_password_field,
+    is_password_name,
+    is_secret_attribute,
     is_server_owned_attribute,
+    is_shadowed_by_association_end,
+    is_tableless,
     normalize_method_code,
+    path_parameters,
 )
+from besser.generators.template_names import TemplateNames
+from besser.utilities.app_name import resolve_app_name
 from besser.utilities.utils import sort_by_timestamp
 
 logger = logging.getLogger(__name__)
@@ -92,22 +113,68 @@ def clean_method_name(name):
     return str(name).strip()
 
 
+def method_route_code(model: DomainModel, cls, method, nn_modules) -> str:
+    """The Python body a method's route runs (normalized), or ``""`` when the method has none.
+
+    A body without a ``self`` parameter makes the route class-level (``/<class>/methods/<name>/``);
+    every other method, including one with no body, is routed per instance.
+    """
+    kind = method.implementation_type.name
+    if kind == "BAL":
+        code = bal_to_rest(parse_bal(model, cls, method.code), cls.name)
+    elif kind == "CODE":
+        code = method.code
+    elif kind == "NEURAL_NETWORK":
+        code = nn_method_code(method, nn_modules)
+    else:
+        code = ""
+    return normalize_method_code(code, method.name)
+
+
+def is_class_level(code: str) -> bool:
+    """Whether a method runs on its class, not on one record: only when its code has no ``self`` parameter.
+    A method without code is an instance method."""
+    return bool(code) and re.search(r"\(\s*self", code) is None
+
+
+def sent_parameters(method) -> list:
+    """The parameters a client sends to the method's route: all but the ``database`` of a class-level method,
+    which its code declares to get the database session."""
+    injected = {"database"} if method.implementation_type.name == "CODE" and is_class_level(method.code) else ()
+    return [parameter for parameter in method.parameters if parameter.name not in injected]
+
+
+def method_body(code: str) -> str:
+    """The lines of ``code``, a normalized method, after its signature, which can span several lines."""
+    first, _, rest = code.partition("\n")
+    try:
+        compile(f"{first}\n    pass", "<signature>", "exec")
+        return rest
+    except SyntaxError:
+        pass
+    function = next((node for node in ast.parse(code).body
+                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))), None)
+    if function is None:
+        return rest
+    lines = code.split("\n")
+    start = function.body[0]
+    before = lines[start.lineno - 1].encode()[:start.col_offset]
+    if not before.strip():
+        return "\n".join(lines[start.lineno - 1:])
+    # def total(self): return self.price
+    return "    " + lines[start.lineno - 1].encode()[start.col_offset:].decode()
+
+
 def get_pk_names(model: DomainModel) -> Dict[str, str]:
     """Map every class name to the name of its primary-key attribute.
 
-    Mirrors the SQLAlchemy generator's selection: the ``is_id`` attribute,
-    else one literally named ``id``, else the surrogate ``id`` column. Used
-    by the ``pk`` Jinja filter so routers address each resource by its real
-    primary key (e.g. ``Seat.code``), not a hardcoded ``.id``.
+    The attribute of ``structural_utils.key_attribute``, like the SQLAlchemy
+    generator, else the ``id`` column of its table. Used by the ``pk`` Jinja
+    filter so routers address each resource by its real primary key (e.g.
+    ``Seat.code``), not a hardcoded ``.id``.
     """
-    pk_names: Dict[str, str] = {}
-    for cls in model.get_classes():
-        attributes = sort_by_timestamp(cls.attributes)
-        id_attr = next((attr.name for attr in attributes if attr.is_id), None)
-        if not id_attr:
-            id_attr = next((attr.name for attr in attributes if attr.name == "id"), None)
-        pk_names[cls.name] = id_attr or "id"
-    return pk_names
+    keys = {cls.name: key_attribute(cls) for cls in model.get_classes()}
+    return {name: key.name if key else "id" for name, key in keys.items()}
 
 
 def get_association_classes(model: DomainModel) -> Dict[str, dict]:
@@ -134,8 +201,11 @@ def get_association_classes(model: DomainModel) -> Dict[str, dict]:
             "attributes": [
                 {
                     "name": attribute.name,
+                    "type_name": attribute.type.name,
                     "is_enum": attribute.type.__class__.__name__ == "Enumeration",
                     "is_id": attribute.is_id,
+                    "is_optional": attribute.is_optional,
+                    "is_required": not attribute.is_optional and attribute.default_value is None,
                 }
                 for attribute in sort_by_timestamp(cls.attributes)
                 if not is_server_owned_attribute(attribute)
@@ -190,27 +260,44 @@ def cross_router_calls(method_code: str, current_class_name: str, class_names: L
 
 
 def _make_env() -> Environment:
-    env = Environment(
-        loader=FileSystemLoader(_TEMPLATES_DIR),
+    env = traced_environment(
+        _TEMPLATES_DIR,
         trim_blocks=True,
         lstrip_blocks=True,
         extensions=['jinja2.ext.do'],
     )
     env.filters['clean_method_name'] = clean_method_name
-    env.globals.update(parse_bal=parse_bal, bal_to_rest=bal_to_rest,
-                       normalize_code=normalize_method_code,
+    env.globals.update(
                        # router.py.j2's _client_supplied used to re-implement
                        # this and its own comment said it MUST mirror the
                        # pydantic template's copy. Three copies of one rule is
                        # how they drift: when the schema learned to exclude
                        # derived attributes, a stale copy here would have read
                        # them off the payload and returned 500 on every create.
-                       is_server_owned_attribute=is_server_owned_attribute)
+                       create_schema_accepts_end=create_schema_accepts_end,
+                       is_server_owned_attribute=is_server_owned_attribute,
+                       is_secret_attribute=is_secret_attribute,
+                       is_shadowed_by_association_end=is_shadowed_by_association_end,
+                       # One password rule for the PUT body, the contract and the response filter.
+                       is_password_field=is_password_field,
+                       name_words_pattern=NAME_WORDS_PATTERN,
+                       password_word_pattern=PASSWORD_WORD_PATTERN,
+                       password_trailing_words=PASSWORD_TRAILING_WORDS)
     # Method-parameter defaults are unvalidated request JSON rendered into a
     # FastAPI app that /besser_api/deploy-app runs. Same sink the SQLAlchemy
     # template had: emit literals, never expressions.
     register_default_literals(env)
     return env
+
+
+#: Writes a render to a path relative to the output folder and records what it was rendered from:
+#: ``GeneratorInterface._write_traced`` bound to the calling generator and its output folder.
+WriteTraced = Callable[..., str]
+
+
+def default_api_title(model: DomainModel) -> str:
+    """The API's title unless one is given, in its docs and its README."""
+    return f"{resolve_app_name(None, model.name)[0]} API"
 
 
 def generate_modular_api(
@@ -219,12 +306,24 @@ def generate_modular_api(
     nested_creations: bool,
     port: int,
     output_dir: str,
+    write: WriteTraced,
     api_title: Optional[str] = None,
     api_description: Optional[str] = None,
     api_version: Optional[str] = None,
+    uniform_responses: bool = False,
 ) -> None:
     """Render ``main_api.py``, ``database.py``, ``bal_stdlib.py`` and one
     ``routers/<class>.py`` per class into ``output_dir``.
+
+    With ``uniform_responses``, ``POST /x/``, ``PUT /x/{x_id}/`` and the items of
+    ``GET /x/paginated/?detailed=true`` answer what ``GET /x/{x_id}/`` answers for
+    every class that is not an association class; without it they answer the bare
+    object unless the class has a to-many end.
+
+    Every file is written with ``write(relative_path, rendered, *sources)``, which records what it
+    was rendered from in the calling generator's ``traced_files``: a router is generated as a whole
+    from its class, a methods module has one block per method, and ``main_api.py`` one
+    ``include_router`` block per class (see ``besser.utilities.generation_trace``).
 
     ``main_api.py`` keeps its historical filename (and still exposes the
     module-level ``app`` object) so that existing tooling which shells out to
@@ -232,6 +331,8 @@ def generate_modular_api(
     keeps working unmodified; only its *contents* shrink to app setup plus
     ``include_router`` calls.
     """
+    given_model = model
+    model, renamed = python_safe_model(model)
     classes = model.classes_sorted_by_inheritance()
     class_names = [cls.name for cls in classes]
     fkeys: Dict[str, List[str]] = get_foreign_keys(model)
@@ -250,18 +351,61 @@ def generate_modular_api(
         info["association"]: assoc_class_name
         for assoc_class_name, info in assoc_classes.items()
     }
-    pk_names = get_pk_names(model)
+    # Attributes named like a name SQLAlchemy's declarative base reserves are mapped under
+    # another name; `orm` gives the name routers read and write a record's attribute by.
+    orm_names = orm_attribute_names(model)
+    pk_names = {name: orm_names.get(pk, pk) for name, pk in get_pk_names(model).items()}
+
+    modules = router_modules(model)
+    crud_modules = {name.lower(): module for name, module in modules.items()}
 
     env = _make_env()
+    # A class called Depends or query keeps its name; the templates' own gives way to it.
+    names = TemplateNames(env, generated_names(model))
+    # `import *` leaves out a name with a leading underscore.
+    env.globals['underscore_classes'] = sorted(name for name in class_names if name.startswith("_"))
+    env.globals['underscore_types'] = sorted(
+        type_.name for type_ in (*classes, *model.get_enumerations()) if type_.name.startswith("_"))
+    register_table_names(env, model)
+    # The name a client uses for a member the code has another name for.
+    env.globals['renames_members'] = bool(renamed)
+    env.globals['path_parameters'] = path_parameters
+    env.globals['aliases_paths'] = not all(name.isascii() for name in (
+        *class_names, *(end["name"] for info in assoc_classes.values() for end in info["ends"])))
+    env.filters['model_name'] = lambda name: renamed.get(name, name)
+    env.filters['router_module'] = modules.__getitem__
+    env.filters['orm'] = lambda name: orm_names.get(name, name)
     env.globals['cross_router_calls'] = (
-        lambda method_code, current_class_name: cross_router_calls(method_code, current_class_name, class_names)
+        lambda method_code, current_class_name: [
+            (crud_modules.get(module, module), function)
+            for module, function in cross_router_calls(method_code, current_class_name, class_names)]
     )
     # `pk` returns the primary-key attribute name of a class, so routers query
     # and join by the real PK (e.g. Seat.code) instead of a hardcoded `.id`.
     env.filters['pk'] = lambda class_name: pk_names.get(str(class_name), "id")
+    # An abstract class whose records are in the tables of its direct subclasses: the name their class is answered and
+    # asked under ("" for any other class), and those subclasses.
+    spread = {cls.name: cls for cls in classes if is_tableless(cls) and cls.specializations()}
+    env.filters['kind_parameter'] = lambda class_name: (
+        discriminator_name(spread[class_name]) if class_name in spread else "")
+    # An association class is no member of the union: its records have the keys of the two objects they link.
+    env.filters['tables_of_records'] = lambda class_name: ", ".join(sorted(
+        child.name for child in spread[class_name].specializations() if not isinstance(child, AssociationClass)))
+    # The abstract class whose own identifier a class is created with, when others are created with it too.
+    env.filters['shares_key_of'] = lambda class_name: next(
+        (root.name for root in spread.values() if len(root.specializations()) > 1 and class_name in {
+            cls.name for cls in root.all_specializations()}
+         and any(attribute.is_id for attribute in root.attributes)), "")
     # NEURAL_NETWORK methods get a generated body calling nn_runtime.run_network.
     nn_modules = collect_nn_modules(model)
-    env.globals['nn_method_code'] = lambda method: nn_method_code(method, nn_modules)
+    type_names = [type_.name for type_ in (*classes, *model.get_enumerations())]
+    env.filters['free_variable'] = lambda name: free_name(name, type_names) if name in type_names else name
+    env.globals['parameter_variables'] = lambda method: parameter_variables(method, type_names)
+    env.filters['method_body'] = method_body
+    env.filters['sent_parameters'] = sent_parameters
+    env.tests['class_level'] = is_class_level
+    env.tests['reserved_word'] = is_reserved_word
+    env.globals['method_route_code'] = lambda cls, method: method_route_code(model, cls, method, nn_modules)
 
     routers_dir = os.path.join(output_dir, "routers")
     os.makedirs(routers_dir, exist_ok=True)
@@ -269,26 +413,33 @@ def generate_modular_api(
         f.write("")
 
     # database.py: engine/session setup shared by main_api.py and every router.
-    database_template = env.get_template("database.py.j2")
-    with open(os.path.join(output_dir, "database.py"), mode="w", encoding="utf-8") as f:
-        f.write(database_template.render(name=model.name))
+    database_template = _make_env().get_template("database.py.j2")
+    # The OCL rules the schemas cannot check are checked by database.py before each commit.
+    # A refusal quotes the rule as the model has it.
+    expressions = {inv["name"]: inv["expression"] for inv in collect_invariants(given_model)}
+    invariants = [
+        {**inv, "name_repr": repr(inv["name"]), "expression_repr": repr(expressions[inv["name"]])}
+        for inv in collect_invariants(model)
+    ]
+    write("database.py", database_template.render(name=model.name, invariants=invariants))
 
     # bal_stdlib.py: BESSER Action Language standard-library helpers, shared
     # by any router whose class methods use them.
     bal_stdlib_template = env.get_template("bal_stdlib.py.j2")
-    with open(os.path.join(output_dir, "bal_stdlib.py"), mode="w", encoding="utf-8") as f:
-        f.write(bal_stdlib_template.render())
+    write("bal_stdlib.py", names.resolve(bal_stdlib_template.render(
+        link_routes=bool(assoc_classes), abstract_routes=bool(spread))))
 
     # One router module per class.
     router_template = env.get_template("router.py.j2")
     methods_template = env.get_template("router_methods.py.j2")
     for cls in classes:
-        router_code = router_template.render(
+        router_code = names.resolve(router_template.render(
             **{
                 "class": cls,
                 "classes": classes,
                 "http_methods": http_methods,
                 "nested_creations": nested_creations,
+                "uniform_responses": uniform_responses,
                 "fkeys": fkeys,
                 "deferred_fks": deferred_fks,
                 "model": model,
@@ -296,16 +447,15 @@ def generate_modular_api(
                 "assoc_classes": assoc_classes,
                 "assoc_by_association": assoc_by_association,
             }
-        )
-        router_path = os.path.join(routers_dir, f"{cls.name.lower()}.py")
-        with open(router_path, mode="w", encoding="utf-8") as f:
-            f.write(router_code)
+        ))
+        write(os.path.join("routers", f"{modules[cls.name]}.py"), router_code,
+              trace_source(cls, f"{router_template.name}#router"))
 
         # Modeled-method endpoints live in their own module: they are the
         # hand-written half of the generation gap, and keeping them out of
         # the CRUD file keeps the LLM's edit target small enough to read.
         if getattr(cls, "methods", None):
-            methods_code = methods_template.render(
+            methods_code = names.resolve(methods_template.render(
                 {
                     "class": cls,
                     "classes": classes,
@@ -318,12 +468,8 @@ def generate_modular_api(
                     "assoc_classes": assoc_classes,
                     "assoc_by_association": assoc_by_association,
                 }
-            )
-            methods_path = os.path.join(
-                routers_dir, f"{cls.name.lower()}_methods.py"
-            )
-            with open(methods_path, mode="w", encoding="utf-8") as f:
-                f.write(methods_code)
+            ))
+            write(os.path.join("routers", f"{cls.name.lower()}_methods.py"), methods_code)
 
     # main_api.py: slim app setup + router includes (keeps its historical
     # filename so `uvicorn main_api:app` / Docker / deployment tooling that
@@ -338,11 +484,15 @@ def generate_modular_api(
         port=port,
         fkeys=fkeys,
         # User-supplied strings: emit Python literals (repr), never raw text.
-        api_title=repr(api_title or f"{model.name} API"),
+        api_title=repr(api_title or default_api_title(model)),
         api_description=repr(api_description or DEFAULT_API_DESCRIPTION),
         api_version=repr(api_version or DEFAULT_API_VERSION),
+        # Answers carry the model's names: {mapped name: model name}.
+        password_named=sorted({name for name in (*(cls.name.lower() for cls in classes),
+                                                 *(end.name for association in given_model.associations
+                                                   for end in association.ends)) if is_password_name(name)}),
+        model_names={**{mapped: name for name, mapped in orm_names.items()}, **renamed},
     )
-    with open(os.path.join(output_dir, "main_api.py"), mode="w", encoding="utf-8") as f:
-        f.write(main_api_code)
+    write("main_api.py", names.resolve(main_api_code))
 
     logger.info("Code generated in the location: %s", os.path.join(output_dir, "main_api.py"))

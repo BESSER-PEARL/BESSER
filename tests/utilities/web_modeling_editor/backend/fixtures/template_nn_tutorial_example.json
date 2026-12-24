@@ -1,0 +1,568 @@
+{
+  "version": "4.0.0",
+  "id": "converted-diagram-1778241725870",
+  "title": "",
+  "type": "NNDiagram",
+  "nodes": [
+    {
+      "id": "6feb868b-45bf-4c44-88ab-6af624191fa9",
+      "type": "NNContainer",
+      "position": {
+        "x": -710,
+        "y": -420
+      },
+      "width": 1150,
+      "height": 250,
+      "measured": {
+        "width": 1150,
+        "height": 250
+      },
+      "data": {
+        "name": "Neural_Network"
+      }
+    },
+    {
+      "id": "dc98557d-a1e1-403d-afcb-01b318a221dd",
+      "type": "Conv2DLayer",
+      "position": {
+        "x": 30,
+        "y": 100
+      },
+      "width": 110,
+      "height": 110,
+      "measured": {
+        "width": 110,
+        "height": 110
+      },
+      "data": {
+        "name": "l1",
+        "attributes": {
+          "name": "l1",
+          "kernel_dim": "[3, 3]",
+          "out_channels": "32",
+          "actv_func": "relu",
+          "in_channels": "3"
+        }
+      },
+      "parentId": "6feb868b-45bf-4c44-88ab-6af624191fa9"
+    },
+    {
+      "id": "a0594c44-830e-4693-a34a-fd97f81f6b85",
+      "type": "PoolingLayer",
+      "position": {
+        "x": 170,
+        "y": 100
+      },
+      "width": 110,
+      "height": 110,
+      "measured": {
+        "width": 110,
+        "height": 110
+      },
+      "data": {
+        "name": "l2",
+        "attributes": {
+          "name": "l2",
+          "pooling_type": "max",
+          "pooling.dimension": "2D",
+          "kernel_dim": "[2, 2]"
+        }
+      },
+      "parentId": "6feb868b-45bf-4c44-88ab-6af624191fa9"
+    },
+    {
+      "id": "28142ef8-9d9a-4b5b-b0bb-bf8338f7da39",
+      "type": "Conv2DLayer",
+      "position": {
+        "x": 310,
+        "y": 100
+      },
+      "width": 110,
+      "height": 110,
+      "measured": {
+        "width": 110,
+        "height": 110
+      },
+      "data": {
+        "name": "l3",
+        "attributes": {
+          "name": "l3",
+          "kernel_dim": "[3, 3]",
+          "out_channels": "64",
+          "actv_func": "relu",
+          "in_channels": "32"
+        }
+      },
+      "parentId": "6feb868b-45bf-4c44-88ab-6af624191fa9"
+    },
+    {
+      "id": "b2215ce8-2b0c-4cc4-97ba-0957480c2ce5",
+      "type": "PoolingLayer",
+      "position": {
+        "x": 450,
+        "y": 100
+      },
+      "width": 110,
+      "height": 110,
+      "measured": {
+        "width": 110,
+        "height": 110
+      },
+      "data": {
+        "name": "l4",
+        "attributes": {
+          "name": "l4",
+          "pooling_type": "max",
+          "pooling.dimension": "2D",
+          "kernel_dim": "[2, 2]"
+        }
+      },
+      "parentId": "6feb868b-45bf-4c44-88ab-6af624191fa9"
+    },
+    {
+      "id": "b4f15221-2f2b-4876-8b79-ab7655ea7fa3",
+      "type": "Conv2DLayer",
+      "position": {
+        "x": 590,
+        "y": 100
+      },
+      "width": 110,
+      "height": 110,
+      "measured": {
+        "width": 110,
+        "height": 110
+      },
+      "data": {
+        "name": "l5",
+        "attributes": {
+          "name": "l5",
+          "kernel_dim": "[3, 3]",
+          "out_channels": "64",
+          "actv_func": "relu",
+          "in_channels": "64"
+        }
+      },
+      "parentId": "6feb868b-45bf-4c44-88ab-6af624191fa9"
+    },
+    {
+      "id": "c97bc5bd-dfff-4d74-8d6d-b9bee945913c",
+      "type": "FlattenLayer",
+      "position": {
+        "x": 730,
+        "y": 100
+      },
+      "width": 110,
+      "height": 110,
+      "measured": {
+        "width": 110,
+        "height": 110
+      },
+      "data": {
+        "name": "l6",
+        "attributes": {
+          "name": "l6"
+        }
+      },
+      "parentId": "6feb868b-45bf-4c44-88ab-6af624191fa9"
+    },
+    {
+      "id": "726c2fc0-6ca9-49e5-8a83-2bd6c818ddf4",
+      "type": "LinearLayer",
+      "position": {
+        "x": 870,
+        "y": 90
+      },
+      "width": 110,
+      "height": 110,
+      "measured": {
+        "width": 110,
+        "height": 110
+      },
+      "data": {
+        "name": "l7",
+        "attributes": {
+          "name": "l7",
+          "out_features": "64",
+          "actv_func": "relu",
+          "in_features": "1024"
+        }
+      },
+      "parentId": "6feb868b-45bf-4c44-88ab-6af624191fa9"
+    },
+    {
+      "id": "448f4122-75ed-4acb-b54a-c00a052a04b5",
+      "type": "LinearLayer",
+      "position": {
+        "x": 1010,
+        "y": 90
+      },
+      "width": 110,
+      "height": 110,
+      "measured": {
+        "width": 110,
+        "height": 110
+      },
+      "data": {
+        "name": "l8",
+        "attributes": {
+          "name": "l8",
+          "out_features": "10",
+          "in_features": "64"
+        }
+      },
+      "parentId": "6feb868b-45bf-4c44-88ab-6af624191fa9"
+    },
+    {
+      "id": "399f908e-b3ec-4c17-ad60-f5327f1b6aa0",
+      "type": "Configuration",
+      "position": {
+        "x": -650,
+        "y": -70
+      },
+      "width": 110,
+      "height": 110,
+      "measured": {
+        "width": 110,
+        "height": 110
+      },
+      "data": {
+        "name": "Configuration",
+        "attributes": {
+          "batch_size": "32",
+          "epochs": "10",
+          "learning_rate": "0.001",
+          "optimizer": "adam",
+          "loss_function": "crossentropy",
+          "metrics": "[f1-score]",
+          "name": "Configuration"
+        }
+      }
+    },
+    {
+      "id": "19601d31-0821-4dde-a24b-c9059321657f",
+      "type": "TrainingDataset",
+      "position": {
+        "x": -340,
+        "y": -50
+      },
+      "width": 110,
+      "height": 110,
+      "measured": {
+        "width": 110,
+        "height": 110
+      },
+      "data": {
+        "name": "train_data",
+        "attributes": {
+          "name": "train_data",
+          "path_data": "dataset/cifar10/train",
+          "task_type": "multi_class",
+          "input_format": "images",
+          "shape": "[32, 32, 3]",
+          "normalize": false
+        }
+      }
+    },
+    {
+      "id": "ae8a9f8f-5ab5-4193-b12c-e74dd1b23302",
+      "type": "TestDataset",
+      "position": {
+        "x": -80,
+        "y": -60
+      },
+      "width": 110,
+      "height": 110,
+      "measured": {
+        "width": 110,
+        "height": 110
+      },
+      "data": {
+        "name": "test_data",
+        "attributes": {
+          "name": "test_data",
+          "path_data": "dataset/cifar10/test"
+        }
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "13169dfb-19ec-41f6-9814-5c350a2845b9",
+      "source": "dc98557d-a1e1-403d-afcb-01b318a221dd",
+      "target": "a0594c44-830e-4693-a34a-fd97f81f6b85",
+      "type": "NNNext",
+      "sourceHandle": "right",
+      "targetHandle": "left",
+      "data": {
+        "label": "next",
+        "name": "next",
+        "sourceMultiplicity": "",
+        "targetMultiplicity": "",
+        "sourceRole": "",
+        "targetRole": "",
+        "isManuallyLayouted": false,
+        "messages": [],
+        "points": [
+          {
+            "x": -570,
+            "y": -265
+          },
+          {
+            "x": -540,
+            "y": -265
+          }
+        ]
+      }
+    },
+    {
+      "id": "bdafcfe1-e093-481a-a868-9741cea085fc",
+      "source": "a0594c44-830e-4693-a34a-fd97f81f6b85",
+      "target": "28142ef8-9d9a-4b5b-b0bb-bf8338f7da39",
+      "type": "NNNext",
+      "sourceHandle": "right",
+      "targetHandle": "left",
+      "data": {
+        "label": "next",
+        "name": "next",
+        "sourceMultiplicity": "",
+        "targetMultiplicity": "",
+        "sourceRole": "",
+        "targetRole": "",
+        "isManuallyLayouted": false,
+        "messages": [],
+        "points": [
+          {
+            "x": -430,
+            "y": -265
+          },
+          {
+            "x": -400,
+            "y": -265
+          }
+        ]
+      }
+    },
+    {
+      "id": "1fd2f4f5-b2a5-46b4-a3c4-968484c7eeaa",
+      "source": "28142ef8-9d9a-4b5b-b0bb-bf8338f7da39",
+      "target": "b2215ce8-2b0c-4cc4-97ba-0957480c2ce5",
+      "type": "NNNext",
+      "sourceHandle": "right",
+      "targetHandle": "left",
+      "data": {
+        "label": "next",
+        "name": "next",
+        "sourceMultiplicity": "",
+        "targetMultiplicity": "",
+        "sourceRole": "",
+        "targetRole": "",
+        "isManuallyLayouted": false,
+        "messages": [],
+        "points": [
+          {
+            "x": -290,
+            "y": -265
+          },
+          {
+            "x": -260,
+            "y": -265
+          }
+        ]
+      }
+    },
+    {
+      "id": "3d84e689-b33d-477b-8a88-0a6b2564f4dd",
+      "source": "b2215ce8-2b0c-4cc4-97ba-0957480c2ce5",
+      "target": "b4f15221-2f2b-4876-8b79-ab7655ea7fa3",
+      "type": "NNNext",
+      "sourceHandle": "right",
+      "targetHandle": "left",
+      "data": {
+        "label": "next",
+        "name": "next",
+        "sourceMultiplicity": "",
+        "targetMultiplicity": "",
+        "sourceRole": "",
+        "targetRole": "",
+        "isManuallyLayouted": false,
+        "messages": [],
+        "points": [
+          {
+            "x": -150,
+            "y": -265
+          },
+          {
+            "x": -120,
+            "y": -265
+          }
+        ]
+      }
+    },
+    {
+      "id": "60b782ab-f63e-44fc-b1cc-ff016dcdb47d",
+      "source": "b4f15221-2f2b-4876-8b79-ab7655ea7fa3",
+      "target": "c97bc5bd-dfff-4d74-8d6d-b9bee945913c",
+      "type": "NNNext",
+      "sourceHandle": "right",
+      "targetHandle": "left",
+      "data": {
+        "label": "next",
+        "name": "next",
+        "sourceMultiplicity": "",
+        "targetMultiplicity": "",
+        "sourceRole": "",
+        "targetRole": "",
+        "isManuallyLayouted": false,
+        "messages": [],
+        "points": [
+          {
+            "x": -10,
+            "y": -265
+          },
+          {
+            "x": 20,
+            "y": -265
+          }
+        ]
+      }
+    },
+    {
+      "id": "02882625-8756-4a2d-a288-77f88020cdff",
+      "source": "c97bc5bd-dfff-4d74-8d6d-b9bee945913c",
+      "target": "726c2fc0-6ca9-49e5-8a83-2bd6c818ddf4",
+      "type": "NNNext",
+      "sourceHandle": "right",
+      "targetHandle": "left",
+      "data": {
+        "label": "next",
+        "name": "next",
+        "sourceMultiplicity": "",
+        "targetMultiplicity": "",
+        "sourceRole": "",
+        "targetRole": "",
+        "isManuallyLayouted": false,
+        "messages": [],
+        "points": [
+          {
+            "x": 130,
+            "y": -270
+          },
+          {
+            "x": 160,
+            "y": -270
+          }
+        ]
+      }
+    },
+    {
+      "id": "7443ee55-2a5e-44c5-a981-b401a53d2dd6",
+      "source": "726c2fc0-6ca9-49e5-8a83-2bd6c818ddf4",
+      "target": "448f4122-75ed-4acb-b54a-c00a052a04b5",
+      "type": "NNNext",
+      "sourceHandle": "right",
+      "targetHandle": "left",
+      "data": {
+        "label": "next",
+        "name": "next",
+        "sourceMultiplicity": "",
+        "targetMultiplicity": "",
+        "sourceRole": "",
+        "targetRole": "",
+        "isManuallyLayouted": false,
+        "messages": [],
+        "points": [
+          {
+            "x": 270,
+            "y": -275
+          },
+          {
+            "x": 300,
+            "y": -275
+          }
+        ]
+      }
+    },
+    {
+      "id": "1c81e414-f791-4bb2-bfe5-ada765894730",
+      "source": "399f908e-b3ec-4c17-ad60-f5327f1b6aa0",
+      "target": "6feb868b-45bf-4c44-88ab-6af624191fa9",
+      "type": "NNComposition",
+      "sourceHandle": "top",
+      "targetHandle": "bottom-left",
+      "data": {
+        "label": "",
+        "sourceMultiplicity": "",
+        "targetMultiplicity": "",
+        "sourceRole": "",
+        "targetRole": "",
+        "isManuallyLayouted": false,
+        "messages": [],
+        "points": [
+          {
+            "x": -595,
+            "y": -70
+          },
+          {
+            "x": -595,
+            "y": -170
+          }
+        ]
+      }
+    },
+    {
+      "id": "4d85f21f-a198-4249-a510-aed3fcf10ba6",
+      "source": "19601d31-0821-4dde-a24b-c9059321657f",
+      "target": "6feb868b-45bf-4c44-88ab-6af624191fa9",
+      "type": "NNAssociation",
+      "sourceHandle": "top",
+      "targetHandle": "bottom",
+      "data": {
+        "label": "",
+        "sourceMultiplicity": "",
+        "targetMultiplicity": "",
+        "sourceRole": "",
+        "targetRole": "",
+        "isManuallyLayouted": false,
+        "messages": [],
+        "points": [
+          {
+            "x": -285,
+            "y": -50
+          },
+          {
+            "x": -285,
+            "y": -170
+          }
+        ]
+      }
+    },
+    {
+      "id": "f6329bdf-b5e3-4f39-b9bf-ecd1e6c132e8",
+      "source": "ae8a9f8f-5ab5-4193-b12c-e74dd1b23302",
+      "target": "6feb868b-45bf-4c44-88ab-6af624191fa9",
+      "type": "NNAssociation",
+      "sourceHandle": "top",
+      "targetHandle": "bottom",
+      "data": {
+        "label": "",
+        "sourceMultiplicity": "",
+        "targetMultiplicity": "",
+        "sourceRole": "",
+        "targetRole": "",
+        "isManuallyLayouted": false,
+        "messages": [],
+        "points": [
+          {
+            "x": -25,
+            "y": -60
+          },
+          {
+            "x": -25,
+            "y": -170
+          }
+        ]
+      }
+    }
+  ],
+  "assessments": {}
+}

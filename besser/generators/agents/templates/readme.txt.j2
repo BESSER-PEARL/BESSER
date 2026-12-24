@@ -6,10 +6,27 @@ Requirements
   conda: https://conda.io/projects/conda/en/latest/user-guide/tasks/manage-environments.html)
 - Install the package: https://pypi.org/project/besser-agentic-framework/
 
-    pip install besser-agentic-framework[all]
+    pip install "{{ requirements | join('" "') }}"
+{% if classical_ic_fallback %}
 
+This agent has no intent classifier set and no LLM configured, so it matches
+intents with BAF's classical intent classifier, which needs PyTorch. The command
+above installs it.
+{% endif %}
+{% if intents_known_by_name %}
+
+These intents have no training phrase, so the classical intent classifier
+recognizes each only by its name. Add phrases to them, or choose the LLM-based
+intent classifier:
+
+{% for intent in intents_known_by_name %}
+- {{ intent }}
+{% endfor %}
+{% endif %}
+
+{% set quote = '' if agent.name.isidentifier() else '"' %}
 To start the agent, run:
-    python {{agent.name}}.py
+    python {{ quote }}{{ agent.name }}.py{{ quote }}
 
 In case your agent uses an LLM, you will need to configure the LLM credentials in the config.yaml file.
 

@@ -3,7 +3,10 @@ import os
 sys.path = [p.strip() for p in sys.path if p]
 from qiskit import QuantumCircuit, QuantumRegister, ClassicalRegister, transpile
 from qiskit.circuit import Instruction
-{% if backend_type == 'aer_simulator' %}
+{% if provider == 'quobly' %}
+from quobly_alloy.forge import PioneerEmulator
+from quobly_alloy import QPU
+{% elif backend_type == 'aer_simulator' %}
 from qiskit_aer import AerSimulator
 {% elif backend_type == 'fake_backend' %}
 from qiskit_aer import AerSimulator
@@ -51,9 +54,10 @@ class Interleave(QuantumCircuit):
         super().__init__(num_qubits, name="Interleave")
         if num_qubits >= 4:
             half = num_qubits // 2
-            for i in range(1, half):
-                for j in range(i, half):
-                    self.swap(half - j + i - 1, half - j + i)
+            # Move each qubit of the second half up to its place between the first half's
+            for i in range(half - 1):
+                for j in range(half + i, 2 * i + 1, -1):
+                    self.swap(j - 1, j)
 
 {% endif %}
 {% if 'Deinterleave' in helper_classes %}
@@ -63,9 +67,10 @@ class Deinterleave(QuantumCircuit):
         super().__init__(num_qubits, name="Deinterleave")
         if num_qubits >= 4:
             half = num_qubits // 2
-            for i in range(half - 1, 0, -1):
-                for j in range(half - 1, i - 1, -1):
-                    self.swap(half - j + i - 1, half - j + i)
+            # The swaps of Interleave, last one first
+            for i in range(half - 2, -1, -1):
+                for j in range(2 * i + 2, half + i + 1):
+                    self.swap(j - 1, j)
 
 {% endif %}
 {% if 'RotateBitsLeft' in helper_classes %}
@@ -100,43 +105,55 @@ class Decrement(QuantumCircuit):
     """Decrements a quantum register: |x⟩ -> |x-1⟩"""
     def __init__(self, num_qubits):
         super().__init__(num_qubits, name="-1")
+        # A bit flips when all the lower ones were 0, that is when they are 1 after their own flip
         for i in range(num_qubits):
-            if i > 0:
-                for j in range(i):
-                    self.x(j)
-                self.mcx(list(range(i)), i)
-                for j in range(i):
-                    self.x(j)
-            else:
-                self.x(0)
+            self.mcx(list(range(i)), i) if i > 0 else self.x(0)
+
+{% endif %}
+{% if uses_time %}
+# Time parameter t of the time-dependent gates (such as X^t and Exp(-iXt)): set the time to simulate
+t = 0.5
 
 {% endif %}
 # Function Gate Definitions
 {% for func_code in function_gates_code %}
-{{ func_code }}
+{% trace function_gates[loop.index0], "function_gate" %}{{ func_code }}{% endtrace %}
 {% endfor %}
 
 
 # Initialize Registers
 {% for qreg in circuit.qregs %}
-{{ qreg.name }} = QuantumRegister({{ qreg.size }}, '{{ qreg.name }}')
+{% trace qreg, "quantum_register" %}{{ variables[qreg.name] }} = QuantumRegister({{ qreg.size }}, {{ "%r" | format(qreg.name) }}){% endtrace %}
 {% endfor %}
 {% for creg in circuit.cregs %}
-{{ creg.name }} = ClassicalRegister({{ creg.size }}, '{{ creg.name }}')
+{% trace creg, "classical_register" %}{{ variables[creg.name] }} = ClassicalRegister({{ creg.size }}, {{ "%r" | format(creg.name) }}){% endtrace %}
 {% endfor %}
 
 # Initialize Circuit
-qc = QuantumCircuit({% for qreg in circuit.qregs %}{{ qreg.name }}{% if not loop.last %}, {% endif %}{% endfor %}{% if circuit.qregs and circuit.cregs %}, {% endif %}{% for creg in circuit.cregs %}{{ creg.name }}{% if not loop.last %}, {% endif %}{% endfor %})
+qc = QuantumCircuit({% for qreg in circuit.qregs %}{{ variables[qreg.name] }}{% if not loop.last %}, {% endif %}{% endfor %}{% if circuit.qregs and circuit.cregs %}, {% endif %}{% for creg in circuit.cregs %}{{ variables[creg.name] }}{% if not loop.last %}, {% endif %}{% endfor %})
 
 # Operations
 {% for line in operations_code %}
-{{ line }}
+{% trace operations[loop.index0], "operation" %}{{ line }}{% endtrace %}
 {% endfor %}
 
 # Draw
 print(qc.draw())
+{%- if not has_measurements %}
+
+# Only measured qubits give counts, and the circuit measures none
+print("The circuit has no measurement: all its qubits are measured at the end.")
+qc.measure_all()
+{%- endif %}
 
 {% if backend_type == 'aer_simulator' %}
+{% if provider == 'quobly' %}
+# Execution (Quobly Pioneer emulator, without noise; pip install quobly-alloy)
+print("Simulating circuit with the Quobly Pioneer emulator...")
+emulator = PioneerEmulator(QPU.PIONEER_P10)
+counts = emulator.run_simulation(qc, shots={{ shots }}, noise=False)
+print("Counts:", counts)
+{% else %}
 # Execution (Local Aer Simulator)
 print("Simulating circuit with Aer Simulator...")
 simulator = AerSimulator()
@@ -144,7 +161,15 @@ transpiled_qc = transpile(qc, simulator)
 result = simulator.run(transpiled_qc, shots={{ shots }}).result()
 counts = result.get_counts()
 print("Counts:", counts)
+{% endif %}
 {% elif backend_type == 'fake_backend' %}
+{% if provider == 'quobly' %}
+# Execution (Quobly Pioneer emulator, with the noise of the Pioneer P10 QPU; pip install quobly-alloy)
+print("Simulating circuit with the Quobly Pioneer emulator and its noise model...")
+emulator = PioneerEmulator(QPU.PIONEER_P10)
+counts = emulator.run_simulation(qc, shots={{ shots }}, noise=True)
+print("Counts:", counts)
+{% else %}
 # Execution (Fake Backend - simulates real hardware noise)
 print("Simulating circuit with Fake Backend (FakeManilaV2)...")
 fake_backend = FakeManilaV2()
@@ -154,6 +179,7 @@ simulator = AerSimulator.from_backend(fake_backend)
 result = simulator.run(transpiled_qc, shots={{ shots }}).result()
 counts = result.get_counts()
 print("Counts:", counts)
+{% endif %}
 {% elif backend_type == 'ibm_quantum' %}
 # Execution (IBM Quantum Hardware)
 print("Running circuit on IBM Quantum Hardware...")
@@ -176,8 +202,7 @@ print(f"Job ID: {job.job_id()}")
 
 # Wait for results
 result = job.result()
-# Get quasi-distribution from the first pub result
-pub_result = result[0]
-counts = pub_result.data.meas.get_counts()
+# The counts over all classical registers of the first (and only) circuit
+counts = result[0].join_data().get_counts()
 print("Counts:", counts)
 {% endif %}

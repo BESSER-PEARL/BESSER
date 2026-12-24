@@ -39,7 +39,9 @@ Supported Dialects
    * - Dialect
      - Description
    * - ``sqlite``
-     - Default. Generates SQLite-compatible DDL statements.
+     - Default. Generates SQLite-compatible DDL statements. SQLite matches names
+       case-insensitively, so only reserved words (``"order"``) and names with special
+       characters are quoted; ``createdAt`` is written as is.
    * - ``postgresql``
      - PostgreSQL DDL with ``CREATE TYPE`` for enumerations.
    * - ``mysql``
@@ -94,6 +96,21 @@ without an error; it is still enforced by the application-level validators of th
 generators. Constraint names are ``ck_<class>_<constraint name>``, lower-cased and kept to
 30 characters. Column quoting and literal rendering follow the dialect (for example
 ``[inPrint] = 1`` on SQL Server). Pass ``ocl_check_constraints=False`` to leave them out.
+An invariant ``<Class>.allInstances()->isUnique(<attribute>)`` is a ``UNIQUE`` column instead, with
+or without this option (see :doc:`alchemy`).
+
+The value range of an ``int`` or ``float`` attribute (``min_value`` / ``max_value``, see
+:ref:`buml-property-value-range`) is emitted the same way, as an inclusive check named
+``ck_<class>_<class>_<attribute>_range`` (shortened with a hash when it exceeds 30 characters). An attribute
+with ``min_value=0`` and ``max_value=130`` gives ``CHECK (age >= 0 AND age <= 130)``; with one bound only,
+one comparison. Negative bounds are supported. The same rules apply as above: the attribute must be declared
+on the class itself, stored and single-valued, and the class must have its own table; the check follows
+the ``ocl_check_constraints`` flag.
+
+A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) is written ``VARCHAR(n)``
+(``VARCHAR2(n)`` on Oracle), for example ``VARCHAR(50)`` or ``VARCHAR(100)``. Without a length the column
+stays ``TEXT`` (or ``VARCHAR(255)`` on a key column, as before). A foreign key that references a key column
+takes the same length as the key. :doc:`alchemy` lists the longest length written for each database.
 
 Output
 ------
@@ -105,3 +122,19 @@ The generated output for this example is shown below.
 .. literalinclude:: ../../../tests/BUML/metamodel/structural/library/output/tables_sqlite.sql
    :language: sql
    :linenos:
+
+Trace Links
+-----------
+
+The DDL is produced by running the SQLAlchemy module that :doc:`alchemy` generates, so it has no template of its
+own. After ``generate()``, ``generator.traced_files["tables_<dialect>.sql"].regions`` still maps each statement back
+to its element: every ``CREATE TABLE`` (rule ``sql_generator.py#create_table``) of a class, association class or
+many-to-many association that has an ``id``, and every ``CREATE TYPE`` (``sql_generator.py#create_type``, PostgreSQL
+only) of an enumeration that has an ``id``. An abstract class with no table of its own (no parent and no
+association) is linked to the ``CREATE TABLE`` of each direct subclass, which holds its columns
+(``sql_generator.py#inherited_columns``), so editing it marks those links out of date. A statement is matched by the table or type name the SQLAlchemy
+generator gave it (the lower-cased class, association or enumeration name); a statement matching no traced element
+is left untraced, and the columns inside a statement are not traced individually. The SQL file itself is not
+changed. ``build_generation_trace`` in ``besser.utilities.generation_trace`` turns the regions into a
+:doc:`traceability model <../buml_language/model_types/traceability>`; the web editor shows them on its
+*Traceability* page.

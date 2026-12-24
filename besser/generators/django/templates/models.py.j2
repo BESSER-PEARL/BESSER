@@ -9,8 +9,20 @@
 {%- endif %}
 {%- endfor %}
 {%- endfor %}
-{%- if ns_re.uses_re %}
+{#- Method annotations stay unevaluated: they may name a class defined further down, or a field's name. #}
+from __future__ import annotations
+
+{% if ns_re.uses_re %}
 import re
+
+{% endif %}
+{% if has_temporal_default(model) %}
+import datetime as _datetime
+{% endif %}
+{% if signature_types(model) %}
+from datetime import {{ signature_types(model) | join(", ") }}
+{% endif %}
+{% if has_temporal_default(model) or signature_types(model) %}
 
 {% endif %}
 from django.db import models
@@ -20,10 +32,14 @@ from django.core.exceptions import ValidationError
 
 {# Enumeration definition -#}
 {%- for enum in model.get_enumerations()|sort(attribute='name') %}
+{% trace enum, "enumeration" %}
 class {{ enum.name }}(models.TextChoices):
     {% for literal in sort_by_timestamp(enum.literals) %}
+    {% trace literal, "literal" %}
     {{ literal.name }} = '{{ literal.name }}', '{{ literal.name }}'
+    {% endtrace %}
     {% endfor %}
+{% endtrace %}
 
 {% endfor -%}
 
@@ -34,12 +50,19 @@ class {{ enum.name }}(models.TextChoices):
         {%- set _ = generals.names.append(parent.name) %}
     {%- endfor %}
     {%- set inheritance = generals.names | join(', ') %}
+    {#- The class's external ids are one key: a one-field key is unique=True, a longer one a UniqueConstraint.
+        An OCL isUnique invariant makes a field unique=True on its own. #}
+    {%- set ext_key, ext_key_name = (external_id_keys or {}).get(class_obj.name, ([], none)) %}
+    {%- set own_unique = (unique_fields or {}).get(class_obj.name, []) %}
+{% trace class_obj, "class" %}
 class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
     """
     Represents a {{ class_obj.name[0].lower() + class_obj.name[1:] }} in the system.
     """
 {% for attr in sort_by_timestamp(class_obj.attributes) %}
-    {{ attr.name }} = {{ django_fields.get_field(attr.type, model.get_enumerations(), attr.is_id, attr.is_external_id) }}
+{% trace attr, "attribute" %}
+    {{ attr.name }} = {{ django_fields.get_field(attr, class_obj.name ~ '.' ~ attr.name, ext_key == [attr.name] or attr.name in own_unique) }}
+{% endtrace %}
 {% endfor %}
     {%- for end in class_obj.association_ends()|sort(attribute='name') -%}
         {%- set ns = namespace(opposite_end=end) %}
@@ -50,26 +73,53 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
         {%- endfor %}
     {# ManyToManyField in Django #}
     {%- if class_obj.name == many_to_many.get(end.owner.name) %}
+    {% trace end.owner, "many_to_many" %}
     {{ end.name.replace(' ', '_') }} = models.ManyToManyField(
         '{{ end.type.name }}', related_name='{{ ns.opposite_end.name }}'{%- if end.multiplicity.min == 0 %}, blank=True{%- endif %})
+    {% endtrace %}
     {% endif -%}
     {# ForeignKey in Django: on the to-one end only (a self association lists both ends) #}
     {%- if class_obj.name == fkeys.get(end.owner.name) and end.multiplicity.max <= 1 %}
+    {% trace end.owner, "foreign_key" %}
     {{ end.name.replace(' ', '_') }} = models.ForeignKey(
         '{{ end.type.name }}', related_name='{{ ns.opposite_end.name }}', on_delete=models.{% if end.is_composite %}CASCADE
                 {%- elif end.multiplicity.min == 0%}SET_NULL, blank=True, null=True{% else %}PROTECT{% endif %})
+    {% endtrace %}
     {% endif -%}
     {# OneToOneField in Django #}
     {%- if class_obj.name == one_to_one.get(end.owner.name) %}
+    {% trace end.owner, "one_to_one" %}
     {{ end.name.replace(' ', '_') }} = models.OneToOneField(
         '{{ end.type.name }}', related_name='{{ ns.opposite_end.name }}', on_delete=models.{% if end.is_composite %}CASCADE
                 {%- elif end.multiplicity.min == 0%}SET_NULL, blank=True, null=True{% else %}PROTECT{% endif %})
+    {% endtrace %}
+    {% endif -%}
+    {%- endfor %}
+    {# ManyToManyField through an association class, from one end of a self association only #}
+    {%- for link in linked_rows(class_obj) %}
+        {%- set other = link.other %}
+        {%- if class_obj.name == (through or {}).get(link.link_class.association.name)
+               and (other.end.type is not sameas class_obj or link.role.name < other.role.name) %}
+    {% trace link.link_class.association, "many_to_many" %}
+    {{ unused_name(other.end.name, ['objects']) }} = models.ManyToManyField(
+        '{{ other.end.type.name }}', related_name='{{ unused_name(link.end.name, ['objects']) }}', through='{{ link.link_class.name }}',
+        through_fields=('{{ link.role.name }}', '{{ other.role.name }}'), blank=True)
+    {% endtrace %}
     {% endif -%}
     {%- endfor %}
 
     class Meta:
         verbose_name = "{{ class_obj.name[0].upper() + class_obj.name[1:] }}"
         verbose_name_plural = "{{ class_obj.name[0].upper() + class_obj.name[1:] }}s"
+    {%- set unique_keys = ([(ext_key, ext_key_name)] if ext_key | length > 1 else []) + (link_keys or {}).get(class_obj.name, []) %}
+    {%- if unique_keys %}
+
+        constraints = [
+        {% for key, key_name in unique_keys %}
+            models.UniqueConstraint(fields=[{% for name in key %}"{{ name }}"{{ ", " if not loop.last }}{% endfor %}], name="{{ key_name }}"),
+        {% endfor %}
+        ]
+    {%- endif %}
 
     {%- set attr_primitive_data_type = [] %}
         {%- for attr in sort_by_timestamp(class_obj.attributes) %}
@@ -125,24 +175,29 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
         super().clean()
         errors = {}
         {% for constraint in constraints_map[class_obj.name] %}
-        {% if constraint.python_expression is defined %}
-        v = self.{{ constraint.property }}
-        if not ({{ constraint.python_expression }}):
-            errors.setdefault('{{ constraint.property }}', []).append({{ constraint.message_repr }})
-        {% else %}
-        if not (self.{{ constraint.property }} {{ constraint.python_operator }} {{ constraint.value_repr }}):
-            errors.setdefault('{{ constraint.property }}', []).append({{ constraint.message_repr }})
-        {% endif %}
+        {# An empty field has no value to check; a required one is refused by the field's own validation. #}
+        if self.{{ constraint.property }} is not None:
+            {% if constraint.python_expression is defined %}
+            v = self.{{ constraint.property }}
+            if not ({{ constraint.python_expression }}):
+                errors.setdefault('{{ constraint.property }}', []).append({{ constraint.message_repr }})
+            {% else %}
+            if not (self.{{ constraint.property }} {{ constraint.python_operator }} {{ constraint.value_repr }}):
+                errors.setdefault('{{ constraint.property }}', []).append({{ constraint.message_repr }})
+            {% endif %}
         {%- endfor %}
         if errors:
             raise ValidationError(errors)
-    {%- endif %}
+
+    {% endif %}
 
     {#- Generate methods with code #}
     {%- for method in sort_by_timestamp(class_obj.methods) %}
     {%- if method.code %}
     {#- If method has code, use it directly (it should contain the full function definition) #}
+{% trace method, "method" %}
 {{ normalize_code(method.code, method.name) | indent(4, first=true) }}
+{% endtrace %}
     {% else %}
     {#- Otherwise generate method signature from metadata #}
     {%- set param_list = [] %}
@@ -159,12 +214,15 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
         {%- endif %}
         {%- set _ = param_list.append(param_str) %}
     {%- endfor %}
+    {% trace method, "method" %}
     def {{ method.name }}(self{% if param_list %}, {{ param_list | join(', ') }}{% endif %}){% if method.type %} -> {{ method.type.name }}{% endif %}:
         """
         {{ method.name }} method for {{ class_obj.name }}.
         """
         {{ method_body.infer_body(class_obj, method) }}
+    {% endtrace %}
     {% endif %}
 
     {%- endfor %}
+{% endtrace %}
 {% endfor %}

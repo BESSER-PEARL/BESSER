@@ -309,6 +309,11 @@ class BOCLVisitor(ParseTreeVisitor):
         return self.visitChildren(ctx)
 
 
+    # Visit a parse tree produced by BOCLParser#enumLiteralExpr.
+    def visitEnumLiteralExpr(self, ctx:BOCLParser.EnumLiteralExprContext):
+        return self.visitChildren(ctx)
+
+
     # Visit a parse tree produced by BOCLParser#dateFuncExpr.
     def visitDateFuncExpr(self, ctx:BOCLParser.DateFuncExprContext):
         return self.visitChildren(ctx)

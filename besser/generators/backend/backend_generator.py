@@ -1,17 +1,35 @@
 import configparser
+import functools
+import json
 import logging
 import os
-import docker
+import re
+from urllib.parse import quote
+
+from jinja2 import Environment, FileSystemLoader
+
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators import GeneratorInterface
+from besser.generators.generated_header import README_MARKER, find_readme
+from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.rest_api import RESTAPIGenerator
+from besser.generators.rest_api.rest_api_generator import BACKEND_HTTP_METHODS, supported_http_methods
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
 from besser.generators.pydantic_classes import PydanticGenerator
-from besser.generators.backend.api_generator import generate_modular_api
+from besser.generators.backend.api_contract import build_api_contract, render_api_markdown
+from besser.generators.backend.api_generator import default_api_title, generate_modular_api
+from besser.generators.backend.api_tests import (
+    _ApiShape, _json_value, _Planner, _Unbuildable, generate_api_tests,
+)
 from besser.generators.backend.docker_files import generate_docker_files
 from besser.generators.backend.nn_methods import NN_PACKAGE, TORCH_REQUIREMENT, generate_nn_methods
+from besser.generators.python_names import require_usable_model, with_required_ends_navigable, without_repetitions
 
 logger = logging.getLogger(__name__)
+
+#: The API's routes and shapes, machine-readable and as a reference, next to ``main_api.py``.
+API_CONTRACT_FILE = "api_contract.json"
+API_DOC_FILE = "API.md"
 
 
 class BackendGenerator(GeneratorInterface):
@@ -31,21 +49,38 @@ class BackendGenerator(GeneratorInterface):
         port (int, optional): Port embedded in the generated ``uvicorn.run`` call. Takes precedence over the
                                 docker configuration's ``docker_port``. Defaults to None (docker config, else 8000).
         api_title (str, optional): Title of the generated FastAPI app (OpenAPI docs and ``/``). Defaults to
-                                ``"<model name> API"``.
+                                ``"<model name> API"``, with the underscores of the name as spaces.
         api_description (str, optional): Description shown in the generated API docs. Defaults to a generic
                                 description of the generated API.
         api_version (str, optional): Version of the generated API. Defaults to ``"1.0.0"``.
+        uniform_responses (bool, optional): ``POST /x/``, ``PUT /x/{x_id}/`` and the items of
+                                ``GET /x/paginated/?detailed=true`` answer what ``GET /x/{x_id}/`` answers
+                                (``{"x": object}`` plus the ids per to-many end) for every class but an
+                                association class. Defaults to False: they answer that only when the class has a
+                                to-many end, else the bare object.
+        tests (bool, optional): Also write ``tests/conftest.py`` (a ``client`` fixture: a TestClient on an
+                                empty temporary SQLite database, and a ``make`` fixture), ``tests/test_generated_api.py``
+                                (a create, read, list, update and delete test of each class) and ``tests/samples.py``
+                                (``make(client, "<Class>", **values)``: a valid object with the objects it requires,
+                                for your own tests; run as a script, it fills a running backend). Defaults to False.
+        readme (bool, optional): Also write ``README.md``: how to run the backend and create a first record.
+                                Defaults to True. Off for a backend inside an app that has its own README.
+
+    Attributes:
+        traced_files (dict[str, FileTrace]): After ``generate()``, what each traced file was rendered from,
+            by path relative to the output folder: ``sql_alchemy.py``, ``pydantic_classes.py``,
+            ``main_api.py`` and the routers (see ``besser.utilities.generation_trace``).
     """
 
+    regenerable = True
+    # Loaded by main_api.py when present; see the extension point in main_api.py.j2.
+    extension_file = "extensions.py"
+
     def __init__(self, model: DomainModel, http_methods: list = None, nested_creations: bool = False, output_dir: str = None, docker_image: bool = False, docker_config_path: str = None, port: int = None,
-                 api_title: str = None, api_description: str = None, api_version: str = None):
+                 api_title: str = None, api_description: str = None, api_version: str = None,
+                 uniform_responses: bool = False, tests: bool = False, readme: bool = True):
         super().__init__(model, output_dir)
-        allowed_methods = ["GET", "POST", "PUT", "DELETE"]
-        if not http_methods:
-            http_methods = allowed_methods
-        else:
-            http_methods = [method for method in http_methods if method in allowed_methods]
-        self.http_methods = http_methods
+        self.http_methods = supported_http_methods(http_methods, BACKEND_HTTP_METHODS)
         self.nested_creations = nested_creations
         self.docker_image = docker_image
         self.docker_config_path = docker_config_path
@@ -53,6 +88,9 @@ class BackendGenerator(GeneratorInterface):
         self.api_title = api_title
         self.api_description = api_description
         self.api_version = api_version
+        self.uniform_responses = uniform_responses
+        self.tests = tests
+        self.readme = readme
         self.config = self.load_config()
         self.has_nn_methods = False
 
@@ -81,14 +119,27 @@ class BackendGenerator(GeneratorInterface):
                 logger.warning("Docker configuration file not found at path: %s", self.docker_config_path)
             return None
 
+    def _regeneration_refusal(self) -> "str | None":
+        if self.docker_image and self.config:
+            return "with docker_image and a Docker configuration it builds and pushes an image without your edits."
+        return None
+
     def generate(self):
         """
         Generates Backend model code based on the provided B-UML model and saves it to the specified output directory.
         If the output directory was not specified, the code generated will be stored in the <current directory>/output_backend folder.
 
         Returns:
-            None, but stores the generated code as files main_api.py, sql_alchemy.py and pydantic_classes.py
+            None, but stores the generated code as files main_api.py, sql_alchemy.py and pydantic_classes.py,
+            the API's routes as api_contract.json and API.md, and how to run it as README.md (option ``readme``)
         """
+        require_valid_identifiers(self.model)
+        require_usable_model(self.model)
+        model = with_required_ends_navigable(self.model)
+        # Refused before any file is written: a folder with half an app looks generated.
+        sql_alchemy = SQLAlchemyGenerator(model=model, output_dir=self.output_dir, api_names=True)
+        sql_alchemy.validate_model()
+        sql_alchemy.validate_attribute_types()
         if self.output_dir is not None:
             backend_folder_path = self.output_dir
             os.makedirs(backend_folder_path, exist_ok=True)
@@ -108,30 +159,96 @@ class BackendGenerator(GeneratorInterface):
         # main_api.py (slim app + router includes) + database.py + bal_stdlib.py
         # + routers/<class>.py, one router per resource.
         generate_modular_api(
-            model=self.model,
+            model=model,
             http_methods=self.http_methods,
             nested_creations=self.nested_creations,
             port=docker_port,
             output_dir=backend_folder_path,
+            write=functools.partial(self._write_traced, output_dir=backend_folder_path),
             api_title=self.api_title,
             api_description=self.api_description,
             api_version=self.api_version,
+            uniform_responses=self.uniform_responses,
         )
 
-        sql_alchemy = SQLAlchemyGenerator(model=self.model, output_dir=backend_folder_path)
+        # The routes above as data, and as a reference for people and coding agents.
+        served_model = without_repetitions(model)
+        contract = build_api_contract(served_model, self.http_methods)
+        # A name is text, not markup: "_draft_" and "C#" stay as they are.
+        title = re.sub(r"([\\`*_\[\]<>#])", r"\\\1", " ".join((self.api_title or default_api_title(self.model)).split()))
+        self._write_file(API_CONTRACT_FILE, json.dumps(contract, indent=2) + "\n", output_dir=backend_folder_path)
+        self._write_file(API_DOC_FILE, render_api_markdown(contract, title), output_dir=backend_folder_path)
+
+        if self.readme:
+            self._write_readme(served_model, title, docker_port, backend_folder_path)
+
+        sql_alchemy.output_dir = backend_folder_path
         sql_alchemy.generate()
 
-        pydantic_model = PydanticGenerator(model=self.model, output_dir=backend_folder_path, backend=True, nested_creations=self.nested_creations)
+        pydantic_model = PydanticGenerator(model=model, output_dir=backend_folder_path, backend=True, nested_creations=self.nested_creations,
+                                           rules_checked_at_commit=True)
         pydantic_model.generate()
+
+        # The files of the generators this one is built from, by path in the output folder.
+        self._merge_traced_files(sql_alchemy)
+        self._merge_traced_files(pydantic_model)
 
         # Methods implemented by a neural network: PyTorch modules + runtime + torch requirement.
         self.has_nn_methods = generate_nn_methods(self.model, backend_folder_path)
+
+        if self.tests:
+            generate_api_tests(served_model, self.http_methods, backend_folder_path)
 
         if self.docker_image:
             if self.config:
                 self.build_and_push_docker_image(backend_folder_path)
             else:
                 generate_docker_files(backend_folder_path, include_nn=self.has_nn_methods)
+
+    def _write_readme(self, served_model: DomainModel, title: str, port: "int | str", backend_folder_path: str) -> None:
+        """Write the README that tells how to run the backend and create a first record."""
+        name, is_users = find_readme(backend_folder_path)
+        if is_users:
+            logger.warning("%s was not written by BESSER and is kept as it is.", os.path.join(backend_folder_path, name))
+            return
+        env = Environment(loader=FileSystemLoader(os.path.join(os.path.dirname(__file__), "templates")),
+                          trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
+        self._write_file(name, env.get_template("backend_readme.md.j2").render(
+            title=title,
+            url=f"http://localhost:{port}",
+            record=self._first_record(served_model),
+            tests=self.tests,
+            marker=README_MARKER,
+        ), output_dir=backend_folder_path)
+
+    def _first_record(self, model: DomainModel) -> "dict | None":
+        """A record the API accepts in an empty database, by the rules its generated tests follow: the first class,
+        by name, that needs no other record. None when no class can be created that way."""
+        if "POST" not in self.http_methods:
+            return None
+        shape = _ApiShape(model, self.http_methods)
+        for cls in sorted(model.get_classes(), key=lambda cls: cls.name):
+            checked_at_commit = any(owner.name in shape.commit_rules for owner in (cls, *cls.all_parents()))
+            if not shape.is_creatable(cls) or shape.required_ends(cls) or checked_at_commit:
+                continue
+            try:
+                values = _Planner(shape).values(cls, 1)
+            except _Unbuildable:
+                continue
+            values = {name: _json_value(value) for name, value in values.items()}
+            route = f"/{cls.name.lower()}/"
+            # In a quoted argument, a command prompt, PowerShell, bash and zsh each read some characters in their own
+            # way: any but the plain ones is written as its JSON escape.
+            body = re.sub(r"""\\[\\"]|[^\w\s{}\[\]",:.+/\\-]""", lambda found: f"\\u{ord(found[0][-1]):04x}",
+                          json.dumps(values))
+            return {
+                "route": route,
+                "path": quote(route),
+                "json": json.dumps(values, ensure_ascii=False),
+                "body": body,
+                "can_be_read": "GET" in self.http_methods,
+            }
+        return None
 
     def build_and_push_docker_image(self, backend_folder_path):
         """
@@ -154,7 +271,7 @@ class BackendGenerator(GeneratorInterface):
         FROM python:3.9-slim
         WORKDIR /app
 
-        COPY main_api.py /app
+        COPY main_api.py extensions.py* /app/
         COPY database.py /app
         COPY bal_stdlib.py /app
         COPY pydantic_classes.py /app
@@ -180,6 +297,13 @@ class BackendGenerator(GeneratorInterface):
         repository = self.config["docker_repository"]
         tag = self.config["docker_tag"]
         full_image_name = f"{repository}/{image_name}:{tag}"
+
+        try:
+            import docker
+        except ImportError as exc:
+            raise ImportError(
+                'Building the Docker image needs the docker package: pip install "besser[docker]"'
+            ) from exc
 
         # Create docker client
         client = docker.from_env()

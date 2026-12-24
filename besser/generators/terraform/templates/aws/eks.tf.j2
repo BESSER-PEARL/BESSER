@@ -60,10 +60,9 @@ resource "aws_iam_role" "{{public_cluster.name}}" {
     token                  = data.aws_eks_cluster_auth.cluster.token
   }
   
-{% set default_dep = 1 %}
 {% for dep in public_cluster.deployments%}
-resource "kubernetes_deployment_v1" "default-{{default_net}}" {
-{% set default_dep = default_dep + 1 %}
+{% trace dep, "deployment" %}
+resource "kubernetes_deployment_v1" "default-{{loop.index}}" {
   wait_for_rollout = true
     metadata {
        name = "{{dep.name}}" 
@@ -93,11 +92,11 @@ resource "kubernetes_deployment_v1" "default-{{default_net}}" {
         spec {
         {%for container in dep.containers%}
           container {
-            image = "{{container.application.image_repo}}"
-            name  = "{{container.name}}"
+            image = "{{container.application.image_repo | hcl_str}}"
+            name  = "{{container.name | hcl_str}}"
             resources {
               limits = {
-                cpu    = "{{container.resources_limit.cpu}}"
+                cpu    = "{{container.resources_limit.cpu}}m"
                 memory = "{{container.resources_limit.memory}}Mi"
               }
               requests = {
@@ -112,12 +111,12 @@ resource "kubernetes_deployment_v1" "default-{{default_net}}" {
     }
     depends_on = ["aws_eks_node_group.private-nodes"]
   }
+  {% endtrace %}
   {%endfor%}
 
-  {% set default_service = 1 %}
   {% for service in public_cluster.services%}
-resource "kubernetes_service_v1" "default-{{default_service}}" {
-  {% set default_service = default_service + 1 %}
+  {% trace service, "service" %}
+resource "kubernetes_service_v1" "default-{{loop.index}}" {
   metadata {
     name = "{{service.name}}"
 #    namespace = kubernetes_namespace.app_namespace.metadata[0].name
@@ -134,10 +133,12 @@ resource "kubernetes_service_v1" "default-{{default_service}}" {
     type = "{{service.type | to_str}}"
   }
 }
+{% endtrace %}
 {%endfor%}
 
 {% for service in public_cluster.services%}
 {% if "Ingress" in service.type | to_str %}
+{% trace service, "ingress" %}
 resource "kubernetes_ingress_v1" "example" {
   metadata {
     name = "example"
@@ -160,5 +161,6 @@ resource "kubernetes_ingress_v1" "example" {
     }
   }
 }
+{% endtrace %}
         {% endif %}
 {%endfor%}

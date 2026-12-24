@@ -2,7 +2,7 @@
 (``besser.BUML.metamodel.uml_component.uml_component`` -- pure UML 2.5).
 
 The agentic-extension tests (``AgenticComponent`` / ``Skill`` / ``Tool`` /
-``Permission`` / ``AgenticEdge`` / ``AgenticComponentModel``) live in
+``AgenticEdge`` / ``AgenticComponentModel``) live in
 ``test_agentic.py`` after the base/agentic split.
 
 Groups:
@@ -206,6 +206,26 @@ def test_e1_dangling_endpoint_reference():
     model = ComponentModel("m", components={a}, relationships={rel})
     result = model.validate(raise_exception=False)
     assert any("not present in the model" in e for e in result["errors"])
+
+
+@pytest.mark.parametrize(("relationship_type", "diagnostic"), [
+    (ComponentDependency, "must connect two Components."),
+    (InterfaceProvided, "must be Component -> Interface."),
+    (InterfaceRequired, "must be Component -> Interface."),
+])
+def test_validate_reports_original_uml_endpoint_type_error(relationship_type, diagnostic):
+    source, other = Component("Source"), Component("Other")
+    interface = Interface("API")
+    if relationship_type is ComponentDependency:
+        relationship = relationship_type(source, other, name="invalid")
+        relationship._ComponentRelationship__target = interface
+    else:
+        relationship = relationship_type(source, interface, name="invalid")
+        relationship._ComponentRelationship__target = other
+    model = ComponentModel("m", components={source, other}, interfaces={interface}, relationships={relationship})
+
+    result = model.validate(raise_exception=False)
+    assert result["errors"] == [f"{relationship_type.__name__} 'invalid' {diagnostic}"]
 
 
 def test_e11_duplicate_component_names():

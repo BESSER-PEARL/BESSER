@@ -13,6 +13,9 @@ class ProjectInput(BaseModel):
     currentDiagramIndices: Optional[Dict[str, int]] = None
     diagrams: Dict[str, List[DiagramInput]]
     settings: Optional[Dict[str, Any]] = None
+    # The project trace (trace file JSON, see services/converters/json_to_buml/trace_processor.py),
+    # sent only when the user exports the project with its trace.
+    trace: Optional[Dict[str, Any]] = None
 
     @model_validator(mode="before")
     @classmethod
@@ -31,6 +34,12 @@ class ProjectInput(BaseModel):
                     else:
                         normalized[key] = value
                 data["diagrams"] = normalized
+                # Lazy import, as in DiagramInput. The bucket key decides which
+                # models are UML, so this catches what the per-diagram check cannot.
+                from besser.utilities.web_modeling_editor.backend.services.validators.legacy_format import (
+                    ensure_project_not_legacy,
+                )
+                ensure_project_not_legacy(normalized)
         return data
 
     def get_active_diagram(self, diagram_type: str) -> Optional[DiagramInput]:

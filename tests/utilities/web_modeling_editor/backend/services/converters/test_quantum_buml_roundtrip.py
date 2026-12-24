@@ -9,6 +9,8 @@ import tempfile
 import pytest
 
 from besser.BUML.metamodel.quantum.quantum import (
+    CNOT,
+    ClassicalRegister,
     ControlState,
     FunctionGate,
     GateDefinition,
@@ -29,6 +31,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_js
     quantum_buml_to_json,
     quantum_circuit_to_editor_json,
 )
+from besser.utilities.web_modeling_editor.backend.services.converters import process_quantum_diagram
 
 
 def _export(circuit):
@@ -86,6 +89,19 @@ def test_a_builder_emitted_circuit_reimports_to_the_same_editor_json():
     assert out["title"] == "Bell's"
 
 
+def test_the_classical_bits_reach_the_editor():
+    """The count the editor draws the classical wires from was left out, so the register was lost."""
+    qc = QuantumCircuit(name="bell", qubits=2)
+    qc.add_creg(ClassicalRegister("c", 2))
+    qc.add_operation(Measurement(target_qubit=1, output_bit=1))
+
+    out = quantum_buml_to_json(_export(qc))
+    back = process_quantum_diagram({"title": "bell", "model": out})
+
+    assert out["classicalBitCount"] == 2
+    assert [(register.name, register.size) for register in back.cregs] == [("c", 2)]
+
+
 def test_a_rotation_gate_reimports():
     """The builder wrote ``angle=``; the gate's parameter is ``theta``."""
     qc = QuantumCircuit(name="rot", qubits=1)
@@ -125,3 +141,14 @@ def test_a_function_gate_whose_name_is_not_an_identifier_reimports(gate_name):
     out = quantum_buml_to_json(_export(qc))
 
     assert [meta["label"] for meta in out["gateMetadata"].values()] == [gate_name, gate_name]
+
+
+def test_a_cnot_is_written_as_the_editor_draws_it_and_reads_back_as_a_controlled_x():
+    circuit = QuantumCircuit("Bell", 2)
+    circuit.add_operation(HadamardGate(0))
+    circuit.add_operation(CNOT(0, 1))
+    data = quantum_circuit_to_editor_json(circuit)
+    assert data["cols"] == [["H", 1], ["•", "X"]]
+    operations = process_quantum_diagram({"title": "Bell", "model": data}).operations
+    assert [type(op).__name__ for op in operations][1] != "CustomGate"
+    assert (operations[1].control_qubits, operations[1].target_qubits) == ([0], [1])

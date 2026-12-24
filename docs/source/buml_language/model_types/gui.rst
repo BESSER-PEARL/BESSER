@@ -102,7 +102,31 @@ editor's form is processed, the class comes from the form's ``data-source``
 (class id or name) or, without one, from the input names when they are all
 attributes of exactly one class and supply every attribute a new record of it
 requires (so a lookup form is not bound); a ``<label>`` becomes its input's ``label``
-and the first submit button's text the ``submit_label``. The React generator
+and the first submit button's text the ``submit_label``. An input inside a
+``<label>`` (or another text element) is kept and labelled with that text. When
+the inputs do not name one class together, the class is inferred from the
+inputs outside labels, so a consent checkbox or a "remember me" switch does not
+unbind the form; an input that edits no attribute is not sent.
+
+The ``<input type="radio">`` buttons of a form that share a ``name`` become one
+``RadioGroup`` field: one ``SelectOption`` per button in document order (its
+``value``, else its label, shown with its label; ``data-options`` on a button
+are its options), each value once, ``required`` when any button is, and
+captioned by the label before the group. A ``<select>`` without
+``data-options`` takes its options from its ``<option>`` children (the
+``value``, else the text, shown with the text); a blank or disabled option is
+not a choice. When a radio group or dropdown is bound to an enumeration
+attribute, its option values are the enumeration's literals (matched by name,
+ignoring case, else by the label); options matching no literal are dropped,
+and a field left without options offers every literal. A pre-selected choice
+(``checked`` / ``selected``) is not kept as the field's default, and a
+``<select multiple>`` stays a ``Dropdown``. Exported back to the editor, a
+radio group is written as its caption and one labelled radio per option (the
+editor's own radio block keeps its shape), and ``data-options`` /
+``data-option-labels`` hold the option values and labels, as a JSON list when
+one of them contains a comma.
+
+The React generator
 renders a bound form as a ``FormBlock`` that POSTs to ``/<class>/`` (see
 :doc:`../../generators/react`).
 
@@ -133,6 +157,8 @@ For data visualization and dashboard-style interfaces, the metamodel includes:
 
 - **AgentComponent**: A component that integrates a BESSER Agent Framework (BAF) agent
   into the user interface, enabling conversational or AI-driven interactions.
+  ``agent_title`` is the heading of the chat. A chat without one, or with the editor's default
+  ``BESSER Agent``, shows the name of its agent when the app has more than one chat.
 
 A ``MetricCard``'s or a chart ``Series``' ``DataBinding`` may carry an optional
 ``aggregation`` (a ``DataAggregation``: ``SUM``, ``AVG``, ``COUNT``, ``MIN``,
@@ -142,6 +168,56 @@ aggregation of its ``data_field`` over all records; a chart series groups the
 records by its ``label_field`` and aggregates each group. In the editor JSON it
 is the ``aggregation`` attribute of the metric card, of a chart series, or of
 the chart (for all its series).
+
+By default a chart or metric card reads the CRUD list of its class
+(``GET /<class>/``), so it downloads every record and aggregates in the browser.
+A ``DataBinding`` may instead name an ``endpoint`` to read from, for example an
+analytics route of the generated backend that returns the figures already
+aggregated:
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.gui.binding import DataBinding
+    from besser.BUML.metamodel.gui.dashboard import BarChart, Series
+
+    chart = BarChart(name="revenue_by_region", title="Revenue by region")
+    chart.series = [Series(
+        name="revenue", label="Revenue", styling=None,
+        data_binding=DataBinding(
+            domain_concept=sale, label_field=region, data_field=amount,
+            endpoint="/stats/revenue?year=2025&by=region",
+        ),
+    )]
+
+- **Form.** A path on the generated backend, starting with ``/`` (it may carry a
+  query string, but not start with ``//``), or an absolute ``http://`` /
+  ``https://`` URL with a host; no spaces, control characters or invisible format
+  characters. Anything else raises ``ValueError``; an empty string means no
+  endpoint. The editor import adds a missing leading ``/`` and drops an invalid
+  value with a warning instead of failing.
+- **Response.** A JSON array of row objects, or an object holding the array
+  under ``data``, ``results``, ``items``, ``records`` or ``list`` (else under its
+  first array-valued key). Each row carries the binding's ``label_field`` and
+  ``data_field``: as attributes of ``domain_concept``, or, when the endpoint
+  returns other fields, as ``label_field_path`` / ``data_field_path``
+  (``"period"``, ``"measure.value"``).
+- **Fetched as written.** The generated app sends no query parameters of its own
+  to an endpoint (no ``detailed`` flag, no ``/search/`` route: those belong to the
+  CRUD API). The binding's ``aggregation`` and ``filter_expression`` apply to the
+  rows it returns, on a chart series, a chart's own binding and a metric card.
+- **Where it applies.** Chart series, a chart's own binding and metric cards.
+  Tables, maps and forms ignore it (with a warning at generation, and the editor
+  import does not read it on a table), because they also write back through the
+  class's CRUD API.
+- **Absolute URLs.** They are fetched by each viewer's browser, not by the
+  generated backend: the other host sees the viewer's IP address and the page as
+  ``Referer``, it must allow the page's origin (CORS), and an ``http://`` URL is
+  blocked as mixed content on a page served over ``https``. No credentials are
+  sent. Prefer a path on the generated backend, which can call the other service
+  itself.
+- **In the editor.** The ``data-endpoint`` attribute of a metric card, of a chart
+  and of each chart series (the *Endpoint* field of the metric card, of the chart
+  and of the series manager).
 
 Map Component
 -------------
@@ -236,57 +312,8 @@ names and types. See :ref:`maps` for the full auto-detection rules.
 
 **Python code example — multi-layer map**
 
-.. code-block:: python
-
-    from besser.BUML.metamodel.structural import (
-        Class, Property, DomainModel, FloatType, StringType,
-    )
-    from besser.BUML.metamodel.gui import GUIModel, Module, Screen, DataBinding
-    from besser.BUML.metamodel.gui.dashboard import Map, MapLayer, MapLayerType
-
-    # Domain model
-    lat        = Property(name="latitude",   type=FloatType)
-    lng        = Property(name="longitude",  type=FloatType)
-    store_name = Property(name="name",       type=StringType)
-    store = Class(name="Store", attributes={lat, lng, store_name})
-
-    geometry   = Property(name="geometry",   type=StringType)
-    population = Property(name="population", type=FloatType)
-    canton = Class(name="Canton", attributes={geometry, population})
-
-    domain = DomainModel(name="LuxMap", types={store, canton})
-
-    # Layers
-    store_layer = MapLayer(
-        name="stores",
-        layer_type=MapLayerType.points,
-        data_binding=DataBinding(name="store_binding", domain_concept=store),
-        latitude_field=lat,
-        longitude_field=lng,
-        label_field=store_name,
-    )
-    canton_layer = MapLayer(
-        name="cantons",
-        layer_type=MapLayerType.choropleth,
-        data_binding=DataBinding(name="canton_binding", domain_concept=canton),
-        geojson_field=geometry,
-        value_field=population,
-    )
-
-    # Map
-    lux_map = Map(
-        name="LuxMap",
-        title="Luxembourg — Stores & Cantons",
-        center_latitude=49.8153,
-        center_longitude=6.1296,
-        zoom=9,
-        layers=[store_layer, canton_layer],
-    )
-    screen = Screen(name="MapScreen", description="", view_elements={lux_map},
-                    is_main_page=True)
-    module = Module(name="AppModule", screens={screen})
-    gui = GUIModel(name="LuxApp", package="com.example.lux",
-                   versionCode="1", versionName="1.0", modules={module})
+.. literalinclude:: ../../../../examples/documentation/map_model.py
+   :language: python
 
 Layout and Styling
 ------------------
@@ -324,13 +351,5 @@ Python Code Example
 
 The following example demonstrates how to create a simple GUI model programmatically:
 
-.. code-block:: python
-
-    from besser.BUML.metamodel.gui import *
-
-    screen = Screen(name="MainScreen")
-    button = Button(name="submitBtn", button_type=ButtonType.submit)
-    text = Text(name="welcomeText")
-    screen.add_component(button)
-    screen.add_component(text)
-    gui_model = GUIModel(name="MyApp", screens={screen})
+.. literalinclude:: ../../../../examples/documentation/gui_model.py
+   :language: python

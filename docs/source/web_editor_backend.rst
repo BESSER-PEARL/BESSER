@@ -10,32 +10,113 @@ Architecture
 
 The backend uses a **modular router architecture**. The application factory
 (``backend.py``) registers middleware, includes routers, and starts background
-services. Endpoints are organized by concern:
+services. Routers are thin: a route parses the request, resolves its dependencies,
+calls a service under ``services/`` and turns the result or the service's exception
+into the HTTP response. Endpoints are organized by concern:
 
 - **``routers/generation_router.py``** -- Code generation (single-diagram and project-based) and agent-configuration recommendation
 - **``routers/conversion_router.py``** -- BUML import/export, CSV reverse engineering, image-to-model, SVG rendering
+- **``routers/kg_router.py``** -- Knowledge Graph endpoints: OWL/RDF import and export, KG-to-class-diagram conversion with its preflight and Refine-KG flow, consistency checking, and the LLM cleanup endpoints (see `Knowledge Graph Diagrams`_)
 - **``routers/validation_router.py``** -- Diagram validation (metamodel + OCL constraints)
 - **``routers/deployment_router.py``** -- Docker deployment and feedback
 - **``routers/spec_driven_router.py``** -- The :doc:`Spec-Driven Agent <spec_driven_agent/index>`: SSE generation runs, preview, config, durable run status and event replay, resume, cancel, download, and GitHub push/import
 - **``routers/telemetry_router.py``** -- Opt-in run telemetry collection and reporting
 - **``routers/agent_simulator_router.py``** -- Live agent simulation (see `Agent Simulation`_)
+- **``routers/traceability_router.py``** -- Code generation that also returns the trace of the run (see `Traceability`_)
 - **``routers/error_handler.py``** -- Centralized ``@handle_endpoint_errors`` decorator
 - **``routers/auth.py``** -- Shared GitHub-session gate (``require_github_session``, HTTP 401)
-
-GitHub OAuth and GitHub deployment are registered from
-``services/deployment/`` (``github_oauth.py`` and ``github_deploy_api.py``)
-rather than from ``routers/``.
+- **``routers/github_oauth.py``** -- GitHub sign-in, sign-out and the session lookup (``get_user_token``)
+- **``routers/github_deploy_api.py``** -- The ``/github/*`` endpoints: save, load, create, repo summary, sync status, model history, pull requests, deploy, go live
 
 Additional infrastructure:
 
 - **``middleware/request_logging.py``** -- Structured request logging with unique IDs and performance timing
 - **``services/cleanup.py``** -- Background temp-file cleanup (removes stale directories every hour)
-- **``services/exceptions.py``** -- Custom exception hierarchy: ``BesserError`` (base) with ``ConversionError``, ``ValidationError``, ``GenerationError`` and ``ConfigurationError``.
-  ``CodeValidationError`` (invalid custom Python code in an agent) is a ``ValidationError`` and maps to HTTP 400.
-- **``services/spec_driven/``** -- The machinery behind the Spec-Driven Agent: ``runner.py`` (drives a run and emits SSE), ``run_manager.py`` (durable ownership, SQLite-backed event store, replay), ``model_assembly.py`` (project payload to B-UML models), ``preview.py`` (pre-flight plan, no LLM call), ``sse_events.py`` (the typed event schema), ``secret_redaction.py``, ``telemetry.py``, ``incidents.py``
-- **``constants/constants.py``** -- API version, temp prefixes, generator defaults, CORS origins, and the ``BESSER_LLM_*`` caps and feature flags
-- **``models/responses.py``** -- Standardized Pydantic response models
-- **``models/spec_driven.py``** -- Request/response models for the spec-driven endpoints (the API key is a ``SecretStr``; the caps are clamped by field validators)
+- **``services/exceptions.py``** -- Custom exception hierarchy: ``BesserError`` (base) with ``ConversionError``, ``ValidationError``, ``GenerationError``, ``ConfigurationError`` and ``UpstreamError`` (an external service such as GitHub refused or failed; carries the HTTP status).
+  ``CodeValidationError`` (invalid custom Python code in an agent) is a ``ValidationError`` and maps to HTTP 400;
+  ``LegacyDiagramFormatError`` (a diagram in the legacy v3 editor format, see `Diagram JSON Format`_) is a
+  ``ConversionError`` and maps to HTTP 400.
+- **Request validation (422)** -- ``backend.py`` replaces FastAPI's handler: each ``detail`` entry keeps ``type``, ``loc`` and ``msg`` but drops pydantic's ``input`` and ``ctx``, since a failing model validator puts the whole request body there, API keys included.
+- **``services/generation/``** -- Generator dispatch behind ``/generate-output`` and ``/generate-output-from-project``: ``dispatch.py`` picks the path from the generator's registry entry (``category``, ``required_diagram_type``, ``output_type``; ``needs_beyond_one_diagram`` refuses a generator one diagram cannot feed; generators with request options have a builder in ``_CLASS_DIAGRAM_BUILDERS``, which maps the request config to the generator's options) and builds it through ``besser.generators.runner.build_generator``, the calling contract shared with the :doc:`besser command <cli>`, ``agents.py`` generates agents (BAF), ``downloads.py`` packs the output as a ``GeneratedOutput`` (a ZIP with its provenance file, or one file with its version comment, carrying the traces the generators recorded by path in the download), which the router sends as the download. Every path returns a ``Generation``: that download and the diagrams it was generated from (``DiagramRead``), which the traced endpoints turn into the trace of the run
+- **``services/kg/``** -- The machinery behind the Knowledge Graph endpoints: ``payloads.py`` (parsing a KG diagram from a request, the ``kgSignature`` check, report-to-response mapping), ``decisions.py`` (applying Refine-KG decisions), ``llm.py`` (reaching the user's own LLM provider under one request deadline) and ``validation.py`` (the consistency check under its concurrency cap, and the KG findings of ``/validate-diagram``)
+- **``services/traceability/``** -- ``traced_generation.py``: runs a generation through ``services/generation`` (the same path as the plain endpoints) and builds the trace fragment of the run from its ``Generation`` with ``besser.utilities.generation_trace``
+- **``services/spec_driven/``** -- The machinery behind the Spec-Driven Agent: ``runner.py`` (drives a run and emits SSE), ``run_manager.py`` (durable ownership, SQLite-backed event store, replay), ``runtime.py`` (the per-app state of the runs, see `Runtime State`_), ``model_assembly.py`` (project payload to B-UML models), ``preview.py`` (pre-flight plan, no LLM call), ``github_sync.py`` (a run pushed to GitHub, a GitHub repo imported as a run), ``sse_events.py`` (the typed event schema), ``telemetry.py``, ``incidents.py``. Frames, packaged workspaces and repo writes are redacted by ``besser.utilities.secret_redaction``
+- **``constants/constants.py``** -- API version, temp prefixes, generator defaults and the built-in CORS origins
+- **``settings.py``** -- ``BackendSettings``, every environment variable the backend reads (see `Environment Variables`_)
+- **``models/responses.py``** -- Standardized Pydantic response models. They derive from ``ResponseModel``, which marks every field the backend sends (defaults included) as required in the OpenAPI schema, and use ``Literal`` types and nested models for fields with a fixed set of values or a fixed shape, so the editor's generated client needs no casts. ``KGIssueResponse`` and ``KGActionResponse`` stay plain ``BaseModel`` classes: they are also part of a request body
+- **``models/kg.py``** -- Request models of the KG endpoints: ``KGDiagramInput`` (a ``DiagramInput`` plus the refinement fields, with typed ``resolutions`` and ``llmIssues``) and the LLM requests, which share ``KGLLMCredentials`` (``provider``, ``llm_model``, and the key as a ``SecretStr``). Data fields are camelCase; only the credentials keep the snake_case names of the other LLM features
+- **``models/traceability.py``** -- ``TracedGenerationInput`` (a ``DiagramInput`` plus ``actorName``), ``TracedProjectGenerationInput`` (a ``ProjectInput`` plus ``actorName``) and ``TracedGenerationResponse``
+- **``models/spec_driven.py``** -- Request/response models for the spec-driven endpoints (the API key is a ``SecretStr``; the caps are clamped by field validators; ``traceabilityEnabled``, off by default, makes a run record its trace, and ``planArchitecture``, also off by default, makes it plan the architecture first)
+- **``dependencies.py``** -- FastAPI dependencies that hand routes the state built in the lifespan
+
+Runtime State
+^^^^^^^^^^^^^
+
+The state the spec-driven runs share lives in one ``SpecDrivenRuntime``
+(``services/spec_driven/runtime.py``) per application, not in module globals:
+
+- ``registry`` -- the ``SmartRunRegistry`` of finished runs awaiting download,
+  push or a modify run;
+- ``durable_runs`` -- the ``DurableRunManager`` and its SQLite event store
+  (``BESSER_LLM_RUN_STORE_PATH``). One process writes a store: opening it takes
+  an exclusive lock on ``<store>.lock``, and a second opener fails at startup
+  with ``RunStoreLocked`` instead of marking the first process's live runs
+  interrupted. The lock goes when the store closes or the process exits (on
+  Windows, which has no ``flock``, a warning is logged and nothing is locked);
+- ``slots`` -- the ``BESSER_LLM_MAX_CONCURRENT_RUNS`` cap on runs and GitHub
+  imports;
+- ``client_slots`` -- the ``BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT`` cap on
+  the runs of one client, off unless ``BESSER_TRUSTED_PROXIES`` is set;
+- ``active_runs`` -- the cancel event of each live run;
+- ``executor`` -- the thread pool the runs work on (``smartgen-*`` threads, the
+  cap plus four), kept apart from asyncio's default pool that the quick
+  endpoints use;
+- the ``Idempotency-Key`` map of recent run starts;
+- ``run_access_mismatches`` -- requests that were not their run's principal,
+  counted per route and reason (see :ref:`spec-driven-run-ownership`).
+
+The ``lifespan`` in ``backend.py`` builds it from ``BackendSettings``, stores it
+on ``app.state.spec_driven``, restores the persisted downloads and starts the
+three sweepers (downloads, run events, run owner records). On shutdown it cancels the sweepers and shuts the pool down
+without waiting; runs still in a thread finish before the interpreter exits.
+Routes take the runtime through ``Depends(get_spec_driven_runtime)``
+(``SpecDrivenRuntimeDep``) and pass it to each ``SmartGenerationRunner``, so
+two applications in one process (or two tests) never share spec-driven runs,
+slots or threads. The Spec-Driven worker container serves the same application, so it
+builds its own runtime the same way; the two containers meet through the
+shared run workspace, which ``SmartRunRegistry.get`` rescans on a miss.
+
+The lifespan also builds the rest of the per-app state, each handed to routes
+by a dependency in ``dependencies.py``:
+
+- ``app.state.github_sessions`` (``GitHubSessionsDep``) -- the GitHub sign-in
+  stores, ``GitHubSessions`` in ``services/deployment/session_store.py``: the
+  pending OAuth states (``OAUTH_SESSIONS_PATH``) and the signed-in sessions
+  (``USER_TOKENS_PATH``). ``github_oauth.get_user_token`` takes them;
+- ``app.state.agent_simulator`` (``AgentSimulatorDep``) -- the agent simulator's
+  rate limiter, session registry and background tasks
+  (``services/agent_simulation.py``);
+- ``app.state.server_ai_limiter`` -- the per-account rate limiter of requests that
+  use the server's OpenAI key (see `AI features and the server's OpenAI key`_);
+- ``app.state.kg_consistency_slots`` (``KgConsistencySlotsDep``) -- the
+  ``KG_CONSISTENCY_MAX_CONCURRENT`` cap on knowledge graph consistency checks;
+- ``app.state.sdmx_import_slots`` (``SdmxImportSlotsDep``) -- the
+  ``BESSER_SDMX_MAX_CONCURRENT_IMPORTS`` cap on SDMX imports;
+- ``app.state.semantic_check_slots`` (``SemanticCheckSlotsDep``) -- the
+  ``BESSER_ALLOY_MAX_CONCURRENT_CHECKS`` cap on semantic checks.
+
+Two applications in one process share none of this state. The sign-in stores
+are encrypted files, so two applications configured with the same paths still
+read the same sessions on disk, as a restarted backend does.
+
+Test clients built on ``httpx.ASGITransport`` do not run the lifespan: the
+backend tests' ``spec_driven_runtime`` and ``app_state`` fixtures install fresh
+state per test instead.
+
+Only state that belongs to the process rather than to one app stays in
+modules: caches of facts about the host (the sandbox self-test, the tokenizer,
+the model catalog, the settings), per-path file locks, and the agent's
+shell-session reaper, which the agent also uses outside the backend.
 
 Multi-Diagram Projects
 ^^^^^^^^^^^^^^^^^^^^^^
@@ -49,8 +130,67 @@ auto-converted by a Pydantic model validator for backward compatibility.
 Supported diagram types (the project keys): ``ClassDiagram``, ``ObjectDiagram``,
 ``StateMachineDiagram``, ``AgentDiagram``, ``GUINoCodeDiagram``,
 ``QuantumCircuitDiagram``, ``UserDiagram``, ``NNDiagram``, ``BPMN``,
-``ComponentDiagram``, and ``DeploymentDiagram``. A single BPMN diagram payload
-has type ``BPMNDiagram``.
+``ComponentDiagram``, ``DeploymentDiagram``, and ``KnowledgeGraphDiagram``. A
+single BPMN diagram payload has type ``BPMNDiagram``.
+
+A diagram's ``title`` names its model: ``json_to_buml_project`` names each
+model after it (GUI models included), and ``project_to_json`` titles each
+imported diagram after the model its section builds (``DomainModel(name="Library")``
+is the class diagram ``Library``), so a name survives B-UML -> JSON -> B-UML.
+A section header's title comes first; a model named as the default title
+(``Class_Diagram``), or one whose name the section does not spell out, gets the
+default title (``Class Diagram``).
+
+Diagram JSON Format
+^^^^^^^^^^^^^^^^^^^
+
+UML diagrams (every type except ``GUINoCodeDiagram``,
+``QuantumCircuitDiagram`` and ``KnowledgeGraphDiagram``) travel in the **v4**
+React Flow shape,
+``{"version": "4.x", "type": ..., "nodes": [...], "edges": [...]}``. The field
+schema per diagram type is the `UML v4 wire shape
+<https://github.com/BESSER-PEARL/BESSER/blob/development/docs/source/migrations/uml-v4-shape.md>`__ document (``docs/source/migrations/uml-v4-shape.md`` in the
+repository). The converters read only this shape.
+
+The shape also carries optional editor state that the backend ignores: a node,
+an edge or the whole model can hold ``locked: true`` (an element or a diagram
+the editor keeps read-only). The converters neither read nor emit it. See
+:doc:`migrations/uml-v4`.
+
+A diagram in the **legacy v3** editor format
+(``{"version": "3.x", "elements": {...}, "relationships": {...}}``) is refused
+with **HTTP 400**, because converting it would silently produce an empty model.
+The response ``detail`` names the diagram and asks the user to open it in the
+current editor, which upgrades v3 diagrams on load, or to re-export it from
+there. A model with a non-empty ``nodes`` list is v4. Otherwise it counts as
+legacy when its ``elements`` / ``relationships`` are populated, when it
+declares a UML ``type`` and a ``version`` starting with ``3.``, or when it has
+``elements`` / ``relationships`` and no ``nodes``. The check covers:
+
+- every endpoint taking a ``DiagramInput`` (``/generate-output``,
+  ``/export-buml``, ``/validate-diagram``, ``/deploy-app``,
+  ``/transform-agent-model-json``), including an object diagram's
+  ``referenceDiagramData``;
+- every endpoint taking a project (``/generate-output-from-project``,
+  ``/export-project-as-buml``, ``/spec-driven/generate``, ``/spec-driven/preview``,
+  ``/spec-driven/resume/{run_id}``, ``/github/deploy-webapp``). A project is
+  refused when any of its UML diagrams is legacy;
+- the agent simulator (``/simulation/validate``, ``/simulation/sessions``) and
+  the ``userProfileModel`` of ``/personalize-gui-page``,
+  ``/recommend-agent-config-llm`` and ``/recommend-agent-config-mapping``;
+- models nested in an agent diagram's ``config``: the ``config.userProfileModel``
+  of ``/transform-agent-model-json`` and every ``personalizationMapping`` entry's
+  ``user_profile`` and ``agent_model`` (agent generation through
+  ``/generate-output``, the Docker Compose project generator and
+  ``/github/deploy-webapp``), bare or wrapped as ``{title, model}``;
+- the ``existing_model`` of ``/get-json-model-from-image``.
+
+GUI (GrapesJS), quantum-circuit and Knowledge Graph models keep their own
+formats and are never checked; inside a project the bucket key decides this,
+not the model's own ``type``. Saving a project to GitHub (``/github/project/save``,
+``/github/project/create-repo``, ``/github/gist/create``) is storage, not
+conversion: it stores the JSON unchanged whatever its format, and the B-UML
+files that ``/github/project/save`` writes next to it skip legacy diagrams.
 
 
 Class Diagrams: Element Timestamps
@@ -58,10 +198,13 @@ Class Diagrams: Element Timestamps
 
 Every structural B-UML element carries a ``timestamp`` (its creation time),
 which generators use to order members. The class-diagram converters keep it:
-``class_buml_to_json`` writes an optional ISO 8601 ``timestamp`` string on the
-diagram model, on each class, enumeration, attribute, enumeration literal,
-method and OCL constraint element, on each association and inheritance
-relationship, and on each association end (``source`` / ``target``). Only
+``class_buml_to_json`` writes an optional ISO 8601 timestamp string on the
+diagram model (``model.timestamp``), on each class, enumeration and OCL
+constraint node (``node.data.timestamp``), on each attribute, enumeration
+literal and method row (``timestamp`` on the row), on each association and
+inheritance edge (``edge.data.timestamp``), and on each association end
+(``edge.data.sourceTimestamp`` / ``edge.data.targetTimestamp``); see
+``docs/source/migrations/uml-v4-shape.md``. Only
 explicit timestamps are written (``Element.has_explicit_timestamp``: given to
 the constructor, set later, or read from JSON); one that defaulted to the
 creation time is left out, so converting the same model twice gives the same
@@ -70,13 +213,86 @@ JSON, and exporting a timestamp-less diagram to B-UML twice gives the same file.
 falls back to the creation time, and a value with a UTC offset is converted to
 UTC and stored naive, like the metamodel's own timestamps (UTC rather than the
 server's local time, so the same JSON gives the same B-UML on every host).
-Method parameters live
-in the method signature string, so they are recreated with a fresh timestamp.
+Method parameter rows carry no timestamp, so parameters are recreated with a
+fresh one.
 
-The editor itself does not keep the field yet: its element model serializes a
-fixed set of properties, so a diagram opened and saved in the editor loses its
-timestamps. They survive conversions that do not pass through the editor, such
-as importing a B-UML file and exporting it back.
+Since a defaulted timestamp is left out, the order of the JSON lists carries it:
+``process_class_diagram`` creates a class's attributes, and an enumeration's
+literals, in list order, and ``class_buml_to_json`` lists attributes by
+timestamp (it listed them by name before), and an enumeration read from JSON
+keeps its literals' list order, with one added since at the end. A converted
+model therefore keeps the attribute and literal order of the model it came
+from, and a drawn attribute order survives a round trip. An enumeration built
+in Python still lists its literals by name. Two things a generator reads are
+not exported: an OCL constraint the converter rejected, and the creation order
+of the parents of a class with several parents (the export lists classes by
+name).
+
+The editor neither reads nor writes these fields. They survive conversions
+that do not pass through the editor, such as importing a B-UML file and
+exporting it back.
+
+
+Class Diagrams: Element Ids
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Structural elements have an optional ``id`` (``Element.id``, ``None`` by
+default). ``process_class_diagram`` stores the editor's element id on each
+class, enumeration, enumeration literal, attribute, method, association,
+association class and generalization, and ``class_buml_to_json`` writes it back
+instead of minting a new one. An element keeps its id when it is renamed or the
+diagram is re-converted (for example when a Spec-Driven Agent modify run adds a
+class), so references from other diagrams keep resolving. An element without
+an id gets a fresh uuid, as before. So does an element whose id is already
+taken in the same diagram, so two elements never collapse into one, and one
+whose id is not 1-128 characters of ``A-Za-z0-9_:-`` (or is ``__proto__``):
+the editor uses ids as object keys and the GUI parser reads ``.`` as a path
+separator. Each replacement is logged as a warning. Association ends, method
+parameters and OCL constraints have no element id in the editor JSON and are
+not covered. The id takes no part in equality or hashing.
+
+Other diagrams refer to class-diagram elements by these ids:
+
+- Object diagrams: an object's ``classId``, a slot's ``attributeId`` and a
+  link's ``associationId``. ``process_object_diagram`` resolves the class and
+  the attribute by id first, so an object diagram still converts after its
+  class or attribute was renamed; it falls back to the names as before.
+  Exporting an object model to JSON resolves the references against the class
+  diagram by name, including links of compositions and aggregations.
+- GUI diagrams: ``data-source``, ``data-field`` and ``label-field`` of charts
+  and forms, a button's ``data-method`` and ``data-method-class``, and a
+  table's lookup ``columns`` (``lookupEntity``). The GUI export writes a domain
+  element's id when it has one, otherwise its name. A lookup column whose
+  ``field`` does not name an association end (the editor writes the target
+  class name for an end without a role) is resolved through ``lookupEntity``
+  when exactly one end of the table's class leads to that class.
+- Component diagrams: ``Component.realizes``.
+
+A Spec-Driven Agent modify run re-serialises the class diagram and leaves the
+other diagrams untouched, so these references keep resolving in the updated
+project and in the pushed ``buml/diagrams.json``.
+
+When a model is rebuilt on top of an existing one, such as an image imported
+into a class diagram that already has elements, ``adopt_element_ids``
+(``services/converters/element_ids.py``) carries the ids over with one rule:
+
+- an element that already carries an id is matched by it;
+- otherwise it is matched by name, ignoring case, within the same parent
+  (types by kind and name, attributes, methods and literals within their class
+  or enumeration, generalizations within their specific class);
+- an id is never given to two elements, and a name shared by two previous
+  elements matches neither;
+- renames are not guessed: an element whose name changed gets a new id.
+
+B-UML files: reading ``id="..."`` is always supported. The editor backend
+writes ids into exported B-UML (``.py`` export, project export, Spec-Driven
+Agent and GitHub pushes) only when the environment variable
+``BESSER_BUML_EMIT_IDS=1`` is set; it is off by default because BESSER 8.2.1
+and older cannot load a file that passes ``id=``. Without it, a project
+exported to B-UML and imported again comes back with new class-diagram ids,
+as before, and references from other diagrams no longer resolve. Ids of
+objects, slots and links, and of diagrams themselves, are never written to
+B-UML and are new after an import.
 
 
 Neural Network Diagrams
@@ -85,7 +301,7 @@ Neural Network Diagrams
 The backend treats ``NNDiagram`` as a self-contained diagram type (no
 cross-diagram references are required for code generation). The editor emits
 an NN diagram JSON whose top-level ``type`` is ``"NNDiagram"`` and whose
-``elements``/``relationships`` describe layers, containers, sub-network
+``nodes``/``edges`` describe layers, containers, sub-network
 references, tensor operations, configuration, and training/test datasets.
 
 **Generators.** The registered NN generators are ``pytorch`` and
@@ -100,6 +316,15 @@ Both accept an optional ``config`` payload with:
 The response filename embeds the generation type, e.g.
 ``pytorch_nn_subclassing.py`` or ``tf_nn_sequential.py``.
 
+A third NN generator, ``forecaster``, wraps the network in a time-series
+pipeline (see :doc:`generators/forecaster`). Its ``config`` holds the
+forecaster settings (``window``, ``horizon``, ``season``, ``difference``,
+``log``, ``calendar``, ``standardize``, ``seed`` or ``seeds``, ``description``)
+plus ``channel_last``; the response is ``forecaster_<model name>.py`` (a name
+outside ASCII is sent as ``filename*=UTF-8''...``). Invalid settings, and a
+network whose first layer does not read the window or whose last layer does not
+return the horizon, are a 400 naming every problem.
+
 **JSON ↔ BUML.** The ``/export-buml`` endpoint converts an NN diagram JSON
 into a BUML Python file (``nn_model.py``) that reproduces the model when
 executed. The converse path through ``/get-json-model`` auto-detects NN BUML
@@ -112,7 +337,7 @@ processor and surfaces ``ValueError`` as per-line validation errors rather
 than a 500 response. Only ``ValueError`` is caught: any other exception
 escaping the processor is mapped to a generic HTTP 500 by
 ``@handle_endpoint_errors``. The processor verifies whitelists for
-``pooling_type``, ``return_type``, ``task_type``, ``input_format``,
+``padding_type``, ``pooling_type``, ``return_type``, ``task_type``, ``input_format``,
 ``optimizer``, ``loss_function``, and ``metrics``, as well as conv layer
 ``kernel_dim`` / ``stride_dim`` lengths, and detects transitive
 ``NNReference`` cycles among sub-networks.
@@ -121,6 +346,92 @@ escaping the processor is mapped to a generic HTTP 500 by
 identical BUML NN models across runs — element IDs are derived from a
 thread-local counter via ``uuid.uuid5`` under a fixed namespace.
 
+
+Knowledge Graph Diagrams
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+``KnowledgeGraphDiagram`` is a self-contained diagram type: its payload holds
+``nodes``, ``edges`` and ``axioms`` and needs no cross-diagram reference. The
+backend maps it to a ``KnowledgeGraph`` (see
+:doc:`the KG metamodel <buml_language/model_types/knowledge_graph>`).
+
+All KG endpoints live under ``/besser_api/kg`` (see the `Knowledge Graph`_
+endpoint list); the paths below are relative to it.
+
+**Import and export.** ``/kg/import-owl`` parses an OWL/RDF ontology into the
+diagram JSON, and ``/kg/export/{fmt}`` writes it back as Turtle or RDF/XML.
+Imports go through the upload checks described under *File Upload Limits*.
+
+**JSON ↔ BUML.** ``/export-buml`` writes executable BUML Python
+(``knowledge_graph.py``) through ``kg_model_to_code``. ``/get-json-model``
+auto-detects KG content and reads it back; the file is validated by an AST
+allowlist (``safe_load_buml``) and is never passed to ``exec``.
+
+**Conversion.** ``/kg/preflight`` reports every element with no clean 1-to-1
+B-UML mapping, each with a recommended and a skip action;
+``/kg/to-class-diagram`` then produces the ``ClassDiagram``, applying the
+chosen ``resolutions`` (``[{"issueId", "decision"}]``, ``decision`` being
+``accept`` or ``skip``). See :doc:`buml_language/model_building/kg_to_buml`.
+
+**Validation.** ``/validate-diagram`` runs the same preflight and OWL/SHACL
+consistency checks as the editor's Refine KG dialog and reports findings only:
+preflight issues and consistency violations are errors, other consistency
+findings warnings. A consistency check that cannot finish (out of time, too
+many checks running, pyshacl not installed) is a warning and leaves the diagram
+valid, with ``failure`` set to ``timeout``, ``busy`` or ``unavailable``; shapes
+pyshacl refuses to load are an error.
+
+**LLM endpoints.** ``/kg/llm-clean`` and ``/kg/classify-orphans`` take a
+JSON body: the ``diagram``, an optional ``description``, the ``provider``
+(``anthropic``, ``openai`` -- the default -- ``mistral`` or ``nebius``), an
+optional ``llm_model`` (the provider's default otherwise) and the caller's own
+``api_key``. ``/kg/classify-orphans`` also takes ``nodeIds``, at most
+``maxOrphanClassifyNodes`` per request (80 by default; the editor reads the
+limit from ``/kg/config`` and sends larger sets in batches). The key is a
+``SecretStr`` and is never logged. OpenAI is reached
+through the transport in ``besser.llm.openai_chat``; the other providers go
+through the Spec-Driven Agent's provider clients, with their retry loop off:
+each model call is one attempt bounded by what is left of the request's
+deadline (``llmRequestTimeoutSeconds``). The server-paid tiers and the
+providers that need a ``base_url`` are not offered, so the server never opens a
+URL the caller chose. A provider failure is an HTTP 502 whose message names the
+provider but never carries the provider's response, which can echo part of the
+key; the detail is logged instead. Request-shape errors (a missing field, an
+unknown provider, a malformed ``llm_model``) are FastAPI's 422; blank keys and
+empty or oversized ``nodeIds`` are 400s.
+
+Request fields follow one rule: data fields are camelCase (``kgSignature``,
+``llmIssues``, ``nodeIds``, ``issueId``), while the LLM credentials keep the
+``provider`` / ``api_key`` / ``llm_model`` names used by every LLM feature of
+the editor.
+
+**Consistency report.** ``/kg/consistency`` returns ``issues`` whose
+fields are camelCase like the rest of the API (``affectedNodeIds``,
+``constraintNodeId``, ``specKind``, ``pathIri``, ``constraintLabel``, ...).
+The validator reads its shapes from a graph built only from the shapes BESSER
+itself writes (the constraint vocabulary of the RDF exporter, plus the shapes
+the check adds for OWL disjointness and functional properties); every other
+triple of an imported ontology is data, never a shape. SPARQL- and
+JavaScript-based SHACL constructs are therefore never executed, and the server
+never opens a URL the KG author chose. pyshacl runs in a child process with a
+scrubbed environment that is killed after ``KG_CONSISTENCY_TIMEOUT_SECONDS``
+(an ``sh:pattern`` can backtrack for ever; one longer than 1000 characters is
+skipped with a warning). At most ``KG_CONSISTENCY_MAX_CONCURRENT`` checks run at
+once; beyond that ``/kg/consistency`` answers HTTP 429. Outside the web backend
+the check needs the ``kg`` extra: ``pip install besser[kg]``.
+
+**Import warnings.** ``/kg/import-owl`` returns a ``warnings`` list of
+``{code, message}`` entries for anything the importer had to skip (for example
+``SHACL_QUALIFIED_COUNT_INVALID``, a ``sh:qualifiedMinCount`` that is not an
+integer). The editor shows them as toasts. ``/kg/to-class-diagram`` returns its
+own, for example ``SHACL_COUNT_INVALID`` when a ``sh:minCount`` or
+``sh:maxLength`` is not a whole number and the constraint is skipped.
+
+**Determinism.** Importing the same ontology file twice through
+``/kg/import-owl`` yields the same diagram JSON, blank-node ids included, and the
+preflight and consistency reports computed on a given diagram carry the same
+issue ids every time. A test imports one file twice and compares the two
+results.
 
 BPMN Diagrams
 ^^^^^^^^^^^^^
@@ -134,8 +445,8 @@ the BPMN generator emits vendor-neutral BPMN 2.0 XML.
 
 
 The Agentic extension is represented by ``AgenticTask``, ``AgenticGateway``,
-and ``AgenticLane`` subclasses. The converter consumes the WME ``isAgentic``
-flag and preserves ``reflectionMode``, ``reflectionReviewerLaneId``,
+and ``AgenticLane`` subclasses. The converter consumes the ``isAgentic`` flag
+on the node ``data`` and preserves ``reflectionMode``, ``reflectionReviewerLaneId``,
 ``gatewayRole``, ``trustScore``, lane ``role``, lane ``multiplicity`` (stored as
 ``AgenticLane.swarm_size``), ``agentDiagramRef``, and ``governanceDsl``. Flows
 stay standard BPMN flows and carry no agentic fields.
@@ -162,11 +473,63 @@ whole-swarm structural and runtime-allocation views backing the
 They are standalone diagrams for normal import/export, and they also
 participate in project-level multi-agent system generation.
 
-**Agentic profile.** The Component diagram's agentic vocabulary is carried in
-the WME ``stereotype`` string. The converter promotes a component to
-``AgenticComponent`` / ``Skill`` / ``Tool`` (and a dependency to
-``AgenticEdge``) by matching stereotype tokens; permission scopes ride in a
-``{permission: ...}`` suffix on agentic-edge stereotypes.
+Their v4 node and edge types and ``data`` fields are listed in the
+`UML v4 wire shape <https://github.com/BESSER-PEARL/BESSER/blob/development/docs/source/migrations/uml-v4-shape.md>`__ document.
+
+**Component dependency JSON.** A ``ComponentDependency`` edge carries its agentic
+kind in ``data.stereotype``. The five tokens are ``knows``, ``uses``,
+``supervises``, ``submits`` and ``collaborates``. Use one kind per edge.
+For a collaboration, store one edge per unordered pair of distinct
+agents with the same effective role. The optional ``data.collaborationDirection``
+field is exclusive to ``collaborates`` dependencies. Use ``"directed"`` for
+source-to-target traversal or ``"reciprocal"`` for traversal in either direction.
+An omitted field denotes a legacy reciprocal collaboration; two such
+edges between the same agents in opposite directions, as older editors
+derived from BPMN lanes, load as one, with a warning. JSON and B-UML
+round trips preserve the explicit direction, edge ID, endpoint order
+and layout. Agent nodes carry one role token, including ``none`` for an
+unassigned role. An ordinary UML dependency can carry its own free-form
+stereotypes, such as ``«use»``. On a typed dependency, the JSON importer drops
+a ``{permission: ...}`` suffix left by the retired permission API and logs a
+warning, as the editor does. It also reads the retired ``has`` from an agent to
+a skill as ``knows``, and ``revises`` from a solution to a supervision agent as
+``submits``, with a warning; other retired kinds stay ordinary dependencies.
+The importer interprets these five tokens as typed relationships, including
+when the JSON came from a Python ``ComponentDependency`` with that stereotype.
+A Python ``AgenticEdge`` declares the kind explicitly and supports
+``interface_binding``.
+The B-UML importer reads a file saved with the older profile the same way
+(``AgenticEdgeKind.HAS`` and the other retired kinds, a two-way collaboration),
+drops ``Permission(...)``, ``permissions=`` and a ``GRANTED`` edge to a
+permission, and lists each change in the import's ``warnings``.
+
+A dependency with an explicit capability binding is an edge of the model's
+``edges`` list with the binding in ``data``. Endpoint and interface references
+are node IDs in the same diagram.
+
+.. code-block:: json
+
+    {
+      "id": "search-dependency",
+      "type": "ComponentDependency",
+      "source": "agent",
+      "target": "search-skill",
+      "data": {
+        "stereotype": "knows",
+        "interfaceBinding": {"required": "agent-query", "provided": "skill-search"}
+      }
+    }
+
+Both binding IDs must name ``componentInterface`` nodes. Model ownership
+with a ``ComponentRequiredInterface`` edge from ``agent`` to ``agent-query`` and
+a ``ComponentProvidedInterface`` edge from ``search-skill`` to ``skill-search``.
+Omit ``interfaceBinding`` for a capability with zero modeled interfaces or
+to use the single-interface shorthand. A provider exposing several interfaces
+requires an explicit pair. A missing component endpoint or a dangling
+interface reference on a participating required or provided edge
+is a conversion error. The backend checks the agentic relationship rules
+before emitting JSON or Python. See the :doc:`UML Component model
+<buml_language/model_types/uml_component>` for the endpoint and role rules.
 
 **JSON ↔ BUML.** ``/export-buml`` converts a Component, Deployment, or BPMN
 diagram JSON into a BUML Python file; ``/get-json-model`` reads it back,
@@ -211,10 +574,57 @@ Four middlewares wrap every request, outermost first:
   ``X-Frame-Options: DENY``, ``Referrer-Policy``, ``Permissions-Policy``,
   HSTS, and a Content-Security-Policy on every response.
 
-There is no per-client rate limiting. The only throughput control is
-``BESSER_LLM_MAX_CONCURRENT_RUNS`` (default 10) on spec-driven runs, which
-answers ``429`` when the slots are full; starting or resuming a run that is
-already in flight answers ``409``. See
+Per-client rate limits apply to the agent simulator (see `Agent Simulation`_) and,
+per GitHub account, to `AI features and the server's OpenAI key`_ (per client
+where they are open to everyone). A client is its address as uvicorn reports it:
+behind a reverse proxy, that is the proxy's address, shared by every user, unless
+``FORWARDED_ALLOW_IPS`` names the proxy (see `Environment Variables`_).
+The other throughput controls are
+``BESSER_LLM_MAX_CONCURRENT_RUNS`` (default 10) on spec-driven runs and GitHub
+imports (``/spec-driven/import-github-run``), which answers ``429`` when the
+slots are full, and ``BESSER_LLM_MAX_CONCURRENT_RUNS_PER_CLIENT`` (default 2)
+on the runs of one client IP address (IPv6 by ``/64``), which answers ``429``
+past that share. The per-client cap is off unless ``BESSER_TRUSTED_PROXIES``
+names the reverse proxies whose ``X-Forwarded-For`` the backend may believe.
+Starting or resuming a run that is already in flight answers ``409``. See
+:doc:`spec_driven_agent/configuration`.
+
+AI features and the server's OpenAI key
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+GUI page personalization, read-aloud audio, agent personalization and the LLM
+recommendation call OpenAI. They use the key sent with the request when there is one
+(``openaiApiKey``, ``openai_api_key``, ``OPENAI_API_KEY`` or ``apiKey``, at the top
+level or under ``system``, of the body or of the generator's ``config``). Otherwise they
+use the server's ``OPENAI_API_KEY``, and the request then needs:
+
+- a GitHub session in the ``X-GitHub-Session`` header, else **401**, or **403** on a
+  server without GitHub sign-in (no ``GITHUB_CLIENT_ID``);
+- the default model when it names one (``SERVER_KEY_MODELS`` in
+  ``services/server_ai_key.py``), else **400**;
+- at most ``BESSER_SERVER_AI_MAX_INPUT_CHARS`` characters of model input over all its
+  calls, else **413**;
+- a place under the rate limit of its GitHub account
+  (``BESSER_SERVER_AI_RATE_LIMIT_MAX_REQUESTS`` per
+  ``BESSER_SERVER_AI_RATE_LIMIT_WINDOW_SECONDS``), else **429** with ``Retry-After``. A
+  request counts once, however many calls it makes.
+
+An installation without GitHub sign-in sets ``BESSER_SERVER_AI_ALLOW_ANONYMOUS=true``
+to serve requests without a session too: anyone who can reach the server then spends its
+key. The model and size limits stay, and the rate limit counts per client address. The
+all-in-one image sets it. The backend logs a warning at startup when it has a key that
+nobody can use: no GitHub sign-in and this setting off.
+
+The web app export answers **409** when the key is refused for its read-aloud audio, so
+that the editor offers the export without audio; an expired session is a **401** there too.
+
+None of this applies to a request with its own key, or to one that calls no model (an
+agent without personalization, for example). The check runs where a client is about to be
+built with the server's key (``check_environment_key`` in ``besser/llm/environment_key.py``).
+The application-level dependency ``guard_server_ai_key`` puts it on every route, so a new
+route is covered too. Code that calls OpenAI with the environment's key must call
+``check_environment_key`` first. The library and the command line install no guard and are not limited.
+The Spec-Driven Agent's own model calls have separate credentials and limits, see
 :doc:`spec_driven_agent/configuration`.
 
 API Endpoints
@@ -227,7 +637,14 @@ These two are declared on the application itself rather than through a router,
 so the paths below are complete as written:
 
 - ``GET /health`` -- liveness probe for load balancers and monitoring. Note it
-  has **no** ``/besser_api`` prefix.
+  has **no** ``/besser_api`` prefix. It answers 200 ``{"status": "ok"}``, or
+  503 ``{"status": "unavailable"}`` when shell tools are enabled
+  (``BESSER_LLM_ENABLE_SHELL_TOOLS``), the sandbox is mandatory (Linux, with
+  ``BESSER_LLM_SHELL_SANDBOX`` not ``off``) and it cannot start, or when the
+  spec-driven run store cannot be written. Where shell commands run unconfined
+  by design (another platform, or the policy set to ``off``) a failing sandbox
+  selftest does not make it unavailable. The body carries the
+  status only; the reason is logged at warning level.
 - ``GET /besser_api/`` -- API root: API version, the running BESSER version
   (``besser_version``) and, when the Docker image was built with ``GIT_SHA``,
   its commit (``besser_build``), the list of supported generator keys, and a
@@ -246,20 +663,24 @@ Every ZIP these endpoints return (and every GitHub deploy) has a
 ``BESSER_GENERATION.md`` at its root: the BESSER version, the build commit when
 set, the generator and the user-facing options that shaped the output (never
 credentials), plus a link back to the BESSER repository. It carries no timestamp, so the same model still yields the same
-files. A single-file download starts with a ``Generated by BESSER <version>``
+files. A Spec-Driven Agent run adds a *This run* section with what was built
+and what was verified (see :doc:`spec_driven_agent/how_it_works`). A single-file download starts with a ``Generated by BESSER <version>``
 comment when it is a ``.py`` or ``.sql`` file; JSON, BPMN XML and Turtle files
 have no safe place for one and are returned unchanged.
 
 Spec-Driven Agent
 ^^^^^^^^^^^^^^^^^
 
-Eleven endpoints under ``/spec-driven/*`` back the
+Fifteen endpoints under ``/spec-driven/*`` back the
 :doc:`Spec-Driven Agent <spec_driven_agent/index>` -- the hybrid pipeline that
 runs a deterministic generator, lets an LLM customise its output, then validates
 and repairs the result: ``generate``, ``preview``, ``config``,
 ``runs/{run_id}``, ``runs/{run_id}/events``, ``runs/{run_id}/events.json``,
-``resume/{run_id}``, ``cancel/{run_id}``, ``download/{run_id}``,
-``push-to-github`` and ``import-github-run``.
+``resume/{run_id}``, ``cancel/{run_id}``, ``finish/{run_id}``, ``download/{run_id}``,
+``download/{run_id}/model``, ``download/{run_id}/architecture``, ``push-to-github``,
+``import-github-run`` and ``import-generated-code``,
+plus ``/run-principal``, which mints the principal a run belongs to (see
+:ref:`spec-driven-run-ownership`).
 
 They are documented once, with the agent, rather than twice: see
 :doc:`spec_driven_agent/api` for the endpoint table, the request contract, the
@@ -273,13 +694,43 @@ Backend-side notes that do not belong in the contract:
   computation.
 - ``/spec-driven/push-to-github`` pushes the run's *stored* code, not a fresh
   deterministic regeneration, which would discard the LLM's customizations.
-- ``/spec-driven/push-to-github`` and ``/spec-driven/import-github-run`` require
-  the ``X-GitHub-Session`` header, like the other GitHub endpoints below.
-- ``/spec-driven/import-github-run`` answers ``400`` for an owner or repository
+- The pushed ``README.md`` keeps the agent's text and ends with a block between
+  ``<!-- besser:begin -->`` and ``<!-- besser:end -->``: a "Built with BESSER"
+  badge, a link that opens ``buml/domain_model.py`` in the editor (``?buml=``),
+  ``BESSER_GENERATION.md``, a "Continue from GitHub" line and a list that says
+  what ``.besser_recipe.json``, ``.besser_attribution.json``,
+  ``.agent-trace/<run id>.json``, the AI commit headers (``AI-Tool``,
+  ``AI-Model``, ``AI-Role``, ``AI-Tokens``, ``BESSER-Origin``) and
+  ``buml/diagrams.json`` are; when the project has a trace, it says the trace is
+  in ``buml/diagrams.json`` under ``trace``. The editor reads a public
+  ``?buml=`` file from ``raw.githubusercontent.com`` and a private repo's file
+  through ``GET /github/file`` with the user's GitHub sign-in, so every block
+  keeps the link; a new private repo's block adds that the link opens the model
+  for anyone signed in to GitHub who has access. The backend does not look up
+  the visibility of an existing repo, so that block has no such line. A new repo whose
+  run has no README gets one titled with the repo name, followed by the
+  project's description (left out when blank) and the date it was generated.
+  Each push renders the block again in
+  place, also when an edit removed only its begin marker (the block then starts
+  at its rule and badge, when its ``Generated by`` line still follows them, else
+  at its end marker), and a run seeded from the repo starts without it, so
+  its lines are never attributed to a person.
+- ``/spec-driven/push-to-github``, ``/spec-driven/import-github-run`` and
+  ``/spec-driven/import-generated-code`` require the ``X-GitHub-Session``
+  header, like the other GitHub endpoints below.
+- A run's owner is checked by ``run_access.allows``
+  (``services/spec_driven/run_access.py``) on each run-scoped route, from the
+  ``X-BESSER-Principal`` header (``RunPrincipalDep``) and the run's owner
+  record in the run workspace; ``SpecDrivenRuntime.run_access_mismatches``
+  counts the mismatches per route and reason, and ``BESSER_RUN_ACCESS_MODE``
+  says whether one is refused.
+- ``/spec-driven/import-github-run`` answers ``422`` for an owner or repository
   name that does not match ``^[A-Za-z0-9_.-]+$`` or consists only of dots
-  (both are interpolated into GitHub API paths), and for a repository over the
-  import limits: a 100 MB archive, 500 MB unpacked, or 50,000 files. The
-  response detail says which limit was hit.
+  (both are interpolated into GitHub API paths) and for a ``model_path`` that
+  is not a relative ``.json`` path inside the repository. Like any invalid
+  body, this is checked before the ``X-GitHub-Session`` header. It answers
+  ``400`` for a repository over the import limits: a 100 MB archive, 500 MB
+  unpacked, or 50,000 files. The response detail says which limit was hit.
 
 Telemetry (research study mode)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -309,7 +760,10 @@ What is recorded, per tab session id and participant label:
 - ``prompt`` (from the modeling agent) -- the message text (at most 2000
   characters), what the assistant did with it, and the diagram type.
 - ``run_summary`` (recorded in-process by the Spec-Driven runner, never
-  accepted over HTTP) -- outcome, duration, turns, tokens, cost, model,
+  accepted over HTTP) -- outcome (``success`` for a completed run,
+  ``completed_with_blockers`` or ``completed_unverified`` for a finished run the
+  run record calls so, ``incomplete``, ``cancelled`` for a run cancelled after it wrote
+  files, or ``failed:<code>``), duration, turns, tokens, cost, model,
   validation blockers, and how many output files the generator wrote versus
   the LLM. For these runs the run trace (which includes the first 500
   characters of the instructions) is also copied to
@@ -333,8 +787,9 @@ and return a structured agent configuration.
 .. note::
    The three ``*-agent-config-*`` endpoints below require a signed-in GitHub
    session: they read the ``X-GitHub-Session`` header and answer **401** when
-   it is missing or expired. ``/personalize-gui-page`` and
-   ``/transform-agent-model-json`` are open.
+   it is missing or expired. ``/personalize-gui-page``, ``/generate-gui-audio`` and
+   ``/transform-agent-model-json`` need the session only to use the server's OpenAI
+   key, see `AI features and the server's OpenAI key`_.
 
 - ``POST /recommend-agent-config-llm`` -- LLM-based recommendation. Body:
   ``{userProfileModel, userProfileName?, currentConfig?, model?}``. Requires an
@@ -357,33 +812,195 @@ and return a structured agent configuration.
 - ``POST /personalize-gui-page`` -- Adapt a GrapesJS page snapshot
   (``{components, css}``) in style and content for a user profile, via an LLM.
   Returns ``{guiPage: {components, css}, source, model, generatedAt}``. Needs
-  an OpenAI key (request body or ``OPENAI_API_KEY``).
+  an OpenAI key (request body or ``OPENAI_API_KEY``). Body: ``guiPage``,
+  ``userProfileModel`` (a UserDiagram model), and optionally ``pageName``,
+  ``model``, ``guiPersonalization`` and ``adaptFromProfile``.
+
+  - ``guiPersonalization`` holds the explicit rules of the profile's GUI target:
+    ``presentation`` (``language``, ``languageComplexity`` -- ``original`` or
+    ``simple`` --, ``sentenceLength`` -- ``original``, ``concise`` or
+    ``verbose``) and ``content`` (``adaptContentToUserProfile``,
+    ``summarizeLongContent``, both booleans). A wrong type or value is a 400.
+    The rules rewrite only text slots, and the page structure is kept.
+  - ``adaptFromProfile`` (boolean, default ``true``) switches the general,
+    profile-driven LLM rewrite of the page on or off. ``false`` applies only the
+    explicit ``guiPersonalization`` text rules.
+  - With ``summarizeLongContent``, a short summary is inserted above each long
+    text block, marked ``data-besser-gui-summary`` in its attributes; the full
+    text is kept. Summaries are part of the returned ``guiPage``.
+
+- ``POST /generate-gui-audio`` -- Synthesize the speech of the text blocks of a
+  GUI page, on demand, for the editor's read-aloud preview. Body:
+  ``{guiPage: {components: [...]}, language?}`` (``language`` is at most 64
+  characters; a block's own ``lang`` attribute wins). Returns
+  ``{clips: [{text, path, language, mimeType, audio, isSummary}], blocks}``:
+  one clip per text block, ``audio`` being base64 WAV, ``path`` the block's
+  place in ``guiPage``. Labels, headings, forms, tables, code and bound content
+  are skipped. A page is limited to 128 text blocks and 80000 characters; beyond
+  that the answer is a 400. The provider, model and voice come only from the
+  server's environment (``BESSER_GUI_TTS_*``, see :doc:`generators/gui_tts`), never
+  from the request. The OpenAI provider's key may be sent as ``openaiApiKey``; the
+  server's needs a GitHub session. The response is
+  ``Cache-Control: no-store`` and nothing is stored on the server. A provider
+  failure is a 500.
+
+**API tests with the generated app.** The ``config`` of a ``backend`` or ``web_app``
+generation (the project's ``settings.config`` in ``/generate-output-from-project``) accepts
+``tests``: ``true`` also generates the backend's API tests (``tests/`` next to the backend, see
+:doc:`generators/backend`), in every personalization version of a web app. Off by default; a value
+that is not a boolean is a 400.
+
+**Read-aloud audio in the web app export.** ``POST /generate-output`` for the
+``web_app`` generator synthesizes the audio of every text marked
+``data-besser-read-aloud`` while it generates, into the app's ``public/audio``
+(see :doc:`generators/react`). The preview's limits apply to the whole request:
+all pages of all personalization versions together. Its ``config``
+accepts:
+
+- ``openaiApiKey`` -- The key for the speech calls (OpenAI provider); without it
+  the server's ``OPENAI_API_KEY`` is used, for a request with a GitHub session.
+- ``readAloudAudio`` -- ``false`` generates the app without audio: the texts
+  stay plain text and no speech call is made.
+
+When the audio cannot be produced (no key for the TTS provider, no GitHub session
+to use the server's, or a page over the limits), the export answers **409** with the reason in ``detail`` instead of
+failing the whole generation; the web editor then asks whether to generate again
+with ``readAloudAudio: false``. The GitHub deploy and Spec-Driven runs generate
+the web app without audio.
 
 Conversion
 ^^^^^^^^^^
 
 - ``POST /export-buml`` -- Diagram JSON to BUML Python code
-- ``POST /export-project-as-buml`` -- Full project to BUML Python code
-- ``POST /get-json-model`` -- BUML Python file to JSON (auto-detects diagram type)
-- ``POST /get-project-json-model`` -- BUML project file to JSON
-- ``POST /get-json-model-from-image`` -- Image to ClassDiagram JSON (requires OpenAI API key)
-- ``POST /get-json-model-from-kg`` -- Knowledge graph (TTL/RDF/JSON) to ClassDiagram JSON
-- ``POST /csv-to-domain-model`` -- CSV **or XLSX** files to domain model JSON (both extensions are accepted; XLSX needs ``openpyxl``)
+- ``POST /export-project-as-buml`` -- Full project to BUML Python code. An optional ``trace`` (trace file JSON) is written as a ``TRACEABILITY`` section, without file contents (hashes, paths and line ranges are kept; the editor's JSON export keeps the contents); an invalid trace is a 400. When the file with the trace would be over ``MAX_BUML_SIZE`` (2 MB, what the import accepts), the trace is left out: the file starts with a ``# BESSER: trace left out:`` comment and the response carries the reason in the ``X-BESSER-Warning`` header
+- ``POST /get-json-model`` -- BUML Python file to JSON. The diagram type comes from the model constructor the file
+  calls (``StateMachine(...)``, ``Agent(...)``, ``Project(...)``). A file of an object diagram also holds its classes:
+  this endpoint returns the objects, ``/get-project-json-model`` both diagrams. The objects may be built with
+  ``Person("joe").attributes(...).build()`` or with ``Object``, ``AttributeLink`` and ``Link``. A file whose objects
+  cannot be read, or that has none, gives its class diagram and a warning
+- ``POST /get-project-json-model`` -- BUML project file to JSON. Both import endpoints answer 400 with the
+  reason when a model cannot be read, and list in ``warnings`` (``{code, message}``) what they repaired to
+  load it, e.g. a composition whose owner end was not navigable. ``/get-json-model`` also lists the parts of an
+  agent file it could not read (``buml-import-partial``) rather than returning a shorter diagram silently.
+  ``trace`` holds the trace file JSON of the file's ``TRACEABILITY`` section (null when it has none). That section
+  is loaded with the same AST allowlist as the models, restricted to the traceability metamodel, with the size caps
+  of a whole project file (2 MB). The trace is best effort: a section that fails to load, or a file exported without
+  its trace, gives ``trace: null`` and a ``warnings`` entry with code ``trace-not-imported``; the project imports.
+  A Component diagram that cannot be read, or a quantum circuit with a gate that the editor cannot draw, is skipped
+  with a ``buml-import-repaired`` warning that names it; the project's other diagrams import.
+
+  A GUI diagram of a project that cannot be read is skipped with such a warning too. A GUI of an agent that
+  cannot be read is left empty, also with a warning.
+
+  Updating an existing diagram from a file: ``/get-json-model`` takes an optional ``existing_model`` form field,
+  the editor's v4 model of the diagram the file updates (as JSON text; a project diagram entry with the model
+  under ``model`` works too). For a Class, Agent or State Machine diagram the import is then laid out like it
+  (``services/converters/layout_adoption.py``): an element matched by id, or else by type and name inside its
+  matched parent, keeps its id, position and size (the size grows when its new content needs more room), as do
+  its attribute, method and body rows and the agent's components; a renamed element is recognised only when its
+  connections to matched neighbours are unchanged; a new element is placed next to a matched neighbour it is
+  connected to; a matched edge keeps its id, handles and bend points (the points are dropped when an end grew).
+  ``warnings`` reports the outcome: ``layout-adopted`` (summary and edge counts), ``element-renamed``,
+  ``element-added`` (with ``placedNextTo``) and ``element-not-in-import``, each with the ``elementId``, ``type``
+  and ``name``. An ``existing_model`` that is not JSON, not a v4 model, of another diagram type, or of a type
+  without layout adoption leaves the import as is, with a ``layout-not-adopted`` warning saying why. Without the
+  field the response is unchanged
+- ``POST /get-json-model-from-image`` -- Image to ClassDiagram JSON (requires OpenAI API key);
+  what could not be read of the model's answer is in ``warnings`` (``image-import``); with an ``existing_model`` it is a 400
+  instead, so that nothing of that diagram is lost
+- ``POST /get-json-model-from-kg`` -- **Deprecated.** Knowledge graph (TTL/RDF/JSON) to ClassDiagram JSON through OpenAI (requires an OpenAI API key). Use ``/kg/import-owl`` and ``/kg/to-class-diagram`` instead
+- ``POST /csv-to-domain-model`` -- CSV **or XLSX** files to domain model JSON (both extensions are accepted; XLSX needs ``openpyxl``).
+  Of an XLSX file the first worksheet is read: its first row that is not blank is the header, blank rows and columns are
+  left out, a value in a column without a header is a 400 naming the cell, and so is a worksheet that unpacks to too much.
+  A CSV file is UTF-8, with or without a byte order mark, and separated by ``,`` or by ``;``, in which case ``2,5`` is
+  read as a decimal number. Columns with a blank header and cells beyond the header are ignored. A header or file name
+  that is not an identifier is turned into one (``first name`` becomes ``first_name``)
+- ``POST /sdmx-to-domain-model`` -- The structure of an SDMX dataflow to domain model JSON, same response as ``/csv-to-domain-model``.
+  Body: ``{"provider": "ecb", "dataflow": "EXR"}`` or ``{"baseUrl": "https://...", "dataflow": "AGENCY,ID,VERSION"}``
+  (``agency``, ``version`` and ``modelName`` are optional; ``baseUrl`` only when ``BESSER_SDMX_ALLOW_CUSTOM_URL`` is on).
+  Fetched in safe mode: https on port 443 to public addresses only, each connection pinned to the address that was
+  checked, within the ``BESSER_SDMX_*`` limits below. 400 for invalid input, 404 for an unknown dataflow, 413 when
+  too large, 502 when the provider fails, 503 when too many imports are running, 504 when the import takes too long.
+  See :doc:`buml_language/model_building/sdmx_to_buml`.
+- ``GET /sdmx-providers`` -- The preset SDMX providers (``key``, ``name``, ``baseUrl``, ``agency``) and ``customUrlAllowed``
 - ``POST /transform-agent-model-json`` -- Agent model transformation with personalization
 - ``POST /get-svg`` -- B-UML class-diagram file to an auto-laid-out SVG. Rendering is delegated to the WME Node server (``WME_NODE_SERVER_URL``, default ``http://localhost:8080``), which runs ELK auto-layout headlessly.
+
+Knowledge Graph
+^^^^^^^^^^^^^^^
+
+The KG editor's own endpoints, all under ``/besser_api/kg`` (OpenAPI tag
+``knowledge-graph``). ``/kg/import-owl`` and ``/kg/export/{fmt}`` are the
+ontology round trip; the rest support the KG-to-ClassDiagram conversion and the
+Refine KG dialog that precedes it.
+
+- ``GET /kg/config`` -- The server-owned limits the editor reads before calling the LLM endpoints: ``{"llmRequestTimeoutSeconds": int, "maxOrphanClassifyNodes": int}``. Both values come from ``constants.py``, so the editor never hard-codes a limit the server enforces
+- ``POST /kg/import-owl`` -- OWL/RDF ontology file (multipart field ``owl_file``; ``.owl``/``.ttl``/``.rdf``/``.xml``/``.nt``/``.n3``) to KnowledgeGraphDiagram JSON
+- ``POST /kg/export/{fmt}`` -- KnowledgeGraphDiagram to Turtle (``ttl``) or RDF/XML (``owl``); the body's ``vocab`` field selects OWL restrictions, SHACL shapes, or both. The file is named after the title; a title outside ASCII is sent as ``filename*`` (RFC 6266) next to an ASCII ``filename``
+- ``POST /kg/consistency`` -- OWL 2 + SHACL validation (pyshacl with OWL2-RL inference); 429 when too many checks are running
+- ``POST /kg/preflight`` -- Preflight report: every KG element with no clean 1-to-1 BUML mapping, each with a recommended and a skip action
+- ``POST /kg/to-class-diagram`` -- KnowledgeGraphDiagram to ClassDiagram JSON with OCL constraints, applying any preflight resolutions
+- ``POST /kg/llm-clean`` -- LLM-suggested cleanup of the graph, using the caller's own LLM key (see above); the optional ``description`` adds context, otherwise the model infers the domain from the KG
+- ``POST /kg/classify-orphans`` -- Per-node classification for orphan nodes deferred from the Refine dialog (``description`` is optional here too)
+- ``POST /kg/apply-refinement`` -- Apply Refine KG decisions (``source`` selects the static analyzer or the LLM suggestions in ``llmIssues``) and return the cleaned KG
+
+Traceability
+^^^^^^^^^^^^
+
+The editor records modeling traces itself and keeps the project trace in the
+browser (see :doc:`buml_language/model_types/traceability`); the backend records
+what only it sees, the trace links of a generation run. Under
+``/besser_api/traceability`` (OpenAPI tag ``traceability``).
+
+- ``POST /traceability/generate-output`` -- The ``/generate-output`` request plus ``actorName`` (the project owner; blank means ``anonymous``), for any generator ``/generate-output`` accepts (it runs the same dispatch); the diagram ``id`` is required. Returns JSON ``{fileName, mediaType, contentBase64, trace}``: the file or ZIP ``/generate-output`` would deliver, byte for byte, and the run's trace fragment (trace file JSON, ``projectId`` null) whose paths and line numbers refer to that delivery (paths inside the ZIP; ``BESSER_GENERATION.md`` and binary files are left out). Each diagram the run read is a root model artifact (the diagram id as ``elementId``, its B-UML metaclass as ``elementType``) linked to every text file of the delivery (``RuleEvidence`` ``generator:<key>``); a generator that records traces (see :doc:`generators/traceable_generator` and its :ref:`coverage table <traceable-generator-coverage>`) adds links from its elements, by the editor ids the converters give them, to their line ranges. A file an LLM step of the run wrote (the agent personalization) is linked by ``AIEvidence`` of that LLM, which the run then also calls. A file's content is kept in the trace up to ``TRACE_MAX_STORED_CONTENT_BYTES`` (1 MB) per file and ``TRACE_MAX_TOTAL_CONTENT_BYTES`` (4 MB, shared with Spec-Driven run traces) in all, in path order; past either only its hash is. The first 10,000 regions get line-range fragments; the files past them keep file-level links. The content kept has its credentials replaced by ``[REDACTED]`` (the delivery keeps them; ``contentHash`` is the delivered file's), see :doc:`buml_language/model_types/traceability`. 400 for a missing diagram id, and for what ``/generate-output`` refuses
+- ``POST /traceability/generate-output-from-project`` -- The same for a ``/generate-output-from-project`` request plus ``actorName``: generators that read several diagrams (``web_app``: class, GUI and agent diagrams; ``docker_compose``: deployment, agent and BPMN diagrams; ``backend``: the class diagram and the NN diagrams its methods use) or a project's diagram. Every diagram the run reads needs its ``id`` (400 otherwise)
 
 Validation
 ^^^^^^^^^^
 
-- ``POST /validate-diagram`` -- Unified diagram validation (metamodel + OCL constraints)
+- ``POST /validate-diagram`` -- Unified diagram validation (metamodel + OCL constraints).
+  OCL invariants are evaluated against an object or user diagram only when
+  ``BESSER_ENABLE_OCL_EVALUATION`` is on; otherwise they are checked for syntax only.
+  A value outside its attribute's value range is listed in ``invalid_constraints`` with
+  the setting on or off.
+  For a ``KnowledgeGraphDiagram`` this runs the same preflight and OWL/SHACL
+  consistency checks as the editor's Refine KG dialog, reporting findings only.
+  ``contract_warnings`` repeats, as ``{code, message}``, the ``warnings`` the
+  Spec-Driven Agent turns into blockers that no edit of the generated code can repair:
+  ``mandatory_creation_cycle``, ``class_names_differ_in_case`` and
+  ``attribute_names_differ_in_case``. The editor's assistant sends them, with the
+  errors, in its one ``[auto-fix]`` repair request. ``failure`` is ``null`` when every
+  check ran to the end; otherwise it says why one did not (``timeout``, ``busy``,
+  ``unavailable``, ``internal_error``): the result is incomplete, so a client must not
+  read it as a full check nor repair the diagram on its account (the editor's
+  assistant then sends no ``[auto-fix]``).
+
+  The response lists its messages as strings in ``errors``, ``invalid_constraints``, ``warnings`` and
+  ``valid_constraints``, and repeats each of them, in that order, in ``findings``:
+  ``{message, severity, elementIds}``, ``severity`` being ``error`` (``errors``, ``invalid_constraints``),
+  ``warning`` or ``info`` (``valid_constraints``). ``elementIds`` are the ids of the submitted diagram's
+  nodes, edges or node rows (attributes, methods, OCL rows) the message is about, most specific first, so the
+  editor can select and centre them; it is empty when the check does not know the element or the element is
+  not on that diagram (an OCL constraint of an object diagram's reference class diagram). Class, object and
+  state machine diagrams carry ids: the conversion errors that name an element (duplicate or invalid names,
+  unknown attribute types, inheritance cycles, links), every ``DomainModel`` and ``ObjectModel`` check, OCL
+  results (the constraint, then its context class) and unnamed user profiles. The metamodel checks name their
+  elements through :class:`~besser.BUML.metamodel.structural.structural.ValidationIssue`, a ``str`` carrying
+  ``element_ids``.
 - ``POST /ocl/incremental-preanalysis`` -- Class diagrams only. Computes the structural events that may violate each OCL invariant and returns them grouped by constraint name and OCL-box element id. Not a generator and not a file download. The editor calls it from **Generate → Constraints → Incremental pre-analysis**.
 - ``POST /ocl/constraint-simplification`` -- Class diagrams only. Rewrites each invariant into the simplified form of chapter 3 and returns the normalized text together with the original text when the two differ. The editor calls it from **Generate → Constraints → Constraint simplification**. Not a generator and not a file download.
 - ``POST /check-ocl`` -- **Deprecated.** Kept for backwards compatibility; delegates to ``/validate-diagram``.
+- ``POST /semantic-consistency-check`` -- Checks the satisfiability of a class diagram and its OCL constraints with
+  the Alloy Analyzer (see :doc:`utilities/object_diagram_generator`)
+- ``POST /generate-object-diagram`` -- Same search, but returns the instance found as an object diagram
 
 Deployment
 ^^^^^^^^^^
 
-- ``POST /deploy-app`` -- Docker Compose deployment for Django projects
+- ``POST /deploy-app`` -- Docker Compose deployment for Django projects, on the backend's own host.
+  Unless ``BESSER_ENABLE_DOCKER_DEPLOY`` says otherwise, served only to a local browser
+  (loopback connection, no proxy headers), 403 otherwise; a failed or timed-out
+  ``docker-compose`` answers 502 or 504 with the details in the server log.
 - ``POST /feedback`` -- User feedback submission
 
 Standalone Chatbot Deployment
@@ -405,15 +1022,134 @@ personalization flow end-to-end:
 GitHub Integration
 ^^^^^^^^^^^^^^^^^^
 
-- ``GET /github/auth/login`` -- Initiate GitHub OAuth flow
-- ``GET /github/auth/callback`` -- OAuth callback handler
+How the pieces fit (sign-in, sync, the push and merge rules, pull requests,
+testing against a GitHub stand-in) is described in :doc:`web_editor_github`.
+
+- ``GET /github/auth/login`` -- Initiate GitHub OAuth flow. ``challenge`` is the unpadded base64url SHA-256 of a verifier the editor tab keeps
+- ``GET /github/auth/callback`` -- OAuth callback handler; returns to the editor with a one-time code in the URL fragment (``#github_code=...``), or with ``?error=<code>`` when the sign-in failed or was cancelled on GitHub (``access_denied``)
+- ``POST /github/auth/session`` -- Exchange that code and the verifier (JSON body ``{"code": ..., "verifier": ...}``) for ``{session_id, username, avatar_url}``. A code works once, for two minutes; anything else answers 400
 - ``GET /github/auth/status`` -- Check authentication status
-- ``POST /github/auth/logout`` -- End session
+- ``POST /github/auth/logout`` -- End the session (JSON body ``{"session_id": ...}``) and revoke its GitHub token
 - ``GET /github/star/status``, ``PUT /github/star``, ``DELETE /github/star`` -- Read / set / clear the signed-in user's star on the BESSER repository
-- ``POST /github/deploy-webapp`` -- Deploy generated app to GitHub repository
-- ``GET /github/repos``, ``GET /github/branches``, ``GET /github/commits``, ``GET /github/contents``, ``GET /github/file/exists`` -- Repository browsing for the editor's save/load flow
-- ``POST /github/project/save``, ``GET /github/project/load``, ``GET /github/project/load-commit``, ``POST /github/project/create-repo`` -- Store and retrieve a BESSER project in a repository (including loading it back from a specific commit)
+- ``POST /github/deploy-webapp`` -- Deploy generated app to GitHub repository. With ``use_existing`` the
+  repository is addressed by its exact name (``shop.app``); the name of a new one is sanitized. ``deploy_config.base_commit_sha`` (the commit the editor last
+  synced) and ``deploy_config.deploy_commit_shas`` (the ``own_commit_sha`` of the last deploys, newest
+  first) let it merge the commits made since. ``status`` is ``pushed``, ``merged`` or ``conflict``; on a
+  conflict ``success`` is false and the deploy is on ``conflict_branch``
+- ``GET /github/repos``, ``GET /github/branches``, ``GET /github/commits``, ``GET /github/contents``, ``GET /github/file/exists`` -- Repository browsing for the editor's save/load flow. ``/repos`` lists every repository the user can open (own, collaborator and organization), most recently updated first, across GitHub's pages up to 1,000, with each one's topics and ``can_push``; ``truncated`` says the account has more. ``/branches`` follows the pages too. ``/commits`` marks each commit's ``origin``.
+- ``GET /github/file?url=`` -- A file read with the user's GitHub sign-in, so a ``?buml=`` link opens a private repository's model. ``url`` must be a ``https://github.com/<owner>/<repo>/blob/<ref>/<path>`` or ``https://raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>`` link; any other host answers 400, so the backend only calls the GitHub API. A branch name may hold slashes, so the ref/path split is tried from the shortest ref on, at most ``MAX_FILE_REF_SPLITS`` times. Returns ``{path, ref, content}``; 404 when no split names a file the account can read, 401 without a session
+- ``POST /github/project/save``, ``GET /github/project/load``, ``GET /github/project/load-commit``, ``POST /github/project/create-repo`` -- Store and retrieve a BESSER project in a repository (including loading it back from a specific commit). ``create-repo`` makes the first commit with the model files and a README holding the project's description and the date it was created. A save takes an optional ``legacy_file_path`` (a relative ``.json`` path without ``..``; default ``besser-project.json``): the project file the old editor sidebar saved, removed in the same commit when it holds a BESSER project. A merged save lists anything the user should know in ``warnings``
+- ``GET /github/repo-summary`` -- What a repository holds: the model's name, diagrams per type, classes, and the last commit. ``model_path`` says which file the model was read from and ``model_paths`` lists every file in the repository holding a BESSER project, so the editor can let the user pick one; a ``model_path`` query parameter summarizes that file. ``/project/load``, ``/project/load-commit``, ``/model-history`` and ``/spec-driven/import-github-run`` take the same optional ``model_path`` (the first model found when it is omitted or the file is gone)
+- ``GET /github/sync-status`` -- Commits on a branch since ``base_sha``, the commit the editor last synced. Each commit carries ``author_login`` (the GitHub account it matched, or null) and ``is_merge``. With ``pending_branch`` (a ``besser/…`` branch a conflict or pull-request push left), ``pending`` says whether that branch still exists and the state of its pull request (``open``, ``closed``, ``merged``, or none yet)
+- ``GET /github/model-history`` -- Recent commits that changed the model file, each with its class-diagram changes. When a version's class diagram cannot be read, its row and the next newer one carry one "class diagram not compared" line instead of listing changes. After a save moved the model into ``buml/diagrams.json``, the history continues with the file an older editor had saved it in
+- ``POST /github/pull-request`` -- Open a pull request, e.g. for a push GitHub could not merge. Without a ``body`` the description lists the model changes between the two branches. Asking again for a branch that already has an open pull request returns that one
+- ``GET /github/app/capabilities``, ``POST /github/app/go-live`` -- "Go live": commit Render deploy files into the project's own repository, for its real folder layout (see below). Off unless ``BESSER_DEPLOY_FROM_REPO=true``.
 - ``POST /github/gist/create`` -- Share a model as a GitHub gist
+
+Every GitHub endpoint except the OAuth flow and logout reads the session from
+the ``X-GitHub-Session`` header, never from the URL; a ``session_id`` query
+parameter is ignored, so a request carrying only that is unauthenticated.
+
+Every repository BESSER writes has one layout, defined in
+``services/deployment/repo_model.py``: the model in ``buml/diagrams.json`` (a V2
+project export; a project an older editor saved, ``besser-project.json`` or the
+old sidebar's ``<dir>/<project>.json``, is still read when there is no
+``buml/diagrams.json``), the B-UML
+sources ``buml/domain_model.py``, ``buml/gui_model.py`` and
+``buml/agent_model_<agent>.py`` (any other file under ``buml/`` is the
+repository's own), the owning project in ``.besser/project.json``, and the
+``besser`` topic on the repository. Commits BESSER makes end with a
+``BESSER-Origin: spec-driven-agent`` or ``BESSER-Origin: editor`` trailer.
+
+Repositories BESSER creates are private unless the request sets
+``is_private: false``. Before ``buml/diagrams.json`` is written (by every
+endpoint, ``/github/deploy-webapp`` included), the agent
+diagrams' credentials (API keys, bot and webhook tokens, database passwords in
+``config``, ``agentConfigForm``, ``configYaml`` and ``agentConfigCustomYaml``)
+and any provider token elsewhere in the model are replaced with
+``[REDACTED]``; placeholders such as ``YOUR-API-KEY`` are kept. When no branch
+is given, writes and reads use the default branch GitHub reports for the
+repository.
+
+Writes never revert newer commits. ``/github/project/save`` and
+``/spec-driven/push-to-github`` take the commit the editor last synced
+(``base_commit_sha``). When the branch has moved past it, the new commit is made
+on top of that base and merged into the branch, so both sides' changes are kept.
+A write that cannot be merged is left on a ``besser/sync-<sha>`` branch and
+reported as ``status: "conflict"``, and nothing is overwritten. When the branch
+moves between reading its head and updating it, the commit is made again on the
+new head once before a race is reported. A repository with no commit yet gets
+its first one through the contents API, since GitHub's git data API refuses an
+empty repository with 409.
+
+The model is not merged as text. Git merges ``diagrams.json`` and the B-UML
+sources line by line, so two people who each add a class would collide on the
+same lines. ``GitHubService.commit_tree`` therefore merges in two parts when
+the write holds the model (``repo_model.ModelMerge``): GitHub's merge API merges
+everything else on a scratch branch, and ``services/deployment/model_merge.py``
+merges ``diagrams.json`` three ways as data (objects key by key, lists of
+objects with an ``id`` item by item, lists of unique values as sets; layout and
+timestamps keep this side's value). A value both sides changed differently is
+a conflict, as is a merged model that no longer builds. The B-UML sources are
+written again from the merged model, and the branch moves only by a
+fast-forward to a merge commit whose parents are the branch head and the
+write's own commit. If the merged model's B-UML export fails, the previous
+sources are kept rather than deleted, and ``warnings`` says so.
+
+A Spec-Driven push sends only what the run changed. ``push_directory_to_repo``
+compares the workspace with GitHub's recursive tree of the base commit: a file
+whose blob id and mode match is not uploaded, nor is one whose bytes still have
+the SHA-256 recorded when the run got them (the import is a git archive, which
+applies ``.gitattributes`` such as ``eol=crlf`` and ``export-subst``, so an
+untouched file can differ from its blob), a changed file keeps its mode,
+links and submodules are never touched, and a repository path the run could
+not hold (build and dependency output, ``*.db``, BESSER's other ``.besser_*``
+records, a scrubbed secret ``.env``) is not taken as a deletion. Files the
+tree's own ``.gitignore`` files exclude are left out of the push unless the
+commit it starts from already tracks them, as ``git add`` does; libgit2
+(``pygit2``) matches them, which differs from git in one case: ``!name`` in a
+deeper ``.gitignore`` does not re-include a file a shallower one excludes by a
+glob (``!*.ext`` does). The records a
+run carries (``.besser_recipe.json``, ``.besser_attribution.json``,
+``.besser_generator_output.json`` and ``.besser_api_workflows.json``) are its own: a push from a run seeded from
+the repository deletes them when the run no longer has them. The push marks
+them, ``BESSER_GENERATION.md`` and ``.agent-trace/**`` ``linguist-generated`` in ``.gitattributes``, keeping the repository's own
+lines (and a ``linguist-generated`` setting a line already gives one of them),
+so GitHub folds their diffs. Only a run seeded from
+the repository (``.besser_github_source.json`` names it) can delete files at
+all; any other run only adds and updates. A push with no change
+makes no commit. ``files_uploaded`` counts the files added, changed or deleted.
+Once the push has landed, a failure to read the merged repository back for the
+next run is reported in ``warnings`` rather than failing the request.
+
+Tests run the real ``GitHubService`` against
+``tests/utilities/web_modeling_editor/backend/fake_github.py``, a GitHub REST
+stand-in backed by real git repositories (blobs, trees, merges, paging, pull
+requests, the OAuth code exchange); ``use_fake_github(monkeypatch, fake)``
+routes the backend's GitHub requests to it.
+
+The base of an agent push is the commit the run itself started from, recorded
+in the run's workspace (``.besser_github_source.json``, written by the import
+and updated by each push, and copied into every modify run seeded from that
+run). The ``base_commit_sha`` the editor sends is used only for runs with no
+recorded start, so pulling while a run is open cannot make its push revert the
+pulled commits.
+
+**Go live** (``POST /github/app/go-live``, behind ``BESSER_DEPLOY_FROM_REPO``)
+deploys the code that is in the project's repository, which is the code the
+Spec-Driven Agent wrote. ``services/deployment/render_blueprint.py`` reads the
+repository's layout: a FastAPI backend (``main_api.py`` beside
+``requirements.txt``) and an optional Vite frontend, at the root or nested (the
+agent puts web apps under ``web_app/``), with the frontend's real build
+folder. It writes ``render.yaml`` and the frontend's ``.env.production``, and
+commits only those files. A layout it cannot deploy (Django, Flutter, several
+backends, built-in agents) is refused with ``422`` and the reason; an existing
+``render.yaml`` BESSER did not write is never overwritten (``409``). The
+``render.yaml`` starts with a marker line; for a repository whose
+``render.yaml`` carries it, every agent push regenerates both files for the
+pushed tree and keeps the service names, so the URLs stay the same. Render's
+build filter skips rebuilds for saves that only touch ``buml/`` or
+``.besser/``. The classic ``/github/deploy-webapp`` shares the same service writer.
 
 Agent Simulation
 ^^^^^^^^^^^^^^^^
@@ -498,21 +1234,120 @@ File Upload Limits
 - CSV files: 5 MB max
 - Images: 10 MB max
 - BUML Python files: 2 MB max
+- OWL/RDF ontologies (``.owl``, ``.ttl``, ``.rdf``, ``.xml``, ``.nt``,
+  ``.n3``): 5 MB max
+- Knowledge graphs for the deprecated LLM conversion (``.ttl``, ``.rdf``,
+  ``.json``): 2 MB max
 
+An RDF/XML upload (``.owl``, ``.rdf``, ``.xml``) whose prolog declares a DTD
+(``<!DOCTYPE ...>``) is rejected with HTTP 400 before parsing. This is defence
+in depth: current expat already limits entity amplification and rdflib does not
+resolve external entities by default, but no ontology needs a DTD, so none is
+let through. The check reads the prolog with the same XML parser rdflib uses, so
+``<!DOCTYPE`` text inside a comment, a CDATA section or a literal is not
+mistaken for a declaration. Turtle, N-Triples and N3 have no DTD and are not
+scanned.
+
+.. _web-editor-buml-import:
+
+What a B-UML Python import runs
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+An uploaded ``.py`` model is never run as Python. ``safe_load_buml`` checks it
+against an allowlist and runs only what builds the model: assignments and calls
+of B-UML constructors and of the file's own variables. Imports are dropped.
+Loops, ``if`` statements, function and class definitions are refused, with the
+line.
+
+A class diagram is often a script written by hand or by an LLM, so the class
+diagram reader (``parse_buml_content``: a class-diagram file, a project's class
+sections, ``/get-svg``) also accepts what such a script adds around the model:
+
+- plain top-level helper functions (``def build_model(): ... return model``),
+  their bodies checked the same way, with at most 10,000 calls per file (no
+  decorators, type parameters, ``*args`` or nested functions);
+- the body of ``if __name__ == "__main__":`` is loaded like top-level code;
+- a statement that runs the script rather than building the model, because it
+  uses a name that is not B-UML (``print``, a generator, ``os``) or a variable
+  only such a statement set, is skipped, never run, and listed in the import's
+  ``warnings`` (the first 20, then a count);
+- the diagram is read from the ``DomainModel`` the file builds as well as from
+  its top-level variables, so a model built inside a function imports too. A
+  file that builds several reads the last one, with a warning.
+
+A model statement that uses an unknown name (a typo such as
+``Proprety(...)``) is still an error that names its line. No name starting with
+an underscore, and not ``NameError``, may be bound anywhere in the file. The
+other B-UML readers (BPMN, quantum, component, deployment, knowledge graph, a
+project's trace) read files BESSER writes: there helper functions and script
+statements are refused, and the main block is ignored.
+
+
+.. _web-editor-backend-env:
 
 Environment Variables
 ---------------------
+
+Each variable below is declared once, with its type, default and a one-line
+description, on ``BackendSettings`` in ``settings.py``, except
+``OPENAI_API_KEY`` (read by the code that uses it) and
+``BESSER_PILOT_LLM_MODEL`` (on the agent's ``AgentSettings``, see
+:doc:`spec_driven_agent/configuration`). The backend reads most of them once
+per process (``get_settings()``, built on first use; routes take it as
+``SettingsDep``); the variables marked *read per call* in their description
+there are read again at each use. A malformed value never stops the backend:
+numbers that do not parse fall back to their default (``SMTP_PORT`` stays
+text, so a bad port fails only the feedback mail), and a flag is on only for
+``1``, ``true``, ``yes`` or ``on`` (``BESSER_TELEMETRY_ENABLED`` only for
+``1`` or ``true``).
 
 **Required for GitHub integration:**
 
 - ``GITHUB_CLIENT_ID`` -- GitHub OAuth app ID
 - ``GITHUB_CLIENT_SECRET`` -- GitHub OAuth app secret
+- ``BESSER_DEPLOY_FROM_REPO`` (optional, default ``false``) -- offers "Go live"
+  (``/github/app/go-live``), which deploys the project's own repository
+
+**Docker deployment:**
+
+- ``BESSER_ENABLE_DOCKER_DEPLOY`` (unset) -- controls ``POST /deploy-app``, which runs
+  ``docker-compose`` on the backend's own host and has no authentication. Unset, it
+  answers only requests from the backend's own machine: a loopback connection carrying
+  no ``Forwarded`` / ``X-Forwarded-For`` / ``X-Real-IP`` header, which is what the
+  editor's "Deploy locally" sends when backend and browser run on one machine.
+  ``true`` allows every caller, ``false`` refuses every caller (403).
+  ``docker-compose.prod.yml`` sets ``false``; a shared server should too.
+
+**Reverse proxy:**
+
+- ``FORWARDED_ALLOW_IPS`` (default ``127.0.0.1,::1``) -- read by uvicorn, which
+  ``backend.py`` runs: the addresses or networks (``172.18.0.0/16``) of the reverse
+  proxies whose ``X-Forwarded-For`` and ``X-Forwarded-Proto`` headers it trusts. A
+  request from one of them is taken to come from the right-most address in
+  ``X-Forwarded-For`` that is not itself trusted, so a client cannot choose its own
+  address by sending the header. The agent simulator's per-client limit (`Agent
+  Simulation`_) and the one of ``BESSER_SERVER_AI_ALLOW_ANONYMOUS`` key on that address.
+  Set it to where your proxy connects from: in ``docker-compose.prod.yml`` the backend sees its proxy at an address of
+  ``besser_network`` (``docker network inspect besser_network`` shows the subnet),
+  plus the address of any proxy in front of that one, if it sets ``X-Forwarded-For``.
+  Never ``*`` on a server the internet reaches directly.
+
+**OCL evaluation:**
+
+- ``BESSER_ENABLE_OCL_EVALUATION`` (default ``false``) -- ``/validate-diagram``
+  (and ``/check-ocl``) evaluate OCL invariants against object and user diagrams.
+  Off, invariants are checked for syntax only and an object diagram's response
+  carries the warning *OCL invariants were checked for syntax only; evaluation
+  is disabled on this server*. The B-OCL evaluator runs Python text it builds
+  from the diagram's values; the backend accepts only literal and operator
+  expressions from it, but enabling evaluation is **unsafe for untrusted users**:
+  turn it on only on a local install or a server whose users are trusted.
+  ``docker-compose.prod.yml`` sets ``false``.
 
 **Optional:**
 
-- ``OPENAI_API_KEY`` -- OpenAI key consumed by several features:
+- ``OPENAI_API_KEY`` -- OpenAI key consumed by:
 
-  - image-to-model and knowledge-graph-to-model conversion,
   - the :doc:`LLM-based agent recommendation <generators/agent_personalization>`
     endpoint (``/recommend-agent-config-llm``),
   - the BAF generator's personalization pipeline when ``agentLanguage`` /
@@ -526,13 +1361,63 @@ Environment Variables
   ``system.openaiApiKey`` (or ``openai_api_key``). If both are set, the
   request-scoped key wins.
 
+  It is also the default credential of the GUI text-to-speech provider
+  (``/generate-gui-audio`` and the web app export's read-aloud audio); the web
+  app export takes a per-request key from ``config.openaiApiKey``.
+
+  Endpoints that never read it: image-to-model (``/get-json-model-from-image``)
+  and knowledge-graph-to-model (``/get-json-model-from-kg``) take the key as a
+  required ``api_key`` form field, and the Knowledge Graph LLM endpoints
+  (``/kg/llm-clean``, ``/kg/classify-orphans``) take ``provider``,
+  ``llm_model`` and ``api_key`` in the request body, so they also accept
+  Anthropic, Mistral and Nebius keys.
+
+- ``BESSER_GUI_TTS_*`` -- The text-to-speech provider of the GUI read-aloud
+  feature (:doc:`generators/gui_tts`). All are optional; the platform operator
+  sets them, the browser cannot:
+
+  - ``BESSER_GUI_TTS_PROVIDER`` (default ``openai``) -- ``openai`` or ``piper``.
+  - ``BESSER_GUI_TTS_MODEL`` -- OpenAI: ``gpt-4o-mini-tts`` (default), ``tts-1``
+    or ``tts-1-hd``. Piper: default ``mbarnig/lb_rhasspy_piper_tts``.
+  - ``BESSER_GUI_TTS_VOICE`` -- OpenAI voice; default ``coral`` for
+    ``gpt-4o-mini-tts``, ``alloy`` for the other models.
+  - ``BESSER_GUI_TTS_SPEED`` (default ``1``) -- 0.25 to 4 for OpenAI; Piper
+    rejects any value but ``1``.
+  - ``BESSER_GUI_TTS_URL`` -- Piper service URL, default
+    ``http://localhost:8000/synthesize``.
+  - ``BESSER_GUI_TTS_SAMPLE_RATE`` -- Piper PCM16 sample rate, default ``22500``.
+  - ``BESSER_GUI_TTS_LANGUAGE`` -- The language of the deployed Piper voice
+    (e.g. ``lb``). Without it, a request that names a language is refused.
+
+- ``JAVA_HOME`` and ``BESSER_ALLOY_JAR`` -- The Java installation and the Alloy Analyzer jar that
+  ``/semantic-consistency-check`` and ``/generate-object-diagram`` run (see
+  :doc:`utilities/object_diagram_generator`). The backend Docker image sets both.
+
+- ``JAVA_TOOL_OPTIONS`` -- Set in both Docker images to the JVM flags that mitigate CVE-2026-114938
+  (``-XX:-UseBASE64Intrinsics -XX:UseAVX=2``). Where it is set, the worker gives the apps it compiles and runs these same flags,
+  never the host's value; the Alloy Analyzer is started with the same flags. The image build fails when Java is older than the fixed release.
+
 **Spec-Driven Agent (all optional):**
 
 The agent's ``BESSER_LLM_*``, ``BESSER_FREE_LLM_*``,
-``BESSER_SPONSORED_LLM_*`` and ``BESSER_DEMO_TOKEN`` variables -- the keyless
-tiers, the caps and their hard limits, the feature flags, the context budgets,
-and the durable-run storage paths -- are documented in one place, with the
-agent: :doc:`spec_driven_agent/configuration`.
+``BESSER_SPONSORED_LLM_*``, ``BESSER_DEMO_TOKEN`` and ``BESSER_MODEL_CATALOG``
+variables -- the keyless tiers, the model catalog, the caps and their hard
+limits, the feature flags, the shell sandbox, the context budgets, and the
+durable-run storage paths -- are documented in one place, with the agent:
+:doc:`spec_driven_agent/configuration`. The caps, flags, run lifecycle and
+demo token are on ``BackendSettings``; the rest are on the agent's
+``AgentSettings`` (``besser/spec_driven_agent/settings.py``).
+
+- ``BESSER_LLM_TIER_SWITCH_FILE`` (unset: ``besser_tiers_off`` next to the run
+  store) -- the per-tier kill switch: listing ``free``, ``sponsored`` and/or
+  ``shell`` in this file switches them off from the next run start or resume,
+  with no restart; a run on a switched-off keyless tier answers ``503``
+  (``{"code": "tier_disabled", "tier": ...}``, ``Retry-After``). Runbook:
+  :ref:`spec-driven-tier-kill-switch`.
+- ``BESSER_RUN_ACCESS_MODE`` (``log``) -- what a request that is not the
+  run's principal does on a run-scoped route: ``log`` serves it and logs and
+  counts the mismatch, ``enforce`` answers ``404``. Set it alike on the
+  backend and the worker; see :ref:`spec-driven-run-ownership`.
 
 **Telemetry, research study mode (all optional):**
 
@@ -565,6 +1450,46 @@ agent: :doc:`spec_driven_agent/configuration`.
 - ``GITHUB_REDIRECT_URI`` -- OAuth redirect URL (default: ``http://localhost:9000/besser_api/github/auth/callback``)
 - ``DEPLOYMENT_URL`` -- Frontend URL for OAuth redirects (default: ``http://localhost:8080``)
 
+**Code generation** (read per call):
+
+- ``BESSER_GENERATOR_SUBPROCESS_TIMEOUT`` (``120``) -- Seconds a generator's child
+  process may run (Django's ``startproject`` / ``startapp``, the SQL
+  generator's DDL script). Past it the child is killed and the request answers
+  504. A blank, unparsable or non-positive value gives the default.
+
+**SDMX import** (``POST /sdmx-to-domain-model``, read once at startup):
+
+- ``BESSER_SDMX_ALLOW_CUSTOM_URL`` (off) -- Accept an SDMX API that is not one of
+  the preset providers. Off by default, like ``BESSER_LLM_ALLOW_CUSTOM_BASE_URL``:
+  even with its public-address checks, a hosted server should not fetch any URL
+  for anyone. Local and on-premises installs can turn it on.
+- ``BESSER_SDMX_TIMEOUT`` (``60``) -- Seconds for one whole import: every request,
+  redirect and retry, enforced while the answer is read.
+- ``BESSER_SDMX_MAX_MB`` (``32``) -- Largest single structure message. The largest
+  seen, Eurostat Comext's ``DS-045409``, is 23.6 MB; parsing takes about 15 times a
+  message's size in memory.
+- ``BESSER_SDMX_MAX_TOTAL_MB`` (``64``) -- All the messages of one import together.
+- ``BESSER_SDMX_MAX_CONCURRENT_IMPORTS`` (``2``) -- Imports running at once; more
+  are answered with 503, so imports cannot fill the thread pool the conversion and
+  generation endpoints share.
+
+The import does not use the environment's HTTP proxies (a proxy would resolve the
+host itself, which the pinning prevents); it does use the CA bundle of
+``REQUESTS_CA_BUNDLE`` or ``CURL_CA_BUNDLE``, for servers behind a TLS-inspecting
+gateway.
+
+**AI features on the server's OpenAI key** (read once at startup; see
+`AI features and the server's OpenAI key`_):
+
+- ``BESSER_SERVER_AI_ALLOW_ANONYMOUS`` (``false``) -- Serve requests without a GitHub
+  session on the server's key too. For an installation without GitHub sign-in that only
+  trusted people can reach.
+- ``BESSER_SERVER_AI_RATE_LIMIT_MAX_REQUESTS`` / ``BESSER_SERVER_AI_RATE_LIMIT_WINDOW_SECONDS``
+  -- Requests one GitHub account, or one client address without a session, may make on the
+  server's key per window (default: ``60`` per ``3600`` seconds).
+- ``BESSER_SERVER_AI_MAX_INPUT_CHARS`` -- Characters one request may send to the model
+  on the server's key, over all its calls (default: ``300000``).
+
 **Agent simulation** (read once at startup, except the token):
 
 - ``AGENT_SIMULATOR_API_TOKEN`` -- Shared secret sent as the
@@ -591,6 +1516,17 @@ agent: :doc:`spec_driven_agent/configuration`.
   ``AGENT_SIMULATOR_DISK_MB``, ``AGENT_SIMULATOR_QUOTA_ENABLED`` -- Values
   reported by ``/limits``.
 
+**Semantic check** (``POST /semantic-consistency-check`` and ``/generate-object-diagram``,
+read once at startup):
+
+- ``BESSER_ALLOY_MAX_CONCURRENT_CHECKS`` (``1``) -- Checks running at once, each in
+  its own Alloy Analyzer JVM; more are answered with 503. A client that disconnects
+  stops its JVM and frees its slot.
+- ``BESSER_ALLOY_MAX_HEAP_MB`` (``1024``) -- Maximum heap of each JVM (``-Xmx``). It
+  bounds the heap only: the SAT solver's own memory comes on top. A 9-class model
+  searched up to the largest scope used about 500 MB per check with a heap of 1024 or
+  384 MB alike, so plan that much free memory per concurrent check.
+
 
 Generator Configuration
 -----------------------
@@ -613,7 +1549,8 @@ request body:
    * - **JSON Schema**
      - ``mode`` (regular, smart_data)
    * - **Qiskit**
-     - ``backend`` (aer_simulator, fake_backend, ibm_quantum), ``shots``
+     - ``provider`` (ibm, default; quobly), ``backend`` (aer_simulator, fake_backend, ibm_quantum; quobly takes
+       the first two), ``shots``
    * - **Agent**
      - ``openai_api_key``, ``languages``, ``variations``, ``configurations``,
        ``personalizationMapping`` — see
@@ -667,20 +1604,24 @@ From a checkout, ``python -m besser.utilities.web_modeling_editor.backend.backen
 start the same server and take the same options. The backend always runs as a
 single process (see the note under `Agent Simulation`_).
 
-Startup and shutdown work (the temp-file cleanup, the spec-driven download
-registry restore and sweepers) runs in the FastAPI ``lifespan`` handler
-declared in ``backend.py``; the agent simulator service declares its own
+Startup and shutdown work (the temp-file cleanup, the spec-driven runtime
+with its download registry restore and sweepers, see `Runtime State`_) runs in
+the FastAPI ``lifespan`` handler declared in ``backend.py``; the agent simulator service declares its own
 ``lifespan`` in ``agent_simulator_api.py``.
 
-The Spec-Driven Agent's PIA provider is LIST's private AI gateway, an
-OpenAI-compatible endpoint backed by AWS Bedrock and reachable only from the
-LIST network. To use it, or the Local (e.g. Ollama) provider, from this local
+To use the Spec-Driven Agent's Local (e.g. Ollama) provider from this local
 backend, start it with ``BESSER_LLM_ALLOW_CUSTOM_BASE_URL=true`` (off by
-default; the local ``docker-compose.yml`` sets it). See
-:doc:`spec_driven_agent/configuration`.
+default; the local ``docker-compose.yml`` sets it). A gateway provider such as
+PIA comes from the deployment's model catalog (``BESSER_MODEL_CATALOG``)
+instead. See :doc:`spec_driven_agent/configuration`.
 
 For the full-stack experience with Docker:
 
 .. code-block:: bash
 
    docker-compose up --build
+
+.. toctree::
+   :hidden:
+
+   migrations/uml-v4

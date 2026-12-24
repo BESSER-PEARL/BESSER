@@ -67,6 +67,7 @@ def prepare_datasets():
 def train(model, train_loader, criterion, optimizer, epochs):
     """Train the neural network."""
     print('##### Training the model')
+    model.train()  # dropout and batch norm in training mode
     for epoch in range(epochs):
         # Initialize the running loss for the current epoch
         running_loss = 0.0
@@ -98,6 +99,7 @@ def train(model, train_loader, criterion, optimizer, epochs):
 def evaluate(model, test_loader, criterion):
     """Evaluate the neural network."""
     print('##### Evaluating the model')
+    model.eval()  # dropout off, batch norm on its running statistics
     # Disable gradient calculation during inference
     with torch.no_grad():
         # Initialize lists to store predicted and true labels

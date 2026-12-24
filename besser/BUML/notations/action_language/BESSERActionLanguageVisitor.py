@@ -1,4 +1,4 @@
-# Generated from D:/Projects/BESSER/besser/BUML/notations/action_language/BESSERActionLanguage.g4 by ANTLR 4.13.2
+# Generated from BESSERActionLanguage.g4 by ANTLR 4.13.2
 from antlr4 import *
 if "." in __name__:
     from .BESSERActionLanguageParser import BESSERActionLanguageParser
@@ -8,6 +8,11 @@ else:
 # This class defines a complete generic visitor for a parse tree produced by BESSERActionLanguageParser.
 
 class BESSERActionLanguageVisitor(ParseTreeVisitor):
+
+    # Visit a parse tree produced by BESSERActionLanguageParser#method_code.
+    def visitMethod_code(self, ctx:BESSERActionLanguageParser.Method_codeContext):
+        return self.visitChildren(ctx)
+
 
     # Visit a parse tree produced by BESSERActionLanguageParser#function_definition.
     def visitFunction_definition(self, ctx:BESSERActionLanguageParser.Function_definitionContext):
@@ -26,6 +31,11 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
 
     # Visit a parse tree produced by BESSERActionLanguageParser#statements.
     def visitStatements(self, ctx:BESSERActionLanguageParser.StatementsContext):
+        return self.visitChildren(ctx)
+
+
+    # Visit a parse tree produced by BESSERActionLanguageParser#simple_statement.
+    def visitSimple_statement(self, ctx:BESSERActionLanguageParser.Simple_statementContext):
         return self.visitChildren(ctx)
 
 
@@ -201,11 +211,6 @@ class BESSERActionLanguageVisitor(ParseTreeVisitor):
 
     # Visit a parse tree produced by BESSERActionLanguageParser#mult_div.
     def visitMult_div(self, ctx:BESSERActionLanguageParser.Mult_divContext):
-        return self.visitChildren(ctx)
-
-
-    # Visit a parse tree produced by BESSERActionLanguageParser#remain.
-    def visitRemain(self, ctx:BESSERActionLanguageParser.RemainContext):
         return self.visitChildren(ctx)
 
 

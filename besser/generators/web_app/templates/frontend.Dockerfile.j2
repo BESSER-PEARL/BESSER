@@ -1,4 +1,4 @@
-FROM node:20-alpine
+FROM node:26-alpine
 
 WORKDIR /app
 
@@ -8,8 +8,10 @@ RUN npm install
 COPY . .
 ARG VITE_API_URL
 ARG VITE_AGENT_URL
+ARG VITE_AGENT_URLS
 ENV VITE_API_URL=$VITE_API_URL
 ENV VITE_AGENT_URL=$VITE_AGENT_URL
+ENV VITE_AGENT_URLS=$VITE_AGENT_URLS
 RUN npm run build
 
 # Use serve package to serve the built app

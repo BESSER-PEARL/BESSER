@@ -100,16 +100,16 @@ def test_columns_exist(domain_model, tmpdir):
 
     # Verify columns in the library table
     assert "id SERIAL NOT NULL" in generated_code
-    assert "name VARCHAR(100) NOT NULL" in generated_code
-    assert "address VARCHAR(100) NOT NULL" in generated_code
+    assert "name TEXT NOT NULL" in generated_code
+    assert "address TEXT NOT NULL" in generated_code
 
     # Verify columns in the book table
-    assert "title VARCHAR(100) NOT NULL" in generated_code
+    assert "title TEXT NOT NULL" in generated_code
     assert "pages INTEGER NOT NULL" in generated_code
     assert "release DATE NOT NULL" in generated_code
 
     # Verify columns in the author table
-    assert "email VARCHAR(100) NOT NULL" in generated_code
+    assert "email TEXT NOT NULL" in generated_code
 
 def test_primary_keys(domain_model, tmpdir):
     output_dir = tmpdir.mkdir("output")
@@ -522,3 +522,217 @@ def test_check_constraints_can_be_disabled(tmpdir):
     SQLGenerator(model=_model_with_ocl_invariants(), output_dir=str(output_dir), sql_dialect="postgresql",
                  ocl_check_constraints=False).generate()
     assert "CHECK" not in _read_sql(output_dir, "postgresql")
+
+
+def _brand_model():
+    """The shape of #751: mixed-case names, a reserved word, and a one-to-many association."""
+    brand = Class(name="Brand", attributes={
+        Property(name="name", type=StringType),
+        Property(name="createdAt", type=DateType),
+        Property(name="order", type=IntegerType),
+    })
+    brand_url = Class(name="BrandURL", attributes={Property(name="url", type=StringType)})
+    owner = Property(name="brand", type=brand, multiplicity=Multiplicity(1, 1))
+    urls = Property(name="urls", type=brand_url, multiplicity=Multiplicity(0, "*"))
+    return DomainModel(name="Brands", types={brand, brand_url},
+                       associations={BinaryAssociation(name="brand_urls", ends={owner, urls})})
+
+
+def test_statements_end_without_blank_line_or_trailing_spaces(tmpdir):
+    """#751: each statement closes with ``);`` and no line ends with a space."""
+    output_dir = tmpdir.mkdir("output")
+    SQLGenerator(model=_brand_model(), output_dir=str(output_dir), sql_dialect="sqlite").generate()
+    ddl = _read_sql(output_dir, "sqlite")
+
+    assert ddl.startswith("CREATE TABLE ")
+    assert ddl.count(");\n") == 2
+    assert "\n;" not in ddl
+    assert "\n\n\n" not in ddl and ddl.endswith(");\n")
+    assert all(line == line.rstrip() for line in ddl.splitlines())
+
+
+def test_sqlite_quotes_only_names_that_need_it(tmpdir):
+    """#751: SQLite matches names case-insensitively, so ``createdAt`` needs no quotes; ``order`` still does."""
+    import sqlite3
+
+    output_dir = tmpdir.mkdir("output")
+    SQLGenerator(model=_brand_model(), output_dir=str(output_dir), sql_dialect="sqlite").generate()
+    ddl = _read_sql(output_dir, "sqlite")
+
+    assert "\tcreatedAt DATE NOT NULL," in ddl
+    assert '"createdAt"' not in ddl
+    assert '\t"order" INTEGER NOT NULL,' in ddl
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript(ddl)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(brand)")}
+        assert {"createdAt", "order"} <= columns
+        conn.execute('INSERT INTO brand (id, name, "createdAt", "order") VALUES (1, \'b\', \'2026-01-01\', 1)')
+    finally:
+        conn.close()
+
+
+def test_postgresql_keeps_quoting_mixed_case_names(tmpdir):
+    """PostgreSQL folds unquoted names to lower case, so ``createdAt`` must stay quoted there."""
+    output_dir = tmpdir.mkdir("output")
+    SQLGenerator(model=_brand_model(), output_dir=str(output_dir), sql_dialect="postgresql").generate()
+    assert '\t"createdAt" DATE NOT NULL,' in _read_sql(output_dir, "postgresql")
+
+
+def _model_with_value_ranges():
+    person = Class(name="Person", attributes={
+        Property(name="name", type=StringType),
+        Property(name="age", type=IntegerType, min_value=0, max_value=130),
+        Property(name="balance", type=IntegerType, min_value=-100),
+    })
+    return DomainModel(name="People", types={person})
+
+
+@pytest.mark.parametrize("dialect", ["postgresql", "mysql", "mssql", "sqlite"])
+def test_value_ranges_become_check_constraints(tmpdir, dialect):
+    output_dir = tmpdir.mkdir("output")
+    SQLGenerator(model=_model_with_value_ranges(), output_dir=str(output_dir), sql_dialect=dialect).generate()
+    ddl = _read_sql(output_dir, dialect)
+    assert ddl.count("CHECK") == 2
+    assert "130" in ddl and "-100" in ddl
+
+
+def test_sqlite_value_ranges_are_enforced(tmpdir):
+    import sqlite3
+
+    output_dir = tmpdir.mkdir("output")
+    SQLGenerator(model=_model_with_value_ranges(), output_dir=str(output_dir), sql_dialect="sqlite").generate()
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript(_read_sql(output_dir, "sqlite"))
+        conn.execute("INSERT INTO person (name, age, balance) VALUES ('a', 0, -100)")
+        conn.execute("INSERT INTO person (name, age, balance) VALUES ('b', 130, 5)")
+        for age, balance in ((-1, 0), (131, 0), (30, -101)):
+            with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
+                conn.execute("INSERT INTO person (name, age, balance) VALUES ('c', ?, ?)", (age, balance))
+    finally:
+        conn.close()
+
+
+def test_value_ranges_follow_the_check_constraints_flag(tmpdir):
+    output_dir = tmpdir.mkdir("output")
+    SQLGenerator(model=_model_with_value_ranges(), output_dir=str(output_dir), sql_dialect="postgresql",
+                 ocl_check_constraints=False).generate()
+    assert "CHECK" not in _read_sql(output_dir, "postgresql")
+
+
+@pytest.mark.parametrize("check_constraints", [True, False])
+def test_a_unique_invariant_becomes_a_unique_column_in_the_ddl(tmpdir, check_constraints):
+    import sqlite3
+
+    customer = Class(name="Customer", attributes={Property(name="login", type=StringType)})
+    model = DomainModel(name="Shop", types={customer}, constraints={Constraint(
+        name="uniqueLogin", context=customer, language="OCL",
+        expression="context Customer inv uniqueLogin: Customer.allInstances()->isUnique(login)")})
+    output_dir = tmpdir.mkdir("output")
+    SQLGenerator(model=model, output_dir=str(output_dir), sql_dialect="sqlite",
+                 ocl_check_constraints=check_constraints).generate()
+    ddl = _read_sql(output_dir, "sqlite")
+    assert "UNIQUE (login)" in ddl
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript(ddl)
+        conn.execute("INSERT INTO customer (login) VALUES ('ann')")
+        conn.execute("INSERT INTO customer (login) VALUES ('bob')")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("INSERT INTO customer (login) VALUES ('ann')")
+    finally:
+        conn.close()
+
+
+def _model_with_max_lengths():
+    author = Class(name="Author", attributes={
+        Property(name="code", type=StringType, is_id=True, max_length=20),
+        Property(name="name", type=StringType, max_length=50),
+        Property(name="bio", type=StringType),
+    })
+    book = Class(name="Book", attributes={
+        Property(name="id", type=IntegerType, is_id=True),
+        Property(name="isbn", type=StringType, is_external_id=True, max_length=13),
+        Property(name="title", type=StringType, max_length=100),
+        Property(name="summary", type=StringType, multiplicity=Multiplicity(0, 1)),
+    })
+    writes = BinaryAssociation(name="Writes", ends={
+        Property(name="author", type=author, multiplicity=Multiplicity(1, 1)),
+        Property(name="books", type=book, multiplicity=Multiplicity(0, "*")),
+    })
+    return DomainModel(name="Library", types={author, book}, associations={writes})
+
+
+@pytest.mark.parametrize("dialect", ["postgresql", "mysql", "mssql", "sqlite"])
+def test_max_length_becomes_varchar_n(tmpdir, dialect):
+    output_dir = tmpdir.mkdir("output")
+    SQLGenerator(model=_model_with_max_lengths(), output_dir=str(output_dir), sql_dialect=dialect).generate()
+    ddl = _read_sql(output_dir, dialect)
+    assert "name VARCHAR(50) NOT NULL" in ddl
+    assert "title VARCHAR(100) NOT NULL" in ddl
+    # A key column takes its own length, and the foreign key that references it keeps it
+    assert "code VARCHAR(20) NOT NULL" in ddl
+    assert "isbn VARCHAR(13) NOT NULL" in ddl
+    assert "author_id VARCHAR(20) NOT NULL" in ddl
+    # No length: unchanged
+    assert "bio VARCHAR(" not in ddl.replace("VARCHAR(max)", "") and "summary VARCHAR(" not in ddl.replace("VARCHAR(max)", "")
+
+
+def test_max_length_in_oracle_ddl(tmpdir):
+    output_dir = tmpdir.mkdir("output")
+    SQLGenerator(model=_model_with_max_lengths(), output_dir=str(output_dir), sql_dialect="oracle").generate()
+    ddl = _read_sql(output_dir, "oracle")
+    assert "VARCHAR2(50" in ddl and "VARCHAR2(100" in ddl
+    assert "VARCHAR2(4000" in ddl  # the attributes without a length keep their type
+
+
+def test_no_max_length_leaves_the_ddl_unchanged(tmpdir):
+    plain = Class(name="Person", attributes={
+        Property(name="id", type=IntegerType, is_id=True),
+        Property(name="name", type=StringType),
+    })
+    output_dir = tmpdir.mkdir("output")
+    SQLGenerator(model=DomainModel(name="P", types={plain}), output_dir=str(output_dir),
+                 sql_dialect="postgresql").generate()
+    ddl = _read_sql(output_dir, "postgresql")
+    assert "name TEXT NOT NULL" in ddl and "VARCHAR" not in ddl
+
+
+@pytest.mark.parametrize("dialect, max_length, column", [
+    ("mysql", 4000, "VARCHAR(4000)"), ("mysql", 4001, "TEXT"), ("mariadb", 4001, "TEXT"),
+    ("mssql", 8000, "VARCHAR(8000)"), ("mssql", 8001, "VARCHAR(max)"),
+    ("oracle", 4000, "VARCHAR2(4000 CHAR)"), ("oracle", 4001, "VARCHAR2(4000 CHAR)"),
+    ("postgresql", 20000, "VARCHAR(20000)"), ("sqlite", 20000, "VARCHAR(20000)"),
+])
+def test_a_max_length_the_database_cannot_hold_keeps_the_type_without_a_length(
+        tmpdir, caplog, dialect, max_length, column):
+    """VARCHAR(20000) was written for every database: MySQL refuses the table (error 1074)."""
+    note = Class(name="Note", attributes={
+        Property(name="id", type=IntegerType, is_id=True),
+        Property(name="body", type=StringType, max_length=max_length)})
+    SQLGenerator(model=DomainModel(name="Notes", types={note}), output_dir=str(tmpdir), sql_dialect=dialect).generate()
+
+    ddl = tmpdir.join(f"tables_{dialect}.sql").read_text("utf-8")
+    assert f"body {column} NOT NULL" in ddl
+    assert ("max_length" in caplog.text and "Note.body" in caplog.text) == (max_length % 10 == 1)
+
+
+@pytest.mark.parametrize("dialect, column", [
+    ("mysql", "VARCHAR(768)"), ("mariadb", "VARCHAR(768)"), ("mssql", "VARCHAR(900)"), ("postgresql", "VARCHAR(1000)"),
+])
+def test_a_key_column_is_no_longer_than_the_database_can_index(tmpdir, caplog, dialect, column):
+    """A primary key of VARCHAR(1000) made MySQL refuse the table (error 1071)."""
+    author = Class(name="Author", attributes={Property(name="code", type=StringType, is_id=True, max_length=1000)})
+    book = Class(name="Book", attributes={
+        Property(name="id", type=IntegerType, is_id=True),
+        Property(name="isbn", type=StringType, is_external_id=True, max_length=1000)})
+    writes = BinaryAssociation(name="Writes", ends={
+        Property(name="author", type=author, multiplicity=Multiplicity(1, 1)),
+        Property(name="books", type=book, multiplicity=Multiplicity(0, "*"))})
+    model = DomainModel(name="Keys", types={author, book}, associations={writes})
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect=dialect).generate()
+
+    ddl = tmpdir.join(f"tables_{dialect}.sql").read_text("utf-8")
+    assert all(f"{name} {column} NOT NULL" in ddl for name in ("code", "isbn", "author_id"))
+    assert ("Author.code" in caplog.text) == (dialect != "postgresql")

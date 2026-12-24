@@ -120,7 +120,8 @@ that opens room for the best design.
 
 ### Prerequisites
 
-- **Python 3.10, 3.11, or 3.12** (CI tests against all three).
+- **Python 3.11 or 3.12**, the versions CI tests (see
+  [DEVELOPMENT_SETUP.md](DEVELOPMENT_SETUP.md)).
 - **Git**, including submodule support.
 - **Node.js 20+** *(only if you plan to run the web modeling editor frontend
   locally — matches the frontend repo's CI)*.
@@ -160,8 +161,8 @@ venv\Scripts\activate              # Windows (cmd / PowerShell)
 ### Install dependencies
 
 ```bash
-pip install -r requirements.txt
-pip install -e .                   # editable install of the BESSER package
+pip install -e ".[dev]"            # editable install of the BESSER package, with pytest
+pip install -r besser/utilities/web_modeling_editor/backend/requirements.txt   # backend; most tests need it
 ```
 
 Optional but recommended:
@@ -206,7 +207,6 @@ testing.
 | `besser/utilities/web_modeling_editor/frontend/` | Frontend submodule (separate repo). |
 | `docs/` | Sphinx documentation published to [besser.readthedocs.io](https://besser.readthedocs.io/). |
 | `tests/` | Test suite mirroring the source layout. |
-| `start.sh` / `start.bat` | Helper scripts for local demos. |
 | `docker-compose.yml` | Full local stack. |
 
 For a deeper architectural overview, see the
@@ -233,9 +233,13 @@ For a deeper architectural overview, see the
 We use **Ruff** for linting (run automatically in CI):
 
 ```bash
-pip install ruff
-ruff check .
+pip install ruff import-linter==2.15
+ruff check besser/   # rules in pyproject.toml, same as CI
+lint-imports         # import layers, contracts in pyproject.toml
 ```
+
+The layers, top to bottom: editor backend, Spec-Driven Agent, generators,
+notations, metamodel. A module imports only from the layers below it.
 
 Fix lint warnings before opening a PR. CI will fail on lint errors.
 
@@ -244,8 +248,9 @@ Fix lint warnings before opening a PR. CI will fail on lint errors.
 - **Generators (`besser/generators/`)** — inherit from
   [`GeneratorInterface`](besser/generators/generator_interface.py); place
   Jinja2 templates in `generators/<name>/templates/`; register the generator
-  in `besser/utilities/web_modeling_editor/backend/config/generators.py` if it
-  should be exposed via the web editor.
+  with one `GeneratorSpec` entry in
+  [`besser/generators/registry.py`](besser/generators/registry.py), which the
+  web editor and the Spec-Driven Agent read.
 - **Metamodel (`besser/BUML/metamodel/`)** — keep changes backward-compatible
   where possible; mirror existing patterns (private fields with validating
   setters, `Element → NamedElement → …` hierarchy).
@@ -277,6 +282,41 @@ Run the full suite before pushing:
 ```bash
 python -m pytest
 ```
+
+For quick feedback, run the same checks as the CI quick group. They cover
+structural edits, generated Python signatures, SQL, SQLAlchemy and FastAPI.
+The base package with `[dev]` is enough for this group.
+
+```bash
+python .github/scripts/test_groups.py quick
+```
+
+Use pytest markers for focused runs. The markers describe the tests tagged
+so far. An unmarked test still runs in the full suite.
+
+| Marker | What to tag |
+| --- | --- |
+| `unit` | Isolated model or value checks |
+| `integration` | Checks across components or generated artifacts |
+| `stress` | Large inputs such as a 3,000-class hierarchy |
+| `e2e` | Complete offline generation workflows |
+| `slow` | Expensive checks, independently of their other markers |
+
+```bash
+python -m pytest tests/BUML/metamodel/structural -m unit
+python -m pytest tests/BUML/metamodel/structural -m stress
+python -m pytest tests/generators -m integration
+python -m pytest tests/workflows -m e2e
+```
+
+CI runs every group on Python 3.11 and 3.12. To reproduce a job, replace
+`quick` with `cli`, `agent-1`, `agent-2`, `agent-3` or `other` and install that
+group's dependencies from `.github/workflows/ci.yml`. The cli group holds the
+tests of the `besser` command (`tests/cli`). Agent groups distribute
+sorted test files round-robin, keeping the three most expensive modules
+on separate runners. The other group collects everything outside
+the agent, cli and quick groups. Append `--collect-only` to inspect membership.
+Each job reports every test phase that takes at least one second, including fixture setup.
 
 While iterating, target the area you are changing:
 
@@ -424,7 +464,7 @@ If you forget, no harm done — just edit the base branch on the existing PR
 
    ```bash
    python -m pytest                # tests
-   ruff check .                    # lint
+   ruff check besser/              # lint
    cd docs && make html && cd ..   # if you touched the docs
    ```
 
@@ -497,7 +537,7 @@ later. Linking a follow-up issue is even better.
 - [ ] Targeted `development` (not `master`)
 - [ ] Tests added or updated
 - [ ] Docs updated (`docs/source/...`) if user-facing behavior changed
-- [ ] Lint passes (`ruff check .`)
+- [ ] Lint passes (`ruff check besser/`)
 - [ ] Frontend submodule pointer updated (if a cross-repo change)
 ```
 
@@ -544,7 +584,7 @@ later. Linking a follow-up issue is even better.
 
 ### Review & merging
 
-- All PRs must pass automated checks (tests on Python 3.10/3.11/3.12, Ruff
+- All PRs must pass automated checks (tests on Python 3.11/3.12, Ruff
   lint, frontend lint+build, CodeQL).
 - At least one maintainer review is required, per the
   [governance rules](GOVERNANCE.md).

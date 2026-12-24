@@ -17,6 +17,7 @@ from besser.BUML.metamodel.structural import (
 )
 from besser.BUML.metamodel.ocl.ocl import PropertyCallExpression
 from besser.BUML.notations.ocl import normalize, parse_ocl, pretty_print
+from besser.BUML.notations.ocl.wrapping_visitor import CollectionTypingVisitor
 
 
 @pytest.fixture(scope="module")
@@ -98,7 +99,7 @@ def running_example() -> DomainModel:
 
 
 def _normalize_to_string(input_str, model):
-    parsed = parse_ocl(input_str, model)
+    parsed = parse_ocl(input_str, model, visitor_class=CollectionTypingVisitor)
     normalized = normalize(parsed, model)
     return pretty_print(normalized), normalized
 

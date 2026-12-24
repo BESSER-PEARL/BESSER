@@ -140,3 +140,60 @@ def test_phase2_loop_silent_when_model_stable(tmp_path, monkeypatch):
     orch._run_phase2("build a library api", extra_issues=[])
 
     assert not any(a[1] == "__model_switch__" for a in progress)
+
+
+# ----------------------------------------------------------------------
+# Phase-3 fix loop integration
+# ----------------------------------------------------------------------
+
+
+def test_phase3_fix_loop_reports_switch_after_llm_call(tmp_path):
+    """An outage fallback during a repair was never surfaced: Phase 3 did
+    not call ``_notify_model_switch``, so the run card kept naming a model
+    that no longer served the run."""
+    from besser.spec_driven_agent.validation.issues import ValidationIssue
+
+    client = _FallbackSwitchingClient()
+    orch = _make_orchestrator(tmp_path, client)
+    progress: list[tuple] = []
+    orch.on_progress = lambda *a: progress.append(a)
+    blocker = ValidationIssue("blocker", "requirement unverified: R1 - verification is required")
+
+    orch._invoke_phase3_fix_loop([blocker], is_first_attempt=True)
+
+    switches = [a for a in progress if a[1] == "__model_switch__"]
+    assert switches == [(0, "__model_switch__", "fallback-model")]
+
+
+# ----------------------------------------------------------------------
+# Calls outside the Phase-2/3 loops (routing, model sync, requirements)
+# ----------------------------------------------------------------------
+
+
+def test_traced_llm_call_reports_a_switch_and_its_step_when_it_happens(tmp_path):
+    """The select-phase calls ran in ``_traced_llm_call`` with nothing noticing a
+    fallback until the gap phase, so the card named the primary model for minutes."""
+    client = _FallbackSwitchingClient()
+    orch = _make_orchestrator(tmp_path, client)
+    progress: list[tuple] = []
+    orch.on_progress = lambda *a: progress.append(a)
+
+    with orch._traced_llm_call("model_deltas", step="Syncing the model"):
+        client.chat("", [], [])  # the provider swaps the model inside the call
+
+    assert [a[:3] for a in progress] == [(0, "__llm_step__", "Syncing the model"),
+                                         (0, "__model_switch__", "fallback-model")]
+
+
+def test_traced_llm_call_reports_a_switch_when_the_call_fails(tmp_path):
+    client = _MockClient()
+    orch = _make_orchestrator(tmp_path, client)
+    progress: list[tuple] = []
+    orch.on_progress = lambda *a: progress.append(a)
+
+    with pytest.raises(RuntimeError):
+        with orch._traced_llm_call("routing"):
+            client.model = "fallback-model"
+            raise RuntimeError("primary down")
+
+    assert progress == [(0, "__model_switch__", "fallback-model")]

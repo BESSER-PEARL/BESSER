@@ -8,11 +8,18 @@ import {{ import }};
 @MappedSuperclass
 {% else %}
 @Entity
-@Table(name = "{{ table_name }}")
+{% if table_name %}
+@Table(name = "{{ table_name }}"{% if unique_keys %}, uniqueConstraints = {
+{% for key in unique_keys %}
+    @UniqueConstraint(columnNames = {"{{ key | join('", "') }}"}){{ "," if not loop.last }}
+{% endfor %}
+}{% endif %})
+{% endif %}
 {% endif %}
 public {% if is_abstract %}abstract {% endif %}class {{ class_name }}{% if parent %} extends {{ parent }}{% endif %} {
 
 {% for attribute in attributes %}
+{% trace attribute.element, "attribute" %}
 {% if attribute.is_id %}
     @Id
 {% endif %}
@@ -22,20 +29,33 @@ public {% if is_abstract %}abstract {% endif %}class {{ class_name }}{% if paren
 {% if attribute.is_enum %}
     @Enumerated(EnumType.STRING)
 {% else %}
-    @Column(name = "{{ attribute.column_name }}"{% if not attribute.is_optional %}, nullable = false{% endif %})
+    @Column(name = "{{ attribute.column_name }}"{% if attribute.max_length is not none %}, length = {{ attribute.max_length }}{% endif %}{% if not attribute.is_optional %}, nullable = false{% endif %})
 {% endif %}
 {% if attribute.is_list %}
     {{ attribute.visibility }}{{ attribute.type }} {{ attribute.name }} = new ArrayList<>({% if attribute.default_value %}Arrays.asList({{ attribute.default_value }}){% endif %});
 {% else %}
     {{ attribute.visibility }}{{ attribute.type }} {{ attribute.name }}{% if attribute.default_value %} = {{ attribute.default_value }}{% endif %};
 {% endif %}
+{% endtrace %}
+
+{% endfor %}
+{% for machine in machines %}
+{% trace machine.element, "state" %}
+    public enum {{ machine.enum_name }} { {{ machine.constants | join(", ") }} }
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "{{ machine.column }}")
+    private {{ machine.enum_name }} {{ machine.field }} = {{ machine.enum_name }}.{{ machine.initial }};
+{% endtrace %}
 
 {% endfor %}
 {% for rel in relations %}
+{% trace rel.element, "relationship" %}
 {% for annotation in rel.annotations %}
     {{ annotation }}
 {% endfor %}
     private {{ rel.type }} {{ rel.target_property }}{% if rel.is_list %} = new ArrayList<>(){% endif %};
+{% endtrace %}
 
 {% endfor %}
 {% if not is_abstract %}
@@ -51,16 +71,58 @@ public {% if is_abstract %}abstract {% endif %}class {{ class_name }}{% if paren
 {% endif %}
 {% endif %}
 {% for method in methods %}
+{% if method.unsupported or method.machine %}
+    @JsonIgnore
+{% endif %}
+{% trace method.element, "method" %}
     {{ method.visibility }} {{ method.return_type }} {{ method.name }}({% for parameter in method.parameters %}{{ parameter.type }} {{ parameter.name }}{% if not loop.last %}, {% endif %}{% endfor %}) {
-{% if method.code %}
+{% if method.unsupported %}
+        // TODO: implement {{ method.name }}(): {{ method.unsupported }}.
+        throw new UnsupportedOperationException("{{ method.name }}() is not implemented: {{ method.unsupported }}");
+{% elif method.machine %}
+{% set machine = method.machine %}
+        switch (this.{{ machine.field }}) {
+{% for case in machine.cases %}
+            case {{ case.constant }}:
+{% for branch in case.branches %}
+{% set indent = "                    " if branch.test else "                " %}
+{% if branch.test %}
+                if ({{ branch.test }}) {
+{% endif %}
+{% if branch.guard %}
+{{ indent }}// TODO: check the guard {{ branch.guard }}; it is Python code in the model, not translated to Java.
+{{ indent }}throw new UnsupportedOperationException("{{ method.name }}(): the guard of the transition from {{ branch.source }} to {{ branch.dest }} is not translated to Java");
+{% else %}
+{% if branch.body_todo %}
+{{ indent }}// TODO: run the body of state {{ branch.dest }}; it is Python code in the model, not translated to Java.
+{% endif %}
+{{ indent }}this.{{ machine.field }} = {{ machine.enum_name }}.{{ branch.dest }};
+{{ indent }}break;
+{% endif %}
+{% if branch.test %}
+                }
+{% endif %}
+{% endfor %}
+{% if case.exhausted %}
+                throw new IllegalStateException("{{ method.name }}(): no transition out of state {{ case.constant }}{% if machine.event_parameter %} for event " + {{ machine.event_parameter }}{% else %}"{% endif %});
+{% endif %}
+{% endfor %}
+        }
+{% if method.return_type != "void" %}
+        // TODO: return a value; the state machine computes none.
+        return null;
+{% endif %}
+{% elif method.code %}
         {{ method.code }}
 {% elif method.return_type != "void" %}
         return null;
 {% endif %}
     }
+{% endtrace %}
 
 {% endfor %}
 {% for attribute in attributes %}
+{% trace attribute.element, "accessors" %}
     public {{ attribute.type }} get{{ attribute.accessor }}() {
         return this.{{ attribute.name }};
     }
@@ -68,9 +130,19 @@ public {% if is_abstract %}abstract {% endif %}class {{ class_name }}{% if paren
     public void set{{ attribute.accessor }}({{ attribute.type }} {{ attribute.name }}) {
         this.{{ attribute.name }} = {{ attribute.name }};
     }
+{% endtrace %}
+
+{% endfor %}
+{% for machine in machines %}
+{% trace machine.element, "state_accessor" %}
+    public {{ machine.enum_name }} get{{ machine.accessor }}() {
+        return this.{{ machine.field }};
+    }
+{% endtrace %}
 
 {% endfor %}
 {% for rel in relations %}
+{% trace rel.element, "accessors" %}
     public {{ rel.type }} get{{ rel.accessor }}() {
         return this.{{ rel.target_property }};
     }
@@ -78,6 +150,23 @@ public {% if is_abstract %}abstract {% endif %}class {{ class_name }}{% if paren
     public void set{{ rel.accessor }}({{ rel.type }} {{ rel.target_property }}) {
         this.{{ rel.target_property }} = {{ rel.target_property }};
     }
+{% endtrace %}
+
+{% endfor %}
+{% for end in linked %}
+{% trace end.element, "accessors" %}
+    /** Read from {{ end.rows }}: save a {{ end.link_type }} to link another object. */
+    @JsonIgnore
+{% if end.is_list %}
+    public List<{{ end.type }}> get{{ end.accessor }}() {
+        return this.{{ end.rows }}.stream().map({{ end.link_type }}::get{{ end.link_accessor }}).toList();
+    }
+{% else %}
+    public {{ end.type }} get{{ end.accessor }}() {
+        return this.{{ end.rows }}.isEmpty() ? null : this.{{ end.rows }}.get(0).get{{ end.link_accessor }}();
+    }
+{% endif %}
+{% endtrace %}
 
 {% endfor %}
 }

@@ -100,6 +100,11 @@ OpenAI and the other providers that BAF reaches with OpenAI's client: DeepSeek, 
 Qwen, Together and xAI. ``REPLICATE_API_TOKEN`` is always used first. When a key from a variable or from the parameters
 of the LLM is refused, the sentence says so.
 
+An Anthropic agent whose ``api_key`` is empty, and not ``YOUR-API-KEY``, also uses the other logins of Anthropic's
+client: ``ANTHROPIC_AUTH_TOKEN`` or a login profile on disk (``ANTHROPIC_CONFIG_DIR``). When Anthropic refuses such a
+login, the chat says that instead of naming the key. A profile that cannot be read counts as no login, with a warning
+in the log.
+
 The provider's own error, which can repeat a part of the key, is left out of the chat and the log. This covers replies,
 intents, reasoning states, database questions and RAGs. It does not cover speech, and it cannot tell that Hugging Face
 refused a key, because BAF does not pass that answer on. An agent on a model of this computer (Ollama, Hugging Face

@@ -5,11 +5,14 @@ The functions that do it are run from the generated file, so most tests need no 
 
 import ast
 import builtins
+import json
 import keyword
+import logging
 import os
 import re
 import runpy
 import symtable
+import sys
 import threading
 import time
 import traceback
@@ -27,15 +30,23 @@ from besser.generators.agents.baf_generator import BAFGenerator, GenerationMode
 MISSING = "The OpenAI API key is missing: set api_key under openai in config.yaml and restart the agent."
 REFUSED = "OpenAI refused the API key: correct api_key under openai in config.yaml and restart the agent."
 REFUSED_ELSEWHERE = "OpenAI refused the API key: correct {} and restart the agent."
+MISSING_ANTHROPIC = MISSING.replace("OpenAI", "Anthropic").replace("openai", "anthropic")
+REFUSED_LOGIN = ("Anthropic refused the login: correct ANTHROPIC_AUTH_TOKEN or the login profile and restart the "
+                 "agent.")
 KEY = "sk-invented-0123456789-tail"
 OPENAI_CLIENT = ("deepseek", "google", "groq", "meta", "mistral", "openai", "openrouter", "qwen", "together", "xai")
 BUILTINS = [name for name in dir(builtins) if not name.startswith("_") and not keyword.iskeyword(name)]
 
 
 @pytest.fixture(autouse=True)
-def no_key_in_the_environment(monkeypatch):
-    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "REPLICATE_API_TOKEN"):
-        monkeypatch.delenv(name, raising=False)
+def no_key_in_the_environment(monkeypatch, tmp_path_factory):
+    """Nor a login of the person who runs the tests: Anthropic's client looks for one in the home folder."""
+    for name in list(os.environ):
+        if name in ("OPENAI_API_KEY", "REPLICATE_API_TOKEN") or name.startswith("ANTHROPIC_"):
+            monkeypatch.delenv(name)
+    home = str(tmp_path_factory.mktemp("home"))
+    for name in ("HOME", "USERPROFILE", "APPDATA"):
+        monkeypatch.setenv(name, home)
 
 
 def _generate(agent, folder, **options):
@@ -73,7 +84,7 @@ def helper(tmp_path):
              or "_place" in ast.unparse(node)]
     assert len(parts) == 3
 
-    def run(key, does, parameters=None):
+    def run(key, does, parameters=None, client=None):
         said = []
         session = SimpleNamespace(event="first message", reply=said.append, _event_thread=threading.current_thread())
         agent = SimpleNamespace(config={"nlp.openai.api_key": key}, _sessions={"1": session})
@@ -86,6 +97,7 @@ def helper(tmp_path):
 
             def __init__(self):
                 self.parameters = parameters or {}
+                self.client = client
 
             def predict(self, message, session=None):
                 return does(message)
@@ -117,6 +129,8 @@ def test_a_missing_key_is_named_in_the_chat(helper, key, error):
 @pytest.mark.parametrize("error", [
     ProviderError(401), ProviderError(400, "API key not valid. Please pass a valid API key."),  # Google answers 400
     Exception("You did not pass a valid authentication token"),  # Replicate 0.23.1, which BAF installs: no status
+    ConnectionError("The credential for the `authorization` header contains a line break or control character."),
+    UnicodeEncodeError("ascii", f"Bearer {KEY}\u2026", 34, 35, "ordinal not in range(128)"),  # OpenAI and Replicate
 ])
 def test_a_refused_key_is_named_without_a_part_of_it(helper, error):
     """The provider's text went to the log, and a reasoning state put it in the chat."""
@@ -186,6 +200,21 @@ def test_a_refused_key_is_named_where_it_comes_from(helper, monkeypatch, key, va
     assert run.said == [REFUSED_ELSEWHERE.format(place)]
 
 
+@pytest.mark.parametrize("error, told", [
+    (ProviderError(401), True),
+    (ProviderError(400, "user_oauth refresh failed (HTTP 400): invalid_grant"), True),
+    (Exception("Credentials file not found or empty at credentials/default.json (profile 'default')."), True),
+    (ProviderError(400, "Unknown model"), False), (ProviderError(503, "refresh failed (HTTP 503)"), False),
+])
+def test_a_refused_login_is_not_called_a_key(helper, error, told):
+    """Anthropic's client has no key when it uses ANTHROPIC_AUTH_TOKEN or a login profile."""
+    run = helper(None, _raises(error), client=SimpleNamespace(api_key=None))
+    run.agent.config["nlp.openai.api_key"] = None  # what an Anthropic agent has then
+    with pytest.raises(run.problem if told else ProviderError):
+        run.model.predict("Hello")
+    assert run.said == ([REFUSED_LOGIN.replace("Anthropic", "OpenAI", 1)] if told else [])
+
+
 def test_a_key_with_a_space_at_its_end_is_not_shown(helper):
     """OpenAI's client puts the whole key in the cause of its error, and the log shows that."""
     assert helper(f"{KEY} ", _raises(None)).agent.config["nlp.openai.api_key"] == KEY
@@ -245,6 +274,40 @@ def test_a_variable_serves_the_providers_whose_client_reads_it(tmp_path, monkeyp
     agent = SimpleNamespace(config={place: value})
     exec(compile(ast.Module([loop], []), "generated", "exec"), {"agent": agent, "os": os})
     assert agent.config == {place: used}
+
+
+def _no_profile():
+    raise RuntimeError(f"Config file of {KEY} not found")
+
+
+@pytest.mark.parametrize("client, value, used", [
+    (lambda: {"auth_token": KEY}, None, None),  # ANTHROPIC_AUTH_TOKEN
+    (lambda: {"credentials": object()}, None, None),  # a login profile
+    (lambda: {"credentials": object()}, "", None),
+    (lambda: {"credentials": object()}, KEY, KEY),
+    (lambda: {"credentials": object()}, "YOUR-API-KEY", "YOUR-API-KEY"),
+    (lambda: {}, None, "YOUR-API-KEY"),
+    (_no_profile, None, "YOUR-API-KEY"),  # raised where BAF makes the client, it would stop the agent at its start
+])
+def test_anthropic_without_a_key_uses_the_login_its_client_has(tmp_path, monkeypatch, caplog, client, value, used):
+    class Client(SimpleNamespace):
+        def __init__(self):
+            super().__init__(**{"api_key": None, "auth_token": None, **client()})
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_error):
+            pass
+
+    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(Anthropic=Client))
+    code = _generate(_agent("anthropic", "openai"), tmp_path)
+    loop = next(node for node in ast.parse(code).body if isinstance(node, ast.For))
+    agent = SimpleNamespace(config={"nlp.anthropic.api_key": value, "nlp.openai.api_key": None})
+    exec(compile(ast.Module([loop], []), "generated", "exec"),
+         {"agent": agent, "os": os, "logging": logging, "__name__": "generated"})
+    assert agent.config == {"nlp.anthropic.api_key": used, "nlp.openai.api_key": "YOUR-API-KEY"}
+    assert caplog.messages == (["Anthropic's client cannot use its login: RuntimeError"] if client is _no_profile else [])
 
 
 LOCAL = {"ollama", "huggingface"}
@@ -383,6 +446,45 @@ def test_the_chat_of_an_agent_that_answers_with_an_llm(chat, capfd, caplog, key,
 def test_the_key_of_another_provider_does_not_stop_the_agent_at_its_start(chat, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
     assert chat(_agent("openai"), 1, "") == [MISSING]
+
+
+@pytest.mark.parametrize("login, accepted, answer", [
+    ("token", True, "Good day"), ("profile", True, "Good day"),
+    ("token", False, REFUSED_LOGIN), ("profile", False, REFUSED_LOGIN),
+    (None, False, MISSING_ANTHROPIC), ("empty folder", False, MISSING_ANTHROPIC),
+])
+def test_an_anthropic_agent_without_a_key_answers_with_another_login(
+        chat, tmp_path, monkeypatch, capfd, caplog, login, accepted, answer):
+    """The placeholder key kept Anthropic's client from its other logins."""
+    anthropic = pytest.importorskip("anthropic")
+    from anthropic.resources.messages import Messages
+    if login != "token" and not hasattr(anthropic.Anthropic(auth_token="x"), "credentials"):
+        pytest.skip("this version of Anthropic's client knows no login profile")
+
+    def create(self, **given):
+        used = self._client.auth_token or (self._client.credentials and self._client.credentials().token)
+        assert used == (KEY if login in ("token", "profile") else None)
+        if accepted:
+            return SimpleNamespace(content=[SimpleNamespace(text="Good day")])
+        raise anthropic.AuthenticationError(f"invalid key {used}", body=None, response=SimpleNamespace(
+            request=None, status_code=401, headers={}))
+
+    monkeypatch.setattr(Messages, "create", create)
+    if login == "token":
+        monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", KEY)
+    elif login:
+        folder = tmp_path / "login"
+        folder.mkdir(mode=0o700)
+        monkeypatch.setenv("ANTHROPIC_CONFIG_DIR", str(folder))
+        for name, content in (("configs", {"authentication": {"type": "user_oauth"}}),
+                              ("credentials", {"type": "oauth_token", "access_token": KEY})):
+            (folder / name).mkdir(mode=0o700)
+            if login == "profile":
+                (folder / name / "default.json").write_text(json.dumps(content), encoding="utf-8")
+                (folder / name / "default.json").chmod(0o600)
+    assert chat(_agent("anthropic"), 1, "") == [answer]
+    log = "".join(capfd.readouterr()) + caplog.text
+    assert not any(part in log for part in (KEY[:8], KEY[-4:]))
 
 
 @pytest.mark.parametrize("new", [Agent.new_state, Agent.new_intent])

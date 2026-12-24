@@ -5,6 +5,17 @@
 for _place, _variable in {{ api_key_places | python_repr }}.items():
     _value = agent.config.get(_place)
     _key = str(_value or '').strip()  # with a space, the provider's client shows the key in an error
+{% if 'ANTHROPIC_API_KEY' in api_key_places.values() %}
+    if _variable == 'ANTHROPIC_API_KEY' and not _key:  # its client knows other logins too, but only without a key
+        try:
+            from anthropic import Anthropic as _Anthropic
+            with _Anthropic() as _client:
+                if _client.api_key or _client.auth_token or getattr(_client, 'credentials', None):
+                    agent.config[_place] = None
+                    continue
+        except Exception as _error:  # its text is left out, like that of every error about a key
+            logging.getLogger(__name__).warning("Anthropic's client cannot use its login: %s", type(_error).__name__)
+{% endif %}
     if os.environ.get(_variable) and (_value is None or _variable == 'REPLICATE_API_TOKEN'):  # BAF takes this one first
         agent.config[_place] = None
     else:
@@ -41,6 +52,10 @@ def _tell_key_problems(service, provider, section, field):
                 refused = status == 401 or status in (400, 403) and 'api key' in text or 'header value' in text
                 # The Replicate client that BAF installs raises an error without a status.
                 refused = refused or 'valid authentication token' in text
+                # Anthropic's client could not renew its login: 'refresh failed (HTTP 400)'.
+                refused = refused or 'failed (http 40' in text
+                # A key with a line break or a character that is not ASCII, and a login without its token, are not sent.
+                refused = refused or status is None and ('credential' in text or "'ascii' codec" in text)
                 # With a server of its own, only the answer tells that something is wrong with the key.
                 if not refused and (own.get('base_url') or not missing):
                     raise
@@ -48,6 +63,8 @@ def _tell_key_problems(service, provider, section, field):
             problem = f'The {provider} API key is missing: set' if missing else f'{provider} refused the API key: correct'
             place = (f'{field} in the parameters of {service.name}' if own.get('api_key') else
                      f'{field} under {section} in config.yaml' if key else 'it in the environment variables')
+            if not key and getattr(getattr(service, 'client', None), 'api_key', '') is None:  # Anthropic's other logins
+                problem, place = f'{provider} refused the login: correct', 'ANTHROPIC_AUTH_TOKEN or the login profile'
             notice = f'{problem} {place} and restart the agent.'
             # BAF does not always pass the session, but handles the messages of each one in a thread of its own.
             session = next((known for known in list(agent._sessions.values())

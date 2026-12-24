@@ -1014,7 +1014,7 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
     if items:
         raise HTTPException(status_code=422, detail="Bulk creation of {{ class.name }} with required relationships is not supported; use POST /{{ class.name | lower }}/ to validate and persist its relationships")
     {% elif bulk_relations.fields %}
-    if any(getattr(item, field, None) for item in items for field in {{ bulk_relations.fields | unique | list }}):
+    if any(getattr(item, field, None) not in (None, []) for item in items for field in {{ bulk_relations.fields | unique | list }}):
         raise HTTPException(status_code=422, detail="Bulk creation of {{ class.name }} with relationships is not supported; use POST /{{ class.name | lower }}/ to validate and persist its relationships")
     {% endif %}
     created_items = []
@@ -1031,7 +1031,7 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
             {% for x in ns.end_name_one %}
             {%- set has_fk = (fkeys.get(x[3]) == [class.name, x[2]]) -%}
             {% if has_fk and x[1] == 1 and x[3] not in deferred_fks %}
-            if not item_data.{{x[2]}}:
+            if item_data.{{x[2]}} is None:
                 raise ValueError("{{x[0]}} ID is required")
             {% endif -%}
             {% endfor -%}
@@ -1056,7 +1056,7 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
                     {%- if (plns.end1.multiplicity.max == 1 or plns.end1.multiplicity.max > 1) and plns.end2.multiplicity.max == 1 -%}
                         {%- set parent_has_fk = (association.name not in assoc_by_association and create_schema_accepts_end(plns.end2, fkeys)) -%}
                         {% if parent_has_fk and plns.end2.multiplicity.min == 1 and association.name not in deferred_fks %}
-            if not item_data.{{plns.end2.name}}:
+            if item_data.{{plns.end2.name}} is None:
                 raise ValueError("{{plns.end2.type.name}} ID is required")
                         {% endif -%}
                     {%- endif -%}

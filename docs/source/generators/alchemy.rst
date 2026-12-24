@@ -19,6 +19,8 @@ the ``generate`` method as follows:
 
 The ``dbms`` parameter specifies the target database management system. 
 In this example, we use ``sqlite``, but you can also specify ``postgresql``, ``mysql``, ``mssql``, ``mariadb``, or ``oracle``.
+With ``sqlite`` the generator refuses a model whose name holds a slash (``Orders/Invoices``), since the database file is
+named after the model. The other databases take such a name.
 
 A ``str`` attribute becomes a long-text ``Text`` column: ``TEXT`` on
 PostgreSQL and SQLite (unbounded), ``TEXT`` on MySQL and MariaDB (up to 64 KB), ``VARCHAR(max)`` on
@@ -35,6 +37,10 @@ share one primary key. That is the identifier of the abstract class when it has 
 ``id``. An ``is_id`` attribute of such a subclass is then a ``unique=True`` column beside that key; the
 routes of the :doc:`backend` and the foreign keys to the subclass use it, unless the abstract class has an
 identifier too.
+
+SQLAlchemy makes that union from the subclasses it knows when it configures its mappers. Call ``configure_mappers()`` of
+``sqlalchemy.orm`` after the import of ``sql_alchemy.py`` and of your own subclasses: before that, a query for the
+abstract class fails. The :doc:`backend` does it when it starts.
 
 The table of a class below one with a table is keyed by ``id``, the foreign key to the parent's table. An
 ``is_id`` attribute of that class is a ``unique=True`` column beside it, which the routes and the foreign keys

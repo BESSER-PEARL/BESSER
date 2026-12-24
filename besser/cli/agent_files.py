@@ -381,7 +381,9 @@ def write_agent_files(folder: Path, generated: Sequence[GeneratedDir], warnings:
         _update_block(folder / AGENTS_FILENAME, _GUIDE_BEGIN, _GUIDE_END, _guide_block(generated), changed, warnings)
     claude = folder / CLAUDE_FILENAME
     claude_text = read_lf(claude)
-    if CLAUDE_IMPORT not in claude_text.split():
+    # One of them can be a link to the other, for tools that read either: a file does not import itself.
+    linked = claude.exists() and claude.samefile(folder / AGENTS_FILENAME)
+    if not linked and CLAUDE_IMPORT not in claude_text.split():
         update_file(claude, f"{claude_text.rstrip()}\n\n{CLAUDE_IMPORT}\n" if claude_text.strip()
                     else f"{CLAUDE_IMPORT}\n", changed)
     if not (unknown and _has_block(folder / IGNORE_FILENAME, _IGNORE_BEGIN)):

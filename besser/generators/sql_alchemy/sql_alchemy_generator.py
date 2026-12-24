@@ -4,7 +4,7 @@ from functools import partial
 from besser.generators.default_literals import register_default_literals
 from besser.BUML.metamodel.structural import AssociationClass, DomainModel, Property
 from besser.generators import GeneratorInterface
-from besser.generators.generator_interface import require_valid_identifiers
+from besser.generators.generator_interface import require_database_file_name, require_valid_identifiers
 from besser.generators.sql_alchemy.ocl_check_constraints import (
     constraint_name, get_check_constraints, get_unique_invariants,
 )
@@ -406,7 +406,9 @@ class SQLAlchemyGenerator(GeneratorInterface):
             ocl_check_constraints = self.ocl_check_constraints
         if dbms not in self.VALID_DBMS:
             raise ValueError(f"Invalid DBMS. Valid options are {', '.join(self.VALID_DBMS)}.")
-        
+        if dbms == "sqlite" and methods:  # without methods only its tables are read
+            require_database_file_name(self.model)
+
         # Validate the model for reserved name conflicts
         self.validate_model()
 
@@ -492,8 +494,6 @@ class SQLAlchemyGenerator(GeneratorInterface):
             sort=sort_by_timestamp,
             concrete_parents=concrete_parents,
             deep_unions=self.get_deep_unions(),
-            # Without methods the module is only run for its tables, and may hold a class that cannot be mapped.
-            maps_a_union=methods and any(cls.name in concrete_parents and cls.specializations() for cls in classes),
             linked_to_ancestor=self.get_classes_linked_to_an_ancestor(),
             check_constraints=check_constraints,
             methods=methods,

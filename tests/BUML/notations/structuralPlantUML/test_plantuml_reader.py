@@ -129,6 +129,25 @@ def test_members_beside_the_braces_of_a_class(read, body):
     assert {a.name for a in model.get_class_by_name("After").attributes} == {"x", "y"}
 
 
+@pytest.mark.parametrize("text", ["'{'", "'}'", "'{}}'", "'it\\'s {'", "'it\\'s }'", "'\"{'",
+                                  '"{"', '"}"', '"a \\"}"', '"it\'s {"'])
+@pytest.mark.parametrize("body", [
+    "class A { x : str = TEXT }",
+    "class A { x : str = TEXT; y : int }",
+    "class A { x : str = TEXT\n  y : int\n}",
+    "class A {\n  x : str = TEXT\n  y : int\n}",
+    "class A {\n  y : int\n  x : str = TEXT }",
+    "class A {\n  y : int\n  x : str = TEXT {id} }",
+])
+def test_a_brace_in_a_quoted_default_is_text(read, body, text):
+    model, warnings = read(f"{body.replace('TEXT', text)}\nclass After")
+
+    assert {cls.name for cls in model.get_classes()} == {"A", "After"} and not warnings
+    attributes = {a.name: a for a in model.get_class_by_name("A").attributes}
+    assert attributes.keys() == ({"x", "y"} if "y" in body else {"x"})
+    assert attributes["x"].default_value == text[1:-1].replace('\\"', '"')
+
+
 @pytest.mark.parametrize("body", ["enum G { A\n  B }", "enum G { A\n  B\n}", "enum G {\n  A, B }",
                                   "class G { <<enumeration>>\n  A\n  B }"])
 def test_literals_beside_the_braces_of_an_enumeration(read, body):

@@ -118,6 +118,8 @@ _RESERVED = frozenset(
 _STAND_IN = "besser_name_"
 # Quoted text, or blanks: a long run of blanks makes the patterns take seconds, so each is read as one.
 _BLANKS = re.compile(r'("[^"]*")|\s+')
+# The text of a default value; the apostrophe of ``user's`` begins none.
+_QUOTED = re.compile(r""""(?:\\.|[^"\\])*"|(?<!\w)'(?:\\.|[^'\\])*'""")
 _COLLECTIONS = frozenset(("list", "set", "collection", "sequence", "array"))
 
 
@@ -887,13 +889,13 @@ def _compact(line: str) -> str:
 
 def _is_open(body: str) -> bool:
     """Whether the ``}`` at the end of ``{ x : int {id}`` ends a mark, and the class goes on."""
-    unquoted = re.sub(r'"[^"]*"', "", body)
+    unquoted = _QUOTED.sub("", body)
     return unquoted.endswith("}") and unquoted.count("{") > unquoted.count("}")
 
 
 def _closes_the_body(line: str) -> bool:
     """Whether the ``}`` that ends a class stands after its last member: ``x : int }``, not ``x : int {id}``."""
-    unquoted = re.sub(r'"[^"]*"', "", line)
+    unquoted = _QUOTED.sub("", line)
     return line != "}" and unquoted.endswith("}") and unquoted.count("}") > unquoted.count("{")
 
 

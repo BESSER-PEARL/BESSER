@@ -404,11 +404,6 @@ DATABASE_URL = os.getenv("DATABASE_URL", "oracle+oracledb://username:password@lo
 {% endif %}
 engine = create_engine(DATABASE_URL)
 _configure_sqlite_engine(engine)
-{%- if maps_a_union %}
-
-# The mapping of an abstract class is made from its subclasses, so it can be queried only once all are configured.
-Base.registry.configure()
-{%- endif %}
 
 if __name__ == "__main__":
     # Create tables in the database only when this module is executed directly,

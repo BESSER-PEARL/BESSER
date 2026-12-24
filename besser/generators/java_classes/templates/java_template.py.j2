@@ -2,7 +2,7 @@
 package {{ package_name }};
 {% endif %}
 {% import "java_fields.py.j2" as java_fields %}
-{% import "java_association_class.py.j2" as association_class %}
+{% import "java_association_class.py.j2" as association_class with context %}
 {% set attribs = [] %}
 {% set attr_objs = [] %}
 {% set assoc_ends = [] %}
@@ -171,7 +171,7 @@ public class {{ class_obj.name }} {{ extends }}{
 {%- endif %}
 
 {% for i in range(0, attribs|length, 2) %}
-{% set fname = attribs[i+1][0]|upper ~ attribs[i+1][1:] %}
+{% set fname = association_class.accessor(attribs[i+1]) %}
 
 {% trace attr_objs[i // 2], "accessors" %}
     public {{ attribs[i] }} get{{ fname }}() {
@@ -191,22 +191,23 @@ public class {{ class_obj.name }} {{ extends }}{
     {% if assocs[i][:4] == "List" %}{% do list_types.append(assocs[i][5:-1]) %}{% endif %}
 {% endfor %}
 {% for i in range(0, assocs|length, 2) %}
-{% set aname = assocs[i+1][0]|upper ~ assocs[i+1][1:] %}
+{% set aname = association_class.accessor(assocs[i+1]) %}
 
 {% trace assoc_ends[i // 2].owner, "association" %}{% trace assoc_ends[i // 2], "association_accessors" %}
     {% if assocs[i][:4] == "List" %}
     {% set element_type = assocs[i][5:-1] %}
+    {% set element = element_type|lower ~ ("_" if element_type|lower is reserved_word) %}
     public {{ assocs[i] }} get{{ aname }}() {
         return this.{{ assocs[i+1] }};
     }
 
     {% if assocs[i+1] in self_assoc_names or list_types.count(element_type) > 1 %}
-    public void addTo{{ aname }}({{ element_type }} {{ element_type|lower }}) {
-        this.{{ assocs[i+1] }}.add({{ element_type|lower }});
+    public void addTo{{ aname }}({{ element_type }} {{ element }}) {
+        this.{{ assocs[i+1] }}.add({{ element }});
     }
     {% else %}
-    public void add{{ element_type }}({{ element_type }} {{ element_type|lower }}) {
-        this.{{ assocs[i+1] }}.add({{ element_type|lower }});
+    public void add{{ element_type }}({{ element_type }} {{ element }}) {
+        this.{{ assocs[i+1] }}.add({{ element }});
     }
     {% endif %}
     {% else %}
@@ -226,7 +227,7 @@ public class {{ class_obj.name }} {{ extends }}{
     {% if assocs[i][:4] == "List" %}
         {% set element_type = assocs[i][5:-1] %}
         {% if assocs[i+1] in self_assoc_names or list_types.count(element_type) > 1 %}
-            {% do generated_assoc_methods.append('addTo' ~ assocs[i+1][0]|upper ~ assocs[i+1][1:]) %}
+            {% do generated_assoc_methods.append('addTo' ~ association_class.accessor(assocs[i+1])) %}
         {% else %}
             {% do generated_assoc_methods.append('add' + element_type) %}
         {% endif %}

@@ -38,6 +38,12 @@
   display: none;
 }
 
+/* The captions of the buttons an extension adds to a row have no frame: only the space keeps them apart. */
+.table-row-actions > div {
+  display: flex;
+  gap: 12px;
+}
+
 /* On a touch screen a row's Edit and Delete stay in view when the table is wider than its card, over the end of the row
    but not of the header: its filters stay in reach. With a mouse nothing covers the table. */
 @media (pointer: coarse) and (width > 640px) {
@@ -138,6 +144,10 @@
     max-width: none !important;
     padding: 0 !important;
     overflow: visible !important;
+  }
+
+  .table-row-actions > div {
+    flex-wrap: wrap;
   }
 
   .table-row-buttons > div {

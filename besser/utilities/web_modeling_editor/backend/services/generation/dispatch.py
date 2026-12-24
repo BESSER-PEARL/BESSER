@@ -153,6 +153,8 @@ def _in_generation_slot(unless=None):
             await slots.acquire()
             work = asyncio.ensure_future(generate(input_data, *args, **kwargs))
             work.add_done_callback(lambda _: slots.release())
+            # Read here too, or asyncio logs the error of a request that was cancelled as never retrieved.
+            work.add_done_callback(lambda done: done.cancelled() or done.exception())
             # A cancelled request cannot stop the thread that generates for it: the slot stays taken until that ends.
             return await asyncio.shield(work)
         return with_slot
@@ -161,8 +163,8 @@ def _in_generation_slot(unless=None):
 
 def _agents_may_ask_ai(input_data: ProjectInput, *default_configs) -> bool:
     """Whether an LLM may personalize an agent of the project while it is generated."""
-    configs = [*default_configs, *(diagram.config for diagram in input_data.diagrams.get("AgentDiagram", []))]
-    return any(map(_personalizes_with_ai, configs))
+    agents = input_data.diagrams.get("AgentDiagram", [])
+    return bool(agents) and any(map(_personalizes_with_ai, [*default_configs, *(agent.config for agent in agents)]))
 
 
 def _personalizes_with_ai(config) -> bool:
@@ -181,7 +183,9 @@ def _web_app_may_ask_ai(input_data: ProjectInput) -> bool:
     """Whether generating the web app may wait for an LLM (its agents) or a voice (read-aloud texts)."""
     config = input_data.settings.get("config")
     config = config if isinstance(config, dict) else {}
-    if _agents_may_ask_ai(input_data, config, config.get("agentConfig")):
+    # Without the versions of the screens: they are large and hold no setting of an agent.
+    settings = {key: value for key, value in config.items() if key != "webAppVersions"}
+    if _agents_may_ask_ai(input_data, settings):
         return True
     if config.get("readAloudAudio") is False:
         return False

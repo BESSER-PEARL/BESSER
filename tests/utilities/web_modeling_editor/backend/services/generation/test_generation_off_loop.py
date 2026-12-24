@@ -5,6 +5,7 @@ visitors, and nothing limited how many generations ran at once.
 """
 
 import asyncio
+import gc
 import io
 import threading
 import wave
@@ -62,6 +63,11 @@ def _silent_gui(read_aloud):
     url, project = _project("web_app", "GUINoCodeDiagram")
     project["diagrams"]["GUINoCodeDiagram"] = [{**GUI_DIAGRAM, "model": _gui(read_aloud)}]
     return url, project
+
+
+def _styled_without_agents():
+    url, project = _project("web_app", "GUINoCodeDiagram")
+    return url, {**project, "settings": {"generator": "web_app", "config": {"agentConfig": {"agentStyle": "formal"}}}}
 
 
 @pytest.fixture(autouse=True)
@@ -126,6 +132,7 @@ def test_the_gui_diagram_is_converted_off_the_event_loop(monkeypatch):
     pytest.param("agent", *_one("agent", AGENT_DIAGRAM), id="agent"),
     pytest.param("web_app", *_silent_gui(False), id="project-web-app-read-aloud-off"),
     pytest.param("web_app", *_silent_gui("false"), id="project-web-app-read-aloud-off-as-text"),
+    pytest.param("web_app", *_styled_without_agents(), id="project-web-app-style-without-agents"),
 ])
 def test_generations_over_the_cap_wait_and_other_requests_are_answered(monkeypatch, generator, url, body):
     monkeypatch.setattr(dispatch, "MAX_CONCURRENT_GENERATIONS", 2, raising=False)
@@ -201,6 +208,28 @@ def test_a_cancelled_generation_keeps_its_place_until_its_thread_ends(monkeypatc
     assert running == ["first"]
     assert answer == "third" and started == ["first", "third"]  # the one cancelled in the queue never ran
     assert cancelled == [True, True]
+
+
+def test_an_error_after_the_request_was_cancelled_is_not_logged_by_asyncio(caplog):
+    go = threading.Event()
+
+    @dispatch._in_generation_slot()
+    async def generate(_):
+        await asyncio.to_thread(go.wait, TIMEOUT)
+        raise ValueError("refused")
+
+    async def scenario():
+        request = asyncio.create_task(generate(None))
+        await asyncio.sleep(0.05)
+        request.cancel()
+        await asyncio.wait([request])
+        go.set()
+        await asyncio.sleep(0.2)
+
+    asyncio.run(asyncio.wait_for(scenario(), TIMEOUT))
+    gc.collect()
+
+    assert "never retrieved" not in caplog.text
 
 
 @pytest.mark.parametrize("config, asks", [

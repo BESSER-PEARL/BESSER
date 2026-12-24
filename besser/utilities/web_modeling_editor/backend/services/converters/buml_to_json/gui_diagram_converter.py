@@ -422,7 +422,7 @@ def _serialize_component(element: ViewComponent) -> Dict[str, Any]:
         tag_name = "button"
     if isinstance(element, InputField) and not _is_html_input(element):
         tag_name = None  # the editor draws its form fields as a box around the <input>
-    if tag_name:
+    if tag_name and (component_type, tag_name) != ("text", "div"):  # the default, which the editor leaves out too
         node["tagName"] = tag_name
     if classes:
         node["classes"] = classes
@@ -455,8 +455,10 @@ def _serialize_component(element: ViewComponent) -> Dict[str, Any]:
     if children:
         node["components"] = children
     node = _clean_dict(node)
-    # Without the key the editor would draw the element like a new block of its type
-    if "style" not in node and node.get("type") and (element.component_type or classes):
+    # Without the key the editor would draw the element like a new block of its type. A text has no such look; a
+    # table's is its width, which it has anyway, so that one written by hand gets the key as well.
+    kind = node.get("type")
+    if "style" not in node and kind and kind != "text" and (element.component_type or classes or kind == "table"):
         node["style"] = {}
     return node
 def _serialize_form_children(form: Form) -> List[Dict[str, Any]]:

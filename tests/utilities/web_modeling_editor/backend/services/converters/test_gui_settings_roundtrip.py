@@ -12,7 +12,7 @@ import tempfile
 
 import pytest
 
-from besser.BUML.metamodel.gui import Button, ButtonActionType, ButtonType, GUIModel, Module, Screen
+from besser.BUML.metamodel.gui import Button, ButtonActionType, ButtonType, GUIModel, Module, Screen, Table, Text
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators.react.react import ReactGenerator
 from besser.utilities.buml_code_builder.gui_model_builder import gui_model_to_code
@@ -546,3 +546,21 @@ def test_a_button_of_a_hand_written_model_keeps_its_web_address():
         button = gui_buml_to_json(handle.read())["pages"][0]["frames"][0]["component"]["components"][0]
     assert button["attributes"]["target-screen"] == "custom"
     assert button["attributes"]["target-url"] == "https://example.org/help"
+
+
+def test_a_hand_written_text_and_table_are_the_same_after_every_trip():
+    """The second trip gave a text the tag "div" and both an empty style."""
+    screen = Screen("shop", "Shop", {Text("title", content="Shop"), Table("books", title="Books")},
+                    is_main_page=True)
+    path = os.path.join(tempfile.mkdtemp(), "gui.py")
+    gui_model_to_code(GUIModel("Gui", "pkg", "1", "1", {Module("main", {screen})}, ""), path)
+    with open(path, encoding="utf-8") as handle:
+        first = gui_buml_to_json(handle.read())
+    project = _project()
+    project["diagrams"]["GUINoCodeDiagram"][0]["model"] = first
+
+    def looks(model):
+        parts = model["pages"][0]["frames"][0]["component"]["components"]
+        return {part["type"]: (part.get("tagName"), part.get("style")) for part in parts}
+
+    assert looks(_gui(_trip(project))) == looks(first)

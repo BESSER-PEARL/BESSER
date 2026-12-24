@@ -16,6 +16,7 @@ raises ``ValidationError`` / ``ConversionError`` / ``GeneratorInputError`` (HTTP
 
 Class and GUI diagrams are converted and generators run on worker threads, off the
 event loop, for at most ``MAX_CONCURRENT_GENERATIONS`` requests at once; the others wait.
+Requests that may wait for an AI service are not counted: they would hold up the others.
 """
 
 import asyncio
@@ -33,7 +34,10 @@ from typing import Any, Mapping, Optional, Tuple
 from fastapi import HTTPException
 
 from besser.BUML.metamodel.state_machine.agent import Agent
-from besser.generators.agents.agent_personalization import _resolve_openai_api_key
+from besser.generators.agents.agent_personalization import (
+    _resolve_openai_api_key,
+    personalization_uses_llm,
+)
 from besser.generators.gui.gui_audio import ReadAloudAudioError, ReadAloudBudget
 from besser.generators.generator_interface import GeneratorInterface
 from besser.generators.runner import build_generator
@@ -130,21 +134,44 @@ MAX_CONCURRENT_GENERATIONS = 4
 _generation_slots: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 
 
-def _in_generation_slot(generate):
-    """Run the coroutine function ``generate`` in one of the ``MAX_CONCURRENT_GENERATIONS`` slots.
+def _in_generation_slot(unless=None):
+    """Run the decorated coroutine function in one of the ``MAX_CONCURRENT_GENERATIONS`` slots,
+    or without one when ``unless(input_data)``.
 
     A function that has a slot must not call another one that takes a slot: with every slot taken
     both would wait forever.
     """
-    @functools.wraps(generate)
-    async def with_slot(*args, **kwargs) -> Generation:
-        loop = asyncio.get_running_loop()
-        slots = _generation_slots.get(loop)
-        if slots is None:
-            slots = _generation_slots[loop] = asyncio.Semaphore(MAX_CONCURRENT_GENERATIONS)
-        async with slots:
-            return await generate(*args, **kwargs)
-    return with_slot
+    def decorate(generate):
+        @functools.wraps(generate)
+        async def with_slot(input_data, *args, **kwargs) -> Generation:
+            if unless and unless(input_data):
+                return await generate(input_data, *args, **kwargs)
+            loop = asyncio.get_running_loop()
+            slots = _generation_slots.get(loop)
+            if slots is None:
+                slots = _generation_slots[loop] = asyncio.Semaphore(MAX_CONCURRENT_GENERATIONS)
+            async with slots:
+                return await generate(input_data, *args, **kwargs)
+        return with_slot
+    return decorate
+
+
+def _agents_may_ask_ai(input_data: ProjectInput, *default_configs) -> bool:
+    """Whether an LLM may personalize an agent of the project while it is generated."""
+    configs = [*default_configs, *(diagram.config for diagram in input_data.diagrams.get("AgentDiagram", []))]
+    return any(isinstance(config, dict) and personalization_uses_llm(config) for config in configs)
+
+
+def _web_app_may_ask_ai(input_data: ProjectInput) -> bool:
+    """Whether generating the web app may wait for an LLM (its agents) or a voice (read-aloud texts)."""
+    config = input_data.settings.get("config")
+    config = config if isinstance(config, dict) else {}
+    if _agents_may_ask_ai(input_data, config, config.get("agentConfig")):
+        return True
+    if config.get("readAloudAudio") is False:
+        return False
+    gui_diagram = input_data.get_active_diagram("GUINoCodeDiagram")
+    return "data-besser-read-aloud" in json.dumps([gui_diagram and gui_diagram.model, config.get("webAppVersions")])
 
 
 async def generate_from_project(input_data: ProjectInput) -> Generation:
@@ -226,34 +253,41 @@ async def generate_from_project(input_data: ProjectInput) -> Generation:
     return await generate_from_diagram(diagram_input)
 
 
-@_in_generation_slot
 async def generate_from_diagram(input_data: DiagramInput) -> Generation:
     """Generate from one diagram with the generator ``input_data.generator`` names."""
+    json_data = input_data.model_dump()
+    generator_type = input_data.generator
+
+    # Validate generator type
+    if not is_generator_supported(generator_type):
+        raise ValidationError(
+            f"Invalid generator type: {generator_type}. Supported types: {list(SUPPORTED_GENERATORS.keys())}"
+        )
+
+    generator_info = get_generator_info(generator_type)
+
+    missing = generator_info.needs_beyond_one_diagram
+    if missing:
+        raise ValidationError(
+            f"The '{generator_type}' generator cannot run on a single "
+            f"{_get_diagram_type(json_data) or 'diagram'}: it needs {missing}."
+        )
+
+    # Handle agent generators (different diagram type). The agent helpers convert the
+    # diagram themselves, once per variant, so the read records the diagram alone.
+    # No generation slot: an LLM may personalize the agent.
+    if generator_info.category == "ai_agent":
+        output = await generate_agent_output(json_data)
+        return Generation(output, (DiagramRead(input_data.id, input_data.title, Agent.__name__),))
+
+    return await _handle_single_diagram_generation(input_data, json_data, generator_info)
+
+
+@_in_generation_slot()
+async def _handle_single_diagram_generation(input_data: DiagramInput, json_data: dict, generator_info) -> Generation:
+    """Generate from one diagram, converted by the category of its generator (agents excepted)."""
+    generator_type = input_data.generator
     with tempfile.TemporaryDirectory(prefix=f"{TEMP_DIR_PREFIX}{uuid.uuid4().hex}_") as temp_dir:
-        json_data = input_data.model_dump()
-        generator_type = input_data.generator
-
-        # Validate generator type
-        if not is_generator_supported(generator_type):
-            raise ValidationError(
-                f"Invalid generator type: {generator_type}. Supported types: {list(SUPPORTED_GENERATORS.keys())}"
-            )
-
-        generator_info = get_generator_info(generator_type)
-
-        missing = generator_info.needs_beyond_one_diagram
-        if missing:
-            raise ValidationError(
-                f"The '{generator_type}' generator cannot run on a single "
-                f"{_get_diagram_type(json_data) or 'diagram'}: it needs {missing}."
-            )
-
-        # Handle agent generators (different diagram type). The agent helpers convert the
-        # diagram themselves, once per variant, so the read records the diagram alone.
-        if generator_info.category == "ai_agent":
-            output = await generate_agent_output(json_data)
-            return Generation(output, (DiagramRead(input_data.id, input_data.title, Agent.__name__),))
-
         # Handle quantum generators
         if generator_info.category == "quantum":
             return await _generate_qiskit(json_data, input_data.config, temp_dir)
@@ -296,7 +330,7 @@ async def generate_from_diagram(input_data: DiagramInput) -> Generation:
         )
 
 
-@_in_generation_slot
+@_in_generation_slot()
 async def _handle_backend_project_generation(input_data: ProjectInput, config: dict) -> Generation:
     """Generate the FastAPI backend from the project's active ClassDiagram, with
     NN-implemented methods linked to the project's NNDiagrams."""
@@ -322,7 +356,7 @@ def _link_networks(domain_model, input_data: ProjectInput) -> Tuple[DiagramRead,
                  for key, network in networks.items() if key in by_id)
 
 
-@_in_generation_slot
+@_in_generation_slot(unless=_web_app_may_ask_ai)
 async def _handle_web_app_project_generation(input_data: ProjectInput, generator_info, config: dict) -> Generation:
     """Handle Web App generation from a complete project with both ClassDiagram and GUINoCodeDiagram.
     Optionally includes AgentDiagram if agent components are present in the GUI."""
@@ -432,7 +466,7 @@ async def _handle_web_app_project_generation(input_data: ProjectInput, generator
         return Generation(output, tuple(reads.values()))
 
 
-@_in_generation_slot
+@_in_generation_slot(unless=_agents_may_ask_ai)
 async def _handle_deployment_project_generation(
     input_data: ProjectInput, generator_info, generator_type: str
 ) -> Generation:

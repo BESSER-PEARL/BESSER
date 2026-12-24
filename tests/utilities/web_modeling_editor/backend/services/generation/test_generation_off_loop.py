@@ -5,13 +5,18 @@ visitors, and nothing limited how many generations ran at once.
 """
 
 import asyncio
+import io
 import threading
+import wave
 
 import httpx
 import pytest
 
+from besser.generators.agents import agent_personalization
+from besser.generators.gui import tts
 from besser.utilities.web_modeling_editor.backend.backend import app
 from besser.utilities.web_modeling_editor.backend.services.generation import dispatch
+from tests.utilities.web_modeling_editor.backend.test_traced_generation_all import _PROJECT_CASES, AGENT_DIAGRAM
 
 DIAGRAM = "/besser_api/generate-output"
 PROJECT = "/besser_api/generate-output-from-project"
@@ -111,6 +116,7 @@ def test_generations_over_the_cap_wait_and_other_requests_are_answered(monkeypat
 
     monkeypatch.setattr(dispatch, "build_generator", blocked)
     url, body = _one("python")
+    _, refused_body = _one("web_app")
 
     async def scenario(client):
         requests = [asyncio.create_task(client.post(url, json=body)) for _ in range(3)]
@@ -119,14 +125,16 @@ def test_generations_over_the_cap_wait_and_other_requests_are_answered(monkeypat
                 await asyncio.sleep(0.01)
             await asyncio.sleep(0.3)  # time for a third to start, if it could
             other = await asyncio.wait_for(client.get("/besser_api/"), 10)
+            refused = await asyncio.wait_for(client.post(url, json=refused_body), 10)
             running = len(started)
         finally:
             go.set()
-        return other, running, await asyncio.gather(*requests)
+        return other, refused, running, await asyncio.gather(*requests)
 
-    other, running, responses = _on_one_loop(scenario)
+    other, refused, running, responses = _on_one_loop(scenario)
 
     assert other.status_code == 200
+    assert refused.status_code == 400  # a generator that needs a whole project: refused at once
     assert running == 2
     assert [response.status_code for response in responses] == [200, 200, 200]  # the third waited, not refused
 
@@ -139,3 +147,84 @@ def test_a_failed_generation_gives_its_place_back(monkeypatch):
     responses = _on_one_loop(lambda client: asyncio.gather(*(client.post(url, json=body) for url, body in calls)))
 
     assert [response.status_code for response in responses] == [400, 200, 200, 200]
+
+
+class _Speech(tts.Text2Speech):
+    """A voice that waits for ``ask`` before it answers one silent sample."""
+
+    configuration = {}
+
+    def __init__(self, ask):
+        self.ask = ask
+
+    def text2speech(self, text, language=None):
+        self.ask()
+        audio = io.BytesIO()
+        with wave.open(audio, "wb") as clip:
+            clip.setparams((1, 2, 8000, 1, "NONE", ""))
+            clip.writeframes(b"\0\0")
+        return tts.SpeechAudio(audio.getvalue())
+
+
+FORMAL_AGENT = {**AGENT_DIAGRAM, "config": {"presentation": {"agentStyle": "formal"}, "openaiApiKey": "unused"}}
+
+
+def _with_formal_agent(generator):
+    project = _PROJECT_CASES[generator][0]
+    return PROJECT, {**project, "diagrams": {**project["diagrams"], "AgentDiagram": [FORMAL_AGENT]}}
+
+
+def _with_agent_config_of_the_project():
+    project = _PROJECT_CASES["web_app"][0]
+    return PROJECT, {**project, "settings": {"generator": "web_app", "config": {"agentConfig": FORMAL_AGENT["config"]}}}
+
+
+READ_ALOUD_GUI = {"styles": [], "pages": [{"id": "home", "name": "Home", "frames": [{"component": {
+    "type": "wrapper", "components": [{"type": "text", "tagName": "p", "content": "Welcome",
+                                       "attributes": {"data-besser-read-aloud": "true"}}]}}]}]}
+
+
+def _read_aloud(config):
+    url, project = _project("web_app", "GUINoCodeDiagram")
+    if not config:
+        project["diagrams"]["GUINoCodeDiagram"] = [{**GUI_DIAGRAM, "model": READ_ALOUD_GUI}]
+    return url, {**project, "settings": {"generator": "web_app", "config": config}}
+
+
+@pytest.mark.parametrize("url, body", [
+    pytest.param(*_one("agent", FORMAL_AGENT), id="agent"),
+    pytest.param(*_with_formal_agent("web_app"), id="web-app-agent"),
+    pytest.param(*_with_agent_config_of_the_project(), id="web-app-agent-config-of-the-project"),
+    pytest.param(*_with_formal_agent("docker_compose"), id="docker-compose-agent"),
+    pytest.param(*_read_aloud({}), id="web-app-read-aloud"),
+    pytest.param(*_read_aloud({"webAppVersions": [{"slug": "base", "guiModel": READ_ALOUD_GUI}]}),
+                 id="web-app-version-read-aloud"),
+])
+def test_generations_waiting_for_an_ai_service_do_not_hold_up_the_others(monkeypatch, url, body):
+    monkeypatch.setattr(dispatch, "MAX_CONCURRENT_GENERATIONS", 2)
+    asked, answer = [], threading.Event()
+
+    def ask(*args, **kwargs):
+        asked.append(1)
+        assert answer.wait(TIMEOUT)
+        return "\n".join(f"{number}. rewritten" for number in range(1, 100))
+
+    monkeypatch.setattr(agent_personalization, "call_openai_chat", ask)
+    monkeypatch.setattr(tts, "create_text2speech", lambda api_key=None: _Speech(ask))
+    plain_url, plain = _one("python")
+
+    async def scenario(client):
+        waiting = [asyncio.create_task(client.post(url, json=body)) for _ in range(2)]
+        try:
+            while len(asked) < 2:
+                assert not any(task.done() for task in waiting), "answered without asking the AI service"
+                await asyncio.sleep(0.01)
+            other = await asyncio.wait_for(client.post(plain_url, json=plain), 10)
+        finally:
+            answer.set()
+        return other, await asyncio.gather(*waiting)
+
+    other, responses = _on_one_loop(scenario)
+
+    assert other.status_code == 200
+    assert [response.status_code for response in responses] == [200, 200]

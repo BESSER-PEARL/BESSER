@@ -149,19 +149,23 @@
 {%- endmacro -%}
 
 {%- macro print_imports(model, modules_details, generation_type) %}
-{%- set si = namespace(sequential_imported=False) -%}
-{% if generation_type == "sequential"%}from keras.models import Sequential{%- set si.sequential_imported = True -%} {% endif %}
-import tensorflow as tf
-from keras import layers
-{% for module_name, module_details in modules_details.items() -%}
-{% if module_name.endswith("nn") and si.sequential_imported == False %}from keras.models import Sequential{%- set si.sequential_imported = True -%} {% endif %}{% endfor %}
-{% if model.train_data is not none %}
+{%- set data = model.train_data %}
+{%- set reads_csv = data is not none and data.input_format == "csv" %}
+{%- set normalizes_images = data is not none and data.input_format == "images" and data.image.normalize %}
+{%- set uses = namespace(sequential=generation_type == "sequential") %}
+{%- for module_name in modules_details if module_name.endswith("nn") %}{% set uses.sequential = True %}{% endfor %}
+{%- if data is not none %}
 from datetime import datetime
-{%- set reads_csv = model.train_data.input_format == "csv" %}
-{%- set normalizes_images = model.train_data.input_format == "images" and model.train_data.image.normalize %}
-
+{% endif %}
 try:
-    from sklearn.metrics import {{ "mean_absolute_error" if model.train_data.task_type == "regression" else "classification_report" }}
+    import tensorflow as tf
+    from keras import layers
+    {%- if uses.sequential %}
+    from keras.models import Sequential
+    {%- endif %}
+    {%- if data is not none %}
+    from sklearn.metrics import {{ "mean_absolute_error" if data.task_type == "regression" else "classification_report" }}
+    {%- endif %}
     {%- if reads_csv %}
     import pandas as pd
     {%- endif %}
@@ -169,10 +173,14 @@ try:
     import PIL  # compute_mean_std reads the images with Pillow
     from besser.generators.nn.utils_nn import compute_mean_std
     {%- endif %}
-except ImportError as error:
-    raise SystemExit(f"This script needs more packages ({error}): pip install scikit-learn
-        {%- if reads_csv %} pandas{% endif %}{% if normalizes_images %} besser pillow{% endif %}")
-{%- endif %}
+except ModuleNotFoundError as error:
+    if error.name not in ("tensorflow", "keras"
+        {%- if data is not none %}, "sklearn"{% endif %}{% if reads_csv %}, "pandas"{% endif %}
+        {%- if normalizes_images %}, "PIL", "besser"{% endif %}):
+        raise  # the package is there but does not load, and this error says why
+    raise SystemExit(f"This script needs more packages ({error}): pip install tensorflow
+        {%- if data is not none %} scikit-learn{% endif %}{% if reads_csv %} pandas{% endif %}
+        {%- if normalizes_images %} besser pillow{% endif %}")
 {%- if "adaptive_layers." in modules_details | string %}
 
 # Adaptive pooling is part of Keras since 3.13. With TensorFlow 2.15 or older it comes from tensorflow_addons.

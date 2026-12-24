@@ -24,7 +24,9 @@ from besser.generators.backend.api_generator import (
     clean_method_name, get_pk_names, is_class_level, method_route_code, sent_parameters,
 )
 from besser.generators.backend.nn_methods import collect_nn_modules
-from besser.generators.python_names import discriminator_name, python_safe_model, with_required_ends_navigable
+from besser.generators.python_names import (
+    discriminator_name, python_safe_model, with_own_members_in_links, with_required_ends_navigable,
+)
 from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
@@ -116,6 +118,9 @@ class _Relations:
         if association.name in assoc_by_association:
             self.links.append((name1, name2, end1.name, end2.name, assoc_by_association[association.name],
                                end2.multiplicity.min, max2, end1.multiplicity.min))
+            if name1 == name2 and end1.is_navigable:
+                self.links.append((name1, name2, end2.name, end1.name, assoc_by_association[association.name],
+                                   end1.multiplicity.min, max1, end2.multiplicity.min))
         elif max1 > 1 and max2 > 1:
             table = association.name.lower()
             self.many.append((name1, name2, end1.name, end2.name, table, end2.multiplicity.min, max2,
@@ -140,7 +145,7 @@ class _Relations:
 
 class _ContractBuilder:
     def __init__(self, model: DomainModel, http_methods):
-        model = with_required_ends_navigable(model)
+        model = with_required_ends_navigable(with_own_members_in_links(model))
         self.model = model
         self.http_methods = set(http_methods or ALL_HTTP_METHODS)
         self.classes = sorted(model.get_classes(), key=lambda c: c.name)
@@ -259,7 +264,7 @@ class _ContractBuilder:
         if link_class:
             fields = []
             for end in ends:
-                if end.type.name == cls.name:
+                if end.opposite_end().type.name != cls.name:
                     continue
                 pk = self.pk_type(end.type.name)
                 if end.multiplicity.max > 1:

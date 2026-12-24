@@ -83,14 +83,16 @@ def run_docker_compose(directory: str, project_name: str) -> str:
 
     remove_volumes(directory)
 
+    # A name of its own: "down" below must not remove a project that somebody started from a folder of the same name.
+    compose_name = f"besser-deploy-{project_name.lower()}"
     # Check if the port is already in use by another container
-    expected_container = project_name.lower() + "-web-1"
+    expected_container = compose_name + "-web-1"
     if is_port_used(8000, expected_container):
         raise ValueError("A different container is already running on port 8000.")
 
     # Every compose command reads the file, which stops without its secrets.
     admin_password = secrets.token_urlsafe(12)
-    env = {**os.environ, "POSTGRES_PASSWORD": secrets.token_urlsafe(32),
+    env = {**os.environ, "COMPOSE_PROJECT_NAME": compose_name, "POSTGRES_PASSWORD": secrets.token_urlsafe(32),
            "DJANGO_SECRET_KEY": secrets.token_urlsafe(50), "DJANGO_SUPERUSER_PASSWORD": admin_password}
     options = {"cwd": directory, "timeout": DOCKER_COMPOSE_TIMEOUT_SECONDS, "env": env}
     _docker(["docker-compose", "down"], **options)

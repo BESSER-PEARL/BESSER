@@ -160,15 +160,19 @@ def test_enabled_deploys_with_timeouts(client, route_settings, fake_docker, stub
 
 
 @pytest.mark.parametrize("running, allowed", [
-    ("my_shop-web-1", True), ("my_shop_web_1", True), (None, True), ("other-web-1", False),
-], ids=["compose 2", "compose 1", "nothing", "another project"])
+    ("besser-deploy-my_shop-web-1", True), ("besser-deploy-my_shop_web_1", True), (None, True),
+    ("besser-deploy-other-web-1", False), ("my_shop-web-1", False),
+], ids=["compose 2", "compose 1", "nothing", "another deployment", "a folder of the same name"])
 def test_deploying_again_replaces_the_own_container_only(tmp_path, fake_docker, monkeypatch, running, allowed):
-    """Compose 2 writes ``-web-1``: the second deployment of an app took its own container for another one."""
+    """Compose 2 writes ``-web-1``: the second deployment of an app took its own container for another one. And a project
+    that was started from a folder of the same name was removed."""
     (tmp_path / "docker-compose.yml").write_text("services:\n  web:\n    volumes: [x]\n")
-    fake_docker()
+    docker = fake_docker()
     monkeypatch.setattr(docker_deployment, "get_container_on_port", lambda port: running)
     if allowed:
         assert docker_deployment.run_docker_compose(str(tmp_path), "My_Shop")
+        assert {kwargs["env"]["COMPOSE_PROJECT_NAME"] for args, kwargs in docker.commands
+                if args[0] == "docker-compose"} == {"besser-deploy-my_shop"}
     else:
         with pytest.raises(ValueError, match="port 8000"):
             docker_deployment.run_docker_compose(str(tmp_path), "My_Shop")

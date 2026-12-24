@@ -144,6 +144,43 @@ def test_two_wire_rotations_of_one_column_keep_their_own_angle():
     assert [(gate.target_qubits, gate.theta) for gate in gates] == [([0, 2], 0.5), ([1, 3], 0.25)]
 
 
+@pytest.mark.parametrize("symbol, stored_type", [
+    ("RXX(0.5)", "RXX"), ("RXX(0.5)", "RXX(0.5)"), ("RYY(0.5)", "RYY"), ("RZZ(-0.5)", "RZZ"), ("RZX(1e-07)", "RZX"),
+    ("RXX", "RXX"),
+])
+def test_a_two_wire_rotation_keeps_its_stored_height(symbol, stored_type):
+    """The type in the metadata has no angle, so the height was taken for that of another gate."""
+    name, _, angle = symbol.partition("(")
+    model = {"cols": [[symbol, 1, "•"]], "gateMetadata": {"0_0": {"type": stored_type, "height": 2}}}
+    [gate] = process_quantum_diagram(model).operations
+
+    assert type(gate).__name__ == f"{name}Gate" and (gate.target_qubits, gate.theta) == ([0, 1], float(angle.rstrip(")") or 0))
+    assert gate.control_qubits == [2]
+
+
+def test_the_height_of_another_gate_is_still_ignored():
+    model = {"cols": [["Rx(0.5)", 1]], "gateMetadata": {"0_0": {"type": "RXX", "height": 2}}}
+    [gate] = process_quantum_diagram(model).operations
+
+    assert type(gate).__name__ == "RXGate" and (gate.target_qubits, gate.theta) == ([0], 0.5)
+
+
+@pytest.mark.parametrize("stored_type, gate_class, angle", [
+    ("RXX(0.5)", quantum.RXXGate, 0.5), ("RXX", quantum.RXXGate, 0.0), ("BELL", quantum.BellGate, None),
+    ("iSwap", quantum.iSwapGate, None), ("SWAP", quantum.SwapGate, None),
+])
+def test_a_two_wire_gate_in_a_function_gate_is_that_gate(stored_type, gate_class, angle):
+    """All but the Swap became a custom gate, and ``RXX(0.5)`` lost its angle."""
+    nested = {"columns": [{"gates": [{"type": stored_type, "height": 2}, {"type": "OCCUPIED"}, {"type": "CONTROL"}]}]}
+    metadata = {"type": "FUNCTION", "isFunctionGate": True, "label": "Oracle", "height": 3, "nestedCircuit": nested}
+    model = {"cols": [["__FUNC__Oracle", 1, 1]], "gateMetadata": {"0_0": metadata}}
+    [oracle] = process_quantum_diagram(model).operations
+
+    [gate] = oracle.gates
+    assert isinstance(gate, gate_class)
+    assert (gate.target_qubits, getattr(gate, "theta", None), gate.control_qubits) == ([0, 1], angle, [2])
+
+
 @pytest.mark.parametrize("angle", ["theta", float("inf")])
 def test_an_angle_that_is_no_number_is_left_out_and_said_so(angle, caplog):
     circuit = QuantumCircuit(name="rot", qubits=1)

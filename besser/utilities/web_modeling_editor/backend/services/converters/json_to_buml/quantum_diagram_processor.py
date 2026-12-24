@@ -86,10 +86,12 @@ def _stored_heights(cols, gate_metadata, num_qubits):
                     f"{_cell(col_idx, wire).capitalize()} holds {symbol!r}, which is not a gate symbol.")
             place = _cell(col_idx, wire)
             metadata = _checked_metadata(gate_metadata.get(f"{col_idx}_{wire}"), place)
-            is_function = split_rotation(symbol)[0] not in _TWO_WIRE_GATES and (
+            name = split_rotation(symbol)[0]
+            is_function = name not in _TWO_WIRE_GATES and (
                 symbol.startswith("__FUNC__") or metadata.get("isFunctionGate") or metadata.get("nestedCircuit"))
-            # The assistant can put another gate in a cell and leave the metadata of the old one
-            if is_function or editor_symbol(metadata.get("type")) == symbol:
+            # The assistant can put another gate in a cell and leave the metadata of the old one. The angle is no
+            # part of the gate's type.
+            if is_function or split_rotation(editor_symbol(metadata.get("type") or ""))[0] == name:
                 height = _checked_height(metadata, num_qubits - wire, place)
                 if height is not None:
                     heights[col_idx, wire] = height
@@ -137,6 +139,14 @@ def _wire_pairs(gate_class, cells, heights, col, num_qubits, col_idx):
             raise ConversionError(
                 f"The {col[first]} gate in {_cell(col_idx, first)} has no second wire.")
     return pairs
+
+
+def _two_wire_gate(gate_class, first, second, theta, controls):
+    angle = {"theta": theta} if gate_class in (RXXGate, RYYGate, RZZGate, RZXGate) else {}
+    gate = gate_class(first, second, **angle)
+    gate.control_qubits = [c[0] for c in controls]
+    gate.control_states = [c[1] for c in controls]
+    return gate
 
 
 def process_quantum_diagram(json_data):
@@ -219,11 +229,7 @@ def process_quantum_diagram(json_data):
 
         for (gate_class, theta), cells in two_wire_cells.items():
             for first, second in _wire_pairs(gate_class, cells, heights, col, num_qubits, col_idx):
-                angle = {"theta": theta} if gate_class in (RXXGate, RYYGate, RZZGate, RZXGate) else {}
-                gate = gate_class(first, second, **angle)
-                gate.control_qubits = [c[0] for c in controls]
-                gate.control_states = [c[1] for c in controls]
-                add_gate(gate, col_idx, first)
+                add_gate(_two_wire_gate(gate_class, first, second, theta, controls), col_idx, first)
 
         # Track qubits already processed (for multi-qubit custom gates)
         processed_qubits = set()
@@ -426,10 +432,11 @@ def _parse_nested_columns(nested_data):
                 gate_data, num_qubits - qubit_idx,
                 f"column {col_idx + 1}, wire {qubit_idx + 1} of the circuit of a function gate")
             wires = list(range(qubit_idx, qubit_idx + (height or 1)))
-            if editor_symbol(gate_type) == 'Swap':
-                if len(wires) < 2:
-                    raise ConversionError(f"The Swap gate on wire {qubit_idx + 1} of a function gate has no second wire.")
-                gates_list.append(SwapGate(wires[0], wires[-1], [c[0] for c in controls], [c[1] for c in controls]))
+            name, theta = split_rotation(editor_symbol(gate_type))
+            if name == 'Swap' and len(wires) < 2:
+                raise ConversionError(f"The Swap gate on wire {qubit_idx + 1} of a function gate has no second wire.")
+            if name in _TWO_WIRE_GATES and len(wires) > 1:
+                gates_list.append(_two_wire_gate(_TWO_WIRE_GATES[name], wires[0], wires[-1], theta, controls))
             else:
                 gates_list.append(_create_gate(editor_symbol(gate_type), wires, controls))
 

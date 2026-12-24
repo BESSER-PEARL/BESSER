@@ -229,14 +229,16 @@ Output structure
 A single ``<timestamp>_<slug>.sql`` file with sections in this order:
 
 1. Header comment + ``pgcrypto`` note
-2. Enumerations (skipped if none)
-3. Tables (user-root first so inline FKs to it resolve), each followed by its
+2. Check of the shared tables (skipped if none): it stops before the first
+   change when the file would open a private or closed table
+3. Enumerations (skipped if none)
+4. Tables (user-root first so inline FKs to it resolve), each followed by its
    ``user_id`` index when applicable
-4. ``handle_new_user`` function + trigger on ``auth.users``
-5. Association FKs via ``ALTER TABLE``, each followed by an index on the FK
+5. ``handle_new_user`` function + trigger on ``auth.users``
+6. Association FKs via ``ALTER TABLE``, each followed by an index on the FK
    column
-6. ``GRANT`` block
-7. ``ENABLE ROW LEVEL SECURITY`` + policies for every table (user-root first,
+7. ``GRANT`` block
+8. ``ENABLE ROW LEVEL SECURITY`` + policies for every table (user-root first,
    then per-user tables, then shared tables)
 
 .. _supabase-shared-tables:
@@ -246,7 +248,13 @@ Shared tables
 
 A table that belongs to no user, such as a list of countries, can be read by every signed-in user. Nobody can add,
 change or delete its rows through the API. Fill it in the SQL editor, in a migration, or from a server with the
-project's secret key, which bypasses row level security.
+project's secret key. That key bypasses row level security, but its role ``service_role`` still needs a grant on the
+table. Supabase no longer gives it one by default on new tables, and the generated file does not either: the server
+then gets ``permission denied for table country``. If it does, run:
+
+.. code-block:: sql
+
+    GRANT SELECT, INSERT, UPDATE, DELETE ON public."country" TO service_role;
 
 To let the app write to it, add a policy in a migration of your own, so that a new generated file does not lose it:
 
@@ -261,11 +269,13 @@ To let the app write to it, add a policy in a migration of your own, so that a n
 PostgreSQL allows what any policy of the table allows. That matters when a table changes between the two kinds:
 
 - **From shared to per-user** (the class is now linked to the user class): the new file removes
-  ``<table>_select_shared``. Remove the policies you added yourself.
+  ``<table>_select_shared``. A table that exists has no ``user_id`` yet: the file stops before that with ``column
+  "user_id" does not exist``, and every signed-in user can still read the table. Follow the steps in
+  :ref:`supabase-upgrade-shared` first.
 - **From per-user to shared** (the link is gone, or the user class was renamed and ``user_root`` was not): sharing the
-  table would let every signed-in user read the rows of all the others. The new file stops with an error when the
-  table still has one of its four ``_own`` policies. If the table should stay private, correct the model or
-  ``user_root`` and generate again. To share it, remove these policies and run the file again:
+  table would let every signed-in user read the rows of all the others. The new file stops before its first change when
+  the table still has one of its four ``_own`` policies. If the table should stay private, correct the model or
+  ``user_root`` and generate again. To share it, replace these policies, then run the file again:
 
 .. code-block:: sql
 
@@ -273,8 +283,20 @@ PostgreSQL allows what any policy of the table allows. That matters when a table
     DROP POLICY IF EXISTS "category_insert_own" ON public."category";
     DROP POLICY IF EXISTS "category_update_own" ON public."category";
     DROP POLICY IF EXISTS "category_delete_own" ON public."category";
+    CREATE POLICY "category_select_shared" ON public."category" FOR SELECT TO authenticated USING (true);
 
-The file recognises these policies by name. It does not see a private table whose policies you wrote or renamed yourself.
+The table still has its mandatory ``user_id`` (the user table has none). If the new file adds a column for the link to
+the user class, such as ``owner_id``, rename ``user_id`` to that name before you run the file: a mandatory link cannot
+be added to a table with rows. Otherwise make ``user_id`` optional, so that new rows do not need an owner:
+
+.. code-block:: sql
+
+    ALTER TABLE public."category" RENAME COLUMN "user_id" TO "owner_id";
+    -- or, without such a column in the new file
+    ALTER TABLE public."category" ALTER COLUMN "user_id" DROP NOT NULL;
+
+The file recognises the ``_own`` policies by name. A private table whose policies you wrote or renamed yourself counts
+as closed by hand, and the file stops for it too (see :ref:`supabase-upgrade-shared`).
 
 Conventions
 -----------
@@ -379,6 +401,8 @@ The ``CASCADE`` on ``handle_new_user`` also removes its trigger on
 
 To keep the data, change the tables by hand and run the new file afterwards.
 
+.. _supabase-upgrade-shared:
+
 Upgrading a schema with shared tables from before 9.1.0
 -------------------------------------------------------
 
@@ -399,6 +423,40 @@ To close shared tables without running a new file, use the query of step 1 below
 .. code-block:: sql
 
     CREATE POLICY "country_select_shared" ON public."country" FOR SELECT TO authenticated USING (true);
+
+**Tables you closed by hand.** The new file does not open a shared table that has row level security without the policy
+``<table>_select_shared``. It does not matter who turned it on: you, the dashboard, or a trigger that does it for every
+new table. The file stops before its first change and names the table. Run one of these for it, then the file again:
+
+.. code-block:: sql
+
+    -- share it: every signed-in user can read it
+    CREATE POLICY "country_select_shared" ON public."country" FOR SELECT TO authenticated USING (true);
+
+    -- or leave it as it is: this policy allows nothing, and your own policies keep working
+    CREATE POLICY "country_select_shared" ON public."country" FOR SELECT TO authenticated USING (false);
+
+Later files keep the second one. They also keep a ``<table>_select_shared`` that you limited to some rows or to another
+role.
+
+**A shared table that belongs to users in the new model.** Give its rows an owner before you run the new file. Do this
+for every table that has a ``user_id`` only in the new file, junction tables included. First close the table, and remove
+the policies you added yourself as well:
+
+.. code-block:: sql
+
+    ALTER TABLE public."category" ENABLE ROW LEVEL SECURITY;
+    DROP POLICY IF EXISTS "category_select_shared" ON public."category";
+
+Then add the owner, and run the new file. If the table already has a column for the link to the user class, such as
+``owner_id``, rename that one to ``user_id`` instead:
+
+.. code-block:: sql
+
+    ALTER TABLE public."category"
+        ADD COLUMN "user_id" UUID REFERENCES public."user"("id") ON DELETE CASCADE;
+    UPDATE public."category" SET "user_id" = '...' WHERE "id" = '...';
+    ALTER TABLE public."category" ALTER COLUMN "user_id" SET NOT NULL;
 
 .. _supabase-upgrade-inheritance:
 
@@ -426,8 +484,10 @@ security:
     WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND NOT relrowsecurity
     ORDER BY relname;
 
-Run the printed lines. The app sees no rows of a closed table until step 3 is done. A shared table, such as a list of
-countries, is read-only after step 3, also when you leave it out here: if the app writes to it, add a policy (see
+Run the printed lines. The app sees no rows of a closed table until step 3 is done. If you close a shared table here,
+such as a list of countries, also create its ``<table>_select_shared`` policy (see :ref:`supabase-upgrade-shared`), or
+the new file stops in step 3. The check at the top of the new file lists the shared tables. A shared table is read-only
+after step 3, also when you leave it out here: if the app writes to it, add a policy (see
 :ref:`supabase-shared-tables`).
 
 **Step 2: give the rows an owner.** Generate the new file and compare the columns of each of its tables, junction

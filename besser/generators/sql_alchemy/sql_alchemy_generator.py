@@ -10,6 +10,7 @@ from besser.generators.sql_alchemy.ocl_check_constraints import (
 )
 from besser.generators.python_names import (
     discriminator_name, free_name, python_safe_model, register_table_names, require_mappable_inheritance,
+    share_objects, with_own_members_in_links,
 )
 from besser.utilities.generation_trace import traced_environment
 from besser.utilities.utils import sort_by_timestamp
@@ -421,7 +422,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
             check_constraints = get_check_constraints(self.model, self.TYPES, table_classes)
 
         model = self.model
-        self.model, model_names = python_safe_model(model, api=self.api_names)
+        self.model, model_names = python_safe_model(with_own_members_in_links(model), api=self.api_names)
         try:
             self._render(dbms, check_constraints, methods, model_names)
         finally:
@@ -461,7 +462,8 @@ class SQLAlchemyGenerator(GeneratorInterface):
                            end_hidden_by_attribute=end_hidden_by_attribute,
                            has_free_index_name=has_free_index_name,
                            string_type=partial(self.get_string_type, dbms=dbms),
-                           orm_names=orm_names)
+                           orm_names=orm_names,
+                           share_objects=share_objects)
         # The mapped attribute name of a model attribute (see orm_attribute_names)
         env.filters['orm'] = lambda name: orm_names.get(name, name)
         env.filters['column'] = column

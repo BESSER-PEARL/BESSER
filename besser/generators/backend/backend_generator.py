@@ -23,7 +23,9 @@ from besser.generators.backend.api_tests import (
 )
 from besser.generators.backend.docker_files import generate_docker_files
 from besser.generators.backend.nn_methods import NN_PACKAGE, TORCH_REQUIREMENT, generate_nn_methods
-from besser.generators.python_names import require_usable_model, with_required_ends_navigable, without_repetitions
+from besser.generators.python_names import (
+    require_usable_model, with_own_members_in_links, with_required_ends_navigable, without_repetitions,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -135,7 +137,7 @@ class BackendGenerator(GeneratorInterface):
         """
         require_valid_identifiers(self.model)
         require_usable_model(self.model)
-        model = with_required_ends_navigable(self.model)
+        model = with_required_ends_navigable(with_own_members_in_links(self.model))
         # Refused before any file is written: a folder with half an app looks generated.
         sql_alchemy = SQLAlchemyGenerator(model=model, output_dir=self.output_dir, api_names=True)
         sql_alchemy.validate_model()

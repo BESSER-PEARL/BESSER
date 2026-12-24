@@ -518,7 +518,7 @@ def _model_ends(domain_model) -> dict[str, set[str]]:
         if isinstance(cls, AssociationClass):
             ends[cls.name] |= {end.name for end in cls.association.ends}
             for end in cls.association.ends:
-                ends.setdefault(end.type.name, set()).add(link_rows[cls.name])
+                ends.setdefault(end.type.name, set()).add(link_rows[cls.name, end.name])
     return ends
 
 

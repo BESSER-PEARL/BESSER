@@ -28,6 +28,8 @@ TEST_IMPORTS = (
     "org.springframework.test.web.servlet.MockMvc",
 )
 
+UUID_LENGTH = 36
+
 
 class SpringControllerTestGenerator(SpringSubGenerator):
     """Generates one ``<Class>ControllerTests`` per controller: a create, read, update, delete round trip
@@ -71,6 +73,7 @@ class SpringControllerTestGenerator(SpringSubGenerator):
             "id_type": id_type,
             "id_accessor": to_java_accessor_suffix(id_attr.name),
             "updated": updated,
+            "updated_text": "updated"[:updated["max_length"]] if updated else None,
         }
 
         self.write(f"{class_name}ControllerTests.java", template.render(**context),
@@ -100,6 +103,8 @@ class SpringControllerTestGenerator(SpringSubGenerator):
                 # Each call saves a new object: saving the same two twice would link the same pair twice.
                 if value["is_id"] and value["type"] == "String":
                     value["literal"] = "java.util.UUID.randomUUID().toString()"
+                    if value["max_length"] is not None and value["max_length"] < UUID_LENGTH:
+                        value["literal"] += f".substring(0, {value['max_length']})"
             samples.append({"cls": name, "route": name[0].lower() + name[1:],
                             "values": values, "links": self._sample_links(linked)})
         return samples
@@ -129,8 +134,10 @@ class SpringControllerTestGenerator(SpringSubGenerator):
                     imports.add(type_import)
             else:
                 continue
+            if java_type == "String":
+                sample = f'"{sample[1:-1][:attr.max_length]}"'
             values.append({"accessor": to_java_accessor_suffix(attr.name), "literal": sample,
-                           "type": java_type, "is_id": attr.is_id})
+                           "type": java_type, "is_id": attr.is_id, "max_length": attr.max_length})
         return values
 
     @staticmethod

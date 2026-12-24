@@ -452,8 +452,8 @@ is given for:
   cannot be traced back to the click;
 - a form with some requests accepted and others refused, or a refused one with a
   field the check cannot fill (a file, a read-only date, a select with no option,
-  a custom picker, a canvas or a frame, a text that asks for a format such as
-  ``DD/MM/YYYY``);
+  a custom picker, a canvas or a frame, a text that asks for a date, a time
+  or a format such as ``DD/MM/YYYY``);
 - a refusal that can come from the values, or that the backend gives in its own words
   (``At least one item is required``): a duplicate (409), a rule only the backend
   checks, a login (401, 403), any other 5xx, and any form tried after the backend

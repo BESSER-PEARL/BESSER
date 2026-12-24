@@ -171,8 +171,8 @@ const PAGE_JS = String.raw`(() => {
         if (!el.value) set(el, valueFor(el, marker, (again ? alike.length - 1 - at : at) % 9));
       }
       // With the ones it does not touch: read-only, disabled, or a file input hidden behind its label.
-      // And a text that asks for a format, such as DD/MM/YYYY, and got the check's own.
-      const format = /\b(dd|mm|yyyy|hh)\b|\d[/:.-]\d/i;
+      // And a text that asks for a date or a format, such as DD/MM/YYYY, and got the check's own.
+      const format = /\b(date|time|dd|mm|yyyy|hh)\b|\d[/:.-]\d/i;
       const empty = Array.from(form.elements).filter((el) => /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)
         && (!el.value || (el.type === "text" && el.value.includes(marker) && format.test(about(el).join(" "))))
         && !["checkbox", "radio", "hidden", "submit", "button", "reset", "image"].includes(el.type)
@@ -350,7 +350,8 @@ function asked(name, form) {
 // Whether an error the backend printed is one of its code, whatever the form sends: ``text`` does not name a value of
 // the form, a record that was not found (None) or something the check did not use.
 function codeError(name, text, form, log) {
-  if (/None/.test(text) || form.values.some((value) => value.length > 2 && text.toLowerCase().includes(value.toLowerCase()))) return false;
+  const said = text.toLowerCase();
+  if (/None/.test(text) || form.values.some((value) => value.length > 2 && said.includes(value.toLowerCase()))) return false;
   const column = /NOT NULL constraint failed: \w+\.(\w+)/.exec(text)?.[1];
   if (column) return !asked(column, { ...form, other: true });
   const names = text.replace(/type object '\w+'|'\w+' object/g, "").matchAll(/'(\w+)'/g);
@@ -447,7 +448,7 @@ async function tryForm(tab, opener, key, marker, backend) {
     // The form can save the added part first.
     const again = await submitForm(tab, marker, backend, result.path);
     if (again?.path === result.path) result = again;
-    else if (result.status < 500) result.doubt = true;
+    else if (result.status < 500 || tab.posts.size) result.doubt = true;
     if (moved && result.status >= 400 && result.status < 500) result.doubt = true;
   }
   if (!result || result.status >= 400) return result;

@@ -267,6 +267,7 @@ class IntegrityError(Exception): pass
 def bug(kind: str, body: dict):
     if kind == "attribute": return body.titel
     if kind == "key": return body["titel"]
+    if kind == "parts": return rows.append({"title": body["title"], "pages": len(body["writers"])})
     if kind == "argument": return Book.model_validate(body, tittel=1)
     raise IntegrityError("(sqlite3.IntegrityError) NOT NULL constraint failed: book.color\\n"
                          f"[SQL: INSERT INTO book (title) VALUES (?)]\\n[parameters: ('{body['title']}',)]")
@@ -851,6 +852,20 @@ document.forms[0].onsubmit = async e => { e.preventDefault(); const f = e.target
 
 
 @needs_browser
+def test_a_form_that_saved_although_a_part_was_refused_is_told_as_not_checked(tmp_path, monkeypatch):
+    # Without a part the save is a 500; with one it is saved, and the part itself is a duplicate.
+    form = """<form><input name="title" required><span id="parts"></span>
+<button type="button" id="add">Add writer</button><button>Create novel</button></form>"""
+    extra = """add.onclick = () => parts.insertAdjacentHTML("beforeend", '<input class="writer" required>');
+document.forms[0].onsubmit = async e => { e.preventDefault(); const f = e.target, parts = f.querySelectorAll(".writer");
+  for (const part of parts) await post("/answers/409", {name: part.value});
+  await post("/bug/parts", {title: f.elements.title.value, writers: parts.length ? [1] : undefined}); };"""
+    report, audit = _safety_app(tmp_path, _create_page(form=form, extra=extra), monkeypatch)
+    assert ("/bug/parts", 200) in [(r["path"], r["status"]) for r in audit]
+    assert _about(report, "/") == [] and _not_checked(report)
+
+
+@needs_browser
 def test_a_part_that_another_form_adds_is_told_as_not_checked(tmp_path, monkeypatch):
     page = _SLOTS % ("", """
 show(below, "Create novel", "/novel/", '<button type="button" id="writer">Add writer</button>');
@@ -972,7 +987,8 @@ def test_a_form_that_saved_on_the_second_try_is_no_warning(tmp_path, monkeypatch
 # The page says nothing when it cannot read the date a user typed, and sends none.
 @needs_browser
 @pytest.mark.parametrize("field, date", [
-    ('placeholder="DD/MM/YYYY"', "undefined"), ("", "null")], ids=["not sent", "sent as null"])
+    ('placeholder="DD/MM/YYYY"', "undefined"), ('aria-label="Due date"', "undefined"), ("", "null")],
+    ids=["format not sent", "date not sent", "sent as null"])
 def test_a_date_typed_as_text_is_told_as_not_checked(tmp_path, monkeypatch, field, date):
     form = _fields(_TITLE, f'<label>Due<input name="due" required {field}></label>')
     body = f"{{title: f.elements.title.value, due: {date}}}"

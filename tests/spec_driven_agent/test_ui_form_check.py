@@ -188,12 +188,13 @@ threading.Thread(target=listen, daemon=True).start()
 '''
 
 
-def _safety_app(root, page, monkeypatch, ports=None, neighbour=None):
+def _safety_app(root, page, monkeypatch, ports=None, neighbour=None, frontends=1):
     """An audited backend: a record already exists before the browser opens.
 
     The audit is a file in the folder the check runs the backend in, because the Linux run sandbox
     hides the test's own folder from it; it is read before the check deletes that folder.
     ``neighbour``: the (host, port) of a second app, whose writes are audited too.
+    ``frontends``: how many times the frontend is checked, as that many frontends would be.
     """
     (root / "backend").mkdir(parents=True)
     (root / "backend" / "sql_alchemy.py").write_text("")
@@ -202,6 +203,7 @@ from datetime import date, datetime
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from types import SimpleNamespace
 import asyncio, enum, json, os
 app = FastAPI()
 touched_and_recorded = asyncio.Event()
@@ -263,10 +265,19 @@ def caught(body: dict):
     try: int(body["title"] + "x")
     except ValueError: return JSONResponse({"detail": "Could not save the book"}, 500)
 class IntegrityError(Exception): pass
+class StatementError(Exception): pass
+def rates(): return {"error": "service not reachable"}
 @app.post("/bug/{kind}")
 def bug(kind: str, body: dict):
     if kind == "attribute": return body.titel
     if kind == "key": return body["titel"]
+    if kind == "setting":
+        os = SimpleNamespace(environ={})  # the middleware prints a second KeyError of the real one
+        return os.environ["SMTP_HOST"]
+    if kind == "service": return rates()["rate"]
+    if kind == "sqlite":
+        try: raise TypeError("SQLite DateTime type only accepts Python datetime and date objects as input.")
+        except TypeError as error: raise StatementError(f"(builtins.TypeError) {error}") from error
     if kind == "parts": return rows.append({"title": body["title"], "pages": len(body["writers"])})
     if kind == "argument": return Book.model_validate(body, tittel=1)
     raise IntegrityError("(sqlite3.IntegrityError) NOT NULL constraint failed: book.color\\n"
@@ -339,7 +350,7 @@ def session(): return {"user": "Guest"}
     monkeypatch.setattr(ui_probe, "_run_driver", run_and_read_audit)
     if ports:
         monkeypatch.setattr(ui_probe, "_bundle_backend_ports", lambda site: ports)
-        report = ui_probe.collect_screen_report(str(root), ["frontend"])
+        report = ui_probe.collect_screen_report(str(root), ["frontend"] * frontends)
     else:
         report = _run(root, monkeypatch)
     # Every page reads the list as it loads: without that read, an audit with no write proves nothing.
@@ -588,6 +599,7 @@ fetch('/book/'); document.querySelector('form').onsubmit = e => {
 def test_a_missing_field_does_not_trigger_unclear_or_destructive_buttons(tmp_path, monkeypatch):
     page = '''<h1>Books</h1><form><input name="title" required>
 <button type="button">Delete book</button><button type="button">Help</button><button>Create book</button>
+<p role="alert"></p>
 </form><script>
 fetch('/book/'); document.querySelector('form').onsubmit = e => {
  e.preventDefault(); fetch('/book/', {method:'POST', headers:{'Content-Type':'application/json'},
@@ -937,7 +949,7 @@ def test_a_pair_of_records_that_exists_already_is_no_warning(tmp_path, monkeypat
     "/answers/400?detail=At least 2 pages required", "/answers/401", "/answers/403", "/answers/404?detail=Coupon not found",
     "/answers/400?detail=At least one item is required", "/novel/", "/room/", "/caught",
     "/answers/503", "/raises?message=UNIQUE constraint failed: book.title", "/raises?message=OPENAI_API_KEY is not set",
-    "/raises?message=FOREIGN KEY constraint failed"])
+    "/raises?message=FOREIGN KEY constraint failed", "/bug/setting", "/bug/service", "/bug/sqlite"])
 def test_a_refusal_that_the_values_or_the_setup_can_cause_is_told_as_not_checked(tmp_path, monkeypatch, endpoint):
     report, _ = _safety_app(tmp_path, _create_page(endpoint), monkeypatch)
     assert _about(report, "/") == [] and report["forms"] == []
@@ -961,12 +973,22 @@ document.forms[0].elements.search.placeholder = "Search a color";"""),
      _ALL, ""),
     ("/visit/", _fields(_TITLE, "<canvas></canvas>"), _ALL, ""),
     ("/visit/", _fields(_TITLE, "<color-picker>Red</color-picker>"), _ALL, ""),
+    ("/visit/", _fields(_TITLE, "<p>How was it?</p><button type=button aria-label='1 star'>*</button>"), _ALL, ""),
 ], ids=["picker", "suggestions", "later step", "choice beside the form", "card beside the form", "signed-in user",
-        "plain element", "plain element before a field", "canvas", "custom element"])
+        "plain element", "plain element before a field", "canvas", "custom element", "stars in other words"])
 def test_a_field_the_check_cannot_give_is_told_as_not_checked(tmp_path, monkeypatch, endpoint, form, body, extra):
     report, audit = _safety_app(tmp_path, _create_page(endpoint, body, form=form, extra=extra), monkeypatch)
     assert {r["status"] for r in audit if r["path"] == endpoint} == {422}
     assert not [r for r in audit if r["path"] == "/touched"]
+    assert _about(report, "/") == [] and _not_checked(report)
+
+
+# As above, where the backend takes any body and fails on the missing field itself.
+@needs_browser
+@pytest.mark.parametrize("kind", ["key", "column"])
+def test_a_500_about_a_field_that_unused_stars_can_give_is_told_as_not_checked(tmp_path, monkeypatch, kind):
+    form = _CREATE.replace("<button>", "<p>How was it?</p><button type=button aria-label='1 star'>*</button><button>")
+    report, _ = _safety_app(tmp_path, _create_page(f"/bug/{kind}", form=form), monkeypatch)
     assert _about(report, "/") == [] and _not_checked(report)
 
 
@@ -1063,6 +1085,22 @@ def test_a_list_that_waits_for_the_message_to_be_closed_is_told_as_not_checked(t
     assert _about(report, "/") == [] and _not_checked(report)
 
 
+# A box over the page, without a role, that a button opens.
+_DIALOG = """<button id="open" onclick="box.hidden = false">Add book</button>
+<div id="box" hidden style="%s">""" + _CREATE + """<button onclick="box.hidden = true; load()">Close</button></div>"""
+
+
+@needs_browser
+@pytest.mark.parametrize("style, after, told", [
+    ("position: fixed; top: 0", "null", False), ("position: fixed; top: 0", "(box.hidden = true)", True),
+    ("", "null", True)], ids=["open dialog", "closed dialog", "opened in the page"])
+def test_a_list_behind_a_dialog_is_judged_once_the_dialog_is_closed(tmp_path, monkeypatch, style, after, told):
+    report, audit = _safety_app(tmp_path, _create_page(form=_DIALOG % style, after=after), monkeypatch)
+    assert [r["status"] for r in audit if r["method"] == "POST"] == [201]
+    assert ["did not show it until it was loaded again" in issue for issue in _about(report, "/")] == [True] * told
+    assert _not_checked(report) != told
+
+
 @needs_browser
 def test_a_list_that_loads_slowly_has_no_finding(tmp_path, monkeypatch):
     after = "new Promise(done => setTimeout(done, 900)).then(() => fetch('/slow')).then(load)"
@@ -1095,3 +1133,35 @@ def test_what_a_form_did_is_told_as_that_and_not_as_an_opened_screen():
                                       "filled in and submitted.")
     assert user_sentence(unseen) == ("A new record that a form of the app saved was shown only after the page was "
                                      "loaded again.")
+
+
+@needs_browser
+def test_each_of_five_frontends_gets_a_form_tried(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui_probe, "_FORMS_MIN_SECONDS", 30, raising=False)  # for a slow machine
+    report, _ = _safety_app(tmp_path, _create_page(), monkeypatch, [_free_port()], frontends=5)
+    assert [form["shown"] for form in report["forms"]] == [True] * 5
+    assert not _not_checked(report)
+
+
+@pytest.mark.parametrize("projects, wanted, given", [
+    (1, [90], [60]), (2, [4, 90], [30, 56]), (5, [3] * 5, [15, 15, 18, 25.5, 48]),
+    (5, [90] * 5, [15, 15, 15, 15, 0])], ids=["one", "a quick first", "five quick", "five slow"])
+def test_the_forms_time_a_frontend_leaves_goes_to_the_next(tmp_path, monkeypatch, projects, wanted, given):
+    got, left = [], iter(wanted)
+
+    def probe(output, rel, browser, backend, model, deadline, seconds):
+        got.append(seconds)
+        return {"issues": [], "screens": [], "candidates": [], "forms": [], "forms_seconds": min(next(left), seconds)}
+
+    monkeypatch.setattr(ui_probe, "find_browser", lambda: "chromium")
+    monkeypatch.setattr(ui_probe, "_probe_project", probe)
+    ui_probe.collect_screen_report(str(tmp_path), ["web"] * projects)
+    assert got == given
+
+
+@needs_browser
+def test_an_app_without_a_form_whose_time_runs_out_has_no_note_about_forms(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui_probe, "FORMS_SECONDS", 5)
+    report, _ = _safety_app(tmp_path, '<h1>Books</h1><script>fetch("/book/")</script>', monkeypatch)
+    assert not _not_checked(report)
+    assert any("not checked: some screens for create forms" in issue for issue in report["issues"])

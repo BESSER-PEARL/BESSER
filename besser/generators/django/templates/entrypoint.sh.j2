@@ -9,18 +9,22 @@ done
 
 echo "Database is ready. Proceeding..."
 
-# Set environment variables for the superuser
-export DJANGO_SUPERUSER_USERNAME=admin
-export DJANGO_SUPERUSER_EMAIL=admin@example.com
-export DJANGO_SUPERUSER_PASSWORD=admin
-
 # Create and apply migrations; stop when one cannot be made, the app would not match its database
 set -e
 python manage.py makemigrations
 python manage.py migrate
 
-# Create the superuser
-python manage.py createsuperuser --noinput || echo "Superuser already exists."
+# Collect the style sheets of the admin
+python manage.py collectstatic --noinput
+
+# Create the superuser "admin", only with a password of your own
+if [ -n "$DJANGO_SUPERUSER_PASSWORD" ]; then
+  export DJANGO_SUPERUSER_USERNAME=admin
+  export DJANGO_SUPERUSER_EMAIL=admin@example.com
+  python manage.py createsuperuser --noinput || echo "Superuser already exists."
+else
+  echo "No superuser is created: set DJANGO_SUPERUSER_PASSWORD, or run 'python manage.py createsuperuser'."
+fi
 
 # Start the server
-python manage.py runserver 0.0.0.0:8000
+exec gunicorn {{ project_name }}.wsgi --bind 0.0.0.0:8000

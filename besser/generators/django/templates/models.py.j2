@@ -121,13 +121,7 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
         ]
     {%- endif %}
 
-    {%- set attr_primitive_data_type = [] %}
-        {%- for attr in sort_by_timestamp(class_obj.attributes) %}
-            {%- if attr.type is is_primitive_data_type %}
-              {%- set _ = attr_primitive_data_type.append(attr) %}
-            {%- endif %}
-        {%- endfor %}
-    {# External-id attributes drive __str__ so ForeignKey dropdowns, admin list    #}
+    {#- External-id attributes drive __str__ so ForeignKey dropdowns, admin list    #}
     {# views, and {{ object }} template rendering show a human-meaningful label   #}
     {# instead of the primary key (addresses BESSER#225 / #230).                   #}
     {%- set external_id_attrs = [] %}
@@ -151,14 +145,14 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
             ))
         {%- endif %}
 
-    {%- elif attr_primitive_data_type %}
-    {%- set first_attr = attr_primitive_data_type[0] %}
+    {#- An external id of a parent is what the __str__ of the parent returns. #}
+    {%- elif label_attribute(class_obj) and not class_obj.inherited_attributes() | selectattr("is_external_id") | list %}
 
     def __str__(self):
         """
         Returns a string representation of the {{ class_obj.name[0].lower() + class_obj.name[1:] }}
         """
-        return str(self.{{ first_attr.name }})
+        return str(self.{{ label_attribute(class_obj) }})
 
     {%- endif %}
 

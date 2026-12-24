@@ -15,5 +15,7 @@
     {%- elif unique %}{% do options.append("unique=True") %}{% endif %}
     {%- if attribute.is_optional and not attribute.is_id %}{% do options.extend(["null=True", "blank=True"]) %}{% endif %}
     {%- if attribute is has_field_default %}{% do options.append("default=" ~ _default(attribute, owner)) %}{% endif %}
+    {#- A field that could not have the name of the model, such as "from". #}
+    {%- if attribute.traced_as %}{% do options.extend(["db_column='" ~ attribute.traced_as.name ~ "'", "verbose_name='" ~ attribute.traced_as.name ~ "'"]) %}{% endif %}
  models.{{ field_class(attribute) }}({{ options | join(", ") }})
 {%- endmacro %}

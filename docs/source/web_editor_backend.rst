@@ -999,6 +999,8 @@ Deployment
   Unless ``BESSER_ENABLE_DOCKER_DEPLOY`` says otherwise, served only to a local browser
   (loopback connection, no proxy headers), 403 otherwise; a failed or timed-out
   ``docker-compose`` answers 502 or 504 with the details in the server log.
+  Each deployment starts with an empty database and new random secrets; the answer holds the account to
+  sign in with (``admin_username``, ``admin_password``).
 - ``POST /feedback`` -- User feedback submission
 
 Standalone Chatbot Deployment

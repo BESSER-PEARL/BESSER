@@ -7,12 +7,15 @@
 // the backend, nginx's way, and index.html for any other path the build does not hold; when the
 // delivery is unknown, index.html for page navigations and the backend for any other path), opens
 // every screen in a fresh tab and prints the report so far, prefixed with MARKER, after each screen.
+// Then it submits the screens' create forms (ui_probe_forms.mjs), in a browser context of their own.
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
+
+import { tryForms } from "./ui_probe_forms.mjs";
 
 const MARKER = "BESSER_SCREEN_REPORT:";
 const QUIET_MS = 500;
@@ -73,10 +76,11 @@ const deadline = startedAt + left;
 const lateSeconds = Math.max(0, Math.round((startedAt - (endsAt - cfg.total_ms)) / 1000));
 const startedLate = `the check's process started ${lateSeconds} s after it was launched`;
 const children = [];
-const report = { backend: null, screens: [], unvisited: [], timed_out: false, error: null };
+const report = { backend: null, screens: [], unvisited: [], forms: [], forms_cut: false, timed_out: false, error: null };
 let backendLog = "";
 let browserProcess = null;
 let finished = false;
+let submitting = false;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const cut = (text) => String(text ?? "").slice(0, MAX_TEXT);
@@ -100,7 +104,9 @@ function finish(code = 0) {
 }
 
 setTimeout(() => {
-  report.timed_out = true;
+  // Once the forms are being submitted, every screen was read.
+  if (submitting) report.forms_cut = true;
+  else report.timed_out = true;
   finish();
 }, left + 2000).unref();
 
@@ -156,22 +162,27 @@ async function declaredRoutes(backend) {
   }
 }
 
+// Passes everything both ways between ``socket`` and a port of this machine.
+function tunnel(socket, port) {
+  const upstream = net.connect(port, "127.0.0.1");
+  socket.pipe(upstream).pipe(socket);
+  socket.on("error", () => upstream.destroy());
+  upstream.on("error", () => socket.destroy());
+}
+
 // The bundle may name several local API addresses (a build-time one and a fallback): each
-// free one forwards to the backend.
+// free one forwards to the backend. Returns the ports that lead to it: a busy one is another program's.
 async function forward(ports, backendPort) {
+  const bound = [backendPort];
   for (const port of ports) {
     if (port === backendPort || !(await portFree(port))) continue;
-    const server = net.createServer((socket) => {
-      const upstream = net.connect(backendPort, "127.0.0.1");
-      socket.pipe(upstream).pipe(socket);
-      socket.on("error", () => upstream.destroy());
-      upstream.on("error", () => socket.destroy());
-    });
+    const server = net.createServer((socket) => tunnel(socket, backendPort));
     await new Promise((resolve) => {
       server.once("error", resolve);
-      server.listen(port, "127.0.0.1", resolve);
+      server.listen(port, "127.0.0.1", () => { bound.push(port); resolve(); });
     });
   }
+  return bound;
 }
 
 // Whether the API lists each record created before the backend started: its list route,
@@ -288,6 +299,37 @@ function staticServer(site, base, backendPort, serving) {
   });
 }
 
+// The proxy every request of the forms' browser context goes through, whichever tab, window or worker sends
+// it: one to ``ports`` on this machine passes, any other is dropped. So is a service worker's script.
+async function formGate(ports) {
+  const gate = { passed: 0 };
+  const allowed = (address) => {
+    const url = URL.canParse(address) ? new URL(address) : null;
+    return url && isLocal(url) && ports.includes(Number(url.port)) ? url : null;
+  };
+  const server = http.createServer((request, response) => {
+    const url = allowed(request.url);
+    if (!url || request.headers["service-worker"]) {
+      request.socket.destroy();
+      return;
+    }
+    gate.passed += 1;
+    proxy(request, response, Number(url.port), url.pathname + url.search, url.host);
+  });
+  // A WebSocket asks for a connection to its server ("localhost:8000") and speaks through that.
+  server.on("connect", (request, socket) => {
+    const url = allowed(`http://${request.url}`);
+    if (!url) {
+      socket.destroy();
+      return;
+    }
+    socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    tunnel(socket, Number(url.port));
+  });
+  gate.address = `http://127.0.0.1:${await listen(server)}`;
+  return gate;
+}
+
 function listen(server) {
   return new Promise((resolve, reject) => {
     server.once("error", reject);
@@ -307,6 +349,8 @@ async function launchBrowser() {
     "--disable-web-security",
     // Same result with or without a network: nothing outside this machine is reached.
     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE *.localhost, EXCLUDE 127.0.0.1",
+    // WebRTC sends UDP past the forms' proxy: the headless shell knows the first name, a full browser the second.
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--window-size=1280,800", ...cfg.browser_args, "about:blank",
   ];
   const child = spawn(cfg.browser, args, { stdio: ["ignore", "ignore", "pipe"] });
@@ -568,12 +612,13 @@ async function main() {
   if (typeof WebSocket === "undefined") throw new Error("this Node.js has no WebSocket client (Node 22 or later is needed)");
   if (left <= 0) throw new Error(`no time was left: ${startedLate}`);
   let backendPort = null;
+  let backendPorts = [];
   if (cfg.backend) {
     report.backend = await startBackend(cfg.backend);
     if (report.backend.status === "port_in_use") return;
     if (report.backend.status === "up") {
       backendPort = cfg.backend.port;
-      await forward(cfg.own_ports, backendPort);
+      backendPorts = await forward(cfg.own_ports, backendPort);
       report.backend.routes = await declaredRoutes(cfg.backend);
       report.backend.seeded = {};
       for (const seed of cfg.backend.seed || []) report.backend.seeded[seed.entity] = await listed(backendPort, seed);
@@ -616,6 +661,17 @@ async function main() {
     emit(); // what was observed so far survives the run being stopped
   }
   report.unvisited = queue;
+  if (backendPort) {
+    // Last, because it adds records. Whatever happens here leaves what the screens showed as it is.
+    submitting = true;
+    const formPorts = [port, ...backendPorts];
+    report.forms_cut = await formGate(formPorts).then((gate) => tryForms({
+      cdp, gate, deadline: Math.min(deadline - 2000, Date.now() + cfg.forms_ms),
+      screens: report.screens.filter((screen) => screen.rendered),
+      record: (form) => { report.forms.push(form); emit(); },
+      backend: { log: () => backendLog, routes: report.backend.routes },
+    })).catch(() => true);
+  }
   await cdp.send("Browser.close", {}, undefined, 3000).catch(() => {});
   // Let it release its profile before the parent deletes it.
   await new Promise((resolve) => {

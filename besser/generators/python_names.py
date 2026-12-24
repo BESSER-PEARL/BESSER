@@ -82,9 +82,13 @@ class UnusableModelError(ValueError):
 
 
 def free_name(name: str, taken: Iterable[str]) -> str:
-    """``name`` with a trailing underscore, or more while that name is taken."""
+    """``name`` with a trailing underscore, or more while that name is taken.
+
+    Never ``class__``: the generated Python class keeps a member in ``self.__<name>``, and ``self.__class__`` is
+    the class of every object. No other keyword gives a name that Python uses on every object.
+    """
     candidate = name + "_"
-    while candidate in taken:
+    while candidate in taken or candidate == "class__":
         candidate += "_"
     return candidate
 

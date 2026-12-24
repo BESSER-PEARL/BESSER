@@ -489,6 +489,21 @@ print(json.dumps([ana.linked_objects.get().title, house.{owners}.get().name, Hol
 """) == ["House", "Ana", 1]
 
 
+@pytest.mark.parametrize("navigable", [True, False])
+def test_django_ends_named_like_a_keyword_are_used_without_a_warning(tmp_path, navigable):
+    """``validate()`` said that Django cannot use them."""
+    start, stop = Class("Start", {Property("name", StringType)}), Class("Stop", {Property("title", StringType)})
+    model = _model(start, stop, _linked(Property("from", start, multiplicity=MANY),
+                                        Property("import", stop, multiplicity=MANY, is_navigable=navigable), "Leg",
+                                        Property("km", IntegerType)))
+    assert model.validate()["warnings"] == []
+    assert _django(tmp_path, model, """
+lux, metz = Start.objects.create(name="Lux"), Stop.objects.create(title="Metz")
+Leg.objects.create(km=60, linked_from=lux, linked_import=metz)
+print(json.dumps([lux.linked_import.get().title, metz.linked_from.get().name, lux.legs.get().km]))
+""") == ["Metz", "Lux", 60]
+
+
 @every_shape
 def test_django_models_of_every_shape_migrate(tmp_path, shape):
     model = shape()

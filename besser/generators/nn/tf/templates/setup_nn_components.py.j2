@@ -173,7 +173,11 @@ try:
     import PIL  # compute_mean_std reads the images with Pillow
     from besser.generators.nn.utils_nn import compute_mean_std
     {%- endif %}
-except ModuleNotFoundError as error:  # a package that is there but broken shows its own error
+except ModuleNotFoundError as error:
+    if error.name not in ("tensorflow", "keras"
+        {%- if data is not none %}, "sklearn"{% endif %}{% if reads_csv %}, "pandas"{% endif %}
+        {%- if normalizes_images %}, "PIL", "besser"{% endif %}):
+        raise  # the package is there but does not load, and this error says why
     raise SystemExit(f"This script needs more packages ({error}): pip install tensorflow
         {%- if data is not none %} scikit-learn{% endif %}{% if reads_csv %} pandas{% endif %}
         {%- if normalizes_images %} besser pillow{% endif %}")

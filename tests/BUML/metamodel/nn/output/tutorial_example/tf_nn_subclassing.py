@@ -6,7 +6,9 @@ try:
     import tensorflow as tf
     from keras import layers
     from sklearn.metrics import classification_report
-except ModuleNotFoundError as error:  # a package that is there but broken shows its own error
+except ModuleNotFoundError as error:
+    if error.name not in ("tensorflow", "keras", "sklearn"):
+        raise  # the package is there but does not load, and this error says why
     raise SystemExit(f"This script needs more packages ({error}): pip install tensorflow scikit-learn")
 
 # Define the network architecture

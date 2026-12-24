@@ -11,9 +11,10 @@ Text has a contrast of at least 4.5:1 against what is seen behind it, in the lig
 and the dark setting. This also holds on see-through panels and while something is
 pointed at.
 
-**Check:** switch the browser or device to dark and back. In both, point at rows,
-buttons and links. Where text looks faint, pick its color and the color behind it
-from the screen, and put both in a contrast checker.
+**Check:** look at it in light and in dark. A generated app follows the device's
+setting; the editor has its own switch. In both, point at rows, buttons and links.
+Where text looks faint, pick its color and the color behind it from the screen, and
+put both in a contrast checker.
 
 **Example:** ``besser/generators/react/templates/src/components/runtime/surfaces.ts``.
 On a dark device it adds up the see-through layers behind a text of the design before

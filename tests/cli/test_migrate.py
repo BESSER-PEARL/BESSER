@@ -555,6 +555,29 @@ def test_an_index_of_yours_is_dropped_also_when_the_model_did_not_change(shop):
     assert "also when the model did not change" in page
 
 
+def test_an_index_of_yours_can_stay_or_go_without_a_warning(shop):
+    """So docs/source/cli/migrate.rst promises neither that each one goes nor that a warning names each."""
+    def generate(*attributes):
+        author, novel = Class("Author"), book(text("title"), *attributes)
+        shop.generate(author, novel, associations=[link("writes", ("author", author), ("books", novel))])
+
+    def indexes():
+        return [name for name, in shop.sql("SELECT name FROM sqlite_master WHERE type = 'index' ORDER BY name")]
+
+    generate(text("note", is_optional=True))
+    shop.fill("INSERT INTO author VALUES (1)", "INSERT INTO book (id, title, author_id) VALUES (1, 'Emma', 1)",
+              "CREATE INDEX by_lower ON book (lower(title))")
+    assert shop.migrate()["changes"] == [] and "by_lower" in indexes()
+
+    shop.sql("DROP INDEX by_lower")
+    shop.sql("CREATE INDEX by_author ON book (author_id)", "CREATE INDEX by_note ON book (note)")
+    generate()
+    result = shop.migrate()
+    assert result["warnings"] == [] and indexes() == ["ix_book_author_id"]
+    page = " ".join((REPO_ROOT / "docs/source/cli/migrate.rst").read_text(encoding="utf-8").split())
+    assert "but not one on a removed column alone or on the same columns as an index of BESSER's own" in page
+
+
 def _tags(shop, *attributes, parent=None):
     tag = book(text("name"), *attributes, name="Tag")
     ends = [link("nesting", (parent, tag), ("children", tag), to_one=(0, 1))] if parent else []
@@ -579,7 +602,25 @@ def test_the_command_to_run_leaves_out_answers_that_match_nothing(shop):
     _tags(shop)
 
     asked = shop.migrate("--drop", "Tag.parnt", "--set", "Tag.nme=x")
-    assert asked["errors"][-1].endswith(": besser migrate backend --drop Tag.parent_id")
+    assert asked["errors"][-1] == ("with these answers, after you checked them (left out, as nothing matches: "
+                                   "--drop Tag.parnt, --set Tag.nme): besser migrate backend --drop Tag.parent_id")
+    assert "left out" not in shop.migrate()["errors"][-1]
+
+
+def test_a_literal_no_row_has_is_left_out_of_the_command_too(shop):
+    """Before: the command had --rename Genre.SCIENCE=HISTORY, and running it was refused, as it matches nothing."""
+    def generate(*literals, attributes=()):
+        genre = Enumeration("Genre", {EnumerationLiteral(name) for name in literals})
+        shop.generate(book(Property("genre", genre), *attributes), enumerations=[genre])
+
+    generate("FICTION", "SCIENCE")
+    shop.fill("INSERT INTO book VALUES (1, 'FICTION')")
+    generate("FICTION", "HISTORY", attributes=[number("pages")])
+
+    asked = shop.migrate("--rename", "Genre.SCIENCE=HISTORY")["errors"][-1]
+    assert "(left out, as nothing matches: --rename Genre.SCIENCE=HISTORY)" in asked
+    assert asked.endswith(": besser migrate backend --set Book.pages=VALUE")
+    assert shop.migrate("--set", "Book.pages=1")["ok"]
 
 
 def test_the_name_of_an_attribute_drops_no_association_end(shop):

@@ -2,6 +2,7 @@
 
 import json
 import re
+from pathlib import Path
 
 import pytest
 
@@ -101,6 +102,27 @@ def test_an_abstract_class_has_its_own_routes_line_without_the_ones_that_create(
     line = next(line for line in run.stdout.splitlines() if line.startswith("    Novel routes: "))
     assert line.startswith("    Novel routes: GET /novel/, GET|PUT|DELETE /novel/{novel_id}/, DELETE /novel/bulk/, ")
     assert "POST" not in line
+
+
+def test_the_docs_say_which_classes_have_other_routes(besser, write):
+    """As ``info`` lists them: the routes of a read-only class, and what ``/search/`` needs."""
+    write("app.py", """\
+        from besser.BUML.metamodel.structural import Class, DateType, DomainModel, IntegerType, Property, StringType
+        log = Class("Log", is_read_only=True, attributes={Property("line", StringType)})
+        day = Class("Day", attributes={Property("at", DateType)})
+        vault = Class("Vault", attributes={Property("apiToken", StringType)})
+        total = Class("Total", attributes={Property("amount", IntegerType, is_derived=True)})
+        shop = DomainModel("Shop", types={log, day, vault, total})
+        """)
+    lines = {line.split()[0]: line for line in besser("info", "app.py").stdout.splitlines() if " routes: " in line}
+
+    assert "PUT" not in lines["Log"] and "GET /log/{log_id}/, POST|DELETE /log/bulk/" in lines["Log"]
+    assert not [name for name in ("Day", "Vault", "Total") if "/search/" in lines[name]]
+    page = " ".join((Path(__file__).resolve().parents[2] / "docs/source/cli.rst").read_text(encoding="utf-8").split())
+    assert "an abstract class has no routes that create" in page
+    assert "a read-only class has none that change or delete one record" in page
+    assert "An attribute to search by is an own or inherited ``str``, ``int``, ``float`` or ``bool`` one; not a " \
+           "derived one, one whose name marks a secret" in page
 
 
 def test_each_screen_says_the_class_and_the_columns_of_its_tables(besser):

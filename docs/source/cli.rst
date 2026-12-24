@@ -737,14 +737,18 @@ enumerations, its associations (each end as ``role:Class[multiplicity]``) and
 its constraints (the OCL after ``context X inv name:``), in the order they were
 defined, then the routes the ``backend`` generator writes for a plain class,
 a ``X routes:`` line for each class whose routes differ (an association class
-is addressed by the ids of its two ends and has no bulk routes, a read-only
-class has no update or delete routes, a class without an own or inherited
-attribute of a primitive type has no ``/search/``, a class with a to-many
-end, unless it is read-only, has the relationship routes under
+is addressed by the ids of its two ends and has no bulk routes, an abstract
+class has no routes that create, a read-only class has none that change or
+delete one record, a class without an attribute to search by has no
+``/search/``, a class with a to-many end, unless it is read-only, has the
+relationship routes under
 ``/x/{x_id}/<end>/``: the records at that end and, for a many-to-many end,
 adding and removing a link), the routes of each method, and a ``backend
 passwords:`` line when the model has a password attribute: ``POST`` sets it, no
 answer carries it and ``PUT`` leaves it as it is (see :doc:`generators/backend`).
+An attribute to search by is an own or inherited ``str``, ``int``, ``float`` or
+``bool`` one; not a derived one, one whose name marks a secret (``password``,
+``apiToken``) or one with the name of an association end of the class.
 Attributes and ends are written as :ref:`besser model
 <cli-model>` takes them. The last line names the generators whose models the
 file holds; :ref:`terse output <cli-terse>` leaves it out. It is the model in

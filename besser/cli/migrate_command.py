@@ -411,7 +411,8 @@ class _Migration:
 
     def rerun(self, base: Sequence[str]) -> str:
         """The command line that answers the problems, with what was given already and matched something."""
-        given = [word for old, new in self.answers.renames.items() for word in ("--rename", f"{old}={new}")]
+        given = [word for old, new in self.answers.renames.items() for word in ("--rename", f"{old}={new}")
+                 if f"--rename {old}={new}" not in self.answers.unused]
         given += [word for path in self.answers.drops for word in ("--drop", path)
                   if f"--drop {path}" not in self.answers.unused]
         given += [word for path, value in self.answers.values.items() for word in ("--set", f"{path}={value}")
@@ -420,7 +421,9 @@ class _Migration:
 
     def raise_problems(self, base: Sequence[str]) -> None:
         if self.problems:
-            command = [f"with these answers, after you checked them: {self.rerun(base)}"] if self.asked else []
+            unused = ", ".join(sorted(self.answers.unused))
+            left_out = f" (left out, as nothing matches: {unused})" if unused else ""
+            command = [f"with these answers, after you checked them{left_out}: {self.rerun(base)}"] if self.asked else []
             raise _Refused(*self.problems, *command)
         if self.answers.unused:
             raise _Refused(*(f"{argument} matches nothing that changed in the database"

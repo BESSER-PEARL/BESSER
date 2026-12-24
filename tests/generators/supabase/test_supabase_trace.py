@@ -79,9 +79,11 @@ def test_regions_cover_every_traced_kind_and_contain_the_element_code(tmp_path):
         if region.rule.endswith(("#foreign_key", "#auth_trigger")) or region.element_type == "BinaryAssociation":
             continue  # lines hold the ends' or the table's names, not the association's own
         assert region.element_name.lower() in text, (region, text)
-    assert lines[by_key[("class-book", "table")].start_line - 1] == 'CREATE TABLE IF NOT EXISTS public."book" ('
+    for element, table in (("class-book", "book"), ("assoc-tagged", "tagged")):  # the statement that makes the table
+        region = by_key[(element, "table")]
+        statement = lines[region.start_line - 1:region.end_line]
+        assert statement[0].startswith("DO $") and f'CREATE TABLE IF NOT EXISTS public."{table}" (' in statement
     assert lines[by_key[("attr-pages", "attribute")].start_line - 1].strip().startswith('"pages" INTEGER')
-    assert lines[by_key[("assoc-tagged", "table")].start_line - 1] == 'CREATE TABLE IF NOT EXISTS public."tagged" ('
     assert "ENUM (" in "\n".join(lines[by_key[("enum-1", "enumeration")].start_line - 1:
                                        by_key[("enum-1", "enumeration")].end_line])
     table, column = by_key[("class-book", "table")], by_key[("attr-pages", "attribute")]

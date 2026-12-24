@@ -142,7 +142,7 @@ class TestSupabaseGenerateOutputV4:
         body = response.text
         assert "auth.users" not in body
         assert "handle_new_user" not in body
-        assert body.count("ENABLE ROW LEVEL SECURITY;") == 2
+        assert len(re.findall(r"^ALTER TABLE .* ENABLE ROW LEVEL SECURITY;$", body, re.M)) == 2
         assert '_own" ON' not in body  # no policy of an owner
         # The tables themselves are still emitted.
         assert 'CREATE TABLE IF NOT EXISTS public."user"' in body

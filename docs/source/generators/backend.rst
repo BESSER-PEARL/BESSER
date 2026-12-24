@@ -472,7 +472,7 @@ Limits, refused with ``422`` outside them:
   the address of an endpoint above, has 64 bits at most.
 
 An infinite number is answered with ``400`` instead when a required field is missing too, in a field that takes no
-float, or inside a link to an association class. Nothing is stored then either.
+float, or in the attributes of an association class sent inside a record it links. Nothing is stored then either.
 
 How the model shapes these endpoints:
 

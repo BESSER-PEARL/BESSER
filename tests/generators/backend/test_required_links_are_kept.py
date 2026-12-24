@@ -9,14 +9,15 @@ import json
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    AssociationClass, BinaryAssociation, Class, DomainModel, Generalization, Multiplicity, Property, StringType,
+    AssociationClass, BinaryAssociation, Class, DomainModel, Generalization, IntegerType, Multiplicity, Property,
+    StringType,
 )
 
 MANY = "*"
 
 
-def _class(name):
-    return Class(name, attributes={Property("name", StringType)})
+def _class(name, *numbers):
+    return Class(name, attributes={Property("name", StringType), *(Property(number, IntegerType) for number in numbers)})
 
 
 def _link(name, near, far):
@@ -129,6 +130,36 @@ def test_a_record_that_is_its_own_optional_parent_is_deleted(answers, least_chil
         model, _add("category"), _change("category", 1, parent=1), ("DELETE", "/category/1/", None), _all("category"))
 
     assert (own_parent[0], deleted[0], after[1]) == (200, 200, [])
+
+
+@pytest.mark.parametrize("least, delete", [
+    (0, ("DELETE", "/category/bulk/", [1, 2])), (1, ("DELETE", "/category/bulk/", [1, 2])),
+    (0, ("DELETE", "/category/1/", None))], ids=["optional, both", "required, both", "optional, one of them"])
+def test_two_records_that_are_each_others_parent_are_deleted(answers, least, delete):
+    *_, deleted, after = answers(
+        _category(least=least), _add("category"), _add("category", parent=1), _change("category", 1, parent=2),
+        delete, _all("category"))
+
+    assert deleted[0] == 200
+    assert _parents(after) == ({} if delete[2] else {2: None})
+
+
+@pytest.mark.parametrize("least_contacts", [0, 1])
+def test_an_employee_whose_required_contact_is_a_person_is_deleted(answers, least_contacts):
+    """An employee is a person too. The delete emptied the contact first, which the database refuses."""
+    person, employee = _class("Person"), Class("Employee")
+    model = _model([person, employee], [_link(
+        "contacts", ("contact_of", employee, least_contacts, MANY), ("contact", person, 1, 1))],
+        [Generalization(general=person, specific=employee)])
+
+    *_, single, bulk, own_contact, own_deleted, contact, after = answers(
+        model, _add("person"), *[_add("employee", contact=1)] * 4, ("DELETE", "/employee/3/", None),
+        ("DELETE", "/employee/bulk/", [4]), _change("employee", 5, contact=5), ("DELETE", "/employee/5/", None),
+        ("DELETE", "/person/1/", None), _all("employee"))
+
+    assert (single[0], bulk[0], own_contact[0], own_deleted[0]) == (200, 200, 200, 200)
+    assert contact == [409, "Cannot delete Person 1: Employee 2 requires at least 1 contact"]
+    assert [row["id"] for row in after[1]] == [2]
 
 
 def _mentors():
@@ -267,6 +298,73 @@ def test_a_player_who_is_not_the_last_one_leaves_or_moves(answers):
 
     assert (moved[0], left[0], unchanged[0]) == (200, 200, 200)
     assert [row["team_id"] for row in after[1]] == [2, None, 1]
+
+
+def _guests(most_bookings=1):
+    """The guests of a booking are not in its API: its number of guests has the name."""
+    booking, guest = _class("Booking", "guests"), _class("Guest")
+    return _model([booking, guest], [_link(
+        "stay", ("booking", booking, 0, most_bookings), ("guests", guest, 1, MANY, False))])
+
+
+@pytest.mark.parametrize("most_bookings, at", [(1, lambda key: key), (MANY, lambda key: [key])],
+                         ids=["one booking", "many bookings"])
+def test_a_link_is_kept_whose_other_end_has_the_name_of_an_attribute(answers, most_bookings, at):
+    """Every guest who moved to another booking was answered with 500: the number of guests was read as their list."""
+    booking = ("POST", "/booking/", {"name": "x", "guests": 2})
+    *_, moved, last_moves, last_deleted, last_in_bulk, deleted = answers(
+        _guests(most_bookings), booking, booking, _add("guest", booking=at(1)), _add("guest", booking=at(1)),
+        _add("guest", booking=at(2)), _change("guest", 1, booking=at(2)), _change("guest", 2, booking=at(2)),
+        ("DELETE", "/guest/2/", None), ("DELETE", "/guest/bulk/", [1, 2]), ("DELETE", "/guest/1/", None))
+
+    needed = "Booking 1 requires at least 1 guests"
+    assert (moved[0], deleted[0]) == (200, 200)
+    assert last_moves == [409, needed]
+    assert last_deleted == last_in_bulk == [409, f"Cannot delete Guest 2: {needed}"]
+
+
+def test_a_guest_leaves_a_booking_whose_number_of_guests_has_the_name_of_their_list(answers):
+    booking = ("POST", "/booking/", {"name": "x", "guests": 2})
+    *_, left, last = answers(
+        _guests(MANY), booking, _add("guest", booking=[1]), _add("guest", booking=[1]),
+        ("DELETE", "/guest/1/booking/1/", None), ("DELETE", "/guest/2/booking/1/", None))
+
+    assert left[0] == 200
+    assert last == [409, "Booking 1 requires at least 1 guests"]
+
+
+def test_a_library_takes_books_that_have_a_number_called_library(answers):
+    """The other way round: the list can be navigated, the way back has the name of an attribute."""
+    library, book = _class("Library"), _class("Book", "library")
+    model = _model([library, book], [_link("shelf", ("library", library, 0, 1, False), ("books", book, 1, MANY))])
+    *_, created, taken, last_taken, last_in_new, last_deleted, after = answers(
+        model, *[("POST", "/book/", {"name": "x", "library": 7})] * 3, _add("library", books=[1, 2]),
+        _add("library", books=[3]), _change("library", 2, books=[2, 3]), _change("library", 2, books=[1, 2, 3]),
+        _add("library", books=[1]), ("DELETE", "/book/1/", None), ("GET", "/library/2/", None))
+
+    needed = "Library 1 requires at least 1 books"
+    assert (created[0], taken[0]) == (200, 200)
+    assert last_taken == last_in_new == [409, needed]
+    assert last_deleted == [409, f"Cannot delete Book 1: {needed}"]
+    assert after[1]["books_ids"] == [2, 3]
+
+
+def test_a_class_between_two_others_moves_where_an_attribute_has_the_name_of_its_list(answers):
+    student, course, teacher = _class("Student"), _class("Course"), _class("Teacher", "grades")
+    enrolls = _link("enrolls", ("students", student, 0, MANY), ("courses", course, 0, MANY))
+    enrollment = AssociationClass("Enrollment", attributes=set(), association=enrolls)
+    model = _model([student, course, teacher, enrollment], [
+        enrolls, _link("teaches", ("grades", enrollment, 1, MANY, False), ("teacher", teacher, 1, 1))])
+    teacher_ = ("POST", "/teacher/", {"name": "x", "grades": 3})
+
+    *sent, moved, last = answers(
+        model, teacher_, teacher_, _add("student"), _add("course"), _add("course"),
+        *(("POST", "/enrollment/", {"students": 1, "courses": course, "teacher": 1}) for course in (1, 2)),
+        *(("PUT", f"/enrollment/{course}/1/", {"students": 1, "courses": course, "teacher": 2}) for course in (1, 2)))
+
+    assert [status for status, _ in sent] == [200] * 7, sent
+    assert moved[0] == 200
+    assert last == [409, "Teacher 1 requires at least 1 grades"]
 
 
 def _friends(near):

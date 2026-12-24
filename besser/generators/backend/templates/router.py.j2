@@ -32,17 +32,15 @@
     - a lower-bound guard: the other record needs at least near.min records of this class. A composite whole has
       none, since the ORM deletes its parts with it.
     - the parts of a composite whole, whose own guards count.
-    Whatever way the association can be navigated: the record at the far end loses its link all the same. Without a
-    relationship to read (end_hidden_by_attribute) the foreign key is left to refuse the delete. #}
+    Whatever way the association can be navigated: the record at the far end loses its link all the same. #}
 {%- macro add_delete_guards(ns, near, far, association) -%}
 {%- set link_class = assoc_by_association.get(association.name) -%}
-{%- set hidden = not link_class and (end_hidden_by_attribute(far, class) or end_hidden_by_attribute(near, far.type)) -%}
 {%- if near.is_composite and near.multiplicity.max <= 1 and not link_class -%}
-{%- if far.type.name not in assoc_classes and not hidden -%}
+{%- if far.type.name not in assoc_classes -%}
 {%- do ns.parts.append((far.type.name, far.name)) -%}
 {%- endif -%}
-{%- elif near.multiplicity.min > 0 and not hidden -%}
-{%- do ns.lower_bound_guards.append((far.type.name, near.name, far.name, near.multiplicity.min, near.multiplicity.max, far.multiplicity.max, link_class)) -%}
+{%- elif near.multiplicity.min > 0 -%}
+{%- do ns.lower_bound_guards.append((far.type.name, near.name, far.name, near.multiplicity.min, near.type.name, association.name, link_class)) -%}
 {%- endif -%}
 {%- endmacro -%}
 {#- An update that leaves a required link out keeps it, one with null would empty it. `linked`: whether the record
@@ -51,11 +49,16 @@
 if '{{ end_name }}' in {{ class.name | lower }}_data.model_fields_set and {{ class.name | lower }}_data.{{ end_name }} is None and {{ linked }}:
         raise HTTPException(status_code=409, detail="{{ class.name }} " + {% for key in keys or [class.name | lower ~ '_id'] %}str({{ key }}) + {% if not loop.last %}", " + {% endif %}{% endfor %}" requires a {{ end_name | model_name }}: reassign it instead of removing it")
 {%- endmacro %}
-{#- `records` leave the `one` at their `end`, whose `links` may need them. In a block of a route #}
-{% macro refuse_if_short(records, one, end, links, least) -%}
-short = left_short({{ records }}, '{{ end }}', '{{ links }}', {{ least }})
+{#- `records` leave the `one` their foreign key `key` names, whose `links` may need them. In a block of a route #}
+{% macro refuse_if_short(records, one, key, links, least) -%}
+short = left_short(database, {{ key }}, {{ records }}, {{ least }})
         if short is not None:
-            raise HTTPException(status_code=409, detail="{{ one }} " + str(short.{{ one | pk }}) + " requires at least {{ least }} {{ links | model_name }}")
+            raise HTTPException(status_code=409, detail="{{ one }} " + str(short) + " requires at least {{ least }} {{ links | model_name }}")
+{%- endmacro %}
+{#- Whether the record with the key `value` at the other end of a many-to-many needs the link to this one. Counted in
+    the table: an attribute of that record can have the name of its list #}
+{% macro needs_link(x, value) -%}
+database.query({{x[4]}}).filter({{x[4]}}.c["{{x[3]}}"] == {{ value }}).count() - 1 < {{x[7]}}
 {%- endmacro %}
 {#- For a list, null asks for no link, as an empty list does: refused where that is #}
 {% macro null_as_empty(end_name) -%}
@@ -934,7 +937,7 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
                 raise HTTPException(status_code=400, detail=f"{{x[0]}} with id {% raw %}{{% endraw %}related_{{x[0] | lower}}_id{% raw %}}{% endraw %} not found")
             {{x[2]}}_to_attach.append({{ related_var }})
         {% if x[5] > 0 %}
-        {{ refuse_if_short(x[2] ~ '_to_attach', x[6], x[1], x[2], x[5]) }}
+        {{ refuse_if_short(x[2] ~ '_to_attach', x[6], x[0] ~ '.' ~ x[1] ~ '_id', x[2], x[5]) }}
         {% endif %}
 
         # Update the related entities with the new foreign key
@@ -1247,11 +1250,12 @@ async def bulk_delete_{{ class.name | lower}}(ids: list[{{ bounded(pk_types.get(
             not_found.append(item_id)
 
     # Records deleted together do not block each other. One that has to stay keeps them all.
-    deleting = deleted_with(found.values())
+    deleting = taken_along(found.values())
     for item_id, db_{{ class.name | lower}} in found.items():
-        conflict = {{ class.name | lower}}_delete_conflict(db_{{ class.name | lower}}, deleting)
+        conflict = {{ class.name | lower}}_delete_conflict(database, db_{{ class.name | lower}}, deleting)
         if conflict:
             raise HTTPException(status_code=409, detail="Cannot delete {{ class.name }} " + str(item_id) + ": " + conflict)
+    open_circles(database, deleting)
     for db_{{ class.name | lower}} in found.values():
         database.delete(db_{{ class.name | lower}})
     database.commit()
@@ -1301,7 +1305,7 @@ async def update_{{ class.name | lower }}({{ path_argument(ac_ends[0].name ~ '_i
     {% for x in ns.end_name_one if fkeys.get(x[3]) == [class.name, x[2]] %}
     {% if x[5] %}
     if {{ class.name | lower }}_data.{{x[2]}} {% if x[3] not in deferred_fks %}!= db_{{ class.name | lower }}.{{x[2]}}_id{% else %}not in (None, db_{{ class.name | lower }}.{{x[2]}}_id){% endif %}:
-        {{ refuse_if_short('[db_' ~ class.name | lower ~ ']', x[0], x[2], x[4], x[5]) }}
+        {{ refuse_if_short('[db_' ~ class.name | lower ~ ']', x[0], fkeys[x[3]][0] ~ '.' ~ x[2] ~ '_id', x[4], x[5]) }}
     {% endif %}
     if {{ class.name | lower}}_data.{{x[2]}} is not None and not database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }} == {{ class.name | lower}}_data.{{x[2]}}).first():
         raise HTTPException(status_code=400, detail="{{x[0]}} not found")
@@ -1351,7 +1355,7 @@ async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lo
     {% if has_fk %}
     {% if x[5] %}
     if {{ class.name | lower }}_data.{{x[2]}} {% if x[1] == 0 %}!= db_{{ class.name | lower }}.{{x[2]}}_id{% else %}not in (None, db_{{ class.name | lower }}.{{x[2]}}_id){% endif %}:
-        {{ refuse_if_short('[db_' ~ class.name | lower ~ ']', x[0], x[2], x[4], x[5]) }}
+        {{ refuse_if_short('[db_' ~ class.name | lower ~ ']', x[0], fkeys[x[3]][0] ~ '.' ~ x[2] ~ '_id', x[4], x[5]) }}
     {% endif %}
     if {{ class.name | lower}}_data.{{x[2]}} is not None:
         related_{{x[2]}} = database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }} == {{ class.name | lower}}_data.{{x[2]}}).first()
@@ -1371,7 +1375,7 @@ async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lo
     {% for x in ns.one_to_many if x[4] %}
     {% if x[5] > 0 %}
     if {{ class.name | lower }}_data.{{x[1]}} {% if x[3] == 0 %}!= db_{{ class.name | lower }}.{{x[1]}}_id{% else %}not in (None, db_{{ class.name | lower }}.{{x[1]}}_id){% endif %}:
-        {{ refuse_if_short('[db_' ~ class.name | lower ~ ']', x[0], x[1], x[2], x[5]) }}
+        {{ refuse_if_short('[db_' ~ class.name | lower ~ ']', x[0], x[0] ~ '.' ~ x[1] ~ '_id', x[2], x[5]) }}
     {% endif %}
     if {{ class.name | lower}}_data.{{x[1]}} is not None:
         if not database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }} == {{ class.name | lower}}_data.{{x[1]}}).first():
@@ -1424,7 +1428,7 @@ async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lo
                 raise HTTPException(status_code=400, detail="{{x[0]}} with id " + str(related_{{x[0] | lower}}_id) + " not found")
             attached_{{x[2]}}.append({{ related_var }})
         {% if x[5] > 0 %}
-        {{ refuse_if_short('attached_' ~ x[2], x[6], x[1], x[2], x[5]) }}
+        {{ refuse_if_short('attached_' ~ x[2], x[6], x[0] ~ '.' ~ x[1] ~ '_id', x[2], x[5]) }}
         {% endif %}
         if {{x[2]}}_to_attach:
             database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }}.in_({{x[2]}}_to_attach)).update(
@@ -1529,8 +1533,7 @@ async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lo
         {{ mn_var[x[3]] }}s_to_remove = set(existing_{{ mn_var[x[3]] }}_ids) - set({{ class.name | lower }}_data.{{x[3]}})
         for {{ mn_var[x[3]] }}_id in {{ mn_var[x[3]] }}s_to_remove:
             {% if x[7] > 0 %}
-            related_{{ mn_name[x[3]] }} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{ mn_var[x[3]] }}_id).first()
-            if related_{{ mn_name[x[3]] }} is not None and len(related_{{ mn_name[x[3]] }}.{{x[2]}}) - 1 < {{x[7]}}:
+            if {{ needs_link(x, mn_var[x[3]] ~ '_id') }}:
                 raise HTTPException(status_code=409, detail="{{x[1]}} " + str({{ mn_var[x[3]] }}_id) + " requires at least {{x[7]}} {{ x[2] | model_name }}")
             {% endif %}
             association = {{x[4]}}.delete().where(
@@ -1586,16 +1589,14 @@ async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lo
 
 
 {% if not is_assoc_class %}
-def {{ class.name | lower}}_delete_conflict(db_{{ class.name | lower}}, deleting=None, wholes=()):
+def {{ class.name | lower}}_delete_conflict(database, db_{{ class.name | lower}}, deleting, wholes=()):
     """Why this {{ class.name }} cannot be deleted (None when it can): a related record
     would be left without a link it requires. Covers the parts deleted with it;
     ``deleting`` holds every record of the delete, since none of them can block it,
     and ``wholes`` the records on the way down to this part."""
-    if deleting is None:
-        deleting = deleted_with([db_{{ class.name | lower}}])
     {# The ORM cannot express a lower bound on the many side, so it is enforced here,
        like the "At least N required" check of the create endpoint.
-       g = (other class, this end name, other end name, min, this max, other max, association class or None) #}
+       g = (other class, this end name, other end name, min, class at this end, association, association class or None) #}
     {% for g in ns.lower_bound_guards %}
     {% if g[6] %}
     for link in list(db_{{ class.name | lower}}.{{ g[6] | link_rows(g[1]) }}):
@@ -1603,15 +1604,19 @@ def {{ class.name | lower}}_delete_conflict(db_{{ class.name | lower}}, deleting
         if related is not None and related not in deleting and sum(other not in deleting for other in related.{{ g[6] | link_rows(g[2]) }}) < {{ g[3] }}:
             return "{{ g[0] }} " + str(getattr(related, '{{ g[0] | pk }}')) + " requires at least {{ g[3] }} {{ g[1] | model_name }}"
     {% else %}
-    {# The relationship attribute is a collection or a scalar depending on the
-       mapped multiplicity; handle both rather than depend on the ORM's choice #}
-    related_{{ g[2] }} = db_{{ class.name | lower}}.{{ g[2] }}
-    for related in (list(related_{{ g[2] }}) if isinstance(related_{{ g[2] }}, list) else [item for item in [related_{{ g[2] }}] if item is not None]):
-        {% if g[4] > 1 %}
-        remaining = sum(other not in deleting for other in related.{{ g[1] }})
-        {% else %}
+    {# Found by their keys: an attribute can have the name of an end, which then has no relationship #}
+    {% if fkeys.get(g[5]) == [g[4], g[2]] %}
+    for related in database.query({{ g[0] }}).filter({{ g[0] }}.{{ g[0] | pk }} == db_{{ class.name | lower}}.{{ g[2] }}_id):
+        remaining = other_holders(database, {{ g[4] }}.{{ g[2] }}_id, related.{{ g[0] | pk }}, deleting)
+    {% elif fkeys.get(g[5]) == [g[0], g[1]] %}
+    for related in database.query({{ g[0] }}).filter({{ g[0] }}.{{ g[1] }}_id == db_{{ class.name | lower}}.{{ g[4] | pk }}):
         remaining = 0
-        {% endif %}
+    {% else %}
+    {% set table = g[5] | table_variable %}
+    deleted_keys = {record.{{ g[4] | pk }} for record in deleting if isinstance(record, {{ g[4] }})}
+    for related in database.query({{ g[0] }}).join({{ table }}, {{ table }}.c["{{ g[2] }}"] == {{ g[0] }}.{{ g[0] | pk }}).filter({{ table }}.c["{{ g[1] }}"] == db_{{ class.name | lower}}.{{ g[4] | pk }}):
+        remaining = sum(key not in deleted_keys for key, in database.query({{ table }}.c["{{ g[1] }}"]).filter({{ table }}.c["{{ g[2] }}"] == related.{{ g[0] | pk }}))
+    {% endif %}
         if related not in deleting and remaining < {{ g[3] }}:
             return "{{ g[0] }} " + str(getattr(related, '{{ g[0] | pk }}')) + " requires at least {{ g[3] }} {{ g[1] | model_name }}"
     {% endif %}
@@ -1626,7 +1631,7 @@ def {{ class.name | lower}}_delete_conflict(db_{{ class.name | lower}}, deleting
     from routers.{{ part[0] | router_module }} import {{ part[0] | lower }}_delete_conflict
     parts_{{ part[1] }} = db_{{ class.name | lower}}.{{ part[1] }}
     for part in (list(parts_{{ part[1] }}) if isinstance(parts_{{ part[1] }}, list) else [item for item in [parts_{{ part[1] }}] if item is not None]):
-        conflict = {{ part[0] | lower }}_delete_conflict(part, deleting, wholes + (db_{{ class.name | lower}},))
+        conflict = {{ part[0] | lower }}_delete_conflict(database, part, deleting, wholes + (db_{{ class.name | lower}},))
         if conflict:
             return "{{ part[0] }} " + str(getattr(part, '{{ part[0] | pk }}')) + " would be deleted with it, and " + conflict
     {% endfor %}
@@ -1672,7 +1677,8 @@ async def delete_{{ class.name | lower}}({{ own_argument }}{{ kind_argument }}, 
     db_{{ class.name | lower}} = {{ own_record(own_id) }}
     if db_{{ class.name | lower}} is None:
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
-    conflict = {{ class.name | lower}}_delete_conflict(db_{{ class.name | lower}})
+    deleting = taken_along([db_{{ class.name | lower}}])
+    conflict = {{ class.name | lower}}_delete_conflict(database, db_{{ class.name | lower}}, deleting)
     if conflict:
         raise HTTPException(status_code=409, detail="Cannot delete {{ class.name }} " + str({{ class.name | lower}}_id) + ": " + conflict)
     # Snapshot the columns before deleting: cascading the association-class
@@ -1685,6 +1691,7 @@ async def delete_{{ class.name | lower}}({{ own_argument }}{{ kind_argument }}, 
     {% if kind %}
     deleted_{{ class.name | lower}}["{{ kind }}"] = record_type(db_{{ class.name | lower}}, "{{ kind }}")
     {% endif %}
+    open_circles(database, deleting)
     database.delete(db_{{ class.name | lower}})
     database.commit()
     return deleted_{{ class.name | lower}}
@@ -1749,8 +1756,7 @@ async def remove_{{x[3]}}_from_{{ class.name | lower}}({{ own_argument }}, {{ re
         raise HTTPException(status_code=409, detail="{{ class.name }} " + str({{ class.name | lower}}_id) + " requires at least {{x[5]}} {{ x[3] | model_name }}")
     {% endif %}
     {% if x[7] > 0 %}
-    related_{{ mn_name[x[3]] }} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{ related_param_name }}).first()
-    if related_{{ mn_name[x[3]] }} is not None and len(related_{{ mn_name[x[3]] }}.{{x[2]}}) - 1 < {{x[7]}}:
+    if {{ needs_link(x, related_param_name) }}:
         raise HTTPException(status_code=409, detail="{{x[1]}} " + str({{ related_param_name }}) + " requires at least {{x[7]}} {{ x[2] | model_name }}")
     {% endif %}
 

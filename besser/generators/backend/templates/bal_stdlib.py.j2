@@ -67,8 +67,11 @@ async def BAL_reduce(sequence:list, reduce_fn, aggregator) -> any:
 # association class (Trip.seats -> Reservation rows, etc.). Non-underscore
 # names so `from bal_stdlib import *` re-exports them.
 from enum import Enum as _Enum
+from graphlib import CycleError as _CycleError, TopologicalSorter as _TopologicalSorter
 
 from sqlalchemy import inspect as _inspect
+from sqlalchemy.orm import MANYTOONE as _MANYTOONE
+from sqlalchemy.orm.attributes import set_committed_value as _set_committed_value
 
 _UNSET = object()
 
@@ -127,18 +130,69 @@ def rows_by_key(query, key, keys):
     return rows
 
 
-def deleted_with(records):
+def taken_along(records):
     """``records`` and all that a delete of them takes along: their parts and their links."""
     states = [_inspect(record) for record in records]
     return set(records).union(
         item[0] for state in states for item in state.mapper.cascade_iterator("delete", state))
 
 
-def left_short(records, end, links, least):
-    """The first record at the ``end`` of ``records`` that needs ``least`` ``links`` and has fewer without them."""
-    for owner in dict.fromkeys(getattr(record, end) for record in records):
-        if owner is not None and sum(link not in records for link in getattr(owner, links)) < least:
-            return owner
+def _both_ways(link):
+    """The relationship ``link`` and, if the class it names has one, the relationship back."""
+    return [link] + ([link.mapper.relationships[link.back_populates]] if link.back_populates else [])
+
+
+def open_circles(database, records):
+    """Empties a link in each circle among ``records``, all deleted together, where every row would wait for the next
+    one to go first: a category that is its own parent, two that are each other's.
+
+    A statement does it, since a ``before_update`` rule is for the records that stay.
+    """
+    classes = {type(record) for record in records}
+    links = [(record, link) for record in records for link in _inspect(record).mapper.relationships
+             # SQLAlchemy empties a post_update link itself
+             if link.direction is _MANYTOONE and not link.post_update
+             and any(issubclass(cls, link.mapper.class_) for cls in classes) and getattr(record, link.key) in records]
+    while True:
+        waits_for = {}
+        for record, link in links:
+            waits_for.setdefault(record, set()).add(getattr(record, link.key))
+        try:
+            return _TopologicalSorter(waits_for).prepare()
+        except _CycleError as error:
+            circle = set(zip(error.args[1][1:], error.args[1]))
+        # Not a link that deletes a part with its whole, and one with an optional column if there is one: the rows of
+        # a circle without are in the tables of a class and its parent class, which are emptied one after the other.
+        record, link = min(
+            (found for found in links if (found[0], getattr(found[0], found[1].key)) in circle
+             and not any(way.cascade.delete for way in _both_ways(found[1]))),
+            key=lambda found: not all(column.nullable for column in found[1].local_columns))
+        links.remove((record, link))
+        for column in link.local_columns:
+            if column.nullable:
+                database.execute(column.table.update().values({column: None}).where(*(
+                    key == getattr(record, link.parent.get_property_by_column(key).key)
+                    for key in column.table.primary_key)))
+        named = getattr(record, link.key)
+        for back in _both_ways(link)[1:]:
+            _set_committed_value(named, back.key, [other for other in getattr(named, back.key) if other is not record]
+                                 if back.uselist else None)
+        _set_committed_value(record, link.key, None)
+
+
+def other_holders(database, key, value, without):
+    """How many records have ``value`` in the foreign key ``key`` (``Book.library_id``), those in ``without`` aside.
+
+    Not read from the library: an attribute of it can have the name of the list."""
+    return database.query(key.class_).filter(key == value).count() - sum(
+        isinstance(record, key.class_) and getattr(record, key.key) == value for record in without)
+
+
+def left_short(database, key, records, least):
+    """The first value that ``records`` have in the foreign key ``key`` and fewer than ``least`` others have too."""
+    for value in dict.fromkeys(getattr(record, key.key) for record in records):
+        if value is not None and other_holders(database, key, value, records) < least:
+            return value
     return None
 
 

@@ -12,7 +12,8 @@
 {% endfor %}
 {% endmacro %}
 
-{% macro accessor(name) %}{{ name[0]|upper ~ name[1:] }}{% endmacro %}
+{# What follows get and set: the name in the model, also of a field that is written with an underscore. #}
+{% macro accessor(name) %}{% set name = model_names.get(name, name) %}{{ name[0]|upper ~ name[1:] }}{% endmacro %}
 
 {% macro accessors(class_obj) %}
 {% set links = class_links(class_obj) %}

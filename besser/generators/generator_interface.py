@@ -48,6 +48,9 @@ def require_valid_identifiers(model: DomainModel) -> None:
         InvalidIdentifierError: With every offending name, one per line.
     """
     errors = model.invalid_identifier_names()
+    if "/" in (model.name or ""):
+        errors.append(f"The model's name {model.name!r} holds a slash: generators name files after it, "
+                      "which it would put in another folder. Remove that character.")
     if errors:
         raise InvalidIdentifierError("Cannot generate code from this model:\n" + "\n".join(errors))
 

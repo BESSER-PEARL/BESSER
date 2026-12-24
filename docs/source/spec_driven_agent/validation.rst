@@ -414,18 +414,26 @@ stands before the start).
 
 A refusal is a warning only when it cannot come from the values the check used:
 
-- a 5xx, unless it is a 502, 503 or 504, or the backend printed a duplicate, a
-  service it could not reach or an API key it does not have;
-- a 404 or 405 that says there is no such route, and a 415;
-- a 400 or 422 that says a field is missing or has another type. Not when the page
-  can still supply that field: through a control the check does not use (a picker,
-  a suggestion, a field or a record to choose outside the form), in a part of the form that is not on the
-  screen yet, or from the signed-in user.
+- a 500 whose traceback names an error of the backend's own code: a name, an
+  attribute, an argument or a key of the request that does not exist, a database
+  column that does not exist, or a required column the form does not have. Not when
+  the error quotes a value of the form or is about a record that was not found
+  (``None``). Without a traceback only an answer that names such a column counts;
+- a 404 that says there is no such route when the backend declares none for that
+  path, a 405 and a 415;
+- FastAPI's own list of errors (400 or 422) when it says a field is missing or has
+  another type. Not when the request has ``null`` or nothing where the page could not
+  read a number or a date, or when the page can still supply the missing field:
+  through a control the check does not use (a picker, a suggestion, something the form
+  names without a field for it, a field or a record to choose outside the form), in a
+  part of the form that is not on the screen yet, or from the signed-in user.
 
 A saved record that shows only after a reload is a warning only when everything the
 page showed outside its forms and buttons before the save is still there, no
-request is still running, and the page set no timer above 2.5 seconds that can be
-what refreshes it.
+request is still running, no new button came with the save (``Saved. [Done]``), and
+the page set no timer above 2.5 seconds before it that can be what refreshes it. A
+timer of up to 30 seconds that the save itself set is waited for, as long as the
+12 seconds of the tab allow.
 
 One ``not checked:`` note per frontend says that create forms were left out. It
 is given for:
@@ -444,13 +452,17 @@ is given for:
   cannot be traced back to the click;
 - a form with some requests accepted and others refused, or a refused one with a
   field the check cannot fill (a file, a read-only date, a select with no option,
-  a custom picker);
-- a refusal that can come from the values, as listed above: a duplicate (409), a rule
-  only the backend checks, a login (401, 403), and any form tried after the backend
+  a custom picker, a canvas or a frame, a text that asks for a format such as
+  ``DD/MM/YYYY``);
+- a refusal that can come from the values, or that the backend gives in its own words
+  (``At least one item is required``): a duplicate (409), a rule only the backend
+  checks, a login (401, 403), any other 5xx, and any form tried after the backend
   stopped;
+- a form that was refused on the first try and whose second try could not be judged;
 - a saved record that shows only after a reload while the page is on another view, can
-  refresh itself later, or has a WebSocket that is not connected: one the web app's
-  server would have to forward, or one of another service, is not reached here;
+  refresh itself later, waits for a message to be closed, or has a WebSocket that is
+  not connected: one the web app's server would have to forward, or one of another
+  service, is not reached here;
 - the same form on a further row or card;
 - a page with such a form or button that did not go quiet, forms beyond the limits
   above, and forms whose turn did not come.

@@ -164,7 +164,8 @@ in the database first (``ALTER USER postgres PASSWORD '...'``).
 A containerized project of version 9.0.3 or earlier needs three more steps:
 
 - Run ``docker-compose up --build`` once: the image built before has neither ``gunicorn`` nor ``whitenoise``.
-- Put the ``SECRET_KEY`` of ``settings.py`` in ``DJANGO_SECRET_KEY`` to keep the users signed in.
+- Put the ``SECRET_KEY`` of ``settings.py`` in ``DJANGO_SECRET_KEY``, in single quotes because it can contain ``$``, to
+  keep the users signed in.
 - Change the password of the account ``admin``, which was ``admin``. ``DJANGO_SUPERUSER_PASSWORD`` does not change an
   account that exists: ``docker-compose exec web python manage.py changepassword admin``.
 

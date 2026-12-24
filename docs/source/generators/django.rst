@@ -161,6 +161,13 @@ A containerized project that has a database already keeps the password that data
 reads ``POSTGRES_PASSWORD`` only when it creates the database. Start with the old password in the variable, or change it
 in the database first (``ALTER USER postgres PASSWORD '...'``).
 
+A containerized project of version 9.0.3 or earlier needs three more steps:
+
+- Run ``docker-compose up --build`` once: the image built before has neither ``gunicorn`` nor ``whitenoise``.
+- Put the ``SECRET_KEY`` of ``settings.py`` in ``DJANGO_SECRET_KEY`` to keep the users signed in.
+- Change the password of the account ``admin``, which was ``admin``. ``DJANGO_SUPERUSER_PASSWORD`` does not change an
+  account that exists: ``docker-compose exec web python manage.py changepassword admin``.
+
 In a project of version 9.0.3 or earlier whose ``DEBUG`` or ``ALLOWED_HOSTS`` line you edited, ``settings.py`` gets a
 conflict at the next regeneration, and the project does not start until you resolve it. Take the generated side and put
 your values in ``DJANGO_DEBUG`` and ``DJANGO_ALLOWED_HOSTS``. With your side alone, ``DJANGO_SECRET_KEY`` is not read.

@@ -65,3 +65,15 @@ def test_validate_final_state_with_transitions():
         # This should not work
         sm1.validate(raise_exception=True)
     assert "Final state 'state2' in state machine 'sm1' has outgoing transitions, which is not allowed." in str(excinfo.value)
+
+
+def test_automatic_transition():
+    sm1 = StateMachine('sm1')
+    state1 = sm1.new_state('state1', initial=True)
+    state2 = sm1.new_state('state2')
+    state1.go_to(state2)
+    assert state1.transitions[0].is_auto() and state1.transitions[0].dest is state2
+    with pytest.raises(ValueError) as excinfo:
+        # This should not work
+        state1.when_event(Event('e1')).go_to(state2)
+    assert "cannot contain an auto transition with other transitions" in str(excinfo.value)

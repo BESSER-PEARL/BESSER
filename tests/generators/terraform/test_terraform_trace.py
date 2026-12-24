@@ -1,6 +1,7 @@
 """TerraformGenerator records which lines of each .tf file come from which deployment element."""
 
 import os
+import re
 
 from besser.BUML.metamodel.deployment import (
     Application, Container, Deployment, DeploymentModel, IPRange, IPRangeType, Network, Protocol, Provider,
@@ -113,3 +114,18 @@ def test_elements_without_ids_render_untraced_and_the_output_is_unchanged(tmp_pa
     assert not any("\x02" in text or "\x03" in text for text in traced_files.values())
     assert all(trace.regions == () and trace.sources == () for trace in untraced.traced_files.values())
     assert any(trace.regions for trace in traced.traced_files.values())
+
+
+def test_each_resource_has_an_address_of_its_own_and_cpu_limits_are_millicores(tmp_path):
+    """Two services were both ``default-1`` and a deployment ``default-``, which Terraform refuses; a limit of
+    2 millicores was written as 2 CPUs, beside a request in millicores."""
+    _, files = _generate(_model(tmp_path), tmp_path / "out")
+    for service in ("google", "aws"):
+        text = "\n".join(content for name, content in files.items() if f"cl_{service}" in name and name.endswith(".tf"))
+        addresses = re.findall(r'^resource "(\w+)" "([^"]+)"', text, flags=re.MULTILINE)
+        assert addresses and len(addresses) == len(set(addresses))
+        assert ("kubernetes_deployment_v1", "default-1") in addresses
+        assert {name for kind, name in addresses if kind == "kubernetes_service_v1"} == {"default-1", "default-2"}
+        assert re.search(r'limits = \{\s*cpu\s*= "2m"', text)
+        for network in re.findall(r"= google_compute_network\.([\w-]+)\.id", text):
+            assert ("google_compute_network", network) in addresses

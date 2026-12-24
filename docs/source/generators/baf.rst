@@ -57,7 +57,8 @@ The generated files land in the ``<<current_directory>>/output`` folder:
 
 - ``<AgentName>.py``: the agent script, named after the agent model — not ``agent.py``.
 - ``config.yaml``: the agent's configuration file.
-- ``readme.txt``: how to run the generated agent.
+- ``readme.txt``: how to install and start the generated agent. The install command names only the parts of BAF the
+  agent needs, and the PyArrow release that its chat page works with.
 - ``tools.py``: the agent's tool function definitions — only when the model declares tools.
 - ``skills/``: one Markdown file per skill, named after it — only when the model declares skills.
   A skill name that is not a valid identifier (``/``, ``..``) has those characters replaced by
@@ -81,6 +82,29 @@ element concerned when:
 - the generated ``<AgentName>.py`` does not parse, for example because of a syntax error in a custom code action. The
   message gives the line.
 
+The first start
+---------------
+
+The chat page opens without a question in the terminal. Streamlit, which shows it, asks for an email address the first
+time it runs on a computer; the agent sets ``STREAMLIT_SERVER_SHOW_EMAIL_PROMPT`` to ``false`` unless the variable is
+already set.
+
+An agent that calls an LLM needs the API key of its provider in ``config.yaml``, for example ``api_key`` under ``nlp``,
+``openai``. When a message needs the LLM and the key is missing or refused, the agent says so in the chat, once per
+message, next to its own replies and fallbacks:
+
+    The OpenAI API key is missing: set api_key under openai in config.yaml and restart the agent.
+
+When ``config.yaml`` has no value for the key, ``ANTHROPIC_API_KEY`` is used for Anthropic, and ``OPENAI_API_KEY`` for
+OpenAI and the other providers that BAF reaches with OpenAI's client: DeepSeek, Google, Groq, Meta, Mistral, OpenRouter,
+Qwen, Together and xAI. ``REPLICATE_API_TOKEN`` is always used first. When a key from a variable or from the parameters
+of the LLM is refused, the sentence says so.
+
+The provider's own error, which can repeat a part of the key, is left out of the chat and the log. This covers replies,
+intents, reasoning states, database questions and RAGs. It does not cover speech, and it cannot tell that Hugging Face
+refused a key, because BAF does not pass that answer on. An agent on a model of this computer (Ollama, Hugging Face
+without the API) needs no key.
+
 Intent classifier
 -----------------
 
@@ -92,6 +116,11 @@ classical classifier, ``SimpleIntentClassifierConfiguration()``, which needs PyT
 (``pip install besser-agentic-framework[torch]``). The generator then logs a warning and says so
 in the generated script and ``readme.txt``; the Docker Compose and Render deployments install
 PyTorch for it.
+
+A state with its own ``ic_config`` uses that classifier instead of the default one.
+
+The classical classifier learns from training phrases. It recognizes an intent that has none only by the name of the
+intent; the generator logs a warning with these intents and lists them in ``readme.txt``.
 
 
 A2A and authored behavior
@@ -206,7 +235,8 @@ the generator produces the vector store setup (Chroma), text splitter configurat
 and ``session.run_rag()`` calls. A data folder is created for each RAG element
 where you should place your PDF documents before running the agent. The folder
 name is the lower-cased RAG element name (e.g. ``Knowledge_Base`` becomes
-``knowledge_base/``).
+``knowledge_base/``). Without a PDF there the agent starts with an empty store; with one, each start
+empties the store and indexes the folder again.
 
 
 Reasoning States and Multi-LLM

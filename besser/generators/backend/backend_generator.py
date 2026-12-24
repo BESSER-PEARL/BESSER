@@ -9,16 +9,15 @@ from urllib.parse import quote
 from jinja2 import Environment, FileSystemLoader
 
 from besser.BUML.metamodel.structural import DomainModel
-from besser.utilities.app_name import resolve_app_name
 from besser.generators import GeneratorInterface
-from besser.generators.generated_header import README_FILE, README_MARKER, is_users_readme
+from besser.generators.generated_header import README_MARKER, find_readme
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.rest_api import RESTAPIGenerator
 from besser.generators.rest_api.rest_api_generator import BACKEND_HTTP_METHODS, supported_http_methods
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
 from besser.generators.pydantic_classes import PydanticGenerator
 from besser.generators.backend.api_contract import build_api_contract, render_api_markdown
-from besser.generators.backend.api_generator import generate_modular_api
+from besser.generators.backend.api_generator import default_api_title, generate_modular_api
 from besser.generators.backend.api_tests import (
     _ApiShape, _json_value, _Planner, _Unbuildable, generate_api_tests,
 )
@@ -50,7 +49,7 @@ class BackendGenerator(GeneratorInterface):
         port (int, optional): Port embedded in the generated ``uvicorn.run`` call. Takes precedence over the
                                 docker configuration's ``docker_port``. Defaults to None (docker config, else 8000).
         api_title (str, optional): Title of the generated FastAPI app (OpenAPI docs and ``/``). Defaults to
-                                ``"<model name> API"``.
+                                ``"<model name> API"``, with the underscores of the name as spaces.
         api_description (str, optional): Description shown in the generated API docs. Defaults to a generic
                                 description of the generated API.
         api_version (str, optional): Version of the generated API. Defaults to ``"1.0.0"``.
@@ -175,11 +174,13 @@ class BackendGenerator(GeneratorInterface):
         # The routes above as data, and as a reference for people and coding agents.
         served_model = without_repetitions(model)
         contract = build_api_contract(served_model, self.http_methods)
+        # A name is text, not markup: "_draft_" and "C#" stay as they are.
+        title = re.sub(r"([\\`*_\[\]<>#])", r"\\\1", " ".join((self.api_title or default_api_title(self.model)).split()))
         self._write_file(API_CONTRACT_FILE, json.dumps(contract, indent=2) + "\n", output_dir=backend_folder_path)
-        self._write_file(API_DOC_FILE, render_api_markdown(contract), output_dir=backend_folder_path)
+        self._write_file(API_DOC_FILE, render_api_markdown(contract, title), output_dir=backend_folder_path)
 
         if self.readme:
-            self._write_readme(served_model, docker_port, backend_folder_path)
+            self._write_readme(served_model, title, docker_port, backend_folder_path)
 
         sql_alchemy.output_dir = backend_folder_path
         sql_alchemy.generate()
@@ -204,18 +205,16 @@ class BackendGenerator(GeneratorInterface):
             else:
                 generate_docker_files(backend_folder_path, include_nn=self.has_nn_methods)
 
-    def _write_readme(self, served_model: DomainModel, port: "int | str", backend_folder_path: str) -> None:
+    def _write_readme(self, served_model: DomainModel, title: str, port: "int | str", backend_folder_path: str) -> None:
         """Write the README that tells how to run the backend and create a first record."""
-        path = os.path.join(backend_folder_path, README_FILE)
-        if is_users_readme(path):
-            logger.warning("%s was not written by BESSER and is kept as it is.", path)
+        name, is_users = find_readme(backend_folder_path)
+        if is_users:
+            logger.warning("%s was not written by BESSER and is kept as it is.", os.path.join(backend_folder_path, name))
             return
         env = Environment(loader=FileSystemLoader(os.path.join(os.path.dirname(__file__), "templates")),
                           trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
-        title = self.api_title or f"{resolve_app_name(None, self.model.name)[0]} API"
-        self._write_file(README_FILE, env.get_template("backend_readme.md.j2").render(
-            # A name is text, not markup: "_draft_" and "C#" stay as they are.
-            title=re.sub(r"([\\`*_\[\]<>#])", r"\\\1", " ".join(title.split())),
+        self._write_file(name, env.get_template("backend_readme.md.j2").render(
+            title=title,
             url=f"http://localhost:{port}",
             record=self._first_record(served_model),
             tests=self.tests,
@@ -236,12 +235,17 @@ class BackendGenerator(GeneratorInterface):
                 values = _Planner(shape).values(cls, 1)
             except _Unbuildable:
                 continue
+            values = {name: _json_value(value) for name, value in values.items()}
             route = f"/{cls.name.lower()}/"
-            body = json.dumps({name: _json_value(value) for name, value in values.items()})
+            # In a quoted argument, a command prompt, PowerShell, bash and zsh each read some characters in their own
+            # way: any but the plain ones is written as its JSON escape.
+            body = re.sub(r"""\\[\\"]|[^\w\s{}\[\]",:.+/\\-]""", lambda found: f"\\u{ord(found[0][-1]):04x}",
+                          json.dumps(values))
             return {
                 "route": route,
                 "path": quote(route),
-                "body": body.replace("'", "\\u0027"),  # it is quoted with ' in the shell
+                "json": json.dumps(values, ensure_ascii=False),
+                "body": body,
                 "can_be_read": "GET" in self.http_methods,
             }
         return None

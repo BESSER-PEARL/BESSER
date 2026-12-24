@@ -365,6 +365,8 @@ def domain_model_to_code(
 
                 method_type = PRIMITIVE_TYPE_MAPPING.get(method.type.name, safe_class_name(label(method.type))) if method.type else None
                 visibility_str = f', visibility="{method.visibility}"' if method.visibility != "public" else ""
+                if method.is_abstract:
+                    visibility_str += ", is_abstract=True"
 
                 method_code = method.code if hasattr(method, "code") and method.code else ""
 

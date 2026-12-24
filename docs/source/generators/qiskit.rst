@@ -37,6 +37,12 @@ The generator automatically maps BESSER quantum gates to their Qiskit equivalent
 * **Controlled Roots and Powers**: ``X^t`` and roots such as ``X^(1/4)`` differ from the rotation by a phase, which matters under a control. The controlled gate is therefore followed by a ``PhaseGate`` on a control wire.
 * **Arithmetic & Custom**: Complex gates like ``ArithmeticGate`` or ``CustomGate`` are currently generated as placeholders or specific library calls if supported. An addition or subtraction with as many ``input_qubits`` as target qubits uses ``DraperQFTAdder``; without them (as in the web editor, which draws one register) it is a placeholder.
 
+An operation that does nothing in the script (a placeholder, a comment) is named in a warning.
+
+Qubits and classical bits are numbered across the registers of the circuit, whatever the registers are called: with
+registers ``q`` of 2 qubits and ``anc`` of 1, qubit 2 is ``anc[0]``. An operation on a qubit or bit the circuit does
+not have raises ``ValueError``.
+
 Web Modeling Editor Support
 ---------------------------
 
@@ -76,7 +82,8 @@ The generator produces a Python file (default: ``qiskit_circuit.py``) containing
 1.  **Imports**: Necessary Qiskit modules.
 2.  **Function Definitions**: Helper functions for any ``FunctionGate`` used in the circuit.
 3.  **Circuit Construction**: Code to initialize registers and apply gates.
-4.  **Measurement**: Measurement operations if defined.
+4.  **Measurement**: The measurements of the circuit. Without one, the script draws the circuit as it is, says so, and
+    measures every qubit at the end, because only measured qubits give counts.
 5.  **Execution**: (Optional) Code to execute the circuit on the specified backend.
 
 Trace Links

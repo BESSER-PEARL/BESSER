@@ -227,3 +227,34 @@ def test_a_chat_scrolls_its_messages_not_the_page(build_app):
     assert "scrollIntoView(" not in chat
     assert "messagesRef.current?.scrollTo({ top: messagesRef.current.scrollHeight" in chat
     assert "<div ref={messagesRef} style={messagesStyle}>" in chat
+
+
+def test_a_chart_beside_a_side_menu_keeps_its_minimum_width(build_app):
+    """Limited to what the menu left of the screen, a chart had 126 of its 300 px, with nothing to swipe to."""
+    chart = {"type": "bar-chart", "attributes": {"id": "sales", "style": "min-width:300px"}}
+    page = build_app(CLASSES, {"Sales": [
+        {"tagName": "div", "attributes": {"id": "menu", "style": "position:absolute;width:240px"}},
+        {"tagName": "div", "attributes": {"id": "content", "style": "margin-left:240px;padding:24px"},
+         "components": [chart]}]}).page("Sales")
+
+    assert re.findall(r'"minWidth": "([^"]*)"', page) == ["300px"]
+
+
+@pytest.mark.parametrize("width", [390, 1366])
+def test_the_buttons_an_extension_adds_to_a_row_do_not_touch(build_app, jsx, lay_out, width):
+    app = build_app(CLASSES, PAGES)
+    table = app.file("components", "table", "TableComponent.tsx")
+    cell = jsx(table, "td", 'className="table-row-actions"')
+    inside = table[table.index(cell) + len(cell):]
+    assert re.match(r"\s*<div>\s*\{resolvedOptions\.rowActions\.map\(", inside)
+    buttons = "".join(f"<button>{label}</button>" for label in ("Archive", "Send reminder to the customer", "Copy", "Print"))
+    css = app.file("index.css") + app.file("components", "table", "TableComponent.css")
+
+    boxes = lay_out(css, f'<div class="table-scroll"><table><tbody><tr><td class="table-row-actions" '
+                         f'style="{_inline(cell)}"><div>{buttons}</div></td></tr></tbody></table></div>', """
+[...document.querySelectorAll("button")].map((e) => { const { left, right, top, bottom } = e.getBoundingClientRect(); return [left, right, top, bottom]; })
+""", width=width)
+
+    assert all(0 <= left and right <= width for left, right, _, _ in boxes)
+    for before, after in zip(boxes, boxes[1:]):
+        assert after[0] - before[1] >= 8 or after[2] - before[3] >= 8, (before, after)

@@ -1,4 +1,9 @@
 import os
+import runpy
+import sys
+from functools import partial
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from besser.BUML.metamodel.nn import (
@@ -123,6 +128,105 @@ def test_nn_sequential(tmpdir):
 
     # Check for expected lines in the file
     assert f"{nn_model.name} = Sequential([" in content, "Missing NN sequential module in the generated file."
+
+
+def run_adaptive_pooling(pooling_type, generation_type, output_dir, monkeypatch, in_keras, in_addons):
+    """Run a generated script with stand-ins for TensorFlow, and return the pooling layer it builds."""
+    def stand_in(source, *names):
+        return SimpleNamespace(**{name: partial(lambda *made, **args: (*made, args), source, name) for name in names})
+
+    adaptive = ("AdaptiveAveragePooling2D", "AdaptiveMaxPooling2D")
+    for module, content in {
+        "tensorflow": SimpleNamespace(keras=SimpleNamespace(Model=object)),
+        "keras": SimpleNamespace(layers=stand_in("keras", "Flatten", *(adaptive if in_keras else ()))),
+        "keras.models": SimpleNamespace(Sequential=list),
+        "tensorflow_addons": SimpleNamespace(layers=stand_in("addons", *adaptive)) if in_addons else None,
+    }.items():
+        monkeypatch.setitem(sys.modules, module, content)
+
+    model = NN(name="my_model")
+    model.add_layer(PoolingLayer(name="p1", pooling_type=pooling_type, dimension="2D", output_dim=[6, 6]))
+    model.add_layer(FlattenLayer(name="f1"))
+    TFGenerator(model=model, output_dir=str(output_dir), generation_type=generation_type).generate()
+    script = runpy.run_path(str(output_dir / f"tf_nn_{generation_type}.py"))
+    return script["NeuralNetwork"]().p1 if generation_type == "subclassing" else script["my_model"][0]
+
+
+@pytest.mark.parametrize("pooling_type, layer", [
+    ("adaptive_average", "AdaptiveAveragePooling2D"), ("adaptive_max", "AdaptiveMaxPooling2D")])
+@pytest.mark.parametrize("in_keras, source", [(True, "keras"), (False, "addons")])
+@pytest.mark.parametrize("generation_type", ["subclassing", "sequential"])
+def test_adaptive_pooling_is_of_keras_or_else_of_addons(
+        pooling_type, layer, in_keras, source, generation_type, tmp_path, monkeypatch):
+    """Keras has it since 3.13; ``tensorflow_addons`` has no package for Python 3.12."""
+    built = run_adaptive_pooling(pooling_type, generation_type, tmp_path, monkeypatch, in_keras, in_addons=True)
+    assert built == (source, layer, {"output_size": (6, 6)})
+
+
+@pytest.mark.parametrize("generation_type", ["subclassing", "sequential"])
+def test_adaptive_pooling_without_a_layer_says_what_to_install(generation_type, tmp_path, monkeypatch):
+    with pytest.raises(SystemExit) as stop:
+        run_adaptive_pooling("adaptive_max", generation_type, tmp_path, monkeypatch, in_keras=False, in_addons=False)
+    assert stop.value.code == (
+        "Adaptive pooling needs Keras 3.13 or later: pip install --upgrade tensorflow keras")
+
+
+@pytest.mark.parametrize("generation_type", ["subclassing", "sequential"])
+def test_only_adaptive_pooling_looks_for_its_layer(generation_type, tmp_path):
+    TFGenerator(model=nn_buml(), output_dir=str(tmp_path), generation_type=generation_type).generate()
+    code = (tmp_path / f"tf_nn_{generation_type}.py").read_text(encoding="utf-8")
+    assert "\nfrom keras import layers\n" in code
+    assert "adaptive" not in code.lower() and "tensorflow_addons" not in code
+
+
+def run_training_script(input_format, normalize, generation_type, output_dir, monkeypatch, missing):
+    """Load a generated training script with stand-ins for its packages, and without the ``missing`` ones."""
+    model = nn_buml()
+    model.train_data.input_format = input_format
+    model.train_data.image.normalize = normalize
+    for module in ("keras", "keras.models", "sklearn", "sklearn.metrics", "pandas", "PIL"):
+        monkeypatch.setitem(sys.modules, module, MagicMock())
+    monkeypatch.setitem(sys.modules, "tensorflow", SimpleNamespace(keras=SimpleNamespace(Model=object)))
+    TFGenerator(model=model, output_dir=str(output_dir), generation_type=generation_type).generate()
+    for module in missing:
+        monkeypatch.setitem(sys.modules, module, None)
+    script = output_dir / f"tf_nn_{generation_type}.py"
+    runpy.run_path(str(script))
+    return script.read_text(encoding="utf-8")
+
+
+BESSER_HELPER = "besser.generators.nn.utils_nn"
+
+
+@pytest.mark.parametrize("generation_type", ["subclassing", "sequential"])
+def test_images_that_are_not_normalized_need_no_besser(generation_type, tmp_path, monkeypatch):
+    """The CIFAR-10 example stopped at ``No module named 'besser'``."""
+    code = run_training_script("images", False, generation_type, tmp_path, monkeypatch, [BESSER_HELPER, "PIL"])
+    assert "tf.cast(image, tf.float32) / 255.0, label" in code
+    assert "compute_mean_std" not in code
+
+
+@pytest.mark.parametrize("generation_type", ["subclassing", "sequential"])
+def test_normalized_images_keep_the_mean_and_std_of_the_helper(generation_type, tmp_path, monkeypatch):
+    code = run_training_script("images", True, generation_type, tmp_path, monkeypatch, [])
+    assert 'scale, mean, std = compute_mean_std("C:/Users/dataset/cifar10/train",' in code
+    assert "num_samples=100, target_size=IMAGE_SIZE)" in code
+    assert "image = (image - mean) / std" in code
+
+
+@pytest.mark.parametrize("input_format, normalize, missing, packages", [
+    ("images", False, "sklearn.metrics", "scikit-learn"),
+    ("images", True, BESSER_HELPER, "scikit-learn besser pillow"),
+    ("images", True, "PIL", "scikit-learn besser pillow"),
+    ("csv", False, "pandas", "scikit-learn pandas"),
+])
+@pytest.mark.parametrize("generation_type", ["subclassing", "sequential"])
+def test_missing_package_says_what_to_install(
+        input_format, normalize, missing, packages, generation_type, tmp_path, monkeypatch):
+    with pytest.raises(SystemExit) as stop:
+        run_training_script(input_format, normalize, generation_type, tmp_path, monkeypatch, [missing])
+    assert stop.value.code.startswith("This script needs more packages (")
+    assert stop.value.code.endswith(f"): pip install {packages}")
 
 
 if __name__ == "__main__":

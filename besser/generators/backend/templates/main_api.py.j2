@@ -7,7 +7,7 @@ import fastapi.routing
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import {% if classes | selectattr("is_abstract") | list %}configure_mappers, {% endif %}Session
 from sqlalchemy.exc import SQLAlchemyError, IntegrityError
 from starlette.routing import compile_path
 from pydantic_classes import *
@@ -324,6 +324,12 @@ if hasattr(extensions, "setup"):
             "extensions.py: %s %s is never called: %s %s was added before it and answers the same requests. "
             "Add it in before_routers(app) instead of setup(app) to have it answer first.",
             _method, _path, _method, _answering)
+{% if classes | selectattr("is_abstract") | list %}
+
+# An abstract class without a table is mapped once its subclasses are known, those of extensions.py included:
+# until then a query for it fails.
+configure_mappers()
+{% endif %}
 
 ############################################
 # Maintaining the server

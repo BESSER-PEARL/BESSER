@@ -1,13 +1,17 @@
 """Security-boundary tests for generated artifacts and SSE-safe text."""
 
 import os
+import subprocess
+import sys
 import threading
 
 import pytest
+import yaml
 
 from besser.utilities.secret_redaction import (
     REDACTED_SECRET,
     looks_like_secret_env,
+    redact_credentials,
     redact_record_text,
     redact_text,
     scrub_secret_files,
@@ -338,3 +342,34 @@ def test_the_yaml_rule_matches_as_before_on_random_text(monkeypatch):
     monkeypatch.setattr(secret_redaction, "_YAML_ASSIGNMENT_RE", re.compile(_YAML_RULE_BEFORE))
     for text, result in zip(texts, now):
         assert result == secret_redaction._redact_yaml_lines(text), repr(text)
+
+
+def test_credential_keys_names_the_keys_and_no_value():
+    from besser.utilities.secret_redaction import credential_keys
+
+    document = {
+        "nlp": {"openai": {"api_key": "hunter2"}, "hf": {"api_key": "YOUR-API-KEY"}},
+        "platforms": [{"token": "hunter3"}], "max_tokens": 12, "nlp.groq.api_key": "hunter4",
+        "configYaml": "db:\n  password: hunter5\n",
+    }
+
+    assert credential_keys(document, yaml_fields=["configYaml"]) == [
+        "nlp.openai.api_key", "platforms.0.token", "nlp.groq.api_key", "configYaml.db.password"]
+    assert credential_keys({"configYaml": "password: hunter5\n\tbroken: ["}, ["configYaml"]) == ["configYaml.password"]
+
+
+@pytest.mark.parametrize("call", ["credential_keys(yaml.safe_load(text))", "credential_keys({'doc': text}, ['doc'])",
+                                  "redact_credentials({'doc': text}, ['doc'])[1]"])
+def test_nested_yaml_aliases_are_read_once(call):
+    """However often aliases repeat a list, it is read once and its credential is found once."""
+    lines = ["a0: &a0 [{password: Zx9Qw7Rt5Lp3}]"]
+    lines += [f"a{n}: &a{n} [{', '.join([f'*a{n - 1}'] * 9)}]" for n in range(1, 13)]
+    code = f"import yaml\nfrom besser.utilities.secret_redaction import *\ntext = {chr(10).join(lines)!r}\nprint({call})"
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=20, check=False)
+    assert run.stdout.strip() in ("['a0.0.password']", "['doc.a0.0.password']", "1"), run.stderr
+
+
+def test_a_redacted_yaml_document_keeps_an_alias_that_holds_itself():
+    redacted, count = redact_credentials({"doc": "db: &db {password: Zx9Qw7Rt5Lp3, self: *db}\n"}, ["doc"])
+    document = yaml.safe_load(redacted["doc"])
+    assert count == 1 and document["db"]["password"] == "[REDACTED]" and document["db"]["self"] is document["db"]

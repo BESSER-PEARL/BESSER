@@ -174,8 +174,7 @@ def test_the_elements_the_editor_traces_have_their_ids():
 
     deployment, _ = models["deployment"]
     assert {(type(e).__name__, e.id) for e in _own_elements(deployment)} == {
-        ("Node", "node-1"), ("Node", "node-2"), ("Artifact", "artifact-1"), ("CommunicationPath", "path-1"),
-        ("DeploymentRelation", None)}  # the relation an artifact's owner implies has no editor element
+        ("Node", "node-1"), ("Node", "node-2"), ("Artifact", "artifact-1"), ("CommunicationPath", "path-1")}
 
 
 def test_a_quantum_circuit_without_a_diagram_id_has_no_gate_ids():

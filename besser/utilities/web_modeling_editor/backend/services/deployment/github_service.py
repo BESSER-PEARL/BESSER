@@ -20,7 +20,7 @@ from urllib.parse import quote
 
 import httpx
 
-from besser.generators.agents.baf_version import BAF_VERSION
+from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
 
 from besser.utilities.provenance import readme_about
 from besser.utilities.web_modeling_editor.backend.services.deployment.render_blueprint import RENDER_DEPLOY_URL
@@ -47,6 +47,11 @@ _FILE_MODES = (_FILE_MODE, _EXECUTABLE_MODE)
 _PAGE_SIZE = 100
 _MAX_REPO_PAGES = 10
 _MAX_BRANCH_PAGES = 10
+# GitHub refuses a larger file.
+GITHUB_MAX_FILE_BYTES = 100 * 1024 * 1024
+# Text files up to this many bytes in all are sent in the one request that makes the tree;
+# any other file takes a request of its own.
+_MAX_INLINE_BYTES = 4 * 1024 * 1024
 
 
 # Caps on an unpacked archive, shared by a repo imported from GitHub and generated code
@@ -80,6 +85,14 @@ def content_hash(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
+def _as_text(content: bytes) -> Optional[str]:
+    """``content`` as text that gives the same bytes back, or None for a binary file."""
+    try:
+        return None if b"\0" in content else content.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
 def _merge_message(branch: str, commit_message: str) -> str:
     """The merge commit carries the ``BESSER-Origin`` of the change it merges, so history shows it as BESSER's."""
     message = f"Merge BESSER changes into {branch}"
@@ -91,6 +104,42 @@ def _branch_moved(exc: httpx.HTTPStatusError) -> bool:
     """True for GitHub refusing a ref update that is no longer a fast-forward (someone pushed meanwhile)."""
     return (exc.response is not None and exc.response.status_code == 422
             and exc.request.method == "PATCH" and "/git/refs/heads/" in exc.request.url.path)
+
+
+def github_error_message(error: httpx.HTTPStatusError) -> str:
+    """Pull the most user-actionable message out of a GitHub API error response.
+
+    GitHub returns a JSON body shaped like:
+        {"message": "Validation Failed",
+         "errors": [{"resource": "Repository", "field": "name",
+                     "message": "name already exists on this account"}]}
+
+    The nested ``errors[*].message`` is what the user actually needs to see;
+    fall back to the top-level ``message`` and finally to the HTTP reason.
+    """
+    response = error.response
+    if response is None:
+        return str(error)
+    try:
+        payload = response.json()
+    except ValueError:
+        return response.text or f"GitHub returned HTTP {response.status_code}"
+
+    if isinstance(payload, dict):
+        errors = payload.get("errors")
+        if isinstance(errors, list) and errors:
+            messages = [
+                item.get("message")
+                for item in errors
+                if isinstance(item, dict) and item.get("message")
+            ]
+            if messages:
+                return "; ".join(messages)
+        top_level = payload.get("message")
+        if isinstance(top_level, str) and top_level:
+            return top_level
+
+    return f"GitHub returned HTTP {response.status_code}"
 
 
 class GitHubService:
@@ -452,6 +501,7 @@ class GitHubService:
         same = await asyncio.to_thread(as_in_parent)
         tree_entries = []
         uploaded = []
+        inlined = 0
         for path, (content, executable) in local.items():
             old = parent.get(path)
             kept_mode = old["mode"] if old and old["mode"] in _FILE_MODES else None
@@ -468,11 +518,16 @@ class GitHubService:
                 unchanged = same_model_file(current and current.get("content"), content)
             if unchanged and old["mode"] == mode:
                 continue
+            uploaded.append(path)
+            text = _as_text(content)
+            if text is not None and inlined + len(content) <= _MAX_INLINE_BYTES:
+                inlined += len(content)
+                tree_entries.append({"path": path, "mode": mode, "type": "blob", "content": text})
+                continue
             blob_sha = await self.create_blob(owner=owner, repo_name=repo_name, content=content)
             if not blob_sha:
                 raise RuntimeError(f"GitHub did not return a blob SHA for {path}.")
             tree_entries.append({"path": path, "mode": mode, "type": "blob", "sha": blob_sha})
-            uploaded.append(path)
 
         deleted = []
         if not preserve_existing_files:
@@ -1011,7 +1066,7 @@ The Render blueprint runs one Python web service with Streamlit UI and websocket
 ## Local Development
 
 ```bash
-pip install besser-agentic-framework[llms]=={BAF_VERSION}
+pip install "besser-agentic-framework[llms]=={BAF_VERSION}" "{PYARROW_REQUIREMENT}"
 python <agent_name>.py
 ```
 
@@ -1131,7 +1186,7 @@ If BESSER saved you time, a [⭐ on GitHub](https://github.com/BESSER-PEARL/BESS
                 f"{self.base_url}/repos/{owner}/{repo_name}/git/trees",
                 headers=self.headers,
                 json=payload,
-                timeout=30
+                timeout=60
             )
             response.raise_for_status()
             return response.json().get("sha", "")

@@ -7,6 +7,8 @@ commented-out TODO) and the runtime blocks had no aggregation. Now
 aggregation sums it, one without a field counts the records, and a chart
 series groups the records by its label field.
 """
+import json
+
 from besser.BUML.metamodel.gui.binding import DataAggregation
 from besser.BUML.metamodel.gui.dashboard import BarChart, MetricCard
 
@@ -118,3 +120,57 @@ def test_the_aggregation_survives_export_and_reimport(build_app):
     page = (entry[0] if isinstance(entry, list) else entry)["model"]["pages"][0]
     card = page["frames"][0]["component"]["components"][0]
     assert card["attributes"]["aggregation"] in ("avg", "average")
+
+
+def test_a_chart_without_series_groups_by_its_own_binding(build_app, jsx, run_ts, ts_function, ts_modules):
+    """A chart bound to a class itself (an editor chart without series, what ``besser model add-chart`` writes)
+    drew one point per record: a bar chart counting by status had an empty tick for each."""
+    dated = {"Task": [*CLASSES["Task"], ("day", "date")]}
+    charts = [{"type": "bar-chart", "attributes": {
+        "id": f"{how}-{by}", "chart-title": "Tasks", "data-source": "cls-Task", "aggregation": how,
+        "label-field": f"attr-Task-{by}", **({"data-field": "attr-Task-hours"} if how != "count" else {})}}
+        for how, by in (("count", "status"), ("sum", "title"), ("avg", "day"))]
+    app = build_app(dated, {"Dashboard": charts})
+    page = app.page("Dashboard")
+    bindings = []
+    for chart in charts:
+        block = jsx(page, "ChartBlock", f'id="{chart["attributes"]["id"]}"')
+        assert "series=" not in block
+        start = block.index("dataBinding={") + len("dataBinding={")
+        bindings.append(json.JSONDecoder().raw_decode(block[start:])[0])
+
+    runtime = app.file("components", "runtime", "ChartBlock.tsx")
+    binding_series = runtime[runtime.index("const bindingSeries = "):runtime.index("export const ChartBlock")]
+    rows = [{"title": "b", "status": "OPEN", "hours": 1, "day": "2026-03-10"},
+            {"title": "a", "status": "OPEN", "hours": 2, "day": "2026-01-05"},
+            {"title": "b", "status": "DONE", "hours": 6, "day": "2026-01-05"}]
+    points = run_ts("\n".join([
+        ts_modules(app, "components/runtime/aggregate.ts", "components/runtime/bindingData.ts"),
+        "type ChartSeries = any;", binding_series, ts_function(runtime, "  const prepareChartDataFromSeries = ("),
+        f"const rows = {json.dumps(rows)};",
+        f"console.log(JSON.stringify({json.dumps(bindings)}.map((binding: any) =>",
+        "  prepareChartDataFromSeries(bindingSeries(binding, rows, 'Tasks'), {}))));",
+    ]))
+    assert points == [
+        [{"name": "OPEN", "value": 2}, {"name": "DONE", "value": 1}],
+        [{"name": "b", "value": 7}, {"name": "a", "value": 2}],
+        # Dates in the order of time, not of the records.
+        [{"name": "2026-01-05", "value": 4}, {"name": "2026-03-10", "value": 1}],
+    ]
+    assert run_ts("\n".join([
+        ts_modules(app, "components/runtime/aggregate.ts"), "type ChartSeries = any;", binding_series,
+        # Rows of an endpoint that are computed already are drawn as they come.
+        "console.log(JSON.stringify(bindingSeries({ endpoint: '/stats', label_field: 'region' }, [{}])));"])) == []
+
+
+def test_pie_and_radial_charts_draw_their_series(build_app):
+    """In a browser both stayed empty: the slices were read under the series' name while the rows hold
+    ``value``; the radial chart had no height, and its angles were on an axis of categories."""
+    app = build_app(CLASSES, {"Dashboard": [_chart("by-status", "count")]})
+    pie = app.file("components", "charts", "PieChartComponent.tsx")
+    assert "value: item?.[effectiveDataField] ?? item?.value," in pie
+    assert "seriesForPie\n      ? 'value'" in pie
+    assert "pieColors = [seriesForPie.color, ...defaultPalette];" in pie  # a slice each, not one color
+    radial = app.file("components", "charts", "RadialBarChartComponent.tsx")
+    assert '<ResponsiveContainer width="100%" height={320}>' in radial
+    assert "PolarAngleAxis" not in radial

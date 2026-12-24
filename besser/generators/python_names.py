@@ -255,7 +255,7 @@ def _hiding_a_type(cls: Class, key_types: Iterable[str]) -> set[str]:
     """
     found = set()
     for attribute in cls.attributes:
-        typed = [other for other in cls.attributes if other.type.name == attribute.name]
+        typed = [other for other in cls.attributes if getattr(other.type, "name", None) == attribute.name]
         others = [other for other in typed if other is not attribute]
         if any(isinstance(other.type, Enumeration) for other in typed):
             hides = others or has_schema_default(attribute)
@@ -278,7 +278,7 @@ def _breaks_its_schema_or_route(attribute: Property) -> bool:
     it, and a ``/search/`` parameter what the route uses."""
     if attribute.name == "self" or (attribute.name in _SCHEMA_NAMES and has_schema_default(attribute)):
         return True
-    if attribute.type.name not in _SEARCHABLE_TYPES:
+    if getattr(attribute.type, "name", None) not in _SEARCHABLE_TYPES:
         return False
     searched = {attribute.owner.name} | {cls.name for cls in attribute.owner.all_specializations()}
     return attribute.name in _SEARCH_VARIABLES | searched

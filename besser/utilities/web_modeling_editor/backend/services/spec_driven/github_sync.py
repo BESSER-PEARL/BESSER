@@ -27,11 +27,17 @@ from itertools import zip_longest
 from typing import Optional
 
 import httpx
-import pygit2
 
 from besser.spec_driven_agent.execution.deadline import Deadline, under_deadline
 from besser.spec_driven_agent.providers.llm_client import FREE_TIER_PROVIDER, SPONSORED_PROVIDER
-from besser.spec_driven_agent.run_recap import COMMITS_SINCE_RUN, agents_block, build_recap
+from besser.spec_driven_agent.run_recap import (
+    AGENTS_POINTER,
+    COMMITS_SINCE_RUN,
+    RECORDS_DIR,
+    build_recap,
+    migrate_agents_recap,
+    write_records,
+)
 from besser.spec_driven_agent.run_report import RECIPE_FILENAME
 from besser.spec_driven_agent.pipeline.constants import DELIVERABLES_DIR
 from besser.spec_driven_agent.state import agent_trace
@@ -60,7 +66,9 @@ from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_js
     class_buml_to_json,
 )
 from besser.utilities.web_modeling_editor.backend.services.deployment import render_blueprint, repo_model
+from besser.utilities.web_modeling_editor.backend.services.deployment.gitignore import gitignored
 from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import (
+    GITHUB_MAX_FILE_BYTES,
     MAX_ARCHIVE_MEMBERS,
     MAX_EXTRACTED_ARCHIVE_BYTES,
     content_hash,
@@ -123,7 +131,6 @@ def _scrub_secret_env_files(workdir: str) -> list[str]:
     return list(scrub_secret_files(workdir).removed_files)
 
 
-GITHUB_MAX_FILE_BYTES = 100 * 1024 * 1024
 # Files a download carries that describe the download itself.
 _DOWNLOAD_ONLY_FILES = frozenset({DELIVERY_FILE, COMMIT_MESSAGE_FILE})
 # The run's own files the push never sends; the import and the seed skip build
@@ -159,26 +166,11 @@ def _hidden_from_run(path: str, scrubbed: list[str]) -> bool:
 
 
 def _gitignored_files(workdir: str) -> set[str]:
-    """The files the tree's own ``.gitignore`` files exclude. libgit2 matches them (a throwaway
-    ``.git`` in ``workdir``, removed after); it differs from git on one form: ``!name`` in a deeper
-    ``.gitignore`` does not re-include a file a shallower one excludes by a glob (``!*.ext`` does)."""
-    git_dir = os.path.join(workdir, ".git")
-    if os.path.lexists(git_dir):  # never in a push copy: .git is not copied
-        return set()
-    ignored: set[str] = set()
-    try:
-        repo = pygit2.init_repository(workdir)
-        repo.config["core.excludesFile"] = os.devnull  # the tree's rules, not the server's own
-        for directory, dirs, names in os.walk(workdir):
-            if directory == workdir:
-                dirs[:] = [name for name in dirs if name != ".git"]
-            for name in names:
-                rel = os.path.relpath(os.path.join(directory, name), workdir).replace(os.sep, "/")
-                if repo.path_is_ignored(rel):
-                    ignored.add(rel)
-    finally:
-        shutil.rmtree(git_dir, ignore_errors=True)
-    return ignored
+    """The files the tree's own ``.gitignore`` files exclude."""
+    return gitignored(workdir, [
+        os.path.relpath(os.path.join(directory, name), workdir).replace(os.sep, "/")
+        for directory, _dirs, names in os.walk(workdir) for name in names
+    ])
 
 
 def _set_aside(workdir: str, paths: set[str]) -> dict[str, bytes]:
@@ -427,19 +419,34 @@ async def push_run_to_github(
         await _in_thread(_link_readme, workdir, owner, repo_name, target_branch, effective_export,
                          is_first_push=is_first_push, is_private=is_first_push and bool(deploy_config.is_private))
 
-        # Whoever comes back to this repo, here or in another coding tool, reads what the run left.
-        seed_sha, held_files = _run_seed(entry.temp_dir, owner, repo_name)
-        recap = build_recap(read_run_json(os.path.join(workdir, RECIPE_FILENAME)))
+        # Whoever comes back to this repo, here or in another coding tool, reads what the run left:
+        # the records in .besser/, and one fixed pointer to them in AGENTS.md.
+        seed_sha, held_files = run_seed(entry.temp_dir, owner, repo_name)
+        recipe = read_run_json(os.path.join(workdir, RECIPE_FILENAME))
+        recap = build_recap(recipe)
         if recap:
+            try:
+                write_records(workdir, recipe)
+            except OSError:
+                logger.warning("%s/%s: could not write %s/", owner, repo_name, RECORDS_DIR, exc_info=True)
+                deploy_warnings.append(f"BESSER did not write its run records to {RECORDS_DIR}/: in this "
+                                       "repository a path there is a link or not a folder.")
             holds_file = is_first_push or await _hold_repo_agents_md(
                 github, owner, repo_name, target_branch, workdir,
                 seeded=seed_sha is not None, base_sha=seed_sha or deploy_config.base_commit_sha,
             )
-            if not (holds_file and add_agents_block(workdir, agents_block(recap))):
+            if holds_file:
+                try:
+                    # A repo pushed before the records moved still has the recap section in AGENTS.md.
+                    migrate_agents_recap(workdir)
+                except OSError:
+                    logger.warning("%s/%s: could not move the AGENTS.md recap", owner, repo_name, exc_info=True)
+                    holds_file = False
+            if not (holds_file and add_agents_block(workdir, AGENTS_POINTER)):
                 logger.warning("%s/%s: could not add to AGENTS.md; the push leaves it alone", owner, repo_name)
-                deploy_warnings.append(f"BESSER did not add its recap to {AGENTS_FILENAME}: in this repository it is "
-                                       "a link or not text, it was added after this run started, or GitHub did not "
-                                       "return it.")
+                deploy_warnings.append(f"BESSER did not add its pointer to {RECORDS_DIR}/ to {AGENTS_FILENAME}: "
+                                       "in this repository it is a link or not text, it was added after this run "
+                                       "started, or GitHub did not return it.")
 
         # ---- 5d. Fold BESSER's run records in GitHub diffs ----
         # A run that did not start from this repo lacks the repo's own file, which the push would replace.
@@ -577,7 +584,7 @@ async def _hold_repo_agents_md(
     A run that did not start from this repo holds no copy of the file, or its own;
     the repo's text wins. So does a run whose archive left the file out. A link, a
     file that is not text, a file GitHub did not return or one added after the push's
-    base stays as it is: the recap is not worth a failed push or a lost file. In that
+    base stays as it is: the pointer is not worth a failed push or a lost file. In that
     last case the run's own copy goes too, or the merge would see two new files.
     """
     path = os.path.join(workdir, AGENTS_FILENAME)
@@ -663,7 +670,7 @@ def _write_deploy_files(workdir: str, owner: str, repo: str, text: str) -> list[
     return warnings
 
 
-def _run_seed(run_dir: str, owner: str, repo: str) -> tuple[Optional[str], Optional[dict[str, Optional[str]]]]:
+def run_seed(run_dir: str, owner: str, repo: str) -> tuple[Optional[str], Optional[dict[str, Optional[str]]]]:
     """The commit of ``owner/repo`` the run's files were derived from, and the files it held then.
 
     Import writes them (``GITHUB_SOURCE_FILENAME``), a push updates them, and

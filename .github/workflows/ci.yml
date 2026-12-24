@@ -19,15 +19,16 @@ jobs:
   test:
     # Agent tests took 68–75% of total pytest time across four development
     # runs. Give them three jobs per version alongside the remaining suite.
-    # Quick runs separately, with only the base package and test tools.
+    # Quick runs separately, with only the base package and test tools. The tests
+    # of the `besser` command (cli) do too: only they need zsh, fish and MCP.
     name: test (${{ matrix.python-version }}, ${{ matrix.part }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         python-version: ['3.11', '3.12']
-        part: [quick, agent-1, agent-2, agent-3, other]
+        part: [quick, cli, agent-1, agent-2, agent-3, other]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-python
@@ -38,6 +39,7 @@ jobs:
             setup.cfg
             requirements.txt
             ${{ matrix.part != 'quick' && 'besser/utilities/web_modeling_editor/backend/requirements.txt' || '' }}
+            ${{ matrix.part == 'cli' && '.github/workflows/ci.yml' || '' }}
       - name: Install quick test dependencies
         if: matrix.part == 'quick'
         run: python -m pip install -e ".[dev]"
@@ -46,12 +48,16 @@ jobs:
       # shell tests fall back to unconfined, so CI would not exercise the
       # path production actually takes.
       - name: Install bubblewrap (shell sandbox)
-        if: matrix.part != 'quick'
+        if: matrix.part != 'quick' && matrix.part != 'cli'
         run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      # zsh and fish check the syntax of the 'besser completion' scripts; without them those tests skip.
+      - name: Install zsh and fish (completion scripts)
+        if: matrix.part == 'cli'
+        run: sudo apt-get update && sudo apt-get install -y zsh fish
       # The React generator tests run generated TypeScript with Node.js
       # (22.6+ strips the types); without it they skip.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: matrix.part != 'quick'
+        if: matrix.part != 'quick' && matrix.part != 'cli'
         with:
           node-version: '22'
           # The global TypeScript pin lives in this workflow.
@@ -60,17 +66,23 @@ jobs:
       # The generated API client's type checks run tsc, at the version the generated
       # app's package.json resolves to; without it they skip.
       - name: Install the TypeScript compiler
-        if: matrix.part != 'quick'
+        if: matrix.part != 'quick' && matrix.part != 'cli'
         run: npm install --global typescript@4.9.5
       # The nn extra (torch, numpy) lets the tests that run generated PyTorch
       # code (the forecaster, the backend's NN methods) run instead of skip.
       # Torch comes first from the CPU-only index: the default wheel pulls in
       # CUDA, several GB that CI never uses.
       - name: Install dependencies
-        if: matrix.part != 'quick'
+        if: matrix.part != 'quick' && matrix.part != 'cli'
         run: |
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[nn,dev]"
+          pip install -r besser/utilities/web_modeling_editor/backend/requirements.txt
+      # Without torch: no test of the command runs PyTorch code.
+      - name: Install dependencies of the command-line tests
+        if: matrix.part == 'cli'
+        run: |
+          pip install -e ".[dev,mcp]"
           pip install -r besser/utilities/web_modeling_editor/backend/requirements.txt
       - name: Run tests
         run: python .github/scripts/test_groups.py "${{ matrix.part }}"
@@ -88,6 +100,29 @@ jobs:
         python-version: ['3.11', '3.12']
     steps:
       - run: test "${{ needs.test.result }}" = success
+
+  cli-windows:
+    # The tests of the `besser` command on Windows, with only the base package and
+    # test tools: those that need an extra or a POSIX feature skip and say which.
+    # `tests` does not wait for it.
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      # Git for Windows checks files out with CRLF by default; the wheel ships LF.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-python
+        with:
+          cache-dependency-path: |
+            pyproject.toml
+            setup.cfg
+            requirements.txt
+      - name: Install the base package and the test tools
+        run: python -m pip install -e ".[dev]"
+      # In PowerShell, as Git Bash sets variables the command reads. The runner's TEMP
+      # is a short 8.3 name (RUNNER~1), which a resolved path does not keep.
+      - name: Run the command-line tests
+        run: python -m pytest tests/cli -q -n auto --dist loadfile -rs --tb=short --basetemp="${{ runner.temp }}\besser-tests"
 
   lint:
     runs-on: ubuntu-latest
@@ -145,6 +180,50 @@ jobs:
           python -m venv wheel-env
           wheel-env/bin/pip install "$GITHUB_WORKSPACE"/dist/*.whl
           wheel-env/bin/python "$GITHUB_WORKSPACE/.github/scripts/check_wheel.py"
+      - name: Run the besser command from the wheel
+        working-directory: ${{ runner.temp }}
+        run: |
+          cat > model.py <<'EOF'
+          from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
+          book = Class(name="Book", attributes={Property(name="title", type=StringType)})
+          model = DomainModel(name="Library", types={book})
+          EOF
+          wheel-env/bin/besser --version
+          wheel-env/bin/besser validate model.py --strict
+          wheel-env/bin/besser generate python model.py -o out
+          test -f out/classes.py
+          wheel-env/bin/besser new starter.py
+          wheel-env/bin/besser validate starter.py model.py --strict
+          wheel-env/bin/besser info starter.py
+          # model edits on the starter, then one class in full
+          wheel-env/bin/besser model -f starter.py add-attribute Book isbn:str?
+          wheel-env/bin/besser info starter.py --class Book | grep -F 'isbn:str?'
+          # a folder: .py models are skipped (they would be executed) unless --exec-py
+          mkdir models && cp model.py starter.py models/
+          if wheel-env/bin/besser validate models 2> validate.err; then exit 1; fi
+          grep -F -- '--exec-py' validate.err
+          wheel-env/bin/besser validate models --exec-py --strict
+          wheel-env/bin/besser generate python model.py -o dry --dry-run
+          test ! -e dry
+          # generate records its output for regenerate without the regen extra
+          test -f out/.besser_generated.json
+          wheel-env/bin/besser completion bash > besser.bash && bash -n besser.bash
+          # mcp needs the mcp extra, and says so on the base install
+          if wheel-env/bin/besser mcp < /dev/null 2> mcp.err; then exit 1; fi
+          grep -F 'pip install "besser[mcp]"' mcp.err
+          # a project on the base install: build twice (nothing to merge), then apply
+          mkdir project
+          (cd project && ../wheel-env/bin/besser init && ../wheel-env/bin/besser build \
+            && ../wheel-env/bin/besser build && ../wheel-env/bin/besser apply)
+          # merging a hand edit needs the regen extra, and says so on the base install
+          wheel-env/bin/besser generate python starter.py -o app
+          sed -i '1i # mine' app/classes.py
+          wheel-env/bin/besser model -f starter.py add-attribute Book subtitle:str?
+          if wheel-env/bin/besser regenerate python starter.py -o app 2> regenerate.err; then exit 1; fi
+          grep -F 'pip install "besser[regen]"' regenerate.err
+          wheel-env/bin/pip install "$(ls $GITHUB_WORKSPACE/dist/*.whl)[regen]"
+          wheel-env/bin/besser regenerate python starter.py -o app
+          grep -F '# mine' app/classes.py && grep -F subtitle app/classes.py
 
   docs:
     runs-on: ubuntu-latest

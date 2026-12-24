@@ -13,6 +13,7 @@ import {
   getNestedValue,
   isNestedField,
   parseFilterExpression,
+  parseIsoDate,
 } from "./bindingData";
 import { useDataVersion } from "./dataVersion";
 
@@ -60,6 +61,21 @@ const parseSeries = (rawSeries: any): ChartSeries[] => {
     }
   }
   return [];
+};
+
+// A chart without series whose own binding aggregates: its records are the one series. The values go under
+// "value", not the title: a point keeps its label under "name".
+const bindingSeries = (dataBinding: any, rows: any[], label?: string, color?: string) => {
+  if (!normalizeAggregation(dataBinding?.aggregation)) return [];
+  return [{
+    name: "value",
+    label: label || dataBinding.data_field || dataBinding.entity,
+    color,
+    labelField: dataBinding.label_field,
+    dataField: dataBinding.data_field,
+    aggregation: dataBinding.aggregation,
+    data: rows,
+  }];
 };
 
 export const ChartBlock: React.FC<ChartBlockProps> = ({
@@ -210,16 +226,25 @@ export const ChartBlock: React.FC<ChartBlockProps> = ({
         combined[key][s.name || "Series"] = value;
       });
     });
-    return Object.values(combined);
+    const points = Object.values(combined);
+    // Groups come in the order of the records; those of dates are put in the order of time.
+    const grouped = seriesConfig.every((s) => normalizeAggregation(s.aggregation));
+    return grouped && points.every((point) => point.name === "" || parseIsoDate(point.name) !== null)
+      ? points.sort((a, b) => a.name.localeCompare(b.name))
+      : points;
   };
 
-  const hasSeries = normalizedSeries.length > 0;
-  const seriesChartData = hasSeries ? prepareChartDataFromSeries(normalizedSeries, seriesData) : [];
+  // A pie has a color per slice, not the chart's.
+  const shownSeries = normalizedSeries.length
+    ? normalizedSeries
+    : bindingSeries(dataBinding, chartData, title, chartType === "pie-chart" ? undefined : color);
+  const hasSeries = shownSeries.length > 0;
+  const seriesChartData = hasSeries ? prepareChartDataFromSeries(shownSeries, seriesData) : [];
   const defaultLabelField = dataBinding?.label_field || "name";
   const defaultDataField = dataBinding?.data_field || "value";
   const resolvedLabelField = hasSeries ? "name" : defaultLabelField;
   const resolvedDataField = hasSeries
-    ? (normalizedSeries.length === 1 ? normalizedSeries[0]?.name || defaultDataField : defaultDataField)
+    ? (shownSeries.length === 1 ? shownSeries[0]?.name || defaultDataField : defaultDataField)
     : defaultDataField;
   const finalChartData = hasSeries ? (seriesChartData.length > 0 ? seriesChartData : chartData) : chartData;
 
@@ -234,7 +259,7 @@ export const ChartBlock: React.FC<ChartBlockProps> = ({
         title={title}
         color={color}
         data={finalChartData}
-        series={normalizedSeries}
+        series={shownSeries}
         labelField={resolvedLabelField}
         dataField={resolvedDataField}
         options={chart || {}}
@@ -251,7 +276,7 @@ export const ChartBlock: React.FC<ChartBlockProps> = ({
         title={title}
         color={color}
         data={finalChartData}
-        series={normalizedSeries}
+        series={shownSeries}
         labelField={resolvedLabelField}
         dataField={resolvedDataField}
         options={chart || {}}
@@ -267,7 +292,7 @@ export const ChartBlock: React.FC<ChartBlockProps> = ({
         id={id}
         title={title}
         data={finalChartData}
-        series={normalizedSeries}
+        series={shownSeries}
         labelField={resolvedLabelField}
         dataField={resolvedDataField}
         options={chart || {}}
@@ -284,7 +309,7 @@ export const ChartBlock: React.FC<ChartBlockProps> = ({
         title={title}
         color={color}
         data={finalChartData}
-        series={normalizedSeries}
+        series={shownSeries}
         labelField={resolvedLabelField}
         dataField={resolvedDataField}
         options={chart || {}}
@@ -301,7 +326,7 @@ export const ChartBlock: React.FC<ChartBlockProps> = ({
         title={title}
         color={color}
         data={finalChartData}
-        series={normalizedSeries}
+        series={shownSeries}
         labelField={resolvedLabelField}
         dataField={resolvedDataField}
         options={chart || {}}

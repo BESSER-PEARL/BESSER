@@ -268,6 +268,10 @@ def load_config(path: str) -> list[OutputConfig]:
             missing.append("model (or a top-level model)")
         if missing:
             raise ConfigError(f"{where}: missing {', '.join(missing)}")
+        for key, value in (("dir", table["dir"]), ("model", model)):
+            if value.startswith("~"):  # would name a folder '~' in the project
+                raise ConfigError(f"{where}: {key} {value!r}: '~' is not read as your home folder; write a path from the "
+                                  f"folder of {file.name}, or a full one")
         # As the file system names it: "out", "./out/" and the absolute path of out are one directory.
         owner = dir_owners.setdefault(os.path.normcase(os.path.abspath(file.parent / table["dir"])), name)
         if owner != name:

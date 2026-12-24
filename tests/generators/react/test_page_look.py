@@ -91,6 +91,13 @@ def test_embedded_content_has_one_title_and_no_document_of_its_own(page):
     assert "srcdoc" not in frame.lower() and "lazy" in frame
 
 
+@pytest.mark.parametrize("source, warned", [({"data-source": "cls-Book"}, False), ({}, True)])
+def test_a_list_warns_only_without_a_class(page, caplog, source, warned):
+    with caplog.at_level(logging.WARNING):
+        page({"type": "data-list", "tagName": "ul", "attributes": {"id": "l1", **source}})
+    assert ("not connected to a class" in caplog.text) is warned
+
+
 @pytest.mark.parametrize("height, kept", [("400px", False), ("500px", True)])
 def test_a_table_is_as_high_as_its_rows(build_app, height, kept):
     # 400px was the default of the editor: empty space below a few rows.

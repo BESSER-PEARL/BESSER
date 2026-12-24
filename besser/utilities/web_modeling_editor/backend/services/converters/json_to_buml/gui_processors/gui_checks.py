@@ -4,7 +4,7 @@ import logging
 from typing import Iterable, Optional
 
 from besser.BUML.metamodel.gui import (
-    AgentComponent, Button, ButtonActionType, Chart, Map, MapLayerType, MetricCard, RecordCollection, Screen, ViewComponent, ViewContainer,
+    AgentComponent, Button, ButtonActionType, Chart, DataList, Map, MapLayerType, MetricCard, RecordCollection, Screen, ViewComponent, ViewContainer,
 )
 
 logger = logging.getLogger(__name__)
@@ -35,6 +35,8 @@ def _problem(element: ViewComponent) -> Optional[str]:
     if isinstance(element, Chart):
         bindings = [element.data_binding, *(series.data_binding for series in element.series or [])]
         return None if any(bindings) else no_records
+    if isinstance(element, DataList):
+        return None if element.list_sources or element.data_binding else no_records
     if isinstance(element, (MetricCard, RecordCollection)):
         return None if element.data_binding else no_records
     if isinstance(element, Map):

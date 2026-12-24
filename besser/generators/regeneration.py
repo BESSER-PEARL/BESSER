@@ -48,6 +48,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 RECORD_FILENAME = ".besser_generated.json"
+_START_FILE = "start.py"  # of a web app
 _RECORD_FORMAT = 1
 # The record's key for the BESSER version that wrote it.
 _VERSION_KEY = "besser_version"
@@ -162,8 +163,8 @@ class RegenerationReport:
     #: Files the model no longer produces and that may hold your work, left in place: edited
     #: text, any binary file, and an old name when both case variants of a rename exist.
     kept_removed_from_model: list[str] = field(default_factory=list)
-    #: The README, once you made it yours by deleting or writing below its last line: left in place, and not
-    #: generated any more.
+    #: The README, once you made it yours by deleting or writing below its last line, and a ``start.py`` of your own
+    #: that was there before a web app had one: left in place, and not generated any more.
     kept_as_yours: list[str] = field(default_factory=list)
     #: Files someone deleted and the model changed, left deleted.
     not_restored: list[str] = field(default_factory=list)
@@ -219,6 +220,11 @@ def regenerate_output(generator: GeneratorInterface, adopt: bool = False) -> Reg
             # The model still has one: it was left out by generate_in_scratch().
             report.kept_as_yours.append(readme)
             del base[readme], current[readme]
+        own_start_file = current.get(_START_FILE)
+        if record and _START_FILE in new and _START_FILE not in base and own_start_file is not None \
+                and without_header(own_start_file) == own_start_file:
+            report.kept_as_yours.append(_START_FILE)
+            del output[_START_FILE], new[_START_FILE], current[_START_FILE]
         report.kept_removed_from_model.extend(_follow_case_renames(folder, base, current, new))
         _apply(folder, base, current, new, modes, report, save)
         _write_binaries(folder, output, new, modes, report)

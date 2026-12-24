@@ -1778,8 +1778,8 @@ _REPORT_WARNINGS = {
         "the model no longer produces these files and they may hold your work, so they would be kept",
     ),
     "kept_as_yours": (
-        "this README is yours since you edited it; it was kept, and is not generated any more",
-        "this README is yours since you edited it; it would be kept, and not generated any more",
+        "this file is yours since you wrote or edited it; it was kept, and is not generated any more",
+        "this file is yours since you wrote or edited it; it would be kept, and not generated any more",
     ),
     "not_restored": (
         "you deleted these files and the model changed them; they stay deleted",

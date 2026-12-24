@@ -572,10 +572,10 @@ def test_apply_says_why_it_keeps_a_readme_you_edited(besser, model, write, tmp_p
     dry = besser("build", "--dry-run", "--json").json
     applied = besser("apply", "--json").json
 
-    assert dry["warnings"] == ["api: dry run: this README is yours since you edited it; it would be kept, and not "
-                               "generated any more: api/README.md"]
-    assert applied["warnings"] == ["api: this README is yours since you edited it; it was kept, and is not generated "
-                                   "any more: api/README.md"]
+    assert dry["warnings"] == ["api: dry run: this file is yours since you wrote or edited it; it would be kept, and "
+                               "not generated any more: api/README.md"]
+    assert applied["warnings"] == ["api: this file is yours since you wrote or edited it; it was kept, and is not "
+                                   "generated any more: api/README.md"]
     assert besser("apply", "--json").json["warnings"] == []
 
 

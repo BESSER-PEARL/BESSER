@@ -170,6 +170,25 @@ def test_a_file_the_user_created_where_the_model_adds_one_is_flagged(folder):
     assert b"mine = 1" in read(folder, "new.txt") and b"generated = 1" in read(folder, "new.txt")
 
 
+def test_a_start_file_of_your_own_is_kept_where_web_apps_had_none(folder):
+    """A web app got its ``start.py`` later. Conflict markers broke the one that some users had written themselves."""
+    (folder / "start.py").write_bytes(b"print('mine')\n")
+    for generated in (b"print('start')\n", b"print('start it')\n"):
+        report = regen(folder, {"app.txt": APP, "start.py": generated})
+        assert (report.kept_as_yours, report.conflicted, report.written) == (["start.py"], [], [])
+        assert read(folder, "start.py") == b"print('mine')\n"
+
+
+def test_the_start_file_of_besser_takes_the_new_output(folder):
+    regen(folder, {"app.txt": APP, "start.py": b"print('start')\n"})
+    report = regen(folder, {"app.txt": APP, "start.py": b"print('start it')\n"})
+    assert (report.kept_as_yours, report.written) == ([], ["start.py"])
+
+    record = folder / RECORD_FILENAME  # as a run leaves it that stops before it writes its record
+    record.write_text(json.dumps({**json.loads(record.read_text(encoding="utf-8")), "files": {}}), encoding="utf-8")
+    assert regen(folder, {"app.txt": APP, "start.py": b"print('start it')\n"}).kept_as_yours == []
+
+
 def test_a_folder_generated_before_is_refused_then_adopted(tmp_path):
     out = tmp_path / "out"
     FilesGenerator({"app.txt": APP}, output_dir=str(out)).generate()

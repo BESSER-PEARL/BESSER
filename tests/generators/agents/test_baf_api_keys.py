@@ -31,8 +31,8 @@ MISSING = "The OpenAI API key is missing: set api_key under openai in config.yam
 REFUSED = "OpenAI refused the API key: correct api_key under openai in config.yaml and restart the agent."
 REFUSED_ELSEWHERE = "OpenAI refused the API key: correct {} and restart the agent."
 MISSING_ANTHROPIC = MISSING.replace("OpenAI", "Anthropic").replace("openai", "anthropic")
-REFUSED_LOGIN = ("Anthropic refused the login: correct ANTHROPIC_AUTH_TOKEN or the login profile and restart the "
-                 "agent.")
+BAD_LOGIN = ("The Anthropic login does not work: correct ANTHROPIC_AUTH_TOKEN or the login profile and restart the "
+             "agent.")
 KEY = "sk-invented-0123456789-tail"
 OPENAI_CLIENT = ("deepseek", "google", "groq", "meta", "mistral", "openai", "openrouter", "qwen", "together", "xai")
 BUILTINS = [name for name in dir(builtins) if not name.startswith("_") and not keyword.iskeyword(name)]
@@ -147,6 +147,9 @@ def test_a_refused_key_is_named_without_a_part_of_it(helper, error):
     (KEY, {}, ProviderError(429, "Rate limit reached")),
     (KEY, {}, ProviderError(400, "Unknown model")),
     (KEY, {}, ConnectionError("no internet")),
+    (KEY, {}, ProviderError(502, "Upstream request failed (HTTP 404)")),  # words that count only for a login
+    (KEY, {}, ProviderError(403, "This credential may not use the model")),
+    (KEY, {}, ConnectionError("The credential store of the proxy is closed")),
     ("YOUR-API-KEY", {"base_url": "http://localhost:1234/v1"}, ConnectionError("not started")),
     ("YOUR-API-KEY", {"api_key": KEY}, ProviderError(429, "Rate limit reached")),
 ])
@@ -200,19 +203,79 @@ def test_a_refused_key_is_named_where_it_comes_from(helper, monkeypatch, key, va
     assert run.said == [REFUSED_ELSEWHERE.format(place)]
 
 
+def _with_a_login(helper, does, client=SimpleNamespace(api_key=None)):
+    """What an Anthropic agent has when its client uses ANTHROPIC_AUTH_TOKEN or a login profile: no key at all."""
+    run = helper(None, does, client=client)
+    run.agent.config["nlp.openai.api_key"] = None
+    return run, BAD_LOGIN.replace("Anthropic", "OpenAI", 1)
+
+
 @pytest.mark.parametrize("error, told", [
     (ProviderError(401), True),
-    (ProviderError(400, "user_oauth refresh failed (HTTP 400): invalid_grant"), True),
-    (Exception("Credentials file not found or empty at credentials/default.json (profile 'default')."), True),
-    (ProviderError(400, "Unknown model"), False), (ProviderError(503, "refresh failed (HTTP 503)"), False),
+    (ProviderError(403, "OAuth token has been revoked. Please obtain a new token."), True),
+    (ProviderError(403, "OAuth authentication is currently not allowed for this organization."), True),
+    (ProviderError(400, "This credential is only authorized for use with Claude Code"), True),
+    (ProviderError(400, "prompt is too long: 250000 tokens > 200000 maximum"), False),
+    (ProviderError(403, "Your API key does not have permission to use the specified resource."), False),
+    (ProviderError(403, "Your organization does not have access to the model"), False),
+    (ConnectionError("no internet"), False), (IndexError("list index out of range"), False),
 ])
 def test_a_refused_login_is_not_called_a_key(helper, error, told):
-    """Anthropic's client has no key when it uses ANTHROPIC_AUTH_TOKEN or a login profile."""
-    run = helper(None, _raises(error), client=SimpleNamespace(api_key=None))
-    run.agent.config["nlp.openai.api_key"] = None  # what an Anthropic agent has then
-    with pytest.raises(run.problem if told else ProviderError):
+    pytest.importorskip("anthropic")
+    run, sentence = _with_a_login(helper, _raises(error))
+    with pytest.raises(run.problem if told else type(error)):
         run.model.predict("Hello")
-    assert run.said == ([REFUSED_LOGIN.replace("Anthropic", "OpenAI", 1)] if told else [])
+    assert run.said == ([sentence] if told else [])
+
+
+@pytest.mark.parametrize("status, text, told", [
+    (400, "user_oauth refresh failed (HTTP 400): invalid_grant", True),
+    (403, "Token exchange failed (HTTP 403): access_denied", True),
+    (503, "user_oauth refresh failed (HTTP 503)", False),
+    (None, "user_oauth refresh failed to reach token endpoint: Connection refused", False),
+])
+def test_a_login_that_cannot_be_renewed_is_told(helper, status, text, told):
+    """But not when only the connection or the server failed."""
+    error = pytest.importorskip("anthropic").AnthropicError(text)
+    error.status_code = status
+    run, sentence = _with_a_login(helper, _raises(error))
+    with pytest.raises(run.problem if told else type(error)):
+        run.model.predict("Hello")
+    assert run.said == ([sentence] if told else [])
+
+
+def _write_profile(folder, monkeypatch, config=None, credentials=None):
+    """A login profile of Anthropic's client. It refuses files that others can read."""
+    monkeypatch.setenv("ANTHROPIC_CONFIG_DIR", str(folder))
+    folder.mkdir(mode=0o700)
+    for name, content in (("configs", config and json.dumps(config)), ("credentials", credentials)):
+        (folder / name).mkdir(mode=0o700)
+        if content is not None:
+            (folder / name / "default.json").write_text(content, encoding="utf-8")
+            (folder / name / "default.json").chmod(0o600)
+
+
+USER_LOGIN = {"authentication": {"type": "user_oauth"}}
+
+
+@pytest.mark.parametrize("config, credentials", [
+    ({"authentication": {"type": "unknown"}}, None), ({"authentication": {}}, None),
+    ({"organization_id": "o", "authentication": {"type": "oidc_federation", "federation_rule_id": "f"}}, None),
+    (USER_LOGIN, None), (USER_LOGIN, f"{{ {KEY}"), (USER_LOGIN, "{}"),
+])
+def test_a_login_profile_that_the_client_cannot_use_is_told(helper, tmp_path, monkeypatch, config, credentials):
+    """The client accepts the profile at the start and fails at the first message, before it asks Anthropic."""
+    anthropic = pytest.importorskip("anthropic")
+    _write_profile(tmp_path / "login", monkeypatch, config, credentials)
+    client = anthropic.Anthropic(base_url="http://127.0.0.1:9", max_retries=0)
+    if not getattr(client, "credentials", None):
+        pytest.skip("this version of Anthropic's client knows no login profile")
+    run, sentence = _with_a_login(helper, lambda message: client.messages.create(
+        model="a-model", max_tokens=9, messages=[{"role": "user", "content": message}]), client)
+    with pytest.raises(run.problem) as caught:
+        run.model.predict("Hello")
+    assert run.said == [sentence]
+    assert KEY not in "".join(traceback.format_exception(caught.value))
 
 
 def test_a_key_with_a_space_at_its_end_is_not_shown(helper):
@@ -450,7 +513,7 @@ def test_the_key_of_another_provider_does_not_stop_the_agent_at_its_start(chat, 
 
 @pytest.mark.parametrize("login, accepted, answer", [
     ("token", True, "Good day"), ("profile", True, "Good day"),
-    ("token", False, REFUSED_LOGIN), ("profile", False, REFUSED_LOGIN),
+    ("token", False, BAD_LOGIN), ("profile", False, BAD_LOGIN),
     (None, False, MISSING_ANTHROPIC), ("empty folder", False, MISSING_ANTHROPIC),
 ])
 def test_an_anthropic_agent_without_a_key_answers_with_another_login(
@@ -473,15 +536,8 @@ def test_an_anthropic_agent_without_a_key_answers_with_another_login(
     if login == "token":
         monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", KEY)
     elif login:
-        folder = tmp_path / "login"
-        folder.mkdir(mode=0o700)
-        monkeypatch.setenv("ANTHROPIC_CONFIG_DIR", str(folder))
-        for name, content in (("configs", {"authentication": {"type": "user_oauth"}}),
-                              ("credentials", {"type": "oauth_token", "access_token": KEY})):
-            (folder / name).mkdir(mode=0o700)
-            if login == "profile":
-                (folder / name / "default.json").write_text(json.dumps(content), encoding="utf-8")
-                (folder / name / "default.json").chmod(0o600)
+        profile = USER_LOGIN, json.dumps({"type": "oauth_token", "access_token": KEY})
+        _write_profile(tmp_path / "login", monkeypatch, *(profile if login == "profile" else ()))
     assert chat(_agent("anthropic"), 1, "") == [answer]
     log = "".join(capfd.readouterr()) + caplog.text
     assert not any(part in log for part in (KEY[:8], KEY[-4:]))

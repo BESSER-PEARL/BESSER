@@ -76,7 +76,7 @@ def test_an_agent_on_telegram_has_no_command_for_a_websocket(tmp_path, on_telegr
     others = len(NAMES) - len(on_telegram)
     assert readme_of_the_app.count("WEBSOCKET_PORT") == readme_of_the_app.count("ws://") == others
     assert ("on its port above" in readme_of_the_app) == bool(others)
-    assert "An agent on Telegram has no port" in " ".join(readme_of_the_app.split()) or not others
+    assert ("One that is not on Telegram listens on the network" in readme_of_the_app) == bool(others)
 
 
 def test_the_port_of_the_users_config_yaml_is_not_the_web_apps(tmp_path):

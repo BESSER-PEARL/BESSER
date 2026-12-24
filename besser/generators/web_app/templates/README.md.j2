@@ -66,11 +66,13 @@ py -m venv .venv
 
 {% if agent_models %}
 {{ 'Each agent' if agent_models | length > 1 else 'The agent' }}, in a terminal of its own, after the installation in its `readme.txt`
-{%- if agent_ports | select | list %}. The second
-line starts it on the network, on its port above, whatever host and port its `config.yaml` has
-{%- if none in agent_ports %}. An agent on
-Telegram has no port{% endif %}
-{% endif %}:
+{%- if not agent_ports | select | list %}:
+{% elif none in agent_ports %}. The second
+line starts it. One that is not on Telegram listens on the network, on its port above, whatever host and port its
+`config.yaml` has:
+{% else %}. The second
+line starts it on the network, on its port above, whatever host and port its `config.yaml` has:
+{% endif %}
 
 {% for agent in agent_models %}
 ```bash

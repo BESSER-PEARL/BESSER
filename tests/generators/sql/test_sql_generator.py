@@ -886,6 +886,18 @@ def test_a_default_is_applied_by_sqlite_to_a_row_that_leaves_the_column_out(tmpd
     assert row == (7, "it's", 0, "2024-01-02", -1.5)
 
 
+def test_an_oracle_table_with_an_enumeration_keeps_the_line_breaks_of_a_default(tmpdir):
+    """The CHECK of the enumeration is added line by line."""
+    text = "one \r\ntwo\u2028three"
+    status = Enumeration(name="Status", literals={EnumerationLiteral(name="OPEN")})
+    model = _model_with_default(StringType, text, extra=status)
+    next(iter(model.get_classes())).add_attribute(Property(name="state", type=status))
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect="oracle").generate()
+    with open(str(tmpdir.join("tables_oracle.sql")), encoding="utf-8", newline="") as file:
+        ddl = file.read()
+    assert f"DEFAULT ('{text}')" in ddl and "CHECK (state IN ('OPEN'))" in ddl
+
+
 # --------------------------------------------------------------------------- #
 # A default and a value range on the same attribute: the DEFAULT clause and the CHECK both come out
 # --------------------------------------------------------------------------- #

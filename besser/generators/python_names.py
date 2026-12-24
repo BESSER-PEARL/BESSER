@@ -48,6 +48,8 @@ _SEARCHABLE_TYPES = frozenset({"str", "string", "int", "integer", "float", "bool
 #: Primitive types the templates recognise by name, which would take an enumeration for one.
 _MATCHED_BY_NAME = _SEARCHABLE_TYPES | {"any"}
 
+#: What ``sql_alchemy.py`` writes a default of the database with.
+_SERVER_DEFAULT_NAMES = frozenset({"_text", "_sa_true", "_sa_false", "_sa_literal", "_sa_Grouping"})
 #: Names ``sql_alchemy.py`` uses after it defined the model's enumerations, join tables and classes, and
 #: ``super``, which Python only recognises under that name.
 _USED_NAMES = frozenset({
@@ -55,8 +57,7 @@ _USED_NAMES = frozenset({
     "relationship", "mapped_column", "create_engine", "getattr", "AbstractConcreteBase", "DATABASE_URL",
     "dt_date", "dt_datetime", "dt_time", "dt_timedelta", "_CheckConstraint", "_UniqueConstraint",
     "_configure_sqlite_engine", "_new_str_id", "_sa_and", "_sa_column", "_sa_event", "_uuid4",
-    "_text", "_sa_true", "_sa_false", "_sa_literal", "_sa_Grouping",
-})
+}) | _SERVER_DEFAULT_NAMES
 #: Attributes the generated modules read from each other: ``book_router.router``, ``main_api:app``.
 _MODULE_ATTRIBUTES = frozenset({"router", "app", "engine"})
 #: What a template keeps under its own name although a class has it (see ``template_names.py``): arguments,
@@ -216,7 +217,8 @@ def _member_renames(model: DomainModel, api: bool) -> dict[str, str]:
     ends = [end for association in model.associations for end in association.ends]
     unusable = {member.name for member in [*attributes, *ends] if _is_unusable(member.name, api)}
     # sql_alchemy.py uses these in the body of a class, after its columns.
-    unusable |= {attribute.name for attribute in attributes} & (SQLAlchemyGenerator.RESERVED_NAMES | {"mapped_column"})
+    unusable |= {attribute.name for attribute in attributes} & (
+        SQLAlchemyGenerator.RESERVED_NAMES | _SERVER_DEFAULT_NAMES | {"mapped_column"})
     key_types = _KEY_TYPES | set(get_pk_py_types(model).values())
     unusable |= {name for cls in classes for name in _hiding_a_type(cls, key_types)}
     if api:

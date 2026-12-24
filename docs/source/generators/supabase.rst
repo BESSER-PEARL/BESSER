@@ -386,7 +386,15 @@ Before version 9.1.0 a shared table had no row level security: every signed-in u
 rows. Running a new file closes these tables for writing, also the ones that exist. If the app writes to one of them,
 add a policy for it first (see :ref:`supabase-shared-tables`).
 
-To close them without running a new file, use the query of step 1 below and give each table its read policy:
+In a project with Supabase's older default privileges, the app could also read these tables without signing in. After
+the new file it gets no rows and no error. Add a policy for a table it reads before the sign-in, such as the countries
+of a sign-up form:
+
+.. code-block:: sql
+
+    CREATE POLICY "country_read" ON public."country" FOR SELECT TO anon USING (true);
+
+To close shared tables without running a new file, use the query of step 1 below and give each one its read policy:
 
 .. code-block:: sql
 

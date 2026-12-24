@@ -11,7 +11,6 @@ from jinja2 import DictLoader
 from besser.utilities.generation_trace import trace_source, traced_environment
 from besser.utilities.provenance import BESSER_URL
 
-from .editor_colors import is_dark_background
 from .routes import page_route
 
 logger = logging.getLogger(__name__)
@@ -77,9 +76,8 @@ class _PageRenderContext:
         self.input_components: Set[str] = set()
         # Alert component
         self.needs_alert_block: bool = False
-        # Around the part being rendered: the px left of it, and whether the design gave it a dark background
+        # The px left of the part being rendered
         self.left: float = 0
-        self.on_dark: bool = False
 
 
 class PageBuilderMixin:
@@ -276,9 +274,9 @@ class PageBuilderMixin:
         indent: int,
     ) -> str:
         rendered = []
-        around = context.left, context.on_dark
+        left = context.left
         for component in components:
-            context.left, context.on_dark = around
+            context.left = left
             rendered.append(
                 self._traced_component(
                     component, self._render_component(component, selector_style_map, context, indent)
@@ -731,23 +729,20 @@ class PageBuilderMixin:
 
         input_style: Dict[str, Any] = {**self._FORM_CONTROL_STYLE, **style}
 
-        # The grey is on the text only: the star beside it takes the colour of the design around the field.
-        label_text = ""
-        if label:
-            label_text = f'<span {self._format_prop("style", {"color": "#374151"})}>{{{json.dumps(label)}}}</span>'
-            if required:
-                label_text += self._required_star(context)
-
         def with_label(inner_jsx: str) -> str:
             """Wrap input in label+div when a label is present."""
             if not label:
                 return inner_jsx
-            lbl_style = self._format_prop("style", {"fontSize": "0.875em", "fontWeight": 500})
+            lbl_style = self._format_prop("style", {"fontSize": "0.875em", "fontWeight": 500, "color": "#374151"})
             wrap_style = self._format_prop("style", {"display": "flex", "flexDirection": "column", "gap": "4px"})
+            req_span = ""
+            if required:
+                req_sty = self._format_prop("style", {"color": "#ef4444", "marginLeft": 2})
+                req_span = f'<span {req_sty}>*</span>'
             return (
                 f'{indent_str}<div {wrap_style}>\n'
                 f'{indent_str}  <label {jsx_attribute("htmlFor", component_id)} {lbl_style}>'
-                f'{label_text}</label>\n'
+                f'{{{json.dumps(label)}}}{req_span}</label>\n'
                 + inner_jsx + "\n"
                 + f'{indent_str}</div>'
             )
@@ -912,7 +907,12 @@ class PageBuilderMixin:
         # Checkbox — inline [box] label layout
         if input_type == "Checkbox":
             checked = str(default_value).lower() in ("true", "1", "yes") if default_value else False
-            lbl_style = self._format_prop("style", {"display": "inline-flex", "alignItems": "center", "gap": "6px", "cursor": "pointer", "userSelect": "none", "fontSize": "0.875em", "fontWeight": 500})
+            lbl_style = self._format_prop("style", {"display": "inline-flex", "alignItems": "center", "gap": "6px", "cursor": "pointer", "userSelect": "none", "fontSize": "0.875em", "fontWeight": 500, "color": "#374151"})
+            req_span = ""
+            if required:
+                req_sty = self._format_prop("style", {"color": "#ef4444", "marginLeft": 2})
+                req_span = f'<span {req_sty}>*</span>'
+            lbl_text = f"{{{json.dumps(label)}}}{req_span}" if label else ""
             # One `name` only: a second one from the attributes spread is TS2783
             checkbox_attrs = {k: v for k, v in base_attrs.items() if k != "name"}
             inner_props = self._build_element_props(
@@ -927,7 +927,7 @@ class PageBuilderMixin:
                 f'{indent_str}<div>\n'
                 f'{indent_str}  <label {jsx_attribute("htmlFor", component_id)} {lbl_style}>\n'
                 f'{indent_str}    <input type="checkbox"{inner_props} />\n'
-                f'{indent_str}    {label_text}\n'
+                f'{indent_str}    {lbl_text}\n'
                 f'{indent_str}  </label>\n'
                 f'{indent_str}</div>'
             )
@@ -1012,12 +1012,6 @@ class PageBuilderMixin:
         inner = f'{indent_str}<input {jsx_attribute("type", html_type)}{props} />'
         return with_label(inner) if label else inner
 
-    def _required_star(self, context: _PageRenderContext) -> str:
-        """The star of a required field: a red mixed with the text around it, so it reads on a light page and in a dark
-        part with a light text. Where the background is known to be dark, the red alone: the text may be dark, too."""
-        color = "#ef4444" if context.on_dark else "color-mix(in srgb, #ef4444 75%, currentColor)"
-        return f'<span {self._format_prop("style", {"color": color, "marginLeft": 2})}>*</span>'
-
     def _render_form_field(self, field: Dict[str, Any], indent_str: str, context: _PageRenderContext,
                            named: bool = False) -> str:
         field_id = field.get("id") or ""
@@ -1037,7 +1031,8 @@ class PageBuilderMixin:
 
         label_inner = f"{{{json.dumps(label, ensure_ascii=False)}}}"
         if required:
-            label_inner += self._required_star(context)
+            req_style = self._format_prop("style", {"color": "#ef4444", "marginLeft": "2px"})
+            label_inner += f"<span {req_style}>*</span>"
 
         label_jsx = f"{indent_str}<label {jsx_attribute('htmlFor', field_id)} {label_style}>{label_inner}</label>"
 
@@ -1344,8 +1339,8 @@ class PageBuilderMixin:
 
     def _enter_part(self, style: Dict[str, Any], context: _PageRenderContext) -> None:
         """Limit the minimum width in ``style`` so that the part ends within a phone's screen, and note in ``context``
-        what the parts in it have around them. The limit is the screen less the px left of the part: what fits keeps
-        its width, and unlike a percentage it does not count as 0 in a parent sized by its content."""
+        the px left of the parts in it. The limit is the screen less the px left of the part: unlike a percentage it
+        does not count as 0 in a parent sized by its content."""
         if style.get("position") in ("absolute", "fixed"):
             context.left = 0
         context.left += self._px_left(style, "margin")
@@ -1358,8 +1353,6 @@ class PageBuilderMixin:
         spread = {style.get(name) for name in (across, "justifyItems", "placeItems", "overflow", "overflowX")}
         if spread & {"center", "auto", "scroll"}:
             context.left = 0
-        dark = is_dark_background(style.get("backgroundColor") or style.get("background"))
-        context.on_dark = context.on_dark if dark is None else dark
 
     @staticmethod
     def _px_left(style: Dict[str, Any], name: str) -> float:

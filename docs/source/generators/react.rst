@@ -228,8 +228,9 @@ Delete stay in view at its end.
 
 A part with a minimum width of up to 390 px gets narrower where it would end beyond the
 screen: the minimum is then the width of the screen less the space to the left of the
-part. A part that fits keeps its width. Only margins, borders and paddings in px that are
-set on an element itself count as that space, not those of a class or in another unit:
+part. Some parts that fit get a little narrower, too: one centred by ``align-self`` or at
+the end of a row can reach into that space. Only margins, borders and paddings in px that
+are set on an element itself count as that space, not those of a class or in another unit:
 beside those, a part can still be wider than the screen. A larger minimum width stays as
 it is, for a part that scrolls sideways in its own box.
 

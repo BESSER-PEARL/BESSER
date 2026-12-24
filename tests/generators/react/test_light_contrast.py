@@ -75,39 +75,30 @@ def test_a_text_without_a_colour_follows_the_text_around_it(app, contrast):
     assert "\n:where(.recharts-polar-angle-axis, .recharts-polar-radius-axis) .recharts-text {" in before_dark
 
 
-def test_the_star_of_a_required_field_is_readable(build_app, contrast):
-    def fields(place):
-        return [{"type": f"gui-input-{kind.lower()}", "tagName": "div", "attributes": {
-            "id": f"{place}{kind}", "data-gui-type": kind, "data-label": kind, "data-field-name": f"{place}{kind}",
-            "data-required": "true",
-        }} for kind in ("Text", "Checkbox")]
-    dark = {"tagName": "div", "attributes": {"style": "background-color:#0b1026"}, "components": fields("dark")}
-    page = build_app(CLASSES, {**PAGES, "Inputs": [dark, *fields("page")]}).page("Inputs")
-
-    # The text of the label is always #374151. The star is not in that colour but in the one of the text around the
-    # field, so it takes 25% of a light text in a dark part of the design.
-    labels = re.findall(r"<label [^>]*style=\{\{([^}]*)\}\}>(.*?)</label>", page, re.S)
-    assert len(labels) == 4
-    stars = []
-    for style, content in labels:
-        assert '"color"' not in style
-        text, star = re.findall(r'<span style=\{\{"color": "([^"]*)"[^}]*\}\}>', content)
-        assert text == "#374151"
-        stars.append(star)
-    for star in stars[2:]:
-        colour, share = re.search(r"color-mix\(in srgb, (#\w{6}) (\d+)%, currentColor\)", star).groups()
-        for text, background in (("#000000", PAGE), ("#1f2937", WHITE), (WHITE, "#0b1026")):
-            readable = contrast(_mix(colour, text, int(share)), background)
-            assert readable >= max(READABLE, contrast("#ef4444", background)), (text, background)
-    # A dark background may have no light text around the field: a mix with black was 3.08:1 there.
-    assert stars[:2] == ["#ef4444"] * 2 and contrast("#ef4444", "#0b1026") >= READABLE
-
-    app = build_app(CLASSES, PAGES)
+def test_the_star_of_a_required_field_is_readable(app, contrast):
+    """In the dialogs, which are white in the light."""
     for path in (("components", "table", "TableComponent.tsx"), ("components", "MethodButton.tsx")):
         stars = re.findall(r"<span style=\{\{([^}]*)\}\}>\*</span>", app.file(*path))
         assert stars
         for star in stars:
             assert contrast(_light(star, "danger")[0], WHITE) >= READABLE, path
+
+
+@pytest.mark.parametrize("section, field", [
+    ("", ""), ("background-color:#0b1026", "background-color:#ffffff"), ("background-color:#94a3b8;color:#ffffff", ""),
+    ("background-image:linear-gradient(#0b1026,#0b1026)", ""),
+])
+def test_the_star_of_an_input_block_has_one_colour_on_every_background(build_app, section, field):
+    """The generator cannot tell what is behind it. Mixed with the text around it, it was fainter on dark sections."""
+    inputs = [{"type": f"gui-input-{kind.lower()}", "tagName": "div", "attributes": {
+        "id": kind, "data-gui-type": kind, "data-label": kind, "data-field-name": kind, "data-required": "true",
+        "style": field}} for kind in ("Text", "Checkbox")]
+    form = {"type": "gui-form", "tagName": "form", "attributes": {"id": "form", "data-gui-type": "Form"}, "components": [
+        {"tagName": "input", "type": "input", "attributes": {"type": "text", "name": "title", "id": "title", "required": True}}]}
+    part = {"tagName": "div", "attributes": {"id": "part", "style": section}, "components": [*inputs, form]}
+    page = build_app(CLASSES, {"Inputs": [part]}).page("Inputs")
+
+    assert re.findall(r'<span style=\{\{"color": "([^"]*)"[^}]*\}\}>\*</span>', page) == ["#ef4444"] * 3
 
 
 def test_the_success_message_of_a_method_is_readable(app, contrast):

@@ -9,7 +9,7 @@ The design system's own colours (its hero, its main button) stay in the dark, on
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Tuple
 
 from besser.BUML.metamodel.gui import ViewComponent
 
@@ -60,12 +60,6 @@ def _as_rgb(value: str) -> str:
 def _is_dark(color: str) -> bool:
     channels = [int(channel) for channel in re.findall(r"\d+", color)[:3]]
     return len(channels) == 3 and sum(channels) / 3 < 128
-
-
-def is_dark_background(value: Any) -> Optional[bool]:
-    """Whether a background is dark, by the first opaque colour in it; ``None`` where it has none."""
-    color = _RGB.search(_as_rgb(str(value or "")))
-    return _is_dark(color[0]) if color else None
 
 
 def _luminance(channels: Iterable[int]) -> float:

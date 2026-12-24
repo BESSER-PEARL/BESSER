@@ -141,6 +141,32 @@ def test_python_taken_name_and_method_code(tmp_path):
     assert method.code.endswith("self.from")  # the user's model is not changed
 
 
+@pytest.mark.parametrize("name", PYTHON_NAMES)
+def test_python_name_beside_the_same_one_with_an_underscore(name, tmp_path):
+    """``class`` beside a ``class_`` was written ``class__``, and ``self.__class__ = ...`` is a TypeError."""
+    written = name + ("___" if name == "class" else "__")
+
+    def python(model, folder):
+        model.types = model.types | {Class("Other", attributes={Property(name + "_", StringType)})}
+        return _python(model, tmp_path / folder)
+
+    trip = python(_trip(name), "attribute")["Trip"](**{written: "Lux"})
+    assert getattr(trip, written) == "Lux"
+
+    classes = python(_linked(name, "trip"), "end")
+    trip, old, new = classes["Trip"](title="Alps"), classes["Stop"](), classes["Stop"]()
+    for stop in (old, new):
+        setattr(trip, written, {stop})
+    assert (old.trip, new.trip, getattr(trip, written)) == (None, trip, {new})
+
+    for navigable in (True, False):
+        classes = python(_linked(name, "trip", navigable, association_class=True), f"link-{navigable}")
+        trip, old, new = classes["Trip"](title="Alps"), classes["Stop"](), classes["Stop"]()
+        visit = classes["Visit"](**{written: old, "trip": trip})
+        setattr(visit, written, new)
+        assert (old.trip, new.trip, getattr(visit, written)) == (set(), {trip}, new)
+
+
 # ── Java ──────────────────────────────────────────────────────────────────
 
 
@@ -320,6 +346,9 @@ def test_editor_generation(tmp_path, monkeypatch):
     assert response.status_code == 200
     compile(response.content, "classes.py", "exec")
     assert _generate_in_the_editor("A/B", "sqlalchemy", "name", config={"dbms": "postgresql"}).status_code == 200
+    for generator, config in [("python", None), ("sqlalchemy", {"dbms": "sqlite"}), ("pydantic", None)]:
+        source = _generate_in_the_editor("Trips", generator, "class", "class_", config=config).text
+        assert set(re.findall(r"^    (?:def )?(class_+)\b", source, re.M)) == {"class_", "class___"}, generator
     for title, generator, names, config, message in [
         ("A/B", "backend", ["name"], None, "The model's name 'A/B' holds a slash"),
         ("A/B", "sqlalchemy", ["name"], {"dbms": "sqlite"}, "The model's name 'A/B' holds a slash"),

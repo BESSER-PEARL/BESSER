@@ -59,6 +59,7 @@ def _agent_project(config):
 AI_ROUTES = {
     "personalize-gui-page": lambda own: {"guiPage": PAGE, "userProfileModel": PROFILE, **own},
     "generate-gui-audio": lambda own: {"guiPage": PAGE, **own},
+    "recommend-agent-config-llm": lambda own: {"userProfileModel": PROFILE, **own},
     "transform-agent-model-json": lambda own: _agent_diagram({**AGENT_CONFIG, **own}),
     "generate-output": lambda own: _agent_diagram({**AGENT_CONFIG, **own}),
     "generate-output-from-project": lambda own: _agent_project({**AGENT_CONFIG, **own}),

@@ -60,14 +60,15 @@ resource "aws_iam_role" "{{public_cluster.name}}" {
     token                  = data.aws_eks_cluster_auth.cluster.token
   }
   
-{% for dep in public_cluster.deployments%}
+{# Sorted: the number is part of the address Terraform keeps in its state #}
+{% for dep in public_cluster.deployments | sort(attribute='name', case_sensitive=true) %}
 {% trace dep, "deployment" %}
 resource "kubernetes_deployment_v1" "default-{{loop.index}}" {
   wait_for_rollout = true
     metadata {
        name = "{{dep.name}}" 
       labels = {
-        app = "{%for cont in dep.containers%}{{cont.application.name}}{%if not loop.last%},{%endif%}{%endfor%}"
+        app = "{%for cont in dep.containers | sort(attribute='name', case_sensitive=true) %}{{cont.application.name}}{%if not loop.last%},{%endif%}{%endfor%}"
       }
     }
     timeouts {
@@ -80,17 +81,17 @@ resource "kubernetes_deployment_v1" "default-{{loop.index}}" {
       replicas = {{dep.replicas}}
       selector {
         match_labels = {
-          app = "{%for cont in dep.containers%}{{cont.application.name}}{%if not loop.last%},{%endif%}{%endfor%}"
+          app = "{%for cont in dep.containers | sort(attribute='name', case_sensitive=true) %}{{cont.application.name}}{%if not loop.last%},{%endif%}{%endfor%}"
         }
       }
       template {
         metadata {
           labels = {
-            app = "{%for cont in dep.containers%}{{cont.application.name}}{%if not loop.last%},{%endif%}{%endfor%}"
+            app = "{%for cont in dep.containers | sort(attribute='name', case_sensitive=true) %}{{cont.application.name}}{%if not loop.last%},{%endif%}{%endfor%}"
           }
         }
         spec {
-        {%for container in dep.containers%}
+        {%for container in dep.containers | sort(attribute='name', case_sensitive=true) %}
           container {
             image = "{{container.application.image_repo | hcl_str}}"
             name  = "{{container.name | hcl_str}}"
@@ -114,7 +115,7 @@ resource "kubernetes_deployment_v1" "default-{{loop.index}}" {
   {% endtrace %}
   {%endfor%}
 
-  {% for service in public_cluster.services%}
+  {% for service in public_cluster.services | sort(attribute='name', case_sensitive=true) %}
   {% trace service, "service" %}
 resource "kubernetes_service_v1" "default-{{loop.index}}" {
   metadata {
@@ -136,7 +137,7 @@ resource "kubernetes_service_v1" "default-{{loop.index}}" {
 {% endtrace %}
 {%endfor%}
 
-{% for service in public_cluster.services%}
+{% for service in public_cluster.services | sort(attribute='name', case_sensitive=true) %}
 {% if "Ingress" in service.type | to_str %}
 {% trace service, "ingress" %}
 resource "kubernetes_ingress_v1" "example" {

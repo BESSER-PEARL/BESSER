@@ -45,7 +45,8 @@ subclass takes its own attributes and then those of all its ancestors, which it 
 An attribute or association end named like a Java keyword gets a trailing underscore, and its accessors keep the name of
 the model (``new`` is the field ``new_``, read with ``getNew()``). One named ``class`` is refused when its getter would
 be the ``getClass()`` every Java object already has. Every other name is written as it is, also that of a parameter of
-the model's methods or of an enumeration literal: rename one that is a Java keyword, or the code does not compile.
+the model's methods or of an enumeration literal: rename one that is a Java keyword, or the code does not compile. Only
+the code for an :ref:`association class <java_association_classes>` can change other names.
 
 To emit a ``package`` declaration, pass the ``package_name`` parameter. It is independent of ``output_dir``:
 the output directory decides *where* the files are written, ``package_name`` decides what the classes declare.
@@ -67,6 +68,8 @@ Will result in the following line being added to the beginning of every generate
 
     package com.example.library;
 
+.. _java_association_classes:
+
 Association Classes
 -------------------
 
@@ -76,6 +79,10 @@ of the two objects it links. Both follow the attributes in its constructors, by 
 student and ``ana.getCourse()`` the courses they lead to; both are read-only, so a new ``Enrollment`` is the way to link
 two objects and ``unlink()`` the way to separate them. A missing object, or a second link of the same two, throws
 ``IllegalArgumentException``. The names follow the rules of the :ref:`Python classes <python_association_classes>`.
+
+An end ``from``, or one named like another keyword of Python but not of Java, gets the prefix ``linked_`` in the
+association class: ``enrollment.getLinked_from()``. The linked class keeps the name: ``course.getFrom()``. An end
+``class`` that is not refused is ``linked_class``.
 
 .. versionchanged:: 9.1.0
    The class was generated without the two objects, and the association as if it had no class.

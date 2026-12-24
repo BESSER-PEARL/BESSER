@@ -365,7 +365,120 @@ screens open on such a server: 0 of 72 before and after. The total is not a
 hard limit there: the stop from outside had still not come 7 seconds after its
 time when the process ended by itself, and ending the processes and deleting
 the scratch folder follow the report.
-Nothing is clicked or typed, so forms and buttons are not exercised.
+
+Nothing is clicked or typed on those visits. Once they are over, the check fills
+in and submits the create forms of the screens that showed something
+(``validation/ui_probe_forms.mjs``), for at most 60 seconds of the total, shared
+between the frontends. What happens there does not change what was said about
+the screens.
+
+A form is tried when the text, ``title`` or ``aria-label`` of its submit button,
+or the form's ``aria-label``, starts with ``Create``, ``Add``, ``New`` or
+``Save new`` (a sign may come first, ``+ Add book``, or the name of an icon font's
+icon, ``person_addNew guest``). It is not when one of these, or its ``id``,
+``name`` or ``role``, says search, log in, sign in, filter, edit, update, delete,
+remove, destroy, cancel or reset, also in the plural, or when it has a password
+or search field. The submit button may be disabled at first: the form is sent
+once filling in its fields has enabled it. Text a form already holds is kept, and
+so is a choice already made.
+
+On a screen that shows no such form, the check presses a button (``button`` or
+``role="button"``), or a link that only changes the page's query, whose labels say
+the same and which is outside a form, a table, a list item and a ``nav``. It tries
+the first form that opens. Beside a create form it presses none, because it could
+take the one for the other. After a refusal it also presses such a button inside
+the form that does not submit it (``Add line``) and sends the same form again; that
+form may save the added part first. A form such a button opens is left alone. No
+other control is touched. At most three forms or four of these buttons are tried
+per screen, each in a fresh tab and found again by its labels and the types and
+names of its fields, because a saved record can add others before it. The same form on
+every row or card is tried once.
+
+The forms are tried in a browser context of their own, whose every request goes
+through a proxy of the check. It passes what is addressed to the web app or to
+the backend started for this check, on the ports the check itself bound, a
+WebSocket included, and drops everything else, whichever tab, new window or
+worker sends it: another program on this machine receives nothing. Service
+workers cannot be installed there, and downloads are refused. When the browser
+does not use that proxy, nothing is filled in or clicked.
+
+A form is judged by the ``POST`` requests its submit button caused: those whose
+call stack leads back to that click, and the page load of a form without a
+script. Requests the screen sends by itself, while loading, on a timer or while
+a field is typed in, do not count. Of several date or time fields each gets a later
+value than the one before. A form that is refused is submitted once more in a fresh
+tab with digits in its fields, the last choice of each list and the latest date
+first, because the first values can be what was wrong (a number an existing record
+has, letters where digits belong, a pair of records that exists, an end field that
+stands before the start).
+
+A refusal is a warning only when it cannot come from the values the check used:
+
+- a 500 whose traceback names an error of the backend's own code: a name, an
+  attribute, an argument or a key of the request that does not exist, a database
+  column that does not exist, or a required column the form does not have. Not when
+  the error quotes a value of the form or is about a record that was not found
+  (``None``). Without a traceback only an answer that names such a column counts;
+- a 404 that says there is no such route when the backend declares none for that
+  path, a 405 and a 415;
+- FastAPI's own list of errors (400 or 422) when it says a field is missing or has
+  another type. Not when the request has ``null`` or nothing where the page could not
+  read a number or a date, or when the page can still supply the missing field:
+  through a control the check does not use (a picker, a suggestion, something the form
+  names without a field for it, a field or a record to choose outside the form), in a
+  part of the form that is not on the screen yet, or from the signed-in user.
+
+A saved record that shows only after a reload is a warning only when everything the
+page showed outside its forms and buttons before the save is still there, no
+request is still running, no new button came with the save (``Saved. [Done]``), and
+the page set no timer above 2.5 seconds before it that can be what refreshes it. A
+timer of up to 30 seconds that the save itself set is waited for, as long as the
+12 seconds of the tab allow.
+
+One ``not checked:`` note per frontend says that create forms were left out. It
+is given for:
+
+- a form whose labels do not tell what it does (``OK``, ``Save``, another
+  language), or that says both, such as ``Create account`` with a password;
+- a button that says it creates something and is not pressed, because it is
+  disabled, in a table, a list item, a ``nav`` or a form that is not tried, on a
+  screen that already shows a create form, or has another label that says
+  something else (``New entry`` with the tooltip ``Search first``);
+- a button that opened no create form;
+- a form whose submit button stays disabled, or that the browser finds invalid,
+  once its fields are filled in;
+- a form that sent no ``POST`` that was answered, which includes a save that a
+  script starts only after its framework re-rendered (an effect), because it
+  cannot be traced back to the click;
+- a form with some requests accepted and others refused, or a refused one with a
+  field the check cannot fill (a file, a read-only date, a select with no option,
+  a custom picker, a canvas or a frame, a text that asks for a date, a time
+  or a format such as ``DD/MM/YYYY``);
+- a refusal that can come from the values, or that the backend gives in its own words
+  (``At least one item is required``): a duplicate (409), a rule only the backend
+  checks, a login (401, 403), any other 5xx, and any form tried after the backend
+  stopped;
+- a form that was refused on the first try and whose second try could not be judged;
+- a saved record that shows only after a reload while the page is on another view, can
+  refresh itself later, waits for a message to be closed, or has a WebSocket that is
+  not connected: one the web app's server would have to forward, or one of another
+  service, is not reached here;
+- the same form on a further row or card;
+- a page with such a form or button that did not go quiet, forms beyond the limits
+  above, and forms whose turn did not come.
+
+Left alone without a note are:
+
+- a form that only says it searches, logs in, filters, edits or deletes;
+- a form or a button that appears later than the check looks at the screen, 0.4
+  seconds after the page last loaded something, such as one behind a timer;
+- a second form that one button opens, and a link to another address;
+- a button that does not say it creates something, such as a lone ``+``, any
+  other element that reacts to a click (a ``div``, an ``<input type="button">``),
+  and a form that appears only after using one of those, such as a tab;
+- fields outside a ``<form>``, and a form without a field or a submit button,
+  unless a button there says it creates something;
+- pages behind a login, and an app without a backend.
 
 The delivered server is read from the output
 (``scaffold_repair.delivered_api_routes``), not from the Vite dev server, whose
@@ -458,7 +571,16 @@ and, when the router names it, the page's source file:
   text or form fields (input and textarea values, select options) of any opened
   screen, naming the screens that load its list route, or saying that none
   does. The create probe's own text samples (``p3-order-title``) are the markers
-  looked for; a value drawn on a canvas or shown only as an image is not seen.
+  looked for; a value drawn on a canvas or shown only as an image is not seen;
+- a create form whose save was refused for a reason the values the check used cannot
+  be (see above), with the status and, for a FastAPI 422, the required fields the
+  request does not have. It does not block and starts no repair. A form that works
+  can still get the warning when its page gives no sign of what else it needs, such
+  as a value chosen on another screen;
+- a create form that saved a record the page did not show within 2.5 seconds but
+  did once it was loaded again. A page that does not show the record after that
+  either is not judged, nor is one whose form had no empty text field, because the
+  check looks for the text it typed.
 
 A warning that starts with ``not checked:`` says what the check could not look
 at, not what the app does: a 5xx "in the sandbox (no network there)" when the

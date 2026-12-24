@@ -1,0 +1,59 @@
+##############################
+# API KEYS
+##############################
+_KEY_IN_ENVIRONMENT = any(map(os.environ.get, ('OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'REPLICATE_API_TOKEN')))
+for _place in {{ api_key_places | python_repr }}:
+    if not agent.config.get(_place) and not _KEY_IN_ENVIRONMENT:
+        agent.config[_place] = 'YOUR-API-KEY'  # without any, the agent would stop before it can say so
+
+
+class _KeyProblem(Exception):
+    """An API key is missing or refused. The provider's own message is left out: it repeats a part of the key."""
+
+
+def _tell_key_problems(service, provider, section, field):
+    """Make ``service``, an LLM or a RAG, say in the chat when the API key of ``provider`` is missing or refused.
+    ``section`` and ``field`` are its place in config.yaml. Any other error stays as it is."""
+    from functools import wraps
+    from threading import current_thread
+
+    # With a key or a server of its own, only the provider's answer tells that something is wrong with the key.
+    elsewhere = _KEY_IN_ENVIRONMENT or {'api_key', 'base_url'} & set(getattr(service, 'parameters', None) or {})
+
+    def telling(method):
+        @wraps(method)
+        def call(*args, **kwargs):
+            try:
+                return method(*args, **kwargs)
+            except _KeyProblem:
+                raise
+            except Exception as error:
+                key = str(agent.config.get(f'nlp.{section}.{field}') or 'YOUR-API-KEY')
+                missing = key.startswith('YOUR-')
+                status = getattr(error, 'status_code', getattr(error, 'status', None))
+                refused = status == 401 or status in (400, 403) and 'api key' in str(error).lower()
+                if not refused and (elsewhere or not missing):
+                    raise
+            # From here on the provider's error is gone, so no log shows it.
+            problem = f'The {provider} API key is missing: set' if missing else f'{provider} refused the API key: correct'
+            notice = f'{problem} {field} under {section} in config.yaml and restart the agent.'
+            # BAF does not always pass the session, but handles the messages of each one in a thread of its own.
+            session = next((known for known in list(agent._sessions.values())
+                            if known is kwargs.get('session') or known._event_thread is current_thread()), None)
+            told = False
+            if session is not None:  # it is told once per message
+                told = getattr(session, '_told_key_problem', None) == (session.event, notice)
+                session._told_key_problem = (session.event, notice)
+            if method.__name__ == 'predict_with_tools':
+                # A reasoning state would show an error as it is: it gets the sentence as the answer, or, when the
+                # chat has it already, no answer, and sends its own fallback message.
+                from baf.nlp.llm.llm import LLMResponse
+                return LLMResponse(text=None if told else notice)
+            if session is not None and not told:
+                session.reply(notice)
+            raise _KeyProblem(notice)
+        return call
+
+    for name in ('predict', 'chat', 'predict_with_tools', 'intent_classification', 'run', 'load_pdfs'):
+        if hasattr(service, name):
+            setattr(service, name, telling(getattr(service, name)))

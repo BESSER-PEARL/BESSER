@@ -118,6 +118,10 @@ Here is the active user profile (JSON):
 agent = Agent('{{ agent.name | py_str }}'{% if personalization_mapping is defined and personalization_mapping %}, user_profiles_path='user_profiles.json', persist_sessions=True{% endif %})
 # Load bot properties stored in a dedicated file
 agent.load_properties('config.yaml')
+{% if api_key_places %}
+
+{% include 'baf_api_keys.py.j2' %}
+{% endif %}
 
 
 {% if personalization_mapping is defined and personalization_mapping %}
@@ -307,11 +311,21 @@ tts = OpenAIText2Speech(agent=agent, model_name="gpt-4o-mini-tts")
     num_previous_messages={{ rag.num_previous_messages if rag.num_previous_messages is not none else 0 }}{% if rag.use_hybrid_rag %},
     bm25_weight={{ rag.bm25_weight if rag.bm25_weight is not none else 0.6 }}{% endif %}
 )
+{% if embeds_with_openai(rag) %}
+_tell_key_problems({{ rag_var }}, 'OpenAI', 'openai', 'api_key')
+{% endif %}
 # Place your PDF documents in the './{{ rag_slug | py_str }}' folder before running. They are indexed anew at each
 # start: the vector store is kept between runs, and would hold them once per run.
 if os.path.exists('./{{ rag_slug | py_str }}') and any(name.endswith('.pdf') for name in os.listdir('./{{ rag_slug | py_str }}')):
     {{ rag_var }}.clear()
+{% if embeds_with_openai(rag) %}
+    try:
+        {{ rag_var }}.load_pdfs('./{{ rag_slug | py_str }}')
+    except _KeyProblem as problem:  # the chat says it too, at the first question
+        logging.getLogger(__name__).error('The documents of {{ rag_slug | py_str }} are not indexed. %s', problem)
+{% else %}
     {{ rag_var }}.load_pdfs('./{{ rag_slug | py_str }}')
+{% endif %}
 
 {% endfor %}
 {% endif %}
@@ -401,6 +415,9 @@ agent.set_default_ic_config(ic_config)
     global_context='{{ llm.global_context | py_str }}',
     {% endif %}
 )
+{% if api_key_of(llm) %}
+_tell_key_problems({{ llm_var(llm.name) }}, {{ api_key_of(llm) | map('python_repr') | join(', ') }})
+{% endif %}
 {% if default_llm_ns.name is none %}
 {% set default_llm_ns.name = llm.name %}
 {% endif %}
@@ -415,6 +432,7 @@ default_llm = {{ llm_var(default_llm_ns.name) }}
 {% if a2a %}
 # Preserve the historical A2A default only when the model has no authored LLM.
 default_llm = LLMOpenAI(agent=agent, name='gpt-4o-mini', parameters={})
+_tell_key_problems(default_llm, 'OpenAI', 'openai', 'api_key')
 {% else %}
 # No LLM configured; consumers referencing default_llm will fail loudly at runtime
 default_llm = None

@@ -13,7 +13,8 @@ import re
 import tempfile
 
 from besser.BUML.metamodel.state_machine.agent import (
-    Agent, AgentState, Auto, GUIReplyAction, IntentMatcher, SimpleIntentClassifierConfiguration,
+    RAG, Agent, AgentState, Auto, GUIReplyAction, IntentMatcher, LLMWrapper, SimpleIntentClassifierConfiguration,
+    llm_provider_key,
 )
 from besser.BUML.metamodel.state_machine.state_machine import Body, CustomCodeAction
 from besser.utilities.template_escaping import register_escaping_filters
@@ -47,6 +48,22 @@ logger = logging.getLogger(__name__)
 def llm_variables(agent: Agent) -> dict[str, str]:
     """The variable of each LLM of ``agent`` in the generated module, by its name (see ``resource_variables``)."""
     return resource_variables(agent)["llm"]
+
+
+def api_key_of(llm: LLMWrapper) -> Optional[tuple[str, str, str]]:
+    """Whose API key ``llm`` needs, and where BAF reads it: the section under ``nlp`` in ``config.yaml`` and the field.
+    None for a model that runs on the user's computer."""
+    provider = llm_provider_key(llm)
+    if provider in ("ollama", "huggingface"):
+        return None
+    if provider == "huggingface_api":
+        return "Hugging Face", "huggingface", "token"
+    return type(llm).__name__.removeprefix("LLM"), provider, "api_key"
+
+
+def embeds_with_openai(rag: RAG) -> bool:
+    """Whether the generated agent embeds the documents of ``rag`` with OpenAI, which needs its key."""
+    return not (rag.vector_store and rag.vector_store.embedding_provider == "ollama")
 
 
 # Keys that represent personalization content. These mirror the structured
@@ -598,6 +615,13 @@ class BAFGenerator(GeneratorInterface):
         return (config.get('intentRecognitionTechnology') == 'classical'
                 or self._uses_classical_ic_fallback(ic_llm_name))
 
+    def _api_key_places(self) -> list[str]:
+        """Where ``config.yaml`` holds the API keys the generated agent needs, as BAF names them."""
+        keys = [api_key_of(llm) for llm in self.model.llms]
+        if any(embeds_with_openai(rag) for rag in self.model.rags) or (self.a2a_descriptor and not keys):
+            keys.append(("OpenAI", "openai", "api_key"))  # A2A: the LLM an agent without one gets
+        return sorted({f"nlp.{key[1]}.{key[2]}" for key in keys if key})
+
     def _agent_and_variants(self) -> list[Agent]:
         """The agent and its personalized variants, which are generated into the same module."""
         mappings = self.config.get('personalizationMapping') if isinstance(self.config, dict) else None
@@ -731,6 +755,8 @@ class BAFGenerator(GeneratorInterface):
         # always valid Python (handles leading digits, dashes, dots, spaces, …).
         env.globals['safe_var_name'] = safe_var_name
         env.globals['llm_var'] = llm_var
+        env.globals['api_key_of'] = api_key_of
+        env.globals['embeds_with_openai'] = embeds_with_openai
         env.globals['condition_argument'] = condition_argument
         env.globals['resolve_rag_var_name'] = resolve_rag_var_name
         env.globals['extract_braced_vars'] = extract_braced_vars
@@ -816,6 +842,7 @@ class BAFGenerator(GeneratorInterface):
         # Resolved after personalization, which can change the model's LLMs.
         variables = resource_variables(self.model)
         env.globals['llm_variables'], env.globals['rag_variables'] = variables['llm'], variables['rag']
+        env.globals['api_key_places'] = self._api_key_places()
         ic_llm_name = self._intent_classifier_llm_name()
         classical_ic_fallback = self._uses_classical_ic_fallback(ic_llm_name)
         if classical_ic_fallback:

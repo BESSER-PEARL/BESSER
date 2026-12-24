@@ -81,6 +81,24 @@ element concerned when:
 - the generated ``<AgentName>.py`` does not parse, for example because of a syntax error in a custom code action. The
   message gives the line.
 
+The first start
+---------------
+
+The chat page opens without a question in the terminal. Streamlit, which shows it, asks for an email address the first
+time it runs on a computer; the agent sets ``STREAMLIT_SERVER_SHOW_EMAIL_PROMPT`` to ``false`` unless the variable is
+already set.
+
+An agent that calls an LLM needs the API key of its provider in ``config.yaml``, for example ``api_key`` under ``nlp``,
+``openai``. When a message needs the LLM and the key is missing or refused, the agent says so in the chat, once per
+message, next to its own replies and fallbacks:
+
+    The OpenAI API key is missing: set api_key under openai in config.yaml and restart the agent.
+
+The provider's own error, which can repeat a part of the key, is left out of the chat and the log. This covers replies,
+intents, reasoning states, database questions and RAGs. It does not cover speech, and it cannot tell that Hugging Face
+refused a key, because BAF does not pass that answer on. An agent on a model of this computer (Ollama, Hugging Face
+without the API) needs no key.
+
 Intent classifier
 -----------------
 

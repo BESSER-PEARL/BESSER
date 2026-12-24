@@ -208,20 +208,21 @@ def analyze_repository(root: str) -> tuple[CodeAnalysis, Optional[DomainModel]]:
     module = _Module()
     # Two passes: base classes and column helpers are often declared in another file.
     trees = []
-    unread: list[str] = []
+    unread: dict[str, list[str]] = {}  # why -> the files, with the line
     for path in _python_files(root, unread):
         try:
             with open(path, "r", encoding="utf-8", errors="replace") as fh:
                 tree = ast.parse(fh.read(), filename=path)
         except (SyntaxError, ValueError) as exc:
-            line = f"line {exc.lineno}: " if getattr(exc, "lineno", None) else ""
-            unread.append(f"{_shown(path, root)} ({line}{getattr(exc, 'msg', exc)})")
+            line = f":{exc.lineno}" if getattr(exc, "lineno", None) else ""
+            unread.setdefault(str(getattr(exc, "msg", exc)), []).append(f"{_shown(path, root)}{line}")
             continue
         tree = _Unalias(_import_aliases(tree)).visit(tree)
         _read_module(tree, module)
         trees.append((_shown(path, root), tree))
     if unread:  # all of them, not _listed: each can hold classes that the model misses
-        analysis.left_out.append(f"{_UNREAD}: {', '.join(unread)}")
+        named = "; ".join(f"{', '.join(files)} ({why})" for why, files in unread.items())
+        analysis.left_out.append(f"{_UNREAD}: {named}")
         logger.warning("%s", analysis.left_out[0])
     for rel, tree in trees:
         for node in ast.walk(tree):
@@ -261,7 +262,7 @@ def _shown(path: str, root: str) -> str:
     return os.path.relpath(path, root).replace(os.sep, "/")
 
 
-def _python_files(root: str, unread: list[str]):
+def _python_files(root: str, unread: dict[str, list[str]]):
     """The Python files of ``root`` to read; one that is too large is named in ``unread``."""
     count = 0
     for current, dirs, files in os.walk(root):
@@ -271,7 +272,7 @@ def _python_files(root: str, unread: list[str]):
             path = os.path.join(current, name)
             if name.endswith(".py"):
                 if os.path.getsize(path) > _MAX_FILE_BYTES:
-                    unread.append(f"{_shown(path, root)} (larger than {_MAX_FILE_BYTES // 1024} KB)")
+                    unread.setdefault(f"larger than {_MAX_FILE_BYTES // 1024} KB", []).append(_shown(path, root))
                     continue
                 count += 1
                 if count > _MAX_PY_FILES:

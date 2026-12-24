@@ -223,8 +223,8 @@ def test_the_files_the_code_import_cannot_read_are_named(besser, write, tmp_path
 
     assert run.returncode == 0 and _classes(besser, "model.py") == ["Book"]
     [warning] = run.json["warnings"]
-    assert warning.startswith("files that cannot be read were left out: data.py (larger than 512 KB), zeros.py (")
-    assert "old/legacy.py (line 2: " in warning
+    assert warning.startswith("files that cannot be read were left out: data.py (larger than 512 KB); zeros.py")
+    assert "; old/legacy.py:2 (" in warning
 
     (tmp_path / "app/models.py").unlink()
     nothing = besser("convert", "app", "-o", "other.py", "--from", "code")
@@ -233,13 +233,14 @@ def test_the_files_the_code_import_cannot_read_are_named(besser, write, tmp_path
 
 
 def test_every_file_the_code_import_cannot_read_is_named(besser, write):
-    """Before: the first 8 of an older code base, and 'and 4 more'."""
+    """Before: the first 8 of an older code base, and 'and 4 more'; then the same reason after each."""
     write("app/models.py", "from dataclasses import dataclass\n\n@dataclass\nclass Book:\n    title: str\n")
     names = [f"old{number:02}.py" for number in range(12)]
     for name in names:
         write(f"app/{name}", 'print "x"\n')
     [warning] = besser("convert", "app", "-o", "model.py", "--from", "code", "--json").json["warnings"]
-    assert [name for name in names if f"{name} (line 1: " not in warning] == [] and "more" not in warning
+    assert f"left out: {':1, '.join(names)}:1 (Missing parentheses in call to 'print'" in warning
+    assert warning.count("Missing parentheses") == 1
 
 
 def test_an_rdf_file_with_no_triple_is_no_model(besser, write, tmp_path):

@@ -15,6 +15,7 @@ import pytest
 from besser.generators.agents import agent_personalization
 from besser.generators.gui import tts
 from besser.utilities.web_modeling_editor.backend.backend import app
+from besser.utilities.web_modeling_editor.backend.config import get_generator_info
 from besser.utilities.web_modeling_editor.backend.services.generation import dispatch
 from tests.utilities.web_modeling_editor.backend.test_traced_generation_all import _PROJECT_CASES, AGENT_DIAGRAM
 
@@ -105,27 +106,34 @@ def test_the_gui_diagram_is_converted_off_the_event_loop(monkeypatch):
     assert threading.get_ident() not in threads, "converted on the event loop's thread"
 
 
-def test_generations_over_the_cap_wait_and_other_requests_are_answered(monkeypatch):
+@pytest.mark.parametrize("generator, url, body", [
+    pytest.param("python", *_one("python"), id="one-diagram"),
+    pytest.param("backend", *_project("backend"), id="project-backend"),
+    pytest.param("web_app", PROJECT, _PROJECT_CASES["web_app"][0], id="project-web-app"),
+    pytest.param("docker_compose", PROJECT, _PROJECT_CASES["docker_compose"][0], id="project-docker-compose"),
+])
+def test_generations_over_the_cap_wait_and_other_requests_are_answered(monkeypatch, generator, url, body):
     monkeypatch.setattr(dispatch, "MAX_CONCURRENT_GENERATIONS", 2, raising=False)
-    build, started, go = dispatch.build_generator, [], threading.Event()
+    generator_class = get_generator_info(generator).generator_class
+    generate, started, go = generator_class.generate, [], threading.Event()
 
-    def blocked(*args, **kwargs):
+    def blocked(self):
         started.append(1)
         assert go.wait(TIMEOUT)
-        return build(*args, **kwargs)
+        return generate(self)
 
-    monkeypatch.setattr(dispatch, "build_generator", blocked)
-    url, body = _one("python")
-    _, refused_body = _one("web_app")
+    monkeypatch.setattr(generator_class, "generate", blocked)
+    refused_url, refused_body = _one("web_app")
 
     async def scenario(client):
         requests = [asyncio.create_task(client.post(url, json=body)) for _ in range(3)]
         try:
             while len(started) < 2:
+                assert not any(task.done() for task in requests), "answered without running the generator"
                 await asyncio.sleep(0.01)
-            await asyncio.sleep(0.3)  # time for a third to start, if it could
+            await asyncio.wait(requests, timeout=2)  # time for the third to start, if it could
             other = await asyncio.wait_for(client.get("/besser_api/"), 10)
-            refused = await asyncio.wait_for(client.post(url, json=refused_body), 10)
+            refused = await asyncio.wait_for(client.post(refused_url, json=refused_body), 10)
             running = len(started)
         finally:
             go.set()
@@ -201,7 +209,7 @@ def _read_aloud(config):
                  id="web-app-version-read-aloud"),
 ])
 def test_generations_waiting_for_an_ai_service_do_not_hold_up_the_others(monkeypatch, url, body):
-    monkeypatch.setattr(dispatch, "MAX_CONCURRENT_GENERATIONS", 2)
+    monkeypatch.setattr(dispatch, "MAX_CONCURRENT_GENERATIONS", 2, raising=False)
     asked, answer = [], threading.Event()
 
     def ask(*args, **kwargs):

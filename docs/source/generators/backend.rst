@@ -471,6 +471,9 @@ Limits, refused with ``422`` outside them:
 * A ``float`` attribute takes no infinity or NaN, which JSON cannot hold, and a whole number, also as an id in
   the address of an endpoint above, has 64 bits at most.
 
+An infinite number is answered with ``400`` instead when a required field is missing too, in a field that takes no
+float, or inside a link to an association class. Nothing is stored then either.
+
 How the model shapes these endpoints:
 
 * An **abstract class** has no endpoint that creates a record (no ``POST

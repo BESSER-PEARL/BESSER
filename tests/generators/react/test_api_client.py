@@ -200,12 +200,41 @@ def test_a_guessed_shape_fails_to_type_check(typecheck, snippet, errors):
     assert code != 0 and any(error in output for error in errors), output
 
 
+def _member_model():
+    status = Enumeration(name="Status", literals={EnumerationLiteral(name="ACTIVE"), EnumerationLiteral(name="LEFT")})
+    member = Class(name="Member", attributes={
+        Property(name="name", type=StringType), Property(name="status", type=status),
+        Property(name="since", type=DateType), Property(name="from", type=DateType),
+        Property(name="limit", type=StringType), Property(name="detailed", type=BooleanType)})
+    return DomainModel(name="Club", types={status, member})
+
+
+def test_a_page_takes_the_filters_and_the_order_of_the_contract(typecheck):
+    code, output = typecheck("""import { memberApi } from "./client";
+import type { MemberPageQuery } from "./types";
+export async function demo(): Promise<number> {
+  const query: MemberPageQuery = { limit: 25, status: "LEFT", sort: "-since", since_from: "2026-01-01" };
+  const pages = [await memberApi.page(), await memberApi.page({ skip: 1, limit: 2 }), await memberApi.page(query)];
+  return pages.reduce((sum, page) => sum + page.total + page.data[0].name.length, 0);
+}
+""", model=_member_model())
+    assert code == 0, output
+
+
+@pytest.mark.parametrize("query", ['{ status: "GONE" }', '{ nosuch: "x" }', "{ detailed: true }"])
+def test_a_page_query_the_contract_does_not_have_fails_to_type_check(typecheck, query):
+    code, output = typecheck(f'import {{ memberApi }} from "./client";\nexport const f = () => memberApi.page({query});',
+                             model=_member_model())
+    assert code != 0 and "snippet.ts" in output, output
+
+
 def _colliding_model():
     """Classes named like the client's fixed exports and like another class's derived types."""
     def plain(name):
         return Class(name=name, attributes={Property(name="label", type=StringType)})
     classes = {name: plain(name) for name in (
-        "System", "ApiPage", "ApiMethodResult", "ApiError", "Task", "TaskCreate", "TaskDetailed", "TaskSearch")}
+        "System", "ApiPage", "ApiMethodResult", "ApiError", "Task", "TaskCreate", "TaskDetailed", "TaskSearch",
+        "TaskPageQuery")}
     owns = BinaryAssociation(name="task_items", ends={
         Property(name="task", type=classes["Task"], multiplicity=Multiplicity(0, 1)),
         Property(name="items", type=classes["ApiPage"], multiplicity=Multiplicity(0, "*"))})
@@ -257,7 +286,7 @@ export async function demo(): Promise<string> {
 
 def test_derived_type_names_never_merge_with_a_class(tmp_path):
     types = _read(_generate(tmp_path, _colliding_model()) / "api" / "generated" / "types.ts")
-    for name in ("TaskCreate", "TaskDetailed", "TaskSearch", "ApiPage"):
+    for name in ("TaskCreate", "TaskDetailed", "TaskSearch", "TaskPageQuery", "ApiPage"):
         assert types.count(f"export interface {name} ") == 1, name
     assert "export interface TaskCreate2 {" in types
 
@@ -305,6 +334,33 @@ export default axios;
 """
 
 
+def _install_axios_stub(folder):
+    axios = folder / "node_modules" / "axios"
+    axios.mkdir(parents=True)
+    (axios / "package.json").write_text('{"name": "axios", "type": "module", "main": "index.js"}', encoding="utf-8")
+    (axios / "index.js").write_text(AXIOS_STUB, encoding="utf-8")
+
+
+def test_a_page_sends_every_parameter_but_detailed(tmp_path, run_ts):
+    """page() sent ``skip`` and ``limit`` only, so a filtered page answered every record. With ``detailed`` an item is
+    not the record its type says."""
+    client = _read(_generate(tmp_path / "app", _member_model()) / "api" / "generated" / "client.ts")
+    (tmp_path / "client.ts").write_text(_runnable(client), encoding="utf-8")
+    _install_axios_stub(tmp_path)
+    sent = run_ts("""
+const { memberApi } = await import("./client.ts");
+const { sent } = await import("axios");
+await memberApi.page();
+await memberApi.page({ skip: 1, limit: 2 });
+await memberApi.page({ limit: 25, status: "LEFT", sort: "-since,name", since_from: "2026-01-01", from: "2026-01-02",
+                       name: "a b", detailed: true } as any);
+console.log(JSON.stringify(sent.map((r: any) => r.url.split("/member/paginated/")[1])));
+""", name="run.mts")
+    assert sent[:2] == ["", "?skip=1&limit=2"]
+    assert sorted(sent[2][1:].split("&")) == ["from=2026-01-02", "limit=25", "name=a%20b", "since_from=2026-01-01",
+                                              "sort=-since%2Cname", "status=LEFT"]
+
+
 @pytest.fixture
 def client_harness(build_app, tmp_path):
     """The generated client.ts and bindingData.ts, runnable by Node.js against the axios stub,
@@ -320,10 +376,7 @@ def client_harness(build_app, tmp_path):
     for module in ("humanize", "errorText"):
         (harness / f"{module}.ts").write_text(
             _runnable(app.file("components", "runtime", f"{module}.ts")), encoding="utf-8")
-    axios = tmp_path / "node_modules" / "axios"
-    axios.mkdir(parents=True)
-    (axios / "package.json").write_text('{"name": "axios", "type": "module", "main": "index.js"}', encoding="utf-8")
-    (axios / "index.js").write_text(AXIOS_STUB, encoding="utf-8")
+    _install_axios_stub(tmp_path)
     return app
 
 

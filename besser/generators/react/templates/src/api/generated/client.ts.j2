@@ -143,9 +143,9 @@ export const [[ entity.name | api_name ]] = {
   count: async (): Promise<number> => (await apiRequest<{ count: number }>("GET", "[[ crud.count.path ]]")).count,
 {% endif %}
 {% if crud.page %}
-  /** GET [[ crud.page.path ]]: `limit` records from `skip` on (defaults 0 and 100). */
-  page: (query: { skip?: number; limit?: number } = {}): Promise<ApiPage<T.[[ names.record ]]>> =>
-    apiRequest<ApiPage<T.[[ names.record ]]>>("GET", "[[ crud.page.path ]]", { query: { skip: query.skip, limit: query.limit } }),
+  /** GET [[ crud.page.path ]]: `limit` records from `skip` on (defaults 0 and 100), filtered and sorted. */
+  page: (query: T.[[ names.page ]] = {}): Promise<ApiPage<T.[[ names.record ]]>> =>
+    apiRequest<ApiPage<T.[[ names.record ]]>>("GET", "[[ crud.page.path ]]", { query: { {% for param in crud.page.query if param.name != 'detailed' %}[[ param.name ]]: query.[[ param.name ]][[ ", " if not loop.last else "" ]]{% endfor %} } }),
 {% endif %}
 {% if crud.search %}
   /** GET [[ crud.search.path ]] */

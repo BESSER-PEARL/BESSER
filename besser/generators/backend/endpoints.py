@@ -19,7 +19,7 @@ from besser.generators.backend.api_contract import relationship_routes
 from besser.generators.backend.api_generator import clean_method_name, is_class_level
 from besser.generators.rest_api.rest_api_generator import BACKEND_HTTP_METHODS
 from besser.generators.structural_utils import (
-    get_pk_py_types, is_secret_attribute, is_shadowed_by_association_end, path_parameters,
+    get_pk_py_types, is_password_field, is_secret_attribute, is_shadowed_by_association_end, path_parameters,
 )
 
 # The attribute types ``/search/`` filters on, as ``router.py.j2`` names them.
@@ -28,9 +28,10 @@ SEARCHABLE_TYPES = ("str", "string", "int", "integer", "float", "bool", "boolean
 
 def _is_searchable(cls: Class) -> bool:
     """Whether ``router.py.j2`` writes a ``/search/`` route: an own or inherited primitive attribute, but no
-    stored secret, no derived one and none an association end stands for.
+    stored secret or password, no derived one and none an association end stands for.
     The type is read leniently: ``besser info`` describes invalid models too."""
     return any(getattr(attribute.type, "name", None) in SEARCHABLE_TYPES and not is_secret_attribute(attribute)
+               and not is_password_field(attribute.name, attribute.type.name)
                and not attribute.is_derived and not is_shadowed_by_association_end(attribute)
                for owner in (cls, *cls.all_parents()) for attribute in owner.attributes)
 

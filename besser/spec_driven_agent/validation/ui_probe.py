@@ -832,7 +832,8 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
     result["forms"] = report.get("forms") or []
     if report.get("forms_cut"):
         issues.append(f"{WARNING_PREFIX} {label} {COVERAGE} some create forms (their time ran out, the page never went "
-                      "quiet, a label was unclear, a field could not be filled in, or no save reached the app's backend)")
+                      "quiet, a label was unclear, a button was disabled or not one the check presses, a field could "
+                      "not be filled in, or no save reached the app's backend)")
     left = report.get("unvisited") or []
     stop = report.get("stopped") or ("the time limit" if report.get("timed_out") else report.get("error"))
     if screens and not (left or stop) and len(result["candidates"]) == len(screens):

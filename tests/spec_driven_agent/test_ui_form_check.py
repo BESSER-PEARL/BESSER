@@ -167,12 +167,13 @@ import json, socket, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 class Neighbour(BaseHTTPRequestHandler):
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
         with open("audit.jsonl", "a") as out:
-            out.write(json.dumps({"server": "neighbour", "method": "POST", "path": self.path}) + "\\n")
+            out.write(json.dumps({"server": "neighbour", "method": self.command, "path": self.path}) + "\\n")
         self.send_response(201)
         self.end_headers()
         self.wfile.write(b"{}")
+    do_GET = do_POST
 class NeighbourServer(ThreadingHTTPServer):
     address_family = socket.AF_INET6 if ":" in ADDRESS[0] else socket.AF_INET
 threading.Thread(target=NeighbourServer(ADDRESS, Neighbour).serve_forever, daemon=True).start()
@@ -189,7 +190,7 @@ def _safety_app(root, page, monkeypatch, ports=None, neighbour=None):
     (root / "backend").mkdir(parents=True)
     (root / "backend" / "sql_alchemy.py").write_text("")
     (root / "backend" / "main_api.py").write_text((f"ADDRESS = {neighbour!r}{_NEIGHBOUR}" if neighbour else "") + '''
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 import json
@@ -208,9 +209,19 @@ async def record(request: Request, call_next):
     return response
 @app.get("/book/")
 def books(): return rows
+listeners = []
+@app.websocket("/live")
+async def live(listener: WebSocket):
+    await listener.accept()
+    listeners.append(listener)
+    try:
+        await listener.receive_text()
+    except WebSocketDisconnect:
+        listeners.remove(listener)
 @app.post("/book/", status_code=201)
-def create(book: Book):
+async def create(book: Book):
     rows.append(book.model_dump())
+    for listener in listeners: await listener.send_json(rows)
     return rows[-1]
 @app.delete("/book/{id}")
 def delete(id: int):
@@ -400,6 +411,7 @@ const send = (path) => fetch("{there}" + path, {{method: "POST", body: "a"}}).ca
 if (location.search) send("/window");
 document.querySelector("form").addEventListener("submit", () => {{
   navigator.sendBeacon("{there}/beacon", "a");
+  new WebSocket("ws://127.0.0.1:{other}/socket");
   new SharedWorker(URL.createObjectURL(new Blob(["fetch('{there}/worker', {{method: 'POST', body: 'a'}})"])));
 }});</script>'''
     report, audit = _safety_app(tmp_path, page, monkeypatch, [backend], neighbour=("127.0.0.1", other))
@@ -506,3 +518,49 @@ def test_localhost_does_not_send_writes_to_an_ipv6_neighbour(tmp_path, monkeypat
     assert not [r for r in audit if r['server'] == 'neighbour']
     assert [(r['method'], r['path']) for r in audit if r['method'] != 'GET'] == [('POST', '/book/')]
     assert len(report['forms']) == 1 and report['forms'][0]['shown'] is True
+
+
+_WAITS = _CREATE.replace("<button>", "<button disabled>")
+_ENABLES = """document.forms[0].oninput = () => {
+  document.querySelector("form button").disabled = !document.forms[0].checkValidity(); };"""
+
+
+@needs_browser
+@pytest.mark.parametrize("endpoint, after, told", [
+    ("/answers/500", "load()", "POST /answers/500 answered 500"),
+    ("/book/", "null", "did not show it until it was loaded again")], ids=["refused", "stale"])
+def test_a_form_whose_button_waits_for_its_fields_is_tried(tmp_path, monkeypatch, endpoint, after, told):
+    page = _create_page(endpoint, after=after, form=_WAITS, extra=_ENABLES)
+    report, _ = _safety_app(tmp_path, page, monkeypatch)
+    (issue,) = _about(report, "/")
+    assert told in issue and _classify_issue(issue).severity == "warning"
+    assert not _not_checked(report)
+
+
+@needs_browser
+def test_a_form_whose_button_stays_disabled_is_told_as_not_checked(tmp_path, monkeypatch):
+    report, audit = _safety_app(tmp_path, _create_page(form=_WAITS), monkeypatch)
+    assert not [r for r in audit if r["method"] != "GET"]
+    assert report["forms"] == [] and _not_checked(report)
+
+
+@needs_browser
+@pytest.mark.parametrize("control", [
+    "<nav><button>New book</button></nav>", "<ul><li><button>Add book</button></li></ul>",
+    "<table><tr><td><button>Add book</button></td></tr></table>", "<button disabled>New book</button>",
+    "<form><button type=button>New book</button></form>"], ids=["nav", "list", "table", "disabled", "form"])
+def test_a_create_button_that_is_not_pressed_is_told_as_not_checked(tmp_path, monkeypatch, control):
+    page = f"""<h1>Books</h1>{control}<script>fetch("/book/");
+document.querySelector("button").onclick = () => fetch("/touched", {{method: "POST"}});</script>"""
+    report, audit = _safety_app(tmp_path, page, monkeypatch)
+    assert not [r for r in audit if r["path"] == "/touched"]
+    assert _not_checked(report)
+
+
+@needs_browser
+def test_a_submit_button_outside_its_form_is_not_one_left_out(tmp_path, monkeypatch):
+    form = '<form id="new"><input name="title" required></form><button form="new">Create book</button>'
+    report, _ = _safety_app(tmp_path, _create_page(body="{title: f.elements.title.value, pages: 1}", form=form),
+                            monkeypatch)
+    assert [form["shown"] for form in report["forms"]] == [True]
+    assert not _not_checked(report)

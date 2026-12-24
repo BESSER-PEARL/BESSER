@@ -24,7 +24,11 @@ const PAGE_JS = String.raw`(() => {
     .test(text.replace(/([a-z])(?=[A-Z])|_/g, "$1 "));
   // A sign or an icon may come first: "+ Add book".
   const creates = (text) => !excluded(text) && /^\W*(create|add|new|save\s+new)\b/i.test(text);
-  const submitOf = (f) => Array.from(f.elements).find((el) => el.type === "submit" && seen(el) && !el.disabled);
+  // A disabled one too: many forms enable it only once their fields are filled in.
+  const submitOf = (f) => {
+    const all = Array.from(f.elements).filter((el) => el.type === "submit" && seen(el));
+    return all.find((el) => !el.disabled) || all[0];
+  };
   const fieldsOf = (f) => Array.from(f.elements).filter((el) => /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)
     && !["submit", "button", "reset", "hidden", "image"].includes(el.type) && !el.disabled && !el.readOnly && seen(el));
   // "create", "other" (a search, a login), or "unclear": its labels say neither, or both.
@@ -37,10 +41,16 @@ const PAGE_JS = String.raw`(() => {
   };
   const visible = () => Array.from(document.forms).filter((f) => seen(f) && submitOf(f) && fieldsOf(f).length);
   const forms = () => visible().filter((f) => kind(f) === "create");
-  // Buttons, and links that only change the query of this page ("?edit=new"): other links lead to other screens.
-  const openers = () => Array.from(document.querySelectorAll("button, [role=button], a[href*='?']"))
-    .filter((el) => seen(el) && !el.disabled && !el.closest("form, table, nav, li") && creates(label(el))
-      && (el.tagName === "A" ? el.origin + el.pathname === location.origin + location.pathname : !el.closest("a")));
+  // What says it creates something outside the forms that are tried: buttons, and links that only change the
+  // query of this page ("?edit=new"), because other links lead to other screens.
+  const creators = () => {
+    const tried = forms();
+    return Array.from(document.querySelectorAll("button, [role=button], a[href*='?']"))
+      .filter((el) => seen(el) && creates(label(el)) && !tried.includes(el.form || el.closest("form"))
+        && (el.tagName === "A" ? el.origin + el.pathname === location.origin + location.pathname : !el.closest("a")));
+  };
+  // The ones that are pressed; those in a table, a list or the navigation come once per row or on every screen.
+  const openers = () => creators().filter((el) => !el.disabled && !el.form && !el.closest("form, table, nav, li"));
   // Buttons of the form that do not submit it: one can add the part of the record that is missing.
   const extras = (f) => Array.from(f?.elements || [])
     .filter((el) => el.tagName === "BUTTON" && el.type === "button" && seen(el) && !el.disabled && creates(label(el)));
@@ -68,8 +78,9 @@ const PAGE_JS = String.raw`(() => {
     }
   };
   return {
+    // "other": something may create a record and is not tried.
     counts: () => ({ forms: forms().length, openers: openers().length,
-      unclear: visible().some((f) => kind(f) === "unclear") }),
+      other: creators().length > openers().length || visible().some((f) => kind(f) === "unclear") }),
     open: (index) => openers()[index]?.click(),
     // The number of fields still without a value; a field kind it cannot fill counts as one.
     fill: (index, marker) => {
@@ -100,7 +111,7 @@ const PAGE_JS = String.raw`(() => {
     extra: (index, at) => extras(forms()[index])[at]?.click(),
     submit: (index) => {
       const form = forms()[index];
-      if (!form || !form.checkValidity()) return false;
+      if (!form || !form.checkValidity() || submitOf(form).disabled) return false;
       submitOf(form).click();
       return true;
     },
@@ -271,7 +282,7 @@ export async function tryForms({ cdp, gate, screens, deadline, record }) {
   for (const { route, url } of screens) {
     if (Date.now() + FORM_MS > deadline) return true;
     const counts = await onTab(url, (tab) => tab.run("counts()"));
-    if (!counts || counts.unclear || counts.forms > MAX_FORMS || counts.openers > MAX_OPENERS) left = true;
+    if (!counts || counts.other || counts.forms > MAX_FORMS || counts.openers > MAX_OPENERS) left = true;
     const { forms = 0, openers = 0 } = counts || {};
     const tries = [...Array(Math.min(forms, MAX_FORMS)).keys()].map((index) => [null, index])
       .concat([...Array(Math.min(openers, MAX_OPENERS)).keys()].map((opener) => [opener, forms]));

@@ -408,8 +408,10 @@ nothing running. If ``python3`` is too old and a newer one, such as ``python3.12
 It does not start the agents of an app: each needs the BESSER Agentic Framework, and often an API key in its
 ``config.yaml``. Start them as described under `Without Docker`_, or use Docker Compose, which starts everything.
 
-``start.py`` is the same for every app. A deploy from the editor to a repository that has a ``start.py`` of its own
-leaves that file as it is.
+``start.py`` is the same for every app. BESSER updates it as long as the comment on its last line is there; a
+``start.py`` without that line is yours, and neither ``generate()`` nor ``regenerate()`` changes it (see
+:doc:`regenerating`). A deploy from the editor to a repository that has a ``start.py`` of its own leaves that file as
+it is.
 
 With Docker Compose
 ^^^^^^^^^^^^^^^^^^^

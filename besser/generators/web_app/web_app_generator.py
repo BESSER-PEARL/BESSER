@@ -8,9 +8,11 @@ from besser.BUML.metamodel.structural import DomainModel
 from besser.generators.backend import BackendGenerator
 from besser.generators.react import ReactGenerator
 from besser.generators import GeneratorInterface
+from besser.generators.generated_header import without_header
 from besser.generators.generator_interface import require_database_file_name
 from besser.generators.agents.baf_generator import web_app_start_command
 from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
+from besser.generators.web_app import start_file
 from besser.generators.web_app.streamlit_ports import DEFAULT_PORT, assign_ports, configured_port, with_port
 from besser.utilities.app_name import is_default_name, resolve_app_name
 from besser.utilities.buml_code_builder.common import safe_var_name
@@ -161,6 +163,22 @@ class WebAppGenerator(GeneratorInterface):
                 return "a personalized agent calls an LLM, so its output differs from run to run."
         return None
 
+    def _users_files(self, folder: str) -> set[str]:
+        return {start_file.START_FILE} if start_file.is_users(folder) else set()
+
+    def _generated_before(self, recorded: dict[str, bytes], found: dict[str, bytes],
+                          generated: dict[str, bytes]) -> dict[str, bytes]:
+        name = start_file.START_FILE
+        content = found.get(name)
+        if content is None:
+            return recorded
+        if start_file.is_unchanged(content):
+            return {**recorded, name: content}
+        before = recorded.get(name, generated[name])
+        if without_header(content) == content:  # as in a download: the header is not a line that the user deleted
+            before = without_header(before)
+        return {**recorded, name: before}
+
     @property
     def agent_model(self):
         """Deprecated: returns the first agent model, if any."""
@@ -305,9 +323,14 @@ class WebAppGenerator(GeneratorInterface):
         return {"dialect": "sqlite", "file": webapp_database_file(self.model.name)}
 
     def _generate_start_file(self, env):
-        """Write ``start.py``, which installs, starts and opens the app without Docker. It is the same for every app."""
-        with open(os.path.join(self.output_dir, "start.py"), "w", encoding="utf-8", newline="\n") as f:
-            f.write(env.get_template("start.py.j2").render() + "\n")
+        """Write ``start.py``, which installs, starts and opens the app without Docker, unless the user wrote the one
+        that is there. It is the same for every app."""
+        path = os.path.join(self.output_dir, start_file.START_FILE)
+        if start_file.is_users(self.output_dir):
+            logger.warning("%s was not written by BESSER and is kept as it is.", path)
+            return
+        with open(path, "wb") as f:
+            f.write(start_file.signed(env.get_template("start.py.j2").render().encode("utf-8") + b"\n"))
 
     def _generate_readme(self, env):
         """Write the README that tells how to run the generated application."""

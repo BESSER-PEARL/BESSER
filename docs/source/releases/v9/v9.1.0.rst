@@ -239,7 +239,8 @@ Generated web apps
 * **One command starts an app:** ``python3 start.py`` in its folder (``python start.py`` on Windows). It installs the
   backend and the frontend, starts both and opens the app in the browser. It needs Python 3.11 and Node.js 22 or later,
   and on Debian and Ubuntu the package ``python3-venv``. It does not start the agents of an app; Docker Compose does.
-  After the download, the editor names the file and this next step. See :doc:`../../generators/full_web_app`.
+  After the download, the editor names the file and this next step. A ``start.py`` of your own stays as it is when you
+  generate or regenerate the app. See :doc:`../../generators/full_web_app`.
 * **You can always enter a first record.** Where two classes need each other (a customer at least one order, an order its
   customer), each form waited for the other. One of the two links can now be added later: the form or the message after
   the save says which.

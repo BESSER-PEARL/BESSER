@@ -1,0 +1,193 @@
+"""A ``start.py`` of your own in the folder of a web app is never changed; the one BESSER wrote is updated.
+
+Web apps have a ``start.py`` only since BESSER 9.1. A later version wrote conflict markers into the one a user had
+written, also after ``--adopt``, the step BESSER asks for with every app downloaded from the editor.
+"""
+import json
+import logging
+import os
+
+import pytest
+from jinja2 import ChoiceLoader, DictLoader
+
+from besser.BUML.metamodel.gui import GUIModel, Module, Screen
+from besser.BUML.metamodel.state_machine.agent import Agent
+from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
+from besser.generators.agents.baf_generator import BAFGenerator
+from besser.generators.regeneration import RECORD_FILENAME, preview_output, preview_regeneration, record_output
+from besser.generators.web_app import WebAppGenerator, start_file
+
+pytest.importorskip("pygit2")
+
+OURS = b'"""Start it our way."""\nimport os\nos.system("make run")\n'
+KEPT = "start.py was not written by BESSER and is kept as it is"
+# What later versions of BESSER change in start.py: its first lines, one in the middle and its last one.
+LATER = (('"""Install this app,', '"""Set up this app,'), ("ANSWER_SECONDS = 120", "ANSWER_SECONDS = 180"),
+         ("sys.exit(main())", "raise SystemExit(main())"))
+LATEST = (*LATER, ("STOP_SECONDS = 5", "STOP_SECONDS = 9"))
+
+
+def _web_app(folder, *changes):
+    """The generator of a BESSER whose ``start.py.j2`` has these changes."""
+    domain = DomainModel("Shop", types={Class("Book", attributes={Property("title", StringType)})})
+    screen = Screen(name="Home", description="Home", is_main_page=True, view_elements=set())
+    gui = GUIModel(name="ShopGUI", package="", versionCode="1", versionName="1.0", description="",
+                   modules={Module(name="M", screens={screen})})
+    generator = WebAppGenerator(domain, gui, output_dir=str(folder))
+    template = generator.env.loader.get_source(generator.env, "start.py.j2")[0]
+    for old, new in changes:
+        assert template.count(old) == 1
+        template = template.replace(old, new)
+    generator.env.loader = ChoiceLoader([DictLoader({"start.py.j2": template}), generator.env.loader])
+    return generator
+
+
+def _start_py(folder, *changes):
+    """What ``generate()`` of such a BESSER writes, as in a download of the editor: no header."""
+    _web_app(folder, *changes).generate()
+    return (folder / "start.py").read_bytes()
+
+
+@pytest.fixture
+def written(tmp_path):
+    """``written(*changes)``: the ``start.py`` of a BESSER with these changes, without its header."""
+    return lambda *changes: _start_py(tmp_path / "reference", *changes)
+
+
+def _adopt(folder, content):
+    _web_app(folder).generate()
+    (folder / "start.py").write_bytes(content)
+    return _web_app(folder).regenerate(adopt=True)
+
+
+def _older_record(folder, content):
+    """A folder recorded before web apps had a ``start.py``."""
+    _web_app(folder).regenerate()
+    record = folder / RECORD_FILENAME
+    data = json.loads(record.read_text(encoding="utf-8"))
+    del data["files"]["start.py"]
+    record.write_text(json.dumps(data), encoding="utf-8")
+    (folder / "start.py").write_bytes(content)
+    return _web_app(folder).regenerate()
+
+
+def _replaced(folder, content):
+    _web_app(folder).regenerate()
+    (folder / "start.py").write_bytes(content)
+    return _web_app(folder).regenerate()
+
+
+FIRST_RUNS = pytest.mark.parametrize("first_run", [_adopt, _older_record, _replaced])
+
+
+@FIRST_RUNS
+@pytest.mark.parametrize("ours", [OURS, b"print('mine')\r\n# \xff, not UTF-8", b""], ids=["text", "bytes", "empty"])
+def test_a_start_file_of_your_own_stays_as_it_is(tmp_path, first_run, ours):
+    app = tmp_path / "app"
+    reports = [first_run(app, ours), *(_web_app(app, *changes).regenerate() for changes in ((), LATER, LATEST, LATEST))]
+    for report in reports:
+        assert report.kept_as_yours == ["start.py"]
+        assert not (report.conflicted or report.not_merged or report.merged or report.differs_from_model)
+    assert (app / "start.py").read_bytes() == ours
+    assert "start.py" not in json.loads((app / RECORD_FILENAME).read_text(encoding="utf-8"))["files"]
+
+    (app / "start.py").unlink()  # how to get BESSER's
+    assert _web_app(app, *LATER).regenerate().written == ["start.py"]
+
+
+@FIRST_RUNS
+@pytest.mark.parametrize("version", [(), LATEST], ids=["same version", "another version"])
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["LF", "CRLF"])
+def test_the_start_file_besser_wrote_is_updated(tmp_path, written, first_run, version, newline):
+    app = tmp_path / "app"
+    reports = [first_run(app, written(*version).replace(b"\n", newline)), _web_app(app, *LATER).regenerate()]
+    for report in reports:
+        assert not (report.kept_as_yours or report.differs_from_model or report.conflicted or report.merged)
+    assert reports[-1].written == ["start.py"]
+    content = (app / "start.py").read_bytes()
+    assert content.startswith(b"# Generated by BESSER") and content.count(b"\n") == content.count(newline)
+    assert content.replace(b"\r\n", b"\n").endswith(b"\n" + written(*LATER))
+
+    assert not _web_app(app, *LATER).regenerate().written
+
+
+@FIRST_RUNS
+def test_an_edit_in_the_start_file_besser_wrote_is_merged(tmp_path, written, first_run):
+    app = tmp_path / "app"
+    edited = written().replace(b"\nFRONTEND_PORT = 3000", b"\nFRONTEND_PORT = 3456")
+    assert edited != written()
+
+    first = first_run(app, edited)
+    assert first.differs_from_model == ([] if first_run is _replaced else ["start.py"])  # it says what it took as yours
+    report = _web_app(app, *LATER).regenerate()
+
+    assert (report.merged, report.conflicted, report.kept_as_yours) == (["start.py"], [], [])
+    content = (app / "start.py").read_bytes()
+    assert b"\nFRONTEND_PORT = 3456" in content and b"\nANSWER_SECONDS = 180" in content
+
+
+@FIRST_RUNS
+def test_without_its_last_line_it_is_yours(tmp_path, written, first_run):
+    *lines, last = written().splitlines(keepends=True)
+    assert last.startswith(b"# Written by BESSER (") and b"Delete this line to keep your own edits." in last
+    yours = b"".join(lines)
+
+    assert first_run(tmp_path / "app", yours).kept_as_yours == ["start.py"]
+    assert _web_app(tmp_path / "app", *LATER).regenerate().kept_as_yours == ["start.py"]
+    assert (tmp_path / "app" / "start.py").read_bytes() == yours
+
+
+def test_the_start_file_from_before_it_had_that_line_is_updated(tmp_path, monkeypatch):
+    """Development versions of 9.1 wrote one; the digest of any other text stands in for its own."""
+    before = b"print('start')\n"
+    assert _adopt(tmp_path / "other", before).kept_as_yours == ["start.py"]
+
+    monkeypatch.setattr(start_file, "_DIGEST_WITHOUT_THE_LINE", start_file._digest(before))
+    assert _adopt(tmp_path / "app", before).kept_as_yours == []
+    assert _web_app(tmp_path / "app").regenerate().written == ["start.py"]
+
+
+@pytest.mark.parametrize("run", [lambda generator: generator.generate(), record_output])
+def test_generating_again_replaces_only_bessers(tmp_path, caplog, written, run):
+    app = tmp_path / "app"
+    run(_web_app(app))
+    run(_web_app(app, *LATER))
+    assert (app / "start.py").read_bytes().endswith(written(*LATER)) and KEPT not in caplog.text
+
+    (app / "start.py").write_bytes(OURS)
+    with caplog.at_level(logging.WARNING):
+        run(_web_app(app, *LATEST))
+    assert (app / "start.py").read_bytes() == OURS and KEPT in caplog.text
+
+
+def test_the_previews_say_that_it_stays(tmp_path):
+    _adopt(tmp_path, OURS)
+    assert preview_regeneration(_web_app(tmp_path, *LATER)).kept_as_yours == ["start.py"]
+    assert "start.py" not in preview_output(_web_app(tmp_path, *LATER))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link needs a privilege there")
+def test_a_link_to_a_start_file_of_your_own_stays(tmp_path):
+    (tmp_path / "tools.py").write_bytes(OURS)
+    app = tmp_path / "app"
+    _web_app(app).regenerate()
+    (app / "start.py").unlink()
+    (app / "start.py").symlink_to("../tools.py")
+
+    assert _web_app(app, *LATER).regenerate().kept_as_yours == ["start.py"]
+    _web_app(app, *LATER).generate()
+    assert (app / "start.py").is_symlink() and (tmp_path / "tools.py").read_bytes() == OURS
+
+
+def test_an_agent_called_start_gets_its_code(tmp_path):
+    """Its ``start.py`` is generated from the model: a file of yours there is a conflict, as for any other name."""
+    def regenerate(name):
+        agent = Agent(name)
+        agent.new_state("initial", initial=True)
+        return BAFGenerator(agent, output_dir=str(tmp_path)).regenerate()
+
+    regenerate("Helper")
+    (tmp_path / "start.py").write_bytes(OURS)
+    report = regenerate("start")
+    assert (report.conflicted, report.kept_as_yours) == (["start.py"], [])
+    assert b"agent = Agent('start'" in (tmp_path / "start.py").read_bytes()

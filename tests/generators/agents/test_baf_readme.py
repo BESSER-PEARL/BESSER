@@ -1,0 +1,133 @@
+"""The readme of an agent without a chat page says how to reach the agent and how to get one."""
+import asyncio
+import zipfile
+
+import pytest
+
+from besser.BUML.metamodel.state_machine.agent import Agent, ReceiveTextEvent, TelegramPlatform, WebSocketPlatform
+from besser.generators.agents.baf_generator import BAFGenerator, GenerationMode
+from besser.generators.docker_compose.docker_compose_generator import _a2a_descriptor_from_tags
+from besser.utilities.web_modeling_editor.backend.services.generation.agents import generate_agent_output
+
+WITHOUT_PAGE = {"agentPlatform": "websocket", "agentPlatformUseStreamlit": False}
+ONLY_AGENTS = "only talks to other agents"
+
+
+def _agent():
+    """A coder that waits for the message of a reviewer, as the editor tags it."""
+    agent = Agent("Coder")
+    agent.new_llm("gpt-4o-mini", provider="openai", parameters={})
+    greet, fix = agent.new_state("greet", initial=True), agent.new_state("fix")
+    greet.when_intent_matched(agent.new_intent("recv_Reviewer_fix", ["Fix it"])).go_to(fix)
+    agent._a2a = {
+        "inbound": [{"peer": "Reviewer", "ref": "", "source_state": "greet", "target_state": "fix",
+                     "intent": "recv_Reviewer_fix"}],
+        "outbound": [{"peer": "Reviewer", "ref": "id-of-the-reviewer", "state": "fix"}],
+    }
+    return agent
+
+
+def _readme(agent, folder, config=None, **options):
+    BAFGenerator(agent, output_dir=str(folder), generation_mode=GenerationMode.CODE_ONLY, config=config,
+                 **options).generate()
+    return (folder / "readme.txt").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("config_yaml, address", [
+    (None, "ws://localhost:8765"),
+    ("platforms:\n  websocket:\n    host: 192.0.2.7\n    port: 9001\n", "ws://192.0.2.7:9001"),
+    ("platforms:\n  websocket:\n    host: 0.0.0.0\n    port: '9002'\n", "ws://localhost:9002"),
+    ("platforms:\n  websocket:\n    port: YOUR-PORT\n", "ws://localhost:8765"),  # BAF takes its default one
+    ("platforms:\n", "ws://localhost:8765"), ("", "ws://localhost:8765"), ("a: [", "ws://localhost:8765"),
+])
+def test_an_agent_without_a_chat_page_says_how_to_reach_it(tmp_path, config_yaml, address):
+    readme = _readme(_agent(), tmp_path, WITHOUT_PAGE, config_yaml=config_yaml)
+    assert "This agent has no chat page." in readme
+    assert f"\n    {address}\n" in readme
+    assert f"\n    python -m websockets {address}\n" in readme
+    assert "change use_ui=False to use_ui=True in Coder.py" in readme
+    assert (tmp_path / "Coder.py").read_text(encoding="utf-8").count("use_ui=False") == 1
+    assert "Docker" not in readme
+
+
+@pytest.mark.parametrize("config, platform", [
+    (None, None), (None, WebSocketPlatform), (None, TelegramPlatform), ({"agentPlatform": "telegram"}, None),
+    ({"agentPlatform": "streamlit"}, None), ({**WITHOUT_PAGE, "agentPlatformUseStreamlit": True}, None),
+])
+def test_the_readme_of_any_other_agent_stays_as_it_is(tmp_path, config, platform):
+    agent = _agent()
+    if platform:
+        agent.platforms.append(platform())
+    readme = _readme(agent, tmp_path, config)
+    assert "\n    python Coder.py\n\nIn case your agent uses an LLM" in readme
+    assert "chat page" not in readme and ONLY_AGENTS not in readme
+
+
+def test_an_agent_that_waits_for_other_agents_says_so(tmp_path):
+    assert f"{ONLY_AGENTS} (Reviewer)" in _readme(_agent(), tmp_path, WITHOUT_PAGE)
+
+
+def _with_a_person(agent):
+    agent._a2a["outbound"].append({"peer": "Maintainer", "ref": "", "state": "fix"})
+
+
+def _with_a_message_of_anybody(agent):
+    agent.states[1].when_event(ReceiveTextEvent()).go_to(agent.states[0])
+
+
+def _with_a_global_state(agent):
+    agent.new_state("help").set_global(agent.new_intent("help", ["Help"]))
+
+
+@pytest.mark.parametrize("change", [
+    _with_a_person, _with_a_message_of_anybody, _with_a_global_state, lambda agent: delattr(agent, "_a2a"),
+])
+def test_an_agent_that_people_write_to_does_not(tmp_path, change):
+    agent = _agent()
+    change(agent)
+    readme = _readme(agent, tmp_path, WITHOUT_PAGE)
+    assert "This agent has no chat page." in readme and ONLY_AGENTS not in readme
+
+
+@pytest.mark.parametrize("a2a_server", [True, False])
+def test_a_worker_of_docker_compose_only_talks_to_other_agents(tmp_path, a2a_server):
+    """It has no WebSocket either: ``platform = None``."""
+    agent = _agent()
+    agent._human_facing = False
+    if not a2a_server:
+        agent._a2a["inbound"] = []
+    descriptor = _a2a_descriptor_from_tags(agent, {"coder", "reviewer"}, self_service="coder")
+    assert descriptor["a2a_server"] == a2a_server
+    readme = _readme(agent, tmp_path, WITHOUT_PAGE, a2a_descriptor=descriptor, deployment_component_metadata=True,
+                     config_yaml="platforms:\n  a2a:\n    port: 8100\n")
+    assert f"This agent has no chat page: it {ONLY_AGENTS}.\n" in readme
+    assert ("/a2a on port 8100" in readme) == a2a_server
+    assert "ws://" not in readme and "use_ui" not in readme
+
+
+def test_an_agent_of_docker_compose_names_the_published_port(tmp_path):
+    readme = _readme(_agent(), tmp_path, WITHOUT_PAGE, deployment_component_metadata=True, bind_host="0.0.0.0")
+    assert "\n    ws://localhost:8765\n" in readme
+    assert "the address has the port that docker-compose.yml\npublishes for it" in readme
+
+
+def test_the_download_of_the_editor_knows_the_other_agents():
+    """The tags are in the diagram; the converter alone leaves them out."""
+    def node(name, kind="AgentState"):
+        return {"id": name, "type": kind, "position": {"x": 0, "y": 0}, "data": {"name": name}}
+
+    def edge(source, target, kind="AgentStateTransition", **data):
+        return {"id": f"{source}-{target}", "type": kind, "source": source, "target": target, "data": data}
+
+    model = {
+        "version": "4.0.0", "type": "AgentDiagram", "nodes": [node("start", "StateInitialNode"), node("greet"), node("fix")],
+        "edges": [
+            edge("start", "greet", "AgentStateTransitionInit"),
+            edge("greet", "fix", name="a2a:in;peer=Reviewer;ref=id-of-the-reviewer;flow=f1", transitionType="predefined",
+                 predefined={"predefinedType": "when_intent_matched", "intentName": "recv_Reviewer_fix"}),
+        ],
+        "components": {"i": {"id": "i", "type": "AgentIntent", "name": "recv_Reviewer_fix", "bodies": []}},
+    }
+    output = asyncio.run(generate_agent_output({"title": "Coder", "model": model, "config": WITHOUT_PAGE}))
+    with zipfile.ZipFile(output.content) as archive:
+        assert f"{ONLY_AGENTS} (Reviewer)" in archive.read("readme.txt").decode("utf-8")

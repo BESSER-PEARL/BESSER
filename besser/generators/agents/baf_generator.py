@@ -299,6 +299,25 @@ def link_default_database(config_yaml: str, db_entry: dict, db_name: str = DEFAU
     return yaml.safe_dump(expected, sort_keys=False)
 
 
+def listener_address(config_yaml: str, platform: str, default_port: int) -> tuple[str, int]:
+    """Host and port at which a program on the agent's computer reaches ``platform`` (``websocket`` or ``a2a``), as BAF
+    reads them from ``config.yaml``: without a usable port it takes its default one."""
+    import yaml  # pylint: disable=import-outside-toplevel
+    try:
+        settings = yaml.safe_load(config_yaml)
+    except yaml.YAMLError:
+        settings = None
+    for key in ('platforms', platform):
+        settings = settings.get(key) if isinstance(settings, dict) else None
+    settings = settings if isinstance(settings, dict) else {}
+    try:
+        port = int(settings.get('port'))
+    except (TypeError, ValueError):
+        port = default_port
+    host = settings.get('host') or 'localhost'
+    return 'localhost' if host in ('0.0.0.0', '::') else host, port  # it listens on every interface
+
+
 # A block-style ``key:`` or ``- key:`` line; group 5 is whatever follows the colon.
 _YAML_KEY_LINE = re.compile(r'''^(\s*)(-\s+)?(["']?)([^\s#"':][^#"':]*?)\3\s*:(?:\s+(.*))?$''')
 
@@ -451,6 +470,11 @@ class GenerationMode(Enum):
     FULL = "full"
     PERSONALIZED_ONLY = "personalized_only"
     CODE_ONLY = "code_only"
+
+
+def _received_intents(inbound_edges: list[dict]) -> set[tuple]:
+    """The transitions that another agent triggers: source state, target state and intent."""
+    return {(edge.get('source_state'), edge.get('target_state'), edge.get('intent')) for edge in inbound_edges}
 
 
 class BAFGenerator(GeneratorInterface):
@@ -626,6 +650,26 @@ class BAFGenerator(GeneratorInterface):
         variables = {"anthropic": "ANTHROPIC_API_KEY", "replicate": "REPLICATE_API_TOKEN", "huggingface": ""}
         return {f"nlp.{key[1]}.{key[2]}": variables.get(key[1], "OPENAI_API_KEY") for key in sorted(filter(None, keys))}
 
+    def _only_peers(self) -> list[str]:
+        """The other agents, when the model lets this one talk to nobody else: every message it waits for, and every
+        one it sends, has the editor's tag of an agent (``Agent._a2a``). A peer without a ``ref`` may be a person."""
+        tags = getattr(self.model, '_a2a', None) or {}
+        inbound = tags.get('inbound', [])
+        edges = [*inbound, *tags.get('outbound', [])]
+        peers = {edge.get('peer') for edge in edges}
+        received = _received_intents(inbound)
+        for state in self.model.states:
+            for transition in state.transitions:
+                conditions = transition.conditions
+                intents = [condition.intent.name for condition in
+                           (conditions if isinstance(conditions, list) else [conditions])
+                           if isinstance(condition, IntentMatcher)]
+                if not transition.is_auto() and not any(
+                        (state.name, transition.dest.name, intent) in received for intent in intents):
+                    return []
+        known = {edge.get('peer') for edge in edges if edge.get('ref')}
+        return sorted(peers) if inbound and peers == known and not self.model.global_initial_states else []
+
     def _agent_and_variants(self) -> list[Agent]:
         """The agent and its personalized variants, which are generated into the same module."""
         mappings = self.config.get('personalizationMapping') if isinstance(self.config, dict) else None
@@ -639,8 +683,7 @@ class BAFGenerator(GeneratorInterface):
         BAF does not start when no intent of such a state has one, so the template gives such an intent its name as the
         only phrase. An intent that another agent sends (A2A) is left out: BAF never classifies it.
         """
-        received = {(edge.get('source_state'), edge.get('target_state'), edge.get('intent'))
-                    for edge in (self.a2a_descriptor or {}).get('inbound_edges', [])}
+        received = _received_intents((self.a2a_descriptor or {}).get('inbound_edges', []))
         agents = self._agent_and_variants()
         global_states = [state for state, _ in self.model.global_initial_states]
         awaited = []
@@ -907,7 +950,7 @@ class BAFGenerator(GeneratorInterface):
             else:
                 config_template = env.get_template('baf_config_template.py.j2')
                 properties = sorted(self.model.properties, key=lambda prop: prop.section)
-                self._write_traced("config.yaml", config_template.render(
+                config_yaml = self._write_traced("config.yaml", config_template.render(
                     properties=properties, agent=self.model, bind_host=self.bind_host, default_db=self.default_db),
                     trace_source(self.model, "baf_config_template.py.j2#config"))
             logger.info("Agent config file generated at %s", config_path)
@@ -916,7 +959,10 @@ class BAFGenerator(GeneratorInterface):
             readme_path = self.build_generation_path(file_name="readme.txt")
             self._write_traced("readme.txt", readme_template.render(
                 agent=self.model, classical_ic_fallback=classical_ic_fallback,
-                intents_known_by_name=intents_known_by_name, requirements=baf_requirements(agent_code)),
+                intents_known_by_name=intents_known_by_name, requirements=baf_requirements(agent_code),
+                config=self.config, a2a=self.a2a_descriptor, in_docker_compose=self.deployment_component_metadata,
+                websocket_address="ws://%s:%s" % listener_address(config_yaml, 'websocket', 8765),
+                a2a_port=listener_address(config_yaml, 'a2a', 8000)[1], only_peers=self._only_peers()),
                 trace_source(self.model, "readme.txt.j2#readme"))
             logger.info("Agent readme file generated at %s", readme_path)
 

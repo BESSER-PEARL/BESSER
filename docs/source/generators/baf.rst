@@ -58,7 +58,9 @@ The generated files land in the ``<<current_directory>>/output`` folder:
 - ``<AgentName>.py``: the agent script, named after the agent model — not ``agent.py``.
 - ``config.yaml``: the agent's configuration file.
 - ``readme.txt``: how to install and start the generated agent. The install command names only the parts of BAF the
-  agent needs, and the PyArrow release that its chat page works with.
+  agent needs, and the PyArrow release that its chat page works with. For an agent without a chat page (platform
+  ``websocket`` without the Streamlit UI) it gives the WebSocket address, a command to write to the agent from a
+  terminal, and the change that opens a chat page. It also says when the agent only talks to other agents.
 - ``tools.py``: the agent's tool function definitions — only when the model declares tools.
 - ``skills/``: one Markdown file per skill, named after it — only when the model declares skills.
   A skill name that is not a valid identifier (``/``, ``..``) has those characters replaced by
@@ -102,15 +104,17 @@ of the LLM is refused, the sentence says so.
 
 An Anthropic agent whose ``api_key`` is empty, and not ``YOUR-API-KEY``, also uses the other logins that Anthropic's
 client finds, such as ``ANTHROPIC_AUTH_TOKEN`` or a login profile on disk (``ANTHROPIC_CONFIG_DIR``). Everybody who can
-open the chat then uses the login of the person who starts the agent. When Anthropic refuses the login, or the client
-cannot read or renew it, the chat says that the login does not work. A profile whose configuration file is missing or
-broken counts as no login: the chat says that the key is missing, and the log has a warning when ``ANTHROPIC_PROFILE``
-or ``ANTHROPIC_CONFIG_DIR`` selects the profile.
+open the chat then uses the login of the person who starts the agent. The chat says that the login does not work when
+Anthropic refuses it in words the agent knows, or refuses to renew it, and when the client cannot read it. A refusal in
+other words, or a renewal that fails for another reason (no connection, too many requests, an error of the server), is
+only in the log, and in a reasoning state also in the chat, in the provider's words. A profile whose configuration file
+is missing or broken counts as no login: the chat says that the key is missing, and the log has a warning when
+``ANTHROPIC_PROFILE`` or ``ANTHROPIC_CONFIG_DIR`` selects the profile.
 
-The provider's own error, which can repeat a part of the key, is left out of the chat and the log. This covers replies,
-intents, reasoning states, database questions and RAGs. It does not cover speech, and it cannot tell that Hugging Face
-refused a key, because BAF does not pass that answer on. An agent on a model of this computer (Ollama, Hugging Face
-without the API) needs no key.
+When the agent names a problem with a key or a login, the provider's own error, which can repeat a part of the key, is
+left out of the chat and the log. This covers replies, intents, reasoning states, database questions and RAGs. It does
+not cover speech, and it cannot tell that Hugging Face refused a key, because BAF does not pass that answer on. An agent
+on a model of this computer (Ollama, Hugging Face without the API) needs no key.
 
 Intent classifier
 -----------------

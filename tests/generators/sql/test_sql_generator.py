@@ -1,8 +1,9 @@
+import re
 import os
 import pytest
 from besser.generators.sql import SQLGenerator
 from besser.BUML.metamodel.structural import (
-    Class, DomainModel, DateType, StringType, IntegerType, BooleanType, Constraint,
+    Class, DomainModel, DateType, DateTimeType, TimeType, StringType, IntegerType, BooleanType, Constraint,
     Property, BinaryAssociation, Multiplicity, Enumeration, EnumerationLiteral
 )
 
@@ -736,3 +737,241 @@ def test_a_key_column_is_no_longer_than_the_database_can_index(tmpdir, caplog, d
     ddl = tmpdir.join(f"tables_{dialect}.sql").read_text("utf-8")
     assert all(f"{name} {column} NOT NULL" in ddl for name in ("code", "isbn", "author_id"))
     assert ("Author.code" in caplog.text) == (dialect != "postgresql")
+
+
+# --------------------------------------------------------------------------- #
+# A modelled default is written as a DEFAULT clause of the DDL
+# --------------------------------------------------------------------------- #
+def _model_with_default(type_, default, extra=None):
+    from besser.BUML.metamodel.structural import PrimitiveDataType
+
+    field = Property(name="field", type=type_)
+    field.default_value = default
+    attributes = {Property(name="id", type=IntegerType, is_id=True), field}
+    types = {extra} if extra else set()
+    book = Class(name="Book", attributes=attributes)
+    return DomainModel(name="Defaults", types={book} | types)
+
+
+def _column_line(ddl, name="field"):
+    lines = [line.strip() for line in ddl.splitlines()
+             if line.strip().strip('"`[]').startswith(name + " ") or line.strip().startswith(f'"{name}" ')]
+    assert len(lines) == 1, ddl
+    return lines[0]
+
+
+_ALL_DIALECTS = ["sqlite", "postgresql", "mysql", "mssql", "mariadb", "oracle"]
+
+
+@pytest.mark.parametrize("dialect", _ALL_DIALECTS)
+@pytest.mark.parametrize("type_name, default, literal", [
+    ("int", "42", {}),
+    ("int", "-5", {}),
+    ("float", "1.5", {}),
+    ("str", "Untitled", {}),
+    ("date", "2024-01-02", {"oracle": "DATE '2024-01-02'"}),
+    ("datetime", "2024-01-02T03:04:05", {"oracle": "TIMESTAMP '2024-01-02 03:04:05'", "sqlite": "'2024-01-02 03:04:05.000000'"}),
+    ("time", "03:04:05", {"oracle": "TIMESTAMP '1970-01-01 03:04:05'", "sqlite": "'03:04:05.000000'"}),
+])
+def test_a_default_is_written_as_a_default_clause(tmpdir, dialect, type_name, default, literal):
+    from besser.BUML.metamodel.structural import PrimitiveDataType
+
+    model = _model_with_default(PrimitiveDataType(type_name), default)
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect=dialect).generate()
+    line = _column_line(_read_sql(tmpdir, dialect))
+    shown = {"str": "('Untitled')", "date": "'2024-01-02'", "datetime": "'2024-01-02 03:04:05'",
+             "time": "'03:04:05'", "int": default, "float": default}[type_name]
+    clause = f"DEFAULT {literal.get(dialect, shown)}"
+    # SQLite and MySQL wrap a number that is not a bare digit string, such as -5, in parentheses
+    assert clause in line or f"DEFAULT ({shown})" in line
+
+
+@pytest.mark.parametrize("dialect, true, false", [
+    ("sqlite", "1", "0"), ("postgresql", "true", "false"), ("mysql", "true", "false"),
+    ("mariadb", "true", "false"), ("mssql", "1", "0"), ("oracle", "1", "0"),
+])
+@pytest.mark.parametrize("default, expected_index", [("true", 0), ("False", 1), (True, 0), (False, 1)])
+def test_a_bool_default_is_written_in_the_spelling_of_the_dialect(
+        tmpdir, dialect, true, false, default, expected_index):
+    model = _model_with_default(BooleanType, default)
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect=dialect).generate()
+    assert f"DEFAULT {(true, false)[expected_index]}" in _column_line(_read_sql(tmpdir, dialect))
+
+
+@pytest.mark.parametrize("name", ["Any", "TimeDelta"])
+def test_an_enumeration_named_like_a_type_without_a_default_keeps_its_own(tmpdir, name):
+    kind = Enumeration(name=name, literals={EnumerationLiteral(name="OPEN"), EnumerationLiteral(name="DONE")})
+    SQLGenerator(model=_model_with_default(kind, "OPEN", extra=kind), output_dir=str(tmpdir)).generate()
+    assert "DEFAULT 'OPEN'" in _column_line(_read_sql(tmpdir, "sqlite"))
+
+
+@pytest.mark.parametrize("default", ["a\0b", "a\ud800b"])
+def test_a_default_that_a_script_cannot_hold_stays_out_of_it(tmpdir, default):
+    """SQLite refused the whole script (embedded null character); half a surrogate pair could not be written."""
+    SQLGenerator(model=_model_with_default(StringType, default), output_dir=str(tmpdir)).generate()
+    ddl = _read_sql(tmpdir, "sqlite")
+    assert "\0" not in ddl and "DEFAULT" not in ddl
+
+
+@pytest.mark.parametrize("type_, default", [(DateType, "now"), (DateTimeType, "31/01/2024"), (TimeType, "noon")])
+def test_a_date_default_that_is_no_iso_text_stays_out_of_the_script_with_a_warning(tmpdir, caplog, type_, default):
+    SQLGenerator(model=_model_with_default(type_, default), output_dir=str(tmpdir), sql_dialect="postgresql").generate()
+    assert "DEFAULT" not in _read_sql(tmpdir, "postgresql")
+    assert "Book.field" in caplog.text and default in caplog.text
+
+
+@pytest.mark.parametrize("dialect", ["postgresql", "mariadb", "mssql", "oracle"])
+def test_the_offset_of_a_date_default_is_left_out(tmpdir, dialect):
+    """The column has no time zone, and MariaDB and SQL Server refuse the text."""
+    model = _model_with_default(DateTimeType, "2024-01-31T10:30:00+02:00")
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect=dialect).generate()
+    assert "'2024-01-31 10:30:00'" in _read_sql(tmpdir, dialect)
+
+
+def test_a_text_default_does_not_take_the_oracle_check_of_an_enumeration(tmpdir):
+    """The CHECK was written into the first line that held the name of the column and "VARCHAR"."""
+    default = "first\n\tstatus VARCHAR NOT NULL, x"
+    status = Enumeration(name="Status", literals={EnumerationLiteral(name="OPEN"), EnumerationLiteral(name="DONE")})
+    model = _model_with_default(StringType, default, extra=status)
+    book = next(iter(model.get_classes()))
+    book.add_attribute(Property(name="status", type=status))
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect="oracle").generate()
+    ddl = _read_sql(tmpdir, "oracle")
+    assert f"DEFAULT ('{default}')" in ddl
+    assert re.findall(r"CHECK \((\w+) IN \('OPEN', 'DONE'\)\)|CHECK \((\w+) IN \('DONE', 'OPEN'\)\)", ddl) in (
+        [("status", "")], [("", "status")])
+
+
+@pytest.mark.parametrize("dialect", _ALL_DIALECTS)
+def test_an_enumeration_default_is_written_as_a_default_clause(tmpdir, dialect):
+    status = Enumeration(name="Status", literals={EnumerationLiteral(name="OPEN"), EnumerationLiteral(name="CLOSED")})
+    model = _model_with_default(status, "OPEN", extra=status)
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect=dialect).generate()
+    assert "DEFAULT 'OPEN'" in _column_line(_read_sql(tmpdir, dialect))
+
+
+@pytest.mark.parametrize("dialect", _ALL_DIALECTS)
+def test_a_quote_and_a_percent_sign_in_a_default_are_escaped(tmpdir, dialect):
+    model = _model_with_default(StringType, "it's 100%")
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect=dialect).generate()
+    assert "DEFAULT ('it''s 100%')" in _column_line(_read_sql(tmpdir, dialect))
+
+
+@pytest.mark.parametrize("dialect", _ALL_DIALECTS)
+def test_a_default_of_several_lines_keeps_its_spaces_and_line_breaks(tmpdir, dialect):
+    text = "one  \ntwo, \r\nthree \u2028four"
+    model = _model_with_default(StringType, text)
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect=dialect).generate()
+    with open(str(tmpdir.join(f"tables_{dialect}.sql")), encoding="utf-8", newline="") as file:
+        # SQL Server marks a text outside ASCII with N
+        assert f"DEFAULT ({'N' if dialect == 'mssql' else ''}'{text}')" in file.read()
+
+
+@pytest.mark.parametrize("dialect", _ALL_DIALECTS)
+def test_an_attribute_without_a_default_has_no_default_clause(tmpdir, dialect):
+    model = _model_with_default(IntegerType, None)
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect=dialect).generate()
+    assert "DEFAULT" not in _read_sql(tmpdir, dialect)
+
+
+def test_a_duration_default_has_no_default_clause_and_a_warning(tmpdir, caplog):
+    from besser.BUML.metamodel.structural import PrimitiveDataType
+
+    model = _model_with_default(PrimitiveDataType("timedelta"), "1:00:00")
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect="postgresql").generate()
+    assert "DEFAULT" not in _read_sql(tmpdir, "postgresql")
+    assert "Book.field" in caplog.text and "DEFAULT" in caplog.text
+
+
+def test_a_hostile_default_is_still_refused(tmpdir):
+    from besser.generators.default_literals import InvalidDefaultValueError
+
+    model = _model_with_default(IntegerType, '__import__("os").getcwd()')
+    with pytest.raises(InvalidDefaultValueError):
+        SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect="sqlite").generate()
+
+
+def test_an_association_class_attribute_default_is_written_as_a_default_clause(tmpdir):
+    from besser.BUML.metamodel.structural import AssociationClass
+
+    student = Class(name="Student", attributes={Property(name="id", type=IntegerType, is_id=True)})
+    course = Class(name="Course", attributes={Property(name="id", type=IntegerType, is_id=True)})
+    association = BinaryAssociation(name="enrolment", ends={
+        Property(name="student", type=student, multiplicity=Multiplicity(1, 1)),
+        Property(name="course", type=course, multiplicity=Multiplicity(1, 1)),
+    })
+    grade = Property(name="grade", type=IntegerType)
+    grade.default_value = "5"
+    enrolment = AssociationClass(name="Enrolment", attributes={grade}, association=association)
+    model = DomainModel(name="School", types={student, course, enrolment}, associations={association})
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect="postgresql").generate()
+    assert "DEFAULT 5" in _column_line(_read_sql(tmpdir, "postgresql"), "grade")
+
+
+def test_a_default_is_applied_by_sqlite_to_a_row_that_leaves_the_column_out(tmpdir):
+    import sqlite3
+
+    from besser.BUML.metamodel.structural import PrimitiveDataType
+
+    book = Class(name="Book", attributes={Property(name="id", type=IntegerType, is_id=True)})
+    for name, type_, default in (("pages", IntegerType, "7"), ("title", StringType, "it's"),
+                                 ("inPrint", BooleanType, "false"), ("released", DateType, "2024-01-02"),
+                                 ("price", PrimitiveDataType("float"), "-1.5")):
+        attribute = Property(name=name, type=type_)
+        attribute.default_value = default
+        book.add_attribute(attribute)
+    SQLGenerator(model=DomainModel(name="Shop", types={book}), output_dir=str(tmpdir), sql_dialect="sqlite").generate()
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript(_read_sql(tmpdir, "sqlite"))
+        conn.execute("INSERT INTO book (id) VALUES (1)")
+        row = conn.execute('SELECT pages, title, "inPrint", released, price FROM book').fetchone()
+    finally:
+        conn.close()
+    assert row == (7, "it's", 0, "2024-01-02", -1.5)
+
+
+def test_an_oracle_table_with_an_enumeration_keeps_the_line_breaks_of_a_default(tmpdir):
+    """The CHECK of the enumeration is added line by line."""
+    text = "one \r\ntwo\u2028three"
+    status = Enumeration(name="Status", literals={EnumerationLiteral(name="OPEN")})
+    model = _model_with_default(StringType, text, extra=status)
+    next(iter(model.get_classes())).add_attribute(Property(name="state", type=status))
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect="oracle").generate()
+    with open(str(tmpdir.join("tables_oracle.sql")), encoding="utf-8", newline="") as file:
+        ddl = file.read()
+    assert f"DEFAULT ('{text}')" in ddl and "CHECK (state IN ('OPEN'))" in ddl
+
+
+# --------------------------------------------------------------------------- #
+# A default and a value range on the same attribute: the DEFAULT clause and the CHECK both come out
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("dialect", _ALL_DIALECTS)
+def test_a_default_is_written_next_to_a_value_range(tmpdir, dialect):
+    attr = Property(name="attr", type=IntegerType, min_value=0, max_value=7)
+    attr.default_value = 2
+    model = DomainModel(name="M", types={Class(name="Class1", attributes={attr})})
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect=dialect).generate()
+    ddl = _read_sql(tmpdir, dialect)
+    assert "DEFAULT 2" in _column_line(ddl, "attr")
+    assert "CHECK (attr >= 0 AND attr <= 7)" in ddl
+
+
+@pytest.mark.parametrize("default", [2, "2", 0, "0"])
+@pytest.mark.parametrize("dialect", ["sqlite", "postgresql"])
+def test_an_editor_default_with_a_value_range_is_written_as_a_default_clause(tmpdir, dialect, default):
+    """The editor sends ``defaultValue`` with ``minValue`` / ``maxValue``; the converter keeps all three."""
+    from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.class_diagram_processor import (
+        process_class_diagram,
+    )
+
+    diagram = {"title": "M", "model": {"version": "4.0.0", "type": "ClassDiagram", "edges": [], "nodes": [{
+        "id": "c1", "type": "class", "position": {"x": 0, "y": 0}, "width": 160, "height": 100,
+        "data": {"name": "Class1", "methods": [], "attributes": [{
+            "id": "a1", "name": "attr", "attributeType": "int", "visibility": "public",
+            "defaultValue": default, "minValue": 0, "maxValue": 7}]}}]}}
+    model = process_class_diagram(diagram)
+    SQLGenerator(model=model, output_dir=str(tmpdir), sql_dialect=dialect).generate()
+    ddl = _read_sql(tmpdir, dialect)
+    assert f"DEFAULT {default}" in _column_line(ddl, "attr")
+    assert "CHECK (attr >= 0 AND attr <= 7)" in ddl

@@ -4,6 +4,7 @@ import { API_BASE_URL } from "../../api/generated/client";
 import { createPortal } from "react-dom";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import { useTableContext } from "../../contexts/TableContext";
+import { unansweredSave } from "../runtime/apiStatus";
 import { notifyDataChanged, useDataVersion } from "../runtime/dataVersion";
 import { applyFilter, parseFilterExpression } from "../runtime/bindingData";
 import { coerceLookupTarget, fetchLookupOptions, lookupOptionLabel, lookupOptionValue } from "../runtime/lookup";
@@ -607,6 +608,24 @@ export const TableComponent: React.FC<Props> = ({
     return { "aria-required": required || undefined, "aria-invalid": invalidFields.includes(controlId) || undefined };
   };
 
+  // Fetch lookup options for lookup columns
+  const loadLookupOptions = async () => {
+    const options: Record<string, any[] | null> = {};
+
+    for (const col of formColumns) {
+      if (col.columnType === 'lookup' && col.entity) {
+        const endpoint = col.entity.toLowerCase();
+        try {
+          options[endpoint] = await fetchLookupOptions(col.entity);
+        } catch (err) {
+          console.error(`Error fetching ${endpoint} options:`, err);
+          options[endpoint] = null;
+        }
+      }
+    }
+    setLookupOptions(options);
+  };
+
   // Reset form values when modal opens, before it is painted: it must not show the last record's values
   useLayoutEffect(() => {
     if (showModal) {
@@ -698,27 +717,17 @@ export const TableComponent: React.FC<Props> = ({
       setLinkAttrValues(initialLinkValues);
       openedValuesRef.current = JSON.stringify([initialValues, initialLinkValues]);
 
-      // Fetch lookup options for lookup columns
-      const loadLookupOptions = async () => {
-        const options: Record<string, any[] | null> = {};
-
-        for (const col of formColumns) {
-          if (col.columnType === 'lookup' && col.entity) {
-            const endpoint = col.entity.toLowerCase();
-            try {
-              options[endpoint] = await fetchLookupOptions(col.entity);
-            } catch (err) {
-              console.error(`Error fetching ${endpoint} options:`, err);
-              options[endpoint] = null;
-            }
-          }
-        }
-        setLookupOptions(options);
-      };
-
       loadLookupOptions();
     }
-  }, [showModal, formColumns, modalMode, editRowData]);
+    // Not when the columns change: they can follow the rows, and rows loaded while the form is open would empty it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showModal, modalMode, editRowData]);
+
+  // The choices an open form could not load come once the API is back, and what was entered stays
+  useEffect(() => {
+    if (showModal && Object.values(lookupOptions).includes(null)) loadLookupOptions();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dataVersion]);
 
   const totalPages = resolvedOptions.showPagination
     ? Math.max(1, Math.ceil(sortedAndFilteredRows.length / pageSize))
@@ -1286,7 +1295,7 @@ export const TableComponent: React.FC<Props> = ({
                           setValidationError('Failed to save. Please check your input.');
                         }
                       } else {
-                        setValidationError('Network error. Please try again.');
+                        setValidationError(await unansweredSave());
                       }
                       return; // Keep modal open on error
                     }
@@ -1321,7 +1330,7 @@ export const TableComponent: React.FC<Props> = ({
                           setValidationError('Failed to update. Please check your input.');
                         }
                       } else {
-                        setValidationError('Network error. Please try again.');
+                        setValidationError(await unansweredSave());
                       }
                       return; // Keep modal open on error
                     }

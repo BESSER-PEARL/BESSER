@@ -29,8 +29,19 @@ Backend (Python 3.11 or later), on port 8000:
 
 ```bash
 cd backend
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 python main_api.py
+```
+
+On Windows, in a command prompt or PowerShell:
+
+```bat
+cd backend
+py -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python main_api.py
 ```
 
 {% if agent_models %}

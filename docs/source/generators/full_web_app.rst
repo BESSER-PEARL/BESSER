@@ -340,9 +340,10 @@ The generated web app includes comprehensive error handling:
    * - Server Error
      - 500
      - Shows error message with details, keeps modal open
-   * - Network Error
+   * - No answer
      - N/A
-     - Shows "Network error" message
+     - Says that the app's API does not answer, keeps modal open with what was entered. A notice above
+       the page offers to try again, and the page loads by itself once the API answers
 
 Both **TableComponent** (for CRUD forms) and **MethodButton** (for method execution) display 
 errors inline and keep modals open so users can fix and retry.
@@ -402,8 +403,19 @@ Without Docker
 .. code-block:: bash
 
    cd backend
+   python3 -m venv .venv
+   source .venv/bin/activate
    pip install -r requirements.txt
    python main_api.py
+
+On Windows:
+
+.. code-block:: bat
+
+   cd backend
+   py -m venv .venv
+   .venv\Scripts\python -m pip install -r requirements.txt
+   .venv\Scripts\python main_api.py
 
 It listens on the network, on port 8000. ``uvicorn main_api:app --reload`` answers this computer only.
 

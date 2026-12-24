@@ -1,5 +1,6 @@
 import React, { CSSProperties, useState } from "react";
 import { ApiError, apiRequest } from "../../api/generated/client";
+import { unansweredSave } from "./apiStatus";
 import { notifyDataChanged } from "./dataVersion";
 
 export interface FormBlockField {
@@ -40,7 +41,7 @@ const toValue = (type: string | undefined, raw: FormDataEntryValue | null): any 
   }
 };
 
-const errorText = (err: unknown): string => {
+const errorText = async (err: unknown): Promise<string> => {
   if (err instanceof ApiError && err.status > 0) {
     const data = err.body as any;
     const detail = data?.detail;
@@ -51,7 +52,7 @@ const errorText = (err: unknown): string => {
     if (detail) return JSON.stringify(detail);
     return data?.message || "Could not save. Please check your input.";
   }
-  return "Network error. Please try again.";
+  return unansweredSave();
 };
 
 /**
@@ -95,7 +96,7 @@ export const FormBlock: React.FC<FormBlockProps> = ({
       setStatus({ ok: true, text: `${entity || "Record"} saved.` });
     } catch (err) {
       console.error("[FormBlock] Error saving:", err);
-      setStatus({ ok: false, text: errorText(err) });
+      setStatus({ ok: false, text: await errorText(err) });
     } finally {
       setSaving(false);
     }

@@ -376,7 +376,8 @@ def client_harness(build_app, tmp_path):
         encoding="utf-8")
     form = app.file("components", "runtime", "FormBlock.tsx")
     error_text = form[form.index("const errorText"):form.index("\n};\n", form.index("const errorText")) + 4]
-    (harness / "formErrors.ts").write_text('import { ApiError } from "./api/client.ts";\nexport '
+    (harness / "formErrors.ts").write_text('import { ApiError } from "./api/client.ts";\n'
+                                           'const unansweredSave = async () => "no answer";\nexport '
                                            + error_text, encoding="utf-8")
     _install_axios_stub(tmp_path)
     return app
@@ -452,17 +453,17 @@ for (const [name, response] of Object.entries(failures)) {
   try {
     await apiRequest("POST", "/book/", { body: {} });
   } catch (err: any) {
-    out[name] = [err instanceof ApiError, err.status, err.message, err.fields, errorText(err)];
+    out[name] = [err instanceof ApiError, err.status, err.message, err.fields, await errorText(err)];
   }
 }
-out.network = errorText(new TypeError("Failed to fetch"));
+out.network = await errorText(new TypeError("Failed to fetch"));
 console.log(JSON.stringify(out));
 """, name="run.mts")
     assert shown == {
         "invalid": [True, 422, "title: Field required", {"title": "Field required"}, "title: Field required"],
         "missing": [True, 404, "Book not found", {}, "Book not found"],
         "crashed": [True, 500, "Internal Server Error", {}, "Could not save. Please check your input."],
-        "network": "Network error. Please try again.",
+        "network": "no answer",  # apiStatus.ts says whether the API runs (test_api_notice.py)
     }
 
 

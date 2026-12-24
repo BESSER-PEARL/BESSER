@@ -1,6 +1,7 @@
 import React, { CSSProperties, useEffect, useMemo, useState } from "react";
 import { apiRequest } from "../../api/generated/client";
 import { extractRows, parseFilterExpression } from "./bindingData";
+import { useDataVersion } from "./dataVersion";
 import { TableComponent } from "../table/TableComponent";
 import { extensions, stableExtraColumns, TableLinks } from "../../extensions.runtime";
 
@@ -25,14 +26,14 @@ export const TableBlock: React.FC<TableBlockProps> = ({
 }) => {
   const [tableData, setTableData] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
 
-  useEffect(() => {
+  const load = () => {
     const endpoint = dataBinding?.endpoint;
     if (!endpoint) return;
 
     setLoading(true);
-    setError(null);
+    setFailed(false);
 
     const hasLookupColumns = (options?.columns || []).some(
       (col: any) => typeof col === "object" && col.column_type === "lookup"
@@ -54,12 +55,22 @@ export const TableBlock: React.FC<TableBlockProps> = ({
       .then((data) => setTableData(extractRows(data)))
       .catch((err) => {
         console.error("[TableBlock] Error loading data:", err);
-        setError("Error loading data");
+        setFailed(true);
         setTableData([]);
       })
       .finally(() => setLoading(false));
-  }, [dataBinding?.endpoint, dataBinding?.label_field, dataBinding?.data_field, dataBinding?.filter,
+  };
+
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(load, [dataBinding?.endpoint, dataBinding?.label_field, dataBinding?.data_field, dataBinding?.filter,
       dataBinding?.filter_expression, options?.columns]);
+
+  // Once loaded, the table below reloads itself; what could not be loaded is tried again here, when the API is back.
+  const dataVersion = useDataVersion();
+  useEffect(() => {
+    if (failed) load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dataVersion]);
 
   // What src/extensions.tsx adds to the tables of this class: columns, row buttons, links above it.
   const entity: string | undefined = dataBinding?.entity;
@@ -73,7 +84,16 @@ export const TableBlock: React.FC<TableBlockProps> = ({
   );
 
   if (loading) return <div id={id} className={className}>Loading data...</div>;
-  if (error) return <div id={id} className={className}>{error}</div>;
+  if (failed) {
+    return (
+      <div id={id} className={className}>
+        Could not load this table.{" "}
+        <button type="button" onClick={load} style={{ color: "inherit", textDecoration: "underline", cursor: "pointer" }}>
+          Try again
+        </button>
+      </div>
+    );
+  }
 
   return (
     <>

@@ -120,12 +120,23 @@ class SQLGenerator(GeneratorInterface):
             # Append DDL dump logic
             ddl_dump_code = '''
 
-from sqlalchemy import create_mock_engine as _create_mock_engine
+from sqlalchemy import (
+    CheckConstraint as _CheckConstraint, String as _String, column as _column,
+    create_mock_engine as _create_mock_engine, literal as _literal,
+)
 from sqlalchemy.schema import CreateTable
 import os
+import re
 
 # Dialect only: building it does not import the DBAPI driver.
 _ddl_dialect = _create_mock_engine("DIALECT_URL_PLACEHOLDER", lambda *args, **kwargs: None).dialect
+# The DDL goes into a .sql file, not through a driver: a "%" in a default or a constraint stays one.
+# _double_percents is private SQLAlchemy API: test_a_quote_and_a_percent_sign_in_a_default_are_escaped says whether
+# it still works after an upgrade.
+_ddl_dialect.identifier_preparer._double_percents = False
+if 'DIALECT_PLACEHOLDER' == 'postgresql':
+    # Without a connection, SQLAlchemy 2.0.29 doubles a backslash, which PostgreSQL then stores twice.
+    _ddl_dialect._backslash_escapes = False
 if 'DIALECT_PLACEHOLDER' == 'mssql':
     # Without a connection the server version is unknown and SQL Server is assumed to
     # predate 2008 (DATE/TIME rendered as DATETIME). Target a current SQL Server.
@@ -157,57 +168,19 @@ if 'DIALECT_PLACEHOLDER'.lower() == 'postgresql':
                     ddl_statements.append(f"CREATE TYPE {enum_name} AS ENUM ({', '.join(enum_values)})")
 
 for table in Base.metadata.sorted_tables:
-    ddl = str(CreateTable(table).compile(dialect=_ddl_dialect))
-    # For Oracle, add CHECK constraint for enum columns
-    if 'DIALECT_PLACEHOLDER'.lower() == 'oracle':
+    if 'DIALECT_PLACEHOLDER' == 'oracle':  # it has no type for an enumeration
         for col in table.columns:
             enum_class = getattr(col.type, 'enum_class', None)
             if enum_class:
-                enum_values = [repr(e.value) for e in enum_class]
-                col_name = col.name
-                # Try both quoted and unquoted column names
-                quoted_col = f'"{col_name}"'
-                unquoted_col = col_name
-
-                # Search for column definition (quoted or unquoted)
-                search_patterns = [
-                    (f'{quoted_col} VARCHAR', quoted_col),  # Column is quoted in DDL
-                    (f'{unquoted_col} VARCHAR', unquoted_col)  # Column is unquoted in DDL
-                ]
-
-                constraint_applied = False
-                for search_str, check_col_ref in search_patterns:
-                    if search_str in ddl:
-                        # Work line-by-line so we only modify the correct column definition
-                        ddl_lines = ddl.splitlines()
-                        for i, line in enumerate(ddl_lines):
-                            if search_str in line:
-                                # Use the same column reference style (quoted/unquoted) in CHECK
-                                check_constraint = f' CHECK ({check_col_ref} IN ({", ".join(enum_values)}))'
-                                if 'NOT NULL' in line:
-                                    # Insert the CHECK constraint immediately after NOT NULL on this line
-                                    nn_idx = line.index('NOT NULL') + len('NOT NULL')
-                                    new_line = line[:nn_idx] + check_constraint + line[nn_idx:]
-                                else:
-                                    # Nullable column: insert before trailing comma if present, otherwise at end
-                                    comma_idx = line.rfind(',')
-                                    if comma_idx != -1:
-                                        new_line = line[:comma_idx] + check_constraint + line[comma_idx:]
-                                    else:
-                                        new_line = line + check_constraint
-                                ddl_lines[i] = new_line
-                                ddl = "\\n".join(ddl_lines)
-                                constraint_applied = True
-                                break
-                        # Once we've applied the constraint using this pattern, stop trying others
-                        break
-                if not constraint_applied:
-                    import sys as _sys
-                    print(f"WARNING: Could not inject CHECK constraint for enum column '{col_name}' in table '{table.name}'", file=_sys.stderr)
+                table.append_constraint(_CheckConstraint(
+                    _column(col.name).in_([_literal(e.value, _String) for e in enum_class])))
+    ddl = str(CreateTable(table).compile(dialect=_ddl_dialect))
     ddl_statements.append(ddl)
 
-# CreateTable pads a statement with blank lines and leaves a space after each comma.
-tidy_statements = ["\\n".join(line.rstrip() for line in stmt.strip().splitlines()) + ";" for stmt in ddl_statements]
+# CreateTable pads a statement with blank lines and leaves a space after each comma. A quoted text (a default)
+# keeps its own spaces and line breaks.
+tidy_statements = [re.sub(r"('(?:[^']|'')*')|[ \\t]+$", lambda match: match[1] or "", stmt.strip(), flags=re.M) + ";"
+                   for stmt in ddl_statements]
 with open(sql_file_path, "w", encoding="utf-8", newline="\\n") as f:
     f.write("\\n\\n".join(tidy_statements) + "\\n")
 '''

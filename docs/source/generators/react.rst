@@ -401,9 +401,9 @@ Visualization components including:
   (0 for a count or a sum; the line of an average, minimum... passes over them)
 - Labels are written as in a table: an enumeration literal ``in_progress`` as
   "In progress", a date in the format of the browser and a week in its language
-- Colours: a series keeps the colour chosen for it. One without a colour, or with
-  one the editor used to store on every new chart (such as ``#2563eb`` or
-  ``#3498db``), takes the main colour of the theme (``--ds-primary``); the next ones
+- Colours: a series keeps the colour of the model. One without a colour takes the main
+  colour of the theme (``--ds-primary``), also in a project of the editor that holds one
+  the editor used to store on every new chart (such as ``#3498db``); the next ones
   take colours that suit the theme's cards and differ as much as possible from each
   other, also for colour-blind people (``charts/chartColors.ts``)
 - Pie and radial bar charts give each label its own colour: those of the palette of

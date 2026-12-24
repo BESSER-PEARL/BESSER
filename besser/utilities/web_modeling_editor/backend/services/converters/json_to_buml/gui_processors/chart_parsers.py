@@ -24,11 +24,21 @@ from besser.BUML.metamodel.gui.graphical_ui import SORT_DIRECTIONS
 from besser.BUML.metamodel.structural import Class, Property
 from besser.generators.structural_utils import display_attribute
 from besser.utilities import sort_by_timestamp
+from .constants import FORMER_CHART_COLORS
 from .styling import ensure_styling_parts
 from .utils import (
     clean_attribute_name, css_class_names, find_attribute, get_element_by_id, html_attributes, parse_bool,
     parse_choice, record_ends, sanitize_name,
 )
+
+
+def _chosen_color(attrs: Dict[str, Any], key: str) -> Optional[str]:
+    """The colour of a chart or series that somebody chose: a former default counts only with ``color-chosen``."""
+    color = attrs.get(key)
+    if not isinstance(color, str) or not color.strip():
+        return None
+    return color if color not in FORMER_CHART_COLORS or parse_bool(attrs.get('color-chosen'), False) else None
+
 
 def _parse_aggregation(*sources: Dict[str, Any]):
     """The ``aggregation`` (sum, avg, count, min, max, ...) of the first source
@@ -90,9 +100,9 @@ def _parse_endpoint(attrs: Dict[str, Any], owner: str = "component") -> Optional
 def _series_styling(s_attrs: Dict[str, Any], color_role: Optional[str]) -> Optional[Styling]:
     """A series' styling: its ``color`` (as ``primary_color``, ``background_color``
     and the chart's own ``color_role``, e.g. ``line_color``) and its palette, else its CSS ``styling``."""
-    series_color = s_attrs.get('color')
+    series_color = _chosen_color(s_attrs, 'color')
     roles = {}
-    if isinstance(series_color, str) and series_color.strip():
+    if series_color:
         roles = {'primary_color': series_color, 'background_color': series_color}
         if color_role:
             roles[color_role] = series_color
@@ -115,6 +125,8 @@ def _series_palette(s_attrs: Dict[str, Any]) -> List[str]:
         rows = s_attrs.get('data')
         rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
         palette = [row.get('color') or row.get('fill') for row in rows]
+        if all(color in FORMER_CHART_COLORS for color in palette):
+            return []
     colors = [color for color in palette if isinstance(color, str) and re.fullmatch(r'#[0-9a-fA-F]{3,8}', color)]
     return colors if len(colors) == len(palette) else []
 
@@ -314,9 +326,7 @@ def parse_line_chart(view_comp: Dict[str, Any], class_model, domain_model) -> Li
     if not title_value:
         title_value = chart_title.replace('_', ' ').title()
 
-    primary_color = attrs.get('chart-color')
-    if not isinstance(primary_color, str) or not primary_color.strip():
-        primary_color = None
+    primary_color = _chosen_color(attrs, 'chart-color')
 
     series_objs = _parse_series(view_comp, attrs, class_model, domain_model, color_role='line_color')
 
@@ -363,9 +373,7 @@ def parse_bar_chart(view_comp: Dict[str, Any], class_model, domain_model) -> Bar
     if not title_value:
         title_value = chart_title.replace('_', ' ').title()
 
-    primary_color = attrs.get('chart-color')
-    if not isinstance(primary_color, str) or not primary_color.strip():
-        primary_color = None
+    primary_color = _chosen_color(attrs, 'chart-color')
 
     series_objs = _parse_series(view_comp, attrs, class_model, domain_model, color_role='bar_color')
 
@@ -413,9 +421,7 @@ def parse_pie_chart(view_comp: Dict[str, Any], class_model, domain_model) -> Pie
     if not title_value:
         title_value = chart_title.replace('_', ' ').title()
 
-    primary_color = attrs.get('chart-color')
-    if not isinstance(primary_color, str) or not primary_color.strip():
-        primary_color = None
+    primary_color = _chosen_color(attrs, 'chart-color')
 
     series_objs = _parse_series(view_comp, attrs, class_model, domain_model)
 
@@ -482,9 +488,7 @@ def parse_radar_chart(view_comp: Dict[str, Any], class_model, domain_model) -> R
     if not title_value:
         title_value = chart_title.replace('_', ' ').title()
 
-    primary_color = attrs.get('chart-color')
-    if not isinstance(primary_color, str) or not primary_color.strip():
-        primary_color = None
+    primary_color = _chosen_color(attrs, 'chart-color')
 
     series_objs = _parse_series(view_comp, attrs, class_model, domain_model, color_role='line_color')
 
@@ -530,9 +534,7 @@ def parse_radial_bar_chart(view_comp: Dict[str, Any], class_model, domain_model)
     if not title_value:
         title_value = chart_title.replace('_', ' ').title()
 
-    primary_color = attrs.get('chart-color')
-    if not isinstance(primary_color, str) or not primary_color.strip():
-        primary_color = None
+    primary_color = _chosen_color(attrs, 'chart-color')
 
     # Radial bar series name their fields ``features`` / ``values``.
     series_objs = _parse_series(view_comp, attrs, class_model, domain_model, color_role='bar_color',
@@ -765,6 +767,8 @@ def apply_chart_colors(element, attributes: Dict[str, Any]) -> None:
     color_value = None
     if isinstance(attributes, dict):
         color_value = attributes.get("chart-color") or attributes.get("color")
+        if not isinstance(element, Table):
+            color_value = _chosen_color(attributes, "chart-color") or _chosen_color(attributes, "color")
     if not color_value:
         return
 

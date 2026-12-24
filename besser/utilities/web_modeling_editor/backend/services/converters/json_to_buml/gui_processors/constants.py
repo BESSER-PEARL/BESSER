@@ -119,3 +119,9 @@ ALERT_SEVERITY_MAP = {
     "warning": AlertSeverity.Warning,
     "error": AlertSeverity.Error,
 }
+
+#: What the editor and the assistant gave a new chart, series or slice before the theme decided on them, as they wrote
+#: it; as in ``chartBinding.ts`` of the editor. A picked colour is in small letters, so only two can be either.
+FORMER_CHART_COLORS = (
+    "#3498db", "#4CAF50", "#8884d8", "#F39C12", "#00C49F", "#0088FE", "#FFBB28", "#FF8042", "#A569BD",
+)

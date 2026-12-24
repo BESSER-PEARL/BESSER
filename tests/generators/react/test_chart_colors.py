@@ -8,8 +8,12 @@ import os
 
 import pytest
 
-from besser.generators.react.serialization import _NEW_SERIES_COLORS
-from tests.generators.react.test_chart_settings import app, chart, exported, prop  # noqa: F401 (app is a fixture)
+from besser.BUML.metamodel.gui.style import Color, Styling
+from besser.generators.react import ReactGenerator
+from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.gui_processors.constants import (
+    FORMER_CHART_COLORS,
+)
+from tests.generators.react.test_chart_settings import app, chart, exported, only_element, prop  # noqa: F401 (app is a fixture)
 
 COLORS = ("components/charts/chartColors.ts",)
 DATA = tuple(f"components/runtime/{name}.ts" for name in ("aggregate", "humanize", "chartData"))
@@ -43,17 +47,45 @@ console.log(JSON.stringify(themes.flatMap((theme) => [[], ["#006400", "#f59e0b",
 
 @pytest.mark.parametrize("kind", ["bar-chart", "line-chart", "pie-chart", "radar-chart", "radial-bar-chart"])
 def test_a_colour_nobody_chose_is_left_to_the_theme(app, kind):  # noqa: F811
-    for color in _NEW_SERIES_COLORS:
-        built = app(chart(kind, {"color": color}))
+    for color in FORMER_CHART_COLORS:
+        built = app(chart(kind, {"color": color}, **{"chart-color": color}))
         assert "color" not in prop(built, "series")[0], color
         assert "color={" not in built.page("Home") and 'color="' not in built.page("Home"), color
     assert prop(app(chart(kind, {"color": "#aa0055"})), "series")[0]["color"] == "#aa0055"
+
+
+@pytest.mark.parametrize("series, attributes", [
+    ({"color": "#2563eb"}, {"chart-color": "#2563eb"}),  # "blue" in the chat
+    ({"color": "#4caf50"}, {}),  # the colour picker writes small letters
+    ({"color": "#3498db", "color-chosen": True}, {}),
+], ids=["blue", "picked", "marked"])
+def test_a_chosen_colour_stays_also_when_it_is_a_former_default(app, tmp_path, series, attributes):  # noqa: F811
+    """"Make it blue" was answered with "a new color", and the chart stayed green."""
+    built = app(chart("bar-chart", series, **attributes))
+    assert prop(built, "series")[0]["color"] == series["color"]
+    (component,), _ = exported(built, tmp_path)
+    (stored,) = json.loads(component["attributes"]["series"])
+    assert {key: stored.get(key) for key in series} == series
+
+
+def test_a_colour_of_a_model_written_in_python_is_a_chosen_one(app, tmp_path):  # noqa: F811
+    built = app(chart("bar-chart", {"color": None}))
+    element = only_element(built.gui_model)
+    element.primary_color = "#8884d8"
+    element.series[0].styling = Styling(color=Color(primary_color="#3498db"))
+    ReactGenerator(model=built.domain, gui_model=built.gui_model, output_dir=os.path.dirname(built.src)).generate()
+    assert prop(built, "series")[0]["color"] == "#3498db"
+    _, again = exported(built, tmp_path)
+    assert only_element(again).primary_color == "#8884d8"
+    assert only_element(again).series[0].styling.color.primary_color == "#3498db"
 
 
 def test_only_a_chosen_palette_is_kept_and_not_repeated(app):  # noqa: F811
     first = [{"name": name, "value": 1, "color": color} for name, color in
              zip("ABCDE", ["#00C49F", "#0088FE", "#FFBB28", "#FF8042", "#A569BD"])]
     assert "palette" not in prop(app(chart("pie-chart", {"color": "#00C49F", "data": first})), "series")[0]
+    chosen = list(FORMER_CHART_COLORS[:3])
+    assert prop(app(chart("pie-chart", {"palette": chosen, "color": chosen[0]})), "series")[0]["palette"] == chosen
     built = app(chart("pie-chart", {"palette": ["#006400", "#f59e0b", "#1e3a5f"]}))
     assert prop(built, "series")[0]["palette"] == ["#006400", "#f59e0b", "#1e3a5f"]
     for name in ("Pie", "RadialBar"):

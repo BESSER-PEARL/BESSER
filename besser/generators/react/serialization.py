@@ -169,13 +169,6 @@ def _chosen_color(color: Optional[str], *defaults: str) -> Optional[str]:
     return None if color and color.lower() in map(str.lower, defaults) else color
 
 
-#: What the editor and the assistant gave the series and slices of a new chart before the theme decided on them,
-#: as in ``chartBinding.ts`` of the editor.
-_NEW_SERIES_COLORS = (
-    "#2563eb", "#3498db", "#4CAF50", "#8884d8", "#F39C12", "#00C49F", "#0088FE", "#FFBB28", "#FF8042", "#A569BD",
-)
-
-
 def _insert_before_submit(nodes: List[Dict[str, Any]], extra: List[Dict[str, Any]]) -> bool:
     """Put ``extra`` before the submit button and the buttons beside it, in the innermost container that also
     holds an input."""
@@ -621,7 +614,7 @@ class GuiSerializationMixin:
                 }
             )
             chart_colors = self._extract_chart_colors(element)
-            node["color"] = _chosen_color(element.primary_color or chart_colors.get("line"), *_NEW_SERIES_COLORS)
+            node["color"] = element.primary_color or chart_colors.get("line")
             # Serialize series with data bindings
             series_list = self._serialize_chart_series(element.series)
             if series_list:
@@ -644,7 +637,7 @@ class GuiSerializationMixin:
                 }
             )
             chart_colors = self._extract_chart_colors(element)
-            node["color"] = _chosen_color(element.primary_color or chart_colors.get("bar"), *_NEW_SERIES_COLORS)
+            node["color"] = element.primary_color or chart_colors.get("bar")
             # Serialize series with data bindings
             series_list = self._serialize_chart_series(element.series)
             if series_list:
@@ -665,7 +658,7 @@ class GuiSerializationMixin:
                     "endAngle": element.end_angle,
                 }
             )
-            node["color"] = _chosen_color(element.primary_color, *_NEW_SERIES_COLORS)
+            node["color"] = element.primary_color
             # Serialize series with data bindings
             series_list = self._serialize_chart_series(element.series)
             if series_list:
@@ -685,7 +678,7 @@ class GuiSerializationMixin:
                     "showRadiusAxis": element.show_radius_axis,
                 }
             )
-            node["color"] = _chosen_color(element.primary_color, *_NEW_SERIES_COLORS)
+            node["color"] = element.primary_color
             # Serialize series with data bindings
             series_list = self._serialize_chart_series(element.series)
             if series_list:
@@ -704,7 +697,7 @@ class GuiSerializationMixin:
                     "showTooltip": element.show_tooltip,
                 }
             )
-            node["color"] = _chosen_color(element.primary_color, *_NEW_SERIES_COLORS)
+            node["color"] = element.primary_color
             # Serialize series with data bindings
             series_list = self._serialize_chart_series(element.series)
             if series_list:
@@ -1742,13 +1735,11 @@ class GuiSerializationMixin:
                 name, repeat = f"{series.name}_{repeat}", repeat + 1
             used_names.add(name)
             palette = getattr(getattr(styling, "color", None), "color_palette", None)
-            palette = palette.split(",") if palette and palette != "default" else []
-            if not any(_chosen_color(one, *_NEW_SERIES_COLORS) for one in palette):
-                palette = None
+            palette = palette.split(",") if palette and palette != "default" else None
             series_data: Dict[str, Any] = {
                 "name": name,
                 "label": series.label or series.name,
-                "color": _chosen_color(color, *_NEW_SERIES_COLORS),
+                "color": color,
                 "palette": palette,
             }
 

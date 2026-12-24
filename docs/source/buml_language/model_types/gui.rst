@@ -245,7 +245,9 @@ A series whose ``label_field`` is a date may set ``group_by`` on its binding to
 The colours of the labels of a pie or radial bar chart are the comma-separated
 ``color_palette`` of the ``Color`` in the first series' ``Styling`` (``palette``, a
 list, in the editor JSON). A palette may be shorter than the number of labels, and a
-series needs no colour at all: the theme gives the others.
+series needs no colour at all: the theme gives the others. ``color-chosen`` beside the
+``color`` of a series in the editor JSON says that a colour the editor used to give every
+new chart (such as ``#3498db``) was chosen; without it such a colour is left out.
 
 By default a chart or metric card reads the CRUD list of its class
 (``GET /<class>/``), so it downloads every record and aggregates in the browser.

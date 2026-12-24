@@ -79,6 +79,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_js
     fresh_primitive_types,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.gui_processors.constants import (
+    FORMER_CHART_COLORS,
     INPUT_TYPE_MAP,
 )
 
@@ -691,12 +692,18 @@ def _series_color(series: Any) -> Optional[str]:
             or getattr(color, "bar_color", None) or getattr(color, "background_color", None))
 
 
+def _put_chart_color(attrs: Dict[str, Any], key: str, color: Optional[str]) -> None:
+    """Write the colour of a chart or series. Every colour of the model is a chosen one, which the editor cannot tell
+    of one that new charts used to get."""
+    if color and attrs.setdefault(key, color) == color and color in FORMER_CHART_COLORS:
+        attrs["color-chosen"] = True
+
+
 def _series_entry(series: Any) -> Dict[str, Any]:
     """One series as the editor's series manager stores it (read back by chart_parsers)."""
     entry: Dict[str, Any] = {"name": series.label or series.name}
     color = _series_color(series)
-    if color:
-        entry["color"] = color
+    _put_chart_color(entry, "color", color)
     palette = getattr(getattr(getattr(series, "styling", None), "color", None), "color_palette", None)
     if palette and palette != "default":
         entry["palette"] = palette.split(",")
@@ -830,8 +837,7 @@ def _apply_line_chart_attributes(chart: LineChart, attrs: Dict[str, Any]) -> Non
     _apply_chart_data_binding_attributes(chart, attrs)
     _apply_chart_series_attributes(chart, attrs)
     _set_title(attrs, "chart-title", chart)
-    if chart.primary_color:
-        attrs.setdefault("chart-color", chart.primary_color)
+    _put_chart_color(attrs, "chart-color", chart.primary_color)
     attrs.setdefault("line-width", chart.line_width)
     attrs.setdefault("show-grid", chart.show_grid)
     attrs.setdefault("show-legend", chart.show_legend)
@@ -842,8 +848,7 @@ def _apply_bar_chart_attributes(chart: BarChart, attrs: Dict[str, Any]) -> None:
     _apply_chart_data_binding_attributes(chart, attrs)
     _apply_chart_series_attributes(chart, attrs)
     _set_title(attrs, "chart-title", chart)
-    if chart.primary_color:
-        attrs.setdefault("chart-color", chart.primary_color)
+    _put_chart_color(attrs, "chart-color", chart.primary_color)
     attrs.setdefault("bar-width", chart.bar_width)
     attrs.setdefault("orientation", chart.orientation)
     attrs.setdefault("show-grid", chart.show_grid)
@@ -862,8 +867,7 @@ def _apply_radar_chart_attributes(chart: RadarChart, attrs: Dict[str, Any]) -> N
     _apply_chart_data_binding_attributes(chart, attrs)
     _apply_chart_series_attributes(chart, attrs)
     _set_title(attrs, "chart-title", chart)
-    if chart.primary_color:
-        attrs.setdefault("chart-color", chart.primary_color)
+    _put_chart_color(attrs, "chart-color", chart.primary_color)
     attrs.setdefault("show-grid", chart.show_grid)
     attrs.setdefault("show-tooltip", chart.show_tooltip)
     attrs.setdefault("show-radius-axis", chart.show_radius_axis)

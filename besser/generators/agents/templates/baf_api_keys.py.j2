@@ -50,7 +50,8 @@ def _tell_key_problems(service, provider, section, field):
                 text = f'{error} {error.__cause__}'.lower()
                 # Without a key, Anthropic's client uses another login, and Anthropic refuses that one in other words.
                 login = not key and getattr(getattr(service, 'client', None), 'api_key', '') is None
-                words = 'oauth' in text or 'credential' in text if login else 'api key' in text
+                words = ('oauth' in text or 'credential' in text or 'associated with this token' in text
+                         or 'request not allowed' in text) if login else 'api key' in text
                 # A key that cannot be sent, for a space at its end, is told as a bad 'header value', with the key.
                 refused = status == 401 or status in (400, 403) and words or 'header value' in text
                 # The Replicate client that BAF installs raises an error without a status.

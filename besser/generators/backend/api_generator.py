@@ -54,6 +54,7 @@ from besser.generators.python_names import (
 from besser.generators.sql_alchemy.sql_alchemy_generator import orm_attribute_names
 from besser.generators.structural_utils import (
     create_schema_accepts_end,
+    end_hidden_by_attribute,
     end_key,
     get_deferred_fk_associations,
     get_demanded_ends,
@@ -293,6 +294,7 @@ def _make_env() -> Environment:
                        # derived attributes, a stale copy here would have read
                        # them off the payload and returned 500 on every create.
                        create_schema_accepts_end=create_schema_accepts_end,
+                       end_hidden_by_attribute=end_hidden_by_attribute,
                        is_server_owned_attribute=is_server_owned_attribute,
                        is_secret_attribute=is_secret_attribute,
                        is_shadowed_by_association_end=is_shadowed_by_association_end,

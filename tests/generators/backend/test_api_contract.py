@@ -126,7 +126,19 @@ def _concrete_root_model():
                                         Generalization(general=shape, specific=square)})
 
 
+def _links_to_itself_one_way_model():
+    """A person names its boss and its friends; the other ends, first or last by name, cannot be navigated."""
+    person = Class(name="Person", attributes={Property(name="name", type=StringType)})
+    return DomainModel(name="People", types={person}, associations={
+        BinaryAssociation(name=name, ends={
+            Property(name=near, type=person, multiplicity=Multiplicity(0, "*"), is_navigable=False),
+            Property(name=far, type=person, multiplicity=Multiplicity(0, most))})
+        for name, near, far, most in (
+            ("leads", "reports", "boss", 1), ("likes", "a_fan", "friends", "*"), ("knows", "z_fan", "peers", "*"))})
+
+
 _MODELS = {
+    "links_to_itself_one_way": _links_to_itself_one_way_model,
     "tasks": _task_model,
     "enrollment": _enrollment_model,
     "methods": _methods_model,

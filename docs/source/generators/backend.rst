@@ -557,7 +557,8 @@ How the model shapes these endpoints:
   type is not ``bool``, ``int`` or ``float``) out of the record.
 * ``PUT`` replaces every attribute and each to-one relation whose foreign key
   the record holds (one left out of the body becomes empty or its default), and
-  keeps any other relation it is not sent.
+  keeps any other relation it is not sent. It never empties a required relation:
+  one left out is kept, and ``null`` for one that is set is refused with ``409``.
 * ``POST`` requires a password attribute like any other, but ``PUT`` never
   changes it: it takes ``<Class>Update``, where the password may be left out
   and whatever it holds is ignored, so a form that reads a record and sends it
@@ -604,7 +605,9 @@ How the model shapes these endpoints:
   the foreign key, and a many-to-many end (a missing one is refused with ``422``, an empty list with ``400``).
   The many end of a one-to-many is not, whatever its lower bound, since each of its records names this one: an
   order is created without lines, then its lines are added, and deleting the last line is refused unless the
-  whole order goes. Of a one-to-one required on both ends, only the side that holds the key requires the other.
+  whole order goes. So is every other request that would take the last line away: an empty list (``400``), and
+  moving that line to another order from either side (``409``). Of a one-to-one required on both ends, only the
+  side that holds the key requires the other.
 
   .. _links-that-can-wait:
 
@@ -613,18 +616,23 @@ How the model shapes these endpoints:
   of each circle can then wait: ``POST`` accepts a record without it, and ``PUT`` sets it once both records
   exist. After that it cannot be emptied again, only changed. The link is the same in every generation: the
   many end of a one-to-many if the circle has one, else an end of a many-to-many, else a foreign key (whose
-  column is nullable), and the last by name of several alike. A required link outside a circle never waits.
+  column is nullable), and the last by name of several alike. Of circles that share links, as few links as
+  possible wait: one that is in all of them is enough. A required link outside a circle never waits.
 * A ``DELETE`` that would leave another record without a link it requires is
-  refused with ``409`` and a message naming that record, including when the
-  record is required by a part that would be deleted with its whole.
+  refused with ``409`` and a message naming that record, including when the other
+  record is of the same class (a category with subcategories that need their
+  parent) and when the record is required by a part that would be deleted with its
+  whole. ``DELETE /{entity}/bulk/`` deletes all the records or none, and records
+  deleted in the same request do not hold each other.
 
 Known limits:
 
 * An association class that specializes a class with a table is refused, see :doc:`alchemy`.
 * A record that is, directly or through others, one of its own parts cannot be
-  deleted (``409``) until the cycle is broken. In a one-to-many from a class to
-  itself that is not a composition, deleting a record whose to-one end points
-  at the record itself answers ``500``; clear that end with an update first.
+  deleted (``409``) until the cycle is broken.
+* Moving one end of a **one-to-one required on both ends** to another record leaves
+  the record it was linked to without one, and the answer does not say so. Refusing
+  it would tie the two records together for good, since neither can be deleted.
 * With ``nested_creations=True``, only ``POST /x/`` creates the new objects of a
   many-to-many end, with their attributes and not their own relations. ``PUT`` takes
   ids there and answers ``500`` for an object: create the related record first

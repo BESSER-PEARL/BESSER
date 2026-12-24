@@ -68,6 +68,8 @@ async def BAL_reduce(sequence:list, reduce_fn, aggregator) -> any:
 # names so `from bal_stdlib import *` re-exports them.
 from enum import Enum as _Enum
 
+from sqlalchemy import inspect as _inspect
+
 _UNSET = object()
 
 
@@ -123,6 +125,21 @@ def rows_by_key(query, key, keys):
         for owner, value in query.filter(key.in_(keys[start:start + 500])).all():
             rows.setdefault(owner, []).append(value)
     return rows
+
+
+def deleted_with(records):
+    """``records`` and all that a delete of them takes along: their parts and their links."""
+    states = [_inspect(record) for record in records]
+    return set(records).union(
+        item[0] for state in states for item in state.mapper.cascade_iterator("delete", state))
+
+
+def left_short(records, end, links, least):
+    """The first record at the ``end`` of ``records`` that needs ``least`` ``links`` and has fewer without them."""
+    for owner in dict.fromkeys(getattr(record, end) for record in records):
+        if owner is not None and sum(link not in records for link in getattr(owner, links)) < least:
+            return owner
+    return None
 
 
 ############################################
@@ -185,7 +202,6 @@ def method_record_param(database, model, key, value):
 #
 ############################################
 # Each direct subclass has its own table and numbers its records itself, so one id can belong to several of them.
-from sqlalchemy import inspect as _inspect
 
 
 def record_type(record, name):

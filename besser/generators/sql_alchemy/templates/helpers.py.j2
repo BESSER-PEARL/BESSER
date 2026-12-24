@@ -107,8 +107,10 @@ _UniqueConstraint({% for member in columns %}"{{ member | column }}", {% endfor 
     {#- post_update makes SQLAlchemy issue the link as a second UPDATE after
         both rows exist. Without it a deferred FK is still unwritable: the
         flush order that the nullable column made possible is the very thing
-        a single INSERT with the FK set would undo. #}
-    {%- set is_deferred = end.owner.name in deferred_fks %}
+        a single INSERT with the FK set would undo. A record can also point at
+        itself: the DELETE waits for the UPDATE that empties its FK. #}
+    {%- set is_part = end.is_composite or other_end.is_composite %}
+    {%- set is_deferred = end.owner.name in deferred_fks or (end.owner.name in fkeys and share_objects(end.owner) and not is_part) %}
     {%- if fk_needed %}
         {%- set fk_expr = fkeys[end.owner.name][0] + "." + fkeys[end.owner.name][1] + "_id" %}
     {%- else %}

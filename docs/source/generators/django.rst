@@ -161,6 +161,10 @@ A containerized project that has a database already keeps the password that data
 reads ``POSTGRES_PASSWORD`` only when it creates the database. Start with the old password in the variable, or change it
 in the database first (``ALTER USER postgres PASSWORD '...'``).
 
+In a project of version 9.0.3 or earlier whose ``DEBUG`` or ``ALLOWED_HOSTS`` line you edited, ``settings.py`` gets a
+conflict at the next regeneration, and the project does not start until you resolve it. Take the generated side and put
+your values in ``DJANGO_DEBUG`` and ``DJANGO_ALLOWED_HOSTS``. With your side alone, ``DJANGO_SECRET_KEY`` is not read.
+
 .. _django_association_class_migration:
 
 **Models with an association class** need more than that: version 9.0.3 and earlier stored the links without the

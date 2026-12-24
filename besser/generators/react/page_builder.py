@@ -632,7 +632,7 @@ class PageBuilderMixin:
                 style=style,
                 extra_props={
                     "agent-name": node.get("agent-name") or node.get("agent_name") or "",
-                    "agent-title": node.get("agent-title") or node.get("agent_title") or "BESSER Agent",
+                    "agent-title": node.get("agent-title") or node.get("agent_title"),
                 },
                 style_prop_name="styles",
                 include_class_name=False,

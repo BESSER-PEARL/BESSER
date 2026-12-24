@@ -280,8 +280,11 @@ def _parse_chart_data_binding(attrs: Dict[str, Any], class_model, domain_model) 
     label_field, label_field_path = _resolve_field(attrs.get('label-field'), domain_class, class_model)
     data_field, data_field_path = _resolve_field(attrs.get('data-field'), domain_class, class_model,
                                                  relation_as_label=False)
-    label_field_path = label_field_path or attrs.get('label-field-path') or None
-    data_field_path = data_field_path or attrs.get('data-field-path') or None
+    # The path a B-UML export stored counts until another field is picked.
+    if not attrs.get('label-field'):
+        label_field_path = attrs.get('label-field-path') or None
+    if not attrs.get('data-field'):
+        data_field_path = attrs.get('data-field-path') or None
 
     return domain_class, label_field, data_field, label_field_path, data_field_path
 

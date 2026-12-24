@@ -283,6 +283,18 @@ def test_a_repository_the_token_cannot_write_to(github, project, push):
 # ── what is sent ────────────────────────────────────────────────────────────
 
 
+def test_a_new_repository_gets_no_second_readme(project, push):
+    """Before: a README.md beside the user's README.rst, which GitHub then no longer shows."""
+    (project / "README.rst").write_text("Mine\n====\n", encoding="utf-8")
+    sent = push("ana/shop", "--create", "--dry-run").json["would_send"]
+    assert "README.rst" in sent and "README.md" not in sent
+    # A folder of that name is no README.
+    (project / "README.rst").unlink()
+    (project / "readme").mkdir()
+    (project / "readme" / "notes.txt").write_text("x\n", encoding="utf-8")
+    assert "README.md" in push("ana/shop", "--create", "--dry-run").json["would_send"]
+
+
 def test_dry_run_lists_the_files_and_asks_github_nothing(github, project, push, monkeypatch, capsys):
     monkeypatch.delenv("GITHUB_TOKEN")
 

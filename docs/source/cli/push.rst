@@ -28,7 +28,8 @@ repository: *Contents* on a fine-grained token (*Pull requests* for ``--pull-req
     Pushed to https://github.com/ana/shop, branch main: 1 file added or changed
 
 ``DIR`` is the working directory when it holds a ``besser.toml``. ``--dry-run`` prints every file that
-would be sent or deleted; it needs no token and makes no request.
+would be sent or deleted; it needs no token and makes no request. A new repository also gets a ``README.md``,
+unless the folder has a README, in that format or another (``README.rst``).
 
 The model
 ---------

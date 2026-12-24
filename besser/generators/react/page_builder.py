@@ -1262,7 +1262,9 @@ class PageBuilderMixin:
         indent_str = " " * inner_indent
         initial = f"initial[{json.dumps(field['id'])}]" if context.form_is_edit and field.get("field") else None
         # In a block of the editor the parts have the classes they have on the canvas
-        control_classes = ["bsr-control", "ds-input"] if is_block else class_list
+        control_classes = class_list
+        if is_block:  # a tick box is no box to type in
+            control_classes = [] if field.get("type") == "Checkbox" else ["bsr-control", "ds-input"]
         control_style = {} if is_block else style
 
         lookup = field.get("lookup")

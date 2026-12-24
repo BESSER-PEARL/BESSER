@@ -212,6 +212,14 @@ def test_a_label_is_level_with_its_value_and_a_checkbox_in_line_with_the_fields(
     assert "margin-right: -24px;" in control  # its label keeps its place beside the box
 
 
+def test_a_ticked_box_has_the_main_colour_of_the_theme(build_app, lay_out):
+    css = build_app(CLASSES, PAGES).file("index.css")
+    measure = 'getComputedStyle(document.querySelector("input"), "::before").backgroundColor'
+
+    for theme, colour in (("", "rgb(37, 99, 235)"), (":root { --ds-primary: #1f6b47; }", "rgb(31, 107, 71)")):
+        assert lay_out(css + theme, '<label><input type="checkbox" checked>Returned</label>', measure, width=390) == colour
+
+
 def test_the_legend_of_a_chart_can_be_tapped(build_app):
     app = build_app(CLASSES, {"Charts": [{"type": f"{kind}-chart", "attributes": {"id": kind}} for kind in ("bar", "line", "radar")]})
 

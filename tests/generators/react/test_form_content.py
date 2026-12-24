@@ -328,6 +328,8 @@ def test_the_label_of_a_yes_or_no_stands_beside_it(page):
     row = source.split('<div className="bsr-check">')
     assert len(row) == 2
     assert row[1].index('type="checkbox"') < row[1].index('className="bsr-label"')
+    # The look of a text field drew a second box around it on a phone
+    assert "className" not in jsx_tag(source, 'input type="checkbox"') and "ds-input" in jsx_tag(source, 'input type="text"')
 
 
 def test_a_long_list_of_choices_scrolls_and_fields_follow_the_theme(build_app):

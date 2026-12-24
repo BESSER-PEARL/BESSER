@@ -232,8 +232,8 @@ code {
       outline-offset: 2px;
     }
     input:is([type="checkbox"], [type="radio"]):checked::before {
-      border-color: #2563eb;
-      background: #2563eb url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.5'%3E%3Cpath d='M3 8.5l3.2 3.2L13 5'/%3E%3C/svg%3E") center / 14px no-repeat;
+      border-color: var(--ds-primary, #2563eb);
+      background: var(--ds-primary, #2563eb) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='2.5'%3E%3Cpath d='M3 8.5l3.2 3.2L13 5'/%3E%3C/svg%3E") center / 14px no-repeat;
     }
   }
   /* Below 16 px, a phone's browser zooms the page in when a field takes the focus. */

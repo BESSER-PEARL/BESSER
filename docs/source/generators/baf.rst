@@ -93,9 +93,12 @@ already set.
 
 An agent that calls an LLM needs the API key of its provider in ``config.yaml``, for example ``api_key`` under ``nlp``,
 ``openai``. When a message needs the LLM and the key is missing or refused, the agent says so in the chat, once per
-message, next to its own replies and fallbacks:
+message:
 
     The OpenAI API key is missing: set api_key under openai in config.yaml and restart the agent.
+
+When the key is missing, the fallback of the state is left out for that message: no LLM read it, so "I did not
+understand" would be wrong. All other replies stay, and so does the fallback when a key is refused.
 
 When ``config.yaml`` has no value for the key, ``ANTHROPIC_API_KEY`` is used for Anthropic, and ``OPENAI_API_KEY`` for
 OpenAI and the other providers that BAF reaches with OpenAI's client: DeepSeek, Google, Groq, Meta, Mistral, OpenRouter,

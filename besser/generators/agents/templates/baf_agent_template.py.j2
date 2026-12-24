@@ -1208,6 +1208,11 @@ _A2A_INBOUND_TRANSITIONS[{{ state_name }}, {{ dest_name }}, {{ primary_condition
 {% endfor %}
 {% endif %}
 
+{% if api_key_places %}
+for _state in agent.states:
+    _state.set_fallback_body(_unless_unread(_state._fallback_body))
+
+{% endif %}
 {% if a2a %}
 {% include 'baf_a2a_runtime.py.j2' %}
 {% include 'baf_a2a_bindings.py.j2' %}

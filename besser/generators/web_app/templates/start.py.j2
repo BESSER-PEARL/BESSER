@@ -144,7 +144,7 @@ def install_commands(backend, frontend, npm):
         elif not has_pip:  # its creation was interrupted, or a tool made it that has no use for pip
             commands[backend].insert(0, [VENV_PYTHON, "-m", "ensurepip"])
     if not frontend.is_installed():
-        commands[frontend] = [[npm, "install", "--no-audit", "--no-fund"]]
+        commands[frontend] = [[npm, "install", "--include=dev", "--no-audit", "--no-fund"]]  # Vite is a dev one
     return commands
 
 

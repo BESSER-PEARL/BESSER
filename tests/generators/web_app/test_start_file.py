@@ -238,7 +238,9 @@ def test_nothing_goes_on_when_the_terminal_is_closed(app, signum):
 def test_a_later_start_installs_only_what_changed(app):
     app.start().opened()
     assert "Installing" in app.interrupt()
-    assert [call[0] for call in app.npm_calls()] == ["install", "run"]
+    install, run = app.npm_calls()
+    assert install[0] == "install" and run[0] == "run"
+    assert "--include=dev" in install  # Vite is one of them, and NODE_ENV=production leaves them out
 
     app.start().opened()
     assert "Installing" not in app.interrupt()

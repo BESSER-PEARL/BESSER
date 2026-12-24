@@ -137,3 +137,14 @@ console.log(JSON.stringify([
   lacksLink({{}}, "stay"), lacksLink(null, "stay"),
 ]));
 """) == [True, True, False, False, False, False]
+
+
+def test_a_link_to_the_own_class_is_named_by_its_field(build_app):
+    """"Category saved. Still to add: category." stood below a field called Parent."""
+    app = build_app({"Category": [("name", "str")]}, {"Categories": [_form("cls-Category", "name")]},
+                    [("tree", ("Category", "children", "0..*"), ("Category", "parent", "1"))])
+
+    assert {"parent": "parent"} == {
+        field["field"]: field["later"] for field in _fields(app.page("Categories")) if "later" in field}
+    # For a link the form has no input for
+    assert "humanize(other === entity ? field : other)" in app.file("components", "runtime", "FormBlock.tsx")

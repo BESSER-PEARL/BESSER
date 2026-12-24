@@ -105,7 +105,7 @@ export const FormBlock: React.FC<FormBlockProps> = ({
 
   // One the form does not offer is known to miss on a new record, and on a saved one that shows it
   const elsewhere = linksToAdd.filter(({ field }) => !editing || lacksLink(open.record, field))
-    .map(({ entity: other }) => humanize(other).toLowerCase());
+    .map(({ field, entity: other }) => humanize(other === entity ? field : other).toLowerCase());
 
   const controls = editing ? `${open.id}${open.query} ${stored}` : String(added);
   const formRef = useRef<HTMLFormElement>(null);

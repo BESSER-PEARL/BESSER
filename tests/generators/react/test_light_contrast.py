@@ -102,6 +102,8 @@ def test_the_star_of_an_input_block_has_one_colour_on_every_background(build_app
     assert len(stars) == 3
     light, = _light(star, "danger")
     assert min(contrast(light, WHITE), contrast(light, PAGE)) >= READABLE
+    # No red reads as well as text on white and on a dark section too: there it is seen as well as a sign has to be
+    assert contrast(light, "#0b1026") >= 3
     # In the dark: on the page and its parts, and on a part of the design that stays light
     css = app.file("index.css")
     dark, on_light = re.findall(r"--bsr-danger: (#\w{6});", css)

@@ -1292,7 +1292,7 @@ class GuiSerializationMixin:
         if isinstance(attribute.owner, Association):
             column = self._lookup_form_column(
                 attribute, is_association_row=self._is_linked_end(form, attribute))
-            return {**self._form_lookup_binding(column), "required": column["required"] or None, "fixed": fixed}
+            return {**self._form_lookup_binding(column, attribute), "required": column["required"] or None, "fixed": fixed}
         attr_type = getattr(attribute, "type", None)
         type_name = "enum" if isinstance(attr_type, Enumeration) else getattr(attr_type, "name", "str")
         is_bool = type_name in ("bool", "boolean")
@@ -1319,15 +1319,17 @@ class GuiSerializationMixin:
         })
 
     @staticmethod
-    def _form_lookup_binding(column: Dict[str, Any]) -> Dict[str, Any]:
+    def _form_lookup_binding(column: Dict[str, Any], end: Property) -> Dict[str, Any]:
         """A lookup form column as a bound form posts it: the key of the chosen record, or the keys of all."""
+        to_own_class = len({other.type for other in end.owner.ends}) == 1
         return {
             "field": column["path"],
             "field_type": column["target_type"],
             "label": readable_name(column.get("label") or column["path"]),
             "nullable": not column["required"] or None,
-            # A mandatory link that can wait (get_deferred_ends), and what to call the record it leads to
-            "later": readable_name(column["entity"]).lower() if column.get("deferred") else None,
+            # A mandatory link that can wait (get_deferred_ends), and what to call the record it leads to. Not by its
+            # class where that is the class of the form: "Category saved. Still to add: parent."
+            "later": readable_name(end.name if to_own_class else column["entity"]).lower() if column.get("deferred") else None,
             "many": "list" if column["type"] == "list" else None,
             "lookup": {
                 "entity": column["entity"],
@@ -1354,7 +1356,7 @@ class GuiSerializationMixin:
                 continue
             selects.append({
                 "id": end.name if end.name not in taken else f"{end.name}_ref",
-                **self._form_lookup_binding(column),
+                **self._form_lookup_binding(column, end),
                 "type": "Dropdown",
                 "required": column["required"] or None,
             })

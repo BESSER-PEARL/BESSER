@@ -227,10 +227,11 @@ SCALING_MIN_SECONDS = 0.1
 @pytest.fixture
 def assert_scales_linearly():
     """``check(make, n)``: assert time(4n) / time(n) of the work ``make(size)`` returns is at most
-    ``LINEAR_SCALING_MAX_RATIO``.
+    ``LINEAR_SCALING_MAX_RATIO``. Another ``factor`` than 4 raises that bound in proportion: a larger one
+    finds the same quadratic share in a smaller input, for work that is slow although it is linear.
 
     ``make(size)`` builds the input (not timed) and returns a no-argument callable doing the
-    work (timed). The time of ``n`` is that of ``SCALING_FACTOR`` runs in a row, each on its own
+    work (timed). The time of ``n`` is that of ``factor`` runs in a row, each on its own
     input. That is as much linear work as one run of ``4n``, so a busy host slows both alike: a
     single run of ``n`` can fit between two interruptions, when no run of ``4n`` does. Whenever that
     time is below ``SCALING_MIN_SECONDS``, ``n`` is doubled and the measuring starts again, so no
@@ -256,18 +257,18 @@ def assert_scales_linearly():
         finally:
             gc.enable()
 
-    def check(make, n, repeats=5):
+    def check(make, n, repeats=5, factor=SCALING_FACTOR):
         rounds = []
         while len(rounds) < repeats:
-            small = timed(make, n, runs=SCALING_FACTOR)
+            small = timed(make, n, runs=factor)
             if small < SCALING_MIN_SECONDS:
                 n, rounds = 2 * n, []
             else:
-                rounds.append((small, timed(make, SCALING_FACTOR * n)))
+                rounds.append((small, timed(make, factor * n)))
         small, large = (min(times) for times in zip(*rounds))
-        small /= SCALING_FACTOR
-        assert large / small <= LINEAR_SCALING_MAX_RATIO, (
-            f"{SCALING_FACTOR}x the input ({n}) took {large / small:.1f}x as long ({small:.3f}s -> {large:.3f}s): "
+        small /= factor
+        assert large / small <= LINEAR_SCALING_MAX_RATIO * factor / SCALING_FACTOR, (
+            f"{factor}x the input ({n}) took {large / small:.1f}x as long ({small:.3f}s -> {large:.3f}s): "
             "not linear")
 
     return check

@@ -2,8 +2,9 @@ Version 9.1.0
 =============
 
 Minor release: **the** ``besser`` **command, an optional maximum length on ``str`` attributes, and association classes in
-every class generator**, generated web apps that work on a phone, lists that a backend filters and sorts, a Django admin
-with search and filters, and fixes for the backends of models with inheritance.
+every class generator**, a page editor that builds the screens of an app, generated web apps that work on a phone, lists
+that a backend filters and sorts, a Django admin with search and filters, and fixes for the backends of models with
+inheritance.
 
 Read `Upgrading`_ first if you have a Supabase project, run your own BESSER server, or generate an existing app again.
 
@@ -40,6 +41,7 @@ An app you generated keeps its code until you generate it again. Only the first 
 #. Generated web apps need **Node.js 22**, and ``npm run dev`` listens on the network. See :ref:`v910-web-apps`.
 #. FastAPI backend: follow :ref:`the steps for models with inheritance <v910-upgrade-inheritance>`. New foreign key
    indexes are not added to a database that exists. See :ref:`v910-backend`.
+#. Screens designed in the page editor look different once generated. See :ref:`v910-gui`.
 #. A Django project in a container needs two passwords set before it starts, and one ``--build``. See
    :ref:`v910-django`.
 #. Django needs a migration, and Spring names its foreign key columns differently. The standalone REST API and JSON
@@ -192,6 +194,42 @@ Terraform
   They are numbered in the order of their names: one added earlier in the alphabet moves the numbers after it, so read
   ``terraform plan`` before you apply it.
 * A Google Cloud cluster with networks and subnets of its own can be generated. It stopped with an error.
+
+.. _v910-gui:
+
+Screens without code
+--------------------
+
+The page editor covers the whole way from a class diagram to a finished app: create the screens, change them by hand or
+in the chat, and generate an app that looks like the canvas.
+
+* **Create the screens of an app in one step:** an overview with counts and a chart, a list page for each class and a
+  page for each record. When you add a class later, "Generate" offers pages for it and keeps the pages you edited.
+* **Show one record.** A table or a list of cards opens the record you click, with its details, its related records and a
+  form to edit it.
+* **Choose instead of typing.** Conditions read like a sentence ("Returned is No"); sort order, the format of a column
+  (currency, percent, badge, link, image) and the period of a chart (day, week, month, year) are lists.
+* **Change the look once.** A theme panel sets the main colour, background, font and corners of the whole app, with five
+  themes to start from. A colour you set on one element stays.
+* **Manage pages.** Rename, copy, move and delete them with undo, and choose the start page. The menus of all pages
+  follow, and a menu or footer can be put on all pages with one button.
+* **Follow the class diagram.** Renamed attributes are followed in columns, forms, charts and conditions. What was
+  deleted is listed, with a choice to repair or remove it, also before you generate.
+* **Ask the assistant for one change.** It knows the open page and the selected element, changes only what you asked for,
+  says what it did, and can be undone from the chat.
+
+.. admonition:: Opening an existing GUI and generating it again
+   :collapsible:
+
+   * It opens with the same pages and texts. Its colours come from the theme now, so the theme panel works on it.
+   * Tables, forms and dialogs of the app look different, menus fold on a phone, and a chart follows the main colour
+     unless you picked its colour.
+   * The dropdown of a required field starts at "Select" instead of the first value.
+   * A button that runs a method and still showed the name in code gets a label in words.
+   * A condition written as text stays as it is. ``and`` works in it, ``or`` does not: such a table shows no rows.
+   * A Python GUI model works as before; the new settings have defaults.
+
+See :doc:`../../buml_language/model_types/gui`.
 
 .. _v910-web-apps:
 

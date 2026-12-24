@@ -20,7 +20,8 @@ from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Seque
 
 from besser.BUML.metamodel.bpmn import BPMNModel
 from besser.BUML.metamodel.deployment import DeploymentModel, Provider, PublicCluster
-from besser.BUML.metamodel.gui import GUIModel
+from besser.BUML.metamodel.gui import GUIModel, Link
+from besser.BUML.metamodel.quantum import QuantumCircuit
 from besser.BUML.metamodel.state_machine.agent import Agent
 from besser.BUML.metamodel.structural import Class, DomainModel
 from besser.cli import loading
@@ -82,7 +83,7 @@ from besser.cli.output import (
 )
 from besser.cli.model_edit import EditError, Edited, Operation, _plural, _snake, pick_model
 from besser.cli.ocl_check import OclOutcome, OclUnavailable, check_ocl, load_checker, parse_problems
-from besser.cli.element_edit import ELEMENT_KINDS, lost_elements
+from besser.cli.element_edit import ELEMENT_KINDS, lost_elements, lost_values
 from besser.cli.operations import ADDS_MODEL, EDITORS, OPERATIONS, kinds_of, model_kind_of, run_operation
 from besser.cli.processes import ANSI, run_bounded, shell_quoted
 from besser.cli.starters import DEFAULT_KIND, STARTERS, starter_source
@@ -1999,6 +2000,39 @@ def write_editor_json(loaded: LoadedModels, output_path: Path) -> list[str]:
     return warnings + _lost_parts(loaded, output_path, text)
 
 
+def _lost_of_domain(model: DomainModel, written: DomainModel) -> list[str]:
+    """The options of the classes, enumerations, associations and constraints, and of what they hold."""
+    def by_path(domain: DomainModel) -> dict[str, Any]:
+        found = {"the model": domain}
+        for owner in sort_by_timestamp([*domain.get_classes(), *domain.get_enumerations(), *domain.associations,
+                                        *domain.constraints]):
+            found[owner.name] = owner
+            for members in ("attributes", "methods", "literals"):
+                for member in sort_by_timestamp(getattr(owner, members, ())):
+                    found[f"{owner.name}.{member.name}"] = member
+                    found.update({f"{owner.name}.{member.name}({parameter.name})": parameter
+                                  for parameter in getattr(member, "parameters", ())})
+        for association in sort_by_timestamp(domain.associations):
+            found.update({f"{association.name}.{end.name}": end for end in sort_by_timestamp(association.ends)})
+        return found
+
+    return lost_values(by_path(model), by_path(written))
+
+
+def _lost_of_circuit(model: QuantumCircuit, written: QuantumCircuit) -> list[str]:
+    """``lost_elements``, and what the gates, which have no name, are given. The editor makes some gates another
+    class (a CNOT is a controlled X) and all registers one, so the values are compared, not the gates."""
+    def values(circuit: QuantumCircuit) -> collections.Counter:
+        return collections.Counter((name, value) for operation in circuit.operations
+                                   for name in ("theta", "angle", "output_bit")
+                                   if (value := getattr(operation, name, None)))
+
+    left = values(model) - values(written)
+    return lost_elements(model, written, options=False) + [
+        f"{type(operation).__name__} ({name} {value})" for operation in model.operations for name, value in left
+        if getattr(operation, name, None) == value]
+
+
 def _lost_of_process(model: BPMNModel, written: BPMNModel) -> list[str]:
     """``lost_elements``, and the name of a process: the editor's diagram names a pool, not the process in it."""
     names = {process.name for process in written.processes}
@@ -2008,25 +2042,29 @@ def _lost_of_process(model: BPMNModel, written: BPMNModel) -> list[str]:
 
 def _lost_of_gui(model: GUIModel, written: GUIModel) -> list[str]:
     """What a GUI model says of itself that no page of the editor shows."""
-    def names_and_descriptions(gui: GUIModel) -> tuple[set[str], set[tuple[str, str]]]:
+    def names_and_texts(gui: GUIModel) -> tuple[set[str], set[tuple[str, str]], dict[str, str]]:
+        elements = [element for module in gui.modules for screen in module.screens for element in view_elements(screen)]
         return ({module.name for module in gui.modules},
-                {(element.name, element.description) for module in gui.modules for screen in module.screens
-                 for element in view_elements(screen) if element.description})
+                {(element.name, element.description) for element in elements if element.description},
+                {element.label: element.name for element in elements if isinstance(element, Link) and element.label})
 
     # The editor's version of every model is 1.0.
     lost = [f"{name} {value!r}" for name in ("package", "versionCode", "versionName")
             for value in [getattr(model, name)] if str(value).removesuffix(".0") not in ("", "1")
             and value != getattr(written, name)]
-    (modules, described), (kept, still_described) = names_and_descriptions(model), names_and_descriptions(written)
+    modules, described, links = names_and_texts(model)
+    kept, still_described, still_linked = names_and_texts(written)  # the editor gives a link another name
     lost += [f"the name of the module {name!r}" for name in sorted(modules - kept)]
-    return lost + [f"the description of {name}" for name, _ in sorted(described - still_described)]
+    lost += [f"the description of {name}" for name, _ in sorted(described - still_described)]
+    return lost + [f"the text of {name}" for text, name in links.items() if text not in still_linked]
 
 
 def _lost_parts(loaded: LoadedModels, output_path: Path, text: str) -> list[str]:
     """A warning per model that holds what the editor's diagram does not, read back from it: what the states of an
-    agent or a state machine do, the elements ``besser model add-element`` adds, and names no diagram shows."""
+    agent or a state machine do, the elements ``besser model add-element`` adds, the options of the elements, and
+    names no diagram shows."""
     lost_of = {"agent": lost_in, "state_machine": lost_in, **dict.fromkeys(ELEMENT_KINDS, lost_elements),
-               "bpmn": _lost_of_process, "gui": _lost_of_gui}
+               "domain": _lost_of_domain, "quantum": _lost_of_circuit, "bpmn": _lost_of_process, "gui": _lost_of_gui}
     models = [model for kind in lost_of for model in loaded.of_kind(kind)]
     if not models:
         return []
@@ -2525,9 +2563,15 @@ def _build(names: Sequence[str], config_path: str, dry_run: bool, rerun: str, da
     briefs: list[str] = []
     traceback = ""
     result.warnings.extend(_test_clash(config_path, outputs))
+    # A second configuration beside besser.toml builds its outputs and nothing more: the generated folders the
+    # guide, .ignore and conftest.py name, and the backend to bring along, are those of besser.toml.
+    project_file = Path(config_path).with_name(CONFIG_FILENAME)
+    of_project = not project_file.is_file() or project_file.samefile(config_path)
+    moved: dict[str, str] = {}
     try:
-        moved = _follow_backend(Path(config_path).parent, outputs, dry_run, result.warnings)
-        if not dry_run:
+        if of_project:
+            moved = _follow_backend(Path(config_path).parent, outputs, dry_run, result.warnings)
+        if of_project and not dry_run:
             _follow_conftest(Path(config_path), result.files, result.warnings)
     except (OSError, regeneration.RegenerationError) as exc:
         return failure("build", f"the generated code cannot follow {config_path}: {exc}", EXIT_FAILED, data, cause=exc)
@@ -2550,7 +2594,7 @@ def _build(names: Sequence[str], config_path: str, dry_run: bool, rerun: str, da
     failed = sum(entry["exit_code"] != EXIT_OK for entry in data["outputs"])
     verdict = f"{'FAILED' if failed else 'OK'}: {plural(len(selected), 'output')}, {failed} failed"
     lines.append(verdict)
-    if not dry_run:
+    if of_project and not dry_run:
         config_file = Path(config_path)
         generated = _generated_dirs(config_file, ran=[output.generator for output in selected])
         updated = sync_ignore(config_file.parent, generated, result.warnings)

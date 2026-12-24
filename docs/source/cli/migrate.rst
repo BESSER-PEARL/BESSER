@@ -50,6 +50,9 @@ check them. An answer of yours that matches nothing is left out of it, and named
    The value of a new attribute, or of one that is required now, in the rows that have none. An attribute with a
    default in the model gets that one.
 
+An attribute or an association end that an abstract class without a table of its own gives its subclasses is named
+once, by that class: ``--set Item.note=none`` answers for every subclass of ``Item``.
+
 ``--dry-run``
    Prints what would change, tried on a temporary copy, and leaves the database alone.
 
@@ -59,7 +62,8 @@ check them. An answer of yours that matches nothing is left out of it, and named
 What it refuses
 ---------------
 
-- a value the new type cannot hold (``'abc'`` for an ``int``): correct it in the database first;
+- a value the new type cannot hold (``'abc'`` for an ``int``, a text longer than the new ``str(3)``): correct it in the
+  database first;
 - another identifier or another parent of a class that has rows, and an association that leads to another class;
 - a renamed class whose old and new tables both have rows, and a table with a trigger;
 - a file another program is writing to.

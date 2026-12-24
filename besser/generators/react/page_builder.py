@@ -53,10 +53,6 @@ _RESERVED_COMPONENT_NAMES = frozenset({
 
 _HTML_ENTITY = re.compile(r"&#?\w+;")
 
-# The widths (px) of the narrowest phone and of a usual one. A part that ends within the first fits every phone; a
-# minimum width above the second belongs to a part that scrolls sideways in its own box.
-_NARROW_PHONE, _PHONE = 320, 390
-
 
 def jsx_attribute(name: str, value: str) -> str:
     """``name="value"`` as a JSX attribute that holds exactly ``value``.
@@ -76,8 +72,6 @@ class _PageRenderContext:
         self.input_components: Set[str] = set()
         # Alert component
         self.needs_alert_block: bool = False
-        # The px left of the part being rendered
-        self.left: float = 0
 
 
 class PageBuilderMixin:
@@ -247,7 +241,6 @@ class PageBuilderMixin:
             selector_style_map=selector_style_map,
             has_children=bool(components),
         )
-        self._enter_part(page_style, context)
 
         props = self._build_element_props(
             component_id=page_id,
@@ -274,9 +267,7 @@ class PageBuilderMixin:
         indent: int,
     ) -> str:
         rendered = []
-        left = context.left
         for component in components:
-            context.left = left
             rendered.append(
                 self._traced_component(
                     component, self._render_component(component, selector_style_map, context, indent)
@@ -319,7 +310,6 @@ class PageBuilderMixin:
         )
         if comp_type == "menu" or (node.get("tag") or "").lower() == "nav":
             style = self._nav_style(style)
-        self._enter_part(style, context)
 
         indent_str = " " * indent
         # Continuation lines of a multi-line prop align under this component.
@@ -1336,31 +1326,6 @@ class PageBuilderMixin:
             style.setdefault("minWidth", "250px")
 
         return style
-
-    def _enter_part(self, style: Dict[str, Any], context: _PageRenderContext) -> None:
-        """Limit the minimum width in ``style`` so that the part ends within a phone's screen, and note in ``context``
-        the px left of the parts in it. The limit is the screen less the px left of the part: unlike a percentage it
-        does not count as 0 in a parent sized by its content."""
-        if style.get("position") in ("absolute", "fixed"):
-            context.left = 0
-        context.left += self._px_left(style, "margin")
-        min_width = re.fullmatch(r"(\d+)px", str(style.get("minWidth", "")).strip())
-        if min_width and int(min_width[1]) <= _PHONE and int(min_width[1]) + context.left > _NARROW_PHONE:
-            style["minWidth"] = f"min({min_width[0]}, 100vw - {context.left:g}px)"
-        context.left += self._px_left(style, "border") + self._px_left(style, "padding")
-        # What is centred spreads to both sides, and what scrolls sideways is not to fit.
-        across = "alignItems" if "column" in str(style.get("flexDirection")) else "justifyContent"
-        spread = {style.get(name) for name in (across, "justifyItems", "placeItems", "overflow", "overflowX")}
-        if spread & {"center", "auto", "scroll"}:
-            context.left = 0
-
-    @staticmethod
-    def _px_left(style: Dict[str, Any], name: str) -> float:
-        """The px the ``margin``, ``border`` or ``padding`` of a part takes on its left; any other unit counts as 0."""
-        sides = str(style.get(name) or "").split()
-        left = sides[:1] if name == "border" else sides[3:] or sides[1:2] or sides
-        px = re.match(r"(-?\d+(?:\.\d+)?)px", str(style.get(f"{name}Left") or "".join(left)))
-        return float(px[1]) if px else 0
 
     # ------------------------------------------------------------------ #
     # Navigation helpers

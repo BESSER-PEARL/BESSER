@@ -93,8 +93,8 @@ BEGIN
                coalesce(bool_or(concat(qual, with_check) LIKE '%auth.%'), FALSE) AS of_users,
                coalesce(bool_or(CASE
                    WHEN owner IS NULL THEN policyname IN (prefix || '_select_shared', prefix || '_select_none')
-                   WHEN policyname = prefix || '_select_shared' THEN FALSE -- this file drops it
-                   ELSE cmd = 'SELECT' OR cmd = 'ALL' AND qual <> 'true' END), FALSE) AS fits
+                   WHEN policyname = prefix || '_select_shared' THEN FALSE -- this file drops it, or it is restrictive
+                   ELSE permissive = 'PERMISSIVE' AND (cmd = 'SELECT' OR cmd = 'ALL' AND qual <> 'true') END), FALSE) AS fits
         FROM pg_policies WHERE schemaname = 'public' AND pg_policies.tablename = pg_tables.tablename
     ) AS policies
     WHERE no_owner OR rowsecurity AND NOT fits;
@@ -162,7 +162,13 @@ END IF;
 END {{ quote }};
 -- again on its own: closes a table of an older file even when the statement above fails
 {% if t.owner %}
-DROP POLICY IF EXISTS "{{ t.prefix }}_select_shared" ON public."{{ t.name }}";
+DO {{ quote }} BEGIN
+    -- a restrictive policy takes access away: it stays
+    IF EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = '{{ t.literal }}'::name
+               AND policyname = '{{ t.prefix_literal }}_select_shared' AND permissive = 'PERMISSIVE') THEN
+        DROP POLICY "{{ t.prefix }}_select_shared" ON public."{{ t.name }}";
+    END IF;
+END {{ quote }};
 {% endif %}
 ALTER TABLE public."{{ t.name }}" ENABLE ROW LEVEL SECURITY;
 {% if t.is_per_user %}

@@ -16,6 +16,7 @@ Quick Links
 
 - :doc:`../contributor_guide` — Full setup, workflow, and quality guide
 - :doc:`areas` — Where to contribute (metamodel, generators, utilities, backend)
+- :doc:`design_rules` — What generated apps and the editor must keep
 - :doc:`create_generator` — Step-by-step guide for adding a new code generator
 - :doc:`create_dsl` — Step-by-step guide for adding a new modeling language
 - :doc:`diagram_dsl_workflow` — End-to-end workflow for new diagram types (frontend + backend)
@@ -61,6 +62,7 @@ docs build that fails on any Sphinx warning.
    areas
    ../contributor_guide
    ../ai_assistant_guide
+   design_rules
    create_generator
    create_dsl
    diagram_dsl_workflow

@@ -505,6 +505,10 @@ class BAFGenerator(GeneratorInterface):
             changed only when its ``db1`` is missing or still holds placeholders (see
             :func:`link_default_database`). ``WebAppGenerator`` uses it to connect the
             agent to the web app's database.
+        web_app_port (int, optional): The port on which the web app that the agent belongs to starts it, whatever
+            its ``config.yaml`` has. ``readme.txt`` gives it. ``None`` (the default) for an agent on its own.
+        web_app_chat (bool, optional): Whether that web app shows the agent's chat, so that ``readme.txt`` does not
+            say that the agent has none. Defaults to False.
 
     Attributes:
         traced_files (dict[str, FileTrace]): After ``generate()``, each file written with the elements it
@@ -540,11 +544,15 @@ class BAFGenerator(GeneratorInterface):
         deployment_component_metadata: bool = False,
         bind_host: str = "localhost",
         default_db: Optional[dict] = None,
+        web_app_port: Optional[int] = None,
+        web_app_chat: bool = False,
     ):
         super().__init__(model, output_dir)
         self.ai_files: set[str] = set()
         self.bind_host = bind_host
         self.default_db = dict(default_db) if default_db else None
+        self.web_app_port = web_app_port
+        self.web_app_chat = web_app_chat
         self.config = flatten_agent_config_structure(config) if isinstance(config, dict) else config
         self.config_yaml = config_yaml
         self.openai_api_key = openai_api_key
@@ -965,7 +973,8 @@ class BAFGenerator(GeneratorInterface):
                 intents_known_by_name=intents_known_by_name, requirements=baf_requirements(agent_code),
                 config=self.config, a2a=self.a2a_descriptor, in_docker_compose=self.deployment_component_metadata,
                 websocket_address="ws://%s:%s" % listener_address(config_yaml, 'websocket', 8765),
-                a2a_port=listener_address(config_yaml, 'a2a', 8000)[1], only_peers=self._only_peers()),
+                a2a_port=listener_address(config_yaml, 'a2a', 8000)[1], only_peers=self._only_peers(),
+                web_app_port=self.web_app_port, web_app_chat=self.web_app_chat),
                 trace_source(self.model, "readme.txt.j2#readme"))
             logger.info("Agent readme file generated at %s", readme_path)
 

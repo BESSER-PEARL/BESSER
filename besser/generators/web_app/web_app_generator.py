@@ -1,7 +1,9 @@
 import logging
 import os
+import re
 from jinja2 import Environment, FileSystemLoader
-from besser.BUML.metamodel.gui import GUIModel
+from besser.BUML.metamodel.gui import GUIModel, ViewContainer
+from besser.BUML.metamodel.gui.dashboard import AgentComponent
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators.backend import BackendGenerator
 from besser.generators.react import ReactGenerator
@@ -14,6 +16,9 @@ from besser.utilities.buml_code_builder.common import safe_var_name
 from besser.utilities.template_escaping import shell_word
 
 logger = logging.getLogger(__name__)
+
+FIRST_AGENT_PORT = 8765
+"""The port of the first agent; each other one gets the next. ``README.md`` and ``docker-compose.yml`` count alike."""
 
 WEBAPP_DB_MOUNT = "/app/webapp_data"
 """Where each agent container mounts the backend's ``sqlite_data`` volume.
@@ -233,9 +238,11 @@ class WebAppGenerator(GeneratorInterface):
         os.makedirs(agents_root, exist_ok=True)
         default_db = self.agent_default_db()
         config_yamls = [self.agent_config_yamls.get(getattr(agent, "name", None)) for agent in self.agent_models]
+        with_chat = self._agents_with_chat()
 
         seen_slugs = set()
-        for agent, cfg_yaml, port in zip(self.agent_models, config_yamls, assign_ports(config_yamls)):
+        for place, (agent, cfg_yaml, port) in enumerate(
+                zip(self.agent_models, config_yamls, assign_ports(config_yamls))):
             slug = agent_slug(agent)
             # Defensive dedupe in case the upstream uniqueness guards fail.
             base = slug
@@ -249,13 +256,31 @@ class WebAppGenerator(GeneratorInterface):
             os.makedirs(agent_dir, exist_ok=True)
             cfg = self.agent_configs.get(getattr(agent, "name", None))
             agent_gen = BAFGenerator(agent, output_dir=agent_dir, config=cfg, config_yaml=cfg_yaml,
-                                     default_db=default_db)
+                                     default_db=default_db, web_app_port=FIRST_AGENT_PORT + place,
+                                     web_app_chat=agent.name in with_chat)
             agent_gen.generate()
             if configured_port(cfg_yaml) not in (None, port):
                 logger.warning("Agent '%s': another agent of the app has port %s for its Streamlit UI too, so this "
                                "one's config.yaml gets port %s.", agent.name, configured_port(cfg_yaml), port)
             self._set_streamlit_port(os.path.join(agent_dir, "config.yaml"), port)
             self._merge_traced_files(agent_gen, f"agents/{slug}")
+
+    def _agents_with_chat(self) -> set[str]:
+        """The names of the agents that the chats on the screens talk to, as ``AgentComponent.tsx`` finds them: by name,
+        in which a space or a hyphen is an underscore, else the first agent."""
+        names = [agent.name for agent in self.agent_models]
+        found = set()
+        pending = [element for module in self.gui_model.modules for screen in module.screens
+                   for element in screen.view_elements]
+        while pending:
+            element = pending.pop()
+            if isinstance(element, AgentComponent):
+                name = element.agent_name or ""
+                name = name if name in names else re.sub("[ -]", "_", name)
+                found.add(name if name in names else names[0])
+            elif isinstance(element, ViewContainer):
+                pending.extend(element.view_elements)
+        return found
 
     @staticmethod
     def _set_streamlit_port(config_path: str, port: int) -> None:

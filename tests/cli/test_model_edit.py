@@ -926,3 +926,160 @@ def test_removing_a_member_names_the_methods_that_use_it(edit):
     assert run.returncode == 0, run.stderr
     assert run.stderr == ("warning: the code of method Book.summary still uses Book.title\n"
                           "warning: the code of method Novel.pitch still uses Book.title\n")
+
+
+COMMENTED = '''from besser.BUML.metamodel.structural import (
+    Class, DomainModel, Enumeration, EnumerationLiteral, IntegerType, Property, StringType,
+)
+
+genre = Enumeration(name="Genre", literals={  # what the shop sells
+    EnumerationLiteral(name="NOVEL"),  # long prose
+    # poems of any kind
+
+    EnumerationLiteral(name="POEM"),
+    EnumerationLiteral(name="PLAY")  # for the stage
+    # more to come
+})
+book = Class(name="Book", attributes={
+    # what the cover says
+    Property(name="title", type=StringType),
+    Property(name="pages", type=IntegerType),  # without the index
+    Property(name="genre", type=genre)})
+shop = DomainModel(name="Shop", types={book, genre})
+'''
+
+
+def _comments(text):
+    return [line[line.index("#"):] for line in text.splitlines() if "#" in line]
+
+
+@pytest.mark.parametrize("arguments, removed, added", [
+    (["set-enum", "Genre", "NOVEL", "POEM", "PLAY", "ESSAY"], ['    EnumerationLiteral(name="PLAY")  # for the stage'],
+     ['    EnumerationLiteral(name="PLAY"),  # for the stage', '    EnumerationLiteral(name="ESSAY"),']),
+    (["add-screen", "Book"], ['    Property(name="title", type=StringType),',
+                              '    Property(name="pages", type=IntegerType),  # without the index',
+                              '    Property(name="genre", type=genre)})'], None),
+])
+def test_a_change_keeps_the_comments_of_what_it_rewrites(edit, arguments, removed, added):
+    """Both wrote the whole set again, without the comments in it."""
+    run, text = edit(COMMENTED, *arguments)
+
+    assert run.returncode == 0 and [c for c in _comments(text) if c in _comments(COMMENTED)] == _comments(COMMENTED)
+    assert _changed_lines(COMMENTED, text)[0] == removed
+    if added is not None:
+        assert _changed_lines(COMMENTED, text)[1] == added
+    else:
+        assert "    # what the cover says\n    book_title,\n    book_pages,  # without the index\n    book_genre})" in text
+
+
+def test_reordered_literals_take_their_comments_along(edit):
+    _, text = edit(COMMENTED, "set-enum", "Genre", "PLAY", "ESSAY", "NOVEL")
+
+    assert text[text.index("genre ="):text.index("book =")] == '''genre = Enumeration(name="Genre", literals={  # what the shop sells
+    # poems of any kind
+
+    EnumerationLiteral(name="PLAY"),  # for the stage
+    EnumerationLiteral(name="ESSAY"),
+    EnumerationLiteral(name="NOVEL"),  # long prose
+    # more to come
+})
+'''
+
+
+@pytest.mark.parametrize("path, left", [
+    ("A.x", '{\n    # about y\n    Property(name="y", type=IntegerType)})'),
+    ("A.y", '{Property(name="x", type=IntegerType),  # about x\n    # about y\n})'),
+])
+def test_a_removed_item_leaves_the_comments_of_its_neighbour(edit, path, left):
+    _, text = edit('''from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property
+a = Class(name="A", attributes={Property(name="x", type=IntegerType),  # about x
+    # about y
+    Property(name="y", type=IntegerType)})
+model = DomainModel(name="H", types={a})
+''', "remove", path)
+
+    assert f"attributes={left}\nmodel" in text
+
+
+def test_a_class_with_the_name_of_a_gui_class_gets_a_screen(edit, besser):
+    """The variable is the class's name, as the editor writes it: the screen was built with the model's Table."""
+    source = COMMENTED.replace("book", "Table").replace('"Book"', '"Table"')
+    run, text = edit(source, "add-screen", "Table")
+    assert run.returncode == 0, run.stderr
+    assert "Table as GuiTable" in text and besser("validate", "model.py").returncode == 0
+
+    # The next command calls it as the file does.
+    run = besser("model", "add-class", "Menu", "label:str", "--screen")
+    assert run.returncode == 0, run.stderr
+
+
+def test_names_can_start_with_any_letter(edit, besser):
+    run, _ = edit(COMMENTED, "add-class", "Été", "âge:int", "code:str")
+    changes = (["rename", "Été.code", "étiquette"], ["add-association", "saisons", "étés:Été[*]", "livre:Book[1]"],
+               ["set-enum", "Genre", "NOVEL", "POEM", "PLAY", "ÉPOPÉE"], ["add-screen", "Été"],
+               ["add-card", "Étés", "Total", "sum:Été.âge", "--where", "âge >= 3"])
+
+    assert run.returncode == 0
+    for change in changes:
+        run = besser("model", *change)
+        assert run.returncode == 0, run.stderr
+
+
+@pytest.mark.parametrize("arguments", [
+    ["add-attribute", "Book", "code:str(3)=abcd"], ["set-attribute", "Book.title", ":str(3)=abcd"]])
+def test_a_default_longer_than_the_attribute_is_refused(edit, arguments):
+    run, text = edit(COMMENTED, *arguments)
+
+    assert run.returncode == 2 and "'abcd' has 4 characters, and the attribute takes at most 3 (str(3))" in run.stderr
+    assert text == COMMENTED
+
+
+@pytest.mark.parametrize("kind", ["object", "project"])
+@pytest.mark.parametrize("path, name, before, after", [
+    ("Book.title", "heading", '.attributes(title="Dune"', '.attributes(heading="Dune"'),
+    ("Library.books", "volumes", "city_library.books = {", "city_library.volumes = {"),
+])
+def test_a_rename_follows_into_the_objects_of_the_starters(besser, tmp_path, kind, path, name, before, after):
+    besser("new", "model.py", "--kind", kind, "--no-agent-files")
+    file = tmp_path / "model.py"
+    assert before in file.read_text(encoding="utf-8")
+
+    run = besser("model", "rename", path, name)
+
+    text = file.read_text(encoding="utf-8")
+    assert run.returncode == 0, run.stderr
+    assert after in text and before not in text and besser("validate", "model.py", "--ocl").returncode == 0
+
+
+def test_a_rename_follows_into_builder_links_inherited_attributes_and_literals(edit):
+    source = '''from besser.BUML.metamodel.object import ObjectModel
+from besser.BUML.metamodel.structural import *
+genre = Enumeration(name="Genre", literals={EnumerationLiteral(name="NOVEL"), EnumerationLiteral(name="POEM")})
+thing = Class(name="Thing", is_abstract=True, attributes={Property(name="code", type=StringType)})
+book = Class(name="Book", attributes={Property(name="genre", type=genre)})
+shelf = Class(name="Shelf", attributes={Property(name="code", type=StringType)})
+holds = BinaryAssociation(name="holds", ends={
+    Property(name="shelf", type=shelf, multiplicity=Multiplicity(0, 1)),
+    Property(name="books", type=book, multiplicity=Multiplicity(0, "*"))})
+domain = DomainModel(name="Shop", types={thing, book, shelf, genre}, associations={holds},
+                     generalizations={Generalization(general=thing, specific=book)})
+dune = book("dune").attributes(code="d", genre=genre.NOVEL).build()
+top = shelf("top").attributes(code="books").link(dune, "books").build()
+objects = ObjectModel(name="Objects", objects={dune, top})
+'''
+    for path, name in (("Thing.code", "ref"), ("Shelf.books", "volumes"), ("Genre.NOVEL", "PROSE")):
+        run, source = edit(source, "rename", path, name)
+        assert run.returncode == 0, run.stderr
+
+    assert 'dune = book("dune").attributes(ref="d", genre=genre.PROSE).build()' in source
+    assert 'top = shelf("top").attributes(code="books").link(dune, "volumes").build()' in source
+
+
+def test_an_object_takes_no_text_longer_than_its_attribute(besser, tmp_path):
+    besser("new", "model.py", "--kind", "object", "--no-agent-files")
+    assert besser("model", "set-attribute", "Book.title", ":str(4)").returncode == 0
+
+    run = besser("model", "set-element", "dune", "title=Dune II")
+    assert run.returncode == 2 and "'Dune II' has 7 characters, and the attribute takes at most 4" in run.stderr
+    run = besser("model", "set-attribute", "Book.title", ":str(3)")
+    assert run.returncode == 2 and "has 4 characters, and the attribute takes at most 3" in run.stderr

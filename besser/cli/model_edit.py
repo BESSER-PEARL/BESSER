@@ -26,6 +26,7 @@ from __future__ import annotations
 import ast
 import builtins
 import datetime
+import importlib
 import io
 import inspect
 import itertools
@@ -53,6 +54,7 @@ from besser.BUML.metamodel.gui import (
     Text,
     ViewContainer,
 )
+from besser.BUML.metamodel.object.builder import ObjectBuilder
 from besser.BUML.metamodel.structural import (
     UNLIMITED_MAX_MULTIPLICITY,
     Association,
@@ -95,21 +97,24 @@ _ADDERS = {
     "columns": "columns.append", "view_elements": "view_elements.add",
 }
 
+# A name, as Python and the metamodel take it: a letter of any alphabet or _, then also digits.
+_NAME = r"[^\W\d]\w*"
 # ``str(50)``: a text of at most 50 characters.
-_ATTRIBUTE_TYPE = r"(?P<type>[A-Za-z_]\w*)(?:\(\s*(?P<length>\d+)\s*\))?(?P<optional>\?)?"
-_ATTRIBUTE = re.compile(rf"^(?P<name>[A-Za-z_]\w*)\s*:\s*{_ATTRIBUTE_TYPE}(?:\s*=\s*(?P<default>.*))?$")
+_ATTRIBUTE_TYPE = rf"(?P<type>{_NAME})(?:\(\s*(?P<length>\d+)\s*\))?(?P<optional>\?)?"
+_ATTRIBUTE = re.compile(rf"^(?P<name>{_NAME})\s*:\s*{_ATTRIBUTE_TYPE}(?:\s*=\s*(?P<default>.*))?$")
 # What set-attribute changes: the attribute notation without its name, ``:type``, ``:type?``, ``=default``
 # (``=`` alone drops it), in any combination.
 _ATTRIBUTE_CHANGE = re.compile(
-    rf"^(?:(?P<name>[A-Za-z_]\w*)\s*)?(?::\s*{_ATTRIBUTE_TYPE})?\s*(?:=(?P<default>.*))?$")
-_END = re.compile(r"^(?P<name>[A-Za-z_]\w*)\s*:\s*(?P<type>[A-Za-z_]\w*)\s*\[(?P<low>\d+|\*)(?:\.\.(?P<high>\d+|\*))?\]$")
+    rf"^(?:(?P<name>{_NAME})\s*)?(?::\s*{_ATTRIBUTE_TYPE})?\s*(?:=(?P<default>.*))?$")
+_END = re.compile(
+    rf"^(?P<name>{_NAME})\s*:\s*(?P<type>{_NAME})\s*\[(?P<low>\d+|\*)(?:\.\.(?P<high>\d+|\*))?\]$")
 _MULTIPLICITY = re.compile(r"^\[?\s*(?P<low>\d+|\*)\s*(?:\.\.\s*(?P<high>\d+|\*)\s*)?\]?$")
 # The types whose default is an ISO text, with an example of one.
 _ISO_EXAMPLES = {"date": "2024-01-31", "datetime": "2024-01-31T10:00", "time": "10:00"}
 # A line as ``ast`` counts lines: "\r\n", "\r" or "\n" ends it; a form feed or U+2028 does not (they do for
 # str.splitlines).
 _LINE = re.compile(r"[^\r\n]*(?:\r\n?|\n)|[^\r\n]+\Z")
-_SIGNATURE = re.compile(r"^(?P<name>[A-Za-z_]\w*)\s*\((?P<params>[^)]*)\)\s*(?:->\s*(?P<type>[A-Za-z_]\w*))?$")
+_SIGNATURE = re.compile(rf"^(?P<name>{_NAME})\s*\((?P<params>[^)]*)\)\s*(?:->\s*(?P<type>{_NAME}))?$")
 
 
 class EditError(Exception):
@@ -411,8 +416,12 @@ class _Text:
                 self.replace(last_end, last_end, f", {item}")
 
     def rewrite_items(self, container: ast.AST, items: Sequence[ast.AST], texts: Sequence[str]) -> None:
-        """Replace the items of the set literal ``container`` with ``texts``, laid out as the items were."""
+        """Replace the items of the set literal ``container`` with ``texts``, laid out as the items were. An item
+        whose text stays keeps its comments, and a comment above an item that goes stays."""
         open_end, close = self.start(container) + 1, self.end(container) - 1
+        if items and self.has_comments(container, items):
+            self.replace(open_end, close, self._commented_items(open_end, close, items, texts))
+            return
         if not items or isinstance(container, ast.Call):
             self.replace(self.start(container), self.end(container), "{" + ", ".join(texts) + "}")
             return
@@ -424,6 +433,35 @@ class _Text:
         closing = self.text[self.line_start(close):close] if not self.text[self.line_start(close):close].strip() else ""
         body = ",\n".join(f"{indent}{text}" for text in texts) + ("," if trailing else "")
         self.replace(open_end, close, f"\n{body}\n{closing}")
+
+    def has_comments(self, container: ast.AST, items: Sequence[ast.AST]) -> bool:
+        """Whether ``container`` holds a comment between its ``items``."""
+        starts = [*map(self.start, items), self.end(container) - 1]
+        ends = [self.start(container) + 1, *map(self.end, items)]
+        return any("#" in self.text[end:start] for end, start in zip(ends, starts))
+
+    def _commented_items(self, open_end: int, close: int, items: Sequence[ast.AST], texts: Sequence[str]) -> str:
+        """What goes between the brackets for ``rewrite_items``, one item a line: each with the lines above it and the
+        comment that ends its line."""
+        above: list[list[str]] = []  # for each item, and for the closing bracket, the whole lines before it
+        after: list[str] = []  # for the opening bracket, and for each item, the comment on its line
+        for end, start in zip([open_end, *map(self.end, items)], [*map(self.start, items), close]):
+            first, *others = self.text[end:start].split("\n")
+            after.append(first[first.index("#"):].rstrip() if "#" in first else "")
+            above.append([line.rstrip("\r") for line in others[:-1]])
+        indent = self._item_indent(items)
+        left = {index: self.segment(item) for index, item in enumerate(items)}
+        kept = [next((index for index, text in left.items() if text == new and left.pop(index)), None) for new in texts]
+        lines = [f"  {after[0]}" if after[0] else ""]
+        for index in left:  # what stands above an item that goes stays, above the one after it
+            above[index + 1][:0] = above[index]
+        for index, new in zip(kept, texts):
+            lines += above[index] if index is not None else []
+            comment = after[index + 1] if index is not None else ""
+            lines.append(f"{indent}{new},{f'  {comment}' if comment else ''}")
+        line = self.text[self.line_start(close):close]
+        closing = line if not line.strip() else self.indent(open_end)
+        return "\n".join([*lines, *above[-1], closing])
 
     def remove_items(self, container: ast.AST, items: Sequence[ast.AST], drop: set[int]) -> None:
         """Remove the items at the indices ``drop`` from the set or list literal ``container``."""
@@ -445,7 +483,13 @@ class _Text:
                 previous = max(i for i in range(len(items)) if i not in drop and i < index) \
                     if any(i not in drop and i < index for i in range(len(items))) else None
                 if previous is None:
-                    self.replace(start, self.start(items[index + 1]), "")
+                    # Up to the next item; with comments between them, its own only, on its line.
+                    until = self.start(items[index + 1])
+                    if "#" in self.text[end:until]:
+                        until = end + re.match(r"\s*,?(?:[ \t]*#[^\r\n]*)?", self.text[end:until]).end()
+                    self.replace(start, until, "")
+                elif "#" in self.text[self.end(items[previous]):start]:  # the comma before stays, with its comment
+                    self.replace(line_start if not self.text[line_start:start].strip() else start, end, "")
                 else:
                     self.replace(self.end(items[previous]), end, "")
 
@@ -474,6 +518,13 @@ def _length(match: re.Match) -> int | None:
     if int(match["length"]) < 1:
         raise EditError("the length of a str is at least 1")
     return int(match["length"])
+
+
+def refuse_longer(path: str, value: Any, length: int | None) -> None:
+    """Refuse a text of more than ``length`` characters as the value of ``path``."""
+    if length is not None and isinstance(value, str) and len(value) > length:
+        raise EditError(f"{path}: {value!r} has {len(value)} characters, and the attribute takes at most {length} "
+                        f"(str({length}))")
 
 
 def parse_attribute(spec: str) -> tuple[str, str, bool, str | None, int | None]:
@@ -550,6 +601,8 @@ class ModelEditor:
         self.reserved: set[str] = set()
         # Metamodel module -> the names of it the new text uses and the file does not import.
         self.needed: dict[str, set[str]] = {}
+        # (module, name) -> what the change calls that name of a metamodel.
+        self._aliases: dict[tuple[str, str], str] = {}
         self.warnings: list[str] = []
 
     def _load(self) -> tuple[LoadedModels, dict[str, Any]]:
@@ -581,9 +634,21 @@ class ModelEditor:
         return self._metamodel(GUI_MODULE, name)
 
     def _metamodel(self, module: str, name: str) -> str:
-        if name not in self.namespace:
-            self.needed.setdefault(module, set()).add(name)
-        return name
+        """How the file calls ``name`` of the metamodel ``module``, imported if it does not have it. A class of the
+        model can have the name (Table, Menu), and so can one of another metamodel (Locality, Interface)."""
+        element = getattr(importlib.import_module(module), name)
+        if self.namespace.get(name) is element:
+            return name
+        own = next((var for var, value in self.namespace.items() if value is element), None)
+        if own is not None:
+            return own
+        if (module, name) not in self._aliases:
+            kind = "gui" if module == GUI_MODULE else self.kind
+            self._aliases[module, name] = name if name not in self.namespace else self.free_name(
+                kind.title().replace("_", "") + name)
+        used = self._aliases[module, name]
+        self.needed.setdefault(module, set()).add(name if used == name else f"{name} as {used}")
+        return used
 
     def _type_var_style(self, name: str) -> str:
         """The variable for a new class or enumeration, spelled as the file spells those it has."""
@@ -810,7 +875,9 @@ class ModelEditor:
         if optional:
             code += ", is_optional=True"
         if default is not None:
-            code += f", default_value={self.default_code(type_name, default.strip())}"
+            default_code = self.default_code(type_name, default.strip())
+            refuse_longer(f"{owner}.{name}", ast.literal_eval(default_code), length)
+            code += f", default_value={default_code}"
         if derived:
             code += ", is_derived=True"
         if read_only:
@@ -1206,7 +1273,7 @@ def set_enum(editor: ModelEditor, name: str, literals: Sequence[str]) -> Edited:
     if len(set(literals)) != len(literals) or not literals:
         raise EditError("give each literal once, at least one")
     for literal in literals:
-        if not re.fullmatch(r"[A-Za-z_]\w*", literal):
+        if not re.fullmatch(_NAME, literal):
             raise EditError(f"'{literal}' is not a literal name (letters, digits, _)")
     enumeration = editor.model.get_type_by_name(name)
     literal_class = editor._structural("EnumerationLiteral")
@@ -1525,7 +1592,7 @@ def _rename_model(editor: ModelEditor, model: Any, new_name: str) -> Edited:
 def _refuse_move(editor: ModelEditor, path: str, new_name: str) -> None:
     """Refuse ``rename Author.name Book.name`` with the commands that do what it asks."""
     owner, _, name = new_name.partition(".")
-    if "." not in path or not re.fullmatch(r"[A-Za-z_]\w*\.[A-Za-z_]\w*", new_name):
+    if "." not in path or not re.fullmatch(rf"{_NAME}\.{_NAME}", new_name):
         return
     if owner == path.split(".")[0]:
         raise EditError(f"'{new_name}' is not a name: write the new name alone, besser model rename {path} {name}")
@@ -1542,7 +1609,7 @@ def _refuse_move(editor: ModelEditor, path: str, new_name: str) -> None:
 
 def rename(editor: ModelEditor, path: str, new_name: str, keep_pages: bool = False) -> Edited:
     _refuse_move(editor, path, new_name)
-    if not re.fullmatch(r"[A-Za-z_]\w*", new_name):
+    if not re.fullmatch(_NAME, new_name):
         raise EditError(f"'{new_name}' is not a name (letters, digits, _)")
     # A model by its own name, when no element of it has that name: the starter's 'Library' becomes the
     # application's name, which the API's title and the database file take.
@@ -1564,7 +1631,7 @@ def rename(editor: ModelEditor, path: str, new_name: str, keep_pages: bool = Fal
             raise exc from None
         raise EditError(f"{exc}; {renamed} is there: this rename was made already (a rename runs once)") from exc
     old_name = element.name
-    if not re.fullmatch(r"[A-Za-z_]\w*", new_name):
+    if not re.fullmatch(_NAME, new_name):
         raise EditError(f"'{new_name}' is not a name (letters, digits, _)")
     owner, attribute = editor.container_of(element)
     if new_name in _siblings(editor, element, owner, attribute):
@@ -1584,6 +1651,7 @@ def rename(editor: ModelEditor, path: str, new_name: str, keep_pages: bool = Fal
     link = _rename_link(editor, element, new_name) if isinstance(element, AssociationClass) else ""
     _rename_in_constraints(editor, element, old_name, new_name)
     _rename_in_bindings(editor, element, new_name)
+    _rename_in_objects(editor, element, new_name)
     in_methods = _rename_in_methods(editor, element, new_name) \
         if not isinstance(element, (Association, Constraint)) else ""
     quoted = ""
@@ -2182,6 +2250,36 @@ def _methods_with_code(editor: ModelEditor) -> list[Method]:
             for method in sorted(cls.methods, key=lambda m: m.name) if method.code]
 
 
+def _rename_in_objects(editor: ModelEditor, element: Any, new: str) -> None:
+    """Rename an attribute, an association end or a literal where the file writes an object model with it:
+    ``book("dune").attributes(title="Dune")``, ``city.books = {dune}``, ``genre.NOVEL``."""
+    def belongs_to(cls: Any) -> bool:
+        return isinstance(cls, Class) and any(
+            member is element for member in (*cls.all_attributes(), *cls.all_association_ends()))
+
+    for node in ast.walk(editor.src.tree):
+        if isinstance(node, ast.Attribute) and node.attr == element.name and isinstance(node.value, ast.Name):
+            held = editor.namespace.get(node.value.id)
+            if belongs_to(getattr(held, "classifier", None)) or (
+                    isinstance(element, EnumerationLiteral) and held is element.owner):
+                end = editor.src.end(node)
+                editor.src.replace(end - len(node.attr), end, new)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                and node.func.attr in ("attributes", "link"):
+            start: ast.AST = node.func.value  # the call of the class that starts the builder
+            while isinstance(start, (ast.Call, ast.Attribute)):
+                start = start.func if isinstance(start, ast.Call) else start.value
+            if not isinstance(start, ast.Name) or not belongs_to(editor.namespace.get(start.id)):
+                continue
+            for given in node.keywords:
+                if node.func.attr == "attributes" and given.arg == element.name:
+                    position = editor.src.start(given)
+                    editor.src.replace(position, position + len(given.arg), new)
+            end_name = argument(node, ObjectBuilder.link, "end_name") if node.func.attr == "link" else None
+            if isinstance(end_name, ast.Constant) and end_name.value == element.name:
+                editor.src.replace(editor.src.start(end_name), editor.src.end(end_name), _q(new))
+
+
 def _rename_in_methods(editor: ModelEditor, element: Any, new: str) -> str:
     """Rename ``element`` in the Python code of the methods, which the generated backend runs; a warning names the
     methods where its name is left. Returns what changed, for the summary."""
@@ -2594,7 +2692,14 @@ def set_attribute(editor: ModelEditor, path: str, spec: str | None = None, deriv
 
         _refuse_breaking(editor, f"{path} is {type_name}", *_broken_by(editor, retype, undo))
         changes.append(("type", type_code, ""))
+    wanted_default = None if default is None else (
+        ast.literal_eval(default_code) if default_code is not None else old_default)
+    refuse_longer(path, wanted_default, length)
     if length != old_length:
+        for _, obj in _objects(editor):
+            for slot in obj.slots:
+                if slot.attribute is attribute:
+                    refuse_longer(f"{_object_name(obj)}.{name}", slot.value.value, length)
         changes.append(("max_length", None if length is None else str(length), "None"))
     if optional != old_optional:
         changes.append(("is_optional", "True" if optional else None, "False"))
@@ -2610,8 +2715,6 @@ def set_attribute(editor: ModelEditor, path: str, spec: str | None = None, deriv
         if new_flags[flag] != old_flags[flag]:
             changes.append((field_name, "True" if new_flags[flag] else None, "False"))
     _set_fields(editor, attribute, changes)
-    wanted_default = None if default is None else (
-        ast.literal_eval(default_code) if default_code is not None else old_default)
 
     def check(model: DomainModel) -> str | None:
         try:
@@ -3086,7 +3189,7 @@ def _attribute_variables(editor: ModelEditor, cls: Class) -> dict[int, str]:
     literal = editor.collection(cls, "attributes")
     items = _items(literal) if literal is not None else []
     by_name = {attribute.name: attribute for attribute in cls.attributes}
-    texts, hoisted = [], False
+    texts, replaced = [], []
     for item in items:
         name = _name_argument(item) if _callee(item) == "Property" else None
         attribute = by_name.get(name.value) if name is not None else None
@@ -3097,8 +3200,11 @@ def _attribute_variables(editor: ModelEditor, cls: Class) -> dict[int, str]:
         editor.src.insert_before(editor.src.top_statement(literal), f"{var} = {editor.src.segment(item)}\n", False)
         found[id(attribute)] = var
         texts.append(var)
-        hoisted = True
-    if hoisted:
+        replaced.append((item, var))
+    if replaced and editor.src.has_comments(literal, items):
+        for item, var in replaced:
+            editor.src.replace(editor.src.start(item), editor.src.end(item), var)
+    elif replaced:
         # On one line when it fits, as the starter writes a class's attributes.
         start, end = editor.src.start(literal), editor.src.end(literal)
         line = (editor.src.text[editor.src.line_start(start):start] + "{" + ", ".join(texts) + "}"
@@ -3162,7 +3268,7 @@ def _page_file(name: str, description: str | None) -> str:
     return PageBuilderMixin._to_pascal_case(description or name.replace("_", " ").strip())
 
 
-_ROUTE = re.compile(r"^(/[A-Za-z0-9][\w-]*)+$")
+_ROUTE = re.compile(r"^(/[^\W_][\w-]*)+$")
 
 
 def _screen_name(title: str) -> str:
@@ -3703,10 +3809,12 @@ def order_columns(editor: ModelEditor, class_name: str, columns: Sequence[str]) 
 
 # ── cards and charts: one number, or one per value of an attribute ──────────
 
-_VALUE = re.compile(r"^(?P<how>[A-Za-z]+):(?P<cls>[A-Za-z_]\w*)(?:\.(?P<attribute>[A-Za-z_]\w*))?$")
+_VALUE = re.compile(rf"^(?P<how>[A-Za-z]+):(?P<cls>{_NAME})(?:\.(?P<attribute>{_NAME}))?$")
 # What a card or chart computes -> the member of DataAggregation.
 _AGGREGATIONS = {"sum": "SUM", "avg": "AVG", "count": "COUNT", "min": "MIN", "max": "MAX", "median": "MEDIAN"}
-_CONDITION = re.compile(r"^(?P<field>[A-Za-z_]\w*)\s*(?P<op>==|!=|>=|<=|=|>|<)\s*(?P<value>.+)$")
+# An operator is not cut in two: "pages >=" compares to nothing, not to "=".
+COMPARISON = r"(?P<op>==|!=|>=|<=|[=<>](?!=))"
+_CONDITION = re.compile(rf"^(?P<field>{_NAME})\s*{COMPARISON}\s*(?P<value>.+)$")
 # Where the generated pages end one condition of a filter and begin the next (bindingData.ts).
 _CONDITION_BREAK = re.compile(r"\s*(?:&&|\band\b|[;,])\s*", re.IGNORECASE)
 _CHARTS = {"bar": "BarChart", "line": "LineChart", "pie": "PieChart"}

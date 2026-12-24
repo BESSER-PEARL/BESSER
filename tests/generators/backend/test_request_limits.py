@@ -207,6 +207,26 @@ def test_an_id_and_a_filter_the_code_calls_by_another_name_are_limited_too(tmp_p
         assert _refused(client.post("/étage/", json={"from": TOO_LARGE})) == {"from"}
 
 
+def test_a_link_id_is_limited_where_no_class_has_a_number_of_its_own(tmp_path):
+    student, course, room, club = (_class(name, name=StringType) for name in ("Student", "Course", "Room", "Club"))
+    enrolled = _linked("enrolled", student, "students", MANY, course, "courses", MANY)
+    enrolment = AssociationClass("Enrolment", {Property("note", StringType, is_optional=True)}, enrolled)
+    model = DomainModel("School", types={student, course, room, club, enrolment}, associations={
+        enrolled, _linked("held", course, "lessons", MANY, room, "room", Multiplicity(0, 1)),
+        _linked("meets", club, "clubs", MANY, room, "rooms", MANY)})
+    BackendGenerator(model, output_dir=str(tmp_path), tests=True).generate()
+    with booted(tmp_path) as (client, _):
+        ids = {name: _id(client.post(f"/{name}/", json={"name": "a"})) for name in ("student", "course", "room", "club")}
+        links = [("course", {"room": TOO_LARGE}), ("club", {"rooms": [TOO_LARGE]}), ("student", {"courses": [TOO_LARGE]}),
+                 ("student", {"courses": [{"target": TOO_LARGE}]}), ("course", {"students": [{"target": TOO_LARGE}]})]
+        calls = [call for name, link in links for call in (
+            ("POST", f"/{name}/", {"name": "b", **link}), ("PUT", f"/{name}/{ids[name]}/", {"name": "b", **link}))]
+        calls += [("POST", "/enrolment/", {"students": ids["student"], "courses": ids["course"], end: TOO_LARGE})
+                  for end in ("students", "courses")]
+        assert [(call, status) for call in calls
+                if (status := client.request(call[0], call[1], json=call[2]).status_code) != 422] == []
+
+
 @pytest.mark.parametrize("numbered", [False, True])
 def test_an_association_class_between_keys_that_are_no_numbers_starts(tmp_path, numbered):
     # "Pint" has the letters of "int".

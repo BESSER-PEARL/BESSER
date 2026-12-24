@@ -434,6 +434,31 @@ def test_a_teammates_file_the_generator_starts_to_write(  # noqa: F811
         assert github.files(_repo(github), again["conflict_branch"])["report.py"][1] == b"generated = 1\n"
 
 
+# The start file of a web app: people have a start.py of their own, and BESSER only writes one since 9.1.
+
+@pytest.mark.parametrize("remembered", [True, False])
+def test_a_start_file_of_your_own_is_kept_and_the_deploy_lands(github, deploy, remembered):  # noqa: F811
+    """Each redeploy would have gone on a branch, for a pull request that replaces the file."""
+    last = deploy("webapp", use_existing=False)
+    for port in ("8100", "8200"):
+        head = github.commit_files(_repo(github), {"start.py": "ours = 1\n"}, "Start our way", author="ben")
+        known = {"base": head, "deploys": [last["own_commit_sha"]]} if remembered else {}
+        last = deploy("webapp", CODE.replace("8000", port), more={"start.py": "generated = 1\n"}, **known)
+
+        assert last["success"], last
+        assert github.files(_repo(github))["start.py"][1] == b"ours = 1\n"
+        assert _app(github) == CODE.replace("8000", port)
+
+
+def test_the_start_file_besser_wrote_is_updated(github, deploy):  # noqa: F811
+    first = deploy("webapp", use_existing=False, more={"start.py": "generated = 1\n"})
+    again = deploy("webapp", more={"start.py": "generated = 2\n"},
+                   base=_head(github), deploys=[first["own_commit_sha"]])
+
+    assert again["status"] == "pushed", again
+    assert github.files(_repo(github))["start.py"][1] == b"generated = 2\n"
+
+
 # A model this browser has not loaded: seen from a deploy that holds it, the editor's model reads as a decision to
 # remove what it lacks. Another browser of the same account counts, whoever made the commits.
 

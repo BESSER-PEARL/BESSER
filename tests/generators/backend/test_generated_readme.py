@@ -248,7 +248,8 @@ def test_your_own_readme_is_kept(tmp_path, caplog):
     assert "README.md was not written by BESSER and is kept as it is" in caplog.text
 
 
-@pytest.mark.parametrize("name", ["README.rst", "readme.md", "Readme.txt", "README"])
+@pytest.mark.parametrize("name", ["README.rst", "readme.md", "Readme.txt", "README", "README.html", "README.pdf",
+                                  "README.a_format_nobody_thought_of"])
 def test_your_own_readme_in_another_case_or_format_stays_the_only_one(tmp_path, caplog, name):
     pytest.importorskip("pygit2")
     (tmp_path / name).write_text(OURS, encoding="utf-8")
@@ -261,11 +262,13 @@ def test_your_own_readme_in_another_case_or_format_stays_the_only_one(tmp_path, 
     assert caplog.text.count(f"{name} was not written by BESSER and is kept as it is") == 3
 
 
-def test_a_readme_folder_translation_or_backup_is_no_readme(tmp_path):
+@pytest.mark.parametrize("name", ["README.fr.md", "README.bak", "README.OLD", "README.orig", "README.tmp",
+                                  "README.swp", "README.md~", "README~", "README.md.orig"])
+def test_a_readme_folder_translation_or_backup_is_no_readme(tmp_path, name):
     (tmp_path / "readme").mkdir()
-    for name in ("README.fr.md", "README.bak", "README.md.orig", "README.old"):
-        (tmp_path / name).write_text(OURS, encoding="utf-8")
+    (tmp_path / name).write_text(OURS, encoding="utf-8")
     assert "# Library API" in _generate(tmp_path, _library())
+    assert (tmp_path / name).read_text(encoding="utf-8") == OURS
 
 
 def test_bessers_readme_is_updated_under_the_case_you_gave_its_name(tmp_path, caplog):

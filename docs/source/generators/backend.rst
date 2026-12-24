@@ -71,9 +71,9 @@ This method will generate a modular project (rather than one large file) so each
    + ``README.md``: How to run the backend and create a first record, as commands to copy. BESSER updates it as long
      as its last line is the BESSER comment, also when you renamed it to ``readme.md``; any other ``README.md`` or
      ``readme.md`` is yours, and neither ``generate()`` nor ``regenerate()`` changes it. Where there is only a README
-     of yours, in this or another format (``README.rst``, ``README.txt``), none is added; a backup such as
-     ``README.bak`` does not count as one. ``readme=False`` leaves it out, as :doc:`full_web_app` and the Spec-Driven
-     Agent do: their README is at the root of the app.
+     of yours, in any format (``README.rst``, ``README.html``, ``README.pdf``), none is added; a backup or leftover of
+     one (``README.bak``, ``.old``, ``.orig``, ``.tmp``, ``.swp``, ``README.md~``) does not count. ``readme=False``
+     leaves it out, as :doc:`full_web_app` and the Spec-Driven Agent do: their README is at the root of the app.
 
 Install the dependencies in the application's own environment, then start it from the output folder:
 

@@ -19,13 +19,18 @@ const LOOK_MS = 3000;
 // with input/change events, which is what a controlled React or Vue field listens to.
 const PAGE_JS = String.raw`(() => {
   const seen = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
-  const label = (el) => [el.getAttribute("aria-label"), el.getAttribute("title"), el.textContent,
-    el.tagName === "INPUT" ? el.value : ""].filter(Boolean).join(" ").trim();
+  const labels = (el) => [el.getAttribute("aria-label"), el.getAttribute("title"),
+    el.tagName === "INPUT" ? el.value : el.innerText].filter(Boolean);
+  const label = (el) => labels(el).join(" ");
   // An id is read as words too: "searchForm", "search_form".
   const excluded = (text) => /\b(search|log\s*in|sign\s*in|filter|delete|remove|destroy|edit|update|cancel|reset)(e?s)?\b/i
     .test(text.replace(/([a-z])(?=[A-Z])|_/g, "$1 "));
-  // A sign or an icon may come first: "+ Add book".
-  const creates = (text) => !excluded(text) && /^\W*(create|add|new|save\s+new)\b/i.test(text);
+  // A sign may come first, "+ Add book", or the name an icon font draws as an icon, "person_addNew guest".
+  const creates = (text) => [text, text.replace(/^[a-z][a-z0-9_]*\s*(?=[A-Z])/, "")]
+    .some((words) => !excluded(words) && /^\W*(create|add|new|save\s+new)\b/i.test(words));
+  // One of its labels is enough: a tooltip can say something else than the text. All count before it is pressed.
+  const creator = (el) => labels(el).some(creates);
+  const pressable = (el) => creator(el) && !el.disabled && !excluded(label(el));
   // A disabled one too: many forms enable it only once their fields are filled in.
   const submitOf = (f) => {
     const all = Array.from(f.elements).filter((el) => el.type === "submit" && seen(el));
@@ -36,7 +41,7 @@ const PAGE_JS = String.raw`(() => {
   // "create", "other" (a search, a login), or "unclear": its labels say neither, or both.
   const kind = (f) => {
     const name = f.getAttribute("aria-label") || "", submit = label(submitOf(f));
-    const create = creates(submit) || creates(name);
+    const create = creator(submitOf(f)) || creates(name);
     const other = excluded([...["id", "name", "role"].map((key) => f.getAttribute(key)), name, submit].join(" "))
       || f.querySelector('input[type="password"], input[type="search"]') !== null;
     return create === other ? "unclear" : create ? "create" : "other";
@@ -48,16 +53,16 @@ const PAGE_JS = String.raw`(() => {
   const creators = () => {
     const tried = forms();
     return Array.from(document.querySelectorAll("button, [role=button], a[href*='?']"))
-      .filter((el) => seen(el) && creates(label(el)) && !tried.includes(el.form || el.closest("form"))
+      .filter((el) => seen(el) && creator(el) && !tried.includes(el.form || el.closest("form"))
         && (el.tagName === "A" ? el.origin + el.pathname === location.origin + location.pathname : !el.closest("a")));
   };
   // The ones that are pressed; those in a table, a list or the navigation come once per row or on every screen.
   // None on a page that already shows a create form, which could be taken for the one the button opens.
   const openers = () => forms().length ? []
-    : creators().filter((el) => !el.disabled && !el.form && !el.closest("form, table, nav, li"));
+    : creators().filter((el) => pressable(el) && !el.form && !el.closest("form, table, nav, li"));
   // Buttons of the form that do not submit it: one can add the part of the record that is missing.
   const extras = (f) => Array.from(f?.elements || [])
-    .filter((el) => el.tagName === "BUTTON" && el.type === "button" && seen(el) && !el.disabled && creates(label(el)));
+    .filter((el) => el.tagName === "BUTTON" && el.type === "button" && seen(el) && pressable(el));
   const set = (el, value) => {
     const owner = { INPUT: HTMLInputElement, SELECT: HTMLSelectElement, TEXTAREA: HTMLTextAreaElement }[el.tagName];
     Object.getOwnPropertyDescriptor(owner.prototype, "value").set.call(el, value);

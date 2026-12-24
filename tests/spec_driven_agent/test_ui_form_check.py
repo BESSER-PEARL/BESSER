@@ -617,6 +617,31 @@ author.onclick = () => { show(above, "Create author", "/book/"); %s };""" % hide
 
 
 @needs_browser
+@pytest.mark.parametrize("button, pressed", [
+    ('<button id="author" title="Shortcut: N">New author</button>', True),
+    ('<button id="author" aria-label="Open the author form">New author</button>', True),
+    ('<button id="author"><span class="material-icons">add</span>New author</button>', True),
+    ('<button id="author"><span class="material-icons">event</span> New author</button>', True),
+    ('<button id="author"><svg><title>Plus</title></svg>New author</button>', True),
+    ('<button id="author"><span class="material-icons">edit_note</span>New author</button>', False),
+    ('<button id="author" title="Search first">New author</button>', False),
+], ids=["title", "aria-label", "icon", "icon and space", "svg title", "icon that says edit", "title that says search"])
+def test_what_comes_before_a_buttons_text_does_not_hide_it(tmp_path, monkeypatch, button, pressed):
+    page = _SLOTS % (button, 'author.onclick = () => show(below, "Create author", "/answers/500");')
+    report, audit = _safety_app(tmp_path, page, monkeypatch)
+    assert bool([r for r in audit if r["path"] == "/answers/500"]) == pressed == bool(_about(report, "/"))
+    assert _not_checked(report) != pressed
+
+
+@needs_browser
+def test_a_submit_button_with_a_tooltip_is_tried(tmp_path, monkeypatch):
+    form = _CREATE.replace("<button>", '<button title="Ctrl+Enter">')
+    report, _ = _safety_app(tmp_path, _create_page(form=form), monkeypatch)
+    assert [(form["status"], form["shown"]) for form in report["forms"]] == [(201, True)]
+    assert not _not_checked(report)
+
+
+@needs_browser
 def test_a_submit_button_outside_its_form_is_not_one_left_out(tmp_path, monkeypatch):
     form = '<form id="new"><input name="title" required></form><button form="new">Create book</button>'
     report, _ = _safety_app(tmp_path, _create_page(body="{title: f.elements.title.value, pages: 1}", form=form),

@@ -7,14 +7,17 @@ Every test also checks that each generated ``.py`` file compiles.
 """
 
 import ast
+import copy
 import os
 import re
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import yaml
 
 import besser.generators.agents
 from besser.BUML.metamodel.gui import GUIModel, Module, Screen, Text
@@ -423,6 +426,23 @@ def test_a_new_agent_does_not_ask_for_a_database_that_is_not_there():
     template = (Path(besser.generators.agents.__file__).parent / "templates" / "baf_config_template.py.j2").read_text()
     for database in ("monitoring", "streamlit"):
         assert f"  {database}:\n    enabled: False\n" in template
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_a_personalized_agent_asks_for_a_login_only_with_a_database_for_it(tmp_path, enabled):
+    """BAF raises an error instead of opening the chat page when users log in and db.streamlit is off, its default."""
+    agent = Agent("helper")
+    agent.new_state("start", initial=True).set_body(Body("start_body", actions=[AgentReply("Good day")]))
+    mapping = [{"name": "Young", "agent_model": copy.deepcopy(agent), "configuration": {}}]
+    code = _generate(agent, tmp_path, config={"agentPlatform": "streamlit", "personalizationMapping": mapping})
+    call = re.search(r"^platform = (agent\.use_websocket_platform\(.*\))$", code, re.M).group(1)
+    config = yaml.safe_load((tmp_path / "config.yaml").read_text(encoding="utf-8"))
+    assert config["db"]["streamlit"]["enabled"] is False
+
+    asked = {}
+    eval(call, {"agent": SimpleNamespace(config={"db.streamlit.enabled": enabled},
+                                         use_websocket_platform=lambda **given: asked.update(given))})
+    assert asked == {"use_ui": True, "authenticate_users": enabled}
 
 
 def test_a_chat_reply_sends_the_message_and_the_conversation_without_a_monitoring_database(tmp_path):

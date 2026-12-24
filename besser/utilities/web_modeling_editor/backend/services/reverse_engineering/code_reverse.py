@@ -105,6 +105,7 @@ _KEYS = "keys the server assigns were left out, the generated code has its own '
 _METHODS = "properties and methods were left out"
 _ROUTES = "routes were left out"
 _VALUES = "the values of enumeration literals were left out"
+_UNREAD = "files that cannot be read were left out"
 
 _ENUM_BASES = {"Enum", "IntEnum", "StrEnum", "enum.Enum", "enum.IntEnum", "enum.StrEnum",
                "TextChoices", "IntegerChoices", "models.TextChoices", "models.IntegerChoices"}
@@ -207,15 +208,21 @@ def analyze_repository(root: str) -> tuple[CodeAnalysis, Optional[DomainModel]]:
     module = _Module()
     # Two passes: base classes and column helpers are often declared in another file.
     trees = []
-    for path in _python_files(root):
+    unread: list[str] = []
+    for path in _python_files(root, unread):
         try:
             with open(path, "r", encoding="utf-8", errors="replace") as fh:
                 tree = ast.parse(fh.read(), filename=path)
-        except (SyntaxError, ValueError):
+        except (SyntaxError, ValueError) as exc:
+            line = f"line {exc.lineno}: " if getattr(exc, "lineno", None) else ""
+            unread.append(f"{_shown(path, root)} ({line}{getattr(exc, 'msg', exc)})")
             continue
         tree = _Unalias(_import_aliases(tree)).visit(tree)
         _read_module(tree, module)
-        trees.append((os.path.relpath(path, root).replace(os.sep, "/"), tree))
+        trees.append((_shown(path, root), tree))
+    if unread:
+        analysis.left_out.append(f"{_UNREAD}: {_listed(unread)}")
+        logger.warning("%s", analysis.left_out[0])
     for rel, tree in trees:
         for node in ast.walk(tree):
             if isinstance(node, ast.ClassDef):
@@ -237,7 +244,7 @@ def analyze_repository(root: str) -> tuple[CodeAnalysis, Optional[DomainModel]]:
             for what, where in ((_VALUES, module.values), (_ROUTES, module.routes)):
                 if where:
                     left_out[what] = where
-            analysis.left_out = [f"{what}: {_listed(where)}" for what, where in left_out.items()]
+            analysis.left_out += [f"{what}: {_listed(where)}" for what, where in left_out.items()]
             if any(e.table and e.table != e.name.lower() for e in read):
                 analysis.left_out.append("table names were left out: the generated code makes a new database")
             analysis.entities = sorted(c.name for c in model.get_classes())
@@ -250,14 +257,22 @@ def _listed(names: list[str]) -> str:
     return ", ".join(names[:_LISTED]) + more
 
 
-def _python_files(root: str):
+def _shown(path: str, root: str) -> str:
+    return os.path.relpath(path, root).replace(os.sep, "/")
+
+
+def _python_files(root: str, unread: list[str]):
+    """The Python files of ``root`` to read; one that is too large is named in ``unread``."""
     count = 0
     for current, dirs, files in os.walk(root):
         # Sorted: os.walk follows the filesystem's order, and the cap must keep the same files everywhere.
         dirs[:] = sorted(d for d in dirs if d not in _SKIPPED_DIRS and not d.startswith("."))
         for name in sorted(files):
             path = os.path.join(current, name)
-            if name.endswith(".py") and os.path.getsize(path) <= _MAX_FILE_BYTES:
+            if name.endswith(".py"):
+                if os.path.getsize(path) > _MAX_FILE_BYTES:
+                    unread.append(f"{_shown(path, root)} (larger than {_MAX_FILE_BYTES // 1024} KB)")
+                    continue
                 count += 1
                 if count > _MAX_PY_FILES:
                     logger.warning("Read only the first %d Python files of %s", _MAX_PY_FILES, root)

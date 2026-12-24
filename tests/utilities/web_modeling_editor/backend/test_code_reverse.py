@@ -707,7 +707,10 @@ def test_pydantic_text_lengths_are_kept(tmp_path):
             tags: List[str] = Field(max_length=5)
             words: List[constr(max_length=9)]
             free: str = Field(default="x")
-    ''') == {"title": 80, "code": 12, "note": 300, "label": 7, "name": 255, "tags": None, "words": None, "free": None}
+            quoted: "constr(max_length=30)"
+            inside: "Optional[Annotated[str, Field(max_length=40)]]" = None
+    ''') == {"title": 80, "code": 12, "note": 300, "label": 7, "name": 255, "tags": None, "words": None, "free": None,
+             "quoted": 30, "inside": 40}
 
 
 @pytest.mark.parametrize("generator, options, kept", [

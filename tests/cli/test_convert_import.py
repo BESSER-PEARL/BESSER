@@ -213,6 +213,25 @@ def test_what_an_import_only_logs_is_a_warning_of_the_result(monkeypatch, tmp_pa
     assert json.loads(capsys.readouterr().out)["warnings"] == ["Read only the first 1 Python files of src"]
 
 
+def test_the_files_the_code_import_cannot_read_are_named(besser, write, tmp_path):
+    """Before: left out without a word, so classes were missing from the model."""
+    write("app/models.py", "from dataclasses import dataclass\n\n@dataclass\nclass Book:\n    title: str\n")
+    write("app/old/legacy.py", "class Author:\n    print 'x'\n")
+    write("app/zeros.py", "x = 1\0\n")
+    write("app/data.py", "#" * (512 * 1024 + 1))
+    run = besser("convert", "app", "-o", "model.py", "--from", "code", "--json")
+
+    assert run.returncode == 0 and _classes(besser, "model.py") == ["Book"]
+    [warning] = run.json["warnings"]
+    assert warning.startswith("files that cannot be read were left out: data.py (larger than 512 KB), zeros.py (")
+    assert "old/legacy.py (line 2: " in warning
+
+    (tmp_path / "app/models.py").unlink()
+    nothing = besser("convert", "app", "-o", "other.py", "--from", "code")
+    assert nothing.returncode == 2 and "no data classes found" in nothing.stderr
+    assert "; files that cannot be read were left out: data.py" in nothing.stderr
+
+
 def test_an_rdf_file_with_no_triple_is_no_model(besser, write, tmp_path):
     write("empty.ttl", "@prefix ex: <http://example.org/> .\n")
     run = besser("convert", "empty.ttl", "-o", "graph.py", "--json")

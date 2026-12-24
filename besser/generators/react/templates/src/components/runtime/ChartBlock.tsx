@@ -44,6 +44,7 @@ const boundSeries = ({ series, dataBinding, color }: ChartBlockProps): ChartSeri
     labelType: dataBinding.label_type,
     dataField: dataBinding.data_field,
     filter: dataBinding.filter_expression || dataBinding.filter,
+    searchFields: dataBinding.search_fields,
     aggregation: dataBinding.aggregation,
     groupBy: dataBinding.group_by,
   }];
@@ -69,6 +70,7 @@ export const ChartBlock: React.FC<ChartBlockProps> = (props) => {
         endpoint: one.endpoint!,
         customEndpoint: one.customEndpoint,
         filter: one.filter,
+        searchFields: one.searchFields,
         fields: [one.labelField, one.dataField],
       }).catch((error) => {
         console.error("[ChartBlock] Could not load", one.endpoint, error);

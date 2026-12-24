@@ -20,6 +20,7 @@ export interface ChartSeries {
   labelType?: string;
   dataField?: string;
   filter?: string;
+  searchFields?: Record<string, string>;
   aggregation?: string;
   // Puts date labels together per day, week, month or year
   groupBy?: string;

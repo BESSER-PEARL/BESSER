@@ -48,6 +48,7 @@ from besser.BUML.metamodel.gui.events_actions import (
 )
 from besser.BUML.metamodel.structural import Association, AssociationClass, Class, Enumeration, Property
 from besser.generators.backend.api_generator import sent_parameters
+from besser.generators.backend.endpoints import searchable_attributes
 from besser.generators.structural_utils import (
     create_schema_accepts_end,
     display_attribute,
@@ -1587,8 +1588,17 @@ class GuiSerializationMixin:
                 "context": self._record_context(binding),
                 "aggregation": self._enum_value(getattr(binding, "aggregation", None)),
                 "group_by": self._date_period(binding, label_field_value),
+                "search_fields": self._search_fields(binding) if use_endpoint else None,
             }
         )
+
+    @staticmethod
+    def _search_fields(binding: DataBinding) -> Optional[Dict[str, str]]:
+        """The attributes, with their types, by which the backend's search route can filter a chart or metric card."""
+        if binding.domain_concept is None or binding.endpoint or not (binding.filter_expression or binding.data_filter):
+            return None
+        return {attribute.name: attribute.type.name
+                for attribute in sort_by_timestamp(searchable_attributes(binding.domain_concept))} or None
 
     @staticmethod
     def _field_type(attribute: Property) -> str:
@@ -1776,6 +1786,7 @@ class GuiSerializationMixin:
 
                 if filter_expression:
                     series_data["filter"] = str(filter_expression)
+                    series_data["searchFields"] = self._search_fields(binding)
 
                 aggregation = self._enum_value(getattr(binding, "aggregation", None))
                 if aggregation:

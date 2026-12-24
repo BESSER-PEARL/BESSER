@@ -41,6 +41,7 @@ export const MetricCardBlock: React.FC<MetricCardBlockProps> = ({
       endpoint,
       customEndpoint: dataBinding?.custom_endpoint,
       filter: dataBinding?.filter_expression || dataBinding?.filter,
+      searchFields: dataBinding?.search_fields,
       fields: [dataBinding?.data_field],
     })
       .then((data) => {

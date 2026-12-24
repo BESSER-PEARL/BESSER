@@ -93,7 +93,7 @@ Dynamic data tables with:
   refused by the dialog ("Age must be between 0 and 130") before the request
   is sent
 - A mandatory link that can wait because it closes a circle of mandatory links
-  (``"deferred": true`` in ``formColumns``, see :ref:`links-that-can-wait`) is marked
+  (``"deferred": true`` in ``formColumns``, see :ref:`links that can wait <links-that-can-wait>`) is marked
   "can be added later" instead of required. Once a record has it, the dialog asks for
   one as the API does. A link with nothing to choose from says so ("No customer yet.
   Add one first.")

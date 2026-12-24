@@ -1,13 +1,14 @@
 from django.contrib import admin
 from {{app_name}}.models import *
-{% for class in sort(model.get_classes()) %}
+{# Parents first: a class offers the actions of its abstract parents. #}
+{% for class in model.classes_sorted_by_inheritance() %}
+{% set options = admin_options.get(class.name) %}
+{% if options or class.methods %}
 
-{%- if class.methods %}
-{%- set method_list = sort(class.methods) %}
 {% trace class, "class" %}
+{% if class.methods %}
 # Admin actions for {{class.name}} methods
-{%- for method in method_list %}
-
+{% for method in sort(class.methods) %}
 {% trace method, "method" %}
 @admin.action(description='Execute {{method.name}}() on selected {{class.name|lower}}s')
 def {{class.name|lower}}_{{method.name}}_action(modeladmin, request, queryset):
@@ -24,15 +25,32 @@ def {{class.name|lower}}_{{method.name}}_action(modeladmin, request, queryset):
 
 {% endtrace %}
 {% endfor %}
-class {{class.name}}Admin(admin.ModelAdmin):
-    list_display = [{% for attr in sort(class.attributes) %}'{{attr.name}}'{% if not loop.last %}, {% endif %}{% endfor %}]
-    actions = [{% for method in method_list %}{{class.name|lower}}_{{method.name}}_action{% if not loop.last %}, {% endif %}{% endfor %}]
+{% endif %}
+{% if options %}
+{% for inline in options.inlines %}
+class {{ inline.name }}(admin.TabularInline):
+    model = {{ inline.model }}
+    fk_name = '{{ inline.fk_name }}'
+{% if inline.autocomplete_fields %}
+    autocomplete_fields = {{ inline.autocomplete_fields }}
+{% endif %}
+    extra = 0
 
-admin.site.register({{class.name}}, {{class.name}}Admin)
-{% endtrace %}
-{% else %}
-{% trace class, "class" %}
-admin.site.register({{class.name}})
+{% endfor %}
+class {{ options.name }}(admin.ModelAdmin):
+{% for option, fields in options.lists.items() if fields %}
+    {{ option }} = {{ fields }}
+{% endfor %}
+{% if options.inlines %}
+    inlines = [{{ options.inlines | map(attribute="name") | join(", ") }}]
+{% endif %}
+{% if options.actions %}
+    actions = [{{ options.actions | join(", ") }}]
+{% endif %}
+    list_per_page = 50
+
+admin.site.register({{class.name}}, {{ options.name }})
+{% endif %}
 {% endtrace %}
 {% endif %}
 {% endfor %}

@@ -1,4 +1,5 @@
-"""The start script of the containerized project, run by ``sh`` with stand-ins for ``python`` and ``pg_isready``."""
+"""The start script of the containerized project, run by ``sh`` with stand-ins for ``python``, ``gunicorn`` and
+``pg_isready``."""
 import os
 import subprocess
 
@@ -10,8 +11,8 @@ from besser.generators.django import DjangoGenerator
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="needs a POSIX shell")
 
 
-def _started(tmp_path, failing):
-    """The exit code of the script and the ``manage.py`` commands it ran, when the command ``failing`` fails."""
+def _started(tmp_path, failing, **env):
+    """The exit code of the script and the commands it ran, when the ``manage.py`` command ``failing`` fails."""
     model = DomainModel("Shop", types={Class("Item", attributes={Property("title", StringType)})})
     generator = DjangoGenerator(model, project_name="site", app_name="shop", containerization=True,
                                 output_dir=str(tmp_path))
@@ -19,12 +20,13 @@ def _started(tmp_path, failing):
     [script] = tmp_path.rglob("entrypoint.sh")
     commands = tmp_path / "bin"
     commands.mkdir()
-    for name, body in {"pg_isready": "", "python": f'echo "$2" >> "{tmp_path}/ran"\n[ "$2" != "{failing}" ]\n'}.items():
+    for name, body in {"pg_isready": "", "gunicorn": f'echo "gunicorn $1" >> "{tmp_path}/ran"\n',
+                       "python": f'echo "$2" >> "{tmp_path}/ran"\n[ "$2" != "{failing}" ]\n'}.items():
         (commands / name).write_text(f"#!/bin/sh\n{body}")
         (commands / name).chmod(0o755)
-    done = subprocess.run(["sh", str(script)], env={**os.environ, "PATH": f"{commands}{os.pathsep}{os.environ['PATH']}"},
-                          capture_output=True, text=True, timeout=30)
-    return done.returncode, (tmp_path / "ran").read_text().split()
+    done = subprocess.run(["sh", str(script)], capture_output=True, text=True, timeout=30,
+                          env={**os.environ, "PATH": f"{commands}{os.pathsep}{os.environ['PATH']}", **env})
+    return done.returncode, (tmp_path / "ran").read_text().splitlines()
 
 
 @pytest.mark.parametrize("failing", ["makemigrations", "migrate"])
@@ -36,6 +38,15 @@ def test_the_app_is_not_served_without_its_migrations(tmp_path, failing):
     assert ran[-1] == failing
 
 
+_STARTED = ["makemigrations", "migrate", "collectstatic", "gunicorn site.wsgi"]
+
+
+@pytest.mark.parametrize("password", [{}, {"DJANGO_SUPERUSER_PASSWORD": ""}])
+def test_no_superuser_is_created_without_a_password(tmp_path, password):
+    """The script created the account ``admin`` with the password ``admin`` on every start."""
+    assert _started(tmp_path, "", **password) == (0, _STARTED)
+
+
 def test_the_app_starts_again_when_the_superuser_exists(tmp_path):
-    code, ran = _started(tmp_path, "createsuperuser")
-    assert (code, ran) == (0, ["makemigrations", "migrate", "createsuperuser", "runserver"])
+    assert _started(tmp_path, "createsuperuser", DJANGO_SUPERUSER_PASSWORD="a long one") == (
+        0, [*_STARTED[:3], "createsuperuser", _STARTED[3]])

@@ -2609,8 +2609,8 @@ class ToolExecutor:
             "(helpers). "
             "To add auth: create a NEW auth.py file, then use modify_file to add "
             "Depends(get_current_user) to the endpoints in the relevant routers/<Class>.py. "
-            "To add pagination: use modify_file to add skip/limit parameters to the GET list "
-            "endpoints in routers/<Class>.py. "
+            "Pages, sorting and filters exist: GET /<class>/paginated/ takes skip, limit (1 to 1000), "
+            "sort=name,-other and a parameter per attribute; api_contract.json lists them. "
             "To add a new endpoint: add it to the appropriate routers/<Class>.py (use @router), "
             "or create a new router file and register it with include_router() in main_api.py. "
             "A str column is Text, which MySQL, SQL Server and Oracle cannot index: change it to "
@@ -2619,7 +2619,7 @@ class ToolExecutor:
         ),
         "generate_django": (
             "To add DRF: create a NEW serializers.py and viewsets.py, then modify urls.py to add router. "
-            "To customize admin: use modify_file on admin.py to add list_display etc."
+            "To customize the admin: use modify_file on the ModelAdmin classes in admin.py."
         ),
     }
 

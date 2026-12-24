@@ -30,11 +30,13 @@ logger = logging.getLogger(__name__)
 
 PREFIX = "application startup:"
 CHECK_NAME = "the Django startup check"
-# The wall time the three commands of one project may take together. Each starts Django once
+# The wall time the commands of one project may take together. Each starts Django once
 # (a second or two) and migrate builds a few dozen tables on SQLite; the cap stops a project
 # that hangs at import from holding Phase 3 for the FastAPI probe's 90 s.
 _CHECK_SECONDS = 60
-_COMMANDS = (("check",), ("makemigrations", "--noinput"), ("migrate", "--noinput"))
+# The models first: with a relation to a missing model, Django 5.2's check of the admin raises an
+# AttributeError that hides which field is wrong.
+_COMMANDS = (("check", "--tag", "models"), ("check",), ("makemigrations", "--noinput"), ("migrate", "--noinput"))
 # The settings module the copy is started with: the project's own, on a scratch SQLite database.
 _SETTINGS_MODULE = "besser_check_settings"
 _SETTINGS_RE = re.compile(r"""DJANGO_SETTINGS_MODULE['"]\s*,\s*['"]([\w.]+)['"]""")

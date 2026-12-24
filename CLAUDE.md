@@ -82,6 +82,7 @@ What is merged ships to https://editor.besser-pearl.org as is, so every change i
   `TemporaryDirectory()`, so the hourly cleanup on the shared server finds them.
 - User-controlled strings written into generated Python go through `_escape_python_string` / `safe_var_name`
   (`buml_code_builder/common.py`); the generated code is executed, so anything else is code injection.
+- A change to a screen (generated or editor) or to a default follows `docs/source/contributing/design_rules.rst`.
 - Metamodel setters validate and fail fast; `validate()` collects errors instead of raising, so
   `/validate-diagram` returns every metamodel and OCL error in one response.
 - Backend routes mount under `/besser_api` (only `GET /health` and `GET /besser_api/` sit on the app). Unhandled

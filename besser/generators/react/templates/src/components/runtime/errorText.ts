@@ -29,15 +29,15 @@ const SENTENCES: [RegExp, (...parts: string[]) => string][] = [
   [/^(?:A )?(\w+) with this (\w+) (?:already exists|exists already)$/, (cls, field) => `There is already ${a(cls)} with this ${name(field)}`],
   [/^A record with the same values already exists$/, () => "There is already a record with the same values"],
   [/^The record refers to a record that does not exist/, () => "Another record still uses this one, or one you chose does not exist any more"],
-  [/constraint/i, () => REFUSED],
 ];
 
-const readable = (detail: string): string => {
+const readable = (detail: string, status: number): string => {
   for (const [pattern, say] of SENTENCES) {
     const match = pattern.exec(detail);
     if (match) return sentence(say(...match.slice(1)));
   }
-  return sentence(detail);
+  // Only a conflict (409) carries words of the database; a method refuses in its own
+  return status === 409 && /constraint/i.test(detail) ? REFUSED : sentence(detail);
 };
 
 const COMPARISONS: Record<string, string> = {
@@ -95,5 +95,5 @@ export const errorText = (err: any, labels: Record<string, string | undefined> =
     return Array.from(new Set(problems.map(sentence))).join(" ") || REFUSED;
   }
   const text = typeof detail === "object" ? detail?.message : detail;
-  return typeof text === "string" && text ? readable(text) : REFUSED;
+  return typeof text === "string" && text ? readable(text, status) : REFUSED;
 };

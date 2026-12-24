@@ -48,6 +48,12 @@ def test_a_refusal_is_said_in_the_words_of_the_app(say, detail, sentence):
     assert say(_refused(409, detail)) == [sentence]
 
 
+def test_a_method_refuses_in_its_own_words(say):
+    """"This cannot be saved" hid the reason when it had the word "constraint" in it."""
+    reason = "Opening hours constraint: the desk is closed on Sunday"
+    assert say(_refused(400, reason)) == [f"{reason}."]
+
+
 def test_invalid_input_names_each_field_as_the_form_does(say):
     def item(field, kind, **more):
         return {"loc": ["body", *([field] if field else [])], "type": kind, "msg": "Input should be valid", **more}

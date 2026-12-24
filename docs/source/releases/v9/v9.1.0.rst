@@ -114,7 +114,8 @@ AI features on the server's OpenAI key
 
 Personalizing a page or an agent and read-aloud audio can use the server's ``OPENAI_API_KEY``. A request that uses it now
 needs a GitHub sign-in. A request that brings its own key works without one. Generation that calls no model does not
-change. The recommendation of an agent configuration by a model needs a GitHub sign-in in every case, as before.
+change. The recommendation of an agent configuration by a model follows the same rules now; it needed a sign-in in every
+case.
 
 * **A server with GitHub sign-in** needs no new setting. An API client sends its session in ``X-GitHub-Session``, or its
   own key.
@@ -179,7 +180,8 @@ Terraform
 * **CPU limits are in millicores**, like the CPU requests: a limit of 500 in the model is written ``500m``, half a CPU. It
   was ``500``, which is 500 CPUs. Check the limits in your model: 1000 is one CPU.
 * Several deployments or services of a cluster have a name each (``default-1``, ``default-2``). They all had the same one.
-  Their numbers can differ between two generations, so read ``terraform plan`` before you apply it.
+  They are numbered in the order of their names: one added earlier in the alphabet moves the numbers after it, so read
+  ``terraform plan`` before you apply it.
 * A Google Cloud cluster with networks and subnets of its own can be generated. It stopped with an error.
 
 .. _v910-web-apps:
@@ -517,6 +519,8 @@ Import and export
 
 * A B-UML file is opened as the diagram its model makes: a state machine no longer opens as an agent.
 * Object, user, deployment and knowledge graph diagrams exported as B-UML can be imported again.
+* When the editor reads a model from a GitHub repository BESSER did not create, the chat lists what the code has and the
+  model cannot hold, such as check constraints and routes.
 * CSV files with semicolons, decimal commas or a byte order mark are read. In an Excel file, a value in a column without a
   header is refused, and the message names the cell.
 * PlantUML: a label such as ``"0..* orders"`` gives the end its name, and text that cannot be read is reported with its

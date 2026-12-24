@@ -1,4 +1,21 @@
-{% set ocl_ns = namespace(needs_re=false, needs_model_validator=false, needs_length=false) -%}
+{% set ocl_ns = namespace(needs_re=false, needs_model_validator=false, needs_length=false, needs_storable=false) -%}
+{#- Not empty when the create schema of `class` carries a number: an attribute, or the key of a linked record #}
+{% macro carries_number(class) -%}
+{% for attribute in class.attributes if attribute.type.name in ('int', 'float') and not is_server_owned_attribute(attribute) and not is_shadowed_by_association_end(attribute) %}x{% endfor -%}
+{% for end in class.association_ends() if pk_types.get(end.type.name, 'int') == 'int' %}x{% endfor -%}
+{% for end in assoc_end_fields.get(class.name, ()) if pk_types.get(end.type_name, 'int') == 'int' %}x{% endfor -%}
+{% endmacro -%}
+{#- The same for the link payload of an association class, whose `target` is the key of either end #}
+{% macro link_carries_number(link) -%}
+{% for attribute in link.attributes if attribute.type.name in ('int', 'float') %}x{% endfor -%}
+{% for end in assoc_end_fields[link.owner] if pk_types.get(end.type_name, 'int') == 'int' %}x{% endfor -%}
+{% endmacro -%}
+{% for cls_ in sorted_classes if backend and carries_number(cls_) -%}
+    {% set ocl_ns.needs_storable = true -%}
+{% endfor -%}
+{% for link in assoc_link_meta if backend and link_carries_number(link) -%}
+    {% set ocl_ns.needs_storable = true -%}
+{% endfor -%}
 {#- A str attribute with a max_length is written Annotated[str, Field(max_length=n)] #}
 {% for cls_ in domain.get_classes() -%}
     {% for attr_ in cls_.attributes -%}
@@ -22,11 +39,14 @@
 {% if ocl_ns.needs_re %}
 import re
 {% endif %}
+{% if ocl_ns.needs_storable %}
+from math import isfinite
+{% endif %}
 from datetime import datetime, date, time{{ ', timedelta' if uses_timedelta }}
 from typing import Any, List, Optional, Union, Set{% if ocl_ns.needs_length %}, Annotated{% endif %}
 
 from enum import Enum
-from pydantic import BaseModel, {% if model_names %}ConfigDict, {% endif %}{% if uses_temporal_default or ocl_ns.needs_length %}Field, {% endif %}field_validator{% if ocl_ns.needs_model_validator %}, model_validator{% endif %}
+from pydantic import BaseModel, {% if model_names %}ConfigDict, {% endif %}{% if uses_temporal_default or ocl_ns.needs_length %}Field, {% endif %}field_validator{% if ocl_ns.needs_model_validator %}, model_validator{% endif %}{% if ocl_ns.needs_storable %}, ValidationError{% endif %}
 
 
 {% set ns = namespace(abstract_found=false, id_found = false, same_name_found = false, has_field = false )-%}
@@ -47,6 +67,20 @@ _MODEL_NAMES = {{ model_names }}
 
 def _model_name(field: str) -> str:
     return _MODEL_NAMES.get(field, field)
+
+
+{% endif %}
+{% if ocl_ns.needs_storable %}
+@field_validator('*')
+def _storable_numbers(value):
+    """``value``, or the ids of a list, when it can be stored and answered: a column holds a whole number of
+    64 bits, and JSON has no infinity or NaN. The refusal is JSON too, so it repeats those as text."""
+    for number in value if isinstance(value, list) else [value]:
+        if isinstance(number, float) and not isfinite(number):
+            raise ValidationError.from_exception_data("number", [{"type": "finite_number", "input": str(number)}])
+        if isinstance(number, int) and not -2**63 <= number < 2**63:
+            raise ValueError("must be a whole number of 64 bits at most")
+    return value
 
 
 {% endif %}
@@ -158,6 +192,10 @@ class {{ link.link_class }}(BaseModel):
 {% for attr in link.attributes %}
     {{ attribute_field(attr, link.owner) }}
 {% endfor %}
+{% if link_carries_number(link) %}
+
+    _numbers = _storable_numbers
+{% endif %}
 {% set link_text = link.attributes | rejectattr('is_optional') | selectattr('type.name', 'equalto', 'str') | map(attribute='name') | list %}
 {% if link_text %}
 {{ not_blank_validator(link.link_class, link_text) }}
@@ -453,6 +491,10 @@ class {{ class.name }}{% if backend %}Create{% endif %}{% if class.parents() %}(
     {%- endfor %}
     {%- if not ns.has_field %}
     pass
+    {% endif %}
+    {%- if backend and carries_number(class) %}
+
+    _numbers = _storable_numbers
     {% endif %}
     {%- if required_text %}
 {{ not_blank_validator(class.name, required_text) }}

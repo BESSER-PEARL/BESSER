@@ -242,7 +242,7 @@ def test_a_recorded_tree_gets_its_recorded_findings(run, tmp_path):
 # ------------------------------------------------------------------ seeded defects
 
 _CREATE = "async def create_book(book_data: BookCreate, database: Session = Depends(get_db)) -> Book:\n"
-_READ = "async def get_book(book_id: int, database: Session = Depends(get_db)) -> Book:\n"
+_READ = "async def get_book(book_id: Int64, database: Session = Depends(get_db)) -> Book:\n"
 _EXECUTE = "    # Library.open: execute\n"
 
 

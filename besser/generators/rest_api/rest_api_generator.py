@@ -102,7 +102,7 @@ class RESTAPIGenerator(GeneratorInterface):
         Generates requirements.txt file with necessary dependencies
         """
         requirements = [
-            "fastapi>=0.103.0",
+            "fastapi>=0.110.0",
             "uvicorn>=0.15.0",
             "pydantic>=2.0.0",
             "typing-extensions>=4.6.0",

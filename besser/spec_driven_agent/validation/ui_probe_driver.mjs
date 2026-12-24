@@ -76,7 +76,7 @@ const deadline = startedAt + left;
 const lateSeconds = Math.max(0, Math.round((startedAt - (endsAt - cfg.total_ms)) / 1000));
 const startedLate = `the check's process started ${lateSeconds} s after it was launched`;
 const children = [];
-const report = { backend: null, screens: [], unvisited: [], forms: [], forms_cut: false, timed_out: false, error: null };
+const report = { backend: null, screens: [], unvisited: [], forms: [], forms_cut: false, forms_ms: 0, timed_out: false, error: null };
 let backendLog = "";
 let browserProcess = null;
 let finished = false;
@@ -664,13 +664,14 @@ async function main() {
   if (backendPort) {
     // Last, because it adds records. Whatever happens here leaves what the screens showed as it is.
     submitting = true;
-    const formPorts = [port, ...backendPorts];
+    const formPorts = [port, ...backendPorts], formsFrom = Date.now();
     report.forms_cut = await formGate(formPorts).then((gate) => tryForms({
       cdp, gate, deadline: Math.min(deadline - 2000, Date.now() + cfg.forms_ms),
       screens: report.screens.filter((screen) => screen.rendered),
       record: (form) => { report.forms.push(form); emit(); },
       backend: { log: () => backendLog, routes: report.backend.routes },
     })).catch(() => true);
+    report.forms_ms = Date.now() - formsFrom;
   }
   await cdp.send("Browser.close", {}, undefined, 3000).catch(() => {});
   // Let it release its profile before the parent deletes it.

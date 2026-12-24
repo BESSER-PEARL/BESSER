@@ -87,6 +87,8 @@ SCREEN_SECONDS = 15
 TOTAL_SECONDS = 150
 # Of those, the most the create forms get once the screens were opened, all frontends together.
 FORMS_SECONDS = 60
+# The least one frontend gets while that lasts: ui_probe_forms.mjs starts no form with under 12 seconds left.
+_FORMS_MIN_SECONDS = 15
 _BACKEND_BOOT_SECONDS = 30
 # Beyond the driver's own deadline: its watchdog prints the report and exits first.
 _PROCESS_SLACK_SECONDS = 15
@@ -738,7 +740,7 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
 
     project = os.path.join(output_dir, rel)
     label = f"[{rel}]"
-    result = {"issues": [], "screens": [], "candidates": [], "forms": []}
+    result = {"issues": [], "screens": [], "candidates": [], "forms": [], "forms_seconds": 0.0}
     site = _build_output(project)
     if site is None:
         if os.path.isdir(os.path.join(project, ".next")):
@@ -830,7 +832,10 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
                                   "seconds": round((screen.get("ms") or 0) / 1000, 1)})
     issues.extend(_form_findings(label, routes, rel, report.get("forms") or []))
     result["forms"] = report.get("forms") or []
-    if report.get("forms_cut"):
+    result["forms_seconds"] = (report.get("forms_ms") or 0) / 1000
+    if report.get("forms_cut") == "screens":
+        issues.append(f"{WARNING_PREFIX} {label} {COVERAGE} some screens for create forms (the time for the forms ran out)")
+    elif report.get("forms_cut"):
         issues.append(f"{WARNING_PREFIX} {label} {COVERAGE} some create forms (their time ran out, the page never went "
                       "quiet, a label was unclear, a button was disabled or not one the check presses, a field could "
                       "not be filled in, no save reached the app's backend, the refusal can come from the values the "
@@ -877,17 +882,20 @@ def collect_screen_report(output_dir: str, projects: list[str], *, timeout: floa
         from besser.spec_driven_agent.validation.constructibility import _fastapi_backends
 
         backends = _fastapi_backends(output_dir)
-        for rel in projects:
+        forms_left = FORMS_SECONDS
+        for index, rel in enumerate(projects):
             if deadline - time.monotonic() < _MIN_SECONDS:
                 report["issues"].append(not_run(f"[{rel}] no time left in the run"))
                 continue
+            forms_seconds = min(forms_left, max(forms_left / (len(projects) - index), _FORMS_MIN_SECONDS))
             try:
                 found = _probe_project(output_dir, rel, browser, backends[0] if backends else None,
-                                       domain_model, deadline, FORMS_SECONDS / len(projects))
+                                       domain_model, deadline, forms_seconds)
             except Exception as exc:  # a crash of this check must not stop Phase 3
                 logger.warning("Screen check crashed on %s", rel, exc_info=True)
                 found = {"issues": [not_run(f"[{rel}] it crashed: {type(exc).__name__}")], "screens": [],
                          "candidates": [], "forms": []}
+            forms_left = max(0, forms_left - found.get("forms_seconds", 0))
             for key in report:
                 report[key].extend(found[key])
     report["seconds"] = round(time.monotonic() - started, 1)

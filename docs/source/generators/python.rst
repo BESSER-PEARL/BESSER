@@ -22,6 +22,9 @@ folder and it will look as follows.
    :language: python
    :linenos:
 
+An attribute or association end named like a Python keyword, or ``self``, gets a trailing underscore: ``from`` is
+written ``from_``, also as a parameter of the constructor.
+
 .. _python_association_classes:
 
 Association Classes
@@ -44,8 +47,8 @@ An association class, such as ``Enrollment`` (with a ``grade``) on the associati
   whose opposite end holds one object.
 - When one object can be at both ends (an association from a class to itself, or between a class and its subclass), the
   list says at which: ``algebra.requirements_as_prerequisite``.
-- A name that is taken, or that Python, Java or Django reserves, gets the prefix ``linked_``: a book lists its ``Loan``
-  objects under ``linked_loans`` when the association has an end ``loans``.
+- A name that is taken gets the prefix ``linked_``, and so does a list name that Python, Java or Django reserves: a book
+  lists its ``Loan`` objects under ``linked_loans`` when the association has an end ``loans``.
 
 .. versionchanged:: 9.1.0
    The class was generated without the two objects, and the association as if it had no class.

@@ -54,6 +54,18 @@ SEED = """
 """
 
 
+@pytest.mark.parametrize("path", ["", "count/", "paginated/", "search/?amount=1"])
+def test_the_first_request_can_be_for_an_abstract_class(path, run_generated_backend):
+    """Its mapping waited for a query of another class: every such request answered 500 until one came."""
+    answer = run_generated_backend(_payments(), f"""
+    response = client.get("/payment/{path}")
+    print(json.dumps([response.status_code, response.json()]))
+    """)
+
+    assert answer[0] == 200, answer
+    assert answer[1] in ([], {"count": 0}, {"total": 0, "skip": 0, "limit": 100, "data": []})
+
+
 @pytest.mark.parametrize("gold", [False, True])
 def test_an_ambiguous_id_is_refused_until_the_class_is_named(gold, run_generated_backend):
     answers = run_generated_backend(_payments(gold=gold), SEED + """

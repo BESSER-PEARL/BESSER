@@ -1145,7 +1145,10 @@ How the file keeps its form: the file is executed, as every command that reads
 it does, so each element and the top-level variable holding it are known;
 Python's ``ast`` gives where each is written. Only the characters of the
 change are replaced or inserted, and everything else, comments, blank lines
-and layout included, stays byte for byte (each line keeps its line ending). A new
+and layout included, stays byte for byte (each line keeps its line ending). A
+set or list that is written again keeps the comments of the items that stay, and
+only the comment on the line of a removed item goes with it. A renamed attribute,
+association end or literal is renamed in the object models of the file too. A new
 element follows its neighbours: a variable of its own when they have one (the
 form ``besser convert`` writes), inline in its set otherwise (the form
 ``besser new`` writes), on a line of its own in a set written one item per
@@ -1727,11 +1730,14 @@ The old folder is the one the ``.ignore`` block lists from the last build; one
 that cannot be moved, as the new one has a backend already, is named in a warning.
 
 ``besser build api db`` builds the outputs named; ``-c FILE`` reads another
-file than ``besser.toml`` in the current directory; ``--dry-run`` writes
+file than ``besser.toml`` in the current directory. Beside a ``besser.toml``,
+it writes its outputs and nothing more: the backend folder, ``conftest.py``,
+the ``.ignore`` block and the agent guide are those of ``besser.toml``. ``--dry-run`` writes
 nothing and reports what each output would write. An output that fails does
 not stop the others, and the exit status is the worst output's. An unknown
-key, a value of the wrong type, a missing ``generator``, ``dir`` or model, or a
-``dir`` another output has is exit status 2, naming the file and the table. With ``--json``, ``outputs``
+key, a value of the wrong type, a missing ``generator``, ``dir`` or model, a
+path that starts with ``~``, or a ``dir`` another output has is exit status 2,
+naming the file and the table. With ``--json``, ``outputs``
 holds, per output, its ``name`` and the whole object of the ``generate`` or
 ``regenerate`` run that built it; ``errors``, ``warnings`` and ``notes`` repeat
 their messages, each starting with the output's name, and ``files`` lists all
@@ -2093,8 +2099,10 @@ Both directions reuse the editor's converters, so they share their limits:
   condition (``with_condition``), the names of a quantum circuit's registers
   (the editor has one of qubits, ``q``, and one of classical bits, ``c``), a
   BPMN lane whose process is in no pool, the name of a BPMN process, an agent's
-  configuration properties, a GUI model's package, version and module names.
-  A warning names the elements that are lost. Keep the ``.py`` file as the
+  configuration properties, a GUI model's package, version and module names. Of
+  a class diagram: the multiplicity of an attribute, a read-only class, a
+  synonym, the description of an attribute, an enumeration, an association end or
+  the model. A warning names the elements, and the options, that are lost. Keep the ``.py`` file as the
   source when a model uses them.
 
 ``besser completion``

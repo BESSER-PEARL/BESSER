@@ -3,6 +3,7 @@ import runpy
 import sys
 from functools import partial
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from besser.BUML.metamodel.nn import (
@@ -174,8 +175,108 @@ def test_adaptive_pooling_without_a_layer_says_what_to_install(generation_type, 
 def test_only_adaptive_pooling_looks_for_its_layer(generation_type, tmp_path):
     TFGenerator(model=nn_buml(), output_dir=str(tmp_path), generation_type=generation_type).generate()
     code = (tmp_path / f"tf_nn_{generation_type}.py").read_text(encoding="utf-8")
-    assert "\nfrom keras import layers\n" in code
+    assert "\n    from keras import layers\n" in code
     assert "adaptive" not in code.lower() and "tensorflow_addons" not in code
+
+
+class NotInstalled:
+    """Import finder that fails for the given modules with the error Python raises when it finds no such module."""
+
+    def __init__(self, modules):
+        self.modules = modules
+
+    def find_spec(self, name, path=None, target=None):
+        if name in self.modules:
+            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+
+
+def run_training_script(input_format, normalize, generation_type, output_dir, monkeypatch, missing, broken=(),
+                        damaged=()):
+    """Load a generated script with stand-ins for its packages, without the ``missing`` modules, with nothing in
+    the ``broken`` packages, and with the ``damaged`` ones imported from ``output_dir`` instead of a stand-in.
+    Without an ``input_format`` the network has no training data."""
+    model = nn_buml()
+    if input_format is None:
+        model.train_data = model.test_data = None
+    else:
+        model.train_data.input_format = input_format
+        model.train_data.image.normalize = normalize
+    for module in ("keras", "keras.models", "sklearn", "sklearn.metrics", "pandas", "PIL"):
+        monkeypatch.setitem(sys.modules, module, MagicMock())
+    monkeypatch.setitem(sys.modules, "tensorflow", SimpleNamespace(keras=SimpleNamespace(Model=object)))
+    TFGenerator(model=model, output_dir=str(output_dir), generation_type=generation_type).generate()
+    for module in [name for name in sys.modules if name.split(".")[0] in {*missing, *damaged}]:
+        monkeypatch.delitem(sys.modules, module)
+    monkeypatch.setattr(sys, "meta_path", [NotInstalled(missing), *sys.meta_path])
+    for module in broken:
+        monkeypatch.setitem(sys.modules, module, SimpleNamespace())
+    script = output_dir / f"tf_nn_{generation_type}.py"
+    runpy.run_path(str(script))
+    return script.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("generation_type", ["subclassing", "sequential"])
+def test_images_that_are_not_normalized_need_no_besser(generation_type, tmp_path, monkeypatch):
+    """The CIFAR-10 example stopped at ``No module named 'besser'``."""
+    code = run_training_script("images", False, generation_type, tmp_path, monkeypatch, ["besser", "PIL"])
+    assert "tf.cast(image, tf.float32) / 255.0, label" in code
+    assert "compute_mean_std" not in code
+
+
+@pytest.mark.parametrize("generation_type", ["subclassing", "sequential"])
+def test_normalized_images_keep_the_mean_and_std_of_the_helper(generation_type, tmp_path, monkeypatch):
+    code = run_training_script("images", True, generation_type, tmp_path, monkeypatch, [])
+    assert 'scale, mean, std = compute_mean_std("C:/Users/dataset/cifar10/train",' in code
+    assert "num_samples=100, target_size=IMAGE_SIZE)" in code
+    assert "image = (image - mean) / std" in code
+
+
+@pytest.mark.parametrize("input_format, normalize, missing, packages", [
+    (None, False, "tensorflow", "tensorflow"),
+    (None, False, "keras", "tensorflow"),
+    ("images", False, "tensorflow", "tensorflow scikit-learn"),
+    ("images", False, "keras", "tensorflow scikit-learn"),
+    ("images", False, "sklearn", "tensorflow scikit-learn"),
+    ("images", True, "besser", "tensorflow scikit-learn besser pillow"),
+    ("images", True, "PIL", "tensorflow scikit-learn besser pillow"),
+    ("csv", False, "tensorflow", "tensorflow scikit-learn pandas"),
+    ("csv", False, "pandas", "tensorflow scikit-learn pandas"),
+])
+@pytest.mark.parametrize("generation_type", ["subclassing", "sequential"])
+def test_missing_package_says_what_to_install(
+        input_format, normalize, missing, packages, generation_type, tmp_path, monkeypatch):
+    with pytest.raises(SystemExit) as stop:
+        run_training_script(input_format, normalize, generation_type, tmp_path, monkeypatch, [missing])
+    assert stop.value.code.startswith("This script needs more packages (")
+    assert f"No module named '{missing}'" in stop.value.code
+    assert stop.value.code.endswith(f"): pip install {packages}")
+
+
+@pytest.mark.parametrize("broken", ["keras", "sklearn.metrics"])
+@pytest.mark.parametrize("generation_type", ["subclassing", "sequential"])
+def test_broken_package_shows_its_own_error(broken, generation_type, tmp_path, monkeypatch):
+    """It is installed, so the command to install it would not help."""
+    with pytest.raises(ImportError, match="cannot import name"):
+        run_training_script("images", False, generation_type, tmp_path, monkeypatch, [], [broken])
+
+
+@pytest.mark.parametrize("package, missing", [
+    ("tensorflow", "tensorflow.python"),
+    ("keras", "keras.src"),
+    ("keras", "torch"),  # with KERAS_BACKEND=torch
+    ("sklearn", "sklearn.utils"),
+    ("pandas", "pandas.io"),
+])
+@pytest.mark.parametrize("generation_type", ["subclassing", "sequential"])
+def test_module_missing_inside_a_package_shows_its_own_error(
+        package, missing, generation_type, tmp_path, monkeypatch):
+    """The package is installed, so pip would answer that there is nothing to do."""
+    (tmp_path / package).mkdir()
+    (tmp_path / package / "__init__.py").write_text(f"import {missing}\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(tmp_path)
+    with pytest.raises(ModuleNotFoundError) as error:
+        run_training_script("csv", False, generation_type, tmp_path, monkeypatch, [missing], damaged=[package])
+    assert error.value.name == missing
 
 
 if __name__ == "__main__":

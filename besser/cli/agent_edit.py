@@ -20,6 +20,7 @@ from besser.BUML.metamodel.state_machine.agent import Agent, ReasoningState
 from besser.cli import state_machine_edit as machine
 from besser.cli.agent_text import WORDS_FOR_FALLBACK, trigger_text, variable_condition
 from besser.cli.model_edit import (
+    COMPARISON,
     EditError,
     Edited,
     _callee,
@@ -88,7 +89,7 @@ _ASKS_LLM = ("llm", "chat", "db", "web")
 # The replies whose answer can be kept in the session (--save-as).
 _SAVED = ("llm", "chat", "rag", "db", "web")
 
-_WHEN = re.compile(r"^\s*(?P<name>[A-Za-z_]\w*)\s*(?P<op>==|!=|>=|<=|=|>|<)\s*(?P<value>.+?)\s*$")
+_WHEN = re.compile(rf"^\s*(?P<name>[^\W\d]\w*)\s*{COMPARISON}\s*(?P<value>.+?)\s*$")
 _OPERATORS = {"==": "eq", "=": "eq", "!=": "ne", ">": "gt", ">=": "ge", "<": "lt", "<=": "le"}
 PROVIDERS = tuple(Agent._LLM_PROVIDERS)
 
@@ -278,7 +279,9 @@ def _set_sentences(editor: AgentEditor, intent: Any, call: ast.Call, literal: as
         for sentence in added:
             editor.add_to_literal(literal, _q(sentence))
     elif literal is not None and _items(literal):
-        editor.src.rewrite_items(literal, _items(literal), codes)
+        written = {item.value: editor.src.segment(item) for item in _items(literal) if isinstance(item, ast.Constant)}
+        editor.src.rewrite_items(literal, _items(literal), [
+            written.get(sentence, code) for sentence, code in zip(sentences, codes)])
     else:
         editor.set_argument(call, "training_sentences", f"[{', '.join(codes)}]", Agent.new_intent)
 
@@ -381,7 +384,7 @@ def _action_code(editor: AgentEditor, kind: str, text: str | None, options: dict
         arguments.append((text_argument, _text_code(escaped_lines(text))))
     if llm is not None:
         arguments.append(("llm_name", _q(llm)))
-    placeholders = re.findall(r"\{[A-Za-z_]\w*\}", text or "")
+    placeholders = re.findall(r"\{[^\W\d]\w*\}", text or "")
     if options.get("session_vars"):
         if session_argument is None or text is None:
             raise EditError(f"a {kind} reply has no text to fill from the session: drop --session-vars")

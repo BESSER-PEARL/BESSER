@@ -6,7 +6,8 @@ from besser.BUML.metamodel.structural import DomainModel
 from besser.generators.backend import BackendGenerator
 from besser.generators.react import ReactGenerator
 from besser.generators import GeneratorInterface
-from besser.generators.agents.baf_version import BAF_VERSION
+from besser.generators.generator_interface import require_database_file_name
+from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
 from besser.generators.web_app.streamlit_ports import DEFAULT_PORT, assign_ports, configured_port, with_port
 from besser.utilities.app_name import is_default_name, resolve_app_name
 from besser.utilities.buml_code_builder.common import safe_var_name
@@ -173,6 +174,7 @@ class WebAppGenerator(GeneratorInterface):
         Returns:
             None, but store the generated code in the specified output directory.
         """
+        require_database_file_name(self.model)  # the backend refuses it too, but after the frontend is written
         self._generate_frontend(self.env)
         self._generate_backend(self.env)
         if self.agent_models:
@@ -330,7 +332,9 @@ class WebAppGenerator(GeneratorInterface):
                 cfg = self.agent_configs.get(getattr(agent, "name", None))
                 needs_torch = resolve_intent_recognition_technology(cfg) == "classical"
                 with open(agent_dockerfile_path, 'w') as f:
-                    f.write(agent_dockerfile_template.render(agent_model=agent, needs_torch=needs_torch, baf_version=BAF_VERSION))
+                    f.write(agent_dockerfile_template.render(
+                        agent_model=agent, needs_torch=needs_torch, baf_version=BAF_VERSION,
+                        pyarrow_requirement=PYARROW_REQUIREMENT))
 
         self._generate_ignore_files(env)
 

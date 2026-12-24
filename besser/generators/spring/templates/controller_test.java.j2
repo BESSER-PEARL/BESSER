@@ -66,7 +66,7 @@ class {{ cls }}ControllerTests {
 
         {{ cls }} changed = sample();
 {% if updated %}
-        changed.set{{ updated.accessor }}("updated");
+        changed.set{{ updated.accessor }}("{{ updated_text }}");
 {% endif %}
         mockMvc.perform(put("/api/{{ route }}/{id}", id)
                 .contentType(MediaType.APPLICATION_JSON)
@@ -76,7 +76,7 @@ class {{ cls }}ControllerTests {
         String stored = mockMvc.perform(get("/api/{{ route }}/{id}", id))
             .andExpect(status().isOk())
             .andReturn().getResponse().getContentAsString();
-        assertEquals("updated", read(stored).get{{ updated.accessor }}());
+        assertEquals("{{ updated_text }}", read(stored).get{{ updated.accessor }}());
 {% endif %}
 
         mockMvc.perform(delete("/api/{{ route }}/{id}", id))

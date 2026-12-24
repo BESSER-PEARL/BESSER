@@ -35,6 +35,7 @@ BAD_LOGIN = ("The Anthropic login does not work: correct ANTHROPIC_AUTH_TOKEN or
              "agent.")
 KEY = "sk-invented-0123456789-tail"
 OPENAI_CLIENT = ("deepseek", "google", "groq", "meta", "mistral", "openai", "openrouter", "qwen", "together", "xai")
+KEY_FUNCTIONS = ("_KeyProblem", "_tell_key_problems", "_unless_unread")
 BUILTINS = [name for name in dir(builtins) if not name.startswith("_") and not keyword.iskeyword(name)]
 
 
@@ -66,6 +67,18 @@ def _agent(*providers, name="Helper"):
     return agent
 
 
+def _greeter(fallback="I did not get that"):
+    """An agent that reads the intent of each message with an LLM."""
+    agent = Agent("Helper")
+    agent.new_llm("gpt-4o-mini", provider="openai", parameters={})
+    waiting, greeting = agent.new_state("waiting", initial=True), agent.new_state("greeting")
+    if fallback:
+        waiting.set_fallback_body(Body("lost", actions=[AgentReply(fallback)]))
+    waiting.when_intent_matched(agent.new_intent("hello", ["hi"])).go_to(greeting)
+    greeting.set_body(Body("greet", actions=[AgentReply("Good day")]))
+    return agent
+
+
 class ProviderError(Exception):
     """What the client of a provider raises: the text repeats a part of the key."""
 
@@ -80,9 +93,8 @@ def helper(tmp_path):
     agent has a state with the name of each builtin."""
     code = _generate(_agent("openai"), tmp_path)
     parts = [node for node in ast.parse(code).body
-             if getattr(node, "name", "") in ("_KeyProblem", "_tell_key_problems")
-             or "_place" in ast.unparse(node)]
-    assert len(parts) == 3
+             if getattr(node, "name", "") in KEY_FUNCTIONS or "_place" in ast.unparse(node)]
+    assert len(parts) == 4
 
     def run(key, does, parameters=None, client=None):
         said = []
@@ -107,7 +119,8 @@ def helper(tmp_path):
 
         model = Model()
         module["_tell_key_problems"](model, "OpenAI", "openai", "api_key")
-        return SimpleNamespace(model=model, said=said, session=session, agent=agent, problem=module["_KeyProblem"])
+        return SimpleNamespace(model=model, said=said, session=session, agent=agent, problem=module["_KeyProblem"],
+                               unless_unread=module["_unless_unread"])
     return run
 
 
@@ -179,6 +192,30 @@ def test_the_problem_is_told_once_per_message(helper):
             with pytest.raises(run.problem):
                 ask(message)
         assert run.said == [MISSING] * times
+
+
+@pytest.mark.parametrize("key, said", [("YOUR-API-KEY", [MISSING]), (KEY, [REFUSED, "I did not get that"])])
+def test_a_message_that_no_llm_read_gets_no_fallback(helper, key, said):
+    """Right after the missing key, 'I did not get that' sounds as if the question were the problem."""
+    run = helper(key, _raises(ProviderError(401)))
+    fallback = run.unless_unread(lambda session: session.reply("I did not get that"))
+    with pytest.raises(run.problem):
+        run.model.intent_classification("Hello")
+    fallback(run.session)
+    assert run.said == said
+    run.session.event = "a message that was read"
+    fallback(run.session)
+    assert run.said == [*said, "I did not get that"]
+
+
+def test_every_state_of_an_agent_with_a_key_has_such_a_fallback(tmp_path):
+    """Also those without a fallback of their own, for which BAF has one, and those of a personalized variant."""
+    loop = "for _state in agent.states:\n    _state.set_fallback_body(_unless_unread(_state._fallback_body))\n"
+    variant = {"personalizationMapping": [{"name": "Teen", "agent_model": _greeter(), "configuration": {}}]}
+    code = _generate(_greeter(), tmp_path, config=variant)
+    assert code.count(loop) == 1
+    assert "greeting_Teen" in code and "new_state(" not in code.split(loop)[1]
+    assert "set_fallback_body(" not in code.split(loop)[1]
 
 
 def test_only_the_session_that_asks_is_told(helper):
@@ -396,7 +433,7 @@ def test_each_provider_names_a_key_that_config_yaml_has(tmp_path, provider):
 
 def test_an_agent_without_an_llm_has_none_of_it(tmp_path):
     code = _generate(_agent(), tmp_path)
-    assert "_KeyProblem" not in code and "_tell_key_problems" not in code
+    assert not any(name in code for name in KEY_FUNCTIONS)
 
 
 def _reader(embeddings):
@@ -421,8 +458,8 @@ def test_a_rag_names_the_key_only_when_it_embeds_with_openai(tmp_path):
 def _key_functions(code):
     """The names the key functions of the agent read from its module, and all that is written in them."""
     pending = [table for table in symtable.symtable(code, "generated", "exec").get_children()
-               if table.get_name() in ("_KeyProblem", "_tell_key_problems")]
-    assert len(pending) == 2
+               if table.get_name() in KEY_FUNCTIONS]
+    assert len(pending) == len(KEY_FUNCTIONS)
     from_module, written = set(), set()
     while pending:
         table = pending.pop()
@@ -555,13 +592,21 @@ def test_the_sentence_comes_in_an_agent_with_the_names_of_builtins(chat, new):
     assert chat(agent, 1, KEY) == [REFUSED]
 
 
-def test_an_agent_that_reads_intents_with_an_llm_keeps_its_own_fallback(chat):
-    agent = Agent("Helper")
-    agent.new_llm("gpt-4o-mini", provider="openai", parameters={})
-    waiting, greeting = agent.new_state("waiting", initial=True), agent.new_state("greeting")
-    waiting.set_fallback_body(Body("lost", actions=[AgentReply("I did not get that")]))
-    waiting.when_intent_matched(agent.new_intent("hello", ["hi"])).go_to(greeting)
-    assert chat(agent, 2) == [MISSING, "I did not get that"]
+@pytest.mark.parametrize("fallback", ["I did not get that", None])  # None: BAF's own, "Sorry, I didn't get it"
+def test_without_a_key_the_chat_of_an_agent_that_reads_intents_names_only_the_key(chat, fallback):
+    assert chat(_greeter(fallback), 1) == [MISSING]
+
+
+def test_with_a_refused_key_the_fallback_stays(chat):
+    assert chat(_greeter(), 2, KEY) == [REFUSED, "I did not get that"]
+
+
+@pytest.mark.parametrize("score, answer", [(1.0, "Good day"), (0.0, "I did not get that")])
+def test_with_a_key_the_answers_and_the_fallback_stay(chat, monkeypatch, score, answer):
+    from openai.resources.chat.completions import Completions
+    read = SimpleNamespace(message=SimpleNamespace(content=json.dumps({"hello": {"score": score}})))
+    monkeypatch.setattr(Completions, "create", lambda self, **given: SimpleNamespace(choices=[read]))
+    assert chat(_greeter(), 1, KEY) == [answer]
 
 
 @pytest.mark.parametrize("reads_intents", [False, True])

@@ -23,11 +23,19 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
     AGENT_TEMP_DIR_PREFIX,
     OUTPUT_DIR_NAME,
 )
-from besser.utilities.web_modeling_editor.backend.services.converters import process_agent_diagram
+from besser.utilities.web_modeling_editor.backend.services.converters import (
+    annotate_agent_with_a2a,
+    process_agent_diagram,
+)
 from besser.utilities.web_modeling_editor.backend.services.validators.legacy_format import (
     ensure_not_legacy_payload,
 )
 AgentZipGenerator = Callable[[Any, Optional[Dict[str, Any]]], Tuple[io.BytesIO, str]]
+
+
+def _agent_with_peers(agent_diagram: dict) -> Any:
+    """The agent of a diagram with the other agents it talks to, which the converter alone leaves out."""
+    return annotate_agent_with_a2a(process_agent_diagram(agent_diagram), agent_diagram)
 
 
 def extract_openai_api_key(config: Any) -> Optional[str]:
@@ -277,7 +285,7 @@ async def handle_multi_language_generation(
         default_json_data['config'] = {
             k: v for k, v in default_json_data['config'].items() if k != 'languages'
         }
-    variants.append((process_agent_diagram(default_json_data), _DEFAULT_VARIANT, default_config))
+    variants.append((_agent_with_peers(default_json_data), _DEFAULT_VARIANT, default_config))
 
     # Agents for each target language
     for lang in target_langs:
@@ -287,7 +295,7 @@ async def handle_multi_language_generation(
             lang_config['source_language'] = source_lang
         lang_json_data = dict(json_data)
         lang_json_data['config'] = lang_config
-        variants.append((process_agent_diagram(lang_json_data), lang, lang_config))
+        variants.append((_agent_with_peers(lang_json_data), lang, lang_config))
 
     generator_class = get_generator_info("agent").generator_class
 
@@ -342,7 +350,7 @@ def handle_variation_generation(
     def to_agent_model(model_snapshot: Dict[str, Any]):
         variant_payload = dict(json_data)
         variant_payload['model'] = model_snapshot
-        return process_agent_diagram(variant_payload)
+        return _agent_with_peers(variant_payload)
 
     combined_zip = io.BytesIO()
     with zipfile.ZipFile(combined_zip, "w", zipfile.ZIP_DEFLATED) as zip_file:
@@ -401,7 +409,7 @@ def handle_configuration_variants(
     Returns:
         ``(zip_buffer, filename)`` tuple.
     """
-    agent_model = process_agent_diagram(json_data)
+    agent_model = _agent_with_peers(json_data)
     bundle_buffer = build_configurations_package(
         agent_model,
         configuration_variants,
@@ -422,7 +430,7 @@ def handle_personalized_agent(
     Returns:
         ``(zip_buffer, filename)`` tuple.
     """
-    agent_model = process_agent_diagram(json_data)
+    agent_model = _agent_with_peers(json_data)
     zip_buffer, file_name = generate_agent_files_fn(
         agent_model,
         config,

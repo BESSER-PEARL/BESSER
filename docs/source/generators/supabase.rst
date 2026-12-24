@@ -324,8 +324,9 @@ Conventions
   ``intakeschedule``). No automatic pluralization or snake_case conversion --
   pick the names you want in the model. When a class and a many-to-many
   association have the same name (``Enrollment`` and ``enrollment``), only the
-  class gets a table. The generator logs a warning, which is in the file too:
-  rename one of them.
+  class gets a table. The same goes for two names that differ only in case or
+  only after their first 63 bytes. The generator logs a warning, which is in
+  the file too: rename one of them.
 - PostgreSQL keeps 63 bytes of a name. The policies of a table with a name of
   more than 49 bytes start with the first 49, so that their endings
   (``_select_own``, ``_select_shared``) stay whole.
@@ -461,7 +462,7 @@ For the second case the message has a statement that gives the access of the mod
 
 ``psql`` without ``ON_ERROR_STOP`` goes on after the message. The rest of the file follows the same rules: it creates
 the new tables and does not open those the message names. A table without the column for the user gives more errors, and
-is closed: it gets row level security and loses ``<table>_select_shared``.
+is closed: it gets row level security and loses ``<table>_select_shared``, unless that policy is ``AS RESTRICTIVE``.
 
 Re-running on an existing schema
 --------------------------------

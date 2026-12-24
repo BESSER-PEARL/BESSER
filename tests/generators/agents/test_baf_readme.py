@@ -1,5 +1,9 @@
-"""The readme of an agent without a chat page says how to reach the agent and how to get one."""
+"""The readme of an agent: the command that starts it and, without a chat page, how to reach it and how to get one."""
 import asyncio
+import re
+import shutil
+import subprocess
+import sys
 import zipfile
 
 import pytest
@@ -48,6 +52,30 @@ def test_an_agent_without_a_chat_page_says_how_to_reach_it(tmp_path, config_yaml
     assert "change use_ui=False to use_ui=True in Coder.py" in readme
     assert (tmp_path / "Coder.py").read_text(encoding="utf-8").count("use_ui=False") == 1
     assert "Docker" not in readme
+
+
+@pytest.mark.parametrize("host, address", [("::1", "ws://[::1]:9003"), ("fe80::1", "ws://[fe80::1]:9003"),
+                                           ("::", "ws://localhost:9003")])
+def test_the_address_of_an_ipv6_host_has_brackets(tmp_path, host, address):
+    config_yaml = f"platforms:\n  websocket:\n    host: '{host}'\n    port: 9003\n"
+    readme = _readme(_agent(), tmp_path, WITHOUT_PAGE, config_yaml=config_yaml)
+    assert f"\n    {address}\n" in readme
+    command = re.search(r"\n    python -m websockets (.+)\n", readme)[1]
+    for shell in filter(None, map(shutil.which, ("sh", "zsh"))):  # zsh takes [::1] for a pattern
+        done = subprocess.run([shell, "-c", f"echo {command}"], capture_output=True, text=True, check=False)
+        assert (done.stdout, done.stderr) == (f"{address}\n", "")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no file with such a name")
+@pytest.mark.parametrize("name", ["Coder", "it's_ok", 'a_"b"_c', """it's_"so"_$HOME""", "`date`", "50%_\\_off!"])
+def test_the_start_command_names_the_file_of_the_agent(tmp_path, name):
+    """A shell read a_"b"_c.py as another file."""
+    agent = _agent()
+    agent.name = name
+    command = re.search(r"To start the agent, run:\n    python (.+)\n", _readme(agent, tmp_path, WITHOUT_PAGE))[1]
+    for shell in filter(None, map(shutil.which, ("sh", "zsh"))):
+        assert subprocess.run([shell, "-c", f"ls {command}"], cwd=tmp_path, capture_output=True, text=True,
+                              check=True).stdout == f"{name}.py\n"
 
 
 @pytest.mark.parametrize("config, platform", [
@@ -111,15 +139,15 @@ def test_an_agent_of_docker_compose_names_the_published_port(tmp_path):
     assert "the address has the port that docker-compose.yml\npublishes for it" in readme
 
 
-def test_the_download_of_the_editor_knows_the_other_agents():
-    """The tags are in the diagram; the converter alone leaves them out."""
+def _diagram():
+    """The coder as the editor sends it. The tags are in the diagram; the converter alone leaves them out."""
     def node(name, kind="AgentState"):
         return {"id": name, "type": kind, "position": {"x": 0, "y": 0}, "data": {"name": name}}
 
     def edge(source, target, kind="AgentStateTransition", **data):
         return {"id": f"{source}-{target}", "type": kind, "source": source, "target": target, "data": data}
 
-    model = {
+    return {
         "version": "4.0.0", "type": "AgentDiagram", "nodes": [node("start", "StateInitialNode"), node("greet"), node("fix")],
         "edges": [
             edge("start", "greet", "AgentStateTransitionInit"),
@@ -128,6 +156,22 @@ def test_the_download_of_the_editor_knows_the_other_agents():
         ],
         "components": {"i": {"id": "i", "type": "AgentIntent", "name": "recv_Reviewer_fix", "bodies": []}},
     }
-    output = asyncio.run(generate_agent_output({"title": "Coder", "model": model, "config": WITHOUT_PAGE}))
+
+
+PROFILE = {"version": "4.0.0", "type": "UserDiagram", "nodes": [], "edges": []}
+
+
+@pytest.mark.parametrize("config, folders", [
+    ({}, [""]),
+    ({"baseModel": _diagram(), "variations": [{"name": "Short", "model": _diagram(), "config": WITHOUT_PAGE}]},
+     ["", "Short/"]),
+    ({"languages": {"source": "english", "target": ["french"]}}, ["default/", "french/"]),
+    ({"configurations": [{"name": "Short", "configuration": WITHOUT_PAGE}]}, ["Short/"]),  # the first has a chat page
+    ({"personalizationMapping": [{"name": "Teen", "user_profile": PROFILE, "agent_model": _diagram()}]}, [""]),
+])
+def test_each_download_of_the_editor_knows_the_other_agents(config, folders):
+    output = asyncio.run(generate_agent_output(
+        {"title": "Coder", "model": _diagram(), "config": {**WITHOUT_PAGE, **config}}))
     with zipfile.ZipFile(output.content) as archive:
-        assert f"{ONLY_AGENTS} (Reviewer)" in archive.read("readme.txt").decode("utf-8")
+        for folder in folders:
+            assert f"{ONLY_AGENTS} (Reviewer)" in archive.read(f"{folder}readme.txt").decode("utf-8")

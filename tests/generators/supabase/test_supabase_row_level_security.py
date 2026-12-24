@@ -134,7 +134,7 @@ def test_a_table_that_gets_an_owner_loses_the_shared_policy(tmp_path):
     """PostgreSQL allows what any policy allows: a read policy left from an earlier file would show every row."""
     sql = _sql(_notes(), tmp_path)
 
-    dropped = re.findall(r'^DROP POLICY IF EXISTS "\w+_select_shared" ON public\."(\w+)";$', sql, re.M)
+    dropped = re.findall(r'^        DROP POLICY "\w+_select_shared" ON public\."(\w+)";$', sql, re.M)
     assert sorted(dropped) == ["note", "user"]
 
 
@@ -173,8 +173,8 @@ def test_no_name_ends_a_block(name, quote, tmp_path):
     sql = _sql(DomainModel("Odd", types={user, kind}), tmp_path, user_root=user.name)
 
     assert name in sql and name.lower() in sql
-    assert re.findall(r"(?:DO|AS|^END|NULL; END|^) ?(\$\w*\$)(?: BEGIN|;)?$", sql, re.M) == [quote] * 8
-    assert sql.count(quote) == 8
+    assert re.findall(r"(?:DO|AS|^END|NULL; END|^) ?(\$\w*\$)(?: BEGIN|;)?$", sql, re.M) == [quote] * 10
+    assert sql.count(quote) == 10
 
 
 @pytest.mark.parametrize("model, options", [(_library, {}), (_notes, {"user_root": None}), (_notes, {"user_root": ""})])

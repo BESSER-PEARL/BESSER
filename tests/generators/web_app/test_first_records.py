@@ -5,7 +5,6 @@ the API of a circle of required links refused every record of it: nobody could e
 forms of the generated app as somebody does who starts with an empty database, against the generated API.
 """
 import json
-import os
 import subprocess
 import sys
 

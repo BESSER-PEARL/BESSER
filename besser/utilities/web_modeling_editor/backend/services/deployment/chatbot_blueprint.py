@@ -8,8 +8,8 @@ import os
 import re
 import uuid
 
-from besser.generators.agents.baf_version import BAF_VERSION
-from besser.generators.docker_compose.agent_dependencies import baf_dependency_extras
+from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
+from besser.generators.agents.agent_dependencies import baf_dependency_extras
 from besser.generators.web_app.web_app_generator import resolve_intent_recognition_technology
 from besser.utilities.buml_code_builder.common import safe_var_name
 from besser.utilities.web_modeling_editor.backend.services.deployment.render_blueprint import (
@@ -126,13 +126,13 @@ def add_chatbot_deployment_configs(
 
     if agent_needs_torch(directory, agent_script, ic_tech):
         build_cmd = (
-            f"pip install torch==2.6.0+cpu scikit-learn==1.6.1 besser-agentic-framework[llms]=={BAF_VERSION} "
+            f"pip install torch==2.6.0+cpu scikit-learn==1.6.1 besser-agentic-framework[llms]=={BAF_VERSION} {PYARROW_REQUIREMENT} "
             "--extra-index-url https://download.pytorch.org/whl/cpu "
             '&& python -c "import nltk; nltk.download(\'punkt\', quiet=True); nltk.download(\'punkt_tab\', quiet=True)"'
         )
     else:
         build_cmd = (
-            f"pip install besser-agentic-framework[llms]=={BAF_VERSION} "
+            f"pip install besser-agentic-framework[llms]=={BAF_VERSION} {PYARROW_REQUIREMENT} "
             '&& python -c "import nltk; nltk.download(\'punkt\', quiet=True); nltk.download(\'punkt_tab\', quiet=True)"'
         )
 

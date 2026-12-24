@@ -20,7 +20,7 @@ from urllib.parse import quote
 
 import httpx
 
-from besser.generators.agents.baf_version import BAF_VERSION
+from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
 
 from besser.utilities.provenance import readme_about
 from besser.utilities.web_modeling_editor.backend.services.deployment.render_blueprint import RENDER_DEPLOY_URL
@@ -1066,7 +1066,7 @@ The Render blueprint runs one Python web service with Streamlit UI and websocket
 ## Local Development
 
 ```bash
-pip install besser-agentic-framework[llms]=={BAF_VERSION}
+pip install "besser-agentic-framework[llms]=={BAF_VERSION}" "{PYARROW_REQUIREMENT}"
 python <agent_name>.py
 ```
 

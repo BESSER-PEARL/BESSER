@@ -73,6 +73,12 @@
   display: none;
 }
 
+/* The captions of the buttons an extension adds to a row have no frame: only the space keeps them apart. */
+.table-row-actions > div {
+  display: flex;
+  gap: 12px;
+}
+
 .table-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -321,6 +327,10 @@ td.table-actions::before {
   .table-scroll td.table-actions {
     position: static;
     padding: 0;
+  }
+
+  .table-row-actions > div {
+    flex-wrap: wrap;
   }
 
   td.table-actions::before {

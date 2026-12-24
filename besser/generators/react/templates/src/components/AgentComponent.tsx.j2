@@ -251,7 +251,7 @@ export const AgentComponent: React.FC<Props> = ({
     alignItems: "center",
     gap: "8px",
     fontSize: "12px",
-    color: isConnected ? "var(--bsr-ok, #27ae60)" : isConnecting ? "var(--bsr-warn, #f39c12)" : "var(--bsr-danger, #e74c3c)",
+    color: isConnected ? "var(--bsr-ok, #166534)" : isConnecting ? "var(--bsr-warn, #92400e)" : "var(--bsr-danger, #b91c1c)",
   };
 
   const messagesStyle: CSSProperties = {
@@ -270,7 +270,7 @@ export const AgentComponent: React.FC<Props> = ({
     wordWrap: "break-word",
     whiteSpace: "pre-wrap", // keep the line breaks of multi-line agent replies
     alignSelf: sender === "user" ? "flex-end" : "flex-start",
-    backgroundColor: sender === "user" ? "var(--ds-primary, var(--bsr-primary, #007bff))" : "var(--ds-background, var(--bsr-raised, #e9ecef))",
+    backgroundColor: sender === "user" ? "var(--ds-primary, var(--bsr-primary, #2563eb))" : "var(--ds-background, var(--bsr-raised, #e9ecef))",
     color: sender === "user" ? "var(--ds-on-primary, #fff)" : "var(--ds-text, var(--bsr-text, #333))",
   });
 
@@ -294,13 +294,12 @@ export const AgentComponent: React.FC<Props> = ({
 
   const buttonStyle: CSSProperties = {
     padding: "10px 20px",
-    backgroundColor: "var(--ds-primary, var(--bsr-primary, #007bff))",
-    color: "var(--ds-on-primary, #fff)",
+    backgroundColor: isConnected ? "var(--ds-primary, var(--bsr-primary, #2563eb))" : "var(--ds-background, var(--bsr-raised, #e9ecef))",
+    color: isConnected ? "var(--ds-on-primary, #fff)" : "var(--ds-muted, var(--bsr-muted, #475569))",
     border: "none",
     borderRadius: "6px",
     cursor: isConnected ? "pointer" : "not-allowed",
     fontSize: "14px",
-    opacity: isConnected ? 1 : 0.6,
   };
 
   return (
@@ -331,7 +330,7 @@ export const AgentComponent: React.FC<Props> = ({
       {/* Messages */}
       <div ref={messageListRef} style={messagesStyle}>
         {messages.length === 0 && (
-          <div style={{ textAlign: "center", color: "var(--ds-muted, var(--bsr-muted, #999))", padding: "20px" }}>
+          <div style={{ textAlign: "center", color: "var(--ds-muted, var(--bsr-muted, color-mix(in srgb, currentColor 70%, transparent)))", padding: "20px" }}>
             {isConnected
               ? "Start a conversation with the agent..."
               : isConnecting

@@ -226,6 +226,13 @@ win.
 A table wider than its card scrolls sideways; on a touch screen each row's Edit and
 Delete stay in view at its end.
 
+A part with a minimum width of up to 390 px gets narrower where it would end beyond the
+screen: the minimum is then the width of the screen less the space to the left of the
+part. A part that fits keeps its width. Only margins, borders and paddings in px that are
+set on an element itself count as that space, not those of a class or in another unit:
+beside those, a part can still be wider than the screen. A larger minimum width stays as
+it is, for a part that scrolls sideways in its own box.
+
 The app follows the light or dark setting of the device. ``src/index.css`` holds the
 dark colours, one variable per role (``--bsr-page``, ``--bsr-surface``,
 ``--bsr-text``, ...); a component names a role with its light colour as the fallback,

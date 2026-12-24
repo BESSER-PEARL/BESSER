@@ -101,7 +101,6 @@ code {
     --bsr-option-padding: 0 12px;
     --bsr-dialog-padding: 16px;
     --bsr-table-padding: min(12px, 4%);
-    --bsr-min-width: 100%;
   }
 }
 
@@ -115,7 +114,7 @@ code {
     }
   }
 }
-:is(.recharts-polar-angle-axis, .recharts-polar-radius-axis) .recharts-text {
+:where(.recharts-polar-angle-axis, .recharts-polar-radius-axis) .recharts-text {
   fill: var(--bsr-muted, color-mix(in srgb, currentColor 70%, transparent));
 }
 

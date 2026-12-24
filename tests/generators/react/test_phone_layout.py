@@ -1,5 +1,6 @@
 """On a phone (390 px) every record can be edited and deleted without scrolling sideways, whatever is tapped is
 at least 44 x 44 px, and a page opens at its top."""
+import json
 import re
 
 import pytest
@@ -229,23 +230,70 @@ def test_a_chat_scrolls_its_messages_not_the_page(build_app):
     assert "<div ref={messagesRef} style={messagesStyle}>" in chat
 
 
-def test_a_part_with_a_minimum_width_is_no_wider_than_a_phone(build_app, jsx, lay_out):
-    """A block of the bundled Museum project is at least 340 px wide, inside a padding of 66 px: the page was 406 px
-    wide on a screen of 390."""
-    part = {"tagName": "div", "components": [{"type": "textnode", "content": "Find your way"}]}
-    app = build_app(CLASSES, {"Visit": [{**part, "attributes": {"id": f"w{width}", "style": f"min-width: {width}px"}}
-                                        for width in (120, 340, 800)]})
-    page = app.page("Visit")
+# Minimum widths that fit a screen of 390 px: (the styles from the outermost part to the one with it, its width there)
+FITTING = {
+    "in_a_centred_card": (["display:flex;justify-content:center", "padding:16px", "min-width:300px"], 300),
+    "in_an_inline_block": (["display:inline-block;padding:16px", "min-width:300px"], 300),
+    "a_menu_below_a_small_button": (["position:relative;width:74px;margin-left:120px",
+                                     "position:absolute;min-width:220px"], 220),
+    "beyond_the_padding": (["padding:0 66px", "min-width:300px"], 300),
+    "centred_beyond_the_padding": (["padding:0 66px", "display:flex;flex-direction:column;align-items:center",
+                                    "min-width:340px"], 340),
+    "in_a_box_that_scrolls": (["margin:0 66px;overflow-x:auto", "min-width:340px"], 340),
+}
 
-    assert "120px" in jsx(page, "div", 'id="w120"') and "min(" not in jsx(page, "div", 'id="w120"')
-    assert "min(" not in jsx(page, "div", 'id="w800"')  # made to scroll in its own box
-    width = re.search(r'"minWidth": "([^"]*)"', jsx(page, "div", 'id="w340"')).group(1)
-    body = f'<div style="padding: 0 66px"><div id="part" style="min-width: {width}">Find your way</div></div>'
-    measure = '[document.getElementById("part").offsetWidth, document.documentElement.scrollWidth]'
-    assert lay_out(app.file("index.css"), body, measure) == [390 - 2 * 66, 390]
+
+def _nested(name, styles):
+    """Parts in each other, one per style. The innermost has the id ``name``."""
+    part = {"type": "textnode", "content": "Find your way"}
+    for depth, style in enumerate(reversed(styles)):
+        part = {"tagName": "div", "attributes": {"id": f"{name}-{depth}" if depth else name, "style": style},
+                "components": [part]}
+    return part
+
+
+def _as_html(page):
+    """The parts of a generated page as HTML."""
+    def style(match):
+        return 'style="' + "; ".join(f"{re.sub('[A-Z]', lambda upper: '-' + upper.group().lower(), name)}: {value}"
+                                     for name, value in json.loads(match.group(1)).items()) + '"'
+    body = page[page.index("<div"):page.index("<PageExtras")]
+    return re.sub(r'\{"([^"]*)"\}', r"\1", re.sub(r"style=\{(\{.*?\})\}", style, body, flags=re.S))
+
+
+def test_a_part_with_a_minimum_width_is_no_wider_than_a_phone(build_app, lay_out):
+    """A block of the bundled Museum project is at least 340 px wide, inside a padding of 66 px: the page was 406 px
+    wide on a screen of 390. Limited to a percentage of its parent, a chart in a centred card had 62 of its 300 px."""
+    app = build_app(CLASSES, {name: [_nested(name, styles)] for name, styles in {
+        **{name: styles for name, (styles, _) in FITTING.items()},
+        "over": ["padding:0 66px", "min-width:340px"], "narrow": ["width:200px", "min-width:340px"]}.items()})
+
+    def widths(name, screen=390):
+        """The width of the part ``name``, and that of its page."""
+        page = app.page("".join(word.capitalize() for word in name.split("_")))
+        measure = f'[document.getElementById("{name}").offsetWidth, document.documentElement.scrollWidth]'
+        return lay_out(app.file("index.css"), _as_html(page), measure, width=screen)
+
+    assert widths("over") == [390 - 66, 390]
+    assert {name: widths(name) for name in FITTING} == {name: [width, 390] for name, (_, width) in FITTING.items()}
     # On a wider screen it keeps its width, also in a box that is narrower.
-    beside = f'<div style="width: 200px"><div id="part" style="min-width: {width}">Find your way</div></div>'
-    assert lay_out(app.file("index.css"), beside, measure, width=1000)[0] == 340
+    assert widths("narrow", screen=1000)[0] == 340
+
+
+@pytest.mark.parametrize("around, style, expected", [
+    ("padding:0 66px", "min-width:340px", "min(340px, 100vw - 66px)"),
+    ("padding:4px 66px 4px 20px", "min-width:340px;margin-left:10px", "min(340px, 100vw - 30px)"),
+    ("margin:0 40px;border:2px solid red;padding-left:8px", "min-width:300px", "min(300px, 100vw - 50px)"),
+    ("padding:0 16px", "min-width:300px", "300px"),  # fits every phone
+    ("padding:0 66px", "min-width:800px", "800px"),  # made to scroll in its own box
+    ("padding:0 66px", "min-width:20rem", "20rem"),
+])
+def test_a_minimum_width_is_limited_by_the_screen_not_by_the_parent(build_app, jsx, around, style, expected):
+    page = build_app(CLASSES, {"Visit": [_nested("part", [around, style]), _nested("after", ["min-width:340px"])]}).page("Visit")
+
+    assert re.search(r'"minWidth": "([^"]*)"', jsx(page, "div", 'id="part"')).group(1) == expected
+    # What is left of a part is not left of the one after it.
+    assert '"min(340px, 100vw - 0px)"' in jsx(page, "div", 'id="after"')
 
 
 @pytest.mark.parametrize("width", [390, 1366])

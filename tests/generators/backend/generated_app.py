@@ -175,7 +175,7 @@ class _Caller:
             self.call("GET", path, params={"detailed": True})
         elif op == "search":
             for query in route["query"]:
-                attribute = query["name"].removesuffix(f"_{query['match']}")
+                attribute = query["name"].removesuffix(f"_{query['match']}" if query["match"] in ("from", "to") else "")
                 value = record.get(attribute, _VALUES.get(query["type"]))
                 found = self.call("GET", path, params={query["name"]: value})
                 if found == [] and value is not None:

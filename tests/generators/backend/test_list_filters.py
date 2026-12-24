@@ -196,7 +196,7 @@ def test_names_the_route_uses_itself(tmp_path):
 
 @pytest.mark.parametrize("kind, name", [
     *((kind, name) for kind in ("class", "enumeration", "association")
-      for name in ("Sort", "sort", "order", "columns", "field", "query", "HTTPException")),
+      for name in ("Sort", "sort", "order", "columns", "field", "query", "HTTPException", "Annotated")),
     # The router and sql_alchemy.py each have a variable of that name.
     ("enumeration", "router"), ("enumeration", "engine")])
 def test_a_name_of_the_model_that_the_lists_use(tmp_path, kind, name):
@@ -207,18 +207,20 @@ def test_a_name_of_the_model_that_the_lists_use(tmp_path, kind, name):
     elif kind == "enumeration":
         types.add(_enumeration(name, "A", "B"))
         trip.add_attribute(Property("size", next(t for t in types if t.name == name)))
+        trip.add_attribute(Property("from", next(t for t in types if t.name == name)))
     else:
         associations.add(_association(name, trip, "trips", stop, "stops"))
     BackendGenerator(DomainModel("Agency", types=types, associations=associations), output_dir=str(tmp_path),
                      tests=True).generate()
     with booted(tmp_path) as (client, _):
         for title in "ab":
-            assert client.post("/trip/", json={"title": title, "size": "A"}).status_code == 200
+            assert client.post("/trip/", json={"title": title, "size": "A", "from": "A"}).status_code == 200
         page = client.get("/trip/paginated/?sort=-title&detailed=true").json()["data"]
         assert [item.get("trip", item)["title"] for item in page] == ["b", "a"]
         if kind == "enumeration":
             assert [len(_records(client, route, size=size)) for route in ("/trip/search/", "/trip/paginated/")
                     for size in "AB"] == [2, 0, 2, 0]
+            assert [len(_records(client, "/trip/paginated/", **{"from": value})) for value in "AB"] == [2, 0]
     assert route_failures(tmp_path) == []
 
 

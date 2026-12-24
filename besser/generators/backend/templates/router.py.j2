@@ -48,7 +48,9 @@
 {% set numbers = namespace(whole=class.all_attributes() | selectattr('type.name', 'in', ['int', 'integer']) | list) %}
 {% for other in classes if pk_types.get(other.name, 'int') == 'int' %}{% set numbers.whole = true %}{% endfor %}
 import logging
-{% if aliases_paths %}
+{# Beside a type of the model called Annotated: pyflakes takes an alias in Annotated_[...] for a name #}
+{% set annotated = 'Annotated' if ('Annotated' | own) == 'Annotated' else ('typing' | own) ~ '.Annotated' %}
+{% if aliases_paths or annotated != 'Annotated' %}
 import typing
 {% endif %}
 from typing import Annotated
@@ -427,7 +429,7 @@ def get_count_{{ class.name | lower}}(database: Session = Depends(get_db)) -> di
 {% macro filter_parameters(filters, used) %}
 {% for name, shown, type, column, operator in filters %}
     {% set variable = name ~ '_filter' if name in used else name %}
-    {{ variable }}: {% if variable != shown %}Annotated[{{ type }}, Query(alias="{{ shown }}")]{% else %}{{ type }}{% endif %} = None,
+    {{ variable }}: {% if variable != shown %}{{ annotated }}[{{ type }}, Query(alias="{{ shown }}")]{% else %}{{ type }}{% endif %} = None,
 {% endfor %}
 {% endmacro %}
 {% macro apply_filters(filters, used) %}
@@ -451,7 +453,7 @@ def get_paginated_{{ class.name | lower}}(
     detailed: bool = False,
     database: Session = Depends(get_db),
     {# Something of the model that is called sort renames the argument, not the parameter #}
-    sort: {% if ('sort' | own) == 'sort' %}str{% else %}Annotated[str, Query(alias="sort")]{% endif %} = None,
+    sort: {% if ('sort' | own) == 'sort' %}str{% else %}{{ annotated }}[str, Query(alias="sort")]{% endif %} = None,
 {{ filter_parameters(lists.page_filters, page_names) }}) -> dict:
     """Get paginated list of {{ class.name }} entities, filtered, and sorted by `sort`: name,-other (- for descending)"""
     query = database.query({{ class.name }})

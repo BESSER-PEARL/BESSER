@@ -306,9 +306,8 @@ class WebAppGenerator(GeneratorInterface):
 
     def _generate_start_file(self, env):
         """Write ``start.py``, which installs, starts and opens the app without Docker. It is the same for every app."""
-        source, _, _ = env.loader.get_source(env, "start.py")
         with open(os.path.join(self.output_dir, "start.py"), "w", encoding="utf-8", newline="\n") as f:
-            f.write(source)
+            f.write(env.get_template("start.py.j2").render() + "\n")
 
     def _generate_readme(self, env):
         """Write the README that tells how to run the generated application."""

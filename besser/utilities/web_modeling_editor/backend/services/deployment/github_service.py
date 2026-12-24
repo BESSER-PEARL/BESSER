@@ -1109,6 +1109,7 @@ backend/           FastAPI Python backend
 agents/<name>/     BESSER conversational agents (one subfolder per agent, if any)
 render.yaml        Render deployment config
 docker-compose.yml Local development setup
+start.py           Installs, starts and opens the app on your computer
 ```
 
 ## Deploy
@@ -1119,6 +1120,11 @@ Render will automatically set up your frontend, backend, and agent services.
 After the first deploy, pushing updates to this repo will auto-redeploy.
 
 ## Local Development
+
+**Frontend and backend, with one command** (Python 3.11 or later and Node.js 22 or later):
+```bash
+python3 start.py
+```
 
 **Frontend:**
 ```bash

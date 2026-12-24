@@ -199,6 +199,14 @@ PlantUML
 A class or an enumeration can have a member on the line of its ``{`` or of its ``}``: ``class Order { status : str`` with
 the other attributes on the next lines. The class was lost, and an attribute became a class.
 
+Web app
+-------
+
+A generated web app starts with one command, ``python3 start.py`` in its folder (``python start.py`` on Windows): it
+installs the backend and the frontend, starts both and opens the app in the browser. It needs Python 3.11 and
+Node.js 22 or later. Docker Compose and the separate commands work as before. See
+:doc:`../../generators/full_web_app`.
+
 FastAPI backend
 ---------------
 

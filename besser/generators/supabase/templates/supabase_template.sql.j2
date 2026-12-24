@@ -1,20 +1,24 @@
-{# Stops before "table" (an SQL expression) becomes readable, when its rows belong to users or somebody closed it. ::name cuts
-   a long name as PostgreSQL does. Two policy names can then be the same: qual tells an "_own" policy from the shared one. #}
-{% macro stop_before_sharing(table) %}
-    IF EXISTS (SELECT 1 FROM pg_policies
-               WHERE schemaname = 'public' AND tablename = {{ table }}::name AND qual IS DISTINCT FROM 'true'
-                 AND policyname IN (({{ table }} || '_select_own')::name, ({{ table }} || '_insert_own')::name,
-                                    ({{ table }} || '_update_own')::name, ({{ table }} || '_delete_own')::name)) THEN
-        RAISE EXCEPTION 'The rows of table "%" belong to users in this database, but not in this file, which would let every signed-in user read them. Link the class to the user class or set user_root. To share the table instead, see "From per-user to shared" in the documentation of the Supabase generator.', {{ table }};
-    END IF;
-    IF current_setting('besser.shared_tables_checked', true) IS DISTINCT FROM 'yes'
-       AND EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = {{ table }}::name AND rowsecurity)
-       AND NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = {{ table }}::name
-                         AND policyname = ({{ table }} || '_select_shared')::name) THEN
-        RAISE EXCEPTION 'Table "%" is closed in this database: row level security is on and there is no policy "%_select_shared". This file would let every signed-in user read it. Decide with one statement and run the file again. To share the table: CREATE POLICY % ON public.% FOR SELECT TO authenticated USING (true); To leave it as it is: the same with USING (false);',
-            {{ table }}, {{ table }}, quote_ident({{ table }} || '_select_shared'), quote_ident({{ table }});
-    END IF;
-{%- endmacro %}
+{# Only for a table that is new or had no row level security: there they can only take access away. #}
+{% macro policies(t) %}
+{% if t.owner %}
+{% for command, conditions in [("select", ["USING"]), ("insert", ["WITH CHECK"]), ("update", ["USING", "WITH CHECK"]), ("delete", ["USING"])] %}
+    DROP POLICY IF EXISTS "{{ t.prefix }}_{{ command }}_own" ON public."{{ t.name }}";
+    CREATE POLICY "{{ t.prefix }}_{{ command }}_own" ON public."{{ t.name }}"
+        AS PERMISSIVE FOR {{ command | upper }}
+        TO authenticated
+{% for condition in conditions %}
+        {{ condition }} ((SELECT auth.uid()) = "{{ t.owner }}"){{ ";" if loop.last else "" }}
+{% endfor %}
+{% endfor %}
+{% else %}
+    -- shared table: signed-in users can read; nobody can write through the API. Add a policy to allow it.
+    DROP POLICY IF EXISTS "{{ t.prefix }}_select_shared" ON public."{{ t.name }}";
+    CREATE POLICY "{{ t.prefix }}_select_shared" ON public."{{ t.name }}"
+        AS PERMISSIVE FOR SELECT
+        TO authenticated
+        USING (true);
+{% endif %}
+{% endmacro %}
 -- =============================================================================
 -- BESSER Supabase Generator
 -- Model: {{ model.name }}
@@ -33,6 +37,9 @@
 --
 -- Push the local-tested schema to a cloud project with `supabase db push`
 -- after `supabase link --project-ref <your-project-ref>`.
+--
+-- A table that exists already keeps its grants. If it has row level security, it
+-- keeps its policies as well; if not, it gets both from this file.
 -- =============================================================================
 -- Note: pgcrypto (for gen_random_uuid()) is pre-enabled on every Supabase
 -- project. If targeting a non-Supabase Postgres, uncomment the line below:
@@ -43,36 +50,53 @@
 -- =============================================================================
 {% endif %}
 
-{% if shared_tables %}
 -- =============================================================================
--- Check before the first change: no shared table below is private or closed in this database
+-- Check before the first change: a table that keeps its policies needs one that fits this file
 -- =============================================================================
-SET besser.shared_tables_checked = 'no';
-{# Table names are lower case, so none can contain $SHARED$. #}
-DO $SHARED$
+DO {{ quote }}
 DECLARE
-    shared TEXT;
+    decisions TEXT;
 BEGIN
-    FOREACH shared IN ARRAY ARRAY[
-{% for t in shared_tables %}
+    SELECT string_agg(E'\n' || format(CASE
+               WHEN owner IS NOT NULL THEN
+                   '%1$s: to let each user reach only their own rows: CREATE POLICY %2$I ON public.%1$I TO authenticated USING ((SELECT auth.uid()) = %3$I); To add no access: the same with USING (false);'
+               WHEN of_users THEN
+                   '%1$s: its rows belong to users in this database, but not in this file. Link the class to the user class or set user_root. To share the table instead, see "From per-user to shared" in the documentation.'
+               ELSE
+                   '%1$s: to let every signed-in user read all rows: CREATE POLICY %2$I ON public.%1$I FOR SELECT TO authenticated USING (true); To add no access: the same with USING (false);'
+               END, tablename, policy, owner), '' ORDER BY tablename)
+    INTO decisions
+    FROM (VALUES
+{% for t in tables %}
 {% trace t.element, "row_level_security" %}
-        '{{ t.literal }}'{{ "," if not loop.last else "" }}
+        ('{{ t.literal }}', '{{ t.prefix_literal }}_{{ "own" if t.owner else "select_shared" }}', {% if t.owner %}'{{ t.owner_literal }}'{% else %}NULL{% endif %}){{ "," if not loop.last else "" }}
 {% endtrace %}
 {% endfor %}
-    ] LOOP
-{{ stop_before_sharing("shared") | indent(4, true) }}
-    END LOOP;
-    SET besser.shared_tables_checked = 'yes';
-END $SHARED$;
+    ) AS model(table_name, policy, owner)
+    JOIN pg_tables ON schemaname = 'public' AND tablename = table_name::name AND rowsecurity
+    CROSS JOIN LATERAL (
+        SELECT coalesce(bool_or(concat(qual, with_check) LIKE '%auth.uid()%'), FALSE) AS of_users,
+               coalesce(bool_or(policyname = policy), FALSE) AS shared,
+               coalesce(bool_or(cmd IN ('SELECT', 'ALL') AND qual <> 'true' AND policyname NOT LIKE '%\_select\_shared'), FALSE) AS private
+        FROM pg_policies WHERE schemaname = 'public' AND pg_policies.tablename = pg_tables.tablename
+    ) AS found
+    WHERE NOT CASE WHEN owner IS NULL THEN shared ELSE private END;
+    IF decisions IS NOT NULL THEN
+        RAISE EXCEPTION 'Row level security is on for the tables below, and they have no policy for reading that fits this file. The file does not change the policies of such a table. Decide for each one, then run the file again. See "Tables that exist" in the documentation of the Supabase generator.%', decisions;
+    END IF;
+    -- PostgreSQL and Supabase give this by default; a schema that was dropped and created again does not have it
+    IF NOT EXISTS (SELECT 1 FROM pg_class WHERE relnamespace = 'public'::regnamespace) THEN
+        GRANT USAGE ON SCHEMA public TO authenticated;
+    END IF;
+END {{ quote }};
 
-{% endif %}
 {% if enums %}
 -- =============================================================================
 -- Enumerations
 -- =============================================================================
 {% for enum in enums %}
 {% trace enum.element, "enumeration" %}
-DO $$ BEGIN
+DO {{ quote }} BEGIN
     CREATE TYPE "{{ enum.name }}" AS ENUM (
 {% for lit in enum.literals %}
 {% trace enum.literal_elements[loop.index0], "literal" %}
@@ -80,7 +104,7 @@ DO $$ BEGIN
 {% endtrace %}
 {% endfor %}
     );
-EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+EXCEPTION WHEN duplicate_object THEN NULL; END {{ quote }};
 
 {% endtrace %}
 {% endfor %}
@@ -88,8 +112,14 @@ EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 -- =============================================================================
 -- Tables
 -- =============================================================================
+-- Each table gets its row level security, grants and policies in the statement that creates it.
 {% for t in tables %}
 {% trace t.element, "table" %}
+DO {{ quote }}
+DECLARE
+    -- NULL: there is no such table yet
+    had_row_security BOOLEAN := (SELECT rowsecurity FROM pg_tables WHERE schemaname = 'public' AND tablename = '{{ t.literal }}'::name);
+BEGIN
 CREATE TABLE IF NOT EXISTS public."{{ t.name }}" (
 {% for col in t.columns %}
 {% set column_element = t.column_elements[loop.index0] %}
@@ -98,11 +128,27 @@ CREATE TABLE IF NOT EXISTS public."{{ t.name }}" (
 {% endtrace %}
 {% endfor %}
 );
-
+IF had_row_security IS NULL THEN
+{% trace t.element, "grant" %}
+    ALTER TABLE public."{{ t.name }}" ENABLE ROW LEVEL SECURITY;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON public."{{ t.name }}" TO authenticated;
+{% endtrace %}
+END IF;
+IF had_row_security IS NOT TRUE THEN
+{% trace t.element, "row_level_security" %}
+{{ policies(t) -}}
+{% endtrace %}
+END IF;
+END {{ quote }};
+-- again on its own: closes a table of an older file even when the statement above fails
+{% if t.owner %}
+DROP POLICY IF EXISTS "{{ t.prefix }}_select_shared" ON public."{{ t.name }}";
+{% endif %}
+ALTER TABLE public."{{ t.name }}" ENABLE ROW LEVEL SECURITY;
 {% if t.is_per_user %}
 CREATE INDEX IF NOT EXISTS "idx_{{ t.name }}_user_id" ON public."{{ t.name }}"("user_id");
-
 {% endif %}
+
 {% endtrace %}
 {% endfor %}
 {% if user_root %}
@@ -115,14 +161,14 @@ RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
-AS $$
+AS {{ quote }}
 BEGIN
     INSERT INTO public."{{ user_root_tbl }}" ("{{ user_root_key }}")
     VALUES (NEW.id)
     ON CONFLICT ("{{ user_root_key }}") DO NOTHING;
     RETURN NEW;
 END;
-$$;
+{{ quote }};
 
 DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
@@ -139,115 +185,6 @@ CREATE TRIGGER on_auth_user_created
 ALTER TABLE public."{{ fk[0] }}"
     ADD COLUMN IF NOT EXISTS "{{ fk[1] }}" UUID{% if not fk[3] %} NOT NULL{% endif %} {{ fk[2] }};
 CREATE INDEX IF NOT EXISTS "idx_{{ fk[0] }}_{{ fk[1] }}" ON public."{{ fk[0] }}"("{{ fk[1] }}");
-
-{% endtrace %}
-{% endfor %}
--- =============================================================================
--- Grants (Supabase ships sensible default privileges; emitted explicitly for
--- portability to non-Supabase Postgres and to projects with reset defaults)
--- =============================================================================
-GRANT USAGE ON SCHEMA public TO authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON
-{% for t in tables %}
-{% trace t.element, "grant" %}
-    public."{{ t.name }}"{{ "," if not loop.last else "" }}
-{% endtrace %}
-{% endfor %}
-TO authenticated;
-
--- =============================================================================
--- Row Level Security
--- =============================================================================
-{% if user_root %}
--- these tables have an owner: remove the read policy of an earlier file in which they were shared
-{% for t in tables if t.is_per_user or t.is_user_root %}
-{% trace t.element, "row_level_security" %}
-DROP POLICY IF EXISTS "{{ t.name }}_select_shared" ON public."{{ t.name }}";
-{% endtrace %}
-{% endfor %}
-
-{% trace user_root, "row_level_security" %}
-ALTER TABLE public."{{ user_root_tbl }}" ENABLE ROW LEVEL SECURITY;
-
-DROP POLICY IF EXISTS "{{ user_root_tbl }}_select_own" ON public."{{ user_root_tbl }}";
-CREATE POLICY "{{ user_root_tbl }}_select_own" ON public."{{ user_root_tbl }}"
-    AS PERMISSIVE FOR SELECT
-    TO authenticated
-    USING ((SELECT auth.uid()) = "{{ user_root_key }}");
-
-DROP POLICY IF EXISTS "{{ user_root_tbl }}_insert_own" ON public."{{ user_root_tbl }}";
-CREATE POLICY "{{ user_root_tbl }}_insert_own" ON public."{{ user_root_tbl }}"
-    AS PERMISSIVE FOR INSERT
-    TO authenticated
-    WITH CHECK ((SELECT auth.uid()) = "{{ user_root_key }}");
-
-DROP POLICY IF EXISTS "{{ user_root_tbl }}_update_own" ON public."{{ user_root_tbl }}";
-CREATE POLICY "{{ user_root_tbl }}_update_own" ON public."{{ user_root_tbl }}"
-    AS PERMISSIVE FOR UPDATE
-    TO authenticated
-    USING ((SELECT auth.uid()) = "{{ user_root_key }}")
-    WITH CHECK ((SELECT auth.uid()) = "{{ user_root_key }}");
-
-DROP POLICY IF EXISTS "{{ user_root_tbl }}_delete_own" ON public."{{ user_root_tbl }}";
-CREATE POLICY "{{ user_root_tbl }}_delete_own" ON public."{{ user_root_tbl }}"
-    AS PERMISSIVE FOR DELETE
-    TO authenticated
-    USING ((SELECT auth.uid()) = "{{ user_root_key }}");
-
-{% endtrace %}
-{% endif %}
-{% for t in tables if t.is_per_user %}
-{% trace t.element, "row_level_security" %}
-ALTER TABLE public."{{ t.name }}" ENABLE ROW LEVEL SECURITY;
-
-DROP POLICY IF EXISTS "{{ t.name }}_select_own" ON public."{{ t.name }}";
-CREATE POLICY "{{ t.name }}_select_own" ON public."{{ t.name }}"
-    AS PERMISSIVE FOR SELECT
-    TO authenticated
-    USING ((SELECT auth.uid()) = "user_id");
-
-DROP POLICY IF EXISTS "{{ t.name }}_insert_own" ON public."{{ t.name }}";
-CREATE POLICY "{{ t.name }}_insert_own" ON public."{{ t.name }}"
-    AS PERMISSIVE FOR INSERT
-    TO authenticated
-    WITH CHECK ((SELECT auth.uid()) = "user_id");
-
-DROP POLICY IF EXISTS "{{ t.name }}_update_own" ON public."{{ t.name }}";
-CREATE POLICY "{{ t.name }}_update_own" ON public."{{ t.name }}"
-    AS PERMISSIVE FOR UPDATE
-    TO authenticated
-    USING ((SELECT auth.uid()) = "user_id")
-    WITH CHECK ((SELECT auth.uid()) = "user_id");
-
-DROP POLICY IF EXISTS "{{ t.name }}_delete_own" ON public."{{ t.name }}";
-CREATE POLICY "{{ t.name }}_delete_own" ON public."{{ t.name }}"
-    AS PERMISSIVE FOR DELETE
-    TO authenticated
-    USING ((SELECT auth.uid()) = "user_id");
-
-{% endtrace %}
-{% endfor %}
-{% for t in shared_tables %}
-{% trace t.element, "row_level_security" %}
--- shared table: signed-in users can read; nobody can write through the API. Add a policy to allow it.
-DO $SHARED$ BEGIN
-{# Again: a client that goes on after an error comes here. A new table is closed as well when the project turns row level
-   security on by itself, which is why the second check only counts when the one at the start did not pass. #}
-{{ stop_before_sharing("'" ~ t.literal ~ "'") }}
-    -- a read policy that was narrowed by hand stays as it is
-    IF NOT EXISTS (SELECT 1 FROM pg_policies
-                   WHERE schemaname = 'public' AND tablename = '{{ t.literal }}'::name
-                     AND policyname = '{{ t.literal }}_select_shared'::name
-                     AND (qual IS DISTINCT FROM 'true' OR NOT roles && '{authenticated,public}')) THEN
-        DROP POLICY IF EXISTS "{{ t.name }}_select_shared" ON public."{{ t.name }}";
-        CREATE POLICY "{{ t.name }}_select_shared" ON public."{{ t.name }}"
-            AS PERMISSIVE FOR SELECT
-            TO authenticated
-            USING (true);
-    END IF;
-END $SHARED$;
-
-ALTER TABLE public."{{ t.name }}" ENABLE ROW LEVEL SECURITY;
 
 {% endtrace %}
 {% endfor %}

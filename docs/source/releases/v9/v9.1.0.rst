@@ -236,6 +236,15 @@ See :doc:`../../buml_language/model_types/gui`.
 Generated web apps
 ------------------
 
+* **One command starts an app:** ``python3 start.py`` in its folder (``python start.py`` on Windows). It installs the
+  backend and the frontend, starts both and opens the app in the browser. It needs Python 3.11 and Node.js 22 or later.
+  It does not start the agents of an app; Docker Compose does. After the download, the editor
+  names the file and this next step. See :doc:`../../generators/full_web_app`.
+* **You can always enter a first record.** Where two classes need each other (a customer at least one order, an order its
+  customer), each form waited for the other. One of the two links can now be added later: the form or the message after
+  the save says which.
+* **A save is confirmed.** The table says ``Customer "Ada" saved.``, turns to the page of the record and marks its row.
+* **The app says when its API does not answer,** tries again by itself, and keeps what you typed in an open form.
 * **They work on a phone.** A table shows each record as a card, forms have one column, and buttons and fields are large
   enough to touch.
 * **They follow the dark setting of the device.** Colours you set in the editor stay, and a text that would not be
@@ -253,6 +262,8 @@ Generated web apps
    :collapsible:
 
    * Install **Node.js 22 or newer** to run the frontend without Docker.
+   * The backend accepts a new record without the link that can be added later. ``api_contract.json`` shows it as not
+     required. An existing database needs its column to be nullable when the link is a foreign key.
    * ``npm run dev``, and the commands that the app's ``README.md`` gives for its agents, listen on the whole network,
      without a login. Use them on a network you trust.
    * If ``regenerate()`` leaves conflict markers in ``package-lock.json``, resolve ``package.json`` first and run

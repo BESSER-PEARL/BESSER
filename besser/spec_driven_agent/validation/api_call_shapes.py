@@ -649,9 +649,10 @@ def collect_api_call_diagnostics(workspace, changed_path=None, content=None) -> 
     if not routes:
         return []
     # A response interceptor or default transform can hand the code ``response.data`` as
-    # the response itself; a request one can rewrite every body axios sends.
-    axios_reads = not any(re.search(r"interceptors\s*\.\s*response\s*\.\s*use|defaults\s*\.\s*transformResponse",
-                                    text) for _, text in frontend)
+    # the response itself; a request one can rewrite every body axios sends. One that handles
+    # errors alone (the generated app's ``apiStatus.ts``) leaves the responses as they are.
+    axios_reads = not any(re.search(r"interceptors\s*\.\s*response\s*\.\s*use(?!\s*\(\s*(?:undefined|null)\s*,)"
+                                    r"|defaults\s*\.\s*transformResponse", text) for _, text in frontend)
     axios_bodies = not any(re.search(r"interceptors\s*\.\s*request\s*\.\s*use|defaults\s*\.\s*transformRequest",
                                      text) for _, text in frontend)
     instances, helpers = _instances(dict(frontend)), _helpers(dict(frontend))

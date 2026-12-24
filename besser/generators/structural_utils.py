@@ -6,7 +6,7 @@ import keyword
 import logging
 import re
 import unicodedata
-from typing import Collection, Dict, List, Optional, Set, Tuple
+from typing import Collection, Dict, List, Optional, Tuple
 
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Property
 from besser.utilities import sort_by_timestamp
@@ -274,51 +274,84 @@ def heading_attribute(attributes: List[Property]) -> Optional[Property]:
     return display_attribute(shown)
 
 
-def required_hidden_ends(model: DomainModel) -> Set[Property]:
-    """The ends that are not navigable, but that a new record has to name: a class that holds the foreign key of a
-    mandatory end cannot be created without it, whatever the direction the model gives the association. The key left
-    nullable to break a cycle is not demanded: neither class could then be stored first."""
-    fkeys, deferred = get_foreign_keys(model), get_deferred_fk_associations(model)
-    return {end for association in model.associations for end in association.ends
-            if not end.is_navigable and end.multiplicity.min > 0 and association.name not in deferred
-            and fkeys.get(association.name, ["", ""])[1] == end.name}
+def _is_demanded(end: Property, fkeys: Dict[str, List[str]], link_associations: Collection[str]) -> bool:
+    """Whether the backend refuses a new record that leaves out ``end``, unless a circle defers it."""
+    association, near = end.owner, end.opposite_end()
+    if near is None or end.multiplicity.min < 1:
+        return False
+    if association.name in link_associations:
+        return end.multiplicity.max > 1
+    if near.type == end.type:
+        return end.multiplicity.max == 1 or near.multiplicity.max > 1
+    if end.multiplicity.max > 1:
+        return near.multiplicity.max > 1 and end.is_navigable
+    return fkeys.get(association.name) == [near.type.name, end.name]
 
 
-def form_parent_ends(domain_class: Class, model: DomainModel) -> List[Property]:
-    """The ends through which a new record of ``domain_class`` references exactly
-    one record (an order line's order), oldest first: each navigable to-one
-    end the ``<Class>Create`` schema has a field for, those it has to name
-    although they are not navigable, and both ends of the association an
-    association class materializes."""
-    linked = set(domain_class.association.ends) if isinstance(domain_class, AssociationClass) else set()
-    fkeys = get_foreign_keys(model)
-    link_associations = frozenset(
-        type_.association.name for type_ in model.types if isinstance(type_, AssociationClass)
-    )
-    required = required_hidden_ends(model)
-    return sort_by_timestamp(linked | {
-        end for end in domain_class.all_association_ends()
-        if end in required or (end.is_navigable and end.multiplicity.max == 1
-                               and create_schema_accepts_end(end, fkeys, link_associations))
-    })
+def get_demanded_ends(model: DomainModel) -> frozenset:
+    """The ends (as ``end_key``) the backend refuses a new record without: the mandatory ones, except
+
+    - those of ``get_deferred_ends``, which break a circle of classes that need each other;
+    - the many side of a 1:N, whose records hold the key, so that they are created after this one;
+    - a to-one end through an association class: the link is a record of its own, made from either side.
+
+    A foreign key is demanded whatever way the association can be navigated (see
+    ``python_names.with_required_ends_navigable``).
+    """
+    fkeys, link_classes = get_foreign_keys(model), _link_classes(model)
+    return frozenset(
+        end_key(end) for association in model.associations for end in association.ends
+        if _is_demanded(end, fkeys, link_classes)
+    ) - get_deferred_ends(model)
+
+
+def _is_offered(end: Property, fkeys: Dict[str, List[str]], link_classes: Dict[str, AssociationClass]) -> bool:
+    """Whether the forms of the class that navigates to ``end`` can set it. One record through an association
+    class with a value of its own to fill in is chosen in the form of that class: a select has no place for it."""
+    if not (end.is_navigable and create_schema_accepts_end(end, fkeys, frozenset(link_classes))):
+        return False
+    link_class = link_classes.get(end.owner.name)
+    return end.multiplicity.max > 1 or link_class is None or not any(map(needs_a_value, link_class.attributes))
+
+
+def settable_ends(domain_class: Class, model: DomainModel) -> List[Property]:
+    """The ends a record of ``domain_class`` can be created or changed with, oldest first: each end the
+    ``<Class>Create`` schema has a field for and the class can navigate or a new record must name.
+
+    An association class has the two ends of the association it materializes and its other to-one ends: the
+    backend stores no list that is sent with a link."""
+    fkeys, link_classes, demanded = get_foreign_keys(model), _link_classes(model), get_demanded_ends(model)
+    ends = {end for end in domain_class.all_association_ends()
+            if _is_offered(end, fkeys, link_classes) or end_key(end) in demanded}
+    if isinstance(domain_class, AssociationClass):
+        ends = {end for end in ends if end.multiplicity.max == 1}.union(domain_class.association.ends)
+    return sort_by_timestamp(ends)
+
+
+def is_linked_end(domain_class: Class, end: Property) -> bool:
+    """Whether ``end`` is one of the two records each link of the association class ``domain_class`` joins:
+    always a single record, whatever the multiplicity of the end."""
+    return isinstance(domain_class, AssociationClass) and end in domain_class.association.ends
 
 
 def form_ends(domain_class: Class, model: DomainModel) -> List[Property]:
-    """The ends a form of ``domain_class`` can set with a choice of records, oldest first: those of
-    :func:`form_parent_ends` and each to-many end the ``<Class>Create`` schema has a field for,
-    unless its links have attributes of their own (an association class)."""
-    parents = form_parent_ends(domain_class, model)
-    if isinstance(domain_class, AssociationClass):
-        return parents
-    fkeys = get_foreign_keys(model)
-    linked = {type_.association for type_ in model.types if isinstance(type_, AssociationClass)}
-    return [
-        end for end in sort_by_timestamp(domain_class.all_association_ends())
-        if end in parents or (
-            end.is_navigable and end.multiplicity.max > 1 and end.owner not in linked
-            and create_schema_accepts_end(end, fkeys)
-        )
-    ]
+    """The ``settable_ends`` a form can set with a choice of records: all but several records through an
+    association class, whose links have attributes of their own."""
+    link_classes = _link_classes(model)
+    return [end for end in settable_ends(domain_class, model)
+            if end.multiplicity.max == 1 or is_linked_end(domain_class, end) or end.owner.name not in link_classes]
+
+
+def form_parent_ends(domain_class: Class, model: DomainModel) -> List[Property]:
+    """The ``form_ends`` through which a new record of ``domain_class`` references exactly one record (an order
+    line's order): the to-one ends, and both ends of the association an association class materializes."""
+    return [end for end in form_ends(domain_class, model)
+            if end.multiplicity.max == 1 or is_linked_end(domain_class, end)]
+
+
+def _link_classes(model: DomainModel) -> Dict[str, AssociationClass]:
+    """Association name -> the association class that materializes it."""
+    return {cls.association.name: cls for cls in model.get_classes() if isinstance(cls, AssociationClass)}
 
 
 def needs_a_value(attribute: Property) -> bool:
@@ -364,8 +397,92 @@ def get_foreign_keys(model: DomainModel) -> Dict[str, List[str]]:
     return fkeys
 
 
+def end_key(end: Property) -> Tuple[str, str, str]:
+    """What ``get_deferred_ends`` knows an association end by, in the model and in every copy of it."""
+    return end.owner.name, end.type.name, end.name
+
+
+def get_deferred_ends(model: DomainModel) -> frozenset:
+    """The mandatory ends (as ``end_key``) a new record can be saved without, because of a circle.
+
+    A customer that needs an order and an order that needs a customer leave nobody a first record to enter:
+    each form waits for the other. The same holds for a longer circle, and for a class that needs another
+    record of itself. So one end of each circle has to give: a record is saved without it, and the link is
+    set afterwards, from either side. Every other mandatory end stays mandatory.
+
+    Which end gives, in this order: one the API does not ask for (the many side of a 1:N), one kept in a
+    table of its own (N:M), a foreign key, whose column then becomes nullable. Of several alike the last by
+    name, so that the choice is stable across regenerations.
+    """
+    fkeys, link_classes = get_foreign_keys(model), _link_classes(model)
+    # Two tables that hold a NOT NULL key to each other cannot even be created.
+    deferred = {(name, target, fkeys[name][1]) for name, target in _table_cycle_breakers(model, fkeys).items()}
+    needs: Dict[str, List[tuple]] = {}  # class -> [(classes one of which must have a record, end)]
+    cost: Dict[tuple, int] = {}
+    for cls in sorted(model.get_classes(), key=lambda cls: cls.name):
+        if cls.is_abstract:
+            continue
+        needs[cls.name] = []
+        if isinstance(cls, AssociationClass):
+            for end in cls.association.ends:
+                # A link without one of its two records is none.
+                key = ("", *end_key(end))
+                cost[key] = 3
+                needs[cls.name].append((_concrete_classes(end.type), key))
+        for end in cls.all_association_ends():
+            demanded = _is_demanded(end, fkeys, link_classes)
+            if end.multiplicity.min < 1 or not (demanded or _is_offered(end, fkeys, link_classes)):
+                continue
+            key = end_key(end)
+            cost[key] = 0 if not demanded else 1 if end.multiplicity.max > 1 else 2
+            needs[cls.name].append((_concrete_classes(end.type), key))
+    chosen: List[tuple] = []
+    while True:
+        stuck = _classes_without_a_first_record(needs, deferred)
+        circle = _find_cycle({
+            name: [(target, key) for targets, key in needs[name] if stuck.issuperset(targets) for target in targets]
+            for name in stuck
+        }, deferred)
+        if not circle:
+            break
+        cheapest = min(cost[key] for key in circle)
+        chosen.append(max(key for key in circle if cost[key] == cheapest))
+        deferred.add(chosen[-1])
+    # An end that gave for one circle is asked for again when an end chosen later breaks that circle too.
+    for key in chosen:
+        if not _classes_without_a_first_record(needs, deferred - {key}):
+            deferred.discard(key)
+    return frozenset(deferred)
+
+
+def _concrete_classes(cls: Class) -> List[str]:
+    """The classes whose records can stand for a ``cls``. A concrete class needs no more than its subclasses do."""
+    if not cls.is_abstract:
+        return [cls.name]
+    return sorted(sub.name for sub in cls.all_specializations() if not sub.is_abstract)
+
+
+def _classes_without_a_first_record(needs: Dict[str, List[tuple]], deferred: set) -> set:
+    """The classes no record of which can be entered, starting from an empty database."""
+    stuck = set(needs)
+    while True:
+        possible = {name for name in stuck if all(
+            key in deferred or not stuck.issuperset(targets) for targets, key in needs[name] if targets)}
+        if not possible:
+            return stuck
+        stuck -= possible
+
+
 def get_deferred_fk_associations(model: DomainModel) -> set:
-    """Associations whose FK must be created nullable to break a table cycle.
+    """The names of the associations whose foreign key ``get_deferred_ends`` defers: its column is nullable,
+    the row is inserted without it, and the link is set afterwards."""
+    fkeys = get_foreign_keys(model)
+    return {association for association, _, end in get_deferred_ends(model)
+            if fkeys.get(association, ["", ""])[1] == end}
+
+
+def _table_cycle_breakers(model: DomainModel, fkeys: Dict[str, List[str]]) -> Dict[str, str]:
+    """Association name -> target class, for the foreign keys that must be nullable to break a table cycle.
 
     Two tables that each hold a NOT NULL foreign key to the other cannot be
     created, and neither row can be inserted first. SQLAlchemy says so
@@ -374,32 +491,23 @@ def get_deferred_fk_associations(model: DomainModel) -> set:
     serves a request. Example: Booking points at its contact Guest and Guest
     points back at its Booking.
 
-    A cycle needs at least two associations, since a single association
-    produces only one FK column (see ``get_foreign_keys``). So one edge of
-    each cycle has to give: its FK becomes nullable, the row is inserted
-    without it, and the link is set afterwards from the other side.
-
-    Which edge gives is decided by association name, so the choice is
-    stable across regenerations — a generator that picked a different edge
+    Which edge of a cycle gives is decided by association name, so the choice
+    is stable across regenerations — a generator that picked a different edge
     each run would rewrite unrelated files on every run.
-
-    Returns the set of association names whose FK is deferred.
     """
-    fkeys = get_foreign_keys(model)
-    if len(fkeys) < 2:
-        return set()
-
     required_by_end = _required_association_ends(model)
 
     # Edge: the table holding the FK depends on the table it points at.
     # Only NOT NULL FKs constrain creation order, so only they can form a
     # blocking cycle — a nullable one is already deferrable.
     edges: Dict[str, List[tuple]] = {}
+    targets: Dict[str, str] = {}
     for assoc_name, owner in fkeys.items():
         owner_class, fk_end_name = owner[0], owner[1]
         target = required_by_end.get((assoc_name, fk_end_name))
         if target is None:
             continue  # optional FK: no ordering constraint
+        targets[assoc_name] = target
         edges.setdefault(owner_class, []).append((target, assoc_name))
 
     deferred: set = set()
@@ -407,7 +515,7 @@ def get_deferred_fk_associations(model: DomainModel) -> set:
     while True:
         cycle = _find_cycle(edges, deferred)
         if not cycle:
-            return deferred
+            return {name: targets[name] for name in deferred}
         deferred.add(max(cycle))
 
 
@@ -425,9 +533,9 @@ def _required_association_ends(model: DomainModel) -> Dict[tuple, str]:
 
 
 def _find_cycle(edges: Dict[str, List[tuple]], deferred: set) -> set:
-    """Return the association names on one cycle, or an empty set.
+    """Return the edges (``edges`` is class -> [(class, edge)]) on one cycle, or an empty set.
 
-    Only the associations actually ON the cycle are returned, not the whole
+    Only the edges actually ON the cycle are returned, not the whole
     search path — deferring an edge that merely leads to a cycle would not
     break it, and would make a second FK nullable for nothing.
     """

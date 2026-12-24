@@ -11,7 +11,8 @@ from besser.generators.python_names import (
 )
 from besser.generators.structural_utils import (
     ascii_identifier,
-    get_deferred_fk_associations,
+    end_key,
+    get_demanded_ends,
     get_foreign_keys,
     is_server_owned_attribute,
     is_shadowed_by_association_end,
@@ -116,6 +117,8 @@ class PydanticGenerator(GeneratorInterface):
         env.filters["ascii_identifier"] = ascii_identifier
         env.globals["is_server_owned_attribute"] = is_server_owned_attribute
         env.globals["is_shadowed_by_association_end"] = is_shadowed_by_association_end
+        demanded = get_demanded_ends(self.domain_model)
+        env.tests["demanded"] = lambda end: end_key(end) in demanded
         register_default_literals(env)
         # Use DomainModel's built-in method to sort classes by inheritance (parents before children)
         sorted_classes = self.domain_model.classes_sorted_by_inheritance()
@@ -178,7 +181,6 @@ class PydanticGenerator(GeneratorInterface):
             nested_creations=self.nested_creations,
             constraints_map=constraints_map,
             fkeys=get_foreign_keys(self.domain_model),
-            deferred_fks=get_deferred_fk_associations(self.domain_model),
             class_names=class_names,
             pk_types=pk_types,
             assoc_by_association=assoc_by_association,

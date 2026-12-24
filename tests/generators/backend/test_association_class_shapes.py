@@ -117,25 +117,24 @@ def test_a_link_of_a_class_to_itself(backend):
 
 
 def test_a_minimum_is_kept_at_its_own_end(backend):
-    """A ``Course`` needs one prerequisite: the list of the other end must not count for it."""
+    """A ``Course`` needs one prerequisite: the list of the other end must not count for it. The first course is
+    saved without, or there would be none to name; from then on it is not taken away again."""
     course = Class("Course", {Property("title", StringType)})
     model = _model(course, _linked(Property("prerequisite", course, multiplicity=Multiplicity(1, "*")),
                                    Property("dependent", course, multiplicity=MANY),
                                    "Requirement", Property("minimum", IntegerType)))
     with booted(backend(model)) as (client, _):
-        import sql_alchemy
-        from database import SessionLocal
-        with SessionLocal() as database:
-            database.add(sql_alchemy.Course(title="Counting"))
-            database.commit()
+        assert client.post("/course/", json={"title": "Counting"}).status_code == 200
         link = [{"target": 1, "minimum": 1}]
-        assert client.post("/course/", json={"title": "Algebra"}).status_code == 422
         assert client.post("/course/", json={"title": "Algebra", "prerequisite": link}).status_code == 200
         assert client.post("/course/", json={
             "title": "Calculus", "prerequisite": [{"target": 2, "minimum": 1}]}).status_code == 200
         # Algebra has one prerequisite and one dependent: two links, of which one is the last of its kind.
         assert client.delete("/requirement/2/1/").status_code == 409
         assert client.delete("/course/2/prerequisite/1/").status_code == 409
+        without = {"prerequisite": []}
+        assert client.put("/course/2/", json={"title": "Algebra", **without}).status_code == 400
+        assert client.put("/course/1/", json={"title": "Counting to ten", **without}).status_code == 200
 
 
 def test_a_link_with_what_it_inherits(backend):

@@ -30,7 +30,7 @@ from besser.BUML.metamodel.structural import (
     Association, AssociationClass, Class, DomainModel, Enumeration, Method, Property,
 )
 from besser.generators.structural_utils import (
-    get_foreign_keys, get_pk_py_types, get_table_keys, required_hidden_ends,
+    end_key, get_demanded_ends, get_foreign_keys, get_pk_py_types, get_table_keys,
 )
 from besser.utilities import sort_by_timestamp
 
@@ -211,15 +211,21 @@ def with_own_members_in_links(model: DomainModel) -> DomainModel:
 
 
 def with_required_ends_navigable(model: DomainModel) -> DomainModel:
-    """``model`` with the ends a new record must name (``required_hidden_ends``) made navigable: the backend
-    reads and writes them like the others. Returns ``model`` itself when there is none."""
-    required = {(end.owner.name, end.name) for end in required_hidden_ends(model)}
+    """``model`` with the ends a new record must name made navigable. Returns ``model`` itself when there is none.
+
+    A class that holds the foreign key of a mandatory end cannot be created without it, whatever the direction
+    the model gives the association, so the backend reads and writes that end like a navigable one. The end that
+    breaks a cycle is not demanded: neither class could then be stored first.
+    """
+    demanded = get_demanded_ends(model)
+    required = {end_key(end) for association in model.associations for end in association.ends
+                if not end.is_navigable and end_key(end) in demanded}
     if not required:
         return model
     served = copy.deepcopy(model)
     for association in served.associations:
         for end in association.ends:
-            if (association.name, end.name) in required:
+            if end_key(end) in required:
                 end.is_navigable = True
     return served
 

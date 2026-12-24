@@ -115,6 +115,14 @@ Dynamic data tables with:
   becomes ``min`` and ``max`` on the number input, and a value outside it is
   refused by the dialog ("Age must be between 0 and 130") before the request
   is sent
+- A mandatory link that can wait because it closes a circle of mandatory links
+  (``"deferred": true`` in ``formColumns``, see :ref:`links that can wait <links-that-can-wait>`) is marked
+  "can be added later" instead of required. Once a record has it, the dialog asks for
+  one as the API does. A link with nothing to choose from says so ("No customer yet.
+  Add one first.")
+- After a save, a message above the rows that names the record ("Customer "Ada" saved.")
+  and the mandatory links it still misses. The table turns to the page the record is on
+  and marks its row; when a filter hides it, the message says that
 - A confirmation prompt that names the record before a row's delete icon removes it
 - Backend validation error display (keeps modal open on error)
 - The dialog can be used with the keyboard and a screen reader: it takes the
@@ -371,6 +379,14 @@ delete, a bound form, a method button) bumps one data version
 reload when it changes. A record saved in one component therefore shows up in
 the others on the page without a reload. Custom code that writes to the backend
 calls ``notifyDataChanged()`` to get the same effect.
+
+When a request gets no answer, ``runtime/apiStatus.ts`` asks the backend's ``/health`` route. While
+that does not answer either, a notice above every page (``runtime/ApiNotice.tsx``, placed in
+``src/index.tsx``) says so, with the address of the API and a "Try again" button. The app also asks
+again every five seconds. Once the API answers, the data version is bumped: what could not be
+loaded is loaded, without a reload of the page and without losing what an open form holds. Custom
+code takes part when it sends its requests with ``apiRequest`` or ``axios`` and reloads on
+``useDataVersion()``.
 
 The table context's ``refreshTable`` and ``registerTableRefresh`` are deprecated:
 generated tables no longer register a refresh function, ``refreshTable`` calls

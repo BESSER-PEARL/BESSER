@@ -4,7 +4,8 @@ import json
 import logging
 import re
 from enum import Enum
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from functools import cached_property
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 from besser.BUML.metamodel.gui import (
     Alert,
@@ -50,17 +51,19 @@ from besser.BUML.metamodel.structural import Association, AssociationClass, Clas
 from besser.generators.backend.api_generator import sent_parameters
 from besser.generators.backend.endpoints import searchable_attributes
 from besser.generators.structural_utils import (
-    create_schema_accepts_end,
     display_attribute,
+    end_key,
     form_ends,
-    get_foreign_keys,
+    get_deferred_ends,
+    get_demanded_ends,
     heading_attribute,
     is_alternate_key,
+    is_linked_end,
     is_password_field,
     is_server_owned_attribute,
     key_attribute,
     needs_a_value,
-    required_hidden_ends,
+    settable_ends,
     shown_attributes,
 )
 from besser.utilities import sort_by_timestamp
@@ -830,11 +833,16 @@ class GuiSerializationMixin:
                     if c.get("column_type") == "lookup" and c.get("path") and c.get("field")
                 }
 
-                is_association_row = isinstance(domain_concept, AssociationClass)
-                for end in self._settable_ends(domain_concept):
-                    form_columns.append(
-                        self._lookup_form_column(end, configured_lookup_fields.get(end.name), is_association_row)
-                    )
+                offered = self._settable_ends(domain_concept)
+                for end in offered:
+                    form_columns.append(self._lookup_form_column(
+                        end, configured_lookup_fields.get(end.name), is_linked_end(domain_concept, end)))
+                links_to_add = [
+                    {"field": end.name, "entity": end.type.name} for end in settable_ends(domain_concept, self.model)
+                    if end.multiplicity.min > 0 and end not in offered
+                ]
+                if links_to_add:
+                    node["chart"]["linksToAdd"] = links_to_add
 
                 kept_by_updates = self._kept_by_updates(domain_concept)
                 for column in form_columns:
@@ -1005,33 +1013,25 @@ class GuiSerializationMixin:
         entry = self._node_elements.get(id(node))
         return entry[1] if entry and entry[0] is node else None
 
-    def _settable_ends(self, domain_concept) -> List[Any]:
-        """The association ends a create/edit form of the class can set, oldest first."""
-        is_association_row = isinstance(domain_concept, AssociationClass)
-        ends = list(
-            domain_concept.association.ends if is_association_row
-            else domain_concept.all_association_ends()
-        )
-        ends = sort_by_timestamp(ends) if ends else []
-        domain_model = getattr(self, "model", None)
-        fkeys = get_foreign_keys(domain_model) if domain_model is not None else {}
-        link_associations = set(self._association_class_index())
-        required = required_hidden_ends(domain_model) if domain_model is not None else set()
-        settable = []
-        for end in ends:
-            if end in required:
-                settable.append(end)
-                continue
-            if not is_association_row and hasattr(end, "is_navigable") and not end.is_navigable:
-                continue
-            # An end the backend's Create schema has no field for (the
-            # non-owning side of a 1:1) would be sent and silently dropped.
-            if not is_association_row and not create_schema_accepts_end(end, fkeys, link_associations):
-                continue
-            if not is_association_row and self._takes_records_from_others(end):
-                continue
-            settable.append(end)
-        return settable
+    @cached_property
+    def _deferred_ends(self) -> FrozenSet[Tuple[str, str, str]]:
+        return get_deferred_ends(self.model)
+
+    @cached_property
+    def _demanded_ends(self) -> FrozenSet[Tuple[str, str, str]]:
+        return get_demanded_ends(self.model)
+
+    def _settable_ends(self, domain_concept: Class) -> List[Property]:
+        """The association ends the create/edit dialog of a table of the class can set, oldest first."""
+        return [end for end in settable_ends(domain_concept, self.model) if self._offers(domain_concept, end)]
+
+    def _offers(self, domain_concept: Class, end: Property) -> bool:
+        """Whether a form of the class asks for ``end`` by itself. Not when every record there already belongs to
+        another one (the lines of an order, each of exactly one order): choosing it here would take it away from
+        there. It is added with its own form, which names this record; only an end the API demands is still asked."""
+        near = end.opposite_end()
+        taken = end.multiplicity.max > 1 and near is not None and near.multiplicity.min == near.multiplicity.max == 1
+        return not taken or is_linked_end(domain_concept, end) or end_key(end) in self._demanded_ends
 
     def _kept_by_updates(self, cls: Class) -> Set[str]:
         """The fields of a saved record that the backend's update leaves as they are, whatever it is sent: the
@@ -1051,16 +1051,8 @@ class GuiSerializationMixin:
     @staticmethod
     def _is_linked_end(element: Any, end: Property) -> bool:
         """Whether ``element`` shows the links of an association class and ``end`` one of the two records of
-        each link: always a single record, whatever the multiplicity of the end."""
-        concept = getattr(element.data_binding, "domain_concept", None)
-        return isinstance(concept, AssociationClass) and end in concept.association.ends
-
-    @staticmethod
-    def _takes_records_from_others(end: Property) -> bool:
-        """Whether every record at a to-many ``end`` already belongs to another one (the lines of an order,
-        each of exactly one order): choosing it here would take it away from there."""
-        near = next((other for other in end.owner.ends if other is not end), None)
-        return end.multiplicity.max > 1 and near is not None and near.multiplicity.min == near.multiplicity.max == 1
+        each link (see ``is_linked_end``)."""
+        return is_linked_end(getattr(element.data_binding, "domain_concept", None), end)
 
     def _method_route(self, class_name: str, method_name: str) -> Tuple[str, bool]:
         """The path the backend serves a method on, and whether that route is class-level."""
@@ -1125,7 +1117,11 @@ class GuiSerializationMixin:
 
         multiplicity = getattr(end, "multiplicity", None)
         if is_association_row or multiplicity and getattr(multiplicity, "min", 0) > 0:
-            column_dict["required"] = True
+            if not is_association_row and end_key(end) in self._deferred_ends:
+                # A record can be saved without it: the link is set once both records exist
+                column_dict["deferred"] = True
+            else:
+                column_dict["required"] = True
 
         # List ends whose association is materialized by an association class
         # carry the association class attributes so the create/edit form can
@@ -1259,7 +1255,9 @@ class GuiSerializationMixin:
             "hidden_label": (not input_field.label and not is_block and bool(placeholder)) or None,
             "type": self._enum_value(input_field.field_type),
             "placeholder": placeholder,
-            "required": (input_field.required or binding.get("required")) if not binding.get("fixed") else None,
+            # A link that can wait is not demanded, whatever the design says
+            "required": (input_field.required or binding.get("required"))
+            if not (binding.get("fixed") or binding.get("later")) else None,
             "default_value": default_value,
             "options": options,
             "min_value": min_value,
@@ -1288,8 +1286,7 @@ class GuiSerializationMixin:
                            input_field.name, form.name, attribute.name)
         if isinstance(attribute.owner, Association):
             column = self._lookup_form_column(
-                attribute, is_association_row=isinstance(form.data_binding.domain_concept, AssociationClass)
-            )
+                attribute, is_association_row=self._is_linked_end(form, attribute))
             return {**self._form_lookup_binding(column), "required": column["required"] or None, "fixed": fixed}
         attr_type = getattr(attribute, "type", None)
         type_name = "enum" if isinstance(attr_type, Enumeration) else getattr(attr_type, "name", "str")
@@ -1324,6 +1321,8 @@ class GuiSerializationMixin:
             "field_type": column["target_type"],
             "label": readable_name(column.get("label") or column["path"]),
             "nullable": not column["required"] or None,
+            # A mandatory link that can wait (get_deferred_ends), and what to call the record it leads to
+            "later": readable_name(column["entity"]).lower() if column.get("deferred") else None,
             "many": "list" if column["type"] == "list" else None,
             "lookup": {
                 "entity": column["entity"],
@@ -1340,19 +1339,19 @@ class GuiSerializationMixin:
         domain_class = getattr(form.data_binding, "domain_concept", None)
         if domain_class is None or form.mode == "edit":
             return []  # The open record has its related records already
-        is_association_row = isinstance(domain_class, AssociationClass)
         supplied = {field.get("field") for field in inputs}
         taken = {field.get("id") for field in inputs}
         selects = []
         for end in form_ends(domain_class, self.model):
-            column = self._lookup_form_column(end, is_association_row=is_association_row)
-            if not column["required"] or end.name in supplied:
+            column = self._lookup_form_column(end, is_association_row=is_linked_end(domain_class, end))
+            if not (column["required"] or column.get("deferred")) or end.name in supplied \
+                    or not self._offers(domain_class, end):
                 continue
             selects.append({
                 "id": end.name if end.name not in taken else f"{end.name}_ref",
                 **self._form_lookup_binding(column),
                 "type": "Dropdown",
-                "required": True,
+                "required": column["required"] or None,
             })
         return selects
 
@@ -1365,7 +1364,7 @@ class GuiSerializationMixin:
             if attribute.name not in changed and not is_server_owned_attribute(attribute)
         ]
         for end in self._settable_ends(domain_class):
-            column = self._lookup_form_column(end, is_association_row=isinstance(domain_class, AssociationClass))
+            column = self._lookup_form_column(end, is_association_row=is_linked_end(domain_class, end))
             many = column["type"] == "list"
             if end.name in changed or (many and not column["required"]):
                 continue  # A list left out stays as it is
@@ -1631,7 +1630,7 @@ class GuiSerializationMixin:
                 "list": routes.get("list", {}).get("path"),
                 # The path up to the related record's own key
                 "remove": routes["list"]["path"] if "remove" in routes else None,
-                "end": back.name if back.is_navigable or back in required_hidden_ends(self.model) else None,
+                "end": back.name if back.is_navigable or end_key(back) in self._demanded_ends else None,
                 # The open record has at most one of them: a table offers no second one
                 "single": end.multiplicity.max == 1 or None,
                 "key": key,

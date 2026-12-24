@@ -229,6 +229,19 @@ def test_axios_interceptor_leaves_responses_alone(tmp_path):
     assert collect_api_call_issues(root) == []
 
 
+def test_an_interceptor_of_errors_alone_does_not_stop_the_check(tmp_path):
+    """The generated app has one (apiStatus.ts): with it, no response was checked any more."""
+    root = _workspace(tmp_path, (
+        "axios.interceptors.response.use(undefined, (error) => Promise.reject(error));\n"
+        "export async function load(customerId) {\n"
+        "  const response = await axios.get(`${API}/customer/${customerId}/orders/`);\n"
+        "  return response.data.map((order) => order.reference);\n"
+        "}\n"))
+
+    [issue] = collect_api_call_issues(root)
+    assert "returns an object" in issue and "as an array (.map())" in issue
+
+
 def test_the_write_that_makes_the_mistake_is_told_at_once(tmp_path):
     root = _workspace(tmp_path, "export const ready = true;\n")
     page = HEADER + (

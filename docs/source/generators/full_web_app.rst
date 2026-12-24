@@ -197,9 +197,12 @@ How It Works
    - ``.gitignore``, and a ``.dockerignore`` beside each Dockerfile: the local database,
      ``node_modules``, virtual environments and ``.env`` files stay out of git and, except the
      frontend's ``.env`` files, which its build reads, out of the images
-   - ``README.md``: how to run the app with Docker Compose or without it
+   - ``start.py``: installs, starts and opens the app with one command
+   - ``README.md``: how to run the app with that command, with Docker Compose or by hand
 
-4. **Deploy**: Use Docker Compose to build and run your app locally or in the cloud.
+4. **Run it**: ``python3 start.py`` in that folder; see `Running Your App`_.
+
+5. **Deploy**: Use Docker Compose to build and run your app locally or in the cloud.
 
 
 Generated Output Structure
@@ -242,6 +245,7 @@ Generated Output Structure
    │       └── Dockerfile
    ├── .gitignore
    ├── docker-compose.yml       # Container orchestration
+   ├── start.py                 # Installs, starts and opens the app
    └── README.md                # How to run the app
 
 
@@ -343,9 +347,10 @@ The generated web app includes comprehensive error handling:
    * - Server Error
      - 500
      - Says that something went wrong on the server, keeps modal open; the answer is in the browser's console
-   * - Network Error
+   * - No answer
      - N/A
-     - Says that the server cannot be reached
+     - Says that the app's API does not answer, keeps modal open with what was entered. A notice above
+       the page offers to try again, and the page loads by itself once the API answers
 
 Both **TableComponent** (for CRUD forms) and **MethodButton** (for method execution) display 
 errors inline and keep modals open so users can fix and retry.
@@ -380,6 +385,32 @@ See :doc:`backend` for complete endpoint documentation.
 Running Your App
 ----------------
 
+With one command
+^^^^^^^^^^^^^^^^
+
+With Python 3.11 or later and Node.js 22 or later, in the folder of the app:
+
+.. code-block:: bash
+
+   python3 start.py
+
+On Windows, run ``python start.py`` or double-click ``start.py``.
+
+It installs the backend's packages in ``backend/.venv`` and the frontend's in ``frontend/node_modules``, both at the
+same time, starts the backend on port 8000 and the frontend on port 3000, waits until both answer, opens the app in
+the browser and prints its address, with the one for a phone in the same network. Ctrl+C stops both. A later start
+installs again only what changed: the packages of the backend when ``requirements.txt`` did, those of the frontend
+when ``package.json`` or ``package-lock.json`` did. What both write while they run is in ``logs/``.
+
+When Python or Node.js is missing or too old, a port is in use or an installation fails, it says what to do and leaves
+nothing running. If ``python3`` is too old and a newer one, such as ``python3.12``, is on the ``PATH``, it uses that one.
+
+It does not start the agents of an app: each needs the BESSER Agentic Framework, and often an API key in its
+``config.yaml``. Start them as described under `Without Docker`_, or use Docker Compose, which starts everything.
+
+``start.py`` is the same for every app. A deploy from the editor to a repository that has a ``start.py`` of its own
+leaves that file as it is.
+
 With Docker Compose
 ^^^^^^^^^^^^^^^^^^^
 
@@ -405,8 +436,19 @@ Without Docker
 .. code-block:: bash
 
    cd backend
+   python3 -m venv .venv
+   source .venv/bin/activate
    pip install -r requirements.txt
    python main_api.py
+
+On Windows:
+
+.. code-block:: bat
+
+   cd backend
+   py -m venv .venv
+   .venv\Scripts\python -m pip install -r requirements.txt
+   .venv\Scripts\python main_api.py
 
 It listens on the network, on port 8000. ``uvicorn main_api:app --reload`` answers this computer only.
 

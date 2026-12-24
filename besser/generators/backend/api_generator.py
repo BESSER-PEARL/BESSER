@@ -54,7 +54,9 @@ from besser.generators.python_names import (
 from besser.generators.sql_alchemy.sql_alchemy_generator import orm_attribute_names
 from besser.generators.structural_utils import (
     create_schema_accepts_end,
+    end_key,
     get_deferred_fk_associations,
+    get_demanded_ends,
     get_foreign_keys,
     get_pk_py_types,
     key_attribute,
@@ -391,6 +393,8 @@ def generate_modular_api(
         *class_names, *(end["name"] for info in assoc_classes.values() for end in info["ends"])))
     env.filters['model_name'] = lambda name: renamed.get(name, name)
     env.filters['router_module'] = modules.__getitem__
+    demanded_ends = get_demanded_ends(model)
+    env.tests['demanded'] = lambda end: end_key(end) in demanded_ends
     env.filters['orm'] = lambda name: orm_names.get(name, name)
     env.globals['cross_router_calls'] = (
         lambda method_code, current_class_name: [

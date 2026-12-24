@@ -4,6 +4,7 @@ import { API_BASE_URL } from "../../api/generated/client";
 import { createPortal } from "react-dom";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import { useTableContext } from "../../contexts/TableContext";
+import { unansweredSave } from "../runtime/apiStatus";
 import { notifyDataChanged, useDataVersion } from "../runtime/dataVersion";
 import { applyFilter, parseFilterExpression } from "../runtime/bindingData";
 import { errorText } from "../runtime/errorText";
@@ -11,7 +12,7 @@ import { coerceLookupTarget, fetchLookupOptions, lookupOptionLabel, lookupOption
 import { type FieldFormat, FieldValue } from "../runtime/FieldValue";
 import { formatValue, humanize } from "../runtime/humanize";
 import { nameRecords, recordDetails, recordName, type ShownValue } from "../runtime/recordName";
-import { recordPath, recordQuery } from "../runtime/recordPath";
+import { recordPath, recordQuery, savedRecord } from "../runtime/recordPath";
 import { SearchSelect } from "../runtime/SearchSelect";
 import { LongText } from "../runtime/LongText";
 import { SideScroll } from "../runtime/SideScroll";
@@ -44,6 +45,8 @@ interface TableColumn {
   entity?: string;
   options?: string[];
   required?: boolean;
+  // A mandatory link that can wait: it closes a circle of mandatory links, so one of the records has to come first
+  deferred?: boolean;
   lookupField?: string;
   lookupType?: string;
   targetField?: string;
@@ -74,6 +77,8 @@ interface TableOptions {
   columns?: Array<{ field: string; label?: string; type?: string; column_type?: string; path?: string } | string>;
   formColumns?: Array<{ field: string; label?: string; type?: string; column_type?: string; path?: string; lookup_field?: string; lookupField?: string } | string>;
   form_columns?: Array<{ field: string; label?: string; type?: string; column_type?: string; path?: string; lookup_field?: string; lookupField?: string } | string>;
+  // Mandatory links the form does not offer: a record gets them when one of the other class is added that names it.
+  linksToAdd?: Array<{ field: string; entity: string }>;
   // The attribute the rows are first sorted by
   sortField?: string;
   sortDirection?: "asc" | "desc";
@@ -291,6 +296,7 @@ export const TableComponent: React.FC<Props> = ({
     columns: options?.columns ?? EMPTY_COLUMNS,
     formColumns: (options as any)?.formColumns ?? (options as any)?.form_columns ?? EMPTY_COLUMNS,
     form_columns: (options as any)?.formColumns ?? (options as any)?.form_columns ?? EMPTY_COLUMNS,
+    linksToAdd: options?.linksToAdd ?? EMPTY_COLUMNS,
     actionButtons: (options as any)?.actionButtons ?? (options as any)?.["action-buttons"] ?? false,
     searchable: options?.searchable ?? true,
     canCreate: (options?.canCreate ?? true) && !(relation?.single && tableData.length > 0) && !relation?.loading,
@@ -338,6 +344,7 @@ export const TableComponent: React.FC<Props> = ({
           entity: col.entity,
           options: col.options,
           required: col.required ?? false,
+          deferred: Boolean((col as any).deferred),
           defaultValue: (col as any).defaultValue ?? (col as any).default_value,
           lookupField: col.column_type === "lookup" ? lookupField : undefined,
           lookupType: (col as any).lookup_type,
@@ -483,7 +490,14 @@ export const TableComponent: React.FC<Props> = ({
   // Message of the last failed row action (e.g. a delete the backend refused)
   const [rowActionError, setRowActionError] = useState<string>("");
   const rowActionErrorRef = useRef<HTMLDivElement>(null);
-  const [lookupOptions, setLookupOptions] = useState<Record<string, any[]>>({});
+  // The last save, until its message is closed. `loaded`: the rows were loaded again since, so its record is among them
+  // unless something hides it.
+  const [saved, setSaved] = useState<{ text: string; rowKey?: string; loaded?: boolean } | null>(null);
+  const savedRef = useRef<HTMLDivElement>(null);
+  // The key of the saved record until the table has turned to its page
+  const turnToRef = useRef<string | undefined>(undefined);
+  // The records a link can point to, per class; null when they could not be loaded
+  const [lookupOptions, setLookupOptions] = useState<Record<string, any[] | null>>({});
   const [validationError, setValidationError] = useState<string>("");
   // Ids of the dialog's controls the last submit found missing or out of range
   const [invalidFields, setInvalidFields] = useState<string[]>([]);
@@ -560,6 +574,54 @@ export const TableComponent: React.FC<Props> = ({
     setCurrentPage(1);
   }, [pageSize, filteredRows.length]);
 
+  useEffect(() => {
+    setSaved((last) => (last && !last.loaded ? { ...last, loaded: true } : last));
+  }, [tableData]);
+
+  // Turn to the page of the saved record. It comes with the reloaded rows, so this has to follow the effect above that
+  // goes back to the first page; when a filter hides it, it comes when the filter is cleared.
+  useEffect(() => {
+    if (turnToRef.current === undefined) return;
+    const place = sortedAndFilteredRows.findIndex((row) => getRowKey(row, rowIdentity) === turnToRef.current);
+    if (place < 0) return;
+    turnToRef.current = undefined;
+    setCurrentPage(Math.floor(place / pageSize) + 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sortedAndFilteredRows]);
+
+  const closeSaved = () => {
+    turnToRef.current = undefined;
+    setSaved(null);
+  };
+
+  // Why the saved record is not among the rows, "" when it is
+  const savedIsHidden = (): string => {
+    const isSaved = (row: any) => getRowKey(row, rowIdentity) === saved?.rowKey;
+    if (!saved?.loaded || saved.rowKey === undefined || filteredRows.some(isSaved)) return "";
+    if (!normalizedRows.some(isSaved)) return "This table does not show it.";
+    return searchText ? "The search hides it." : "The filters hide it.";
+  };
+
+  // Whether the form insists on a value. A link that can wait can be left out of a new record; a record that has it
+  // keeps one, as the API demands.
+  const isAsked = (col: TableColumn): boolean => {
+    if (col.required || !col.deferred || modalMode !== 'edit' || !editRowData) return Boolean(col.required);
+    const linked = col.type === 'list' ? editRowData[col.relationshipKey || col.field] : editRowData[`${col.path || col.field}_id`];
+    return Array.isArray(linked) ? linked.length > 0 : linked !== undefined && linked !== null;
+  };
+
+  const canWait = (col: TableColumn): boolean => Boolean(col.deferred) && !isAsked(col);
+
+  // What to say of a link there is nothing to choose for, "" when there is
+  const noOptionsText = (col: TableColumn): string => {
+    const loaded = lookupOptions[(col.entity || "").toLowerCase()];
+    const entity = humanize(col.entity || "").toLowerCase();
+    if (loaded === undefined) return "Loading...";
+    if (loaded === null) return `Could not load the choices for ${entity}.`;
+    if (loaded.length > 0) return "";
+    return `No ${entity} yet.${isAsked(col) ? " Add one first." : ""}`;
+  };
+
   const hasUnsavedChanges = () => JSON.stringify([formValues, linkAttrValues]) !== openedValuesRef.current;
 
   const closeAfterAsking = () => {
@@ -610,10 +672,29 @@ export const TableComponent: React.FC<Props> = ({
     return { "aria-required": required || undefined, "aria-invalid": invalidFields.includes(controlId) || undefined };
   };
 
+  // Fetch lookup options for lookup columns
+  const loadLookupOptions = async () => {
+    const options: Record<string, any[] | null> = {};
+
+    for (const col of formColumns) {
+      if (col.columnType === 'lookup' && col.entity) {
+        const endpoint = col.entity.toLowerCase();
+        try {
+          options[endpoint] = await fetchLookupOptions(col.entity);
+        } catch (err) {
+          console.error(`Error fetching ${endpoint} options:`, err);
+          options[endpoint] = null;
+        }
+      }
+    }
+    setLookupOptions(options);
+  };
+
   // Reset form values when modal opens, before it is painted: it must not show the last record's values
   useLayoutEffect(() => {
     if (showModal) {
       setValidationError("");
+      closeSaved();
       setInvalidFields([]);
       setLookupFilters({});
       const initialValues: Record<string, any> = {};
@@ -704,27 +785,17 @@ export const TableComponent: React.FC<Props> = ({
       setLinkAttrValues(initialLinkValues);
       openedValuesRef.current = JSON.stringify([initialValues, initialLinkValues]);
 
-      // Fetch lookup options for lookup columns
-      const loadLookupOptions = async () => {
-        const options: Record<string, any[]> = {};
-
-        for (const col of formColumns) {
-          if (col.columnType === 'lookup' && col.entity) {
-            const endpoint = col.entity.toLowerCase();
-            try {
-              options[endpoint] = await fetchLookupOptions(col.entity);
-            } catch (err) {
-              console.error(`Error fetching ${endpoint} options:`, err);
-              options[endpoint] = [];
-            }
-          }
-        }
-        setLookupOptions(options);
-      };
-
       loadLookupOptions();
     }
-  }, [showModal, formColumns, modalMode, editRowData]);
+    // Not when the columns change: they can follow the rows, and rows loaded while the form is open would empty it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showModal, modalMode, editRowData]);
+
+  // The choices an open form could not load come once the API is back, and what was entered stays
+  useEffect(() => {
+    if (showModal && Object.values(lookupOptions).includes(null)) loadLookupOptions();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dataVersion]);
 
   const totalPages = resolvedOptions.showPagination
     ? Math.max(1, Math.ceil(sortedAndFilteredRows.length / pageSize))
@@ -795,6 +866,9 @@ export const TableComponent: React.FC<Props> = ({
     return recordPath(row, rowKeyFields) ?? encodeURIComponent(String(Object.values(row)[0]));
   };
 
+  // What the dialog calls the fields of a request, for a message about one of them
+  const formLabels = Object.fromEntries(formColumns.map((col) => [col.path ?? col.field, col.label]));
+
   // One save at a time: the ref also stops a second submit that comes before the button is disabled.
   const submitOnce = (save: () => Promise<void>) => async (event: React.FormEvent) => {
     event.preventDefault();
@@ -848,8 +922,31 @@ export const TableComponent: React.FC<Props> = ({
     return names;
   };
 
+  // The mandatory links the record of the form is saved without. One the form does not offer is known to miss on a new
+  // record, and on a saved one whose row carries it.
+  const linksLeft = (): string[] => {
+    const left = formColumns.filter((col) => col.deferred && !unknownRelationshipFields.includes(col.field)
+      && [formValues[col.field] ?? ""].flat().every((value) => value === ""));
+    const elsewhere = resolvedOptions.linksToAdd.filter(({ field }) => !editRowData || editRowData[field]?.length === 0);
+    return Array.from(new Set([...left, ...elsewhere].map(({ entity = "" }) => humanize(entity).toLowerCase())));
+  };
+
+  // After a save: say so, and find the record among the rows. `body` is the API's answer.
+  const showSaved = (body: any, values: Record<string, any>) => {
+    const answer = savedRecord(body, dataBinding?.entity);
+    const record = answer && typeof answer === "object" ? answer : { ...editRowData, ...values };
+    const name = recordName(shownValues(record));
+    const missing = linksLeft();
+    const text = `${entityLabel || "Record"}${name ? ` "${name}"` : ""} saved.`;
+    const rowKey = getRowKey(editRowData ?? record, rowIdentity);  // An update does not change the key
+    turnToRef.current = rowKey;
+    setRowActionError("");
+    setSaved({ text: missing.length > 0 ? `${text} Still to add: ${missing.join(", ")}.` : text, rowKey });
+  };
+
   const deleteRow = async (row: any) => {
     setRowActionError(""); // so that the same refusal a second time is a new message, shown again
+    closeSaved();
     const endpoint = getEndpoint();
     const rowId = getRowId(row);
     const url = endpoint.replace(/\/$/, "");
@@ -871,6 +968,25 @@ export const TableComponent: React.FC<Props> = ({
   useEffect(() => {
     if (rowActionError) rowActionErrorRef.current?.scrollIntoView({ block: "nearest" });
   }, [rowActionError]);
+  useEffect(() => {
+    if (saved) savedRef.current?.scrollIntoView({ block: "nearest" });
+  }, [saved]);
+
+  const messageStyle = (surface: string, color: string, border: string): CSSProperties => ({
+    margin: "8px 0",
+    scrollMarginBlock: "25vh", // clear of a bar of the design that stays at the top or bottom of the screen
+    padding: "8px 12px",
+    background: surface,
+    color,
+    border: `1px solid ${border}`,
+    borderRadius: "4px",
+    fontSize: "13px",
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: "12px",
+    overflowWrap: "anywhere",
+  });
 
   // The page a click on a row opens, if any
   const rowTarget = (row: any): string | undefined => {
@@ -921,26 +1037,30 @@ export const TableComponent: React.FC<Props> = ({
         <div
           ref={rowActionErrorRef}
           role="alert"
-          style={{
-            margin: "8px 0",
-            scrollMarginBlock: "25vh", // clear of a bar of the design that stays at the top or bottom of the screen
-            padding: "8px 12px",
-            background: "var(--bsr-danger-surface, #fee2e2)",
-            color: "var(--bsr-danger, #991b1b)",
-            border: "1px solid var(--bsr-border, #fecaca)",
-            borderRadius: "4px",
-            fontSize: "13px",
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            gap: "12px",
-          }}
+          style={messageStyle("var(--bsr-danger-surface, #fee2e2)", "var(--bsr-danger, #991b1b)", "var(--bsr-border, #fecaca)")}
         >
           <span>{rowActionError}</span>
           <button
             type="button"
             onClick={() => setRowActionError("")}
             style={{ background: "none", border: "none", color: "var(--bsr-danger, #991b1b)", cursor: "pointer", fontSize: "16px" }}
+            title="Dismiss"
+          >
+            ×
+          </button>
+        </div>
+      )}
+      {saved && (
+        <div
+          ref={savedRef}
+          role="status"
+          style={messageStyle("var(--bsr-ok-surface, #dcfce7)", "var(--bsr-ok, #166534)", "var(--bsr-border, #bbf7d0)")}
+        >
+          <span>{[saved.text, savedIsHidden()].filter(Boolean).join(" ")}</span>
+          <button
+            type="button"
+            onClick={closeSaved}
+            style={{ background: "none", border: "none", color: "var(--bsr-ok, #166534)", cursor: "pointer", fontSize: "16px" }}
             title="Dismiss"
           >
             ×
@@ -1099,7 +1219,7 @@ export const TableComponent: React.FC<Props> = ({
                         rangeIds.push(`modal-input-${col.field}`);
                       }
                     }
-                    if (col.required) {
+                    if (isAsked(col)) {
                       const value = formValues[col.field];
                       const noneSelected = col.columnType === 'lookup' && col.type === 'list'
                         && (!value || (Array.isArray(value) && value.length === 0));
@@ -1228,9 +1348,11 @@ export const TableComponent: React.FC<Props> = ({
                   if (modalMode === 'add') {
                     const url = endpoint.startsWith("/") ? backendBase + endpoint : endpoint;
                     try {
-                      const saved = await axios.post(url, processedValues);
-                      await relation?.linkAdded(saved.data).catch((err) => {
+                      const response = await axios.post(url, processedValues);
+                      showSaved(response.data, processedValues);
+                      await relation?.linkAdded(response.data).catch((err) => {
                         console.error("Error linking data:", err);
+                        closeSaved();
                         // Saving again would add it twice
                         setRowActionError(`It was saved, but not added to this list. ${errorText(err)}`);
                       });
@@ -1238,7 +1360,7 @@ export const TableComponent: React.FC<Props> = ({
                       setShowModal(false);
                     } catch (err) {
                       console.error("Error saving data:", err);
-                      setValidationError(errorText(err, Object.fromEntries(formColumns.map((col) => [col.path ?? col.field, col.label]))));
+                      setValidationError((await unansweredSave(err)) ?? errorText(err, formLabels));
                       return; // Keep modal open on error
                     }
                   } else if (modalMode === 'edit') {
@@ -1246,12 +1368,13 @@ export const TableComponent: React.FC<Props> = ({
                     const url = endpoint.replace(/\/$/, "");
                     const fullUrl = `${url.startsWith("/") ? backendBase : ""}${url}/${rowId}/${recordQuery(editRowData, rowTypeField)}`;
                     try {
-                      await axios.put(fullUrl, processedValues);
+                      const response = await axios.put(fullUrl, processedValues);
+                      showSaved(response.data, processedValues);
                       notifyDataChanged();
                       setShowModal(false);
                     } catch (err) {
                       console.error("Error updating data:", err);
-                      setValidationError(errorText(err, Object.fromEntries(formColumns.map((col) => [col.path ?? col.field, col.label]))));
+                      setValidationError((await unansweredSave(err)) ?? errorText(err, formLabels));
                       return; // Keep modal open on error
                     }
                   }
@@ -1335,9 +1458,9 @@ export const TableComponent: React.FC<Props> = ({
                         >
                           <label id={`modal-label-${col.field}`} style={{ fontWeight: 500, color: "var(--ds-text, var(--bsr-text, #334155))" }}>
                             {col.label}
-                            {col.required && <span style={{ color: "var(--bsr-danger, #dc2626)", marginLeft: "4px" }}>*</span>}
+                            {isAsked(col) && <span style={{ color: "var(--bsr-danger, #dc2626)", marginLeft: "4px" }}>*</span>}
                             <span style={{ fontSize: minimumFontSize("11px"), color: "var(--ds-muted, var(--bsr-muted, #64748b))", marginLeft: "6px" }}>
-                              ({selectedValues.length} selected)
+                              ({selectedValues.length} selected{canWait(col) ? ", can be added later" : ""})
                             </span>
                           </label>
                           {options.length > 6 && (
@@ -1367,7 +1490,7 @@ export const TableComponent: React.FC<Props> = ({
                           }}>
                             {options.length === 0 ? (
                               <div style={{ padding: "8px", color: "var(--ds-muted, var(--bsr-muted, #64748b))", fontSize: minimumFontSize("14px") }}>
-                                No options available
+                                {noOptionsText(col)}
                               </div>
                             ) : visibleOptions.length === 0 ? (
                               <div style={{ padding: "8px", color: "var(--ds-muted, var(--bsr-muted, #64748b))", fontSize: "14px" }}>
@@ -1541,11 +1664,17 @@ export const TableComponent: React.FC<Props> = ({
                       <div key={col.field} style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                         <label htmlFor={`modal-input-${col.field}`} style={{ fontWeight: 500, color: "var(--ds-text, var(--bsr-text, #334155))" }}>
                           {col.label}
-                          {col.required && <span style={{ color: "var(--bsr-danger, #dc2626)", marginLeft: "4px" }}>*</span>}
+                          {isAsked(col) && <span style={{ color: "var(--bsr-danger, #dc2626)", marginLeft: "4px" }}>*</span>}
+                          {canWait(col) && (
+                            <span style={{ fontSize: minimumFontSize("11px"), color: "var(--ds-muted, var(--bsr-muted, #64748b))", marginLeft: "6px" }}>
+                              (can be added later)
+                            </span>
+                          )}
                         </label>
                         <SearchSelect
                           id={`modal-input-${col.field}`}
-                          {...controlState(`modal-input-${col.field}`, col.required)}
+                          {...controlState(`modal-input-${col.field}`, isAsked(col))}
+                          aria-describedby={noOptionsText(col) ? `modal-input-${col.field}-none` : undefined}
                           value={String(formValues[col.field] ?? "")}
                           onChange={value => setFormValues(fv => ({ ...fv, [col.field]: value }))}
                           options={options.map((option: any) => (
@@ -1560,6 +1689,11 @@ export const TableComponent: React.FC<Props> = ({
                             backgroundColor: "var(--ds-background, var(--bsr-raised, #f8fafc))",
                           }}
                         />
+                        {noOptionsText(col) && (
+                          <span id={`modal-input-${col.field}-none`} style={{ fontSize: minimumFontSize("12px"), color: "var(--ds-muted, var(--bsr-muted, #64748b))" }}>
+                            {noOptionsText(col)}
+                          </span>
+                        )}
                       </div>
                     );
                   }
@@ -1832,12 +1966,14 @@ export const TableComponent: React.FC<Props> = ({
               {visibleRows.map((row, rowIndex) => {
                 const rowKey = getRowKey(row, rowIdentity);
                 const isSelected = row === selectedRow || (rowKey !== undefined && rowKey === selectedRowKey);
+                const isSaved = rowKey !== undefined && rowKey === saved?.rowKey;
 
                 return (
                 <tr
                   key={`${id}-row-${rowKey ?? rowIndex}`}
                   className={resolvedOptions.stripedRows ? "table-row table-row-striped" : "table-row"}
                   aria-selected={isSelected}
+                  data-saved={isSaved || undefined}
                   tabIndex={0}
                   onKeyDown={(event) => {
                     if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {

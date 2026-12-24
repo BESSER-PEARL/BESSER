@@ -12,6 +12,8 @@ export interface FormBlockField {
   target?: string;
   // Left empty, the attribute has no value
   nullable?: boolean;
+  // A mandatory link a new record can be saved without: what to call the record it leads to
+  later?: string;
 }
 
 // A value the form does not show, sent back unchanged when it updates the record

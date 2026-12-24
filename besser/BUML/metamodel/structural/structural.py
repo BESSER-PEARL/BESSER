@@ -2997,14 +2997,15 @@ class DomainModel(Model):
 
         Example: ``Booking`` requires a ``Guest`` and ``Guest`` requires a
         ``Booking``, through two DIFFERENT associations — so no per-association
-        check sees it, and the generated API cannot create either class. A
+        check sees it: one of the first two has to be saved without its link. A
         many-to-many with ``1..*`` on both ends and a self-association with a
         mandatory end are the same defect.
 
         A WARNING, not an error: such a model is legal UML, so the
-        general metamodel validator must not reject it. It is fatal only when
-        the model is about to be turned into a CRUD API, which is where the
-        Spec-Driven Agent promotes this to a blocker.
+        general metamodel validator must not reject it, and the generated
+        backend lets one link of the cycle wait
+        (``generators/structural_utils.get_deferred_ends``). The Spec-Driven
+        Agent promotes this to a blocker.
         """
         needs = self._mandatory_dependencies(hierarchy)
         reported: set[frozenset] = set()
@@ -3026,9 +3027,10 @@ class DomainModel(Model):
                             + " -> ".join(cycle + [nxt])
                             + ". Each class requires an instance of the next "
                             "before it can be created, so none of them can be "
-                            "created first: the generated API refuses to create "
-                            "them, or creates one without its required link "
-                            "where the cycle holds a one-to-one. Relax one of the "
+                            "created first with every link it requires. The generated "
+                            "backend and web app save one without a link of the cycle, "
+                            "to be added later; other generated code may refuse them. "
+                            "To avoid it, relax one of the "
                             "association ends in the cycle to an optional "
                             "multiplicity (0..1 or 0..*).",
                             *(self.get_class_by_name(name) for name in cycle),

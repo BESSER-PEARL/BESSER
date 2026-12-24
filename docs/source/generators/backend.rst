@@ -80,6 +80,8 @@ Install the dependencies in the application's own environment, then start it fro
 .. code-block:: console
 
     cd output_backend
+    python3 -m venv .venv
+    source .venv/bin/activate
     pip install -r requirements.txt
     python main_api.py
 
@@ -180,8 +182,7 @@ the tests of the API it generates, regenerated with the model like every other f
      (see :ref:`backend-sample-objects`).
 
 A class no valid payload can be derived for gets a skipped test whose reason says why, never a failing one:
-an abstract class (its subclasses' tests create it), an association class, a cycle of required association
-ends (``Node -> Node`` when every node needs a parent), a constraint no generated value satisfies. The
+an abstract class (its subclasses' tests create it), an association class, a constraint no generated value satisfies. The
 tests need ``pytest``, ``fastapi`` and ``httpx``; run them with ``python -m pytest`` from the backend folder or
 any folder above it. ``web_app`` takes the same option for the backend it writes in ``backend/``.
 
@@ -522,10 +523,9 @@ How the model shapes these endpoints:
   abstract class declares the identifier, creating a record with one that
   another subclass already uses answers 409.
 * The request body of a class has the ends it can **navigate**, and also an end
-  it cannot navigate when every record must have one and the class holds the
-  foreign key: no record could be created without it. An optional end that is
-  not navigable stays out of the body, and so does the end whose key is left
-  nullable because two classes require each other.
+  it cannot navigate when every record must have one and the API asks for it: no
+  record could be created without it. An optional end that is not navigable
+  stays out of the body, and so does one that can wait (see below).
 * A class **below one with its own identifier** (``Manager`` below ``Employee``
   with ``badge``, below ``Person``) is addressed by ``id``, while a link it
   inherits refers to the ``badge``: ``/manager/2/tasks/`` answers tasks whose
@@ -605,6 +605,15 @@ How the model shapes these endpoints:
   The many end of a one-to-many is not, whatever its lower bound, since each of its records names this one: an
   order is created without lines, then its lines are added, and deleting the last line is refused unless the
   whole order goes. Of a one-to-one required on both ends, only the side that holds the key requires the other.
+
+  .. _links-that-can-wait:
+
+  When required links close a circle, no first record could have them all: two ends of a many-to-many with
+  ``1..*``, three classes that each require the next, a class that requires another object of its own. One link
+  of each circle can then wait: ``POST`` accepts a record without it, and ``PUT`` sets it once both records
+  exist. After that it cannot be emptied again, only changed. The link is the same in every generation: the
+  many end of a one-to-many if the circle has one, else an end of a many-to-many, else a foreign key (whose
+  column is nullable), and the last by name of several alike. A required link outside a circle never waits.
 * A ``DELETE`` that would leave another record without a link it requires is
   refused with ``409`` and a message naming that record, including when the
   record is required by a part that would be deleted with its whole.

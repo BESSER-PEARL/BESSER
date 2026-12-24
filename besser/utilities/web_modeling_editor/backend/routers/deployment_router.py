@@ -158,8 +158,9 @@ async def deploy_app(input_data: DiagramInput, request: Request, settings: Setti
             if not os.path.exists(project_dir) or not os.listdir(project_dir):
                 raise ValueError("Django project generation failed: Output directory is empty")
 
-            await asyncio.to_thread(run_docker_compose, directory=project_dir, project_name=project_name)
-            return {"status": "deployed", "project_name": project_name}
+            password = await asyncio.to_thread(run_docker_compose, directory=project_dir, project_name=project_name)
+            return {"status": "deployed", "project_name": project_name,
+                    "admin_username": "admin", "admin_password": password}
 
         else:
             raise ValueError("Deployment only possible for Django projects")

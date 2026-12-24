@@ -54,6 +54,9 @@ see :ref:`backend-response-shapes`. The frontend is the same either way.
 ``WebAppGenerator(..., tests=True)`` (off by default) also writes the backend's API tests in
 ``backend/tests/``: see :ref:`backend-api-tests`.
 
+The generator refuses a model whose name holds a slash (``Orders/Invoices``), since the SQLite database file of the app is
+named after the model.
+
 
 Multi-Diagram Projects
 ----------------------

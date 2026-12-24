@@ -4,16 +4,52 @@ import os
 
 from jinja2 import Environment
 
-from besser.BUML.metamodel.structural import Class, DomainModel, Property
+from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Property
 from besser.generators import GeneratorInterface
 from besser.generators.association_classes import (
     class_links, linked_rows, method_name, unused_name, with_association_class_links,
 )
-from besser.generators.generator_interface import require_valid_identifiers
+from besser.generators.generator_interface import InvalidIdentifierError, require_valid_identifiers
+from besser.generators.python_classes.python_classes_generator import with_usable_members
 from besser.utilities import sort_by_timestamp
 from besser.utilities.generation_trace import trace_source, traced_environment
 
 logger = logging.getLogger(__name__)
+
+#: What the Java language specification (3.9 and 3.10) reserves. Words with a meaning in some places only
+#: (``record``, ``var``) are field names like any other.
+_RESERVED_WORDS = frozenset("""
+    abstract assert boolean break byte case catch char class const continue default do double else enum extends final
+    finally float for goto if implements import instanceof int interface long native new package private protected
+    public return short static strictfp super switch synchronized this throw throws transient try void volatile while
+    _ true false null
+""".split())
+
+
+def _is_reserved_word(name: str) -> bool:
+    return name in _RESERVED_WORDS
+
+
+def _require_usable_getters(model: DomainModel) -> None:
+    """Refuse a member whose getter would be ``getClass()``, which every Java object has and none can replace.
+
+    Raises:
+        InvalidIdentifierError: With every such member and what to rename, one per line.
+    """
+    problems = [f"Attribute '{attribute.name}' of '{cls.name}' cannot be used in Java. "
+                "Rename it, for example 'category'."
+                for cls in sorted(model.get_classes(), key=lambda cls: cls.name)
+                for attribute in sort_by_timestamp(cls.attributes) if attribute.name in ("class", "Class")]
+    # An association class has a getter for both ends, navigable or not: getLinked_class() for ``class``.
+    linked = {cls.association for cls in model.get_classes() if isinstance(cls, AssociationClass)}
+    problems += [f"Association end '{end.name}' of '{association.name}' cannot be used in Java. "
+                 "Rename it, for example 'linked_class'."
+                 for association in sorted(model.associations, key=lambda association: association.name)
+                 for end in sort_by_timestamp(association.ends)
+                 if (end.name in ("class", "Class") and end.is_navigable)
+                 or (end.name == "Class" and association in linked)]
+    if problems:
+        raise InvalidIdentifierError("\n".join(problems))
 
 
 @lru_cache(maxsize=1)
@@ -24,6 +60,7 @@ def _template_environment() -> Environment:
     env = traced_environment(templates_path, trim_blocks=True, lstrip_blocks=True, extensions=['jinja2.ext.do'])
     env.globals.update(sort_by_timestamp=sort_by_timestamp, class_links=class_links, linked_rows=linked_rows,
                        method_name=method_name, unused_name=unused_name)
+    env.tests["reserved_word"] = _is_reserved_word
     return env
 
 
@@ -59,6 +96,10 @@ class JavaGenerator(GeneratorInterface):
 
     def generate(self):
         require_valid_identifiers(self.model)
+        _require_usable_getters(self.model)
+        # An end ``class`` that is left has no getter of that name, and gets its own from association_classes.py.
+        model, model_names = with_usable_members(
+            self.model, lambda name: _is_reserved_word(name) and name != "class")
         env = _template_environment()
         package_name = self.package_name
 
@@ -70,13 +111,14 @@ class JavaGenerator(GeneratorInterface):
             logger.info("Code generated in the location: %s", self.build_generation_path(file_name=file_name))
 
         processed_associations = []
-        for class_obj in with_association_class_links(self.model).classes_sorted_by_inheritance():
+        for class_obj in with_association_class_links(model).classes_sorted_by_inheritance():
             file_name = class_obj.name + ".java"
             template = env.get_template('java_template.py.j2')
             generated_code = template.render(class_obj=class_obj,
                                              members=_constructor_members([class_obj]),
                                              parent_members=_constructor_members(_parents(class_obj)),
                                              processed_associations=processed_associations,
+                                             model_names=model_names,
                                              package_name=package_name)
             self._write_traced(file_name, generated_code, trace_source(class_obj, "java_template.py.j2#file"))
             logger.info("Code generated in the location: %s", self.build_generation_path(file_name=file_name))

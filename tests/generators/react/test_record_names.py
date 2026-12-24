@@ -92,7 +92,7 @@ def ask(build_app, run_ts, ts_modules, ts_function):
     """What the table of a PurchaseOrder calls each of its rows in the delete question."""
     app = build_app(CLASSES, PAGES, ASSOCIATIONS)
     table = app.file("components", "table", "TableComponent.tsx")
-    assert "window.confirm(`Delete ${describeRow(row)}? This cannot be undone.`)" in table
+    assert ": `Delete ${describeRow(row)}? This cannot be undone.`)" in table
     assert "describe: describeRow," in table  # for a delete button elsewhere on the page
     begin = table.index("  const namingColumns = ")
     shown_values = table[begin:table.index("}));\n", begin) + 5]
@@ -167,4 +167,4 @@ def test_the_form_of_a_table_without_saved_columns_knows_the_types(build_app):
 def test_a_refused_delete_goes_through_the_names(build_app):
     table = build_app(CLASSES, PAGES, ASSOCIATIONS).file("components", "table", "TableComponent.tsx")
 
-    assert "nameRecords(detail, recordNames(row))" in table
+    assert "nameRecords(errorText(err), recordNames(row))" in table

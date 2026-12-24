@@ -110,9 +110,9 @@ def test_the_options_are_opt_in(build_app):
         assert field in options
     # Unset, the table starts unfiltered, keeps its empty-state text and adds no column.
     assert "useState<Record<string, string>>(() => ({ ...(options?.initialFilters ?? {}) }))" in table
-    assert 'resolvedOptions.emptyText || `No data available for ${entityLabel.toLowerCase() || "this table"}.`' in table
+    assert 'resolvedOptions.emptyText || `No ${`${entityLabel.toLowerCase()} records`.trim()} yet.' in table
     assert table.count("resolvedOptions.rowActions.length > 0 &&") == 2
-    assert "if (resolvedOptions.rowLink && navigate && !(event.target as HTMLElement).closest(\"button\"))" in table
+    assert 'if (target && navigate && !(event.target as HTMLElement).closest("button, a, .table-select"))' in table
     # The generated page sets none of them.
     page = app.page("Tasks")
     assert not re.search(r"rowLink|initialFilters|emptyText|rowActions", page)
@@ -125,8 +125,8 @@ def test_a_filter_that_matches_nothing_says_so_and_can_be_cleared(build_app, run
 
     row = flat[flat.index("{filteredRows.length === 0 && ( <tr>"):flat.index("{visibleRows.map(")]
     assert "<td colSpan={columnCount}" in row
-    assert '`No ${entityLabel.toLowerCase() || "row"} matches the filters. `' in row
-    assert "onClick={() => setColumnFilters({})}" in row and "> Clear filters </button>" in row
+    assert '`No ${entityLabel.toLowerCase() || "row"} matches the ${searchText ? "search" : "filters"}. `' in row
+    assert "onClick={clearFilters}" in row and '{searchText ? "Clear search" : "Clear filters"} </button>' in row
     # The line "Showing 0 of 0 rows (filtered from 2)" stays below the table.
     assert "{resolvedOptions.showPagination && normalizedRows.length > 0 && (" in flat
 

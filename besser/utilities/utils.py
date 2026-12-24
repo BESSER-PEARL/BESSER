@@ -57,6 +57,13 @@ def display_order_key(element: _Any) -> tuple:
     return (order is None, order if order is not None else 0)
 
 
+def sort_screens(screens: _Any) -> list:
+    """The screens of a module in page order. Without one (a hand-written or older file), the main page
+    comes first, then the others as they were created."""
+    return sorted(screens or (), key=lambda screen: (
+        *display_order_key(screen), not screen.is_main_page, screen.timestamp, screen.name))
+
+
 def sort_by_timestamp(obj_set: set) -> list:
     """
     Sorts a set of objects by their `timestamp` attribute.

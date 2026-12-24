@@ -88,8 +88,7 @@ def test_an_editor_input_that_draws_its_own_label_gets_no_second_one():
 
     children = _form(_roundtrip(_page(form)))["components"]
 
-    # The export keeps the wrapper's data-gui-component, not its editor type.
-    assert [c.get("tagName") for c in children] == ["div", "button"]
+    assert [c.get("type", c.get("tagName")) for c in children] == ["gui-input-text", "button"]
     assert children[0]["attributes"]["data-gui-component"] == "gui-input-text"
 
 
@@ -118,3 +117,33 @@ def test_a_class_given_to_the_submit_button_after_an_export_wins():
     _form(exported)["components"][-1]["attributes"]["class"] = "btn btn-danger"
 
     assert _parsed_form(exported).custom_attributes["data-submit-class"] == "btn btn-danger"
+
+
+def test_the_content_of_a_form_comes_back_in_its_place():
+    """Everything in a form but its inputs and the submit button was dropped on export."""
+    form = {"type": "gui-form", "tagName": "form", "attributes": {"id": "f3", "data-gui-type": "Form"}, "components": [
+        {"tagName": "h2", "type": "text", "components": [{"type": "textnode", "content": "Your details"}]},
+        {"tagName": "div", "attributes": {"id": "row"}, "components": [
+            {"tagName": "textarea", "attributes": {"id": "in-note", "name": "note", "rows": "6"}},
+            {"tagName": "input", "attributes": {"id": "in-size", "name": "size", "type": "text", "value": "M"}}]},
+        {"tagName": "button", "attributes": {"type": "submit"}, "components": [{"type": "textnode", "content": "Go"}]},
+        {"tagName": "p", "type": "text", "components": [{"type": "textnode", "content": "Thank you"}]},
+    ]}
+
+    children = _form(_roundtrip(_page(form)))["components"]
+
+    assert [c.get("tagName") for c in children] == ["h2", "div", "button", "p"]
+    note, size = children[1]["components"]
+    assert note["attributes"]["data-rows"] == 6 and size["attributes"]["data-default-value"] == "M"
+    again = _parsed_form(_roundtrip(_roundtrip(_page(form))))
+    assert {(i.rows, i.default_value) for i in again.inputFields} == {(6, None), (None, "M")}
+    assert again.submit_label == "Go"
+
+
+def test_text_beside_the_inputs_of_a_form_comes_back():
+    hint = [{"type": "textnode", "content": "Write "}, {"tagName": "b", "components": [
+        {"type": "textnode", "content": "clearly"}]}, {"tagName": "br"}]
+    children = _form(_roundtrip(_page({**SIGNUP, "components": hint + SIGNUP["components"]})))["components"]
+
+    assert children[0] == {"type": "textnode", "content": "Write "}
+    assert _text(children[1]) == "clearly" and children[2] == {"tagName": "br"}

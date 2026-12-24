@@ -4,57 +4,6 @@ Helper functions for component detection and extraction.
 
 from typing import Any, Dict, List, Optional
 
-from .constants import TEXT_TAGS
-
-
-def has_menu_structure(component: Dict[str, Any]) -> bool:
-    """
-    Check if a component has menu-like structure (nav with links/list items).
-
-    Args:
-        component: GrapesJS component dict
-
-    Returns:
-        True if component appears to be a menu
-    """
-    components = component.get("components", []) or []
-    if not components:
-        return False
-
-    has_links = False
-
-    def is_menu_node(node: Dict[str, Any]) -> bool:
-        nonlocal has_links
-        if not isinstance(node, dict):
-            return False
-
-        tag = str(node.get("tagName", "")).lower()
-        comp_type = str(node.get("type", "")).lower()
-        children = node.get("components", []) or []
-
-        # Direct link
-        if tag == "a" or comp_type in {"link", "link-button"}:
-            has_links = True
-            return True
-
-        # List structures
-        if tag in {"ul", "ol", "li"}:
-            if not children:
-                return tag in {"ul", "ol"}
-            return all(is_menu_node(child) for child in children)
-
-        # Containers with children are menu-like only if all descendants are menu nodes
-        if children:
-            if tag in TEXT_TAGS or comp_type == "text":
-                return False
-            return all(is_menu_node(child) for child in children)
-
-        return False
-
-    all_menu = all(is_menu_node(child) for child in components)
-    return has_links and all_menu
-
-
 def extract_menu_items(component: Dict[str, Any]) -> List[Dict[str, Optional[str]]]:
     """
     Extract menu items (labels and links) from a navigation component.
@@ -85,7 +34,8 @@ def extract_menu_items(component: Dict[str, Any]) -> List[Dict[str, Optional[str
             url = attrs.get("href") or attrs.get("data-href")
             target = attrs.get("target") or attrs.get("data-target")
             rel = attrs.get("rel")
-        return {"label": (label or "Menu Item"), "url": url, "target": target, "rel": rel}
+        return {"label": (label or "Menu Item"), "url": url, "target": target, "rel": rel,
+                "navigate_to": attrs.get("data-navigate-to") if isinstance(attrs, dict) else None}
 
     def process_component(comp):
         """Recursively process components to find links."""

@@ -193,6 +193,14 @@ def test_nested_text_nodes_and_encoded_column_labels_are_supported():
     assert json.loads(result["components"][0]["attributes"]["columns"]) == [{"field": "dob", "label": "Your birthday"}]
 
 
+def test_a_text_node_is_rewritten_as_text():
+    """The editor and the app show a text node as it is, so nothing is escaped in it or read as markup."""
+    page = {"components": [{"tagName": "p", "components": [{"type": "textnode", "content": "Fish & <title> "}]}], "css": []}
+    with patch(f"{MODULE}.complexity_text_batch", side_effect=lambda texts, *args, **kwargs: [f"{text} & chips" for text in texts]):
+        result = personalize_gui_text(page)
+    assert result["components"][0]["components"][0]["content"] == "Fish & <title> & chips "
+
+
 def test_skips_code_dynamic_templates_and_data_values_without_an_llm_call():
     page = {"components": [
         {"tagName": "script", "content": "doSomething()"},

@@ -12,15 +12,18 @@ logger = logging.getLogger(__name__)
 from besser.BUML.metamodel.gui import (
     Button,
     ButtonActionType,
+    Form,
     GUIModel,
     Link,
     Menu,
     Module,
     Screen,
+    Text,
     ViewComponent,
     ViewContainer,
     ViewElement,
 )
+from besser.BUML.metamodel.gui.graphical_ui import LOOSE_TEXT_TAG, RecordCollection
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import EditorIds
 from besser.BUML.metamodel.gui.events_actions import (
     Create,
@@ -42,7 +45,7 @@ from .chart_parsers import (
     parse_radial_bar_chart,
     parse_table,
 )
-from .component_helpers import has_data_binding, has_menu_structure
+from .component_helpers import has_data_binding
 from .component_parsers import (
     is_text_element,
     parse_alert,
@@ -68,6 +71,8 @@ from .constants import (
     TRACED_COMPONENT_TYPES,
     TRACED_INPUT_TYPE_PREFIX,
 )
+from .gui_checks import warn_unconnected_components
+from .record_parsers import find_context_end, parse_card_list, parse_record_details
 from .styling import build_style_map, build_stylesheet, resolve_component_styling
 from .utils import (
     clean_method_name,
@@ -75,9 +80,14 @@ from .utils import (
     extract_text_content,
     get_element_by_id,
     html_attributes,
+    loose_text,
+    mixed_content,
+    parse_bool,
     sanitize_name,
+    without_nulls,
 )
 from besser.generators.react.routes import page_route
+from besser.utilities.gui_forms import button_actions, submit_button
 
 def _is_not_a_page_href(href: str) -> bool:
     """Whether an href cannot name a page of the app: a URL with a scheme
@@ -165,6 +175,34 @@ def _holds_only_text(component: Dict[str, Any]) -> bool:
     return bool(text) and not _has_template_placeholder(text)
 
 
+# Elements whose own text the browser does not draw in place
+_WITHOUT_TEXT = {"table", "thead", "tbody", "tfoot", "tr", "row", "ul", "ol", "select", "datalist"}
+# Elements the browser draws in a line, by tag or by the editor's type
+_INLINE = {"a", "abbr", "action-button", "b", "button", "code", "em", "i", "image", "img", "link", "small",
+           "span", "strong", "sub", "sup", "u"}
+
+
+def _loose_text_content(node: Dict[str, Any], parent: Dict[str, Any]) -> str:
+    """What a text node beside other elements shows; empty for the white space between blocks, a template
+    placeholder and text where HTML has none (directly in a table row)."""
+    parent_kinds = {str(parent.get(key) or "").lower() for key in ("tagName", "type")}
+    text = loose_text(node)
+    if parent_kinds & _WITHOUT_TEXT or _has_template_placeholder(text):
+        return ""
+    in_text = "a" in parent_kinds or is_text_element(parent.get("type"), parent.get("tagName"))
+    return text if in_text or text.strip() or _separates_words(node, parent) else ""
+
+
+def _separates_words(node: Dict[str, Any], parent: Dict[str, Any]) -> bool:
+    """Whether the text node stands between two elements of one line, where a space shows."""
+    siblings = parent["components"]
+    index = next(i for i, sibling in enumerate(siblings) if sibling is node)
+    beside = siblings[max(index - 1, 0):index] + siblings[index + 1:index + 2]
+    return len(beside) == 2 and all(
+        isinstance(sibling, dict) and _INLINE & {str(sibling.get(key) or "").lower() for key in ("tagName", "type")}
+        for sibling in beside)
+
+
 def is_traced_component(component: Dict[str, Any]) -> bool:
     """Whether the editor's trace records this GrapesJS component (and gives it a persistent
     ``attributes.id``), the same test as the editor's ``isTracedComponent``."""
@@ -188,23 +226,6 @@ def _element_name(element):
     return element.get("name")
 
 
-def _find_method_row(class_element, method_id):
-    """Return the method row with the given id from a class element.
-
-    v4 collapses method rows onto the class node's ``data.methods`` array,
-    so method-row ids are NOT top-level node ids. Accepts both the v4 node
-    shape (rows under ``data``) and legacy dicts (rows at the top level).
-    """
-    if not isinstance(class_element, dict) or not method_id:
-        return None
-    data = class_element.get("data")
-    container = data if isinstance(data, dict) else class_element
-    for row in container.get("methods") or []:
-        if isinstance(row, dict) and row.get("id") == method_id:
-            return row
-    return None
-
-
 def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
     """
     Main entry point: Converts GrapesJS JSON and domain_model into a GUIModel instance.
@@ -226,7 +247,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
             "Class-based bindings and CRUD actions will not be resolved."
         )
 
-    gui_model_json = gui_diagram or {}
+    gui_diagram = gui_model_json = without_nulls(gui_diagram or {})
 
     # Build style map from GrapesJS styles
     style_map = build_style_map(gui_model_json.get("styles", []))
@@ -333,11 +354,19 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
         if not hasattr(element, 'component_type') or element.component_type is None:
             element.component_type = meta.get("type")
 
-    def parse_component_list(components: Optional[List[Dict[str, Any]]]) -> List[ViewComponent]:
-        """Parse a list of GrapesJS components into BUML ViewComponents."""
+    def parse_component_list(components: Optional[List[Dict[str, Any]]],
+                             parent: Optional[Dict[str, Any]] = None) -> List[ViewComponent]:
+        """Parse a list of GrapesJS components into BUML ViewComponents. ``parent``: the component whose
+        text beside its elements is kept as well."""
         parsed_children: List[ViewComponent] = []
         for index, child in enumerate(components or []):
             result = parse_component_node(child)
+            if parent is not None and isinstance(child, dict):
+                is_break = str(child.get("tagName", "")).lower() == "br"
+                if is_break or child.get("type") == "textnode":
+                    content = "\n" if is_break else _loose_text_content(child, parent)
+                    result = content and Text(name=get_unique_name({}, "LooseText"), content=content,
+                                              description="Text element", tag_name=LOOSE_TEXT_TAG)
             if not result:
                 continue
             if isinstance(result, list):
@@ -379,7 +408,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
 
         # Skip wrapper, textnode, and comment nodes
         if comp_type == "wrapper":
-            return parse_component_list(component.get("components"))
+            return parse_component_list(component.get("components"), component)
         if comp_type in ("textnode", "comment"):
             return None
 
@@ -402,6 +431,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
             default_tags = {
                 "button": "button",
                 "link": "a",
+                "label": "label",
                 "link-button": "a",
                 "checkbox": "input",
                 "map": "iframe",
@@ -411,6 +441,10 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
                 "tab-content": "div",
                 "tab": "button",
                 "comment": "div",
+                "svg": "svg",
+                "text": "div",
+                "row": "tr",
+                "cell": "td",
             }
             meta["tagName"] = default_tags.get(comp_type)
 
@@ -497,10 +531,19 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
                 attach_meta(element, meta)
             return element
 
+        # === RECORD PARSERS (the details of one record, a list of cards) ===
+        if comp_type in {"record-details", "card-list"}:
+            parse_record_component = parse_record_details if comp_type == "record-details" else parse_card_list
+            element = parse_record_component(component, class_model, domain_model)
+            element.styling = styling
+            element.name = get_unique_name(component, element.name)
+            attach_meta(element, meta)
+            return element
+
         # === BUTTON PARSER ===
         if comp_type in {"button", "action-button"} or tag == "button":
             name = get_unique_name(component, "Button")
-            button = parse_button(component, styling, name, meta)
+            button = parse_button(component, styling, name, meta, parse_component_list)
             attach_meta(button, meta)
             return button
 
@@ -564,14 +607,26 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
         # === LINK PARSER (before text: a text-type <a> is still a link) ===
         if comp_type in {"link", "link-button"} or tag == "a":
             name = get_unique_name(component, "Link")
-            link = parse_link(component, styling, name, meta)
+            children = mixed_content(component)
+            if children:
+                # An image, an icon or styled words in a link: a container drawn as <a>
+                meta["tagName"] = "a"
+                link = parse_container({**component, "components": children}, styling, name, meta, parse_component_list)
+            else:
+                link = parse_link(component, styling, name, meta)
             attach_meta(link, meta)
             return link
 
         # === TEXT PARSER ===
         if comp_type == "text" or tag in TEXT_TAGS:
             name = get_unique_name(component, "Text")
-            text_element = parse_text(component, styling, name, meta)
+            children = mixed_content(component) if tag != "label" else None
+            if children:
+                # Bold words, links and icons in a text: a container of its parts, with the text's own tag
+                text_element = parse_container({**component, "components": children}, styling, name, meta,
+                                               parse_component_list)
+            else:
+                text_element = parse_text(component, styling, name, meta)
             attach_meta(text_element, meta)
             return text_element
 
@@ -592,16 +647,16 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
             return map_component
 
         # === EMBEDDED CONTENT PARSER ===
-        if tag == "iframe":
+        # The editor leaves out the tag of its own block
+        if tag == "iframe" or comp_type == "embedded-content":
             name = get_unique_name(component, "EmbeddedContent")
             embedded = parse_embedded_content(component, styling, name, meta)
             attach_meta(embedded, meta)
             return embedded
 
         # === MENU PARSER ===
-        # Check for nav tags or ul/ol with link structure
-        if comp_type == "menu" or (tag == "nav" and has_menu_structure(component)) or \
-           (tag in {"ul", "ol"} and has_menu_structure(component)):
+        # A <nav> or list of links is a container of links instead, so each link keeps its look
+        if comp_type == "menu":
             name = get_unique_name(component, "Menu")
             menu = parse_menu(component, styling, name, meta)
             attach_meta(menu, meta)
@@ -610,7 +665,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
         # === DATALIST PARSER ===
         if comp_type in {"list", "data-list", "table"} or (tag in {"ul", "ol", "table"} and has_data_binding(component)):
             name = get_unique_name(component, "DataList")
-            data_list = parse_data_list(component, styling, name, meta, domain_model)
+            data_list = parse_data_list(component, styling, name, meta, class_model, domain_model)
             attach_meta(data_list, meta)
             return data_list
 
@@ -654,9 +709,24 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
 
         return generic
 
+    def resolve_class(class_ref):
+        """A domain class from the editor's class id, or from its name."""
+        if not domain_model or not class_ref:
+            return None
+        class_el = get_element_by_id(class_model, class_ref)
+        class_name = (_element_name(class_el) if class_el else None) or class_ref
+        return domain_model.get_class_by_name(class_name)
+
     # Extract GUI model name
     raw_title = title or gui_diagram.get("title", "GUI")
     gui_name = sanitize_name(raw_title) or "GUI"
+
+    # The app's page element has the page id, not the id of the page body in the editor.
+    body_page_ids = {
+        body_id: str(page["id"]) for page in gui_model_json.get("pages", []) if page.get("id")
+        for frame in page.get("frames", [])
+        if (body_id := ((frame.get("component") or {}).get("attributes") or {}).get("id"))
+    }
 
     # Create GUI model
     gui_model = GUIModel(
@@ -666,12 +736,19 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
         versionName="1.0",
         modules=set(),
         description=str(raw_title or "Generated GUI"),
-        stylesheet=build_stylesheet(gui_model_json.get("styles", [])),
+        stylesheet=build_stylesheet(gui_model_json.get("styles", []), body_page_ids),
     )
+    if gui_model_json.get("currency"):
+        try:
+            gui_model.currency = gui_model_json["currency"]
+        except ValueError as error:
+            logger.warning("%s; using %s", error, gui_model.currency)
 
     # Parse pages/screens
     pages = gui_model_json.get("pages", [])
     screen_list: List[Screen] = []
+    start_screens: List[Screen] = []  # The screens of the pages marked as start page
+    lost_record_screens: List[Screen] = []  # Those of the pages that show a record of a class that is gone
     page_id_to_screen: Dict[str, Screen] = {}  # Map page IDs to Screen objects
     routes = _page_routes(pages)
 
@@ -698,11 +775,12 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
                 name=screen_name,
                 description=str(page.get("name") or screen_fallback),
                 view_elements=set(),
-                is_main_page=len(screen_list) == 0,
+                record_class=resolve_class(page.get("record_class")),
                 x_dpi=x_dpi,
                 y_dpi=y_dpi,
                 screen_size=screen_size,
                 route_path=routes[(page_index, frame_index)],
+                display_order=len(screen_list),
             )
             styling = resolve_component_styling(wrapper, style_map)
             if styling:  # Only assign if styling exists
@@ -724,12 +802,27 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
             children = parse_component_list(wrapper.get("components"))
             screen.view_elements = set(children)
             screen_list.append(screen)
+            if page.get("record_class") and screen.record_class is None:
+                logger.warning("The page %r shows a record of the unknown class %r; it shows none",
+                               screen.description, page["record_class"])
+                lost_record_screens.append(screen)
+            if frame_index == 0 and parse_bool(page.get("is_main_page"), False):
+                start_screens.append(screen)
 
             # Map page ID to screen for target-screen resolution
             if page_id:
                 page_id_to_screen[page_id] = screen
                 # Also map with "page:" prefix that GrapesJS uses
                 page_id_to_screen[f"page:{page_id}"] = screen
+
+    # The start page: the one marked in the editor, else the first. A record page needs a record to
+    # show, so it is the start page only when there is no other page.
+    main_screen = next(
+        (screen for screen in (*start_screens, *screen_list) if screen.record_class is None),
+        screen_list[0] if screen_list else None,
+    )
+    if main_screen is not None:
+        main_screen.is_main_page = True
 
     # Helper function to find component by ID recursively
     def find_component_by_id(elements, component_id):
@@ -753,14 +846,6 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
             or search(elements, lambda e: getattr(e, 'name', None) == component_id)
         )
 
-    def resolve_class(class_ref):
-        """A domain class from the editor's class id, or from its name."""
-        if not domain_model or not class_ref:
-            return None
-        class_el = get_element_by_id(class_model, class_ref)
-        class_name = (_element_name(class_el) if class_el else None) or class_ref
-        return domain_model.get_class_by_name(class_name)
-
     # Post-processing: Resolve Action and Button class references
     def resolve_action_references(elements):
         """Recursively resolve Action references (target_screen, target_class) and Button class references."""
@@ -769,37 +854,16 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
             if isinstance(element, Button):
                 # Resolve method_btn for Run Method action
                 if hasattr(element, '_method_class_id') and hasattr(element, '_method_id'):
-                    method_class_id = getattr(element, '_method_class_id')
                     method_id = getattr(element, '_method_id')
 
-                    # Step 1: Get the class node from class_model (JSON) by ID
-                    method_class_el = get_element_by_id(class_model, method_class_id)
-
-                    # Step 2: Extract the names. v4 stores the class name on
-                    # ``node.data.name`` and method rows inside the class
-                    # node's ``data.methods`` (row ids are not node ids).
-                    method_class_name = _element_name(method_class_el)
-                    method_row = _find_method_row(method_class_el, method_id)
-                    if method_row is not None:
-                        method_name_raw = method_row.get('name')
-                    else:
-                        # Legacy fallback: method as its own top-level element.
-                        method_el = get_element_by_id(class_model, method_id)
-                        method_name_raw = _element_name(method_el)
-                    # Clean the method name to remove visibility, parameters, and type annotations
-                    method_name = clean_method_name(method_name_raw) if method_name_raw else None
-
-                    # Step 3: Use domain_model to get the actual BUML objects by name
-                    if domain_model and method_class_name:
-                        method_class = domain_model.get_class_by_name(method_class_name)
-                        if method_class and method_name:
-                            # Find the method in the class by name
-                            method_obj = next((m for m in method_class.methods if m.name == method_name), None)
-                            if method_obj:
-                                element.method_btn = method_obj
-                                # is_instance_method is already inferred by the parser when
-                                # action_button_type == "run-method" and instance_source is set.
-                                # No additional detection is needed here.
+                    method_class = resolve_class(getattr(element, '_method_class_id'))
+                    # The editor names the method by its row id; a method without one, by its name.
+                    row = get_element_by_id(class_model, method_id) or {}
+                    method_name = clean_method_name(_element_name(row) or str(method_id))
+                    if method_class:
+                        # is_instance_method is already set by the parser
+                        element.method_btn = next(
+                            (m for m in method_class.methods if m.name == method_name), None)
 
                 # Resolve entity_class for CRUD operations
                 if hasattr(element, '_entity_class_id'):
@@ -865,14 +929,18 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
     for screen in screen_list:
         for reference in (screen.route_path, screen.description, screen.name):
             screens_by_key.setdefault(_page_key(reference), screen)
+    # A page named with symbols only has an empty key, and so has a link that names no page
+    screens_by_key.pop("", None)
 
     def linked_screen(href, navigate_to=None):
         """The page a link opens: the one ``data-navigate-to`` names, else the
-        one a site-relative ``href`` names by route, name or id."""
-        key = _page_key(navigate_to)
-        if not key and href and not _is_not_a_page_href(str(href)):
-            key = _page_key(href)
-        return screens_by_key.get(key) if key else None
+        one a site-relative ``href`` names by route, name or id (``/`` is the start page)."""
+        named = screens_by_key.get(_page_key(navigate_to))
+        if named or not href or _is_not_a_page_href(str(href)):
+            return named
+        if str(href).strip() == "/":
+            return next((screen for screen in screen_list if screen.is_main_page), None)
+        return screens_by_key.get(_page_key(href))
 
     def resolve_page_links(elements):
         """Point links and menu items that open a page of this GUI at its route."""
@@ -883,17 +951,62 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
                     element.url = target.route_path
             elif isinstance(element, Menu):
                 for item in element.menuItems:
-                    target = linked_screen(item.url)
+                    target = linked_screen(item.url, getattr(item, "_navigate_to", None))
                     if target is not None:
                         item.url = target.route_path
             if isinstance(element, ViewContainer):
+                if element.tag_name == "a":  # a link around an image or styled words
+                    target = linked_screen(element.custom_attributes.get("href"),
+                                           element.custom_attributes.get("data-navigate-to"))
+                    if target is not None:
+                        element.custom_attributes["href"] = target.route_path
                 resolve_page_links(element.view_elements)
+
+    def referenced_screen(element, key):
+        """The page the setting ``key`` of a component names, or None (with a warning when it names none)."""
+        reference = (element.custom_attributes or {}).get(key)
+        if not reference:
+            return None
+        target = page_id_to_screen.get(reference) or linked_screen(None, navigate_to=reference)
+        if target is None:
+            logger.warning("Setting %s of the component %r names the unknown page %r; it is ignored",
+                           key, element.name, reference)
+        return target
+
+    def transition_target(button):
+        """The page a button opens, or None."""
+        actions = button_actions(button) if button is not None else []
+        return next((action.target_screen for action in actions if isinstance(action, Transition)), None)
+
+    def resolve_record_references(elements, record_class, lost_class):
+        """Resolve what a component of a page says about other pages and about the open record."""
+        for element in elements:
+            if isinstance(element, RecordCollection):
+                element.row_screen = referenced_screen(element, "row-screen")
+            elif isinstance(element, Form):
+                element.success_screen = (referenced_screen(element, "data-success-screen")
+                                          or transition_target(submit_button(element)))
+                if element.mode == "edit" and element.data_binding is not None and record_class is None:
+                    logger.warning("The form %r changes the open record, but its page shows no record", element.name)
+            end_name = (element.custom_attributes or {}).get("context-end")
+            if end_name and getattr(element, "data_binding", None) is not None:
+                end = None if lost_class else find_context_end(
+                    end_name, record_class, element.data_binding.domain_concept, class_model)
+                if end is not None or (record_class is None and not lost_class):
+                    element.data_binding.context_end = end
+                else:
+                    # The end or the class was renamed or deleted: every record would look as if it belonged to the open one
+                    element.data_binding = None
+            if isinstance(element, ViewContainer):
+                resolve_record_references(element.view_elements, record_class, lost_class)
 
     # Apply resolution to all screens
     for screen in screen_list:
         if hasattr(screen, 'view_elements'):
             resolve_action_references(screen.view_elements)
             resolve_page_links(screen.view_elements)
+            resolve_record_references(screen.view_elements, screen.record_class, screen in lost_record_screens)
+    warn_unconnected_components(screen_list)
 
     # Create module and finalize
     module_name = register_name(f"{gui_name}_Module", "Module")

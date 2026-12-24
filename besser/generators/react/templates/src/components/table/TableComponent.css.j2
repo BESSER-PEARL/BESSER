@@ -1,9 +1,20 @@
+/* Colours come from the design's --ds-* variables; the fallback is the look of a design without them. */
+
 .table-wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  align-self: stretch;
   width: 100%;
   max-width: 100%;
+  min-width: 0; /* Critical for grid/flex children */
+  padding: var(--bsr-table-padding, 20px);
   overflow: hidden;
   box-sizing: border-box;
-  min-width: 0; /* Critical for grid/flex children */
+  border-radius: var(--ds-radius, 8px);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  background-color: var(--ds-surface, var(--bsr-surface, #ffffff));
+  color: var(--ds-text, var(--bsr-text, #1f2937));
   contain: layout style paint; /* Optimize rendering and containment */
 }
 
@@ -26,12 +37,36 @@
 }
 
 .table-scroll::-webkit-scrollbar-thumb {
-  background-color: rgba(148, 163, 184, 0.5);
+  background-color: var(--ds-muted, var(--bsr-muted, #94a3b8));
   border-radius: 9999px;
 }
 
 .table-scroll::-webkit-scrollbar-track {
   background-color: transparent;
+}
+
+.side-scroll-hint {
+  margin-top: -8px;
+  color: var(--ds-muted, var(--bsr-muted, #64748b));
+  font-size: 13px;
+  text-align: right;
+}
+
+.table-cell {
+  min-width: 72px;
+  max-width: 320px;
+  padding: 10px 12px;
+  overflow-wrap: break-word;
+}
+
+.table-cell-short {
+  white-space: nowrap;
+}
+
+.table-title {
+  margin: 0;
+  font-size: 18px;
+  font-family: var(--ds-font-heading, inherit);
 }
 
 .table-columns-toggle {
@@ -44,27 +79,168 @@
   gap: 12px;
 }
 
-/* On a touch screen a row's Edit and Delete stay in view when the table is wider than its card, over the end of the row
-   but not of the header: its filters stay in reach. With a mouse nothing covers the table. */
-@media (pointer: coarse) and (width > 640px) {
-  .table-scroll .table-row-buttons {
-    width: 96px !important;
-    min-width: 96px !important;
-    max-width: 96px !important;
+.table-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.table-search {
+  flex: 1 1 180px;
+  max-width: 320px;
+  margin-right: auto;
+  padding: 6px 12px;
+  border: 1px solid var(--ds-border, var(--bsr-border, #cbd5e1));
+  border-radius: 4px;
+  background: var(--ds-surface, var(--bsr-surface, #ffffff));
+  color: var(--ds-text, var(--bsr-text, #1e293b));
+  font-size: 14px;
+}
+
+.table-header {
+  background-color: var(--ds-table-head, var(--bsr-raised, var(--ds-text, #1e293b))); /* a dark theme sets the head's own */
+  color: var(--ds-on-table-head, var(--bsr-text, var(--ds-surface, #ffffff)));
+}
+
+.table-header-button {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  opacity: 0.6;
+  cursor: pointer;
+}
+
+.table-header-button:hover,
+.table-header-button:focus-visible {
+  opacity: 1;
+}
+
+.table-header-button[data-active="true"] {
+  background: var(--ds-primary, var(--bsr-primary, #2563eb));
+  color: var(--ds-on-primary, #ffffff);
+  opacity: 1;
+}
+
+.table-row {
+  background-color: var(--ds-surface, var(--bsr-surface, #ffffff));
+  border-bottom: 1px solid var(--ds-border, var(--bsr-border, #e2e8f0));
+  cursor: pointer;
+  transition: background-color 0.2s;
+}
+
+.table-row-striped:nth-child(even) {
+  background-color: var(--ds-background, var(--bsr-raised, #f8fafc));
+}
+
+.table-row:hover {
+  background-color: var(--bsr-raised, color-mix(in srgb, var(--ds-text, #1f2937) 6%, var(--ds-surface, #ffffff)));
+}
+
+.table-row[aria-selected="true"] {
+  background-color: var(--bsr-selected, color-mix(in srgb, var(--ds-primary, #2563eb) 16%, var(--ds-surface, #ffffff)));
+}
+
+/* The record of the last save, until its message is closed. */
+.table-row[data-saved] {
+  background-color: color-mix(in srgb, #22c55e 18%, var(--ds-surface, var(--bsr-surface, #ffffff)));
+}
+
+.table-select {
+  width: 1%;
+  padding: 4px 4px 4px 12px;
+}
+
+.table-select input {
+  display: block;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--ds-primary, var(--bsr-primary, #2563eb));
+  cursor: pointer;
+}
+
+.table-actions {
+  width: 1%;
+  padding: 4px 8px;
+}
+
+/* The row buttons stay in view while a wide table scrolls sideways. Not their header cell: it would lie over the
+   filter of the last column in view. */
+td.table-actions {
+  position: sticky;
+  right: 0;
+  background: inherit;
+}
+
+/* What scrolls under them fades out instead of being cut in the middle of a word. */
+td.table-actions::before {
+  content: "";
+  position: absolute;
+  inset: 0 100% 0 auto;
+  width: 16px;
+  background: inherit;
+  mask-image: linear-gradient(to right, transparent, #000);
+  pointer-events: none;
+}
+
+.table-actions > div {
+  display: flex;
+  justify-content: center;
+  gap: 2px;
+}
+
+.table-actions button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 2px;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+
+.table-page-button {
+  padding: 6px 12px;
+  border: 1px solid var(--ds-border, var(--bsr-border, #cbd5f5));
+  border-radius: 6px;
+  background-color: var(--ds-surface, var(--bsr-surface, #ffffff));
+  color: inherit;
+  cursor: pointer;
+}
+
+.table-page-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* A finger needs a larger target than a mouse. */
+@media (max-width: 640px), (pointer: coarse) {
+  .table-actions button,
+  .table-header-button,
+  .table-page-button {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
   }
 
-  .table-scroll td.table-row-buttons {
-    position: sticky;
-    right: 0;
-    /* The line at its edge is a background: a cell of a table with collapsed borders has no shadow. */
-    background: linear-gradient(var(--bsr-border, #cbd5e1) 0 0) left / 1px 100% no-repeat;
-    background-color: inherit;
+  .table-search {
+    max-width: none;
+    min-height: 44px;
+    /* Below 16px a phone zooms in on the field. */
+    font-size: 16px;
   }
 }
 
-/* On a phone every row is a card: a label and a value per line, Edit and Delete on a line of their own below them, and
-   the header, with the sorting and the filters, opens from a button. The layout for wider screens is in inline styles,
-   which only !important overrides. */
+/* On a phone each row is a card: a label and a value per line, Edit and Delete on a line of their own below them, and
+   the header, with the sorting and the filters, opens from a button. */
 @media (max-width: 640px) {
   .table-columns-toggle {
     display: block;
@@ -75,87 +251,103 @@
     justify-content: center;
   }
 
-  .table-scroll table,
-  .table-scroll tbody,
-  .table-scroll tr,
-  .table-scroll td {
+  .table-scroll :is(table, tbody, tr, td, th) {
     display: block;
+    width: auto;
   }
 
-  .table-scroll thead,
-  .table-scroll thead .table-row-buttons {
+  .table-scroll thead {
     display: none;
   }
 
   .table-scroll.table-columns-open thead {
     display: block;
+    margin-bottom: 12px;
   }
 
-  .table-scroll th {
-    display: block;
+  .table-scroll .table-header {
+    padding: 4px 0;
+    border-radius: 6px;
+  }
+
+  .table-header th {
     padding: 0 0 0 12px !important;
   }
 
-  .table-scroll th span {
+  .table-header th:empty {
+    display: none;
+  }
+
+  .table-header th span {
     flex: 1;
   }
 
-  .table-scroll tbody tr {
+  .table-row {
+    margin-bottom: 10px;
     padding: 6px 0;
+    border: 1px solid var(--ds-border, var(--bsr-border, #e2e8f0));
+    border-radius: 8px;
   }
 
-  .table-scroll td {
-    white-space: normal !important;
-  }
-
-  /* With or without a label: a table without its header has none. */
-  .table-scroll .table-value {
+  .table-scroll .table-cell {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
     gap: 0 12px;
-    max-width: none !important;
-    padding: 4px min(12px, 4%) !important; /* a narrow card needs its width for the values */
+    max-width: none;
+    min-width: 0;
+    padding: 4px min(14px, 4%);
     overflow-wrap: anywhere;
+    white-space: normal;
   }
 
   /* The value goes below its label where less than this is left beside it. */
-  .table-scroll .table-value > * {
+  .table-scroll .table-cell > * {
     flex: 1 1 80px;
     min-width: 0;
   }
 
   /* The label is level with the first line of a long link, as it is with that of a text. */
-  .table-scroll .table-value a {
+  .table-scroll .table-cell a {
     baseline-source: first;
   }
 
   .table-scroll td[data-label]::before {
     content: attr(data-label);
     flex: 0 1 116px;
-    color: var(--bsr-muted, #475569);
+    color: var(--ds-muted, var(--bsr-muted, #475569));
+    font-size: 0.93em;
+  }
+
+  .table-scroll .table-cell:has(> :only-child:empty) {
+    display: none;
+  }
+
+  .table-select {
+    padding: 8px min(14px, 4%);
   }
 
   /* In the flow of the card and from its left edge: the buttons are in reach however narrow the card is, one below the
      other where they do not fit side by side. */
-  .table-scroll td.table-row-buttons {
-    width: auto !important;
-    min-width: 0 !important;
-    max-width: none !important;
-    padding: 0 !important;
-    overflow: visible !important;
+  .table-scroll td.table-actions {
+    position: static;
+    padding: 0;
   }
 
   .table-row-actions > div {
     flex-wrap: wrap;
   }
 
-  .table-row-buttons > div {
-    flex-wrap: wrap;
-    justify-content: flex-start !important;
+  td.table-actions::before {
+    display: none;
   }
 
-  .table-row-buttons svg {
+  .table-actions > div {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+
+  .table-actions svg {
     width: 20px;
     height: 20px;
   }
@@ -163,12 +355,16 @@
 
 /* ── Add/Edit modal ─────────────────────────────────────────────── */
 
+.bsr-modal-fields {
+  grid-template-columns: repeat(var(--bsr-form-columns, 2), minmax(0, 1fr));
+}
+
 .bsr-modal input:focus,
 .bsr-modal select:focus,
 .bsr-modal textarea:focus {
-  outline: 2px solid #6366f1;
+  outline: 2px solid var(--ds-primary, var(--bsr-primary, #6366f1));
   outline-offset: 1px;
-  border-color: #6366f1 !important;
+  border-color: var(--ds-primary, var(--bsr-primary, #6366f1)) !important;
 }
 
 .bsr-modal [aria-invalid="true"] {
@@ -191,7 +387,7 @@
 }
 
 .bsr-modal button:hover[aria-label="Close"] {
-  background: var(--bsr-selected, #e2e8f0);
+  background: var(--ds-border, var(--bsr-border, #e2e8f0));
 }
 
 .bsr-modal ::-webkit-scrollbar {

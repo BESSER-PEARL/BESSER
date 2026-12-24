@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from enum import Enum
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from functools import cached_property
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 from besser.BUML.metamodel.gui import (
     Alert,
@@ -14,9 +16,11 @@ from besser.BUML.metamodel.gui import (
     Form,
     Image,
     InputField,
+    InputFieldType,
     Link,
     Menu,
     MenuItem,
+    RecordDetails,
     Text,
     ViewComponent,
     ViewContainer,
@@ -45,18 +49,26 @@ from besser.BUML.metamodel.gui.events_actions import (
 )
 from besser.BUML.metamodel.structural import Association, AssociationClass, Class, Enumeration, Property
 from besser.generators.backend.api_generator import sent_parameters
+from besser.generators.backend.endpoints import searchable_attributes
 from besser.generators.structural_utils import (
     display_attribute,
     end_key,
     form_ends,
-    form_parent_ends,
     get_deferred_ends,
+    get_demanded_ends,
+    heading_attribute,
     is_alternate_key,
+    is_linked_end,
+    is_password_field,
     is_server_owned_attribute,
     key_attribute,
+    needs_a_value,
+    settable_ends,
+    shown_attributes,
 )
 from besser.utilities import sort_by_timestamp
 from besser.utilities.app_name import resolve_app_name
+from besser.utilities.gui_forms import elements_in_order, field_labels, form_inputs, submit_button
 from besser.utilities.provenance import get_besser_version
 from besser.utilities.utils import display_order_key
 
@@ -98,7 +110,89 @@ def _value_range_keys(attribute: Any) -> Dict[str, Any]:
     return {key: bound for key, bound in bounds.items() if bound is not None}
 
 
+_FRACTIONAL_TYPES = frozenset({"float", "double", "decimal"})
+_MULTIPLE_CHOICE = frozenset({InputFieldType.CheckboxGroup, InputFieldType.MultiSelect})
+_CHOICE_TYPES = _MULTIPLE_CHOICE | {InputFieldType.Dropdown, InputFieldType.RadioGroup}
+# What an input without a label is called where the name of its type is no plain word
+_READABLE_TYPES = {
+    InputFieldType.TextArea: "Text", InputFieldType.RichText: "Text", InputFieldType.Spinner: "Number",
+    InputFieldType.Slider: "Number", InputFieldType.Range: "Number", InputFieldType.Dropdown: "Choice",
+    InputFieldType.RadioGroup: "Choice", InputFieldType.CheckboxGroup: "Choices",
+    InputFieldType.MultiSelect: "Choices", InputFieldType.Toggle: "Yes or no", InputFieldType.Checkbox: "Yes or no",
+    InputFieldType.DateTime: "Date and time", InputFieldType.DateRange: "Dates", InputFieldType.Tel: "Phone",
+    InputFieldType.URL: "Web address", InputFieldType.OTP: "Code", InputFieldType.ImageUpload: "Image",
+}
+
+
+# What the editor once wrote on a new page, for its author: no text of an app
+_STARTER_TEXTS = frozenset({
+    "Start building this page.", "Beginne mit dem Aufbau dieser Seite.", "Commencez à construire cette page.",
+    "Empieza a construir esta página.", "Comença a construir aquesta pàgina.", "Fänkt un, dës Säit opzebauen.",
+})
+
+
+def _is_starter_text(element: ViewComponent) -> bool:
+    return isinstance(element, Text) and (element.content or "").strip() in _STARTER_TEXTS
+
+
+def _is_input_block(element: ViewComponent) -> bool:
+    """Whether an input is a block of the editor, drawn as a box around a label and the control; any other is the control."""
+    return isinstance(element, InputField) and any(
+        str(kind or "").startswith("gui-input-")
+        for kind in (element.component_type, (element.custom_attributes or {}).get("data-gui-component")))
+
+
+def readable_name(name: str) -> str:
+    """A name of the model as a label: ``unit_price`` and ``unitPrice`` read "Unit price"."""
+    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z][a-z])", " ", name.replace("_", " "))
+    words = re.sub(r" ([A-Z])(?=[a-z])", lambda match: " " + match.group(1).lower(), words)
+    return words[:1].upper() + words[1:]
+
+
+def _default_text(value: Any) -> Any:
+    """The default value of an attribute as an input holds it."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return getattr(value, "name", None) or str(value)
+
+
+def _validation_rules(rules: Optional[str]) -> Dict[str, str]:
+    """``InputField.validationRules`` by rule name; the pattern may itself hold commas."""
+    parts = re.split(r",(?=(?:required|pattern|min|max|minlength|maxlength)(?:[:,]|$))", rules or "")
+    return dict(part.split(":", 1) for part in parts if ":" in part)
+
+
+def _is_label_around(container: ViewContainer) -> bool:
+    """Whether a container of a form is a text element around one input (``<label>Name <input></label>``)."""
+    inputs = [e for e in elements_in_order(container.view_elements) if isinstance(e, InputField)]
+    return (container.tag_name or "").lower() in ("label", "p", "span") and len(inputs) == 1
+
+
+def _chosen_color(color: Optional[str], *defaults: str) -> Optional[str]:
+    """None for a colour the editor stores on every widget: one nobody chose leaves room for the theme's."""
+    return None if color and color.lower() in map(str.lower, defaults) else color
+
+
+def _insert_before_submit(nodes: List[Dict[str, Any]], extra: List[Dict[str, Any]]) -> bool:
+    """Put ``extra`` before the submit button and the buttons beside it, in the innermost container that also
+    holds an input."""
+    def holds(node, node_type) -> bool:
+        return node["type"] == node_type or any(holds(child, node_type) for child in node.get("children") or [])
+
+    for index, node in enumerate(nodes):
+        if holds(node, "form-submit"):
+            if not (holds(node, "form-field") and _insert_before_submit(node["children"], extra)):
+                while index and nodes[index - 1]["type"] == "button":
+                    index -= 1
+                nodes[index:index] = extra
+            return True
+    return False
+
+
 class GuiSerializationMixin:
+    # The nodes of the inputs, labels and submit button of the form being serialized
+    _form_parts: Dict[Any, Dict[str, Any]] = {}
+
     def _build_generation_context(self) -> Dict[str, Any]:
         components_payload, styles_payload, meta = self._serialize_gui_model()
 
@@ -127,6 +221,7 @@ class GuiSerializationMixin:
             "app_title": resolve_app_name(self.app_name, getattr(self.model, "name", None))[0],
             "besser_version": get_besser_version(),
             "font_stylesheets": font_stylesheets,
+            "currency": self.gui_model.currency,
         }
 
     def _serialize_gui_model(self) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
@@ -156,8 +251,10 @@ class GuiSerializationMixin:
                     main_page_name = screen_node.get("name")
 
         if main_page_id is None and pages:
-            main_page_id = pages[0]["id"]
-            main_page_name = pages[0].get("name")
+            # A record page needs a record, so the app cannot start on one
+            start = next((page for page in pages if "record_class" not in page), pages[0])
+            main_page_id = start["id"]
+            main_page_name = start.get("name")
 
         styles_payload = {"styles": list(self._style_map.values())}
         components_payload = {"pages": pages}
@@ -187,6 +284,10 @@ class GuiSerializationMixin:
             "route_path": screen.route_path or page_route(screen_name),
             "components": [],
         }
+        if screen.record_class is not None:
+            node["record_class"] = screen.record_class.name
+            node["record_key_fields"] = self._row_key_fields(screen.record_class)
+            node["record_type_field"] = self._type_field(screen.record_class)
 
         self._register_component_style(screen_id, screen.styling, getattr(screen, "layout", None))
 
@@ -200,6 +301,10 @@ class GuiSerializationMixin:
         return self._remember_element(self._clean_dict(node), screen)
 
     def _serialize_component(self, element: ViewComponent) -> Dict[str, Any]:
+        if element in self._form_parts:
+            return self._form_parts[element]
+        if _is_input_block(element):  # Outside a form, it looks as in one
+            return {"type": "form-field", "field": self._form_input(None, element)}
         component_type = self._map_component_type(element)
 
         # Use metadata from BUML metamodel (no getattr needed - these are real attributes!)
@@ -221,12 +326,13 @@ class GuiSerializationMixin:
             "display_order": display_order,
         }
 
-        layout = getattr(element, "layout", None)
+        # A list's layout is how it shows its records, not a CSS layout
+        layout = None if isinstance(element, DataList) else getattr(element, "layout", None)
         self._register_component_style(component_id, element.styling, layout, element)
 
-        if isinstance(element, ViewContainer):
+        if isinstance(element, ViewContainer) and not isinstance(element, Form):
             # Sort children by display_order to preserve JSON ordering
-            children_list = list(element.view_elements)
+            children_list = [child for child in element.view_elements if not _is_starter_text(child)]
             children_list.sort(key=lambda e: (*display_order_key(e), e.name))
 
             children = [self._serialize_component(child) for child in children_list]
@@ -234,13 +340,7 @@ class GuiSerializationMixin:
                 node["children"] = children
 
         if isinstance(element, Text):
-            # Ensure content is properly extracted and not empty
-            content = element.content
-            # If content is empty but we have a tag like h1, h2, h3, p, try to derive from name
-            if not content and tag and tag.lower() in ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'span', 'div']:
-                # Use name or description as fallback
-                content = self._derive_display_name(element) or element.description or ""
-            node["content"] = content or ""
+            node["content"] = element.content or ""
 
         if isinstance(element, Image):
             node["alt"] = element.description or ""
@@ -259,12 +359,17 @@ class GuiSerializationMixin:
 
         if isinstance(element, Button):
             node["label"] = element.label
+            if element.content:
+                node["children"] = [self._serialize_component(part) for part in element.content]
             node["button_type"] = self._enum_value(getattr(element, "buttonType", None))
             node["action_type"] = self._enum_value(getattr(element, "actionType", None))
             target_screen = getattr(element, "targetScreen", None)
             if target_screen:
                 node["target_screen"] = getattr(target_screen, "name", None)
                 node["target_screen_path"] = getattr(target_screen, "route_path", None)
+            node["target_url"] = element.target_url
+            if element.confirmation_required:
+                node["confirm_message"] = element.confirmation_message or "Are you sure?"
             events = self._serialize_events(element)
             if events:
                 node["events"] = events
@@ -281,6 +386,10 @@ class GuiSerializationMixin:
                     # Clean the method name (remove visibility and parameters if present)
                     clean_method_name = method_name.split('(')[0] if '(' in method_name else method_name
 
+                    # Older projects label the button with the method's code name; a typed label stays
+                    if (element.label or "").strip() in (clean_method_name, f"+ {clean_method_name}"):
+                        node["label"] = attributes["button-label"] = readable_name(clean_method_name)
+
                     # Update attributes with clean names (not IDs)
                     if 'data-method-name' in attributes:
                         attributes['method-name'] = clean_method_name
@@ -293,13 +402,28 @@ class GuiSerializationMixin:
                     # /book/{book_id}/methods/decrease_stock/, or /book/methods/count_books/
                     # for a class-level method, which runs on no row
                     attributes['endpoint'], class_level = self._method_route(class_name, clean_method_name)
-                    is_instance = getattr(element, "is_instance_method", False) and not class_level
+                    # Without a table to take the record from, a method of the page's class runs on the open record
+                    on_open_record = not class_level and not getattr(element, "instance_source", None) \
+                        and self._is_kind_of(self._current_screen.record_class, method_class)
+                    if on_open_record:
+                        attributes['on-open-record'] = True
+                    is_instance = (on_open_record or getattr(element, "is_instance_method", False)) and not class_level
                     attributes['is-instance-method'] = str(is_instance).lower()
 
                     # An association class has two key fields but one id in its method routes
                     key_fields = self._row_key_fields(method_class)
-                    if is_instance and len(key_fields) == 1 and key_fields != ["id"]:
+                    if not class_level and len(key_fields) == 1 and key_fields != ["id"]:
                         attributes['instance-key-fields'] = key_fields
+                    if not class_level:
+                        attributes['instance-entity'] = class_name
+                        display_field = self._select_display_field(sort_by_timestamp(list(method_class.all_attributes())))
+                        attributes['instance-display-field'] = display_field
+                        attributes['instance-display-type'] = self._path_type(method_class, display_field)
+                        attributes['instance-type-field'] = self._type_field(method_class)
+                        shown = self._current_screen.record_class if on_open_record \
+                            else self._class_of_table(getattr(element, "instance_source", None))
+                        if attributes['instance-type-field'] and shown not in (None, method_class):
+                            attributes['instance-type'] = shown.name.lower()  # Its rows do not say their class
 
                     # Same default message as a CRUD button's confirmation
                     if getattr(element, "confirmation_required", False):
@@ -335,6 +459,10 @@ class GuiSerializationMixin:
                                         self._target_key(param_type, target_attrs))
                                     if lookup_field:
                                         param_data["lookup_field"] = lookup_field
+                                        param_data["lookup_type"] = self._path_type(param_type, lookup_field)
+                                    type_field = self._type_field(param_type)
+                                    if type_field:
+                                        param_data["type_field"] = type_field
                                 elif isinstance(param_type, Enumeration):
                                     param_data["input_kind"] = "enum"
                                     param_data["options"] = _enum_options(param_type)
@@ -396,45 +524,7 @@ class GuiSerializationMixin:
                 node["dismissible"] = True
 
         if isinstance(element, Form):
-            inputs = []
-            # Document order (the processor numbers a form's inputs), then name
-            for input_field in sorted(
-                getattr(element, "inputFields", []),
-                key=lambda f: (
-                    f.display_order is None, f.display_order or 0, getattr(f, "name", "").lower()
-                ),
-            ):
-                field_options = getattr(input_field, "options", None)
-                # A plain <input placeholder="..."> keeps it as an attribute
-                placeholder = getattr(input_field, "placeholder", None) or (
-                    getattr(input_field, "custom_attributes", None) or {}
-                ).get("placeholder")
-                binding = self._form_input_binding(element, input_field)
-                inputs.append(
-                    self._clean_dict(
-                        {
-                            "id": getattr(input_field, "name", None),
-                            **binding,
-                            "label": (getattr(input_field, "label", None) or placeholder
-                                      or self._humanize(getattr(input_field, "name", ""))),
-                            "type": self._enum_value(getattr(input_field, "field_type", None)),
-                            "placeholder": placeholder,
-                            "required": getattr(input_field, "required", False) or binding.get("required"),
-                            "default_value": getattr(input_field, "default_value", None),
-                            "options": [{"value": o.value, "label": o.label} for o in field_options] if field_options else None,
-                            "min_value": getattr(input_field, "min_value", None),
-                            "max_value": getattr(input_field, "max_value", None),
-                            "step": getattr(input_field, "step", None),
-                            "multiple": getattr(input_field, "multiple", False) or None,
-                            "validation": getattr(input_field, "validationRules", None),
-                        }
-                    )
-                )
-            inputs.extend(self._required_parent_inputs(element, inputs))
-            if inputs:
-                node["inputs"] = inputs
-            node["submit_label"] = getattr(element, "submit_label", None) or "Submit"
-            node["submit_class"] = (attributes or {}).get("data-submit-class")
+            self._serialize_form(element, node, attributes)
 
         if isinstance(element, Menu):
             items = []
@@ -456,20 +546,18 @@ class GuiSerializationMixin:
             sources = []
             for source in self._sorted_by_name(element.list_sources):
                 domain_name = getattr(getattr(source, "dataSourceClass", None), "name", None)
-                field_names = [
-                    getattr(field, "name", None)
-                    for field in getattr(source, "fields", [])
-                    if getattr(field, "name", None)
-                ]
-                if not field_names and getattr(source, "field_names", None):
-                    field_names = list(getattr(source, "field_names"))
-                fields = sorted(field_names) if field_names else None
+                # field_names keeps the order the fields were chosen in
+                fields = list(getattr(source, "field_names", None) or []) or sorted(
+                    field.name for field in getattr(source, "fields", []))
                 label_field_name = getattr(getattr(source, "label_field", None), "name", None) or getattr(
                     source, "label_field_name", None
                 )
                 value_field_name = getattr(getattr(source, "value_field", None), "name", None) or getattr(
                     source, "value_field_name", None
                 )
+                attributes = sort_by_timestamp(source.dataSourceClass.all_attributes()) if domain_name else []
+                fields = (fields or [name for name in (label_field_name, value_field_name) if name]
+                          or [self._select_display_field(attributes)])
                 sources.append(
                     self._clean_dict(
                         {
@@ -478,11 +566,41 @@ class GuiSerializationMixin:
                             "fields": fields,
                             "label_field": label_field_name,
                             "value_field": value_field_name,
+                            "field_types": {attribute.name: self._field_type(attribute)
+                                            for attribute in attributes if attribute.name in fields},
                         }
                     )
                 )
             if sources:
                 node["data_sources"] = sources
+            if component_type == "card-list":
+                title_field = element.title_field
+                if title_field is None and element.data_binding is not None:
+                    title_field = display_attribute(
+                        sort_by_timestamp(element.data_binding.domain_concept.all_attributes()))
+                shown = (title_field, element.subtitle_field, element.badge_field, element.image_field, element.sort_field)
+                node["list"] = self._clean_dict(
+                    {
+                        "layout": element.layout,
+                        "titleField": getattr(title_field, "name", None),
+                        "subtitleField": getattr(element.subtitle_field, "name", None),
+                        "badgeField": getattr(element.badge_field, "name", None),
+                        "imageField": getattr(element.image_field, "name", None),
+                        "badgeOptions": _enum_options(element.badge_field.type)
+                        if element.badge_field and isinstance(element.badge_field.type, Enumeration) else None,
+                        "fieldTypes": {field.name: self._field_type(field) for field in shown if field is not None},
+                        **self._record_collection_options(element),
+                    }
+                )
+
+        if isinstance(element, RecordDetails):
+            cls = element.data_binding.domain_concept if element.data_binding is not None else None
+            # A link is known by the two records it joins: no attribute names it
+            if cls is not None and not isinstance(cls, AssociationClass):
+                heading = heading_attribute(sort_by_timestamp(cls.all_attributes()))
+                if heading is not None:
+                    node["title_field"], node["title_type"] = heading.name, self._field_type(heading)
+            node["fields"] = self._record_detail_fields(element, node.get("title_field"))
 
         if isinstance(element, LineChart):
             node["title"] = element.title or self._humanize(element.name)
@@ -495,12 +613,12 @@ class GuiSerializationMixin:
                     "showTooltip": element.show_tooltip,
                     "animate": element.animate,
                     "legendPosition": element.legend_position,
-                    "gridColor": element.grid_color,
+                    "gridColor": _chosen_color(element.grid_color, "#e0e0e0"),
                     "dotSize": element.dot_size,
                 }
             )
             chart_colors = self._extract_chart_colors(element)
-            node["color"] = element.primary_color or chart_colors.get("line") or "#4CAF50"
+            node["color"] = element.primary_color or chart_colors.get("line")
             # Serialize series with data bindings
             series_list = self._serialize_chart_series(element.series)
             if series_list:
@@ -518,12 +636,12 @@ class GuiSerializationMixin:
                     "stacked": element.stacked,
                     "animate": element.animate,
                     "legendPosition": element.legend_position,
-                    "gridColor": element.grid_color,
+                    "gridColor": _chosen_color(element.grid_color, "#e0e0e0"),
                     "barGap": element.bar_gap,
                 }
             )
             chart_colors = self._extract_chart_colors(element)
-            node["color"] = element.primary_color or chart_colors.get("bar") or "#3498db"
+            node["color"] = element.primary_color or chart_colors.get("bar")
             # Serialize series with data bindings
             series_list = self._serialize_chart_series(element.series)
             if series_list:
@@ -544,8 +662,7 @@ class GuiSerializationMixin:
                     "endAngle": element.end_angle,
                 }
             )
-            chart_colors = self._extract_chart_colors(element)
-            node["color"] = element.primary_color or chart_colors.get("palette") or "#8884d8"
+            node["color"] = element.primary_color
             # Serialize series with data bindings
             series_list = self._serialize_chart_series(element.series)
             if series_list:
@@ -565,8 +682,7 @@ class GuiSerializationMixin:
                     "showRadiusAxis": element.show_radius_axis,
                 }
             )
-            chart_colors = self._extract_chart_colors(element)
-            node["color"] = element.primary_color or chart_colors.get("palette") or "#8884d8"
+            node["color"] = element.primary_color
             # Serialize series with data bindings
             series_list = self._serialize_chart_series(element.series)
             if series_list:
@@ -585,15 +701,15 @@ class GuiSerializationMixin:
                     "showTooltip": element.show_tooltip,
                 }
             )
-            chart_colors = self._extract_chart_colors(element)
-            node["color"] = element.primary_color or chart_colors.get("palette") or "#8884d8"
+            node["color"] = element.primary_color
             # Serialize series with data bindings
             series_list = self._serialize_chart_series(element.series)
             if series_list:
                 node["series"] = series_list
 
         if isinstance(element, Table):
-            node["title"] = element.title or self._humanize(element.name)
+            # An empty title is a table without one
+            node["title"] = element.title if element.title is not None else self._humanize(element.name)
             node["chart"] = self._clean_dict(
                 {
                     "showHeader": element.show_header,
@@ -601,13 +717,14 @@ class GuiSerializationMixin:
                     "showPagination": element.show_pagination,
                     "rowsPerPage": element.rows_per_page,
                     "actionButtons": getattr(element, "action_buttons", False),
-                    # The backend has no route that creates an object of an abstract class.
-                    "canCreate": False if getattr(
-                        getattr(element.data_binding, "domain_concept", None), "is_abstract", False) else None,
+                    **({} if element.searchable else {"searchable": False}),
+                    "headerColor": _chosen_color(element.primary_color, "#2c3e50"),
+                    **self._record_collection_options(element),
+                    # A click on a row leaves the page: a button that needs a selected row needs another way to get it
+                    "selectRows": bool(element.row_screen and element.row_screen.record_class
+                                       and self._has_button_for_selected_row(element)) or None,
                 }
             )
-            chart_colors = self._extract_chart_colors(element)
-            node["color"] = element.primary_color or chart_colors.get("background") or "#2c3e50"
 
             # Serialize columns from Column objects
             columns = []
@@ -639,15 +756,16 @@ class GuiSerializationMixin:
                     column_dict["path"] = col.path.name if hasattr(col.path, "name") else str(col.path)
                     column_dict["entity"] = col.path.type.name if hasattr(col.path, "type") and hasattr(col.path.type, "name") else ""
                     column_dict["field"] = col.field.name if hasattr(col.field, "name") else str(col.field)
-                    # Determine type based on path multiplicity
-                    if hasattr(col.path, "multiplicity") and hasattr(col.path.multiplicity, "max"):
-                        is_list = col.path.multiplicity.max > 1 or col.path.multiplicity.max == "*"
-                        if is_list:
-                            column_dict["type"] = "list"
-                        else:
-                            column_dict["type"] = getattr(col.field, "type", {}).name if hasattr(getattr(col.field, "type", None), "name") else "str"
-                    else:
-                        column_dict["type"] = getattr(col.field, "type", {}).name if hasattr(getattr(col.field, "type", None), "name") else "str"
+                    field_type = getattr(col.field, "type", None)
+                    column_dict["type"] = getattr(field_type, "name", "str")
+                    if isinstance(field_type, Enumeration):
+                        column_dict["type"] = "enum"
+                        column_dict["options"] = _enum_options(field_type)
+                    # Several related records: the values of one cell, each of the attribute's type
+                    if getattr(getattr(col.path, "multiplicity", None), "max", 1) > 1 \
+                            and not self._is_linked_end(element, col.path):
+                        column_dict["itemType"] = column_dict["type"]
+                        column_dict["type"] = "list"
 
                     # Check if the lookup path is required based on minimum multiplicity
                     if hasattr(col.path, "multiplicity") and hasattr(col.path.multiplicity, "min"):
@@ -660,6 +778,9 @@ class GuiSerializationMixin:
                     column_dict["field"] = col.label
                     column_dict["expression"] = col.expression
                     column_dict["type"] = "computed"
+
+                if getattr(col, "format", "auto") != "auto":
+                    column_dict["format"] = col.format
 
                 columns.append(column_dict)
 
@@ -705,20 +826,33 @@ class GuiSerializationMixin:
 
                 # Display fields the user configured on the table's lookup columns:
                 # the dialog's selects should show the same values as the table.
+                # Of two columns of one relation (a customer's name and tier) the first counts.
                 configured_lookup_fields = {
                     c.get("path"): c.get("field")
-                    for c in columns
+                    for c in reversed(columns)
                     if c.get("column_type") == "lookup" and c.get("path") and c.get("field")
                 }
 
-                is_association_row = isinstance(domain_concept, AssociationClass)
-                for end in form_ends(domain_concept, self.model):
-                    form_columns.append(
-                        self._lookup_form_column(end, configured_lookup_fields.get(end.name), is_association_row)
-                    )
+                offered = self._settable_ends(domain_concept)
+                for end in offered:
+                    form_columns.append(self._lookup_form_column(
+                        end, configured_lookup_fields.get(end.name), is_linked_end(domain_concept, end)))
+                links_to_add = [
+                    {"field": end.name, "entity": end.type.name} for end in settable_ends(domain_concept, self.model)
+                    if end.multiplicity.min > 0 and end not in offered
+                ]
+                if links_to_add:
+                    node["chart"]["linksToAdd"] = links_to_add
+
+                kept_by_updates = self._kept_by_updates(domain_concept)
+                for column in form_columns:
+                    if column["field"] in kept_by_updates:
+                        column["fixed"] = True  # The edit dialog shows it, the add dialog asks for it
 
             if form_columns:
                 node["chart"]["formColumns"] = form_columns
+            if domain_concept is not None and domain_concept.is_abstract:
+                node["chart"]["canCreate"] = False  # its records are made as one of its subclasses
 
             # Remove raw GrapesJS columns from attributes - we use the processed columns in chart
             if "attributes" in node and isinstance(node["attributes"], dict) and "columns" in node["attributes"]:
@@ -730,7 +864,7 @@ class GuiSerializationMixin:
                 {
                     "metricTitle": element.metric_title,
                     "format": element.format,
-                    "valueColor": element.value_color,
+                    "valueColor": _chosen_color(element.value_color, "#2c3e50"),
                     "valueSize": element.value_size,
                     "showTrend": element.show_trend,
                     "positiveColor": element.positive_color,
@@ -747,6 +881,7 @@ class GuiSerializationMixin:
                     "centerLatitude": element.center_latitude,
                     "centerLongitude": element.center_longitude,
                     "zoom": element.zoom,
+                    "fitToData": element.effective_fit_to_data(),
                 }
             )
             # Serialize each MapLayer with its own data binding and field references
@@ -803,8 +938,54 @@ class GuiSerializationMixin:
         )
         if binding_data:
             node["data_binding"] = binding_data
+            if isinstance(element, Table) and "context" in binding_data and "chart" in node \
+                    and not self._can_add_related(element.data_binding, binding_data["context"]):
+                node["chart"]["canCreate"] = False
+                logger.warning("The table %r adds no records of %s: a new one could not be linked to the open %s "
+                               "of its page.", element.name, binding_data["entity"],
+                               element.data_binding.context_end.opposite_end().type.name)
 
         return self._remember_element(self._clean_dict(node), element)
+
+    @staticmethod
+    def _record_collection_options(element: Any) -> Dict[str, Any]:
+        """What a table and a card list share: the first sort and the page a click on a record opens."""
+        options: Dict[str, Any] = {}
+        if element.sort_field is not None:
+            options["sortField"] = element.sort_field.name
+            options["sortDirection"] = element.sort_direction
+        if element.row_screen is not None and element.row_screen.record_class is not None:
+            options["rowScreenPath"] = element.row_screen.route_path
+        return options
+
+    def _record_detail_fields(self, details: RecordDetails, title_field: Optional[str]) -> List[Dict[str, Any]]:
+        """The fields of a record as table-like columns. When none is chosen: its ``shown_attributes`` without the
+        heading, and each single related record (the customer of an order; for a link the two it joins, first)."""
+        fields = details.fields
+        cls = details.data_binding.domain_concept if details.data_binding is not None else None
+        if not fields and cls is not None:
+            linked = cls.association.ends if isinstance(cls, AssociationClass) else ()
+            single = [end for end in cls.all_association_ends() if end.multiplicity.max == 1]
+            attributes = shown_attributes(sort_by_timestamp(cls.all_attributes()))
+            fields = [*sort_by_timestamp(linked), *(attr for attr in attributes if attr.name != title_field),
+                      *sort_by_timestamp(single)]
+        columns = []
+        for field in fields:
+            if isinstance(field.type, Class):
+                column = self._lookup_form_column(field, is_association_row=self._is_linked_end(details, field))
+                column = {key: column[key] for key in ("column_type", "field", "label", "type", "lookup_field",
+                                                       "lookup_type") if key in column}
+                column["key_fields"] = self._row_key_fields(field.type)
+                record_screen = next((screen for module in self._sorted_by_name(self.gui_model.modules)
+                                      for screen in self._sorted_by_name(module.screens)
+                                      if screen.record_class is field.type), None)
+                if record_screen is not None:
+                    column["screen_path"] = record_screen.route_path
+                columns.append(column)
+            else:
+                type_name = "enum" if isinstance(field.type, Enumeration) else getattr(field.type, "name", "str")
+                columns.append({"column_type": "field", "field": field.name, "type": type_name})
+        return columns
 
     def _agent_title(self, chat: AgentComponent) -> str:
         """The title a chat shows: its own, else its agent's name when the app has other chats to tell it from."""
@@ -832,24 +1013,62 @@ class GuiSerializationMixin:
         entry = self._node_elements.get(id(node))
         return entry[1] if entry and entry[0] is node else None
 
-    def _is_deferred(self, end) -> bool:
-        """Whether a record can be saved without the mandatory ``end``, which breaks a circle (see
-        ``get_deferred_ends``): the link is set once both records exist."""
-        if self._deferred_ends is None:
-            self._deferred_ends = get_deferred_ends(self.model)
-        return end_key(end) in self._deferred_ends
+    @cached_property
+    def _deferred_ends(self) -> FrozenSet[Tuple[str, str, str]]:
+        return get_deferred_ends(self.model)
+
+    @cached_property
+    def _demanded_ends(self) -> FrozenSet[Tuple[str, str, str]]:
+        return get_demanded_ends(self.model)
+
+    def _settable_ends(self, domain_concept: Class) -> List[Property]:
+        """The association ends the create/edit dialog of a table of the class can set, oldest first."""
+        return [end for end in settable_ends(domain_concept, self.model) if self._offers(domain_concept, end)]
+
+    def _offers(self, domain_concept: Class, end: Property) -> bool:
+        """Whether a form of the class asks for ``end`` by itself. Not when every record there already belongs to
+        another one (the lines of an order, each of exactly one order): choosing it here would take it away from
+        there. It is added with its own form, which names this record; only an end the API demands is still asked."""
+        near = end.opposite_end()
+        taken = end.multiplicity.max > 1 and near is not None and near.multiplicity.min == near.multiplicity.max == 1
+        return not taken or is_linked_end(domain_concept, end) or end_key(end) in self._demanded_ends
+
+    def _kept_by_updates(self, cls: Class) -> Set[str]:
+        """The fields of a saved record that the backend's update leaves as they are, whatever it is sent: the
+        key, a password and, for a link of an association class, the two records it joins."""
+        kept = {self._identifier_name(owner, sort_by_timestamp(list(owner.all_attributes())))
+                for owner in (cls, *cls.all_parents())}
+        kept |= {attr.name for attr in cls.all_attributes() if is_password_field(attr.name, attr.type.name)}
+        if isinstance(cls, AssociationClass):
+            kept |= {end.name for end in cls.association.ends}
+        return kept
+
+    @staticmethod
+    def _is_kind_of(cls: Optional[Class], parent: Class) -> bool:
+        """Whether the records of ``cls`` are records of ``parent`` too."""
+        return cls is not None and (cls is parent or parent in cls.all_parents())
+
+    @staticmethod
+    def _is_linked_end(element: Any, end: Property) -> bool:
+        """Whether ``element`` shows the links of an association class and ``end`` one of the two records of
+        each link (see ``is_linked_end``)."""
+        return is_linked_end(getattr(element.data_binding, "domain_concept", None), end)
 
     def _method_route(self, class_name: str, method_name: str) -> Tuple[str, bool]:
         """The path the backend serves a method on, and whether that route is class-level."""
-        if not self._api_context:
-            self._api_context = api_client_context(self.model)
-        entity = self._api_context["api_routes"].get(class_name, {"methods": []})
+        entity = self._class_routes(class_name)
         for route in entity["methods"]:
             if route["op"] == method_name:
                 return route["path"], route["class_level"]
         # A class outside the domain model has no route: addressed as an instance method
         lower = class_name.lower()
         return f"/{lower}/{{{lower}_id}}/methods/{method_name}/", False
+
+    def _class_routes(self, class_name: str) -> Dict[str, Any]:
+        """The backend routes of a class grouped by kind; none for a class outside the domain model."""
+        if not self._api_context:
+            self._api_context = api_client_context(self.model)
+        return self._api_context["api_routes"].get(class_name, {"methods": []})
 
     @staticmethod
     def _target_key(cls, attributes: List[Any]) -> Tuple[str, str]:
@@ -884,16 +1103,22 @@ class GuiSerializationMixin:
             "path": end.name,
             "field": end.name,
             "lookup_field": lookup_field,
+            "lookup_type": self._path_type(target, lookup_field) or "str",
             "target_field": target_field,
             "target_type": target_type,
             "entity": getattr(target, "name", "") if target else "",
             "type": "list" if is_list else "str",
             "required": False,
         }
+        if is_association_row:
+            # Its role names several records ("participants"), but a link joins one of them
+            others = [other for other in end.owner.ends if other is not end and other.type is target]
+            column_dict["label"] = end.name if others else target.name
 
         multiplicity = getattr(end, "multiplicity", None)
         if is_association_row or multiplicity and getattr(multiplicity, "min", 0) > 0:
-            if not is_association_row and self._is_deferred(end):
+            if not is_association_row and end_key(end) in self._deferred_ends:
+                # A record can be saved without it: the link is set once both records exist
                 column_dict["deferred"] = True
             else:
                 column_dict["required"] = True
@@ -908,59 +1133,245 @@ class GuiSerializationMixin:
 
         return column_dict
 
-    def _form_input_binding(self, form: Form, input_field: InputField) -> Dict[str, Any]:
-        """The attribute a bound form's input posts (``field``) and its type; for
-        an association end, the related record it selects (``lookup``)."""
-        if getattr(form, "data_binding", None) is None:
+    def _serialize_form(self, form: Form, node: Dict[str, Any], attributes: Optional[Dict[str, Any]]) -> None:
+        """Add to ``node`` what a form asks for (``inputs``), how it shows it (``children``: its content with
+        the inputs, their labels and the submit button as nodes of their own) and what it does."""
+        fields = form_inputs(form)
+        inputs = {field: self._form_input(form, field) for field in fields}
+        automatic = self._required_end_inputs(form, list(inputs.values()))
+        submit = submit_button(form)
+
+        parts: Dict[Any, Dict[str, Any]] = {field: {"type": "form-field", "field": data} for field, data in inputs.items()}
+        if submit is not None:
+            submit_id = (submit.custom_attributes or {}).get("id")
+            if submit_id:
+                self._register_component_style(submit_id, submit.styling, None)
+            node["submit_id"] = submit_id
+            parts[submit] = {"type": "form-submit"}
+        top_level = sorted(form.view_elements, key=lambda e: (*display_order_key(e), e.name))
+        for label, field in field_labels(form.view_elements):
+            if field not in inputs or (label.content or "").strip() != inputs[field]["label"]:
+                continue
+            look = {"label_id": (label.custom_attributes or {}).get("id"), "label_class": label.css_classes}
+            if look["label_id"]:
+                self._register_component_style(look["label_id"], label.styling, None)
+            inputs[field].update(look)
+            position = top_level.index(label) if label in top_level else None
+            if position is not None and top_level[position + 1:position + 2] == [field]:
+                parts[label] = {"type": "form-nothing"}  # Drawn with its input
+            else:
+                parts[label] = {"type": "form-label", "field": inputs[field]}
+                parts[field]["own_label"] = False
+        for element in elements_in_order(form.view_elements):
+            # A label around its input is drawn as the label of the input
+            if isinstance(element, ViewContainer) and _is_label_around(element):
+                field = next((e for e in elements_in_order(element.view_elements) if e in inputs), None)
+                if field is not None:
+                    parts[element] = {**parts[field], "boxed": True}
+        for element in top_level:
+            if element in parts and parts[element]["type"] == "form-field":
+                parts[element]["boxed"] = True
+
+        outer_parts, self._form_parts = self._form_parts, parts
+        placed = set(elements_in_order(form.view_elements))
+        children = [self._serialize_component(element) for element in top_level]
+        self._form_parts = outer_parts
+        extra = [{"type": "form-field", "field": data, "boxed": True}
+                 for data in [*(inputs[f] for f in fields if f not in placed), *automatic]]
+        if not _insert_before_submit(children, extra):
+            children.extend(extra)
+
+        node["inputs"] = [*inputs.values(), *automatic]
+        node["children"] = [child for child in children if child["type"] != "form-nothing"]
+        node["has_buttons"] = any(isinstance(element, Button) for element in placed)
+        node["submit_label"] = form.submit_label or "Submit"
+        node["submit_class"] = (attributes or {}).get("data-submit-class")
+        if form.mode != "create":
+            node["mode"] = form.mode
+            if form.data_binding is not None and form.data_binding.domain_concept is not None:
+                node["kept"] = self._kept_values(form.data_binding.domain_concept,
+                                                 {field.get("field") for field in node["inputs"]})
+        node.update(self._success_page(form))
+        node["success_message"] = form.success_message
+
+    def _success_page(self, form: Form) -> Dict[str, Any]:
+        """The page a form opens after saving and, for a record page, the record it opens there: the one just saved
+        or the one that is open already. Nothing for a page of any other record: the message is shown."""
+        screen, cls = form.success_screen, getattr(form.data_binding, "domain_concept", None)
+        if screen is None:
+            return {}
+        if screen.record_class is None:
+            return {"success_path": screen.route_path}
+        if screen.record_class is cls and form.mode == "create":
+            return {"success_path": screen.route_path, "success_record": "saved",
+                    "success_key_fields": self._row_key_fields(cls)}
+        if screen.record_class is self._current_screen.record_class:
+            return {"success_path": screen.route_path, "success_record": "open"}
+        logger.warning("The form %r opens the page %r after saving, which shows one %s, but the form saves none: "
+                       "the app stays on the page and says that it was saved.",
+                       form.name, screen.description or screen.name, screen.record_class.name)
+        return {}
+
+    def _form_input(self, form: Optional[Form], input_field: InputField) -> Dict[str, Any]:
+        """One input: its control, what it is called and what it saves in its form, if it is in one."""
+        binding = self._form_input_binding(form, input_field)
+        custom = input_field.custom_attributes or {}
+        # A plain <input placeholder="..."> keeps it as an attribute
+        placeholder = input_field.placeholder or custom.get("placeholder")
+        attribute_label = binding.pop("label", None)
+        is_block = _is_input_block(input_field)
+        dom_id = custom.get("id")
+        if dom_id:
+            self._register_component_style(dom_id, input_field.styling, None)
+        rules = _validation_rules(input_field.validationRules)
+        attribute_range = binding.pop("range", {})
+        low, high = attribute_range.get("minValue"), attribute_range.get("maxValue")
+        min_value, max_value = input_field.min_value, input_field.max_value
+        if input_field.field_type == InputFieldType.Rating:
+            max_value = max_value if max_value is not None else high
+        else:
+            # The class decides which values can be saved; the field may narrow them
+            min_value = max((v for v in (min_value, low) if v is not None), default=None)
+            max_value = min((v for v in (max_value, high) if v is not None), default=None)
+        step = input_field.step
+        if binding.get("field_type") in _FRACTIONAL_TYPES and (
+                step is None or (input_field.field_type == InputFieldType.Spinner and step == 1)):
+            step = "any"  # Without it a browser refuses 2.5
+        default_value = input_field.default_value
+        if default_value is None:
+            default_value = binding.pop("default", None)
+        options = [{"value": o.value, "label": o.label} for o in input_field.options]
+        if not options and is_block and "field" not in binding and input_field.field_type in _CHOICE_TYPES:
+            options = [{"value": name, "label": name} for name in ("Option 1", "Option 2")]  # As on the canvas
+        return self._clean_dict({
+            "id": input_field.name,
+            **{key: value for key, value in binding.items() if key != "default"},
+            "dom_id": dom_id,
+            "is_block": is_block or None,
+            "class_list": input_field.css_classes,
+            "label": input_field.label or (placeholder if not is_block else None) or attribute_label
+            or _READABLE_TYPES.get(input_field.field_type, self._enum_value(input_field.field_type)),
+            # A plain input without a <label> shows none in the design either
+            "hidden_label": (not input_field.label and not is_block and bool(placeholder)) or None,
+            "type": self._enum_value(input_field.field_type),
+            "placeholder": placeholder,
+            "required": (input_field.required or binding.get("required")) if not binding.get("fixed") else None,
+            "default_value": default_value,
+            "options": options,
+            "min_value": min_value,
+            "max_value": max_value,
+            "step": step,
+            "multiple": input_field.multiple or None,
+            "rows": input_field.rows,
+            "accept": input_field.accept,
+            "max_length": rules.get("maxlength"),
+            "min_length": rules.get("minlength"),
+            "pattern": rules.get("pattern"),
+        })
+
+    def _form_input_binding(self, form: Optional[Form], input_field: InputField) -> Dict[str, Any]:
+        """The attribute a bound form's input posts (``field``) and what the class says about its value;
+        for an association end, the related records it selects (``lookup``)."""
+        if form is None or form.data_binding is None:
             return {}
         attribute = getattr(getattr(input_field, "data_binding", None), "data_field", None)
         if attribute is None or is_server_owned_attribute(attribute):
             return {}
+        fixed = (form.mode == "edit"
+                 and attribute.name in self._kept_by_updates(form.data_binding.domain_concept)) or None
+        if fixed:
+            logger.warning("Field %r of the form %r shows %s without letting it be changed: a saved record keeps it.",
+                           input_field.name, form.name, attribute.name)
         if isinstance(attribute.owner, Association):
             column = self._lookup_form_column(
-                attribute, is_association_row=isinstance(form.data_binding.domain_concept, AssociationClass)
-            )
-            return {**self._form_lookup_binding(column), "required": column["required"] or None}
+                attribute, is_association_row=self._is_linked_end(form, attribute))
+            return {**self._form_lookup_binding(column), "required": column["required"] or None, "fixed": fixed}
         attr_type = getattr(attribute, "type", None)
-        field_type = "enum" if isinstance(attr_type, Enumeration) else getattr(attr_type, "name", "str")
-        return {"field": attribute.name, "field_type": field_type}
+        type_name = "enum" if isinstance(attr_type, Enumeration) else getattr(attr_type, "name", "str")
+        is_bool = type_name in ("bool", "boolean")
+        many = None
+        several = input_field.field_type in _MULTIPLE_CHOICE or input_field.multiple  # Several files
+        if attribute.multiplicity.max > 1:
+            many = "list"
+        elif several and type_name == "str":
+            many = "text"
+        elif several:
+            logger.warning("Field %r of the form %r offers several choices, but %s.%s holds one value: "
+                           "only one is saved", input_field.name, form.name, attribute.owner.name, attribute.name)
+        return self._clean_dict({
+            "field": attribute.name,
+            "fixed": fixed,
+            "field_type": type_name,
+            "label": readable_name(attribute.name),
+            # A box that is not ticked is a value: "no"
+            "required": (needs_a_value(attribute) and not is_bool) or None,
+            "nullable": attribute.is_optional or None,
+            "many": many,
+            "range": _value_range_keys(attribute),
+            "default": _default_text(attribute.default_value),
+        })
 
     @staticmethod
     def _form_lookup_binding(column: Dict[str, Any]) -> Dict[str, Any]:
-        """A lookup form column as a bound form posts it: the key of the chosen record."""
+        """A lookup form column as a bound form posts it: the key of the chosen record, or the keys of all."""
         return {
             "field": column["path"],
             "field_type": column["target_type"],
+            "label": readable_name(column.get("label") or column["path"]),
+            "nullable": not column["required"] or None,
+            "many": "list" if column["type"] == "list" else None,
             "lookup": {
                 "entity": column["entity"],
                 "lookupField": column["lookup_field"],
+                "lookupType": column["lookup_type"],
                 "targetField": column["target_field"],
                 "targetType": column["target_type"],
             },
         }
 
-    def _required_parent_inputs(self, form: Form, inputs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """A select for each record a new one must reference (an order's customer)
+    def _required_end_inputs(self, form: Form, inputs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """A choice of records for each end a new record needs (an order's customer, a book's authors)
         that no input of the bound form supplies: without it every submit is refused."""
-        domain_class = getattr(getattr(form, "data_binding", None), "domain_concept", None)
-        if domain_class is None:
-            return []
-        is_association_row = isinstance(domain_class, AssociationClass)
+        domain_class = getattr(form.data_binding, "domain_concept", None)
+        if domain_class is None or form.mode == "edit":
+            return []  # The open record has its related records already
         supplied = {field.get("field") for field in inputs}
         taken = {field.get("id") for field in inputs}
         selects = []
-        for end in form_parent_ends(domain_class, self.model):
-            column = self._lookup_form_column(end, is_association_row=is_association_row)
-            if not (column["required"] or column.get("deferred")) or end.name in supplied:
+        for end in form_ends(domain_class, self.model):
+            column = self._lookup_form_column(end, is_association_row=is_linked_end(domain_class, end))
+            if not (column["required"] or column.get("deferred")) or end.name in supplied \
+                    or not self._offers(domain_class, end):
                 continue
             selects.append({
                 "id": end.name if end.name not in taken else f"{end.name}_ref",
                 **self._form_lookup_binding(column),
-                "label": end.name[:1].upper() + self._humanize(end.name)[1:],
                 "type": "Dropdown",
                 "required": column["required"] or None,
             })
         return selects
+
+    def _kept_values(self, domain_class: Class, changed: Set[str]) -> List[Dict[str, Any]]:
+        """What the backend needs of a record besides the ``changed`` fields: an update replaces the
+        attributes and the to-one relations, so the others are sent back."""
+        kept = [
+            {"field": attribute.name}
+            for attribute in sort_by_timestamp(list(domain_class.all_attributes()))
+            if attribute.name not in changed and not is_server_owned_attribute(attribute)
+        ]
+        for end in self._settable_ends(domain_class):
+            column = self._lookup_form_column(end, is_association_row=is_linked_end(domain_class, end))
+            many = column["type"] == "list"
+            if end.name in changed or (many and not column["required"]):
+                continue  # A list left out stays as it is
+            kept.append(self._clean_dict({
+                "field": end.name,
+                "target": column["target_field"],
+                "many": many or None,
+                "links": [f["name"] for f in column["association_class"]["fields"]]
+                if "association_class" in column else None,
+            }))
+        return kept
 
     def _crud_button_target(self, button: Button) -> Optional[Dict[str, Any]]:
         """The table a create/update/delete button acts through.
@@ -997,7 +1408,9 @@ class GuiSerializationMixin:
                 if getattr(getattr(table, "data_binding", None), "domain_concept", None) is entity
             ]
             here = [(scr, table) for scr, table in bound if scr is current]
-            candidates = here or (bound if action == "create" else [])
+            # A record page opens only for a record, so its related tables are not a place to go to
+            elsewhere = [(scr, table) for scr, table in bound if getattr(scr, "record_class", None) is None]
+            candidates = here or (elsewhere if action == "create" else [])
             if candidates:
                 table_screen, table = candidates[0]
                 table_id = table.component_id or table.name
@@ -1005,6 +1418,8 @@ class GuiSerializationMixin:
             return None
         target_path = None
         if table_screen is not None and table_screen is not current:
+            if table_screen.record_class is not None:
+                return None  # Its table is shown for a record only
             target_path = table_screen.route_path or page_route(table_screen.name)
         return self._clean_dict(
             {
@@ -1021,20 +1436,38 @@ class GuiSerializationMixin:
 
     def _tables_by_screen(self) -> List[Tuple[Any, Table]]:
         """(screen, table) for every table of the GUI model, in page order."""
+        return [(screen, table) for module in self._sorted_by_name(self.gui_model.modules)
+                for screen in self._sorted_by_name(module.screens) for table in self._elements_of(screen, Table)]
 
-        def walk(elements):
-            by_order = sorted(elements or [], key=lambda e: (e.display_order is None, e.display_order or 0, e.name))
-            for element in by_order:
-                if isinstance(element, Table):
-                    yield element
-                if isinstance(element, ViewContainer):
-                    yield from walk(element.view_elements)
+    def _class_of_table(self, source: Any) -> Optional[Class]:
+        """The class a table shows, found by the table itself or its id."""
+        table = next((table for _, table in self._tables_by_screen()
+                      if source and source in (table, table.component_id, table.name)), None)
+        return table.data_binding.domain_concept if table is not None and table.data_binding is not None else None
 
-        index: List[Tuple[Any, Table]] = []
-        for module in self._sorted_by_name(self.gui_model.modules):
-            for screen in self._sorted_by_name(module.screens):
-                index.extend((screen, table) for table in walk(screen.view_elements))
-        return index
+    def _elements_of(self, container: Any, kind: type) -> List[Any]:
+        """The elements of a kind in a screen or container, in page order."""
+        found: List[Any] = []
+        for element in sorted(container.view_elements or [],
+                              key=lambda e: (e.display_order is None, e.display_order or 0, e.name)):
+            if isinstance(element, kind):
+                found.append(element)
+            if isinstance(element, ViewContainer):
+                found.extend(self._elements_of(element, kind))
+        return found
+
+    def _has_button_for_selected_row(self, table: Table) -> bool:
+        """Whether a button of the current screen acts on the row that is selected in the table."""
+        for button in self._elements_of(self._current_screen, Button):
+            crud = self._crud_button_target(button)
+            if crud:
+                if crud["action"] != "create" and crud["tableId"] in (table.component_id, table.name):
+                    return True
+            elif button.method_btn and button.instance_source and button.instance_source in (table, table.component_id):
+                _, class_level = self._method_route(button.method_btn.owner.name, button.method_btn.name.split("(")[0])
+                if not class_level:
+                    return True
+        return False
 
     def _serialize_events(self, element: Button) -> Optional[List[Dict[str, Any]]]:
         events = getattr(element, "events", None)
@@ -1140,13 +1573,96 @@ class GuiSerializationMixin:
                 "endpoint": endpoint,
                 "custom_endpoint": bool(custom_endpoint and use_endpoint) or None,
                 "row_key_fields": self._row_key_fields(domain),
+                "row_type_field": self._type_field(domain),
                 "label_field": label_field_value,
                 "data_field": data_field_value,
                 "filter": str(data_filter) if data_filter else None,
                 "filter_expression": binding.filter_expression or None,
+                "context_end": binding.context_end.name if binding.context_end is not None else None,
+                "context": self._record_context(binding),
                 "aggregation": self._enum_value(getattr(binding, "aggregation", None)),
+                "label_type": self._path_type(domain, label_field_value),
+                "group_by": self._date_period(binding, label_field_value),
+                "search_fields": self._search_fields(binding) if use_endpoint else None,
             }
         )
+
+    @staticmethod
+    def _search_fields(binding: DataBinding) -> Optional[Dict[str, str]]:
+        """The attributes, with their types, by which the backend's search route can filter a chart or metric card."""
+        if binding.domain_concept is None or binding.endpoint or not (binding.filter_expression or binding.data_filter):
+            return None
+        return {attribute.name: attribute.type.name
+                for attribute in sort_by_timestamp(searchable_attributes(binding.domain_concept))} or None
+
+    @staticmethod
+    def _field_type(attribute: Property) -> str:
+        """The type of an attribute as the runtime formats its values."""
+        return "enum" if isinstance(attribute.type, Enumeration) else getattr(attribute.type, "name", "str")
+
+    def _record_context(self, binding: DataBinding) -> Optional[Dict[str, Any]]:
+        """How the runtime finds the records at the ``context_end`` of the record a page shows.
+
+        ``list`` and ``remove`` are the backend's routes for the end (a to-many end; ``remove`` only for a
+        many-to-many one); ``end`` is the end that leads from such a record back to the open one, whose key
+        attribute is ``key``. The links of an association class have no such route, and lead to both records.
+        """
+        end, shown = binding.context_end, binding.domain_concept
+        if end is None:
+            return None
+        back = end.opposite_end()
+        # One field also for a link of an association class, which its own page addresses by two
+        key = self._target_key(back.type, sort_by_timestamp(list(back.type.all_attributes())))[0]
+        if isinstance(shown, AssociationClass) and end in shown.association.ends:
+            return {"end": back.name, "key": key}
+        routes = self._class_routes(back.type.name).get("relations", {}).get(end.name, {})
+        if not routes and not back.is_navigable:
+            logger.warning("The records of %s cannot be listed by their %s: the association %r is navigable in no "
+                           "way the backend serves; the component stays empty.",
+                           end.type.name, back.type.name, getattr(end.owner, "name", None))
+        return self._clean_dict(
+            {
+                **({} if back in self._settable_ends(shown) else self._link_after_adding(end, shown, routes)),
+                "list": routes.get("list", {}).get("path"),
+                # The path up to the related record's own key
+                "remove": routes["list"]["path"] if "remove" in routes else None,
+                "end": back.name if back.is_navigable or end_key(back) in self._demanded_ends else None,
+                # The open record has at most one of them: a table offers no second one
+                "single": end.multiplicity.max == 1 or None,
+                "key": key,
+            }
+        )
+
+    def _link_after_adding(self, end: Property, shown: Class, routes: Dict[str, Any]) -> Dict[str, Any]:
+        """How a new record of ``shown`` gets to the ``end`` of the open record when it cannot name that record
+        itself (a one-way association): by the route that adds a link (``add``), else by an update of the open
+        record (``owner``). Empty when neither can, and when the table could not show the new record."""
+        added_key = self._target_key(shown, sort_by_timestamp(list(shown.all_attributes())))[0]
+        if "add" in routes:
+            link = self._association_class_metadata(end)
+            if link and any(field["required"] for field in link["fields"]):
+                return {}  # The dialog does not ask for them
+            return {"add": routes["list"]["path"], "added_key": added_key}
+        owner = end.opposite_end().type
+        shows_it = routes or end.opposite_end().is_navigable
+        if not shows_it or end not in self._settable_ends(owner) \
+                or "update" not in self._class_routes(owner.name).get("crud", {}):
+            return {}
+        return {"added_key": added_key, "owner": {
+            "endpoint": f"/{owner.name.lower()}/", "field": end.name, "many": end.multiplicity.max > 1,
+            "kept": self._kept_values(owner, {end.name})}}
+
+    def _can_add_related(self, binding: DataBinding, context: Dict[str, Any]) -> bool:
+        """Whether a new record in a table of a record page can be linked to the open record."""
+        return "add" in context or "owner" in context \
+            or binding.context_end.opposite_end() in self._settable_ends(binding.domain_concept)
+
+    def _type_field(self, domain) -> Optional[str]:
+        """The field that names the subclass of each record of an abstract class whose subclasses number their
+        records themselves; the routes by id take it as a query parameter. None for any other class."""
+        routes = self._class_routes(domain.name).get("crud", {}) if domain is not None else {}
+        return next((parameter["name"] for route in routes.values() for parameter in route["query"]
+                     if parameter.get("match") == "class"), None)
 
     @staticmethod
     def _row_key_fields(domain) -> Optional[List[str]]:
@@ -1174,19 +1690,40 @@ class GuiSerializationMixin:
         return next((attr.name for attr in attributes if getattr(attr, "is_id", False)
                      and (not is_alternate_key(attr) or key_attribute(cls) is attr)), "id")
 
+    def _date_period(self, binding: DataBinding, label: Optional[str]) -> Optional[str]:
+        """The period the labels of a chart are put together by; None, with a warning, when they are no dates."""
+        label_type = self._path_type(binding.domain_concept, label)
+        if binding.group_by is None or label_type in (None, "date", "datetime"):
+            return binding.group_by
+        logger.warning("The labels of a chart of %s are not put together per %s: %s is no date (%s).",
+                       getattr(binding.domain_concept, "name", None), binding.group_by, label, label_type)
+        return None
+
+    @classmethod
+    def _path_type(cls, domain, path: Optional[str]) -> Optional[str]:
+        """The type of the attribute ``path`` leads to from a class (``customer.birth_date``), as
+        :meth:`_field_type` names it; None when it names no attribute."""
+        *roles, name = (path or "").split(".")
+        for role in roles:
+            end = next((end for end in domain.all_association_ends() if end.name == role), None) if domain else None
+            domain = end.type if end is not None else None
+        attribute = next((attr for attr in domain.all_attributes() if attr.name == name), None) if domain else None
+        return cls._field_type(attribute) if attribute is not None else None
+
     def _serialize_chart_series(self, series_list) -> Optional[List[Dict[str, Any]]]:
         """Serialize chart series with their data bindings."""
         if not series_list:
             return None
 
         serialized = []
-        default_colors = ["#4CAF50", "#2196F3", "#FF9800", "#E91E63", "#9C27B0", "#00BCD4", "#FF5722", "#795548"]
+        # The runtime keeps the values of a series under its name, beside the label under "name".
+        used_names = {"name"}
 
-        for idx, series in enumerate(series_list):
+        for series in series_list:
             binding = getattr(series, "data_binding", None)
             styling = getattr(series, "styling", None)
 
-            # Extract color from styling or use default
+            # Extract color from styling; without one the theme decides
             # Check multiple color properties in order of preference
             color = None
             if styling:
@@ -1197,13 +1734,18 @@ class GuiSerializationMixin:
                              getattr(color_obj, "line_color", None) or
                              getattr(color_obj, "bar_color", None) or
                              getattr(color_obj, "background_color", None))
-            if not color:
-                color = default_colors[idx % len(default_colors)]
 
+            name, repeat = series.name, 2
+            while name in used_names:
+                name, repeat = f"{series.name}_{repeat}", repeat + 1
+            used_names.add(name)
+            palette = getattr(getattr(styling, "color", None), "color_palette", None)
+            palette = palette.split(",") if palette and palette != "default" else None
             series_data: Dict[str, Any] = {
-                "name": series.name,
+                "name": name,
                 "label": series.label or series.name,
                 "color": color,
+                "palette": palette,
             }
 
             # Add data binding info if available
@@ -1234,8 +1776,12 @@ class GuiSerializationMixin:
                 elif data_field:
                     series_data["dataField"] = getattr(data_field, "name", None)
 
+                series_data["labelType"] = self._path_type(domain, series_data.get("labelField"))
+                series_data["groupBy"] = self._date_period(binding, series_data.get("labelField"))
+
                 if filter_expression:
                     series_data["filter"] = str(filter_expression)
+                    series_data["searchFields"] = self._search_fields(binding)
 
                 aggregation = self._enum_value(getattr(binding, "aggregation", None))
                 if aggregation:
@@ -1253,8 +1799,7 @@ class GuiSerializationMixin:
         style = self._style_from_styling(styling, layout)
         if element is not None:
             style = follow_dark_setting_inline(element, style)
-        # Only register if there are meaningful styles (not just defaults)
-        if style and self._has_meaningful_styles(style):
+        if style:
             self._add_style_entry((f"#{selector_id}",), style)
 
     def _style_from_styling(self, styling, layout=None) -> Dict[str, Any]:
@@ -1276,15 +1821,13 @@ class GuiSerializationMixin:
         if layout is None and hasattr(styling, "layout"):
             layout = styling.layout
         if layout:
-            style.update(self._extract_layout_style(layout))
-
-        # React inline styles do not accept "!important" (the declaration is
-        # dropped by the browser). Personalized variants store sizes, fonts and
-        # line heights with that flag, so strip it here for every property.
-        style = {
-            key: (value.replace(" !important", "").replace("!important", "").strip() if isinstance(value, str) else value)
-            for key, value in style.items()
-        }
+            layout_style = self._extract_layout_style(layout)
+            if "display" in style:
+                # The element's own display is stronger than the one its layout stands for
+                layout_style.pop("display", None)
+            style.update(layout_style)
+        for name, value in styling.other_css.items():
+            style[name if name.startswith("--") else self._to_camel_case(name)] = value
 
         return self._filter_style(style)
 
@@ -1399,23 +1942,22 @@ class GuiSerializationMixin:
     def _extract_color_style(self, color) -> Dict[str, Any]:
         style: Dict[str, Any] = {}
         if getattr(color, "background_color", None):
-            bg_color = str(color.background_color).replace(" !important", "").replace("!important", "").strip()
-            style["background"] = bg_color
+            style["background"] = color.background_color
         if getattr(color, "text_color", None):
-            style["color"] = str(color.text_color).replace(" !important", "").replace("!important", "").strip()
-        if getattr(color, "border_color", None):
-            style["borderColor"] = str(color.border_color).replace(" !important", "").replace("!important", "").strip()
+            style["color"] = color.text_color
         if getattr(color, "opacity", None) not in (None, ""):
             style["opacity"] = color.opacity
-        # Border properties
+        # Border properties, the shorthand before the parts it would reset
+        if getattr(color, "border", None):
+            style["border"] = color.border
+        if getattr(color, "border_color", None):
+            style["borderColor"] = color.border_color
         if getattr(color, "border_radius", None):
             style["borderRadius"] = color.border_radius
         if getattr(color, "border_width", None):
             style["borderWidth"] = color.border_width
         if getattr(color, "border_style", None):
             style["borderStyle"] = color.border_style
-        if getattr(color, "border", None):
-            style["border"] = color.border
         if getattr(color, "border_top", None):
             style["borderTop"] = color.border_top
         if getattr(color, "border_right", None):
@@ -1499,6 +2041,8 @@ class GuiSerializationMixin:
             style["gridTemplateRows"] = layout.grid_template_rows
         if getattr(layout, "grid_gap", None):
             style["gridGap"] = layout.grid_gap
+        if getattr(layout, "justify_items", None):
+            style["justifyItems"] = layout.justify_items
 
         if getattr(layout, "padding", None):
             style.setdefault("padding", layout.padding)
@@ -1527,8 +2071,6 @@ class GuiSerializationMixin:
         return {
             "line": getattr(color, "line_color", None),
             "bar": getattr(color, "bar_color", None),
-            "palette": getattr(color, "color_palette", None),
-            "background": getattr(color, "background_color", None),
         }
 
     def _add_style_entry(self, selectors: Sequence[str], style: Dict[str, Any]):
@@ -1543,37 +2085,6 @@ class GuiSerializationMixin:
                 "selectors": list(normalized_selectors),
                 "style": dict(style),
             }
-
-    def _has_meaningful_styles(self, style: Dict[str, Any]) -> bool:
-        """Check if the style dict has non-default meaningful values."""
-        # These are default values that don't need to be exported
-        defaults = {
-            "backgroundColor": "#FFFFFF",
-            "color": "#000000",
-            "borderColor": "#CCCCCC",
-            "margin": "0",
-            "padding": "0",
-            "height": "auto",
-            "width": "auto",
-            "position": "static",
-            "textAlign": "left",
-            "zIndex": 0,
-            "--chart-line-color": "#000000",
-            "--chart-bar-color": "#CCCCCC",
-            "--chart-color-palette": "default",
-        }
-
-        # Check if there's at least one non-default value
-        for key, value in style.items():
-            if key not in defaults:
-                # This is a non-default property
-                return True
-            if defaults.get(key) != value:
-                # This is a default property but with a different value
-                return True
-
-        # All values are defaults
-        return False
 
     # --------------------------------------------------------------------- #
     # Utility helpers
@@ -1646,6 +2157,8 @@ class GuiSerializationMixin:
                 if multiplicity and getattr(multiplicity, "min", 0) > 0:
                     required = True
             field_dict["required"] = required
+            if attr.is_optional and not attr.is_id:
+                field_dict["nullable"] = True
 
             fields.append(field_dict)
         return fields
@@ -1661,7 +2174,8 @@ class GuiSerializationMixin:
     def _sorted_menu_items(items: Iterable[MenuItem]) -> List[MenuItem]:
         if not items:
             return []
-        return sorted(items, key=lambda item: (item.label or "").lower())
+        # A set of items: their creation order is the editor's order
+        return sort_by_timestamp(items)
 
     @staticmethod
     def _sanitize_class_list(class_list) -> Optional[List[str]]:
@@ -1691,6 +2205,8 @@ class GuiSerializationMixin:
 
     @staticmethod
     def _map_component_type(element: ViewComponent) -> str:
+        if isinstance(element, Form):
+            return "form"
         if isinstance(element, ViewContainer):
             return "container"
         if isinstance(element, Text):
@@ -1703,14 +2219,14 @@ class GuiSerializationMixin:
             return "button"
         if isinstance(element, InputField):
             return "input"
-        if isinstance(element, Form):
-            return "form"
         if isinstance(element, EmbeddedContent):
             return "embedded-content"
         if isinstance(element, Menu):
             return "menu"
         if isinstance(element, DataList):
-            return "data-list"
+            return "card-list" if element.data_binding is not None else "data-list"
+        if isinstance(element, RecordDetails):
+            return "record-details"
         if isinstance(element, LineChart):
             return "line-chart"
         if isinstance(element, BarChart):
@@ -1816,6 +2332,8 @@ class GuiSerializationMixin:
                 used_types.add('Map')
             elif isinstance(element, AgentComponent):
                 used_types.add('AgentComponent')
+            elif isinstance(element, RecordDetails):
+                used_types.add('RecordDetails')
 
             # Recursively scan children if this is a ViewContainer
             if isinstance(element, ViewContainer):

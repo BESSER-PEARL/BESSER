@@ -17,6 +17,7 @@ from besser.utilities.generation_trace import traced_environment
 
 from .api_client import API_CLIENT_TEMPLATES, api_client_context, register_api_client_filters
 from .editor_colors import follow_dark_setting
+from .element_styles import element_rule, embedded_fonts
 from .page_builder import PageBuilderMixin
 from .serialization import GuiSerializationMixin
 
@@ -52,8 +53,6 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
     # The generated app loads what this file exports (src/extensions.runtime.tsx): hand-written pages, menu
     # entries, table columns and links, sections of a page. It is the user's: not generated, kept by regenerate.
     frontend_extension_file = "src/extensions.tsx"
-    # The border of a generated field follows the device's dark setting; one the design sets replaces it.
-    _FORM_CONTROL_STYLE = {**PageBuilderMixin._FORM_CONTROL_STYLE, "border": "1px solid var(--bsr-border, #cbd5e1)"}
 
     def __init__(self, model: DomainModel, gui_model: GUIModel, output_dir: str = None, app_name: str = None,
                  built_with_besser: bool = True,
@@ -88,7 +87,6 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         self.env.filters["follow_dark_setting"] = follow_dark_setting
         self._style_map: Dict[Tuple[str, ...], Dict[str, Any]] = {}
         self._api_context: Dict[str, Any] = {}
-        self._deferred_ends = None  # filled in on first use (_is_deferred)
 
     def generate(self):
         """
@@ -101,6 +99,9 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         context = self._build_generation_context()
         context.update(self._api_context)
         used_component_types = self._get_used_component_types()
+
+        # Files that depend on the styles of the elements the pages render: written after the pages.
+        style_files = ("index.css.j2", "design.css.j2", "index.tsx.j2")
 
         def generate_file_from_template(rel_template_path: str):
             if rel_template_path.endswith(".j2"):
@@ -126,6 +127,9 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
                 abs_template_path = os.path.join(root, file_name)
                 rel_template_path = os.path.relpath(abs_template_path, templates_path)
 
+                if file_name in style_files or os.path.basename(root) == "fonts":
+                    continue
+
                 if not self._should_generate_file(rel_template_path, used_component_types):
                     continue
 
@@ -138,6 +142,19 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
                     _copy_template_file(abs_template_path, dest_path)
 
         self._generate_pages()
+
+        context["element_rules"] = [element_rule(*entry) for entry in self._element_styles.items()]
+        context["has_design"] = bool(self.gui_model.stylesheet or context["element_rules"])
+        context["embedded_fonts"] = embedded_fonts("\n".join([self.gui_model.stylesheet, *context["element_rules"]]))
+        for file_name in style_files:
+            if context["has_design"] or file_name != "design.css.j2":
+                generate_file_from_template(os.path.join("src", file_name))
+        if context["embedded_fonts"]:
+            fonts = os.path.join("src", "fonts")
+            os.makedirs(self.build_generation_path(file_name=fonts), exist_ok=True)
+            for font_file in ("OFL.txt", *(f"{family}-Variable.woff2" for family in context["embedded_fonts"])):
+                _copy_template_file(os.path.join(templates_path, fonts, font_file),
+                                    self.build_generation_path(file_name=os.path.join(fonts, font_file)))
 
     def generate_api_client(self) -> list:
         """Write only the typed API client (``src/api/generated/``), exactly as ``generate`` does.
@@ -164,13 +181,12 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         if os.path.basename(rel_path) == "TableBlock.tsx":
             return "Table" in used_component_types
 
+        if os.path.basename(rel_path) in ("RecordDetails.tsx", "RecordDetails.css"):
+            return "RecordDetails" in used_component_types
+
         # The agent chat widget and its background image only ship with an agent component.
         if os.path.basename(rel_path) in ("AgentComponent.tsx.j2", "agent_back.png"):
             return "AgentComponent" in used_component_types
-
-        # design.css (and its import in index.tsx) only ship with a stylesheet.
-        if os.path.basename(rel_path) == "design.css.j2":
-            return bool(getattr(self.gui_model, "stylesheet", ""))
 
         if "charts" + os.sep not in rel_path and "table" + os.sep not in rel_path:
             return True
@@ -184,12 +200,12 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
             "PieChart": ["PieChartComponent.tsx.j2"],
             "RadarChart": ["RadarChartComponent.tsx.j2"],
             "RadialBarChart": ["RadialBarChartComponent.tsx.j2"],
+            # tableData.ts is not listed: a card list uses it too
             "Table": [
                 "TableComponent.tsx.j2",
                 "TableComponent.css.j2",
                 "ColumnFilter.tsx.j2",
                 "ColumnSort.tsx.j2",
-                "tableData.ts",
             ],
             "MetricCard": ["MetricCardComponent.tsx.j2"],
         }

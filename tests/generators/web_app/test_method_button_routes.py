@@ -40,7 +40,7 @@ def app(tmp_path_factory):
                     methods=set(methods.values()))
     # is_instance_method and a source table are what the editor stores for every one of them
     buttons = {
-        Button(name=name, label=name, description="", buttonType=ButtonType.RaisedButton,
+        Button(name=name, label=f"Run {name}", description="", buttonType=ButtonType.RaisedButton,
                actionType=ButtonActionType.RunMethod, method_btn=method, is_instance_method=True,
                instance_source="products")
         for name, method in methods.items()
@@ -52,7 +52,7 @@ def app(tmp_path_factory):
     WebAppGenerator(model=DomainModel(name="Shop", types={product}), gui_model=gui, output_dir=str(out)).generate()
     page = (out / "frontend" / "src" / "pages" / "Home.tsx").read_text(encoding="utf-8")
     routes = (out / "backend" / "routers" / "product_methods.py").read_text(encoding="utf-8")
-    return ({name: jsx_tag(page, "MethodButton", f'label="{name}"') for name in methods},
+    return ({name: jsx_tag(page, "MethodButton", f'label="Run {name}"') for name in methods},
             set(re.findall(r'@router\.post\("([^"]+)"', routes)))
 
 

@@ -41,10 +41,13 @@ export const askApi = (): Promise<boolean> => {
 /** True while the API does not answer. */
 export const useApiSilent = (): boolean => useSyncExternalStore(subscribe, () => silent);
 
-/** What to tell somebody whose save got no answer. */
-export const unansweredSave = async (): Promise<string> => (await askApi())
-  ? "This could not be saved. Please try again; if it fails again, the log of the app's API may say why."
-  : "The app's API does not answer. What you entered stays here: save again once it does.";
+/** What to tell somebody whose save got no answer; undefined when it got one, which `errorText` puts into words. */
+export const unansweredSave = async (err: any): Promise<string | undefined> => {
+  if (err?.response?.status || err?.status) return undefined;
+  return (await askApi())
+    ? "This could not be saved. Please try again; if it fails again, the log of the app's API may say why."
+    : "The app's API does not answer. What you entered stays here: save again once it does.";
+};
 
 // Every request of the app goes through axios: the typed client's, the components' and those of hand-written code.
 axios.interceptors.response.use(undefined, (error) => {

@@ -34,6 +34,9 @@ class _Attr:
 class _Cls:
     attributes = (_Attr("title"), _Attr("pages"))
 
+    def inherited_attributes(self):
+        return {_Attr("created")}
+
 
 class _Model:
     def get_class_by_name(self, name):
@@ -65,6 +68,7 @@ OLD_INLINE_FORM = (
 # --------------------------------------------------------------------------- #
 def test_the_helper_resolves_a_field():
     assert bind_domain_field(_Model(), "Book", "title").name == "title"
+    assert bind_domain_field(_Model(), "Book", "created").name == "created"
 
 
 @pytest.mark.parametrize("model, cls, field", [

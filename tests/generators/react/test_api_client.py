@@ -364,8 +364,7 @@ console.log(JSON.stringify(sent.map((r: any) => r.url.split("/member/paginated/"
 @pytest.fixture
 def client_harness(build_app, tmp_path):
     """The generated client.ts and bindingData.ts, runnable by Node.js against the axios stub,
-    for an app with a Book and a class named like the `/api` base path; plus FormBlock's
-    error message function. Returns the ``run_ts`` path prefix."""
+    for an app with a Book and a class named like the `/api` base path; plus errorText.ts. Returns the ``run_ts`` path prefix."""
     app = build_app({"Book": [("title", "str")], "Api": [("label", "str")]}, {"Home": []})
     harness = tmp_path / "h"
     (harness / "api").mkdir(parents=True)
@@ -374,11 +373,9 @@ def client_harness(build_app, tmp_path):
         _runnable(app.file("components", "runtime", "bindingData.ts")).replace("../../api/generated/client",
                                                                              "./api/client"),
         encoding="utf-8")
-    form = app.file("components", "runtime", "FormBlock.tsx")
-    error_text = form[form.index("const errorText"):form.index("\n};\n", form.index("const errorText")) + 4]
-    (harness / "formErrors.ts").write_text('import { ApiError } from "./api/client.ts";\n'
-                                           'const unansweredSave = async () => "no answer";\nexport '
-                                           + error_text, encoding="utf-8")
+    for module in ("humanize", "errorText"):
+        (harness / f"{module}.ts").write_text(
+            _runnable(app.file("components", "runtime", f"{module}.ts")), encoding="utf-8")
     _install_axios_stub(tmp_path)
     return app
 
@@ -435,13 +432,12 @@ console.log(JSON.stringify(sent.map((r: any) => [r.method, r.headers.Authorizati
                     ["GET", "Bearer t", "acme", None]]
 
 
-def test_failures_become_one_api_error_and_the_form_messages_stay(client_harness, run_ts):
-    """Each error body the backend sends becomes an ApiError; FormBlock shows what it showed when
-    it called axios itself."""
+def test_failures_become_one_api_error_with_a_sentence_for_the_user(client_harness, run_ts):
+    """Each error body the backend sends becomes an ApiError; the app shows a sentence for each."""
     shown = run_ts("""
 const { answer } = await import("axios");
 const { apiRequest, ApiError } = await import("./h/api/client.ts");
-const { errorText } = await import("./h/formErrors.ts");
+const { errorText } = await import("./h/errorText.ts");
 const failures: Record<string, any> = {
   invalid: { status: 422, data: { detail: [{ loc: ["body", "title"], msg: "Field required", type: "missing" }] } },
   missing: { status: 404, data: { error: "Book not found", message: "Book not found", detail: "Book not found" } },
@@ -453,17 +449,18 @@ for (const [name, response] of Object.entries(failures)) {
   try {
     await apiRequest("POST", "/book/", { body: {} });
   } catch (err: any) {
-    out[name] = [err instanceof ApiError, err.status, err.message, err.fields, await errorText(err)];
+    out[name] = [err instanceof ApiError, err.status, err.message, err.fields, errorText(err)];
   }
 }
-out.network = await errorText(new TypeError("Failed to fetch"));
+out.network = errorText(new TypeError("Failed to fetch"));
 console.log(JSON.stringify(out));
 """, name="run.mts")
     assert shown == {
-        "invalid": [True, 422, "title: Field required", {"title": "Field required"}, "title: Field required"],
-        "missing": [True, 404, "Book not found", {}, "Book not found"],
-        "crashed": [True, 500, "Internal Server Error", {}, "Could not save. Please check your input."],
-        "network": "no answer",  # apiStatus.ts says whether the API runs (test_api_notice.py)
+        "invalid": [True, 422, "title: Field required", {"title": "Field required"}, "Title: please fill this in."],
+        "missing": [True, 404, "Book not found", {}, "This book does not exist any more."],
+        "crashed": [True, 500, "Internal Server Error", {},
+                    "Something went wrong on the server. Please try again in a moment."],
+        "network": "The server cannot be reached. Check your connection and try again.",
     }
 
 

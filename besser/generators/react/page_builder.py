@@ -4,14 +4,18 @@ import json
 import logging
 import os
 import re
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Sequence, Set
 
 from jinja2 import DictLoader
 
+from besser.BUML.metamodel.gui.graphical_ui import LOOSE_TEXT_TAG
 from besser.utilities.generation_trace import trace_source, traced_environment
 from besser.utilities.provenance import BESSER_URL
 
+from .current_link import mark_current_links
+from .menu_button import add_menu_buttons
 from .routes import page_route
+from .serialization import readable_name
 
 logger = logging.getLogger(__name__)
 
@@ -45,9 +49,10 @@ _BUILT_WITH_BESSER = (
 _RESERVED_COMPONENT_NAMES = frozenset({
     "App", "React", "Routes", "Route", "Navigate", "TableProvider",
     "PageExtras", "MenuExtras", "ReadAloud", "ChartBlock", "TableBlock", "MetricCardBlock", "MapBlock",
-    "DataListBlock", "AgentComponent", "MethodButton", "FormBlock", "CrudButton", "LookupSelect",
+    "DataListBlock", "CardListBlock", "AgentComponent", "MethodButton", "FormBlock", "FormSubmit", "CrudButton",
+    "LookupSelect", "LookupMultiSelect",
     "AlertBlock", "ToggleInput", "SliderInput", "RatingInput", "TagsInput", "OTPInput", "DateRangeInput",
-    "MultiSelectInput",
+    "MultiSelectInput", "ColorInput", "RecordDetails", "RecordProvider", "MenuButton",
 })
 
 
@@ -64,14 +69,28 @@ def jsx_attribute(name: str, value: str) -> str:
     return f"{name}={{{text}}}" if "\\" in text or _HTML_ENTITY.search(text) else f"{name}={text}"
 
 
+def _is_page_address(address: Optional[str]) -> bool:
+    """Whether *address* opens a page of the web or of the app, not code (``javascript:``) or a document it holds
+    (``data:``). A browser skips the control characters and spaces that a scheme is written with."""
+    text = "".join(char for char in str(address or "") if char > " ")
+    scheme = re.match(r"([a-z][a-z0-9+.-]*):", text, re.IGNORECASE)
+    return bool(text) and (scheme is None or scheme[1].lower() in ("http", "https"))
+
+
 class _PageRenderContext:
-    def __init__(self) -> None:
+    def __init__(self, record_class: Optional[str] = None) -> None:
         self.imports: Set[str] = set()
         self.needs_navigate: bool = False
+        # The class whose record the page shows, and whether something on the page leads on with that record
+        self.record_class = record_class
+        self.needs_record: bool = False
         # Named input components imported from InputComponents
         self.input_components: Set[str] = set()
         # Alert component
         self.needs_alert_block: bool = False
+        # Whether the form being rendered saves its inputs, and whether it changes a record
+        self.form_is_bound: bool = False
+        self.form_is_edit: bool = False
 
 
 class PageBuilderMixin:
@@ -80,7 +99,13 @@ class PageBuilderMixin:
         components_payload, _, meta = self._serialize_gui_model()
         pages = components_payload.get("pages", [])
         self._page_path_map = self._build_page_path_map(pages)
+        self._record_pages = {page.get("route_path"): page["record_class"] for page in pages if page.get("record_class")}
         selector_style_map = self._build_selector_style_map()
+        # Style of each rendered element by its id, written to src/design.css: a phone or hover rule of the
+        # design could not win over an inline style.
+        self._element_styles: Dict[str, Dict[str, Any]] = {}
+        # Tags of the containers around the element being rendered
+        self._open_tags: List[str] = []
 
         page_infos = self._write_page_components(pages, selector_style_map)
         self._write_app_tsx(page_infos, meta)
@@ -130,11 +155,18 @@ class PageBuilderMixin:
                 component_name = f"{base_name}{counter}"
             used_names.add(component_name)
 
-            context = _PageRenderContext()
+            context = _PageRenderContext(record_class=page.get("record_class"))
+            # A record page is in no menu: the mark its menu was stored with (the list it belongs to) stays
+            if not page.get("record_class"):
+                mark_current_links(page.get("components") or [], page.get("route_path"))
+            add_menu_buttons(page.get("components") or [])
             jsx = self._with_page_extras(self._render_page_jsx(page, selector_style_map, context), component_name)
 
             imports = self._build_page_imports(context)
-            navigate_hook = "  const navigate = useNavigate();\n" if context.needs_navigate else ""
+            hooks = "  const navigate = useNavigate();\n" if context.needs_navigate else ""
+            if context.needs_record:
+                imports += 'import { useRecord } from "../components/runtime/recordContext";\n'
+                hooks += "  const record = useRecord();\n"
 
             file_contents = (
                 "import React from \"react\";\n"
@@ -142,7 +174,7 @@ class PageBuilderMixin:
                 + imports
                 + "\n"
                 + f"const {component_name}: React.FC = () => {{\n"
-                + navigate_hook
+                + hooks
                 + "  return (\n"
                 + jsx
                 + "  );\n"
@@ -161,6 +193,9 @@ class PageBuilderMixin:
                     "route_path": page.get("route_path") or "/",
                     "is_main": bool(page.get("is_main")),
                     "page_id": page.get("id"),
+                    "record_class": page.get("record_class"),
+                    "record_key_fields": page.get("record_key_fields") or ["id"],
+                    "record_type_field": page.get("record_type_field"),
                 }
             )
 
@@ -199,16 +234,23 @@ class PageBuilderMixin:
             imports.append("import { MapBlock } from \"../components/runtime/MapBlock\";")
         if "DataListBlock" in context.imports:
             imports.append("import { DataListBlock } from \"../components/runtime/DataListBlock\";")
+        if "CardListBlock" in context.imports:
+            imports.append("import { CardListBlock } from \"../components/runtime/CardListBlock\";")
+        if "RecordDetails" in context.imports:
+            imports.append("import { RecordDetails } from \"../components/runtime/RecordDetails\";")
         if "AgentComponent" in context.imports:
             imports.append("import { AgentComponent } from \"../components/AgentComponent\";")
         if "MethodButton" in context.imports:
             imports.append("import { MethodButton } from \"../components/MethodButton\";")
-        if "FormBlock" in context.imports:
-            imports.append("import { FormBlock } from \"../components/runtime/FormBlock\";")
+        for module, names in (("FormBlock", ("FormBlock", "FormSubmit")),
+                              ("LookupSelect", ("LookupMultiSelect", "LookupSelect"))):
+            used = [name for name in names if name in context.imports]
+            if used:
+                imports.append(f'import {{ {", ".join(used)} }} from "../components/runtime/{module}";')
+        if "MenuButton" in context.imports:
+            imports.append("import { MenuButton } from \"../components/runtime/MenuButton\";")
         if "CrudButton" in context.imports:
             imports.append("import { CrudButton } from \"../components/runtime/CrudButton\";")
-        if "LookupSelect" in context.imports:
-            imports.append("import { LookupSelect } from \"../components/runtime/LookupSelect\";")
 
         # Specialized input / alert components
         all_input_components: List[str] = sorted(context.input_components)
@@ -239,7 +281,6 @@ class PageBuilderMixin:
             component_id=page_id,
             class_list=[],
             selector_style_map=selector_style_map,
-            has_children=bool(components),
         )
 
         props = self._build_element_props(
@@ -290,11 +331,6 @@ class PageBuilderMixin:
         indent: int,
     ) -> str:
         comp_type = node.get("type") or "component"
-        if comp_type == "text" and (node.get("tag") or "").lower() == "a":
-            # A text element written as <a> is a link: render it as one, not as a dead <div href>
-            comp_type = "link"
-            href = (node.get("attributes") or {}).get("href")
-            node = {**node, "url": href, "label": node.get("content") or ""}
         component_id = node.get("id") or ""
         class_list = node.get("class_list") or []
         attributes = dict(node.get("attributes") or {})
@@ -306,7 +342,6 @@ class PageBuilderMixin:
             component_id=component_id,
             class_list=class_list,
             selector_style_map=selector_style_map,
-            has_children=bool(children),
         )
         if comp_type == "menu" or (node.get("tag") or "").lower() == "nav":
             style = self._nav_style(style)
@@ -315,97 +350,46 @@ class PageBuilderMixin:
         # Continuation lines of a multi-line prop align under this component.
         self._prop_indent = indent
 
+        # Link: also a container drawn as <a>, around an image or styled words
+        if self._is_link(node):
+            return self._render_link(node, component_id, class_list, style, attributes, selector_style_map,
+                                     context, indent)
+
         # Containers
         if comp_type in {"container", "wrapper", "component"}:
-            tag = self._select_container_tag(node.get("tag"))
-            props = self._build_element_props(component_id, class_list, style, attributes, None)
-            if children:
-                children_jsx = self._render_component_list(children, selector_style_map, context, indent + 2)
-                return (
-                    f"{indent_str}<{tag}{props}>\n"
-                    + children_jsx
-                    + f"\n{indent_str}</{tag}>"
-                )
-            return f"{indent_str}<{tag}{props} />"
+            tag = self._select_container_tag(node.get("tag"), self._open_tags[-1:])
+            props = self._build_element_props(component_id, class_list, style, self._table_attributes(attributes), None)
+            if tag in ("nav", "ul", "ol"):
+                self._mark_menu(node)
+            children_jsx = self._render_inside(tag, children, selector_style_map, context, indent + 2)
+            if node.get("menu_link_class") is not None:
+                children_jsx += "\n" + self._menu_extras(node, tag, context, indent + 2)
+            if not children_jsx:
+                return f"{indent_str}<{tag}{props} />"
+            jsx = f"{indent_str}<{tag}{props}>\n{children_jsx}\n{indent_str}</{tag}>"
+            if attributes.get("data-besser-read-aloud") in (True, "true"):
+                return self._with_read_aloud(jsx, self._as_prose(node), attributes, context, indent_str)
+            return jsx
 
         # Text
         if comp_type == "text":
-            tag = self._select_text_tag(node.get("tag"))
             content = node.get("content") or ""
-            content_expr = f"{{{json.dumps(content, ensure_ascii=False)}}}"
+            if node.get("tag") == LOOSE_TEXT_TAG:
+                return f"{indent_str}{self._text_jsx(content)}"
+            tag = self._select_text_tag(node.get("tag"), self._open_tags[-1:])
             attributes.pop("data-besser-audio", None)  # Ignore legacy backend cache references.
-            props = self._build_element_props(component_id, class_list, style, attributes, None)
-            text_jsx = f"{indent_str}<{tag}{props}>{content_expr}</{tag}>"
-            if attributes.get("data-besser-read-aloud") in (True, "true") and getattr(self, "read_aloud_audio", False):
-                from besser.generators.gui.gui_audio import (
-                    ReadAloudAudioError, reading_text, synthesize_audio_text, audio_signature,
-                )
-                from besser.generators.gui.tts import create_text2speech
-                from besser.llm.environment_key import EnvironmentKeyRefused
-                spoken_content = reading_text({"type": "text", "content": content, "attributes": attributes})
-                if spoken_content:
-                    self.read_aloud_budget.spend(spoken_content)
-                    provider = getattr(self, "_gui_tts_provider", None)
-                    if provider is None:
-                        try:
-                            provider = self._gui_tts_provider = create_text2speech(getattr(self, "openai_api_key", None))
-                        except ValueError as error:
-                            raise ReadAloudAudioError(
-                                "Read-aloud audio needs a text-to-speech service, but none is available "
-                                "(no OpenAI API key is configured)."
-                            ) from error
-                    language = attributes.get("lang")
-                    asset_id = audio_signature(spoken_content, language, provider.configuration)
-                    audio_dir = self.build_generation_path("public/audio")
-                    os.makedirs(audio_dir, exist_ok=True)
-                    audio_path = os.path.join(audio_dir, f"{asset_id}.wav")
-                    if not os.path.isfile(audio_path):
-                        try:
-                            clip = synthesize_audio_text(spoken_content, provider, language=language)
-                        except EnvironmentKeyRefused as refused:
-                            raise ReadAloudAudioError(f"Read-aloud audio is not available. {refused}") from refused
-                        with open(audio_path, "wb") as stream:
-                            stream.write(clip)
-                    context.imports.add("ReadAloud")
-                    summary = "true" if attributes.get("data-besser-gui-summary") else "false"
-                    return f'{indent_str}<ReadAloud src={{import.meta.env.BASE_URL + "audio/{asset_id}.wav"}} summary={{{summary}}}>\n{text_jsx}\n{indent_str}</ReadAloud>'
+            props = self._build_element_props(component_id, class_list, style, self._table_attributes(attributes), None)
+            text_jsx = f"{indent_str}<{tag}{props}>{self._text_jsx(content, keep_lines=tag == 'pre')}</{tag}>"
+            if attributes.get("data-besser-read-aloud") in (True, "true"):
+                return self._with_read_aloud(
+                    text_jsx, {"type": "text", "content": content, "attributes": attributes}, attributes, context,
+                    indent_str)
             return text_jsx
 
         # Button
         if comp_type in {"button", "action-button"}:
-            return self._render_button(node, component_id, class_list, style, attributes, context, indent_str)
-
-        # Link
-        if comp_type in {"link", "link-button"}:
-            url = node.get("url") or ""
-            target_path = self._resolve_target_path(node)
-            if not target_path and node.get("target") != "_blank":
-                target_path = self._page_route(url)
-            on_click_expr = None
-            if target_path and (not url or url == "#" or not str(url).startswith("http")):
-                context.needs_navigate = True
-                on_click_expr = self._router_click(target_path)
-                url = target_path
-            if not url or url == "#":
-                url = target_path or "/"
-
-            link_attrs = dict(attributes)
-            link_attrs.pop("href", None)
-            props = self._build_element_props(
-                component_id,
-                class_list,
-                style,
-                link_attrs,
-                on_click_expr,
-                extra_props={
-                    "href": url,
-                    "target": node.get("target") or None,
-                    "rel": node.get("rel") or None,
-                },
-            )
-            label = node.get("label") or node.get("name") or ""
-            content_expr = f"{{{json.dumps(label, ensure_ascii=False)}}}"
-            return f"{indent_str}<a{props}>{content_expr}</a>"
+            return self._render_button(node, component_id, class_list, style, attributes, selector_style_map,
+                                       context, indent)
 
         # Image
         if comp_type == "image":
@@ -435,51 +419,14 @@ class PageBuilderMixin:
 
         # Form
         if comp_type == "form":
-            inputs = node.get("inputs") or []
-            submit_label = node.get("submit_label") or "Submit"
-            binding = node.get("data_binding") or {}
-            # A form bound to a class posts the inputs bound to its attributes
-            fields = [
-                {"name": field["id"], "field": field["field"], "type": field.get("field_type") or "str"}
-                for field in inputs
-                if field.get("field") and field.get("id")
-            ]
-            bound = bool(binding.get("endpoint") and fields)
-            input_lines = []
-            for field in inputs:
-                input_lines.append(self._render_form_field(field, indent_str + "  ", context, named=bound))
-            inner = "\n".join(input_lines) if input_lines else ""
-            if bound:
-                context.imports.add("FormBlock")
-                props = self._build_component_props(
-                    component_id=component_id,
-                    class_list=class_list,
-                    style=style,
-                    extra_props={
-                        "endpoint": binding.get("endpoint"),
-                        "entity": binding.get("entity"),
-                        "fields": fields,
-                        "submitLabel": submit_label,
-                        "submitClassName": node.get("submit_class"),
-                    },
-                )
-                return (
-                    f"{indent_str}<FormBlock{props}>\n"
-                    + inner
-                    + f"\n{indent_str}</FormBlock>"
-                )
-            on_submit_expr = "(e) => { e.preventDefault(); }"
-            props = self._build_element_props(component_id, class_list, style, attributes, None)
-            props += " onSubmit={" + on_submit_expr + "}"
-            submit_expr = f"{{{json.dumps(submit_label, ensure_ascii=False)}}}"
-            submit_class = node.get("submit_class")
-            submit_props = " " + jsx_attribute("className", submit_class) if submit_class else ""
-            return (
-                f"{indent_str}<form{props}>\n"
-                + inner
-                + f"\n{indent_str}  <button type=\"submit\"{submit_props}>{submit_expr}</button>\n"
-                + f"{indent_str}</form>"
-            )
+            return self._render_form(node, component_id, class_list, style, selector_style_map, context, indent)
+        if comp_type == "form-field":
+            return self._render_form_field(node, selector_style_map, context, indent)
+        if comp_type == "form-label":
+            return self._render_field_label(node["field"], selector_style_map, indent_str)
+        if comp_type == "form-submit":
+            context.imports.add("FormSubmit")
+            return f"{indent_str}<FormSubmit />"
 
         # Menu
         if comp_type == "menu":
@@ -496,19 +443,20 @@ class PageBuilderMixin:
             item_lines = []
             for item in items:
                 label = item.get("label") or ""
-                url = item.get("url") or ""
-                if not url or url == "#":
-                    url = self._page_path_map.get(label) or "/"
+                url = self._link_url(item.get("url"), label)
+                address = self._address(url, label, context)
                 target = item.get("target")
                 rel = item.get("rel")
                 on_click = ""
-                if target != "_blank" and self._page_route(url):
+                if address and target != "_blank" and self._page_route(url):
                     context.needs_navigate = True
-                    on_click = f" onClick={{{self._router_click(url)}}}"
+                    on_click = f" onClick={{{self._router_click(address)}}}"
                 label_expr = f"{{{json.dumps(label, ensure_ascii=False)}}}"
                 item_lines.append(
                     f"{indent_str}    <li {list_item_style}>"
-                    f"<a {jsx_attribute('href', url)}"
+                    "<a"
+                    + self._href(url, address)
+                    + (' aria-current="page"' if item.get("current") else "")
                     + on_click
                     + (" " + jsx_attribute("target", target) if target else "")
                     + (" " + jsx_attribute("rel", rel) if rel else "")
@@ -518,13 +466,22 @@ class PageBuilderMixin:
             context.imports.add("MenuExtras")
             item_lines.append(f"{indent_str}    <MenuExtras {list_item_style.replace('style=', 'itemStyle=', 1)} />")
             items_jsx = "\n".join(item_lines)
+            button = ""
+            if node.get("menu_button"):
+                context.imports.add("MenuButton")
+                button = f"{indent_str}  <MenuButton />\n"
             return (
                 f"{indent_str}<nav{props}>\n"
+                + button +
                 f"{indent_str}  <ul {menu_list_style}>\n"
                 + items_jsx
                 + f"\n{indent_str}  </ul>\n"
                 + f"{indent_str}</nav>"
             )
+
+        if comp_type == "menu-button":
+            context.imports.add("MenuButton")
+            return f"{indent_str}<MenuButton />"
 
         # Data List
         if comp_type == "data-list":
@@ -536,13 +493,49 @@ class PageBuilderMixin:
                 extra_props={
                     "dataSources": node.get("data_sources") or [],
                 },
+                style_as_rule=True,
             )
             return f"{indent_str}<DataListBlock{props} />"
 
+        if comp_type == "record-details":
+            context.imports.add("RecordDetails")
+            props = self._build_component_props(
+                component_id=component_id,
+                class_list=class_list,
+                style=style,
+                extra_props={
+                    "entity": (node.get("data_binding") or {}).get("entity"),
+                    "titleField": node.get("title_field"),
+                    "titleType": node.get("title_type"),
+                    "fields": node.get("fields"),
+                },
+                style_as_rule=True,
+            )
+            return f"{indent_str}<RecordDetails{props} />"
+
+        # Card list
+        if comp_type == "card-list":
+            context.imports.add("CardListBlock")
+            props = self._build_component_props(
+                component_id=component_id,
+                class_list=class_list,
+                style=style,
+                extra_props={
+                    "list": node.get("list"),
+                    "dataBinding": node.get("data_binding"),
+                },
+                style_as_rule=True,
+            )
+            return f"{indent_str}<CardListBlock{props} />"
+
         # Embedded content (iframe)
         if comp_type == "embedded-content":
-            iframe_attrs = dict(attributes)
-            iframe_attrs.pop("src", None)
+            if not _is_page_address(node.get("src")):
+                logger.warning("Embedded content %r has no address of a web page: the app leaves it out.", component_id)
+                return ""
+            # A document of its own (srcdoc) would run as part of the app
+            iframe_attrs = {key: value for key, value in attributes.items()
+                            if key.lower() not in {"src", "srcdoc", "title", "allowfullscreen"}}
             props = self._build_element_props(
                 component_id,
                 class_list,
@@ -552,6 +545,7 @@ class PageBuilderMixin:
                 extra_props={
                     "src": node.get("src") or "",
                     "title": node.get("description") or node.get("name") or "Embedded content",
+                    "allowFullScreen": True,
                 },
             )
             return f"{indent_str}<iframe{props} />"
@@ -578,6 +572,8 @@ class PageBuilderMixin:
         # Table
         if comp_type == "table":
             context.imports.add("TableBlock")
+            if style.get("minHeight") == "400px":  # the editor's former default: empty space below a few rows
+                del style["minHeight"]
             props = self._build_component_props(
                 component_id=component_id,
                 class_list=class_list,
@@ -651,6 +647,178 @@ class PageBuilderMixin:
             )
         return f"{indent_str}<{tag}{props} />"
 
+    # ------------------------------------------------------------------ #
+    # Text, links and link lists
+    # ------------------------------------------------------------------ #
+    def _render_inside(self, tag: str, children: List[Dict[str, Any]],
+                       selector_style_map: Dict[str, Dict[str, Any]], context: _PageRenderContext, indent: int) -> str:
+        """The children of an element ``tag``."""
+        self._open_tags.append(tag)
+        try:
+            return self._render_component_list(children, selector_style_map, context, indent)
+        finally:
+            self._open_tags.pop()
+
+    @staticmethod
+    def _text_jsx(text: str, keep_lines: bool = False) -> str:
+        """``text`` as a JSX expression, a newline as ``<br />``."""
+        lines = [text] if keep_lines else text.split("\n")
+        if len(lines) == 1:
+            return f"{{{json.dumps(text, ensure_ascii=False)}}}"
+        return "<br />".join(f"{{{json.dumps(line, ensure_ascii=False)}}}" if line else "" for line in lines)
+
+    @staticmethod
+    def _is_link(node: Dict[str, Any]) -> bool:
+        return node.get("type") in ("link", "link-button") or (
+            node.get("type") in ("container", "component", "text") and (node.get("tag") or "").lower() == "a")
+
+    @classmethod
+    def _node_text(cls, node: Dict[str, Any]) -> str:
+        """The text a node shows."""
+        return str(node.get("label") or node.get("content") or "") + "".join(
+            cls._node_text(child) for child in node.get("children") or [])
+
+    def _link_url(self, url: Optional[str], label: str) -> Optional[str]:
+        """Where a link leads: its address when a browser may open it, else the page its label names, else None."""
+        url = str(url or "").strip()
+        if url and url != "#":
+            # Browsers ignore control characters and spaces in a scheme
+            scheme = re.match(r"([a-z][a-z0-9+.-]*):", re.sub(r"[\x00-\x20]", "", url), re.IGNORECASE)
+            if not scheme or scheme[1].lower() in ("http", "https", "mailto", "tel"):
+                return url
+        page = self._page_path_map.get(label.strip())
+        if not page:
+            logger.warning("Link %r has no target page or address (%r): it is generated as a link that does nothing.",
+                           label, url)
+        return page
+
+    def _render_link(
+        self,
+        node: Dict[str, Any],
+        component_id: str,
+        class_list: List[str],
+        style: Dict[str, Any],
+        attributes: Dict[str, Any],
+        selector_style_map: Dict[str, Dict[str, Any]],
+        context: _PageRenderContext,
+        indent: int,
+    ) -> str:
+        indent_str = " " * indent
+        children = node.get("children") or []
+        label = self._node_text(node)
+        link_attrs = {key: value for key, value in attributes.items() if key not in ("href", "target", "rel")}
+        inside_link = "a" in self._open_tags
+        tag = "span" if inside_link else "a"  # HTML has no link in a link
+        link_props: Dict[str, Any] = {}
+        href = ""
+        on_click_expr = None
+        if not inside_link:
+            target = node.get("target") or attributes.get("target")
+            target_path = self._resolve_target_path(node)
+            url = target_path or self._link_url(node.get("url") or attributes.get("href"),
+                                                label or str(attributes.get("aria-label") or ""))
+            address = self._address(url, label, context)
+            if target != "_blank":
+                target_path = target_path or self._page_route(url)
+            if target_path and address:
+                context.needs_navigate = True
+                on_click_expr = self._router_click(address)
+            to_record = url in self._record_pages
+            href = self._href(url, address) if to_record else ""
+            link_props = {"href": None if to_record else url, "target": target,
+                          "rel": node.get("rel") or attributes.get("rel")}
+        if not label and not children:
+            logger.warning("Link %r has no text or image: nothing of it is visible.", component_id)
+        props = self._build_element_props(component_id, class_list, style, link_attrs, on_click_expr,
+                                          extra_props=link_props) + href
+        if children:
+            inner = self._render_inside(tag, children, selector_style_map, context, indent + 2)
+            return f"{indent_str}<{tag}{props}>\n{inner}\n{indent_str}</{tag}>"
+        return f"{indent_str}<{tag}{props}>{self._text_jsx(label)}</{tag}>"
+
+    def _mark_menu(self, node: Dict[str, Any]) -> None:
+        """Mark, in a navigation bar or list that holds only links, the element around the links: the entries
+        of ``src/extensions.tsx`` follow them, with the class of the last one that is not the current page."""
+        links = []
+
+        def only_links(element: Dict[str, Any]) -> bool:
+            if self._is_link(element):
+                links.append(element)
+                return True
+            # The spaces between the links are no content, nor is the button that opens them
+            children = [child for child in element.get("children") or [] if child.get("type") != "menu-button"
+                        and (child.get("tag") != LOOSE_TEXT_TAG or child.get("content", "").strip())]
+            return bool(children) and element.get("type") == "container" and all(map(only_links, children))
+
+        if not only_links(node):
+            return
+        host = node
+        while not any(self._is_link(child) or child.get("tag") == "li" for child in host["children"]):
+            host = host["children"][-1]
+        classes = next((link["class_list"] for link in reversed(links)
+                        if link.get("class_list") and "aria-current" not in (link.get("attributes") or {})
+                        and not any(name == "active" or name.endswith("-current") for name in link["class_list"])), [])
+        host["menu_link_class"] = " ".join(name.lstrip(".") for name in classes)
+
+    @staticmethod
+    def _menu_extras(node: Dict[str, Any], tag: str, context: _PageRenderContext, indent: int) -> str:
+        context.imports.add("MenuExtras")
+        props = "" if tag in ("ul", "ol") else " inList={false}"
+        if node["menu_link_class"]:
+            props += " " + jsx_attribute("linkClassName", node["menu_link_class"])
+        return f"{' ' * indent}<MenuExtras{props} />"
+
+    @classmethod
+    def _as_prose(cls, node: Dict[str, Any]) -> Dict[str, Any]:
+        """A text with bold words or links as the component ``reading_text`` reads."""
+        kinds = {"container": "text", "text": "text", "link": "text"}
+        tag = node.get("tag") or "p"
+        prose = {"type": kinds.get(node.get("type"), node.get("type")), "attributes": node.get("attributes") or {},
+                 "content": str(node.get("content") or node.get("label") or "")}
+        if tag != LOOSE_TEXT_TAG:
+            prose["tagName"] = tag
+        prose["components"] = [cls._as_prose(child) for child in node.get("children") or []]
+        return prose
+
+    def _with_read_aloud(self, text_jsx: str, prose: Dict[str, Any], attributes: Dict[str, Any],
+                         context: _PageRenderContext, indent_str: str) -> str:
+        """``text_jsx`` with a button that plays it, when this generation makes audio."""
+        if not getattr(self, "read_aloud_audio", False):
+            return text_jsx
+        from besser.generators.gui.gui_audio import (
+            ReadAloudAudioError, reading_text, synthesize_audio_text, audio_signature,
+        )
+        from besser.generators.gui.tts import create_text2speech
+        from besser.llm.environment_key import EnvironmentKeyRefused
+        spoken_content = reading_text(prose)
+        if spoken_content:
+            self.read_aloud_budget.spend(spoken_content)
+            provider = getattr(self, "_gui_tts_provider", None)
+            if provider is None:
+                try:
+                    provider = self._gui_tts_provider = create_text2speech(getattr(self, "openai_api_key", None))
+                except ValueError as error:
+                    raise ReadAloudAudioError(
+                        "Read-aloud audio needs a text-to-speech service, but none is available "
+                        "(no OpenAI API key is configured)."
+                    ) from error
+            language = attributes.get("lang")
+            asset_id = audio_signature(spoken_content, language, provider.configuration)
+            audio_dir = self.build_generation_path("public/audio")
+            os.makedirs(audio_dir, exist_ok=True)
+            audio_path = os.path.join(audio_dir, f"{asset_id}.wav")
+            if not os.path.isfile(audio_path):
+                try:
+                    clip = synthesize_audio_text(spoken_content, provider, language=language)
+                except EnvironmentKeyRefused as refused:
+                    raise ReadAloudAudioError(f"Read-aloud audio is not available. {refused}") from refused
+                with open(audio_path, "wb") as stream:
+                    stream.write(clip)
+            context.imports.add("ReadAloud")
+            summary = "true" if attributes.get("data-besser-gui-summary") else "false"
+            return f'{indent_str}<ReadAloud src={{import.meta.env.BASE_URL + "audio/{asset_id}.wav"}} summary={{{summary}}}>\n{text_jsx}\n{indent_str}</ReadAloud>'
+        return text_jsx
+
     def _render_alert(
         self,
         node: Dict[str, Any],
@@ -682,12 +850,19 @@ class PageBuilderMixin:
         )
         return f"{indent_str}<AlertBlock{props} />"
 
-    # Look of a generated text input or select
-    _FORM_CONTROL_STYLE = {
-        "padding": "6px 10px", "border": "1px solid #cbd5e1",
-        "borderRadius": "4px", "fontFamily": "inherit",
-        "width": "100%", "boxSizing": "border-box",
-    }
+    @staticmethod
+    def _number(value: Any) -> Any:
+        """``value`` as a number, or None when it is none."""
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        return int(number) if number.is_integer() else number
+
+    @classmethod
+    def _whole_number(cls, value: Any) -> Optional[int]:
+        number = cls._number(value)
+        return int(number) if number is not None else None
 
     def _render_input(
         self,
@@ -708,22 +883,40 @@ class PageBuilderMixin:
         step = node.get("step")
         multiple = node.get("multiple", False)
         options = node.get("options") or []
-        default_value = node.get("default_value")
+        # The controls of an edit form start from the record: `initial` holds its values
+        initial = node.get("initial")
+        default_value = None if initial else node.get("default_value")
+        text_rules = {"maxLength": self._whole_number(node.get("max_length")),
+                      "minLength": self._whole_number(node.get("min_length")), "pattern": node.get("pattern")}
 
         base_attrs = dict(attributes)
         base_attrs.pop("type", None)
         base_attrs.pop("placeholder", None)
+        # Written as React props below
+        for key in ("value", "checked", "maxlength", "minlength", "pattern", "rows", "accept"):
+            base_attrs.pop(key, None)
 
         def ep(**kw: Any) -> Dict[str, Any]:
             return {k: v for k, v in kw.items() if v is not None and v is not False and v != ""}
 
-        input_style: Dict[str, Any] = {**self._FORM_CONTROL_STYLE, **style}
+        def defaults(props: str, prop: str = "defaultValue", value: Any = None, expression: str = "") -> str:
+            """``props`` with what the control starts from: ``value``, or ``expression`` in an edit form."""
+            if initial:
+                return f"{props} {prop}={{{expression or initial}}}"
+            return f"{props} {self._format_prop(prop, value)}" if value not in (None, "", False) else props
+
+        as_number = f'{initial} === "" ? undefined : Number({initial})'
+        is_checked = str(default_value).lower() in ("true", "1", "yes")
+        chosen = [item.strip() for item in str(default_value or "").split(",") if item.strip()]
+        name = base_attrs.get("name") or component_id or None
+        # The default look of a control without a class of its own (src/index.css)
+        control_classes = class_list or ["bsr-control"]
 
         def with_label(inner_jsx: str) -> str:
             """Wrap input in label+div when a label is present."""
             if not label:
                 return inner_jsx
-            lbl_style = self._format_prop("style", {"fontSize": "0.875em", "fontWeight": 500, "color": "#374151"})
+            lbl_style = self._format_prop("style", {"fontSize": "0.875em", "fontWeight": 500, "color": "var(--ds-text, var(--bsr-text, #374151))"})
             wrap_style = self._format_prop("style", {"display": "flex", "flexDirection": "column", "gap": "4px"})
             req_span = ""
             if required:
@@ -731,7 +924,7 @@ class PageBuilderMixin:
                 req_span = f'<span {req_sty}>*</span>'
             return (
                 f'{indent_str}<div {wrap_style}>\n'
-                f'{indent_str}  <label {jsx_attribute("htmlFor", component_id)} {lbl_style}>'
+                f'{indent_str}  <label {self._format_prop("htmlFor", component_id)} {lbl_style}>'
                 f'{{{json.dumps(label)}}}{req_span}</label>\n'
                 + inner_jsx + "\n"
                 + f'{indent_str}</div>'
@@ -742,53 +935,38 @@ class PageBuilderMixin:
         # Toggle — ToggleInput handles its own label inline
         if input_type == "Toggle":
             context.input_components.add("ToggleInput")
-            checked = str(default_value).lower() in ("true", "1", "yes") if default_value else False
-            props = self._build_component_props(
-                component_id=component_id, class_list=class_list, style=style,
-                extra_props=ep(
-                    name=component_id or None,
-                    label=label or None,
-                    defaultChecked=checked or None,
-                    required=required or None,
-                ),
-            )
+            props = defaults(self._build_component_props(
+                component_id=component_id, class_list=[], style={},
+                extra_props=ep(name=name, label=label or None, required=required or None),
+            ), "defaultChecked", is_checked)
             return f"{indent_str}<ToggleInput{props} />"
 
         # Slider — shows live value next to thumb
         if input_type == "Slider":
             context.input_components.add("SliderInput")
-            props = self._build_component_props(
-                component_id=component_id, class_list=class_list, style=style,
-                extra_props=ep(
-                    name=component_id or None,
-                    min=min_value, max=max_value, step=step,
-                    defaultValue=default_value,
-                ),
-            )
+            props = defaults(self._build_component_props(
+                component_id=component_id, class_list=[], style={},
+                extra_props=ep(name=name, min=min_value, max=max_value, step=step),
+            ), value=self._number(default_value), expression=f'{initial} === "" ? null : Number({initial})')
             return with_label(f"{indent_str}  <SliderInput{props} />") if label else f"{indent_str}<SliderInput{props} />"
 
         # Rating — interactive star buttons
         if input_type == "Rating":
             context.input_components.add("RatingInput")
             max_stars = int(max_value) if max_value is not None else 5
-            dv = int(default_value) if default_value is not None else None
-            props = self._build_component_props(
-                component_id=component_id, class_list=class_list, style=style,
-                extra_props=ep(name=component_id or None, maxStars=max_stars, defaultValue=dv),
-            )
+            props = defaults(self._build_component_props(
+                component_id=component_id, class_list=[], style={},
+                extra_props=ep(name=name, maxStars=max_stars, required=required or None),
+            ), value=self._whole_number(default_value), expression=as_number)
             return with_label(f"{indent_str}  <RatingInput{props} />") if label else f"{indent_str}<RatingInput{props} />"
 
         # Tags — chip-based text input
         if input_type == "Tags":
             context.input_components.add("TagsInput")
-            props = self._build_component_props(
-                component_id=component_id, class_list=class_list, style=style,
-                extra_props=ep(
-                    name=component_id or None,
-                    placeholder=placeholder or None,
-                    required=required or None,
-                ),
-            )
+            props = defaults(self._build_component_props(
+                component_id=component_id, class_list=[], style={},
+                extra_props=ep(name=name, placeholder=placeholder or None, required=required or None),
+            ), value=default_value)
             return with_label(f"{indent_str}  <TagsInput{props} />") if label else f"{indent_str}<TagsInput{props} />"
 
         # OTP — segmented digit boxes
@@ -796,8 +974,8 @@ class PageBuilderMixin:
             context.input_components.add("OTPInput")
             length = int(max_value) if max_value is not None else 6
             props = self._build_component_props(
-                component_id=component_id, class_list=class_list, style=style,
-                extra_props=ep(name=component_id or None, length=length),
+                component_id=component_id, class_list=[], style={},
+                extra_props=ep(name=name, length=length),
             )
             return with_label(f"{indent_str}  <OTPInput{props} />") if label else f"{indent_str}<OTPInput{props} />"
 
@@ -805,52 +983,43 @@ class PageBuilderMixin:
         if input_type == "DateRange":
             context.input_components.add("DateRangeInput")
             props = self._build_component_props(
-                component_id=component_id, class_list=class_list, style=style,
-                extra_props=ep(
-                    name=component_id or None,
-                    required=required or None,
-                ),
+                component_id=component_id, class_list=[], style={},
+                extra_props=ep(name=name, required=required or None),
             )
             return with_label(f"{indent_str}  <DateRangeInput{props} />") if label else f"{indent_str}<DateRangeInput{props} />"
 
         # MultiSelect — click-to-toggle chip list
         if input_type == "MultiSelect":
             context.input_components.add("MultiSelectInput")
-            dv_list: List[str] = []
-            if isinstance(default_value, str) and default_value:
-                dv_list = [s.strip() for s in default_value.split(",") if s.strip()]
-            props = self._build_component_props(
-                component_id=component_id, class_list=class_list, style=style,
-                extra_props=ep(
-                    name=component_id or None,
-                    options=options or None,
-                    defaultValue=dv_list or None,
-                    required=required or None,
-                ),
-            )
+            props = defaults(self._build_component_props(
+                component_id=component_id, class_list=[], style={},
+                extra_props=ep(name=name, options=options or None, required=required or None),
+            ), value=chosen or None)
             return with_label(f"{indent_str}  <MultiSelectInput{props} />") if label else f"{indent_str}<MultiSelectInput{props} />"
 
         # ── Pure-HTML types ───────────────────────────────────────────────────
 
         # TextArea / RichText
         if input_type in {"TextArea", "RichText"}:
-            textarea_style = {**input_style, "minHeight": "80px", "resize": "vertical"}
-            props = self._build_element_props(
-                component_id, class_list, textarea_style, base_attrs, None,
-                extra_props=ep(placeholder=placeholder or None, required=required or None),
-            )
+            props = defaults(self._build_element_props(
+                component_id, control_classes, style, base_attrs, None,
+                extra_props=ep(placeholder=placeholder or None, required=required or None,
+                               rows=node.get("rows") or 3, **{**text_rules, "pattern": None}),
+            ), value=default_value)
             inner = f"{indent_str}<textarea{props}></textarea>"
             return with_label(inner) if label else inner
 
         # Dropdown
         if input_type == "Dropdown":
-            props = self._build_element_props(
-                component_id, class_list, input_style, base_attrs, None,
+            literal = next((o["value"] for o in options if str(default_value) in (o["value"], o["label"])), None)
+            props = defaults(self._build_element_props(
+                component_id, control_classes, style, base_attrs, None,
                 extra_props=ep(required=required or None),
-            )
-            placeholder_opt = f'{indent_str}  <option value="">— Select —</option>\n' if not required else ""
+            ), value=literal)
+            # Always one to start from, so that no choice is made for the user
+            placeholder_opt = f'{indent_str}  <option value="">— Select —</option>\n'
             opt_lines = "\n".join(
-                f'{indent_str}  <option {jsx_attribute("value", o.get("value", ""))}>'
+                f'{indent_str}  <option {self._format_prop("value", o.get("value", ""))}>'
                 f'{{{json.dumps(o.get("label", ""))}}}</option>'
                 for o in options
             )
@@ -866,13 +1035,17 @@ class PageBuilderMixin:
         if input_type == "RadioGroup":
             row_style = self._format_prop("style", {"display": "flex", "alignItems": "center", "gap": "6px"})
             grp_style = self._format_prop("style", {"display": "flex", "flexDirection": "column", "gap": "6px"})
-            lines = [f'{indent_str}<div role="radiogroup" {jsx_attribute("id", component_id)} {grp_style}>']
+            lines = [f'{indent_str}<div role="radiogroup" {self._format_prop("id", component_id)} {grp_style}>']
             radio_required = " required" if required else ""
             for o in options:
+                value = json.dumps(o.get("value", ""))
+                value_prop = self._format_prop("value", o.get("value", ""))
+                checked = defaults("", "defaultChecked", str(default_value) in (o.get("value"), o.get("label")),
+                                   f"{initial} === {value}")
                 lines.append(
                     f'{indent_str}  <label {row_style}>'
-                    f'<input type="radio" {jsx_attribute("name", component_id)} {jsx_attribute("value", o.get("value", ""))}'
-                    f'{radio_required} />'
+                    f'<input type="radio" {self._format_prop("name", name)} {value_prop}'
+                    f'{radio_required}{checked} />'
                     f' {{{json.dumps(o.get("label", ""))}}}</label>'
                 )
             lines.append(f"{indent_str}</div>")
@@ -883,11 +1056,14 @@ class PageBuilderMixin:
         if input_type == "CheckboxGroup":
             row_style = self._format_prop("style", {"display": "flex", "alignItems": "center", "gap": "6px"})
             grp_style = self._format_prop("style", {"display": "flex", "flexDirection": "column", "gap": "6px"})
-            lines = [f'{indent_str}<div {jsx_attribute("id", component_id)} {grp_style}>']
+            lines = [f'{indent_str}<div {self._format_prop("id", component_id)} {grp_style}>']
             for o in options:
+                value = json.dumps(o.get("value", ""))
+                value_prop = self._format_prop("value", o.get("value", ""))
+                checked = defaults("", "defaultChecked", o.get("value") in chosen, f"{initial}.includes({value})")
                 lines.append(
                     f'{indent_str}  <label {row_style}>'
-                    f'<input type="checkbox" {jsx_attribute("name", component_id)} {jsx_attribute("value", o.get("value", ""))} />'
+                    f'<input type="checkbox" {self._format_prop("name", name)} {value_prop}{checked} />'
                     f' {{{json.dumps(o.get("label", ""))}}}</label>'
                 )
             lines.append(f"{indent_str}</div>")
@@ -896,8 +1072,7 @@ class PageBuilderMixin:
 
         # Checkbox — inline [box] label layout
         if input_type == "Checkbox":
-            checked = str(default_value).lower() in ("true", "1", "yes") if default_value else False
-            lbl_style = self._format_prop("style", {"display": "inline-flex", "alignItems": "center", "gap": "6px", "cursor": "pointer", "userSelect": "none", "fontSize": "0.875em", "fontWeight": 500, "color": "#374151"})
+            lbl_style = self._format_prop("style", {"display": "inline-flex", "alignItems": "center", "gap": "6px", "cursor": "pointer", "userSelect": "none", "fontSize": "0.875em", "fontWeight": 500, "color": "var(--ds-text, var(--bsr-text, #374151))"})
             req_span = ""
             if required:
                 req_sty = self._format_prop("style", {"color": "#ef4444", "marginLeft": 2})
@@ -905,17 +1080,13 @@ class PageBuilderMixin:
             lbl_text = f"{{{json.dumps(label)}}}{req_span}" if label else ""
             # One `name` only: a second one from the attributes spread is TS2783
             checkbox_attrs = {k: v for k, v in base_attrs.items() if k != "name"}
-            inner_props = self._build_element_props(
+            inner_props = defaults(self._build_element_props(
                 component_id, class_list, {}, checkbox_attrs, None,
-                extra_props=ep(
-                    name=base_attrs.get("name") or component_id or None,
-                    required=required or None,
-                    defaultChecked=checked or None,
-                ),
-            )
+                extra_props=ep(name=name, required=required or None),
+            ), "defaultChecked", is_checked)
             return (
                 f'{indent_str}<div>\n'
-                f'{indent_str}  <label {jsx_attribute("htmlFor", component_id)} {lbl_style}>\n'
+                f'{indent_str}  <label {self._format_prop("htmlFor", component_id)} {lbl_style}>\n'
                 f'{indent_str}    <input type="checkbox"{inner_props} />\n'
                 f'{indent_str}    {lbl_text}\n'
                 f'{indent_str}  </label>\n'
@@ -924,32 +1095,27 @@ class PageBuilderMixin:
 
         # Range
         if input_type == "Range":
-            props = self._build_element_props(
+            props = defaults(self._build_element_props(
                 component_id, class_list, {"flex": "1", **style}, base_attrs, None,
-                extra_props=ep(min=min_value, max=max_value, step=step, defaultValue=default_value),
-            )
+                extra_props=ep(min=min_value, max=max_value, step=step),
+            ), value=default_value)
             inner = f'{indent_str}<input type="range"{props} />'
             return with_label(inner) if label else inner
 
         # Spinner (number with step)
         if input_type == "Spinner":
-            props = self._build_element_props(
-                component_id, class_list, input_style, base_attrs, None,
-                extra_props=ep(
-                    min=min_value, max=max_value,
-                    step=step if step is not None else 1,
-                    required=required or None,
-                    defaultValue=default_value,
-                ),
-            )
+            props = defaults(self._build_element_props(
+                component_id, control_classes, style, base_attrs, None,
+                extra_props=ep(min=min_value, max=max_value, step=step, required=required or None),
+            ), value=default_value)
             inner = f'{indent_str}<input type="number"{props} />'
             return with_label(inner) if label else inner
 
         # ImageUpload
         if input_type == "ImageUpload":
             props = self._build_element_props(
-                component_id, class_list, input_style, base_attrs, None,
-                extra_props=ep(accept="image/*", multiple=multiple or None, required=required or None),
+                component_id, control_classes, style, base_attrs, None,
+                extra_props=ep(accept=node.get("accept") or "image/*", multiple=multiple or None, required=required or None),
             )
             inner = f'{indent_str}<input type="file"{props} />'
             return with_label(inner) if label else inner
@@ -957,29 +1123,28 @@ class PageBuilderMixin:
         # File
         if input_type == "File":
             props = self._build_element_props(
-                component_id, class_list, input_style, base_attrs, None,
-                extra_props=ep(multiple=multiple or None, required=required or None),
+                component_id, control_classes, style, base_attrs, None,
+                extra_props=ep(accept=node.get("accept"), multiple=multiple or None, required=required or None),
             )
             inner = f'{indent_str}<input type="file"{props} />'
             return with_label(inner) if label else inner
 
         # Color — small square swatch
         if input_type == "Color":
-            color_style = {"width": "48px", "height": "36px", "padding": "2px",
-                           "border": "1px solid #cbd5e1", "borderRadius": "4px", "cursor": "pointer"}
-            props = self._build_element_props(
-                component_id, class_list, color_style, base_attrs, None,
-                extra_props=ep(defaultValue=default_value),
-            )
-            inner = f'{indent_str}<input type="color"{props} />'
+            context.input_components.add("ColorInput")
+            props = defaults(self._build_component_props(
+                component_id=component_id, class_list=class_list, style=style,
+                extra_props=ep(name=name, required=required or None),
+            ), value=default_value)
+            inner = f'{indent_str}<ColorInput{props} />'
             return with_label(inner) if label else inner
 
         # DateTime
         if input_type == "DateTime":
-            props = self._build_element_props(
-                component_id, class_list, input_style, base_attrs, None,
+            props = defaults(self._build_element_props(
+                component_id, control_classes, style, base_attrs, None,
                 extra_props=ep(required=required or None),
-            )
+            ), value=default_value)
             inner = f'{indent_str}<input type="datetime-local"{props} />'
             return with_label(inner) if label else inner
 
@@ -990,75 +1155,169 @@ class PageBuilderMixin:
             "Search": "search", "Hidden": "hidden",
         }
         html_type = html_type_map.get(input_type, str(input_type).lower())
-        extra_kw = ep(placeholder=placeholder or None, required=required or None, defaultValue=default_value)
+        extra_kw = ep(placeholder=placeholder or None, required=required or None)
         if input_type == "Number":
             extra_kw.update(ep(min=min_value, max=max_value, step=step))
-        props = self._build_element_props(
-            component_id, class_list,
-            {} if input_type == "Hidden" else input_style,
+        elif input_type not in ("Date", "Time", "Hidden"):
+            extra_kw.update(ep(**text_rules))
+        props = defaults(self._build_element_props(
+            component_id, class_list if input_type == "Hidden" else control_classes, style,
             base_attrs, None,
             extra_props=extra_kw or None,
-        )
-        inner = f'{indent_str}<input {jsx_attribute("type", html_type)}{props} />'
+        ), value=default_value)
+        inner = f'{indent_str}<input type={json.dumps(html_type)}{props} />'
         return with_label(inner) if label else inner
 
-    def _render_form_field(self, field: Dict[str, Any], indent_str: str, context: _PageRenderContext,
-                           named: bool = False) -> str:
-        field_id = field.get("id") or ""
-        label = field.get("label") or field_id
-        field_type = field.get("type") or "Text"
-        placeholder = field.get("placeholder") or ""
-        required = field.get("required", False)
-        options = field.get("options") or []
-        min_value = field.get("min_value")
-        max_value = field.get("max_value")
-        step = field.get("step")
-        multiple = field.get("multiple", False)
-        default_value = field.get("default_value")
+    def _render_form(self, node: Dict[str, Any], component_id: str, class_list: List[str], style: Dict[str, Any],
+                     selector_style_map: Dict[str, Dict[str, Any]], context: _PageRenderContext, indent: int) -> str:
+        """A form: its content around a FormBlock, which saves the inputs that are bound to the class."""
+        indent_str = " " * indent
+        binding = node.get("data_binding") or {}
+        fields = [self._form_block_field(field, node.get("mode") == "edit") for field in node.get("inputs") or [] if field.get("field")]
+        bound = bool(binding.get("endpoint") and fields)
+        is_edit = bound and node.get("mode") == "edit"
+        children = list(node.get("children") or [])
+        # A submit button in the last place is the one FormBlock adds; a form whose buttons all do
+        # something else gets one only when it has something to save
+        ends_with_submit = bool(children) and children[-1]["type"] == "form-submit"
+        if ends_with_submit:
+            children.pop()
+        placed = not ends_with_submit and self._holds_submit(children)
+        append_submit = ends_with_submit or (not placed and (bound or not node.get("has_buttons")))
 
-        wrapper_style = self._format_prop("style", {"marginBottom": "16px"})
-        label_style = self._format_prop("style", {"display": "block", "marginBottom": "5px", "fontWeight": "500"})
-
-        label_inner = f"{{{json.dumps(label, ensure_ascii=False)}}}"
-        if required:
-            req_style = self._format_prop("style", {"color": "#ef4444", "marginLeft": "2px"})
-            label_inner += f"<span {req_style}>*</span>"
-
-        label_jsx = f"{indent_str}<label {jsx_attribute('htmlFor', field_id)} {label_style}>{label_inner}</label>"
-
-        field_node: Dict[str, Any] = {
-            "input_type": field_type,
-            "placeholder": placeholder,
-            "required": required,
-            "options": options,
-            "min_value": min_value,
-            "max_value": max_value,
-            "step": step,
-            "multiple": multiple,
-            "default_value": default_value,
-        }
-        lookup = field.get("lookup")
-        if lookup and named:
-            # A related record is chosen from the records of its class
-            context.imports.add("LookupSelect")
-            props = self._build_component_props(
-                component_id=field_id,
-                class_list=[],
-                style=self._FORM_CONTROL_STYLE,
-                extra_props={"name": field_id, **lookup, "required": required or None},
-            )
-            input_jsx = f"{indent_str}<LookupSelect{props} />"
-        else:
-            # A submitting form reads each control by its name (the field id)
-            field_attrs = {"name": field_id} if named and field_id else {}
-            input_jsx = self._render_input(field_node, field_id, [], {}, field_attrs, indent_str, context)
-
-        return (
-            f"{indent_str}<div {wrapper_style}>\n"
-            + label_jsx + "\n"
-            + input_jsx + "\n"
-            + f"{indent_str}</div>"
+        context.imports.add("FormBlock")
+        outer = context.form_is_bound, context.form_is_edit
+        context.form_is_bound, context.form_is_edit = bound, is_edit
+        inner = self._render_inside("form", children, selector_style_map, context, indent + (6 if is_edit else 2))
+        context.form_is_bound, context.form_is_edit = outer
+        self._prop_indent = indent
+        submit_style = selector_style_map.get(f"#{node.get('submit_id')}")
+        if submit_style:
+            self._element_styles[node["submit_id"]] = submit_style
+        props = self._build_component_props(
+            component_id=component_id,
+            class_list=class_list,
+            style=style,
+            extra_props={
+                "endpoint": binding.get("endpoint") if bound else None,
+                "entity": binding.get("entity") if bound else None,
+                "fields": fields if bound else None,
+                "mode": "edit" if is_edit else None,
+                "kept": node.get("kept") if is_edit else None,
+                "successPath": node.get("success_path"),
+                "successRecord": node.get("success_record"),
+                "keyFields": node.get("success_key_fields"),
+                "successMessage": node.get("success_message"),
+                "submitLabel": node.get("submit_label"),
+                "submitId": node.get("submit_id"),
+                "submitClassName": node.get("submit_class"),
+                "appendSubmit": None if append_submit else False,
+            },
+            style_as_rule=True,
         )
+        if is_edit:
+            inner = f"{indent_str}  {{(initial) => (\n{indent_str}    <>\n{inner}\n{indent_str}    </>\n{indent_str}  )}}"
+        return f"{indent_str}<FormBlock{props}>\n{inner}\n{indent_str}</FormBlock>"
+
+    @classmethod
+    def _holds_submit(cls, nodes: List[Dict[str, Any]]) -> bool:
+        return any(node["type"] == "form-submit" or cls._holds_submit(node.get("children") or []) for node in nodes)
+
+    @staticmethod
+    def _form_block_field(field: Dict[str, Any], is_edit: bool) -> Dict[str, Any]:
+        """What FormBlock needs to read one input."""
+        lookup = field.get("lookup") or {}
+        entry = {
+            "name": field["id"], "field": field["field"], "type": field.get("field_type") or "str",
+            # The runtime reads the name of the attribute as a label itself
+            "label": field["label"] if field["label"] != readable_name(field["field"]) else None,
+            "multiple": field.get("many"),
+            "target": lookup.get("targetField") if is_edit or field.get("many") else None,
+            "nullable": field.get("nullable") if is_edit else None,
+        }
+        return {key: value for key, value in entry.items() if value is not None}
+
+    def _render_field_label(self, field: Dict[str, Any], selector_style_map: Dict[str, Dict[str, Any]],
+                            indent_str: str) -> str:
+        """The label of a form's input: as designed, else in the default look (src/index.css)."""
+        label_id = field.get("label_id")
+        default_look = ["bsr-label", "ds-label"] if field.get("is_block") else ["bsr-label"]
+        props = self._build_element_props(
+            label_id, field.get("label_class") or default_look, selector_style_map.get(f"#{label_id}") or {}, {}, None)
+        text = f"{{{json.dumps(field['label'], ensure_ascii=False)}}}"
+        if field.get("required"):
+            required_style = self._format_prop("style", {"color": "#ef4444", "marginLeft": "2px"})
+            text += f"<span {required_style}>*</span>"
+        html_for = self._format_prop("htmlFor", self._control_id(field))
+        return f"{indent_str}<label {html_for}{props}>{text}</label>"
+
+    @staticmethod
+    def _control_id(field: Dict[str, Any]) -> str:
+        """The id of the control: an editor block gives its own id to the box around the control."""
+        return field["id"] if field.get("is_block") else field.get("dom_id") or field["id"]
+
+    def _render_form_field(self, node: Dict[str, Any], selector_style_map: Dict[str, Dict[str, Any]],
+                           context: _PageRenderContext, indent: int) -> str:
+        """An input with its label, unless the form shows that elsewhere (``own_label``)."""
+        field = node["field"]
+        control_id = self._control_id(field)
+        style = selector_style_map.get(f"#{field.get('dom_id')}") or {}
+        class_list = field.get("class_list") or []
+        is_block = bool(field.get("is_block"))
+        has_label = node.get("own_label") is not False and not field.get("hidden_label")
+        # Inside a container of the design the input stands as it does there, without a box of its own
+        boxed = is_block or node.get("boxed") or has_label
+        inner_indent = indent + 2 if boxed else indent
+        indent_str = " " * inner_indent
+        initial = f"initial[{json.dumps(field['id'])}]" if context.form_is_edit and field.get("field") else None
+        # In a block of the editor the parts have the classes they have on the canvas
+        control_classes = class_list
+        if is_block:  # a tick box is no box to type in
+            control_classes = [] if field.get("type") == "Checkbox" else ["bsr-control", "ds-input"]
+        control_style = {} if is_block else style
+
+        lookup = field.get("lookup")
+        if lookup and context.form_is_bound:
+            # Related records are chosen from the records of their class
+            component = "LookupMultiSelect" if field.get("many") else "LookupSelect"
+            context.imports.add(component)
+            props = self._build_component_props(
+                component_id=control_id,
+                class_list=control_classes or ["bsr-control"],
+                style=control_style,
+                include_class_name=component == "LookupSelect",
+                extra_props={"name": field["id"], **lookup, "required": field.get("required") or None},
+                style_as_rule=True,
+            )
+            if initial:
+                props += f" defaultValue={{{initial}}}"
+            control = f"{indent_str}<{component}{props} />"
+        else:
+            attributes = {"name": field["id"]}
+            if field.get("hidden_label"):
+                attributes["aria-label"] = field["label"]
+            control = self._render_input(
+                {"input_type": field.get("type"), "initial": initial,
+                 **{key: field.get(key) for key in (
+                     "placeholder", "required", "options", "min_value", "max_value", "step", "multiple",
+                     "default_value", "rows", "accept", "max_length", "min_length", "pattern")}},
+                control_id, control_classes, control_style, attributes, indent_str, context)
+
+        if field.get("fixed"):
+            # What a disabled control shows is sent back as it is stored
+            control = f'{indent_str}<fieldset disabled className="bsr-fixed">\n{control}\n{indent_str}</fieldset>'
+        lines = [self._render_field_label(field, selector_style_map, indent_str)] if has_label else []
+        lines.append(control)
+        if has_label and is_block and field.get("type") in ("Checkbox", "Toggle"):
+            # Its label stands beside it, as on the canvas
+            lines = [f'{indent_str}<div className="bsr-check">', *reversed(lines), f"{indent_str}</div>"]
+        if not boxed:
+            return control
+        box = self._build_element_props(
+            field.get("dom_id") if is_block else "", (class_list if is_block else []) or ["bsr-field"],
+            style if is_block else {}, {}, None)
+        outer = " " * indent
+        return f"{outer}<div{box}>\n" + "\n".join(lines) + f"\n{outer}</div>"
 
     def _render_button(
         self,
@@ -1067,9 +1326,18 @@ class PageBuilderMixin:
         class_list: List[str],
         style: Dict[str, Any],
         attributes: Dict[str, Any],
+        selector_style_map: Dict[str, Dict[str, Any]],
         context: _PageRenderContext,
-        indent_str: str,
+        indent: int,
     ) -> str:
+        indent_str = " " * indent
+        # An icon or styled words in the button, shown instead of its label
+        content = self._render_inside("button", node.get("children") or [], selector_style_map, context, indent + 2)
+
+        def element(tag: str, props: str) -> str:
+            return f"{indent_str}<{tag}{props}>\n{content}\n{indent_str}</{tag}>" if content \
+                else f"{indent_str}<{tag}{props} />"
+
         action_type = node.get("action_type")
         crud = node.get("crud")
         if crud:
@@ -1087,8 +1355,9 @@ class PageBuilderMixin:
                     "targetPath": crud.get("targetPath"),
                     "confirmMessage": crud.get("confirmMessage"),
                 },
+                style_as_rule=True,
             )
-            return f"{indent_str}<CrudButton{props} />"
+            return element("CrudButton", props)
 
         if action_type == "run-method" or "endpoint" in attributes:
             context.imports.add("MethodButton")
@@ -1113,6 +1382,9 @@ class PageBuilderMixin:
                             parameter["entity"] = str(param_meta.get("entity"))
                         if param_meta.get("lookup_field"):
                             parameter["lookupField"] = str(param_meta.get("lookup_field"))
+                            parameter["lookupType"] = param_meta.get("lookup_type")
+                        if param_meta.get("type_field"):
+                            parameter["typeField"] = param_meta.get("type_field")
                         if param_meta.get("target_field"):
                             parameter["targetField"] = str(param_meta.get("target_field"))
                             parameter["targetType"] = str(param_meta.get("target_type"))
@@ -1156,25 +1428,41 @@ class PageBuilderMixin:
                     "parameters": parameters if parameters else None,
                     "isInstanceMethod": self._to_bool(is_instance_method),
                     "instanceSourceTableId": instance_source,
+                    "onOpenRecord": attributes.get("on-open-record"),
                     "instanceKeyFields": attributes.get("instance-key-fields"),
+                    "instanceEntity": attributes.get("instance-entity"),
+                    "instanceDisplayField": attributes.get("instance-display-field") or None,
+                    "instanceDisplayType": attributes.get("instance-display-type"),
+                    "instanceTypeField": attributes.get("instance-type-field"),
+                    "instanceType": attributes.get("instance-type"),
                     "confirmMessage": attributes.get("confirm-message"),
                 },
+                style_as_rule=True,
             )
-            return f"{indent_str}<MethodButton{props} />"
+            return element("MethodButton", props)
 
         target_path = self._resolve_target_path(node)
+        label = node.get("label") or node.get("name") or "Button"
+        address = self._address(target_path, label, context)
         on_click_expr = None
-        if target_path:
+        if address:
             context.needs_navigate = True
-            on_click_expr = f"() => navigate({json.dumps(target_path)})"
+            on_click_expr = f"navigate({address})"
+        elif node.get("target_url"):
+            on_click_expr = f"window.location.assign({json.dumps(node['target_url'])})"
+        if on_click_expr:
+            if node.get("confirm_message"):
+                on_click_expr = f"{{ if (window.confirm({json.dumps(node['confirm_message'])})) {on_click_expr}; }}"
+            on_click_expr = f"() => {on_click_expr}"
 
         props = self._build_element_props(component_id, class_list, style, attributes, on_click_expr)
-        label = node.get("label") or node.get("name") or "Button"
-        if not target_path:
+        if not on_click_expr and not target_path:
             logger.warning(
                 "Button %r (%s) has no action, method or target page: it is generated as a button "
                 "that does nothing.", label, component_id,
             )
+        if content:
+            return element("button", props)
         content_expr = f"{{{json.dumps(label, ensure_ascii=False)}}}"
         return f"{indent_str}<button{props}>{content_expr}</button>"
 
@@ -1192,14 +1480,16 @@ class PageBuilderMixin:
     ) -> str:
         props: List[str] = []
         if component_id:
-            props.append(" " + jsx_attribute("id", component_id))
+            props.append(f" {self._format_prop('id', component_id)}")
 
         class_names = [cls[1:] if cls.startswith(".") else cls for cls in (class_list or []) if cls]
         if class_names:
-            props.append(" " + jsx_attribute("className", " ".join(class_names)))
+            props.append(f" {self._format_prop('className', ' '.join(class_names))}")
 
-        if style:
-            props.append(f" {self._format_prop('style', style)}")
+        if style and component_id:
+            self._element_styles[component_id] = style
+        elif style:
+            props.append(f" {self._format_prop('style', self._inline_style(style))}")
 
         if on_click_expr:
             props.append(" onClick={" + on_click_expr + "}")
@@ -1227,18 +1517,23 @@ class PageBuilderMixin:
         extra_props: Dict[str, Any],
         style_prop_name: str = "style",
         include_class_name: bool = True,
+        style_as_rule: bool = False,
     ) -> str:
+        """``style_as_rule``: the component puts its ``id`` and ``className`` on the element the style is for,
+        so the style is written as a rule of that id like any element's."""
         props: List[str] = []
         if component_id:
-            props.append(" " + jsx_attribute("id", component_id))
+            props.append(f" {self._format_prop('id', component_id)}")
 
         if include_class_name:
             class_names = [cls[1:] if cls.startswith(".") else cls for cls in (class_list or []) if cls]
             if class_names:
-                props.append(" " + jsx_attribute("className", " ".join(class_names)))
+                props.append(f" {self._format_prop('className', ' '.join(class_names))}")
 
-        if style:
-            props.append(f" {self._format_prop(style_prop_name, style)}")
+        if style and component_id and style_as_rule:
+            self._element_styles[component_id] = style
+        elif style:
+            props.append(f" {self._format_prop(style_prop_name, self._inline_style(style))}")
 
         for key, value in (extra_props or {}).items():
             if value is None or value == "":
@@ -1273,6 +1568,14 @@ class PageBuilderMixin:
     # Style helpers for page rendering
     # ------------------------------------------------------------------ #
     @staticmethod
+    def _inline_style(style: Dict[str, Any]) -> Dict[str, Any]:
+        """``style`` for a ``style`` or ``styles`` prop, where React drops a value marked ``!important``."""
+        return {
+            key: re.sub(r"\s*!important", "", value) if isinstance(value, str) else value
+            for key, value in style.items()
+        }
+
+    @staticmethod
     def _nav_style(style: Dict[str, Any]) -> Dict[str, Any]:
         """A navigation bar's fixed height becomes its minimum height, so the bar
         grows when its items wrap on a narrow screen (``src/index.css``) instead
@@ -1294,7 +1597,6 @@ class PageBuilderMixin:
         component_id: str,
         class_list: List[str],
         selector_style_map: Dict[str, Dict[str, Any]],
-        has_children: bool,
     ) -> Dict[str, Any]:
         style: Dict[str, Any] = {}
         if component_id:
@@ -1306,24 +1608,6 @@ class PageBuilderMixin:
             selector = cls if cls.startswith((".", "#")) else f".{cls}"
             if selector in selector_style_map:
                 style.update(selector_style_map[selector])
-
-        if "gjs-cell" in (class_list or []) and has_children:
-            if "height" in style:
-                style["height"] = "auto"
-
-        if "gjs-row" in (class_list or []):
-            if style.get("display") == "table":
-                style["display"] = "flex"
-                style.setdefault("flexWrap", "wrap")
-
-        if "gjs-cell" in (class_list or []):
-            if style.get("display") in ("table-cell", "block"):
-                style.pop("display", None)
-            width = style.get("width")
-            if isinstance(width, str) and width.strip().endswith("%"):
-                style.pop("width", None)
-            style.setdefault("flex", "1 1 calc(33.333% - 20px)")
-            style.setdefault("minWidth", "250px")
 
         return style
 
@@ -1352,13 +1636,33 @@ class PageBuilderMixin:
                     return target_path or self._path_from_name(action.get("target_screen"))
         return None
 
+    def _address(self, url: Optional[str], label: str, context: _PageRenderContext) -> Optional[str]:
+        """``url`` as a JavaScript expression. A record page is opened with the record of the current page; None
+        when that shows none of its class: without a record in the address the app opens its start page."""
+        if not url or url not in self._record_pages:
+            return json.dumps(url) if url else None
+        record_class = self._record_pages[url]
+        if record_class == context.record_class:
+            context.needs_record = True
+            return f'{json.dumps(url + "/")} + record.id + (record.query ?? "")'
+        logger.warning("%r leads to the page %r, which shows one %s, but no %s is open where it stands: it does "
+                       "nothing. Open that page with a click on a row of a table or a card list.",
+                       label, url, record_class, record_class)
+        return None
+
+    def _href(self, url: Optional[str], address: Optional[str]) -> str:
+        """The ``href`` of a link to ``url``, whose ``_address`` is given; empty when it leads nowhere."""
+        if not address:
+            return ""
+        return f" href={{{address}}}" if url in self._record_pages else f" {self._format_prop('href', url)}"
+
     @staticmethod
-    def _router_click(path: str) -> str:
-        """The click handler of an anchor that opens ``path`` through the router; a
+    def _router_click(address: str) -> str:
+        """The click handler of an anchor that opens an ``_address`` through the router; a
         modified or middle click is left to the browser (new tab or window)."""
         return (
             "(e) => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; "
-            f"e.preventDefault(); navigate({json.dumps(path)}); }}"
+            f"e.preventDefault(); navigate({address}); }}"
         )
 
     def _page_route(self, url: Optional[str]) -> Optional[str]:
@@ -1374,8 +1678,22 @@ class PageBuilderMixin:
     # ------------------------------------------------------------------ #
     # Tag helpers
     # ------------------------------------------------------------------ #
+    # Where the parts of a table may stand; anywhere else they are a ``div``
+    _TABLE_PARTS = {
+        "caption": {"table"}, "thead": {"table"}, "tbody": {"table"}, "tfoot": {"table"},
+        "tr": {"table", "thead", "tbody", "tfoot"}, "th": {"tr"}, "td": {"tr"},
+    }
+
     @staticmethod
-    def _select_container_tag(tag: Optional[str]) -> str:
+    def _table_attributes(attributes: Dict[str, Any]) -> Dict[str, Any]:
+        """The attributes with those of a table cell named as React expects them."""
+        names = {"colspan": "colSpan", "rowspan": "rowSpan"}
+        cells = {name: int(attributes[key]) for key, name in names.items() if str(attributes.get(key)).strip().isdecimal()}
+        return {**{key: value for key, value in attributes.items() if key not in names}, **cells}
+
+    @classmethod
+    def _select_container_tag(cls, tag: Optional[str], parent: Sequence[str] = ()) -> str:
+        """The tag of an element with children; ``parent``: the tag of the element around it, if any."""
         valid_tags = {
             "section",
             "article",
@@ -1389,30 +1707,39 @@ class PageBuilderMixin:
             "ol",
             "li",
             "span",
+            "table",
+            "figure",
+            "fieldset",
+            "details",
+            "dl",
+            "hr",
         }
         tag_value = (tag or "").lower()
+        if tag_value in cls._TABLE_PARTS:
+            return tag_value if cls._TABLE_PARTS[tag_value].intersection(parent) else "div"
         if tag_value in valid_tags:
             return tag_value
-        return _SVG_TAGS.get(tag_value, "div")
+        # A heading or paragraph with bold words, a link or an icon in it
+        return _SVG_TAGS.get(tag_value) or (tag_value if tag_value in cls._TEXT_ELEMENT_TAGS else "div")
 
     # Tags a text element keeps (``label`` stays a ``p``: its ``for`` is not a React prop)
     _TEXT_ELEMENT_TAGS = {
         "h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "div", "li", "text", "tspan",
         "strong", "em", "b", "i", "u", "s", "strike", "small", "mark", "del", "ins", "sub", "sup",
         "code", "kbd", "samp", "var", "abbr", "cite", "q", "dfn", "time",
-        "blockquote", "pre", "figcaption", "summary", "dt", "dd", "address",
+        "blockquote", "pre", "figcaption", "summary", "dt", "dd", "address", "legend",
     }
 
     @classmethod
-    def _select_text_tag(cls, tag: Optional[str]) -> str:
+    def _select_text_tag(cls, tag: Optional[str], parent: Sequence[str] = ()) -> str:
         """The tag of a text element: its own, else the one a container of that tag
-        gets (``nav`` stays, ``td`` becomes ``div``); ``p`` when it has none."""
+        gets (``nav`` stays, ``td`` outside a table becomes ``div``); ``p`` when it has none."""
         tag_value = (tag or "").lower()
         if not tag_value or tag_value == "label":
             return "p"
         if tag_value in cls._TEXT_ELEMENT_TAGS:
             return tag_value
-        return cls._select_container_tag(tag_value)
+        return cls._select_container_tag(tag_value, parent)
 
     @staticmethod
     def _react_svg_attributes(attributes: Dict[str, Any]) -> Dict[str, Any]:
@@ -1446,6 +1773,22 @@ class PageBuilderMixin:
     # ------------------------------------------------------------------ #
     # App.tsx generation for page routing
     # ------------------------------------------------------------------ #
+    @staticmethod
+    def _route_pattern(page: Dict[str, Any]) -> str:
+        """The route of a page; a record page takes the key of its record ("/order/:id")."""
+        keys = page["record_key_fields"] if page["record_class"] else []
+        return "/".join([page["route_path"], *(f":id{index or ''}" for index in range(len(keys)))])
+
+    def _page_element(self, page: Dict[str, Any]) -> str:
+        """The JSX of a page; a record page loads its record for everything on it."""
+        element = f"<{page['component_name']} />"
+        if not page["record_class"]:
+            return element
+        type_field = f" {self._format_prop('typeField', page['record_type_field'])}" if page["record_type_field"] else ""
+        return (f"<RecordProvider {self._format_prop('cls', page['record_class'])} "
+                f"keyFields={{{json.dumps(page['record_key_fields'], ensure_ascii=False)}}}{type_field}>"
+                f"{element}</RecordProvider>")
+
     def _write_app_tsx(self, page_infos: List[Dict[str, Any]], meta: Dict[str, Any]) -> None:
         if not page_infos:
             return
@@ -1474,17 +1817,20 @@ class PageBuilderMixin:
             [
                 _TRACED_TEXT.render(
                     element=p.get("element"), label="route",
-                    text=f"            <Route {jsx_attribute('path', p['route_path'])} element={{<{p['component_name']} />}} />",
+                    text=f"            <Route {self._format_prop('path', self._route_pattern(p))} element={{{self._page_element(p)}}} />",
                 )
                 for p in page_infos
             ]
         )
 
+        to_start_page = f"<Navigate {self._format_prop('to', default_route)} replace />"
         app_contents = (
             "import React from \"react\";\n"
             "import { Routes, Route, Navigate } from \"react-router-dom\";\n"
             "import { TableProvider } from \"./contexts/TableContext\";\n"
-            "import { extensionRoutes } from \"./extensions.runtime\";\n"
+            + ("import { RecordProvider } from \"./components/runtime/recordContext\";\n"
+               if any(page["record_class"] for page in page_infos) else "")
+            + "import { extensionRoutes } from \"./extensions.runtime\";\n"
             + imports
             + "\n\n"
             "function App() {\n"
@@ -1496,8 +1842,8 @@ class PageBuilderMixin:
             + routes
             + "\n"
             "            {extensionRoutes()}\n"
-            f"            <Route path=\"/\" element={{<Navigate {jsx_attribute('to', default_route)} replace />}} />\n"
-            f"            <Route path=\"*\" element={{<Navigate {jsx_attribute('to', default_route)} replace />}} />\n"
+            f"            <Route path=\"/\" element={{{to_start_page}}} />\n"
+            f"            <Route path=\"*\" element={{{to_start_page}}} />\n"
             "          </Routes>\n"
             "        </main>\n"
             + (_BUILT_WITH_BESSER if self.built_with_besser else "")

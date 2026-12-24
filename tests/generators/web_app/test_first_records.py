@@ -72,7 +72,8 @@ while True:
     waiting = [entity for entity in waiting if entity not in added]
     if not added or not waiting:
         break
-changed = [entity for entity in report["added"] if "id" in rows(entity)[0]]  # a link has the keys of its two records
+paths = main_api.app.openapi()["paths"]  # a link is addressed by the keys of its two records
+changed = [entity for entity in report["added"] if f"/{entity.lower()}/{{{entity.lower()}_id}}/" in paths]
 for entity in changed:
     record = rows(entity)[0]
     body, _ = fill_in(forms[entity], record)
@@ -106,8 +107,8 @@ def _model(classes, links, generalizations=()):
     return DomainModel("Shop", types=set(classes), associations=set(links), generalizations=set(generalizations))
 
 
-def _forms(model, tmp_path):
-    """The columns of the create form of every class, as its page has them."""
+def _tables(model, tmp_path):
+    """The options of the table of every class, as its page has them."""
     classes = sorted((cls for cls in model.get_classes() if not cls.is_abstract), key=lambda cls: cls.name)
     screens = {Screen(name=cls.name, description=cls.name, is_main_page=cls is classes[0], view_elements={
         Table(name=f"{cls.name}_table", data_binding=DataBinding(domain_concept=cls), component_id=cls.name.lower())})
@@ -117,12 +118,17 @@ def _forms(model, tmp_path):
     ReactGenerator(model=model, gui_model=gui, output_dir=str(tmp_path)).generate()
     # The page of PurchaseOrder is Purchaseorder.tsx: only a disk that ignores case finds it by the name of the class.
     pages = {file.stem.lower(): file for file in (tmp_path / "src" / "pages").iterdir()}
-    forms = {}
+    tables = {}
     for cls in classes:
         page = pages[cls.name.lower()].read_text(encoding="utf-8")
         options = page[page.index("options={") + len("options={"):]
-        forms[cls.name] = json.JSONDecoder().raw_decode(options)[0]["formColumns"]
-    return forms
+        tables[cls.name] = json.JSONDecoder().raw_decode(options)[0]
+    return tables
+
+
+def _forms(model, tmp_path):
+    """The columns of the create form of every class."""
+    return {name: options["formColumns"] for name, options in _tables(model, tmp_path).items()}
 
 
 def _fill_in(model, tmp_path):
@@ -167,6 +173,14 @@ def _enrollment(students, courses, from_student=True):
     return _model([student, course, enrollment], [link])
 
 
+def _graded_enrollment():
+    """The class that links a student and a course needs a teacher of its own."""
+    model = _enrollment("0..*", "0..*")
+    teacher, = _classes("Teacher")
+    grades = _link("grades", ("enrollments", model.get_class_by_name("Enrollment"), "0..*"), ("teacher", teacher, "1"))
+    return _model([*model.get_classes(), teacher], [*model.associations, grades])
+
+
 NODE, = _classes("Node")
 SHAPES = {
     "both need the other": _customer_and_order(),
@@ -185,6 +199,8 @@ SHAPES = {
     "of itself": _model([NODE], [_link("tree", ("parent", NODE, "1"), ("children", NODE, "0..*"))]),
     "one, through a class with a value to fill in": _enrollment("1", "0..*"),
     "at least one, through a class, listed by one side": _enrollment("0..*", "1..*", from_student=False),
+    "one and at least one, through a class": _enrollment("1", "1..*"),
+    "through a class that needs another one": _graded_enrollment(),
 }
 
 
@@ -213,11 +229,30 @@ def test_only_the_end_that_breaks_the_circle_can_wait(tmp_path):
 
     forms, left = _fill_in(model, tmp_path)
 
-    assert _required(forms) == {"Customer.orders": False, "Customer.shop": True, "PurchaseOrder.customer": True,
-                                "Shop.customers": False}
-    waiting = [column["path"] for columns in forms.values() for column in columns if column.get("deferred")]
-    assert waiting == ["orders"]
+    # An order belongs to one customer, so the customer's form does not take it from there: the order names its customer.
+    assert _required(forms) == {"Customer.shop": True, "PurchaseOrder.customer": True}
+    assert {name: table["linksToAdd"] for name, table in _tables(model, tmp_path / "again").items() if "linksToAdd" in table} == {
+        "Customer": [{"field": "orders", "entity": "PurchaseOrder"}]}
     assert left["added"] == ["Shop", "Customer", "PurchaseOrder"]
+
+
+def test_a_link_is_not_offered_a_list_the_api_would_drop(tmp_path):
+    """The API answers 200 for the tags of an enrollment and stores none of them."""
+    model = _graded_enrollment()
+    tag, = _classes("Tag")
+    model = _model([*model.get_classes(), tag], [*model.associations, _link(
+        "tagged", ("enrollments", model.get_class_by_name("Enrollment"), "0..*"), ("tags", tag, "0..*"))])
+
+    assert _required({"Enrollment": _forms(model, tmp_path)["Enrollment"]}) == {
+        "Enrollment.students": True, "Enrollment.courses": True, "Enrollment.teacher": True}
+
+
+def test_of_two_that_need_several_of_each_other_one_can_wait(tmp_path):
+    forms, left = _fill_in(_customer_and_order(customer="1..*"), tmp_path)
+
+    assert _required(forms) == {"Customer.orders": False, "PurchaseOrder.customer": True}
+    assert [column["path"] for columns in forms.values() for column in columns if column.get("deferred")] == ["orders"]
+    assert left["added"] == ["Customer", "PurchaseOrder"]
 
 
 def test_the_api_asks_for_every_link_it_can_get(tmp_path):

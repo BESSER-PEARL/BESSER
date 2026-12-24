@@ -20,7 +20,7 @@ export const AgentComponent: React.FC<Props> = ({
   const [isConnected, setIsConnected] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
-  const messagesRef = useRef<HTMLDivElement>(null);
+  const messageListRef = useRef<HTMLDivElement>(null);
 
   // GUI components store ``agent-name`` verbatim from the diagram title (e.g.
   // "Library Agent"), but BUML Agent names — and therefore the JSON map keys
@@ -173,9 +173,10 @@ export const AgentComponent: React.FC<Props> = ({
     };
   }, [agentName, agentUrl]);
 
-  // Show the newest message by scrolling the chat alone: scrollIntoView also scrolls the page down to the chat
+  // Show the newest message: scrolls the list alone, not the page around it
   useEffect(() => {
-    messagesRef.current?.scrollTo({ top: messagesRef.current.scrollHeight, behavior: "smooth" });
+    const list = messageListRef.current;
+    list?.scrollTo({ top: list.scrollHeight, behavior: "smooth" });
   }, [messages]);
 
   const sendMessage = () => {
@@ -226,18 +227,19 @@ export const AgentComponent: React.FC<Props> = ({
   const containerStyle: CSSProperties = {
     width: styles?.width || "100%",
     height: styles?.height || "500px",
-    border: "1px solid var(--bsr-border, #ddd)",
+    border: "1px solid var(--ds-border, var(--bsr-border, #ddd))",
     borderRadius: "8px",
     display: "flex",
     flexDirection: "column",
-    backgroundColor: "var(--bsr-surface, #fff)",
+    backgroundColor: "var(--ds-surface, var(--bsr-surface, #fff))",
+    color: "var(--ds-text, inherit)",
     ...styles,
   };
 
   const headerStyle: CSSProperties = {
     padding: "15px",
-    borderBottom: "1px solid var(--bsr-border, #ddd)",
-    backgroundColor: "var(--bsr-raised, #f5f5f5)",
+    borderBottom: "1px solid var(--ds-border, var(--bsr-border, #ddd))",
+    backgroundColor: "var(--ds-background, var(--bsr-raised, #f5f5f5))",
     borderRadius: "8px 8px 0 0",
     display: "flex",
     alignItems: "center",
@@ -268,30 +270,32 @@ export const AgentComponent: React.FC<Props> = ({
     wordWrap: "break-word",
     whiteSpace: "pre-wrap", // keep the line breaks of multi-line agent replies
     alignSelf: sender === "user" ? "flex-end" : "flex-start",
-    backgroundColor: sender === "user" ? "var(--bsr-primary, #2563eb)" : "var(--bsr-raised, #e9ecef)",
-    color: sender === "user" ? "#fff" : "var(--bsr-text, #333)",
+    backgroundColor: sender === "user" ? "var(--ds-primary, var(--bsr-primary, #2563eb))" : "var(--ds-background, var(--bsr-raised, #e9ecef))",
+    color: sender === "user" ? "var(--ds-on-primary, #fff)" : "var(--ds-text, var(--bsr-text, #333))",
   });
 
   const inputContainerStyle: CSSProperties = {
     padding: "15px",
-    borderTop: "1px solid var(--bsr-border, #ddd)",
+    borderTop: "1px solid var(--ds-border, var(--bsr-border, #ddd))",
     display: "flex",
     gap: "10px",
   };
 
   const inputStyle: CSSProperties = {
     flex: 1,
+    minWidth: 0,
     padding: "10px",
-    border: "1px solid var(--bsr-border, #ddd)",
+    border: "1px solid var(--ds-border, var(--bsr-border, #ddd))",
     borderRadius: "6px",
     fontSize: "max(14px, var(--bsr-control-text, 0px))",
-    minWidth: 0,
+    backgroundColor: "var(--ds-surface, var(--bsr-surface, #fff))",
+    color: "inherit",
   };
 
   const buttonStyle: CSSProperties = {
     padding: "10px 20px",
-    backgroundColor: isConnected ? "var(--bsr-primary, #2563eb)" : "var(--bsr-raised, #e9ecef)",
-    color: isConnected ? "#fff" : "var(--bsr-muted, #475569)",
+    backgroundColor: isConnected ? "var(--ds-primary, var(--bsr-primary, #2563eb))" : "var(--ds-background, var(--bsr-raised, #e9ecef))",
+    color: isConnected ? "var(--ds-on-primary, #fff)" : "var(--ds-muted, var(--bsr-muted, #475569))",
     border: "none",
     borderRadius: "6px",
     cursor: isConnected ? "pointer" : "not-allowed",
@@ -324,9 +328,9 @@ export const AgentComponent: React.FC<Props> = ({
       </div>
 
       {/* Messages */}
-      <div ref={messagesRef} style={messagesStyle}>
+      <div ref={messageListRef} style={messagesStyle}>
         {messages.length === 0 && (
-          <div style={{ textAlign: "center", color: "var(--bsr-muted, color-mix(in srgb, currentColor 70%, transparent))", padding: "20px" }}>
+          <div style={{ textAlign: "center", color: "var(--ds-muted, var(--bsr-muted, color-mix(in srgb, currentColor 70%, transparent)))", padding: "20px" }}>
             {isConnected
               ? "Start a conversation with the agent..."
               : isConnecting
@@ -352,7 +356,7 @@ export const AgentComponent: React.FC<Props> = ({
           disabled={!isConnected}
           style={inputStyle}
         />
-        <button onClick={sendMessage} disabled={!isConnected} style={buttonStyle}>
+        <button type="button" onClick={sendMessage} disabled={!isConnected} style={buttonStyle}>
           Send
         </button>
       </div>

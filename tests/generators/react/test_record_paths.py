@@ -24,7 +24,7 @@ def test_a_key_is_encoded_in_the_url_of_its_row(build_app, run_ts, ts_function):
         'const rowKeyFields = ["name"]; const sent: string[] = [];',
         "const axios = { delete: async (url: string) => { sent.push(new URL(url).href); } };",
         "const setRowActionError = (_: string) => {}; const notifyDataChanged = () => {}, closeSaved = () => {};",
-        'const getEndpoint = () => "/category/";',
+        'const getEndpoint = () => "/category/"; const relation: any = undefined; const rowTypeField = undefined;',
         ts_function(table, "  const getRowId = (row: any) => {"),
         ts_function(table, "  const deleteRow = async (row: any) => {"),
         'for (const name of ["F", "F#", "Q?x=1", "Zebra 1"]) await deleteRow({ name });',

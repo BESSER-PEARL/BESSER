@@ -77,14 +77,16 @@ await fail({ config: { url }, code: "ERR_CANCELED" });
 await fail(new Error("a fault of the page"));
 log.push(asked.length);
 up = true; await fail({ config: { url: "/customer/", baseURL: "http://localhost:8000" } });
-log.push(asked.length, useApiSilent(), await unansweredSave());
-up = false; log.push(await unansweredSave(), useApiSilent());
+log.push(asked.length, useApiSilent(), await unansweredSave(new TypeError("Failed to fetch")));
+up = false; log.push(await unansweredSave({ status: 0 }), useApiSilent());
+log.push((await unansweredSave({ status: 422 })) ?? null, (await unansweredSave({ response: { status: 409 } })) ?? null, asked.length);
 """)
 
     assert log == [
         0, 1, False,
         "This could not be saved. Please try again; if it fails again, the log of the app's API may say why.",
         "The app's API does not answer. What you entered stays here: save again once it does.", True,
+        None, None, 3,  # the API answered: errorText.ts says what
     ]
 
 
@@ -98,9 +100,10 @@ def test_the_notice_is_above_every_page(app, contrast):
 
 
 def test_what_could_not_be_loaded_is_loaded_when_the_api_is_back(app):
-    block = re.sub(r"\s+", " ", app.file("components", "runtime", "TableBlock.tsx"))
-    assert "useEffect(() => { if (failed) load(); // eslint-disable-next-line react-hooks/exhaustive-deps }, [dataVersion]);" in block
-    assert "onClick={load}" in block
+    # A list loads again with every change of the data version, whether or not it could be loaded before
+    records = app.file("components", "runtime", "useRecords.ts")
+    assert "}, [source, waiting, dataVersion, attempt]);" in records and "if (failed" not in records
+    assert "onRetry={failed ? retry : undefined}" in app.file("components", "runtime", "TableBlock.tsx")
     table = re.sub(r"\s+", " ", app.file("components", "table", "TableComponent.tsx"))
     assert "if (showModal && Object.values(lookupOptions).includes(null)) loadLookupOptions();" in table
 
@@ -114,6 +117,6 @@ def test_rows_that_load_while_a_form_is_open_do_not_empty_it(app):
 
 def test_a_save_without_an_answer_says_what_is_the_matter(app):
     table = app.file("components", "table", "TableComponent.tsx")
-    assert table.count("setValidationError(await unansweredSave());") == 2
-    assert "return unansweredSave();" in app.file("components", "runtime", "FormBlock.tsx")
+    assert table.count("setValidationError((await unansweredSave(err)) ?? errorText(err, formLabels));") == 2
+    assert "text: (await unansweredSave(err)) ?? errorText(err, labels)" in app.file("components", "runtime", "FormBlock.tsx")
     assert "Network error" not in table

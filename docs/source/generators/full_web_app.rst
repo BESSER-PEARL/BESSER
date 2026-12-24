@@ -336,10 +336,13 @@ The generated web app includes comprehensive error handling:
      - Frontend Behavior
    * - Validation Error
      - 422
-     - Shows field-level errors in modal, keeps modal open
+     - Names each field by its label and says what to enter, keeps modal open
+   * - Conflict
+     - 409
+     - Says what stands in the way ("This library cannot be deleted: a book has to keep its library.")
    * - Server Error
      - 500
-     - Shows error message with details, keeps modal open
+     - Says that something went wrong on the server, keeps modal open; the answer is in the browser's console
    * - No answer
      - N/A
      - Says that the app's API does not answer, keeps modal open with what was entered. A notice above

@@ -2242,15 +2242,17 @@ def convert(inputs: str | Sequence[str], output_path: str, dry_run: bool = False
 
 
 _BUML_IMPORT = re.compile(r"^(from|import) besser\.BUML\b", re.MULTILINE)
+# What the classes that 'convert --from code' reads are made with: SQLAlchemy, Django, Pydantic, dataclasses.
+_DATA_CLASS = re.compile(r"\b(Column|mapped_column|Mapped|Model|Abstract(Base)?User|BaseModel|SQLModel|dataclass)\b")
 
 
 def _code_hint(source: Path, output_path: str) -> str:
-    """How to import ``source`` when it is Python code with classes and no B-UML script, to end an error with; else
-    nothing."""
+    """How to import ``source`` when it is Python code with data classes and no B-UML script, to end an error with;
+    else nothing."""
     if source.suffix.lower() != ".py" or not source.is_file():
         return ""
     text = source.read_text(encoding="utf-8", errors="replace")
-    if _BUML_IMPORT.search(text) or not re.search(r"^\s*class \w", text, re.MULTILINE):
+    if _BUML_IMPORT.search(text) or not (re.search(r"^\s*class \w", text, re.MULTILINE) and _DATA_CLASS.search(text)):
         return ""
     command = f"besser convert {shell_quoted(source.parent.as_posix())} -o {shell_quoted(output_path)} --from code"
     return f". {source.name} is no B-UML script: to import the classes of its code, name its folder: {_named(command)}"

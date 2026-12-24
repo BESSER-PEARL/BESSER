@@ -344,8 +344,10 @@ class Comment(Base):
     assert "String_(20), unique=True" in tables and 'cascade="all, delete-orphan"' in tables
 
 
-@pytest.mark.parametrize("code", ["import nowhere_installed\nclass Book: pass\n", "class Book:\n    title: str\n"],
-                         ids=["does not run", "holds no model"])
+@pytest.mark.parametrize("code", [
+    "from nowhere_installed import db\nclass Book(db.Model):\n    title = db.Column(db.String(80))\n",
+    "from dataclasses import dataclass\n@dataclass\nclass Book:\n    title: str\n",
+], ids=["does not run", "holds no model"])
 @pytest.mark.parametrize("output, options", [("x.json", ()), ("x.py", ()), ("x.json", ("--from", "code"))])
 def test_converting_a_file_of_other_python_code_names_the_code_import(besser, write, code, output, options):
     """The code import reads a folder, so the error gives the command with the file's folder."""
@@ -357,6 +359,16 @@ def test_converting_a_file_of_other_python_code_names_the_code_import(besser, wr
     folder = shell_quoted("src/my code")
     quote = '"' if "'" in folder else "'"
     assert run.stderr.rstrip().endswith(f"{quote}besser convert {folder} -o {output} --from code{quote}"), run.stderr
+
+
+@pytest.mark.parametrize("output", ["x.json", "x.py"])
+def test_the_code_import_is_not_named_for_plain_classes(besser, write, output):
+    """Before: the command the error named ended with 'no data classes found'."""
+    write("src/shop.py", "class Book:\n    title: str\n\nclass Novel(Book):\n    pass\n")
+    run = besser("convert", "src/shop.py", "-o", output)
+
+    assert run.returncode == 2 and "--from code" not in run.stderr
+    assert "no data classes found" in besser("convert", "src", "-o", output, "--from", "code").stderr
 
 
 def test_the_code_import_is_not_named_for_a_b_uml_script(besser, write):

@@ -38,8 +38,8 @@
 -- Push the local-tested schema to a cloud project with `supabase db push`
 -- after `supabase link --project-ref <your-project-ref>`.
 --
--- A table that exists already keeps its grants. If it has row level security, it
--- keeps its policies as well; if not, it gets both from this file.
+-- A table that exists already keeps its grants. With row level security it keeps
+-- its policies as well; without, it gets row level security and these policies.
 -- =============================================================================
 -- Note: pgcrypto (for gen_random_uuid()) is pre-enabled on every Supabase
 -- project. If targeting a non-Supabase Postgres, uncomment the line below:
@@ -61,7 +61,7 @@ BEGIN
                WHEN owner IS NOT NULL THEN
                    '%1$s: to let each user reach only their own rows: CREATE POLICY %2$I ON public.%1$I TO authenticated USING ((SELECT auth.uid()) = %3$I); To add no access: the same with USING (false);'
                WHEN of_users THEN
-                   '%1$s: its rows belong to users in this database, but not in this file. Link the class to the user class or set user_root. To share the table instead, see "From per-user to shared" in the documentation.'
+                   '%1$s: its rows belong to users in this database (a policy uses auth.uid()), but not in this file. Link the class to the user class or set user_root. To share the table instead, see "From per-user to shared" in the documentation.'
                ELSE
                    '%1$s: to let every signed-in user read all rows: CREATE POLICY %2$I ON public.%1$I FOR SELECT TO authenticated USING (true); To add no access: the same with USING (false);'
                END, tablename, policy, owner), '' ORDER BY tablename)

@@ -39,6 +39,8 @@ Multi-Qubit Gates
 * **Two-Qubit Rotations**: ``RXXGate``, ``RYYGate``, ``RZZGate``, ``RZXGate``
 * **Bell State**: ``BellGate`` (Bell state preparation)
 
+In the web editor a rotation is shown with its angle, in radians: ``Rx(0.5)``. Without one (``Rx``) the angle is 0.
+
 Advanced Operations
 ~~~~~~~~~~~~~~~~~~~
 

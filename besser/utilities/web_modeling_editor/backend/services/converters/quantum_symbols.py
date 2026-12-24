@@ -5,6 +5,8 @@ A column cell holds the gate's symbol; a gate over several wires is one cell at 
 ``tests/.../fixtures/quantum_editor_circuits.json`` is that code's output.
 """
 
+import re
+
 # Gate type: (symbol in a column cell, wires it covers when it is dropped on the canvas).
 EDITOR_GATES = {
     "MEASURE": ("Measure", 1),
@@ -102,3 +104,20 @@ def editor_gate_type(symbol: str) -> str:
 def editor_symbol(gate_type: str) -> str:
     """The symbol the editor writes for a gate type; any other name stays as it is."""
     return EDITOR_GATES[gate_type][0] if gate_type in EDITOR_GATES else gate_type
+
+
+# A rotation and its angle in radians: ``Rx(0.5)``. The editor has no field for the angle, and keeps a symbol it
+# does not know as it is. Without an angle, ``Rx``, it is 0.
+_ROTATION = re.compile(r"(Rx|Ry|Rz|Phase|RXX|RYY|RZZ|RZX|PHASE|rxx|ryy|rzz|rzx)"
+                       r"\((-?\d+(?:\.\d+)?(?:e[-+]?\d+)?)\)")
+
+
+def rotation_symbol(symbol: str, angle: float) -> str:
+    """The symbol of a rotation with its angle."""
+    return f"{symbol}({float(angle)})" if angle else symbol
+
+
+def split_rotation(symbol: str) -> tuple[str, float]:
+    """A gate symbol without its angle, and the angle (0.0 when it has none)."""
+    match = _ROTATION.fullmatch(symbol)
+    return (match.group(1), float(match.group(2))) if match else (symbol, 0.0)

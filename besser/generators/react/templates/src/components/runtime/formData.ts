@@ -12,7 +12,7 @@ export interface FormBlockField {
   target?: string;
   // Left empty, the attribute has no value
   nullable?: boolean;
-  // A mandatory link a new record can be saved without: what to call the record it leads to
+  // A mandatory link a record can be saved without: what to call the record it leads to
   later?: string;
 }
 
@@ -88,6 +88,10 @@ const relatedKeys = (record: any, { field, target }: { field: string; target?: s
 
 const relatedKey = (record: any, { field, target }: { field: string; target?: string }): any =>
   record[`${field}_id`] ?? record[field]?.[target as string] ?? null;
+
+/** Whether the record, loaded with its related records, has none at this end. */
+export const lacksLink = (record: any, field: string): boolean =>
+  record?.[field] === null || (Array.isArray(record?.[field]) && record[field].length === 0);
 
 /** The values of the record that an update needs and the form does not show. */
 export const keptPayload = (kept: KeptValue[], record: any): Record<string, any> => {

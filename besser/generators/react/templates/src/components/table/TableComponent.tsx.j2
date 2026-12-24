@@ -399,20 +399,19 @@ export const TableComponent: React.FC<Props> = ({
 
     // Relationship payloads of the detailed response (related objects, `<end>_links`
     // rows) are for the edit form, not for display as raw JSON columns
-    const isRelationshipPayload = (key: string, value: any) =>
-      key.endsWith("_links") ||
-      (Array.isArray(value) && (value.length === 0 || value.some((item) => item && typeof item === "object"))) ||
-      (value !== null && typeof value === "object" && !Array.isArray(value));
-    const columnOrder: string[] = [];
+    const isRelated = (value: any) => value !== null && typeof value === "object";
+    const relations = new Set<string>();
+    const keys = new Set<string>();
     normalizedRows.forEach((row) => {
-      Object.keys(row || {}).forEach((key) => {
-        if (!columnOrder.includes(key) && !isRelationshipPayload(key, (row as any)[key])) {
-          columnOrder.push(key);
-        }
+      Object.entries(row || {}).forEach(([key, value]) => {
+        // An empty list tells nothing, and a link is null in a row without one: the other rows tell
+        if (Array.isArray(value) && value.length === 0) return;
+        const relation = key.endsWith("_links") || (Array.isArray(value) ? value.some(isRelated) : isRelated(value));
+        (relation ? relations : keys).add(key);
       });
     });
 
-    return columnOrder.map((field) => ({
+    return Array.from(keys).filter((key) => !relations.has(key)).map((field) => ({
       field,
       label: humanize(field),
       type: "string",

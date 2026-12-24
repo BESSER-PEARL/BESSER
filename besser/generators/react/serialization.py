@@ -837,10 +837,7 @@ class GuiSerializationMixin:
                 for end in offered:
                     form_columns.append(self._lookup_form_column(
                         end, configured_lookup_fields.get(end.name), is_linked_end(domain_concept, end)))
-                links_to_add = [
-                    {"field": end.name, "entity": end.type.name} for end in settable_ends(domain_concept, self.model)
-                    if end.multiplicity.min > 0 and end not in offered
-                ]
+                links_to_add = self._links_to_add(domain_concept, {end.name for end in offered})
                 if links_to_add:
                     node["chart"]["linksToAdd"] = links_to_add
 
@@ -1033,6 +1030,11 @@ class GuiSerializationMixin:
         taken = end.multiplicity.max > 1 and near is not None and near.multiplicity.min == near.multiplicity.max == 1
         return not taken or is_linked_end(domain_concept, end) or end_key(end) in self._demanded_ends
 
+    def _links_to_add(self, cls: Class, offered: Set[str]) -> List[Dict[str, str]]:
+        """The mandatory ends a form of the class says are still to add, because it does not offer them itself."""
+        return [{"field": end.name, "entity": end.type.name} for end in settable_ends(cls, self.model)
+                if end.multiplicity.min > 0 and end.name not in offered]
+
     def _kept_by_updates(self, cls: Class) -> Set[str]:
         """The fields of a saved record that the backend's update leaves as they are, whatever it is sent: the
         key, a password and, for a link of an association class, the two records it joins."""
@@ -1186,11 +1188,14 @@ class GuiSerializationMixin:
         node["has_buttons"] = any(isinstance(element, Button) for element in placed)
         node["submit_label"] = form.submit_label or "Submit"
         node["submit_class"] = (attributes or {}).get("data-submit-class")
+        domain_class = getattr(form.data_binding, "domain_concept", None)
+        offered = {field.get("field") for field in node["inputs"]}
+        if domain_class is not None:
+            node["links_to_add"] = self._links_to_add(domain_class, offered) or None
         if form.mode != "create":
             node["mode"] = form.mode
-            if form.data_binding is not None and form.data_binding.domain_concept is not None:
-                node["kept"] = self._kept_values(form.data_binding.domain_concept,
-                                                 {field.get("field") for field in node["inputs"]})
+            if domain_class is not None:
+                node["kept"] = self._kept_values(domain_class, offered)
         node.update(self._success_page(form))
         node["success_message"] = form.success_message
 

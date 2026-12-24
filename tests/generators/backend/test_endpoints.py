@@ -1,6 +1,8 @@
 """The routes ``besser info`` lists for each class are those the backend generator writes."""
 import re
 
+import pytest
+
 from besser.BUML.metamodel.structural import (
     AssociationClass, BinaryAssociation, Class, DomainModel, FloatType, Generalization, IntegerType, Method,
     Multiplicity, Property, StringType,
@@ -11,9 +13,9 @@ from besser.generators.backend.endpoints import class_endpoints
 ROUTE = re.compile(r'@router\.(get|post|put|patch|delete)\("([^"]+)"')
 
 
-def _generated(model, tmp_path):
+def _generated(model, tmp_path, **options):
     """Every route of the generated routers."""
-    BackendGenerator(model=model, output_dir=str(tmp_path)).generate()
+    BackendGenerator(model=model, output_dir=str(tmp_path), **options).generate()
     return {
         f"{verb.upper()} {path}"
         for router in (tmp_path / "routers").glob("*.py")
@@ -140,3 +142,14 @@ def test_an_abstract_class_and_one_with_nothing_to_search_list_only_what_is_gene
         "DELETE /shape/bulk/", "GET /shape/count/", "GET /shape/paginated/", "GET /shape/search/",
         "POST /shape/{shape_id}/methods/area/",
     ]
+
+
+@pytest.mark.parametrize("http_methods", [["GET"], ["POST"], ["PUT"], ["DELETE"], ["GET", "POST"]])
+def test_only_the_routes_of_the_http_methods_are_listed(tmp_path, http_methods):
+    book = Class(name="Book", attributes={Property(name="title", type=StringType)}, methods={
+        Method(name="archive", code="def archive(self):\n    return 'ok'\n")})
+    draft = Class(name="Draft", is_abstract=True, attributes={Property(name="title", type=StringType)})
+    shelf = DomainModel(name="Shelf", types={book, draft})
+    for number, model in enumerate((shelf, _shapes_model(), _relationships_model())):
+        listed = {route for cls in model.get_classes() for route in class_endpoints(cls, model, http_methods)}
+        assert listed == _generated(model, tmp_path / str(number), http_methods=http_methods)

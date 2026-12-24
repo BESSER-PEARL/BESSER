@@ -186,7 +186,9 @@ A ``<model>`` is one of:
    :ref:`project's own generators <cli-own-generator>` included, so only run
    ``besser`` in a project you trust. For example, ``besser model`` and
    ``info --class`` also import the one that ``besser.toml`` gives the ``.py``
-   model they load. ``besser validate`` loads the ``.py`` files it finds in a
+   model they load. Without a ``besser.toml``, ``besser init`` and
+   ``besser model`` load the ``model.py`` they find in the folder.
+   ``besser validate`` loads the ``.py`` files it finds in a
    directory only with ``--exec-py``. A model file's
    ``if __name__ == "__main__":`` block does not run, and its directory is not
    added to the import path, so it imports installed packages only (set
@@ -747,6 +749,8 @@ relationship routes under
 adding and removing a link), the routes of each method, and a ``backend
 passwords:`` line when the model has a password attribute: ``POST`` sets it, no
 answer carries it and ``PUT`` leaves it as it is (see :doc:`generators/backend`).
+Where ``besser.toml`` limits the ``http_methods`` of the backend it generates from
+the file, the routes it then does not write are left out.
 An attribute to search by is an own or inherited ``str``, ``int``, ``float`` or
 ``bool`` one; not a derived one, a ``str`` one whose name marks a secret (``password``,
 ``apiToken``) or one with the name of an association end the class navigates.
@@ -2044,8 +2048,9 @@ also written as RDF: ``-o`` with ``.ttl`` (Turtle), ``.owl`` or ``.rdf``
 the labels. What RDF has no place for (a literal no edge reaches, an edge label
 that is not the name of its IRI, two nodes of one IRI) is named in a warning. An
 import is not validated: run ``besser validate`` on the result.
-What an importer could not take (a draw.io edge whose end is missing, the
-Python files past the code import's cap of 2000) is a warning of the result.
+What an importer could not take (a draw.io edge whose end is missing, a Python
+file with a syntax error or larger than 512 KB, the Python files past the code
+import's cap of 2000) is a warning of the result.
 An input that gives no model (an RDF file with no triple, a CSV or code import
 with no class) is exit status 2, and a class diagram derived with no class or
 enumeration is left out with a warning, or, when no graph gives one, is exit

@@ -406,3 +406,27 @@ net.add_configuration(Configuration(batch_size=4, epochs=1, learning_rate=0.01, 
                                     loss_function="mse", metrics=["mae"]))
 """, encoding="utf-8")
     assert "forecaster" in besser("info", "series.py", "--json").json["generators"]
+
+
+def test_the_routes_http_methods_leaves_out_are_not_listed(besser, write):
+    """Before: POST, PUT and DELETE routes of a backend that has none of them."""
+    write("m.py", SHAPES_MODEL)
+    output = '[output.{0}]\ngenerator = "{1}"\nmodel = "{2}"\ndir = "{0}"\noptions = {{ {3} }}\n'
+    read_only = output.format("api", "backend", "m.py", 'http_methods = ["GET"]')
+    write("besser.toml", read_only)
+
+    summary = besser("info", "m.py").stdout
+    assert ("    backend routes per class X: GET /x/, GET /x/{x_id}/, GET /x/count/, GET /x/paginated/, "
+            "GET /x/search/\n") in summary
+    assert "    Solo routes:" not in summary  # still those of a plain class
+    prod = ["GET /prod/", "GET /prod/{prod_id}/", "GET /prod/count/", "GET /prod/paginated/", "GET /prod/search/"]
+    assert besser("info", "m.py", "--json").json["models"][0]["backend_endpoints"]["Prod"] == prod
+    assert besser("info", "m.py", "--class", "Prod", "--json").json["classes"][0]["backend_endpoints"] == prod
+
+    # With two backends of the model, what either has; a model of another output has every route.
+    write("besser.toml", read_only + output.format("writes", "backend", "m.py", 'http_methods = ["PUT"]'))
+    assert "X: GET /x/, GET|PUT /x/{x_id}/, GET /x/count/" in besser("info", "m.py").stdout
+    write("besser.toml", read_only + output.format("full", "backend", "m.py", ""))
+    assert "X: POST|GET /x/, GET|PUT|DELETE /x/{x_id}/" in besser("info", "m.py").stdout
+    write("besser.toml", output.format("api", "backend", "other.py", 'http_methods = ["GET"]'))
+    assert "X: POST|GET /x/, GET|PUT|DELETE /x/{x_id}/" in besser("info", "m.py").stdout

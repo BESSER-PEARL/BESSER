@@ -350,3 +350,25 @@ def test_the_check_reads_the_models_the_generator_reads(besser, write, tmp_path)
     assert "the 'pages' generator (output app) cannot generate this: card 'Long': a filter is not drawn" in refused.stderr
     assert besser("model", "add-card", "/home", "Books", "count:Book").returncode == 0
     assert "card 'Books' (count:Book)" in besser("info", "model.py").stdout
+
+
+def test_building_another_output_does_not_run_the_projects_generator(project, besser, write, tmp_path):
+    """Before: its class was imported to write the guide."""
+    write("tools/my_generators/notes.py", "import pathlib\npathlib.Path('ran').touch()\n"
+          + GENERATOR.replace("    regenerable = True\n", "    regenerable = True\n    extension_file = 'own.txt'\n"))
+    write("besser.toml", CONFIG + '\n[output.schemas]\ngenerator = "pydantic"\ndir = "schemas"\n')
+    assert besser("init").returncode == 0
+    alone = besser("build", "schemas")
+    assert alone.returncode == 0, alone.stderr
+    assert "note: the guide in AGENTS.md was left as it is: the generator of notes, which was not run" in alone.stderr
+    assert (tmp_path / "schemas").exists() and not (tmp_path / "ran").exists()
+
+    # What a build that ran it wrote about its output stays.
+    assert besser("build").returncode == 0 and (tmp_path / "ran").exists()
+    written = [(tmp_path / name).read_text(encoding="utf-8") for name in ("AGENTS.md", ".ignore")]
+    assert "## Notes" in written[0] and "/out/*\n!/out/own.txt\n" in written[1]
+    (tmp_path / "ran").unlink()
+    write("besser.toml", (tmp_path / "besser.toml").read_text(encoding="utf-8").replace('"schemas"', '"dto"'))
+    assert besser("build", "schemas").returncode == 0 and not (tmp_path / "ran").exists()
+    assert (tmp_path / "AGENTS.md").read_text(encoding="utf-8") == written[0]
+    assert (tmp_path / ".ignore").read_text(encoding="utf-8") == written[1].replace("/schemas/", "/dto/")

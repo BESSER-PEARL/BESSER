@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Collection, Mapping, Sequence
 
 from besser.BUML.metamodel.gui import Button, Chart, Link, LookupColumn, Menu, MetricCard, Table
-from besser.BUML.metamodel.structural import UNLIMITED_MAX_MULTIPLICITY, AssociationClass, DomainModel
+from besser.BUML.metamodel.structural import (
+    UNLIMITED_MAX_MULTIPLICITY, AssociationClass, Class, DomainModel, Property, StringType,
+)
 from besser.cli.agent_text import agent_lines, describe_agent, describe_state_machine, state_lines
 from besser.cli.element_edit import ELEMENT_KINDS, Inventory, class_name_of
 from besser.cli.loading import LoadedModel
@@ -126,17 +128,17 @@ def _plain(value: Any) -> Any:
     return getattr(value, "name", None) or str(value)
 
 
-def _endpoints(model: DomainModel) -> dict[str, list[str]]:
-    """Per class, the routes the backend generator writes for it."""
+def _endpoints(model: DomainModel, http_methods: Collection[str] | None) -> dict[str, list[str]]:
+    """Per class, the routes the backend generator writes for it with ``http_methods``."""
     # Imported here: the backend generator's templates are only needed for a domain model.
     from besser.generators.backend.endpoints import class_endpoints
 
-    return {cls.name: class_endpoints(cls, model) for cls in sort_by_timestamp(model.get_classes())}
+    return {cls.name: class_endpoints(cls, model, http_methods) for cls in sort_by_timestamp(model.get_classes())}
 
 
-def _domain_details(model: DomainModel) -> dict[str, Any]:
+def _domain_details(model: DomainModel, http_methods: Collection[str] | None) -> dict[str, Any]:
     """The classes, enumerations, associations and constraints of a domain model, in the order they were
-    defined, and the routes the backend generator writes for each class."""
+    defined, and the routes the backend generator writes for each class with ``http_methods``."""
     return {
         "classes": [
             {
@@ -169,7 +171,7 @@ def _domain_details(model: DomainModel) -> dict[str, Any]:
             {"name": constraint.name, "context": _name(constraint.context), "expression": constraint.expression}
             for constraint in sorted(model.constraints, key=lambda constraint: constraint.name)
         ],
-        "backend_endpoints": _endpoints(model),
+        "backend_endpoints": _endpoints(model, http_methods),
     }
 
 
@@ -243,12 +245,14 @@ def _gui_screens(model: Any) -> list[dict[str, Any]]:
     return screens
 
 
-def describe_model(loaded: LoadedModel, current: bool = False, everything: bool = False) -> dict[str, Any]:
+def describe_model(loaded: LoadedModel, current: bool = False, everything: bool = False,
+                   http_methods: Collection[str] | None = None) -> dict[str, Any]:
     """One model as ``besser info --json`` shows it: what it is, what it holds, and a domain model's content.
 
     ``current``: the model is that of the diagram the editor project marks as current, among
     several of its kind; generators read it when ``--use`` names none. ``everything``: the long collections
-    of a model ``besser model add-element`` edits are listed too.
+    of a model ``besser model add-element`` edits are listed too. ``http_methods``: those the project's
+    backend is generated with (None: all).
     """
     held = _held_elements(loaded.kind, loaded.model, everything) if loaded.kind in ELEMENT_KINDS else None
     entry = {
@@ -260,7 +264,7 @@ def describe_model(loaded: LoadedModel, current: bool = False, everything: bool 
         "counts": held[0] if held else _counts(loaded.kind, loaded.model),
     }
     if loaded.kind == "domain":
-        entry.update(_domain_details(loaded.model))
+        entry.update(_domain_details(loaded.model, http_methods))
     else:
         entry["elements"] = held[1] if held else _elements(loaded.kind, loaded.model)
     if loaded.kind == "gui":
@@ -300,9 +304,10 @@ def invariant_body(expression: str) -> str:
     return _OCL_HEADER.sub("", expression, count=1)
 
 
-# The routes of a plain class X, as ``compact_routes`` writes them; a class with other routes gets its own line.
-_PLAIN_ROUTES = ("POST|GET /x/, GET|PUT|DELETE /x/{x_id}/, POST|DELETE /x/bulk/, GET /x/count/, GET /x/paginated/, "
-                 "GET /x/search/")
+def _plain_routes(http_methods: Collection[str] | None) -> str:
+    """The routes of a plain class X, as ``compact_routes`` writes them; a class with other routes gets its own line."""
+    x = Class("X", attributes={Property("name", StringType)})
+    return ", ".join(compact_routes(_endpoints(DomainModel("Plain", types={x}), http_methods)["X"]))
 
 
 def _password_line(names: list[str]) -> str:
@@ -339,10 +344,11 @@ def screen_text(screen: dict[str, Any]) -> str:
     return f"screen {screen['name']}{main}, {screen['route']}: {'; '.join(shown) or 'no table'}"
 
 
-def summary_lines(entry: dict[str, Any], overview: bool = False, full: bool = False) -> list[str]:
+def summary_lines(entry: dict[str, Any], overview: bool = False, full: bool = False,
+                  http_methods: Collection[str] | None = None) -> list[str]:
     """The lines of the text report for one ``describe_model`` entry. ``overview``: the names only (the
     classes and enumerations of a domain model, the screens of a GUI model with their routes).
-    ``full``: the long texts of an agent whole."""
+    ``full``: the long texts of an agent whole. ``http_methods``: as ``describe_model`` got them."""
     counts = ", ".join(
         f"{count} {_SINGULAR.get(noun, noun.removesuffix('s')) if count == 1 else noun}".replace("_", " ")
         for noun, count in entry["counts"].items() if count
@@ -391,10 +397,11 @@ def summary_lines(entry: dict[str, Any], overview: bool = False, full: bool = Fa
         lines.append(f"    constraint {constraint['name']} on {constraint['context']}: "
                      f"{invariant_body(constraint['expression'])}")
     if entry.get("backend_endpoints"):
-        lines.append(f"    backend routes per class X: {_PLAIN_ROUTES}")
+        plain = _plain_routes(http_methods)
+        lines.append(f"    backend routes per class X: {plain}")
         for cls, routes in entry["backend_endpoints"].items():
             crud = ", ".join(compact_routes([route for route in routes if "/methods/" not in route]))
-            if crud != _PLAIN_ROUTES.replace("/x/", f"/{cls.lower()}/").replace("{x_id}", f"{{{cls.lower()}_id}}"):
+            if crud != plain.replace("/x/", f"/{cls.lower()}/").replace("{x_id}", f"{{{cls.lower()}_id}}"):
                 lines.append(f"    {cls} routes: {crud}")
             methods = [route for route in routes if "/methods/" in route]
             if methods:
@@ -415,10 +422,11 @@ def _signature(method: Any) -> str:
 
 
 def describe_class(model: DomainModel, cls: Any, backend: bool = True,
-                   described: Mapping[str, Mapping[str, Sequence[str]]] | None = None) -> dict[str, Any]:
+                   described: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
+                   http_methods: Collection[str] | None = None) -> dict[str, Any]:
     """One class as ``besser info --class`` shows it: its members, inherited ones, association ends,
     constraints, and what is generated for it: the routes and names of BESSER's backend generator
-    (``backend``; off for a project whose generators all describe their own output), and what the
+    (``backend``; off for a project whose generators all describe their own output) with ``http_methods``, and what the
     project's own generators say they write (``described``: generator id -> label -> texts, from
     ``GeneratorInterface.describe_class``)."""
     from besser.generators.backend.endpoints import class_endpoints
@@ -448,7 +456,7 @@ def describe_class(model: DomainModel, cls: Any, backend: bool = True,
                            for parent in parents for end in sorted(parent.association_ends(), key=lambda end: end.name)],
         "constraints": [f"{constraint.name}: {invariant_body(constraint.expression)}"
                         for constraint in sorted(model.constraints, key=lambda c: c.name) if constraint.context is cls],
-        "backend_endpoints": class_endpoints(cls, model) if backend else [],
+        "backend_endpoints": class_endpoints(cls, model, http_methods) if backend else [],
         **({"backend_links": links} if backend and (links := _link_bodies(model, cls)) else {}),
         "backend_code": [f"sql_alchemy.{cls.name} (table {cls.name.lower()})", f"pydantic_classes.{cls.name}Create",
                          "database.get_db"] if backend else [],

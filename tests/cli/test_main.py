@@ -48,7 +48,8 @@ def test_version_as_json(besser):
 
 def _says_what_is_executed(help_text):
     text = " ".join(help_text.split())
-    return "is Python code and is EXECUTED" in text and "the project's own generators" in text
+    return ("is Python code and is EXECUTED" in text and "the project's own generators" in text
+            and "Without a besser.toml, 'besser init' and 'besser model' load the model.py they find" in text)
 
 
 def test_help_says_that_python_models_and_own_generators_are_executed(besser):
@@ -64,6 +65,18 @@ def test_help_says_that_python_models_and_own_generators_are_executed(besser):
                                      "convert"])
 def test_the_help_of_a_command_that_loads_a_model_says_it_too(besser, command):
     assert _says_what_is_executed(besser(command, "--help").stdout)
+
+
+@pytest.mark.parametrize("command, executed", [
+    (["init"], True), (["model", "add-class", "Shelf"], True),
+    (["validate"], False), (["validate", "."], False), (["guide"], False), (["generators"], False),
+    (["new", "second.py"], False), (["build"], False),
+])
+def test_only_init_and_model_execute_the_model_py_of_the_folder_unnamed(besser, write, tmp_path, command, executed):
+    """As the help and CLAUDE.md say."""
+    write("model.py", LIBRARY_MODEL + '\nopen("ran", "w").close()\n')
+    besser(*command)
+    assert (tmp_path / "ran").exists() is executed
 
 
 def test_no_command_is_a_usage_error(besser):

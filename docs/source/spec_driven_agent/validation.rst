@@ -372,21 +372,25 @@ in and submits the create forms of the screens that showed something
 between the frontends. What happens there does not change what was said about
 the screens.
 
-A form is tried when its submit button's text or label, or the form's
-``aria-label``, starts with ``Create``, ``Add``, ``New`` or ``Save new`` (a sign
-may come first: ``+ Add book``). It is not when one of these, or its ``id``,
+A form is tried when the text, ``title`` or ``aria-label`` of its submit button,
+or the form's ``aria-label``, starts with ``Create``, ``Add``, ``New`` or
+``Save new`` (a sign may come first, ``+ Add book``, or the name of an icon font's
+icon, ``person_addNew guest``). It is not when one of these, or its ``id``,
 ``name`` or ``role``, says search, log in, sign in, filter, edit, update, delete,
 remove, destroy, cancel or reset, also in the plural, or when it has a password
 or search field. The submit button may be disabled at first: the form is sent
 once filling in its fields has enabled it. Text a form already holds is kept, and
 so is a choice already made.
 
-To open such a form, the check presses a button (``button`` or ``role="button"``),
-or a link that only changes the page's query, whose label says the same and which
-is outside a form, a table, a list item and a ``nav``. After a refusal it also
-presses such a button inside the form that does not submit it (``Add line``). No
-other control is touched. At most three visible forms and four of these buttons
-are tried per screen, each in a fresh tab.
+On a screen that shows no such form, the check presses a button (``button`` or
+``role="button"``), or a link that only changes the page's query, whose labels say
+the same and which is outside a form, a table, a list item and a ``nav``. It tries
+the first form that opens. Beside a create form it presses none, because it could
+take the one for the other. After a refusal it also presses such a button inside
+the form that does not submit it (``Add line``); a save to another address does
+not count then, because it is that of another form. No other control is touched.
+At most three forms or four of these buttons are tried per screen, each in a fresh
+tab.
 
 The forms are tried in a browser context of their own, whose every request goes
 through a proxy of the check. It passes what is addressed to the web app or to
@@ -409,7 +413,10 @@ is given for:
 - a form whose labels do not tell what it does (``OK``, ``Save``, another
   language), or that says both, such as ``Create account`` with a password;
 - a button that says it creates something and is not pressed, because it is
-  disabled or in a table, a list item, a ``nav`` or a form that is not tried;
+  disabled, in a table, a list item, a ``nav`` or a form that is not tried, on a
+  screen that already shows a create form, or has another label that says
+  something else (``New entry`` with the tooltip ``Search first``);
+- a button that opened no create form;
 - a form whose submit button stays disabled, or that the browser finds invalid,
   once its fields are filled in;
 - a form that sent no ``POST`` that was answered, which includes a save that a
@@ -427,6 +434,9 @@ is given for:
 Left alone without a note are:
 
 - a form that only says it searches, logs in, filters, edits or deletes;
+- a form or a button that appears later than the check looks at the screen, 0.4
+  seconds after the page last loaded something, such as one behind a timer;
+- a second form that one button opens, and a link to another address;
 - a button that does not say it creates something, such as a lone ``+``, any
   other element that reacts to a click (a ``div``, an ``<input type="button">``),
   and a form that appears only after using one of those, such as a tab;
@@ -531,9 +541,11 @@ and, when the router names it, the page's source file:
   block and starts no repair, because the check cannot tell a form that is broken
   from a value it cannot supply: a suggestion to click, a format only the backend
   knows, a button outside the form, an earlier step. Two of these limits are
-  common: a form on a screen that opens without a login but whose save needs a
-  signed-in user is answered 401 or 403, and text a form already holds is sent as
-  it is, also when the backend refuses it;
+  common, and a form that works can get the warning through them. A form on a
+  screen that opens without a login but whose save needs a signed-in user is
+  answered 401 or 403. Text a form already holds is sent as it is, also when the
+  backend refuses it: a default text that must be unique (``Untitled``), or a
+  draft the page keeps, which sends the first try's text a second time;
 - a create form that saved a record the page did not show within 2.5 seconds but
   did once it was loaded again. A page that does not show the record after that
   either is not judged, nor is one whose form had no empty text field, because the

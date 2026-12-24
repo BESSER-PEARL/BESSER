@@ -449,6 +449,32 @@ class TestDomainModelBuilder:
         assert attrs["code"].max_length == 50
         assert attrs["note"].max_length is None
 
+    def test_precision_scale_roundtrip(self, tmp_path):
+        """precision and scale survive domain_model_to_code, and only appear when set."""
+        price = Property(name="price", type=FloatType, precision=10, scale=2)
+        ratio = Property(name="ratio", type=FloatType, precision=5)
+        weight = Property(name="weight", type=FloatType)
+        item = Class(name="Item", attributes={price, ratio, weight})
+        model = DomainModel(name="Shop", types={item}, associations=set())
+
+        file_path = str(tmp_path / "decimal_model.py")
+        domain_model_to_code(model, file_path)
+        with open(file_path, "r", encoding="utf-8") as f:
+            code = f.read()
+
+        lines = {n: next(line for line in code.splitlines() if f'name="{n}"' in line)
+                 for n in ("price", "ratio", "weight")}
+        assert "precision=10, scale=2" in lines["price"]
+        assert "precision=5, scale=0" in lines["ratio"]
+        assert "precision" not in lines["weight"] and "scale" not in lines["weight"]
+
+        namespace: dict = {}
+        exec(code, namespace)
+        attrs = {a.name: a for a in namespace["domain_model"].get_class_by_name("Item").attributes}
+        assert (attrs["price"].precision, attrs["price"].scale) == (10, 2)
+        assert (attrs["ratio"].precision, attrs["ratio"].scale) == (5, 0)
+        assert (attrs["weight"].precision, attrs["weight"].scale) == (None, None)
+
     def test_generalization(self, tmp_path):
         """Generalization relationships are generated."""
         animal = Class(name="Animal")

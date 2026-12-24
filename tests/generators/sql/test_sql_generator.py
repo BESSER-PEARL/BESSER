@@ -4,7 +4,7 @@ import pytest
 from besser.generators.sql import SQLGenerator
 from besser.BUML.metamodel.structural import (
     Class, DomainModel, DateType, DateTimeType, TimeType, StringType, IntegerType, BooleanType, Constraint,
-    Property, BinaryAssociation, Multiplicity, Enumeration, EnumerationLiteral
+    FloatType, Property, BinaryAssociation, Multiplicity, Enumeration, EnumerationLiteral
 )
 
 
@@ -737,6 +737,41 @@ def test_a_key_column_is_no_longer_than_the_database_can_index(tmpdir, caplog, d
     ddl = tmpdir.join(f"tables_{dialect}.sql").read_text("utf-8")
     assert all(f"{name} {column} NOT NULL" in ddl for name in ("code", "isbn", "author_id"))
     assert ("Author.code" in caplog.text) == (dialect != "postgresql")
+
+
+def _model_with_decimals():
+    item = Class(name="Item", attributes={
+        Property(name="id", type=IntegerType, is_id=True),
+        Property(name="price", type=FloatType, precision=10, scale=2, default_value=1.5, min_value=0, max_value=99),
+        Property(name="ratio", type=FloatType, precision=5),
+        Property(name="weight", type=FloatType),
+    })
+    return DomainModel(name="Shop", types={item})
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "postgresql", "mysql", "mssql", "mariadb", "oracle"])
+def test_a_float_with_a_precision_becomes_decimal(tmpdir, dialect):
+    SQLGenerator(model=_model_with_decimals(), output_dir=str(tmpdir), sql_dialect=dialect).generate()
+    ddl = _read_sql(tmpdir, dialect)
+    assert "price DECIMAL(10, 2)" in ddl
+    assert "ratio DECIMAL(5, 0) NOT NULL" in ddl  # a precision without a scale means scale 0
+    assert "weight FLOAT NOT NULL" in ddl  # no precision: unchanged
+    assert "DEFAULT" in _column_line(ddl, "price") and "1.5" in _column_line(ddl, "price")
+    assert "CHECK (price >= 0 AND price <= 99)" in ddl
+
+
+def test_a_decimal_column_of_sqlite_keeps_a_float_value(tmpdir):
+    import sqlite3
+
+    SQLGenerator(model=_model_with_decimals(), output_dir=str(tmpdir), sql_dialect="sqlite").generate()
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript(_read_sql(tmpdir, "sqlite"))
+        conn.execute("INSERT INTO item (id, ratio, weight) VALUES (1, 3, 2.5)")
+        row = conn.execute("SELECT price, ratio FROM item").fetchone()
+    finally:
+        conn.close()
+    assert row == (1.5, 3)
 
 
 # --------------------------------------------------------------------------- #

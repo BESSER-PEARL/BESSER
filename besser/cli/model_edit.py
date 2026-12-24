@@ -2650,6 +2650,7 @@ def set_attribute(editor: ModelEditor, path: str, spec: str | None = None, deriv
                         f"(besser model rename {path} {match['name']} renames it)")
     old_type, old_optional, old_default = attribute.type, attribute.is_optional, attribute.default_value
     old_length = attribute.max_length
+    old_decimal = (attribute.precision, attribute.scale)
     old_text = _attribute_text(_type_name(old_type), old_length, old_optional,
                                None if old_default is None else _default_text(old_default))
     type_name = _TYPE_ALIASES.get(match["type"], match["type"]) if match["type"] else _type_name(old_type)
@@ -2697,14 +2698,18 @@ def set_attribute(editor: ModelEditor, path: str, spec: str | None = None, deriv
 
         def retype() -> None:
             attribute.max_length = None  # only a str has one
+            attribute.precision = None  # only a float has one (and its scale)
             attribute.type = new_type
 
         def undo() -> None:
             attribute.type = old_type
             attribute.max_length = old_length
+            attribute.precision, attribute.scale = old_decimal
 
         _refuse_breaking(editor, f"{path} is {type_name}", *_broken_by(editor, retype, undo))
         changes.append(("type", type_code, ""))
+        if old_decimal[0] is not None:  # a float's precision and scale go with its type
+            changes.extend([("precision", None, "None"), ("scale", None, "None")])
     wanted_default = None if default is None else (
         ast.literal_eval(default_code) if default_code is not None else old_default)
     refuse_longer(path, wanted_default, length)

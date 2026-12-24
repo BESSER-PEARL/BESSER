@@ -280,6 +280,10 @@ def _attr_row(attr: Property, take_id) -> dict:
     # The optional maximum length of a str attribute is written only when set.
     if attr.max_length is not None:
         row["maxLength"] = attr.max_length
+    # The optional (precision, scale) of a float attribute is written only when set.
+    if attr.precision is not None:
+        row["precision"] = attr.precision
+        row["scale"] = attr.scale
     return _set_timestamp(row, attr)
 
 

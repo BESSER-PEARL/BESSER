@@ -219,6 +219,49 @@ def _apply_max_length(property_: Property, attr: dict[str, Any], class_name: str
         raise ConversionError(f"Invalid maximum length in class '{class_name}': {e}") from e
 
 
+def _parse_decimal(value: Any, field: str, class_name: str, attr_name: str) -> Optional[int]:
+    """Read the optional ``precision`` or ``scale`` (``field``) of a ClassAttribute.
+
+    ``None`` and an empty string mean unset. A whole number is kept, and a numeric string (an
+    older or hand-written save) is parsed. A bool, a fraction or other text is a ConversionError.
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    message = (
+        f"Invalid {field} {value!r} for attribute '{attr_name}' in class '{class_name}': "
+        f"it must be a whole number."
+    )
+    if isinstance(value, bool):
+        raise ConversionError(message)
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    elif isinstance(value, str):
+        try:
+            value = int(value.strip())
+        except ValueError:
+            raise ConversionError(message) from None
+    if not isinstance(value, int):
+        raise ConversionError(message)
+    return value
+
+
+def _apply_decimal(property_: Property, attr: dict[str, Any], class_name: str) -> None:
+    """Set the optional (precision, scale) of an attribute from its ``precision`` and ``scale``.
+
+    Raises:
+        ConversionError: when a value is not a whole number, the scale is out of range or has no
+            precision, or the attribute is not of type float.
+    """
+    precision = _parse_decimal(attr.get("precision"), "precision", class_name, property_.name)
+    scale = _parse_decimal(attr.get("scale"), "scale", class_name, property_.name)
+    try:
+        property_.precision = precision
+        if scale is not None:
+            property_.scale = scale
+    except ValueError as e:
+        raise ConversionError(f"Invalid precision or scale in class '{class_name}': {e}") from e
+
+
 def _rows(data: dict, key: str, owner: str) -> list[dict]:
     """``data[key]`` as a list of row objects; ``ConversionError`` for any other shape."""
     rows = data.get(key)
@@ -455,6 +498,7 @@ def _process_classes(
                 )
                 _apply_value_range(property_, attr, class_name)
                 _apply_max_length(property_, attr, class_name)
+                _apply_decimal(property_, attr, class_name)
                 cls.add_attribute(property_)
 
         for method in _rows(data, "methods", class_name):

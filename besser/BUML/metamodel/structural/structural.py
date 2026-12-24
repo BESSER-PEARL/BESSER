@@ -2,7 +2,7 @@ import copy as _copy  # aliased: `from .structural import *` would re-export it
 from abc import ABC
 from collections import Counter as _Counter  # aliased: `from .structural import *` would re-export it
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal as _Decimal  # aliased: `from .structural import *` would re-export it
+from decimal import Decimal as _Decimal, localcontext as _localcontext  # aliased: `from .structural import *` would re-export them
 from enum import Enum
 from typing import Any, Union, List, TYPE_CHECKING, Literal
 import keyword
@@ -757,6 +757,53 @@ def _check_max_length(attr_name: str, type_: Any, max_length: Any) -> int:
     return max_length
 
 
+def _fits_decimal(value: int | float, precision: int, scale: int) -> bool:
+    """bool: Whether ``value``, rounded to ``scale`` digits, has at most ``precision`` digits in all."""
+    with _localcontext() as context:
+        context.prec = 1000  # a float has at most 309 digits before the point
+        rounded = round(_Decimal(repr(value)), scale)
+    digits_before_point = max(rounded.adjusted() + 1, 0) if rounded != 0 else 0
+    return digits_before_point <= precision - scale
+
+
+def _check_decimal(attr_name: str, type_: Any, precision: Any, scale: Any) -> tuple[int | None, int | None]:
+    """Validate the (precision, scale) pair of a float attribute and return it.
+
+    The precision is a whole number of at least 1 (not a bool) and the scale a whole number from 0
+    to the precision. A precision without a scale means scale 0, as in SQL. A scale without a
+    precision is refused, and so is any value on a type other than the float primitive. Two None
+    values mean no (precision, scale) and are returned as they are.
+
+    Raises:
+        ValueError: when the pair or the type does not allow a precision and scale.
+    """
+    if precision is None and scale is None:
+        return None, None
+    if precision is None:
+        raise ValueError(
+            f"The scale of '{attr_name}' needs a precision; got scale {scale!r} without one."
+        )
+    for label, number in (("precision", precision), ("scale", scale)):
+        if number is not None and (isinstance(number, bool) or not isinstance(number, int)):
+            raise ValueError(
+                f"The {label} of '{attr_name}' must be a whole number; got {number!r}."
+            )
+    if precision < 1:
+        raise ValueError(f"The precision of '{attr_name}' must be at least 1; got {precision!r}.")
+    scale = 0 if scale is None else scale
+    if scale < 0 or scale > precision:
+        raise ValueError(
+            f"The scale of '{attr_name}' must be between 0 and its precision ({precision}); got {scale!r}."
+        )
+    type_name = getattr(type_, "name", None)
+    if not isinstance(type_, PrimitiveDataType) or type_name != "float":
+        raise ValueError(
+            f"Only float attributes can have a precision and scale; '{attr_name}' is of type "
+            f"{type_name if type_name is not None else type_!r}."
+        )
+    return precision, scale
+
+
 # Properties are owned by a class or an association and point to a type with a multiplicity
 class Property(TypedElement):
     """A property can represents an attribute of a class or an end of an association.
@@ -782,6 +829,10 @@ class Property(TypedElement):
             Same rules as ``min_value``; it may not be lower than ``min_value``.
         max_length (int | None): Optional maximum number of characters of the attribute's values (None as
             default, meaning unbounded). Only allowed when the type is str; a whole number of at least 1.
+        precision (int | None): Optional total number of digits of a float attribute's values (None as
+            default). Only allowed when the type is float; a whole number of at least 1.
+        scale (int | None): Optional number of digits after the decimal point, from 0 to ``precision``
+            (None as default; 0 when only a precision is given). It needs a precision.
         timestamp (datetime): Object creation datetime (default is current time).
         metadata (Metadata): Metadata information for the property (None as default).
          is_derived (bool): Inherited from NamedElement, indicates whether the element is derived (False as default).
@@ -802,6 +853,8 @@ class Property(TypedElement):
         min_value (int | float | None): Optional inclusive lower bound of the values (None when unbounded).
         max_value (int | float | None): Optional inclusive upper bound of the values (None when unbounded).
         max_length (int | None): Optional maximum number of characters of a str attribute (None when unbounded).
+        precision (int | None): Optional total number of digits of a float attribute (None when not set).
+        scale (int | None): Optional number of digits after the decimal point (None when no precision is set).
         timestamp (datetime): Inherited from NamedElement; object creation datetime (default is current time).
         metadata (Metadata): Metadata information for the property (None as default).
         is_derived (bool): Inherited from NamedElement, indicates whether the element is derived (False as default).
@@ -815,12 +868,15 @@ class Property(TypedElement):
                  timestamp: datetime = None, metadata: Metadata = None, is_derived: bool = False,
                  uncertainty: float = 0.0, id: str = None,
                  min_value: int | float | None = None, max_value: int | float | None = None,
-                 max_length: int | None = None):
+                 max_length: int | None = None,
+                 precision: int | None = None, scale: int | None = None):
 
         # The bounds exist before the type setter runs, so it can re-check them.
         self.__min_value = None
         self.__max_value = None
         self.__max_length = None
+        self.__precision = None
+        self.__scale = None
         super().__init__(name, type, timestamp, metadata, visibility, is_derived, uncertainty, id)
         self.owner: Type = owner
         self.multiplicity = multiplicity if multiplicity is not None else Multiplicity(1, 1)
@@ -839,6 +895,8 @@ class Property(TypedElement):
         self.min_value = min_value
         self.max_value = max_value
         self.max_length = max_length
+        self.precision = precision
+        self.scale = scale
 
     @property
     def type(self) -> Type:
@@ -853,7 +911,8 @@ class Property(TypedElement):
         Raises:
             ValueError: if the property has a value range the new type cannot hold
                 (a type other than int or float, or int with a fractional bound), has a
-                max_length and the new type is not str, or is an association end
+                max_length and the new type is not str, has a precision and the new type is
+                not float, or is an association end
                 and the new class already has an end of the same name.
             TypeError: if the property is an association end and the type is not a Class.
         """
@@ -863,6 +922,8 @@ class Property(TypedElement):
         )
         if self.__max_length is not None:
             _check_max_length(self.name, type, self.__max_length)
+        if self.__precision is not None:
+            _check_decimal(self.name, type, self.__precision, self.__scale)
         # ``owner`` does not exist yet when __init__ sets the type.
         association = getattr(self, "_Property__owner", None)
         if isinstance(association, Association) and type is not self.type:
@@ -947,6 +1008,44 @@ class Property(TypedElement):
         if max_length is not None:
             max_length = _check_max_length(self.name, self.type, max_length)
         self.__max_length = max_length
+
+    @property
+    def precision(self) -> int | None:
+        """int | None: Get the total number of digits of the values (None when not set)."""
+        return self.__precision
+
+    @precision.setter
+    def precision(self, precision: int | None):
+        """
+        int | None: Set the total number of digits of the values (None removes it and the scale).
+
+        A precision without a scale gives scale 0.
+
+        Raises:
+            ValueError: if the precision is not a whole number of at least 1 (a bool is refused),
+                the type is not float, or the current scale is greater than the precision.
+        """
+        if precision is None:
+            self.__precision = None
+            self.__scale = None
+            return
+        self.__precision, self.__scale = _check_decimal(self.name, self.type, precision, self.__scale)
+
+    @property
+    def scale(self) -> int | None:
+        """int | None: Get the number of digits after the decimal point (None when no precision is set)."""
+        return self.__scale
+
+    @scale.setter
+    def scale(self, scale: int | None):
+        """
+        int | None: Set the number of digits after the decimal point (None means 0 when a precision is set).
+
+        Raises:
+            ValueError: if the scale is not a whole number from 0 to the precision (a bool is
+                refused), or the property has no precision.
+        """
+        self.__precision, self.__scale = _check_decimal(self.name, self.type, self.__precision, scale)
 
     def has_value_range(self) -> bool:
         """bool: Whether the property has a lower or an upper bound."""
@@ -1113,6 +1212,7 @@ class Property(TypedElement):
             f'default_value={self.default_value}, '
             f'min_value={self.min_value}, max_value={self.max_value}, '
             f'max_length={self.max_length}, '
+            f'precision={self.precision}, scale={self.scale}, '
             f'{self.timestamp}, {self.metadata}, '
             f'is_derived={self.is_derived})'
         )
@@ -2845,6 +2945,7 @@ class DomainModel(Model):
         self._validate_multi_valued_attributes(warnings)
         self._validate_range_defaults(warnings)
         self._validate_length_defaults(warnings)
+        self._validate_decimal_defaults(warnings)
         self._validate_isolated_classes(warnings)
         self._validate_abstract_classes_without_concrete_subclass(warnings)
         self._validate_shared_composite_parts(warnings)
@@ -3226,6 +3327,36 @@ class DomainModel(Model):
                         f"characters, which is longer than its max_length ({attr.max_length}).",
                         attr, cls,
                     ))
+
+    def _validate_decimal_defaults(self, warnings: list[str]):
+        """Warn about a float default, min_value or max_value that does not fit the attribute's (precision, scale).
+
+        A value fits when rounded to ``scale`` digits it has at most ``precision - scale`` digits
+        before the decimal point. A float default may be a number or its text.
+        """
+        for cls in sorted(self.get_classes(), key=lambda c: c.name):
+            for attr in sorted(cls.attributes, key=lambda a: a.name):
+                if attr.precision is None:
+                    continue
+                checked = (
+                    ("a default of", attr.default_value),
+                    ("a min_value of", attr.min_value),
+                    ("a max_value of", attr.max_value),
+                )
+                for label, value in checked:
+                    if isinstance(value, str):
+                        value = _number_from_text(value)
+                    if isinstance(value, bool) or not isinstance(value, (int, float)):
+                        continue
+                    if isinstance(value, float) and not _math.isfinite(value):
+                        continue
+                    if not _fits_decimal(value, attr.precision, attr.scale):
+                        warnings.append(ValidationIssue(
+                            f"Attribute '{attr.name}' of class '{cls.name}' has {label} "
+                            f"{_format_range_bound(value)}, which does not fit its precision and scale "
+                            f"({attr.precision}, {attr.scale}).",
+                            attr, cls,
+                        ))
 
     def _validate_attribute_end_collisions(self, warnings: list[str], hierarchy: _ValidationHierarchy):
         """Warn about a class reaching an attribute and an association end of the same name.

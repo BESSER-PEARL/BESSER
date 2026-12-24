@@ -169,6 +169,8 @@ class BUMLGenerationListener(PlantUMLListener):
             min_value=self.__value(details.properties.get("min"), attr_type, f"{label} (min)"),
             max_value=self.__value(details.properties.get("max"), attr_type, f"{label} (max)"),
             max_length=self.__value(details.properties.get("maxLength"), IntegerType, f"{label} (maxLength)"),
+            precision=self.__value(details.properties.get("precision"), IntegerType, f"{label} (precision)"),
+            scale=self.__value(details.properties.get("scale"), IntegerType, f"{label} (scale)"),
         ))
 
     def enterMethod(self, ctx: PlantUMLParser.MethodContext):

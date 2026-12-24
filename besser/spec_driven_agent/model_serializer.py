@@ -139,6 +139,10 @@ def _attribute_entry(attr) -> dict[str, Any]:
     # The attribute's optional maximum length (str only): the app must reject longer values.
     if attr.max_length is not None:
         entry["max_length"] = attr.max_length
+    # The (precision, scale) of a float attribute: the app must store and show that many digits.
+    if attr.precision is not None:
+        entry["precision"] = attr.precision
+        entry["scale"] = attr.scale
     # Computed by the server; without this the agent sees an ordinary field.
     if getattr(attr, "is_derived", False):
         entry["is_derived"] = True

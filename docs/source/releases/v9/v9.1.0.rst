@@ -323,6 +323,41 @@ length. See :doc:`../../buml_language/model_types/structural`.
    * The Spec-Driven Agent sees the length in the model and in an edit run's
      list of model changes.
 
+Precision and scale on float attributes
+---------------------------------------
+
+A ``float`` attribute can declare an optional ``Property.precision`` and
+``Property.scale``: the total number of digits and the number after the decimal
+point (``price`` with 10 and 2). Both are whole numbers; the precision is at
+least 1 and the scale goes from 0 to the precision. A precision alone means
+scale 0, as in SQL, and a scale without a precision is refused. A pair on any
+other type, or a bad value, raises ``ValueError``, and so does changing the type
+of an attribute whose pair the new type cannot hold. Without a precision nothing
+changes: the attribute stays a plain ``float``. ``DomainModel.validate()`` warns
+about a default, minimum or maximum that does not fit the pair. See
+:doc:`../../buml_language/model_types/structural`.
+
+.. admonition:: Generators
+   :collapsible:
+
+   * The SQL and SQLAlchemy generators write ``DECIMAL(p, s)`` on every
+     database; the Python values stay ``float`` (``asdecimal=False``). See
+     :doc:`../../generators/sql` and :doc:`../../generators/alchemy`. The other
+     generators do not use the pair yet.
+
+.. admonition:: Editor and tooling
+   :collapsible:
+
+   * The class diagram JSON carries the pair as the optional ``precision`` and
+     ``scale`` of a ``ClassAttribute`` (see ``migrations/uml-v4-shape.md``); the
+     B-UML code export writes ``precision=`` and ``scale=``, and PlantUML
+     ``{precision=10, scale=2}``. The class inspector of the editor does not show
+     the pair yet.
+   * The Spec-Driven Agent sees the pair in the model and in an edit run's list
+     of model changes. ``besser info`` shows it, and ``besser model
+     set-attribute`` keeps it, and drops it when the attribute is no longer a
+     float.
+
 Backends of models with inheritance
 -----------------------------------
 

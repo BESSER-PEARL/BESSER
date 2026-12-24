@@ -631,3 +631,15 @@ def test_attribute_max_length_reaches_the_agent():
     attrs = {a["name"]: a for a in result["classes"][0]["attributes"]}
     assert attrs["code"]["max_length"] == 50
     assert "max_length" not in attrs["note"]
+
+
+def test_attribute_precision_and_scale_reach_the_agent():
+    """A float attribute's (precision, scale) is in its entry, and absent when unset."""
+    price = Property(name="price", type=PrimitiveDataType("float"), precision=10, scale=2)
+    weight = Property(name="weight", type=PrimitiveDataType("float"))
+    item = Class(name="Item", attributes={price, weight})
+    result = serialize_domain_model(DomainModel(name="M", types={item}))
+
+    attrs = {a["name"]: a for a in result["classes"][0]["attributes"]}
+    assert (attrs["price"]["precision"], attrs["price"]["scale"]) == (10, 2)
+    assert "precision" not in attrs["weight"] and "scale" not in attrs["weight"]

@@ -204,6 +204,17 @@ def test_the_length_of_a_text_is_written_and_read(read):
     assert "name : str {maxLength=50}" in domain_model_to_plantuml(model)[0]
 
 
+def test_the_precision_and_scale_of_a_float_are_written_and_read(read):
+    model, messages = read("class A {\n  price : float {precision=10, scale=2}\n  ratio : float {precision=5}\n}")
+
+    price, ratio = _attribute(model, "A", "price"), _attribute(model, "A", "ratio")
+    assert (price.precision, price.scale) == (10, 2) and messages == []
+    assert (ratio.precision, ratio.scale) == (5, 0)
+    text = domain_model_to_plantuml(model)[0]
+    assert "price : float {precision=10, scale=2}" in text
+    assert "ratio : float {precision=5, scale=0}" in text
+
+
 def test_an_attribute_without_a_type_is_a_str_and_said_so(read):
     model, messages = read("class A {\n  title\n}")
 

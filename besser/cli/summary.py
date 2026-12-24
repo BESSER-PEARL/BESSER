@@ -285,6 +285,7 @@ def attribute_text(attribute: dict[str, Any]) -> str:
     text += f"({attribute['max_length']})" if attribute.get("max_length") is not None else ""
     text += f"[{several}]" if several else "?" if attribute.get("optional") else ""
     text += f"={attribute['default']!r}" if attribute.get("default") is not None else ""
+    text += f" (precision {attribute['precision']}, scale {attribute['scale']})" if attribute.get("precision") is not None else ""
     text += (" (derived)" if attribute.get("derived") else "") + (" (read-only)" if attribute.get("read_only") else "")
     if attribute.get("unique"):
         others = [name for name in attribute["unique"] if name != attribute["name"]]
@@ -492,6 +493,7 @@ def _attribute(attribute: Any) -> dict[str, Any]:
             "default": _plain(attribute.default_value), "derived": bool(attribute.is_derived),
             "read_only": bool(attribute.is_read_only),
             **({"max_length": attribute.max_length} if attribute.max_length is not None else {}),
+            **({"precision": attribute.precision, "scale": attribute.scale} if attribute.precision is not None else {}),
             # The attributes unique together, itself included: alone, it is unique by itself.
             **({"unique": [attribute.name] if attribute.is_id else unique_key(attribute.owner)}
                if attribute.is_external_id else {}),

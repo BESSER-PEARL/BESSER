@@ -145,6 +145,47 @@ In the web modeling editor's class diagram JSON, the length is the optional ``ma
 least 1, or that sits on a non-``str`` attribute, makes the conversion fail with a message naming
 the class and the attribute.
 
+.. _buml-property-precision-scale:
+
+Attribute precision and scale
+-----------------------------
+
+A ``float`` attribute can declare an exact number of digits with the optional ``precision`` and ``scale`` of its
+``Property`` (both ``None`` by default: a plain floating-point number). ``precision`` is the total number of digits
+and ``scale`` the number of them after the decimal point, so ``precision=10, scale=2`` holds values up to
+``99999999.99``. The SQL and SQLAlchemy generators write the column ``DECIMAL(precision, scale)``; the Python value
+stays a ``float``.
+
+The setters fail fast with a ``ValueError`` when:
+
+- the type is not ``float`` (``int``, ``str``, ``bool``, date, enumeration, class...);
+- ``precision`` or ``scale`` is not a whole number (``bool`` and ``10.0`` are rejected);
+- ``precision`` is below ``1``;
+- ``scale`` is below ``0`` or above ``precision``;
+- a ``scale`` is given without a ``precision``.
+
+A ``precision`` without a ``scale`` means scale ``0``, as in SQL. Setting ``precision`` to ``None`` clears the
+``scale`` too; setting ``scale`` to ``None`` puts it back to ``0``. Changing the type of an attribute that has a
+precision re-checks it against the new type, so ``price.type = IntegerType`` raises while ``price`` has a precision;
+clear the precision first.
+
+``DomainModel.validate()`` warns about a ``float`` default value, ``min_value`` or ``max_value`` that does not fit
+(precision, scale): rounded to ``scale`` digits it has more than ``precision - scale`` digits before the decimal point.
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.structural import Class, FloatType, Property
+
+    price = Property(name="price", type=FloatType, precision=10, scale=2)
+    rate = Property(name="rate", type=FloatType, precision=5)   # scale 0
+    weight = Property(name="weight", type=FloatType)            # no precision: plain float
+    item = Class(name="Item", attributes={price, rate, weight})
+
+In the web modeling editor's class diagram JSON, the pair is the optional ``precision`` and ``scale`` of a
+``ClassAttribute``; both are written when a precision is set, and a value that is not a whole number, a scale outside
+``0..precision``, a scale without a precision or a precision on a non-``float`` attribute makes the conversion fail
+with a message naming the class and the attribute. In PlantUML it is ``{precision=10, scale=2}``.
+
 Association Navigability
 ------------------------
 

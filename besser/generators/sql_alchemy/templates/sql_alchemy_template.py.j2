@@ -24,7 +24,7 @@ from sqlalchemy import (
     Column as Column_, ForeignKey as ForeignKey_, Table as Table_,
     Text as Text_, Boolean as Boolean_, String as String_, Date as Date_,
     Time as Time_, DateTime as DateTime_, Float as Float_, Integer as Integer_,
-    Interval as Interval_, PickleType as PickleType_,
+    Interval as Interval_, PickleType as PickleType_, DECIMAL as Decimal_,
 )
 {%- if classes | selectattr("is_abstract") | list | length > 0 %}
 from sqlalchemy.ext.declarative import AbstractConcreteBase

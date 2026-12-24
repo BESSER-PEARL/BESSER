@@ -107,6 +107,11 @@ one comparison. Negative bounds are supported. The same rules apply as above: th
 on the class itself, stored and single-valued, and the class must have its own table; the check follows
 the ``ocl_check_constraints`` flag.
 
+A ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) is written
+``DECIMAL(precision, scale)`` on every dialect, for example ``DECIMAL(10, 2)``; a ``precision`` alone gives
+``DECIMAL(5, 0)``. Without a precision the column stays ``FLOAT``. The ``DEFAULT`` clause and the value range check
+of the attribute are written as for any other number.
+
 A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) is written ``VARCHAR(n)``
 (``VARCHAR2(n)`` on Oracle), for example ``VARCHAR(50)`` or ``VARCHAR(100)``. Without a length the column
 stays ``TEXT`` (or ``VARCHAR(255)`` on a key column, as before). A foreign key that references a key column

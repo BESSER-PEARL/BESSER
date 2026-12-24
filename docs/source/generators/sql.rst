@@ -112,6 +112,21 @@ A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) 
 stays ``TEXT`` (or ``VARCHAR(255)`` on a key column, as before). A foreign key that references a key column
 takes the same length as the key. :doc:`alchemy` lists the longest length written for each database.
 
+Default values
+~~~~~~~~~~~~~~
+
+A default value of an attribute is written into the column as a ``DEFAULT`` clause, so the database applies
+it to a row that leaves the column out, for example ``stock INTEGER DEFAULT 0 NOT NULL``. This covers ``int``,
+``float``, ``bool``, ``str``, ``date``, ``datetime``, ``time`` and enumeration attributes. A ``bool`` is
+written the way the dialect spells it (``true`` / ``false``, or ``1`` / ``0`` on SQLite, SQL Server and
+Oracle). A ``str`` is written in parentheses, ``DEFAULT ('Untitled')``, because MySQL (8.0.13 or later) takes no
+other default for a ``TEXT`` column, and a quote in it is doubled. Oracle takes no ISO text for a date, so it gets
+typed literals (``DATE '2024-01-02'``, ``TIMESTAMP '2024-01-02 03:04:05'``); it has no type for a time, so a time
+is written on 1970-01-01. On SQLite a time has its microseconds (``'03:04:05.000000'``), as SQLAlchemy stores it. A ``timedelta`` attribute, an ``any`` attribute and an attribute that holds several
+values get no ``DEFAULT`` clause, since SQL has no portable spelling for them; the generator logs a warning
+for each. It does the same for a date or time that is not in ISO format, such as ``now``. Any other value that is not
+valid for the type of the attribute stops the generation.
+
 Output
 ------
 The generated SQL script, ``tables_sqlite.sql``, will be saved in the ``output/`` folder inside your current working directory.

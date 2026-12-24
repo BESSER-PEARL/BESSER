@@ -24,7 +24,10 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
     AGENT_TEMP_DIR_PREFIX,
     OUTPUT_DIR_NAME,
 )
-from besser.utilities.web_modeling_editor.backend.services.converters import process_agent_diagram
+from besser.utilities.web_modeling_editor.backend.services.converters import (
+    annotate_agent_with_a2a,
+    process_agent_diagram,
+)
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ValidationError
 from besser.utilities.web_modeling_editor.backend.services.generation.downloads import (
     GeneratedOutput,
@@ -197,7 +200,7 @@ async def generate_agent_output(json_data: dict) -> GeneratedOutput:
     generate_traced = partial(generate_agent_files, generators=generators)
 
     if config is None:
-        agent_model = process_agent_diagram(json_data)
+        agent_model = annotate_agent_with_a2a(process_agent_diagram(json_data), json_data)
         zip_buffer, file_name = await asyncio.to_thread(
             generate_traced, agent_model, config, config_yaml=config_yaml
         )
@@ -243,7 +246,7 @@ async def generate_agent_output(json_data: dict) -> GeneratedOutput:
         return _with_traces(agent_zip_output(buf, name), generators)
 
     # Single agent fallback
-    agent_model = process_agent_diagram(json_data)
+    agent_model = annotate_agent_with_a2a(process_agent_diagram(json_data), json_data)
     zip_buffer, file_name = await asyncio.to_thread(
         generate_traced, agent_model, config, config_yaml=config_yaml
     )

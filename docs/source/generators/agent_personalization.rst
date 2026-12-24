@@ -208,6 +208,14 @@ What Gets Personalized
   generate their own text) and custom code.
 
 
+The chat page lets each user choose a profile. It asks for a login first when ``db.streamlit`` in ``config.yaml`` has
+``enabled: True`` and names a PostgreSQL database, which keeps the accounts.
+
+.. versionchanged:: 9.1.0
+   The chat page opens without that database. It stayed closed, with the error ``The required property 'DB_STREAMLIT'
+   is missing``.
+
+
 Recommendation Backends
 -----------------------
 

@@ -30,13 +30,14 @@ provider "kubernetes" {
 }
 
 
-{% for dep in public_cluster.deployments%}
+{# Sorted: the number is part of the address Terraform keeps in its state #}
+{% for dep in public_cluster.deployments | sort(attribute='name', case_sensitive=true) %}
 {% trace dep, "deployment" %}
 resource "kubernetes_deployment_v1" "default-{{loop.index}}" {
   metadata {
     name = "{{dep.name}}" 
     labels = {
-      app = "{%for cont in dep.containers%}{{cont.application.name}}{%if not loop.last%},{%endif%}{%endfor%}"   {###Only One APP#}
+      app = "{%for cont in dep.containers | sort(attribute='name', case_sensitive=true) %}{{cont.application.name}}{%if not loop.last%},{%endif%}{%endfor%}"   {###Only One APP#}
     }
   }
 
@@ -45,19 +46,19 @@ resource "kubernetes_deployment_v1" "default-{{loop.index}}" {
 
     selector {
       match_labels = {
-        app = "{%for cont in dep.containers%}{{cont.application.name}}{%if not loop.last%},{%endif%}{%endfor%}"   {###Only One APP#}
+        app = "{%for cont in dep.containers | sort(attribute='name', case_sensitive=true) %}{{cont.application.name}}{%if not loop.last%},{%endif%}{%endfor%}"   {###Only One APP#}
       }
     }
 
     template {
       metadata {
         labels = {
-          app = "{%for cont in dep.containers%}{{cont.application.name}}{%if not loop.last%},{%endif%}{%endfor%}"   {###Only One APP#}
+          app = "{%for cont in dep.containers | sort(attribute='name', case_sensitive=true) %}{{cont.application.name}}{%if not loop.last%},{%endif%}{%endfor%}"   {###Only One APP#}
         }
       }
 
       spec {
-        {%for container in dep.containers%}
+        {%for container in dep.containers | sort(attribute='name', case_sensitive=true) %}
         {% trace container, "container" %}
         container {
           image = "{{container.application.image_repo}}"
@@ -84,7 +85,7 @@ depends_on = [google_project_service.compute]
 {% endtrace %}
 {%endfor%}
 
-{% for service in public_cluster.services%}
+{% for service in public_cluster.services | sort(attribute='name', case_sensitive=true) %}
 {% trace service, "service" %}
 resource "kubernetes_service_v1" "default-{{loop.index}}" {
   metadata {

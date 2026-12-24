@@ -142,7 +142,7 @@ class CodeAnalysis:
         return {
             "stack": self.stack, "model_source": self.model_source,
             "source_files": self.source_files, "entities": self.entities, "ai": self.ai,
-            "skipped_relationships": self.skipped_relationships,
+            "skipped_relationships": self.skipped_relationships, "left_out": self.left_out,
         }
 
 

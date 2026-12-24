@@ -273,7 +273,7 @@ def _agent(request: _Request) -> App | None:
     if request.port:
         raise _CannotRun(f"an agent takes no --port: set platforms.websocket.port in {config_file.as_posix()}")
     (path, source), = sources.items()
-    from besser.generators.docker_compose.agent_dependencies import baf_requirements
+    from besser.generators.agents.agent_dependencies import baf_requirements
 
     try:
         packages = baf_requirements(source)

@@ -786,11 +786,13 @@ def test_a_broken_agent_configuration_is_not_quoted(generated, capsys, tmp_path)
 
 
 def test_agent_requirements_are_those_of_the_agent_images():
-    from besser.generators.docker_compose import agent_dependencies
+    from besser.generators.agents.agent_dependencies import baf_requirements
+    from besser.generators.docker_compose import docker_compose_generator
 
-    dockerfile = Path(agent_dependencies.__file__).with_name("templates") / "Dockerfile.j2"
-    _, pinned = agent_dependencies.baf_requirements("")
-    assert f'"{pinned}"' in dockerfile.read_text(encoding="utf-8")
+    dockerfile = Path(docker_compose_generator.__file__).with_name("templates") / "Dockerfile.j2"
+    _, pinned = baf_requirements("")
+    assert pinned == docker_compose_generator.PYARROW_REQUIREMENT
+    assert '"{{ pyarrow_requirement }}"' in dockerfile.read_text(encoding="utf-8")
 
 
 def test_react_installs_its_packages_when_they_are_missing_or_changed(tmp_path, monkeypatch):

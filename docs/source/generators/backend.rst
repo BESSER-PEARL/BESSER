@@ -68,7 +68,8 @@ This method will generate a modular project (rather than one large file) so each
    + ``API.md``: The same contract as a compact reference for people and coding agents.
    + ``README.md``: How to run the backend and create a first record, as commands to copy. BESSER updates it as long
      as its last line is the BESSER comment; any other ``README.md`` is yours, and neither ``generate()`` nor
-     ``regenerate()`` changes it. ``readme=False`` leaves it out, as :doc:`full_web_app` and the Spec-Driven Agent do:
+     ``regenerate()`` changes it. Where there is only a README of yours in another case or format (``readme.md``,
+     ``README.rst``), none is added. ``readme=False`` leaves it out, as :doc:`full_web_app` and the Spec-Driven Agent do:
      their README is at the root of the app.
 
 Install the dependencies in the application's own environment, then start it from the output folder:

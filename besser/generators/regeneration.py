@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from besser.generators.generated_header import (
-    README_FILE, README_MARKER, is_users_readme, mark_generated, without_header,
+    README_FILE, README_MARKER, mark_generated, users_readme, without_header,
 )
 from besser.utilities.provenance import ATTRIBUTION_FILENAME, GENERATOR_OUTPUT_FILENAME, get_besser_version
 from besser.utilities.three_way_merge import MergeUnavailableError, lf, merge_trees, same_text, with_endings_of
@@ -214,7 +214,7 @@ def regenerate_output(generator: GeneratorInterface, adopt: bool = False) -> Reg
             # A crash from here on resumes with the next run, rather than needing an adoption.
             save({}, [])
         if (README_FILE in current and README_FILE not in output and _is_bessers_readme(base.get(README_FILE, b""))
-                and is_users_readme(os.path.join(folder, README_FILE))):
+                and users_readme(folder)):
             # The model still has one: it was left out by generate_in_scratch().
             report.kept_as_yours.append(README_FILE)
             del base[README_FILE], current[README_FILE]
@@ -404,8 +404,8 @@ def generate_in_scratch(generator: GeneratorInterface) -> tuple[dict[str, bytes]
         generator.output_dir = scratch
         generator.generate()
         files, modes = _read_tree(scratch)
-        users = os.path.join(output_dir, README_FILE)
-        if _is_bessers_readme(files.get(README_FILE, b"")) and is_users_readme(users):
+        users = users_readme(output_dir)
+        if users and _is_bessers_readme(files.get(README_FILE, b"")):
             logger.warning("%s was not written by BESSER and is kept as it is.", users)
             del files[README_FILE]
         return mark_generated(files, generator.extension_file, generator.frontend_extension_file), modes

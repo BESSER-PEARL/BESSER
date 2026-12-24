@@ -12,6 +12,7 @@ from besser.BUML.metamodel.structural import (
     IntegerType, Multiplicity, Property, StringType,
 )
 from besser.generators.backend import BackendGenerator
+from besser.generators.backend.api_tests import _Planner
 from tests.generators.backend.generated_app import booted
 
 pytest.importorskip("fastapi")
@@ -74,8 +75,8 @@ def _generate(folder, model, **options):
     return (folder / "README.md").read_text(encoding="utf-8")
 
 
-def _command_blocks(readme):
-    return [block.splitlines() for block in re.findall(r"^```bash\n(.*?)^```", readme, re.S | re.M)]
+def _command_blocks(readme, language="bash"):
+    return [block.splitlines() for block in re.findall(rf"^```{language}\n(.*?)^```", readme, re.S | re.M)]
 
 
 def _curl(client, command):
@@ -120,20 +121,57 @@ def test_its_commands_create_a_record_and_read_it_back(tmp_path, model, nested_c
     assert ("POST", route) in {(entry["method"], entry["path"]) for entry in contract["routes"]}
 
 
-def test_a_single_quote_in_the_record_does_not_end_the_shell_word(tmp_path):
+def test_every_shell_passes_the_record_on_as_it_is(tmp_path):
+    title = "Joe's $HOME `id` %PATH% !! a&b|c<d>e^f"
     book = _class("Book", title=StringType)
-    rule = Constraint(name="title", context=book, language="OCL", expression="context Book inv: self.title = \"Joe's\"")
+    rule = Constraint(name="title", context=book, language="OCL", expression=f'context Book inv: self.title = "{title}"')
     readme = _generate(tmp_path, DomainModel(name="Library", types={book}, constraints={rule}), tests=True)
     create, read = _command_blocks(readme)[1]
     with booted(tmp_path) as (client, _):
         _curl(client, create)
-        assert [record["title"] for record in _curl(client, read)] == ["Joe's"]
+        assert [record["title"] for record in _curl(client, read)] == [title]
+
+    # One line for bash, zsh and a Windows command prompt, which knows no single quotes and acts on these characters.
+    assert not set(create) & set("'$`%!&|<>^")
+    # PowerShell reads \" differently, and in Windows its curl is another program.
+    post, get = _command_blocks(readme, "powershell")[0]
+    [[pasted]] = _command_blocks(readme, "json")
+    assert json.loads(pasted) == {"title": title}
+    assert post == f"Invoke-RestMethod -Method Post -Uri {URL}/book/ -ContentType \"application/json\" -Body '{pasted}'"
+    assert get == f"Invoke-RestMethod -Uri {URL}/book/"
+
+
+def test_a_quote_and_a_backslash_in_the_record_are_json_escapes(tmp_path, monkeypatch):
+    title = 'a "b" \\ c\\'
+    monkeypatch.setattr(_Planner, "values", lambda *_: {"title": title})
+    create = _command_blocks(_generate(tmp_path, _library()))[1][0]
+    assert r"a \u0022b\u0022 \u005c c\u005c" in create
+    assert json.loads(shlex.split(create)[-1]) == {"title": title}
+
+
+def test_its_command_for_another_port_starts_the_same_app(tmp_path, monkeypatch):
+    """The same words in every shell: no variable to set, which each does in its own way."""
+    uvicorn_cli = pytest.importorskip("uvicorn.main")
+    readme = _generate(tmp_path, _library())
+    command = re.search(r"\*\*Port\*\*: .*?`(python .*?)`", readme).group(1).split()
+    assert command[:3] == ["python", "-m", "uvicorn"]
+
+    started = {}
+    monkeypatch.setattr(uvicorn_cli, "run", lambda app, **options: started.update(options, app=app))
+    uvicorn_cli.main(command[3:], standalone_mode=False)
+    assert (started["app"], started["port"]) == ("main_api:app", 8080)
+    # As reachable as with `python main_api.py`.
+    assert f'uvicorn.run(app, host="{started["host"]}"' in (tmp_path / "main_api.py").read_text(encoding="utf-8")
 
 
 def test_its_install_and_start_commands_name_files_that_are_there(tmp_path):
     readme = _generate(tmp_path, _library())
     assert _command_blocks(readme)[0] == [
         "python3 -m venv .venv", "source .venv/bin/activate", "pip install -r requirements.txt", "python main_api.py"]
+    # Without activating: PowerShell runs no activation script unless its execution policy was changed.
+    assert _command_blocks(readme, "bat") == [[
+        "py -m venv .venv", r".venv\Scripts\python -m pip install -r requirements.txt",
+        r".venv\Scripts\python main_api.py"]]
     for file in ("requirements.txt", "main_api.py", "API.md"):
         assert (tmp_path / file).is_file()
         assert file in readme
@@ -150,6 +188,16 @@ def test_it_names_the_api_its_address_and_its_data_file(tmp_path):
     assert "9100" in (tmp_path / "main_api.py").read_text(encoding="utf-8")
     folder = re.search(r"a SQLite file in the folder `(.*?)`", readme).group(1)
     assert f"sqlite:///./{folder}/" in (tmp_path / "database.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("name, title", [("My_Shop", "My Shop API"), ("Class_Diagram", "Generated app API")])
+def test_its_heading_is_the_title_of_the_docs(tmp_path, name, title):
+    model = _library()
+    model.name = name
+    readme = _generate(tmp_path, model, tests=True)
+    with booted(tmp_path) as (client, _):
+        assert client.get("/openapi.json").json()["info"]["title"] == title
+    assert readme.startswith(f"# {title}\n")
 
 
 def test_a_name_with_markup_characters_reads_as_it_is(tmp_path):
@@ -185,6 +233,31 @@ def test_your_own_readme_is_kept(tmp_path, caplog):
     with caplog.at_level(logging.WARNING):
         assert _generate(tmp_path, _library()) == "# Ours\n"
     assert "README.md was not written by BESSER and is kept as it is" in caplog.text
+
+
+@pytest.mark.parametrize("name", ["README.rst", "readme.md", "Readme.txt", "README"])
+def test_your_own_readme_in_another_case_or_format_stays_the_only_one(tmp_path, caplog, name):
+    pytest.importorskip("pygit2")
+    (tmp_path / name).write_text(OURS, encoding="utf-8")
+    with caplog.at_level(logging.WARNING):
+        BackendGenerator(_library(), output_dir=str(tmp_path)).generate()
+        _regenerate(tmp_path, _library(), adopt=True)
+        _regenerate(tmp_path, _library(isbn=StringType))
+    assert [path.name for path in tmp_path.iterdir() if path.name.lower().startswith("readme")] == [name]
+    assert (tmp_path / name).read_text(encoding="utf-8") == OURS
+    assert caplog.text.count(f"{name} was not written by BESSER and is kept as it is") == 3
+
+
+def test_a_readme_folder_or_translation_is_no_readme(tmp_path):
+    (tmp_path / "readme").mkdir()
+    (tmp_path / "README.fr.md").write_text(OURS, encoding="utf-8")
+    assert "# Library API" in _generate(tmp_path, _library())
+
+
+def test_besser_updates_its_readme_beside_one_of_yours(tmp_path):
+    _generate(tmp_path, _library())
+    (tmp_path / "README.rst").write_text(OURS, encoding="utf-8")
+    assert "http://localhost:9100" in _generate(tmp_path, _library(), port=9100)
 
 
 def test_generating_again_updates_its_own_readme(tmp_path):

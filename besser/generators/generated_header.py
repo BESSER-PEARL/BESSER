@@ -78,15 +78,22 @@ def mark_generated(files: dict[str, bytes], extension_file: str | None = None,
     return marked
 
 
-def is_users_readme(path: str) -> bool:
-    """Whether what is at ``path`` is the user's own README, which no generation touches: anything whose last line
-    is not ``README_MARKER``. A file with a merge conflict, or with text added below the marker, is the user's too."""
-    if not os.path.lexists(path):
-        return False
-    if not os.path.isfile(path):
-        return True
-    with open(path, encoding="utf-8", errors="replace") as file:
-        return not file.read().rstrip().endswith(README_MARKER)
+def users_readme(folder: str) -> str | None:
+    """The path of the user's own README in ``folder``, which no generation touches or adds a second one to, or None.
+
+    A ``README.md`` is the user's unless its last line is ``README_MARKER``: one with a merge conflict, or with text
+    added below the marker, is the user's too. Without a ``README.md``, a README in another case or format is.
+    """
+    names = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+    path = os.path.join(folder, README_FILE)
+    if README_FILE not in names:
+        others = (os.path.join(folder, name) for name in names if os.path.splitext(name)[0].lower() == "readme")
+        return next((other for other in others if not os.path.isdir(other)), None)
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8", errors="replace") as file:
+            if file.read().rstrip().endswith(README_MARKER):
+                return None
+    return path
 
 
 def without_header(content: bytes) -> bytes:

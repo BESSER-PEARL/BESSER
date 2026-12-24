@@ -13,6 +13,7 @@ import dataclasses
 import json
 import os
 import re
+import secrets
 import select
 import shutil
 import signal
@@ -216,10 +217,13 @@ def _django(request: _Request) -> App | None:
     if project is None:
         return None
     if _compose_file(project):  # generated with containerization: its settings name the database container
+        env = {}
         if request.scratch:
             project = _copy_without_data(project, request.scratch)
+            # The Compose file asks for these; the database of the check is new, so any value will do.
+            env = {name: secrets.token_urlsafe(50) for name in ("POSTGRES_PASSWORD", "DJANGO_SECRET_KEY")}
         return _compose(_Request(project, request.port, request.check), "the Django project", page="/admin/",
-                        main_service="web")
+                        main_service="web", env=env)
     port = request.port or 8000
     python = _python(request.folder)
     manage = [python, "manage.py"]
@@ -383,7 +387,8 @@ def _web_app(request: _Request) -> App | None:
 
 
 def _compose(request: _Request, what: str = "the Docker Compose application", page: str = "/",
-             main_service: str | None = None, without_docker: Sequence[Path] = ()) -> App | None:
+             main_service: str | None = None, without_docker: Sequence[Path] = (),
+             env: Mapping[str, str] | None = None) -> App | None:
     file = _compose_file(request.folder)
     if file is None:
         return None
@@ -396,7 +401,8 @@ def _compose(request: _Request, what: str = "the Docker Compose application", pa
     try:
         docker = _tool("docker", f"{what} needs Docker")
         config = subprocess.run([docker, "compose", "config", "--format", "json"], cwd=request.folder, check=False,
-                                capture_output=True, text=True, encoding="utf-8", errors="replace")
+                                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                env={**os.environ, **(env or {})})
         if config.returncode != 0:
             raise _CannotRun(f"{file.as_posix()}: docker compose refuses it: {_last_line(config.stderr)}")
         server = subprocess.run([docker, "version", "--format", "{{.Server.Version}}"], check=False,
@@ -413,7 +419,7 @@ def _compose(request: _Request, what: str = "the Docker Compose application", pa
     if request.check and not ports:
         raise _CannotRun(f"{file.as_posix()} publishes no port, so --check cannot tell whether it has started")
     main = next(iter(published.get(main_service or "") or ()), None)
-    env, down = {}, [docker, "compose", "down"]
+    env, down = dict(env or {}), [docker, "compose", "down"]
     if request.check:  # a project of its own: the containers, images and data of yours are left alone
         # Not --project-name: with it 'down' does not read the file, and leaves the images of a failed build.
         env[_COMPOSE_PROJECT] = f"besser-check-{os.getpid()}"

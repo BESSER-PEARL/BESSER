@@ -126,6 +126,15 @@ class _Model:
         """What the messages call a table: its class; for a table without one, its own name."""
         return self.class_of[table].class_.__name__ if table in self.class_of else table
 
+    def paths(self, table: str, member: str) -> list[str]:
+        """The paths that name ``member`` of ``table``: by its class, and by the abstract classes it is inherited from,
+        which have no table of their own."""
+        own = self.label(table)
+        parents = self.class_of[table].class_.__mro__[1:] if table in self.class_of else ()
+        with_table = {mapper.class_ for mapper in self.class_of.values()}
+        return [f"{name}.{member}" for name in (own, *(cls.__name__ for cls in parents if cls not in with_table
+                                                       and cls.__name__ in self.mappers))]
+
     def tables_named(self, name: str) -> list[str]:
         """The tables of the class ``name`` and of those that specialize it, or the table of that name."""
         if name in self.mappers:
@@ -250,7 +259,7 @@ class _Migration:
             old_names = _own_columns(table)
             shared = {candidate.name: len(old_names & _own_columns(candidate)) for candidate in new
                       if candidate.name not in renamed.values()
-                      and (candidate.name in self.model.class_of) == (label != table.name)}
+                      and self._may_become(table.name, candidate)}
             likely = [name for name, common in sorted(shared.items(), key=lambda item: -item[1])
                       if 2 * common >= len(old_names) and (common or not _own_columns(self.model.tables[name]))]
             if likely:
@@ -263,8 +272,18 @@ class _Migration:
 
     def old_label(self, table: str) -> str:
         """What the messages call a table the model does not have: the class name is not recorded, only its
-        lower case. An association's table has a key of several columns, and keeps its name."""
-        return table if len(self.key(table)[0]) > 1 else table[:1].upper() + table[1:]
+        lower case. An association's table keeps its name: it has a key of several columns, and nothing else. So has
+        the table of an association class without attributes, which cannot be told from it."""
+        key = self.key(table)[0]
+        return table if len(key) > 1 and key == set(self.columns(table)) else table[:1].upper() + table[1:]
+
+    def _may_become(self, old: str, new: Table) -> bool:
+        """Whether ``new`` can be ``old`` renamed: the table of a class if that was one, else of an association or
+        of an association class."""
+        is_class = new.name in self.model.class_of
+        if self.old_label(old) != old:
+            return is_class
+        return not is_class or len(new.primary_key.columns) > 1
 
     def ask_for_columns(self, differences: Sequence[tuple]) -> list[tuple[str, str, str]]:
         """Check each column that is gone, new or required now; returns the renames that are likely, as
@@ -309,13 +328,14 @@ class _Migration:
         end = column.name.removesuffix("_id")
         if column.foreign_keys and end.lower() not in {name.lower() for name in self.columns(table)}:
             names.append(end)
-        return any([self.answers.drop(f"{self.model.label(table)}.{name}") for name in names])
+        return any([self.answers.drop(path) for name in names for path in self.model.paths(table, name)])
 
     def _give_value(self, table: str, column: Column, is_new: bool) -> None:
         """Find what the rows without a value for ``column`` get, or ask for it."""
         path, name = f"{self.model.label(table)}.{column.name}", column.name
         rows = self.count(table) if is_new else self.count(table, name, empty=True)
-        text = self.answers.value(path)
+        text = next((value for given in self.model.paths(table, name)
+                     if (value := self.answers.value(given)) is not None), None)
         mapper = self.model.class_of.get(table)
         why = ""
         if text is not None:
@@ -671,6 +691,9 @@ class _Migration:
 
         raw = sa.type_coerce(column, sa.types.NullType())
         for value, in self.connection.execute(sa.select(raw).where(raw.is_not(None)).distinct()):
+            if (longest := _longest(column.type)) and len(str(value)) > longest:
+                return (f"{self.model.label(column.table.name)}.{column.name} holds {value!r}, which has more than "
+                        f"{longest} characters: correct the value in the database first, or keep the length")
             if not _fits(value, column.type, self.connection.dialect):
                 return (f"{self.model.label(column.table.name)}.{column.name} holds {value!r}, which is no "
                         f"{column.type.python_type.__name__}: correct the value in the database first, or keep the type")
@@ -772,11 +795,20 @@ def _parsed(path: str, text: str, column: Column) -> Any:
     from pydantic import TypeAdapter, ValidationError
 
     kind = column.type.python_type
+    if (longest := _longest(column.type)) and len(text) > longest:
+        raise _Refused(f"--set {path}={text}: more than {longest} characters")
     try:
         return TypeAdapter(kind).validate_strings(text)
     except ValidationError as exc:
         raise _Refused(f"--set {path}={text}: not a value of {kind.__name__} "
                        f"({exc.errors()[0]['msg'].lower()})") from exc
+
+
+def _longest(type_: Any) -> int | None:
+    """How many characters a text of ``type_`` can have. SQLite takes more, and the application would not."""
+    import sqlalchemy as sa
+
+    return type_.length if isinstance(type_, sa.String) and not isinstance(type_, sa.Enum) else None
 
 
 def _fits(value: Any, type_: Any, dialect: Any) -> bool:

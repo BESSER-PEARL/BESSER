@@ -6,7 +6,7 @@ from collections.abc import Collection
 from besser.BUML.metamodel.structural import (
     AssociationClass, BinaryAssociation, Class, DomainModel, Multiplicity, Property, UNLIMITED_MAX_MULTIPLICITY,
 )
-from besser.generators.python_names import is_reserved_word
+from besser.generators.python_names import is_reserved_word, share_objects
 
 #: What a lower-case class name and an ``s`` can spell that a generated class cannot use: keywords of Java
 #: (``Throw``) and the manager of a Django model (``Object``).
@@ -69,8 +69,7 @@ def with_association_class_links(model: DomainModel, keep_direct: bool = False,
     association_names = {association.name for association in linked.associations}
     for link_class in link_classes:
         ends = sorted(link_class.association.ends, key=lambda end: end.name)
-        holders = [{end.type, *end.type.all_specializations()} for end in ends]
-        shared = len(set().union(*holders)) < sum(map(len, holders))
+        shared = share_objects(link_class.association)
         links = []
         for end in ends:
             rows_name = f"{link_class.name.lower()}s" + (f"_as_{end.name}" if shared else "")

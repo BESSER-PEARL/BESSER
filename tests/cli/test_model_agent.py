@@ -343,6 +343,7 @@ project = Project(name="Shop", models=[library_model], owner="Us", metadata=Meta
     ("add-transition idle hours", "has transitions that wait for the user"),
     ("add-transition idle hours --no-match --on-file pdf", "a transition has one trigger"),
     ('add-transition idle hours --when "age"', "write NAME OPERATOR VALUE"),
+    ('add-transition idle hours --when "age >="', "write NAME OPERATOR VALUE"),
     ('add-reply welcome "Hi" --as llm', "needs an LLM and the agent has none: besser model add-llm"),
     ("add-reply welcome --as markdown", "a markdown reply needs its text"),
     ("add-reply welcome Hi --save-as x", "--save-as keeps the answer of"),
@@ -527,3 +528,12 @@ def test_an_agent_that_no_output_builds_is_a_warning(besser, tmp_path):
     with (tmp_path / "besser.toml").open("a", encoding="utf-8") as config:
         config.write('\n[output.agent]\ngenerator = "agent"\ndir = "agent"\n')
     assert besser("build", "agent").returncode == 0 and (tmp_path / "agent" / "Helper.py").exists()
+
+
+def test_new_sentences_keep_the_comments_of_those_that_stay(edit):
+    source = STARTER.replace('"Good morning"', '"Good morning",  # before noon\n')
+    assert "# before noon" in source
+
+    run, text = edit(source, 'set-sentences greeting "Good morning" "Yo"')
+
+    assert run.returncode == 0 and '"Good morning",  # before noon\n' in text and '"Yo"' in text and '"Hello"' not in text

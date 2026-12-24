@@ -1,3 +1,5 @@
+from collections.abc import Callable
+import copy
 from functools import lru_cache
 import logging
 import os
@@ -10,12 +12,41 @@ from besser.generators.association_classes import (
 from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
-from besser.generators.python_names import annotated_type_names
+from besser.generators.python_names import _rename_in_code, annotated_type_names, free_name, is_reserved_word
 from besser.generators.structural_utils import normalize_method_code
 from besser.utilities import sort_by_timestamp
 from besser.utilities.generation_trace import traced_environment
 
 logger = logging.getLogger(__name__)
+
+
+def with_usable_members(model: DomainModel, is_unusable: Callable[[str], bool]) -> tuple[DomainModel, dict[str, str]]:
+    """``model`` with a trailing underscore on every attribute and association end whose name ``is_unusable``.
+
+    Returns:
+        ``model`` itself and ``{}`` when every name is usable; otherwise a renamed copy, and
+        ``{written name: model name}`` for each renamed member.
+    """
+    def members(of: DomainModel) -> list[Property]:
+        return ([attribute for cls in of.get_classes() for attribute in cls.attributes]
+                + [end for association in of.associations for end in association.ends])
+
+    names = {member.name for member in members(model)}
+    taken = names | {method.name for cls in model.get_classes() for method in cls.methods}
+    renames = {name: free_name(name, taken) for name in names if is_unusable(name)}
+    if not renames:
+        return model, {}
+    renamed = copy.deepcopy(model)
+    for member in members(renamed):
+        if member.name in renames:
+            member.name = renames[member.name]
+    _rename_in_code(renamed, renames)
+    return renamed, {written: name for name, written in renames.items()}
+
+
+def _is_unusable(name: str) -> bool:
+    """Whether a member cannot have this name: a keyword, or ``self``, the first parameter of every method."""
+    return is_reserved_word(name) or name == "self"
 
 
 def _navigable_ends(cls: Class, inherited: bool = False) -> set[Property]:
@@ -73,7 +104,8 @@ class PythonGenerator(GeneratorInterface):
         require_valid_identifiers(self.model)
         env = _template_environment()
         template = env.get_template('python_classes_template.py.j2')
-        rendered = template.render(domain=with_association_class_links(self.model), sort_by_timestamp=sort_by_timestamp,
+        model, _ = with_usable_members(self.model, _is_unusable)
+        rendered = template.render(domain=with_association_class_links(model), sort_by_timestamp=sort_by_timestamp,
                                    uses_timedelta="timedelta" in annotated_type_names(self.model))
         self._write_traced("classes.py", rendered)
         logger.info("Code generated in the location: %s", self.build_generation_path(file_name="classes.py"))

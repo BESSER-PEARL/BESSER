@@ -57,6 +57,8 @@ _ROW_FIELDS = {
 EDITOR_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b[a-z-]+-[0-9a-f]{10}\b")
 # Edge data fields that are layout, not content.
 _EDGE_LAYOUT_FIELDS = ("points", "isManuallyLayouted")
+# Also no content, as a .py file never has it. Not kept either: the numbers of the file are not "as drawn".
+_EDITOR_ONLY_EDGE_FIELDS = ("multiplicitiesAsDrawn",)
 
 
 def adopt_layout(existing: Dict[str, Any], imported: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
@@ -402,7 +404,8 @@ def _edge_ends(edge: dict) -> tuple:
 
 
 def _edge_content(edge: dict) -> str:
-    data = {k: v for k, v in (edge.get("data") or {}).items() if k not in _EDGE_LAYOUT_FIELDS}
+    data = {k: v for k, v in (edge.get("data") or {}).items()
+            if k not in _EDGE_LAYOUT_FIELDS + _EDITOR_ONLY_EDGE_FIELDS}
     return json.dumps(data, sort_keys=True, default=str)
 
 

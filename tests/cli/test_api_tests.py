@@ -285,6 +285,21 @@ def test_the_change_the_first_screen_advises_makes_the_backend_a_web_app(besser,
     assert (tmp_path / "conftest.py").read_text().endswith("from web_app.backend.tests.conftest import client  # noqa: F401\n")
 
 
+def test_a_second_configuration_leaves_the_project_as_besser_toml_has_it(besser, write, tmp_path):
+    """It moved backend/ into its own output, and the next plain build made a new one without the user's code."""
+    _backend_project_with_a_screen(besser, write, tmp_path)
+    write("web.toml", 'model = "model.py"\n\n[output.web]\ngenerator = "web_app"\ndir = "web"\n')
+    besser("build")
+    kept = {name: (tmp_path / name).read_bytes() for name in (
+        "AGENTS.md", ".ignore", "conftest.py", "backend/extensions.py", "backend/routers/book.py")}
+
+    built = besser("build", "-c", "web.toml")
+
+    assert "moved" not in built.stdout and (tmp_path / "web/backend/main_api.py").is_file()
+    assert {name: (tmp_path / name).read_bytes() for name in kept} == kept
+    assert "backend is up to date" in besser("build").stdout
+
+
 def test_code_written_before_the_first_build_moves_too(besser, write, tmp_path):
     besser("init")
     write("backend/extensions.py", "def setup(app):\n    app.get('/hello/')(lambda: 'hi')\n")

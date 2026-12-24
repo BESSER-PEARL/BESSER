@@ -180,6 +180,15 @@ def test_the_controlled_gates_are_their_gate_with_a_control(tmp_path):
     (InputGate("InputA", [0], value="high"), "the value 'high' of InputA is not a whole number"),
     (HadamardGate(4), "an operation uses qubit 4, and the circuit has qubits 0 to 3"),
     (Measurement(0, 4), "uses classical bit 4, and the circuit has classical bits 0 to 3"),
+    # A function has the qubits of its target_qubits, numbered from 0.
+    (FunctionGate("fn", [0], gates=[HadamardGate(1)]), "uses qubit 1, and the function 'fn' has qubits 0 to 0"),
+    (FunctionGate("fn", [2, 3], gates=[PauliXGate(0, [2])]), "uses qubit 2, and the function 'fn' has qubits 0 to 1"),
+    (FunctionGate("fn", [0, 1], gates=[ArithmeticGate("Add", [0, 1], input_qubits=[2, 3])]),
+     "uses qubit 2, and the function 'fn' has qubits 0 to 1"),
+    (FunctionGate("out", [0, 1], gates=[FunctionGate("fn", [1], gates=[CNOT(0, 1)])]),
+     "uses qubit 1, and the function 'fn' has qubits 0 to 0"),
+    (FunctionGate("fn", [0], definition=GateDefinition("fn", _nested()), control_qubits=[2]),
+     "uses qubit 1, and the function 'fn' has qubits 0 to 0"),
 ])
 def test_what_qiskit_cannot_run_is_refused_and_nothing_is_written(operation, message, tmp_path):
     with pytest.raises(ValueError, match=message):

@@ -352,3 +352,52 @@ def test_a_name_the_editor_does_not_show_is_a_warning(kind, lost, besser):
     assert warning.endswith(f"the editor's diagram has no place for it: {lost}")
     besser("convert", "model.json", "-o", "again.py")
     assert "has no place" not in " ".join(besser("convert", "again.py", "-o", "b.json", "--json").json["warnings"])
+
+
+def test_options_the_editor_does_not_hold_are_a_warning(besser, write):
+    write("shop.py", """
+        from besser.BUML.metamodel.structural import *
+        book = Class(name="Book", is_read_only=True, attributes={
+            Property(name="title", type=StringType, metadata=Metadata(synonyms=["heading"])),
+            Property(name="tags", type=StringType, multiplicity=Multiplicity(0, "*")),
+        })
+        shop = DomainModel(name="Shop", types={book})
+        """)
+
+    run = besser("convert", "shop.py", "-o", "shop.json")
+
+    assert run.returncode == 0
+    for lost in ("Book (is_read_only)", "Book.title (synonyms)", "Book.tags (multiplicity)"):
+        assert lost in run.stderr
+
+
+def test_the_angle_of_a_gate_is_kept_or_named_in_a_warning(besser, write, tmp_path):
+    write("circuit.py", """
+        from besser.BUML.metamodel.quantum import *
+        circuit = QuantumCircuit(name="Turn", qubits=1)
+        circuit.add_operation(RXGate(0, theta=1.5))
+        circuit.add_operation(HadamardGate(0))
+        """)
+
+    run = besser("convert", "circuit.py", "-o", "circuit.json")
+    besser("convert", "circuit.json", "-o", "back.py")
+
+    assert run.returncode == 0
+    kept = "theta=1.5" in (tmp_path / "back.py").read_text(encoding="utf-8")
+    assert ("RXGate (theta 1.5)" in run.stderr) != kept
+
+
+def test_the_text_of_a_link_is_kept_or_named_in_a_warning(besser, write, tmp_path):
+    write("site.py", """
+        from besser.BUML.metamodel.gui import GUIModel, Link, Module, Screen
+        docs = Link(name="docs", description="", label="Read the docs", url="https://example.org")
+        home = Screen(name="Home", description="", view_elements={docs}, is_main_page=True)
+        gui = GUIModel(name="App", package="", versionCode="1", versionName="1.0", description="",
+                       modules={Module(name="App", screens={home})})
+        """)
+
+    run = besser("convert", "site.py", "-o", "site.json")
+    besser("convert", "site.json", "-o", "back.py")
+
+    assert run.returncode == 0
+    assert ("the text of docs" in run.stderr) != ("Read the docs" in (tmp_path / "back.py").read_text(encoding="utf-8"))

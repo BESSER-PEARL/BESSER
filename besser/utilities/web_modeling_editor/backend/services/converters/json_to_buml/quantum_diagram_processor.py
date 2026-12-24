@@ -20,6 +20,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.quantum_sy
     EDITOR_GATES,
     editor_gate_type,
     editor_symbol,
+    split_rotation,
 )
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 
@@ -85,10 +86,12 @@ def _stored_heights(cols, gate_metadata, num_qubits):
                     f"{_cell(col_idx, wire).capitalize()} holds {symbol!r}, which is not a gate symbol.")
             place = _cell(col_idx, wire)
             metadata = _checked_metadata(gate_metadata.get(f"{col_idx}_{wire}"), place)
-            is_function = symbol not in _TWO_WIRE_GATES and (
+            name = split_rotation(symbol)[0]
+            is_function = name not in _TWO_WIRE_GATES and (
                 symbol.startswith("__FUNC__") or metadata.get("isFunctionGate") or metadata.get("nestedCircuit"))
-            # The assistant can put another gate in a cell and leave the metadata of the old one
-            if is_function or editor_symbol(metadata.get("type")) == symbol:
+            # The assistant can put another gate in a cell and leave the metadata of the old one. The angle is no
+            # part of the gate's type.
+            if is_function or split_rotation(editor_symbol(metadata.get("type") or ""))[0] == name:
                 height = _checked_height(metadata, num_qubits - wire, place)
                 if height is not None:
                     heights[col_idx, wire] = height
@@ -136,6 +139,14 @@ def _wire_pairs(gate_class, cells, heights, col, num_qubits, col_idx):
             raise ConversionError(
                 f"The {col[first]} gate in {_cell(col_idx, first)} has no second wire.")
     return pairs
+
+
+def _two_wire_gate(gate_class, first, second, theta, controls):
+    angle = {"theta": theta} if gate_class in (RXXGate, RYYGate, RZZGate, RZXGate) else {}
+    gate = gate_class(first, second, **angle)
+    gate.control_qubits = [c[0] for c in controls]
+    gate.control_states = [c[1] for c in controls]
+    return gate
 
 
 def process_quantum_diagram(json_data):
@@ -204,8 +215,9 @@ def process_quantum_diagram(json_data):
                 controls.append((q_idx, ControlState.CONTROL))
             elif symbol == "\u25e6":  # ◦ (anti-control)
                 controls.append((q_idx, ControlState.ANTI_CONTROL))
-            elif symbol in _TWO_WIRE_GATES:
-                two_wire_cells.setdefault(_TWO_WIRE_GATES[symbol], []).append(q_idx)
+            elif split_rotation(symbol)[0] in _TWO_WIRE_GATES:
+                name, angle = split_rotation(symbol)
+                two_wire_cells.setdefault((_TWO_WIRE_GATES[name], angle), []).append(q_idx)
             else:
                 col_gates[q_idx] = symbol
 
@@ -215,14 +227,9 @@ def process_quantum_diagram(json_data):
         # However, the loop below iterates over col_gates items.
         # We should check metadata for each gate we are about to create.
 
-        for gate_class, cells in two_wire_cells.items():
+        for (gate_class, theta), cells in two_wire_cells.items():
             for first, second in _wire_pairs(gate_class, cells, heights, col, num_qubits, col_idx):
-                # The editor has no angle for the two-qubit rotations.
-                angle = {"theta": 0.0} if gate_class in (RXXGate, RYYGate, RZZGate, RZXGate) else {}
-                gate = gate_class(first, second, **angle)
-                gate.control_qubits = [c[0] for c in controls]
-                gate.control_states = [c[1] for c in controls]
-                add_gate(gate, col_idx, first)
+                add_gate(_two_wire_gate(gate_class, first, second, theta, controls), col_idx, first)
 
         # Track qubits already processed (for multi-qubit custom gates)
         processed_qubits = set()
@@ -425,10 +432,11 @@ def _parse_nested_columns(nested_data):
                 gate_data, num_qubits - qubit_idx,
                 f"column {col_idx + 1}, wire {qubit_idx + 1} of the circuit of a function gate")
             wires = list(range(qubit_idx, qubit_idx + (height or 1)))
-            if editor_symbol(gate_type) == 'Swap':
-                if len(wires) < 2:
-                    raise ConversionError(f"The Swap gate on wire {qubit_idx + 1} of a function gate has no second wire.")
-                gates_list.append(SwapGate(wires[0], wires[-1], [c[0] for c in controls], [c[1] for c in controls]))
+            name, theta = split_rotation(editor_symbol(gate_type))
+            if name == 'Swap' and len(wires) < 2:
+                raise ConversionError(f"The Swap gate on wire {qubit_idx + 1} of a function gate has no second wire.")
+            if name in _TWO_WIRE_GATES and len(wires) > 1:
+                gates_list.append(_two_wire_gate(_TWO_WIRE_GATES[name], wires[0], wires[-1], theta, controls))
             else:
                 gates_list.append(_create_gate(editor_symbol(gate_type), wires, controls))
 
@@ -439,7 +447,7 @@ def _create_gate(symbol, wires, controls):
     """The gate a symbol stands for, over ``wires``; a symbol that is no gate's is the name of a custom gate."""
     if re.fullmatch(r"<<\d+", symbol):
         symbol = 'INTERLEAVE'  # how the editor saved both Interleave and Deinterleave
-    symbol = editor_gate_type(symbol)
+    symbol, angle = split_rotation(editor_gate_type(symbol))
     target_qubit = wires[0]
     control_qubits = [c[0] for c in controls] if controls else []
     control_states = [c[1] for c in controls] if controls else []
@@ -484,10 +492,7 @@ def _create_gate(symbol, wires, controls):
 
     # === Phase Gate ===
     if symbol in ('Phase', 'PHASE'):
-        # Default to 0 if no parameter provided (though Phase usually needs one)
-        # In Quirk, Phase might be a dynamic rotation or fixed.
-        # If it's the specific "Phase" gate from our metamodel:
-        return PhaseGate(target_qubit, 0.0, control_qubits=control_qubits, control_states=control_states)
+        return PhaseGate(target_qubit, angle, control_qubits=control_qubits, control_states=control_states)
 
     # === Formulaic Gates ===
     if symbol in ('Z_FUNC_T', 'RZ_FUNC_T', 'Z(f(t))', 'Rz(f(t))'):
@@ -499,11 +504,11 @@ def _create_gate(symbol, wires, controls):
 
     # === Parametric Rotations ===
     if symbol.startswith('Rx') or symbol == 'X_POW':
-        return RXGate(target_qubit, 0.0, control_qubits=control_qubits, control_states=control_states)
+        return RXGate(target_qubit, angle, control_qubits=control_qubits, control_states=control_states)
     if symbol.startswith('Ry') or symbol == 'Y_POW':
-        return RYGate(target_qubit, 0.0, control_qubits=control_qubits, control_states=control_states)
+        return RYGate(target_qubit, angle, control_qubits=control_qubits, control_states=control_states)
     if symbol.startswith('Rz') or symbol == 'Z_POW':
-        return RZGate(target_qubit, 0.0, control_qubits=control_qubits, control_states=control_states)
+        return RZGate(target_qubit, angle, control_qubits=control_qubits, control_states=control_states)
     if symbol in ('EXP_X', 'exp(iXt)'):
         return TimeDependentGate('EXP_X', wires, 't', control_qubits, control_states)
     if symbol in ('EXP_Y', 'exp(iYt)'):

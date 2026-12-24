@@ -69,3 +69,17 @@ def test_an_object_that_needs_a_link_goes_in_one_batch_with_it(besser):
     assert len(batch) == 2
     run = besser("model", "batch", "-", stdin="\n".join(batch))
     assert run.returncode == 0, run.stderr
+
+
+def test_a_claude_file_that_is_a_link_to_the_guide_does_not_import_itself(besser, tmp_path):
+    (tmp_path / "AGENTS.md").write_text("# Ours\n", encoding="utf-8")
+    try:
+        (tmp_path / "CLAUDE.md").symlink_to("AGENTS.md")
+    except OSError:
+        pytest.skip("this system makes no links")
+
+    assert besser("init").returncode == 0
+
+    text = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+    assert "besser-guide:begin" in text and "@AGENTS.md" not in text.split()
+    assert (tmp_path / "CLAUDE.md").is_symlink()

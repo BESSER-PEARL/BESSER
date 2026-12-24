@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Install this app, start it and open it in the browser.
 
     python3 start.py        on Windows: python start.py, or double-click this file
@@ -8,6 +7,7 @@ The first start installs the backend's packages in backend/.venv and the fronten
 later ones skip what is still up to date. What both report while they run is in the folder logs.
 """
 # An older Python has to read this file too, to say which one the app needs: no syntax newer than Python 3.6.
+# No "#!/usr/bin/env python3" line: Python's launcher on Windows reads it, and can find the Microsoft Store's python3.
 import hashlib
 import http.client
 import os
@@ -75,7 +75,7 @@ class Part:
     def failed(self, reason):
         """The error for a command of this part that ended, after the end of what it wrote."""
         lines = self.log.read_bytes().decode("utf-8", "replace").strip().splitlines()
-        say("", *lines[-15:])
+        say("", "The end of logs/%s:" % self.log.name, *lines[-10:])
         return CannotRun(reason)
 
 
@@ -256,7 +256,7 @@ def run(parts, pause):
     if address:
         say("On a phone in the same network: http://%s:%d" % (address, FRONTEND_PORT))
     if (APP / "agents").is_dir():
-        say("Its agents are not started. README.md says how to start each one, in a terminal of its own.")
+        say("Its agents are not started: README.md and the readme.txt of each agent say how to start them.")
     say("", "Press Ctrl+C to stop it.")
     open_browser(url)
     while True:

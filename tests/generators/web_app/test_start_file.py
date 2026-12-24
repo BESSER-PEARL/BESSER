@@ -166,7 +166,7 @@ def test_every_app_has_the_same_start_file(tmp_path):
     content = (plain / "start.py").read_bytes()
 
     assert content == (with_agent / "start.py").read_bytes()
-    assert content.startswith(b"#!/usr/bin/env python3\n") and b"\r" not in content
+    assert content.startswith(b'"""Install this app') and b"\r" not in content
 
 
 def test_an_old_python_can_read_it_and_it_needs_no_package(tmp_path):
@@ -278,7 +278,7 @@ def test_it_says_that_it_starts_no_agent(tmp_path):
     app = App(tmp_path, "Helper")
     app.start().opened()
 
-    assert "Its agents are not started. README.md says how" in app.interrupt()
+    assert "Its agents are not started: README.md and" in app.interrupt()
 
 
 # ── What can go wrong: a sentence that says what to do, and nothing left running ────────────────
@@ -351,7 +351,7 @@ def test_an_installation_fails(app):
 
     printed = _refused(app.start(), "The frontend could not be installed, for the reason above: check the internet "
                                     "connection, then start the app again.")
-    assert "npm error code ENOTFOUND\n" in printed and "Starting the app" not in printed
+    assert "\nThe end of logs/frontend.log:\nnpm error code ENOTFOUND\n" in printed and "Starting the app" not in printed
 
 
 @posix_only
@@ -359,7 +359,7 @@ def test_the_backend_does_not_start(app):
     app.backend('raise SystemExit("no such table: book")')
 
     printed = _refused(app.start(), "The backend stopped, for the reason above: correct that, then start the app again.")
-    assert "no such table: book\n" in printed
+    assert "\nThe end of logs/backend.log:\nno such table: book\n" in printed
 
 
 @posix_only

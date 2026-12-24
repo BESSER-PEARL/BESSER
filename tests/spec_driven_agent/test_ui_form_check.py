@@ -895,9 +895,13 @@ def test_a_form_that_asks_for_a_later_end_is_saved(tmp_path, monkeypatch, kind, 
 
 
 @needs_browser
-def test_a_field_the_form_shows_and_does_not_send_is_a_warning(tmp_path, monkeypatch):
-    form = _fields(_TITLE, '<label>Color<input name="color"></label>', "<button type=button>Close</button>")
-    body = "{title: f.elements.title.value, colour: f.elements.color.value}"
+@pytest.mark.parametrize("field", [
+    '<label>Color<input></label>', "<div><label>Color</label><input></div>", "<p>Color</p><input>",
+    "<div><label>Color</label><div><input></div></div>", "<div><input><label>Color</label></div>"],
+    ids=["around", "before", "paragraph", "before its box", "after"])
+def test_a_field_the_form_shows_and_does_not_send_is_a_warning(tmp_path, monkeypatch, field):
+    form = _fields(_TITLE, field, "<button type=button>Close</button>")
+    body = "{title: f.elements.title.value, colour: f.elements[1].value}"
     report, _ = _safety_app(tmp_path, _create_page("/visit/", body, form=form), monkeypatch)
     (issue,) = _about(report, "/")
     assert "request has no 'color'" in issue
@@ -953,10 +957,12 @@ document.forms[0].elements.search.placeholder = "Search a color";"""),
      """rows.insertAdjacentHTML("beforebegin", '<h2>Projects</h2><p onclick="project = 1">Website</p>');"""),
     ("/note/", _fields(_TITLE), "{title: f.elements.title.value, owner_id: localStorage.user}", ""),
     ("/visit/", _fields(_TITLE, "<p>Color</p><div>Red</div>"), _ALL, ""),
+    ("/visit/", _fields(_TITLE, "<div><p>Color</p><div>Red</div></div><div><input placeholder=Pages></div>"),
+     _ALL, ""),
     ("/visit/", _fields(_TITLE, "<canvas></canvas>"), _ALL, ""),
     ("/visit/", _fields(_TITLE, "<color-picker>Red</color-picker>"), _ALL, ""),
 ], ids=["picker", "suggestions", "later step", "choice beside the form", "card beside the form", "signed-in user",
-        "plain element", "canvas", "custom element"])
+        "plain element", "plain element before a field", "canvas", "custom element"])
 def test_a_field_the_check_cannot_give_is_told_as_not_checked(tmp_path, monkeypatch, endpoint, form, body, extra):
     report, audit = _safety_app(tmp_path, _create_page(endpoint, body, form=form, extra=extra), monkeypatch)
     assert {r["status"] for r in audit if r["path"] == endpoint} == {422}

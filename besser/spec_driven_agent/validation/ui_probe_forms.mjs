@@ -93,8 +93,17 @@ const PAGE_JS = String.raw`(() => {
     || Array.from(f.elements).some((el) => (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) && !seen(el) && !el.value
         && !["hidden", "file"].includes(el.type))
       || (el.type === "button" && seen(el) && /\b(next|continue|more|step|advanced|details)\b/i.test(label(el))));
+  // The label of a field that is tied to none: what stands right before it, or a label beside it or its box.
+  const beside = (el) => {
+    for (let at = el; at && at !== el.form; at = at.parentElement) {
+      const near = [at.previousElementSibling, at.nextElementSibling].find((other) => other?.matches("label"))
+        || (at === el && at.previousElementSibling);
+      if (near) return [near.innerText || ""];
+    }
+    return [];
+  };
   const about = (el) => [...["name", "id", "placeholder", "aria-label"].map((key) => el.getAttribute(key) || ""),
-    ...Array.from(el.labels || []).map((words) => words.innerText)];
+    ...(el.labels?.length || !el.form ? Array.from(el.labels || []).map((words) => words.innerText) : beside(el))];
   const buttons = () => Array.from(document.querySelectorAll("button, [role=button], a")).filter(seen).map(label);
   // The page's texts outside forms and buttons.
   const texts = () => {
@@ -179,7 +188,7 @@ const PAGE_JS = String.raw`(() => {
         && (seen(el) || el.type === "file")).length;
       const labelled = Array.from(form.elements).flatMap(about).join(" ");
       return {
-        empty: empty + Array.from(form.querySelectorAll("*")).filter((el) => el.localName.includes("-") || el.matches(
+        empty: empty + Array.from(form.querySelectorAll("*")).filter((el) => /-(?!icon)/.test(el.localName) || el.matches(
           "canvas, iframe, [role=combobox], [role=listbox], [contenteditable=true], [aria-haspopup=listbox], "
           + "[aria-haspopup=dialog]")).length,
         values: fieldsOf(form).map((el) => el.value),
@@ -367,7 +376,8 @@ function declared(path, routes) {
   const parts = (text) => text.split("/").filter(Boolean), sent = parts(path);
   return routes.some((route) => {
     const [method, template] = route.split(" "), wanted = parts(template), from = sent.length - wanted.length;
-    return method === "POST" && from >= 0 && wanted.every((part, at) => part.startsWith("{") || part === sent[from + at]);
+    return method === "POST" && from >= 0 && wanted.some((part) => !part.startsWith("{"))
+      && wanted.every((part, at) => part.startsWith("{") || part === sent[from + at]);
   });
 }
 

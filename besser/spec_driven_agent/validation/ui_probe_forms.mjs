@@ -12,6 +12,8 @@ const MAX_EXTRAS = 4;
 // How long a page gets to show a record after the save's own requests ended.
 const SHOW_MS = 2500;
 const FORM_MS = 12000;
+// How long a screen that did not go quiet on its visit (it polls) is looked at for a create form.
+const LOOK_MS = 3000;
 
 // Defined in the page before each use. Values are set through the element's own setter and announced
 // with input/change events, which is what a controlled React or Vue field listens to.
@@ -20,7 +22,7 @@ const PAGE_JS = String.raw`(() => {
   const label = (el) => [el.getAttribute("aria-label"), el.getAttribute("title"), el.textContent,
     el.tagName === "INPUT" ? el.value : ""].filter(Boolean).join(" ").trim();
   // An id is read as words too: "searchForm", "search_form".
-  const excluded = (text) => /\b(search|log\s*in|sign\s*in|filter|delete|remove|destroy|edit|update|cancel|reset)\b/i
+  const excluded = (text) => /\b(search|log\s*in|sign\s*in|filter|delete|remove|destroy|edit|update|cancel|reset)(e?s)?\b/i
     .test(text.replace(/([a-z])(?=[A-Z])|_/g, "$1 "));
   // A sign or an icon may come first: "+ Add book".
   const creates = (text) => !excluded(text) && /^\W*(create|add|new|save\s+new)\b/i.test(text);
@@ -98,7 +100,7 @@ const PAGE_JS = String.raw`(() => {
           if (option && !Array.from(el.selectedOptions).some((o) => o.value !== "")) set(el, option.value);
           continue;
         }
-        if (!el.value || el.type === "text" || el.tagName === "TEXTAREA") set(el, valueFor(el, marker));
+        if (!el.value) set(el, valueFor(el, marker));
       }
       // With the ones it does not touch: read-only, disabled, or a file input hidden behind its label.
       const empty = Array.from(form.elements).filter((el) => /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) && !el.value
@@ -271,11 +273,11 @@ export async function tryForms({ cdp, gate, screens, deadline, record }) {
     { proxyServer: gate.address, proxyBypassList: "<-loopback>" }); // loopback too, which a browser leaves out itself
   await cdp.send("Browser.setDownloadBehavior", { behavior: "deny", browserContextId });
   // ``use`` on a fresh tab of the screen; null when the page cannot be driven, which says nothing about the app.
-  const onTab = async (url, use) => {
+  const onTab = async (url, use, ms = FORM_MS) => {
     let tab;
     try {
-      tab = await Tab.open(cdp, gate, browserContextId, url, Math.min(Date.now() + FORM_MS, deadline));
-      return tab.quiet ? await use(tab) : null;
+      tab = await Tab.open(cdp, gate, browserContextId, url, Math.min(Date.now() + ms, deadline));
+      return await use(tab);
     } catch {
       return null;
     } finally {
@@ -284,17 +286,17 @@ export async function tryForms({ cdp, gate, screens, deadline, record }) {
   };
   let number = 0;
   let left = false;
-  for (const { route, url } of screens) {
+  for (const { route, url, idle } of screens) {
     if (Date.now() + FORM_MS > deadline) return true;
-    const counts = await onTab(url, (tab) => tab.run("counts()"));
-    if (!counts || counts.other || counts.forms > MAX_FORMS || counts.openers > MAX_OPENERS) left = true;
-    const { forms = 0, openers = 0 } = counts || {};
-    const tries = [...Array(Math.min(forms, MAX_FORMS)).keys()].map((index) => [null, index])
+    const look = async (tab) => ({ quiet: tab.quiet, ...await tab.run("counts()") });
+    const { quiet, forms = 0, openers = 0, other = true } = (await onTab(url, look, idle ? FORM_MS : LOOK_MS)) || {};
+    if (other || forms > MAX_FORMS || openers > MAX_OPENERS || (!quiet && forms + openers > 0)) left = true;
+    const tries = !quiet ? [] : [...Array(Math.min(forms, MAX_FORMS)).keys()].map((index) => [null, index])
       .concat([...Array(Math.min(openers, MAX_OPENERS)).keys()].map((opener) => [opener, forms]));
     for (const [opener, index] of tries) {
       if (Date.now() + FORM_MS > deadline) return true;
       number += 1;
-      const submit = (marker) => onTab(url, (tab) => tryForm(tab, opener, index, marker));
+      const submit = (marker) => onTab(url, (tab) => tab.quiet ? tryForm(tab, opener, index, marker) : null);
       let result = await submit(`formcheck${number}`);
       // It can be the values that were refused (a number already taken, text for digits): once more, with digits.
       if (result?.status >= 400) result = (await submit(String(7310000 + number))) || result;

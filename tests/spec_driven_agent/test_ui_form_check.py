@@ -586,3 +586,30 @@ def test_a_list_whose_websocket_cannot_connect_is_told_as_not_checked(tmp_path, 
     report, audit = _safety_app(tmp_path, _create_page(after="null", extra=_LIVE % "location.host"), monkeypatch)
     assert [r["status"] for r in audit if r["method"] == "POST"] == [201]
     assert _about(report, "/") == [] and _not_checked(report)
+
+
+@needs_browser
+def test_a_plural_label_is_no_create_label(tmp_path, monkeypatch):
+    page = """<h1>Books</h1><form id="filters"><input name="genre"><button>Add</button></form>
+<button>Add filters</button><script>fetch("/book/");
+const touch = (event) => { event.preventDefault(); fetch("/touched"); };
+document.forms[0].onsubmit = touch; document.querySelectorAll("button")[1].onclick = touch;</script>"""
+    report, audit = _safety_app(tmp_path, page, monkeypatch)
+    assert not [r for r in audit if r["path"] == "/touched"]
+    assert report["forms"] == []
+
+
+@needs_browser
+def test_text_a_form_already_holds_is_kept(tmp_path, monkeypatch):
+    form = '<form><input name="title" required><input name="currency" value="EUR"><button>Create book</button></form>'
+    body = '{title: f.elements.currency.value === "EUR" ? f.elements.title.value : null, pages: 1}'
+    report, _ = _safety_app(tmp_path, _create_page(body=body, form=form), monkeypatch)
+    assert [(form["status"], form["shown"]) for form in report["forms"]] == [(201, True)]
+
+
+@needs_browser
+def test_a_page_without_a_form_that_polls_adds_no_note(tmp_path, monkeypatch):
+    page = '<h1>Books</h1><button>Refresh</button><script>setInterval(() => fetch("/book/"), 200)</script>'
+    report, _ = _safety_app(tmp_path, page, monkeypatch)
+    assert any("did not settle" in issue for issue in report["issues"])
+    assert not _not_checked(report)

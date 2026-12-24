@@ -332,6 +332,14 @@ def test_the_compose_file_asks_for_its_secrets(container_project):
     assert "DJANGO_DEBUG=0" in (container_project / "Dockerfile").read_text(encoding="utf-8")
 
 
+def test_the_image_leaves_out_the_database_and_the_secrets(container_project):
+    """The database of a started project is in ``data/db``. ``docker-compose up --build`` copied it into the image, or
+    stopped on Linux, where the folder belongs to another user: "error from sender: ... permission denied"."""
+    ignored = (container_project / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert {"data/", ".env"} <= set(ignored)
+    assert "- ./data/db:/var/lib/postgresql\n" in (container_project / "docker-compose.yml").read_text(encoding="utf-8")
+
+
 def test_generating_again_keeps_the_key(tmp_path):
     """The key is found by its exact line, which the override further down must not hide."""
     settings = tmp_path / "clubsite" / "clubsite" / "settings.py"

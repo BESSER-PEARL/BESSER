@@ -1028,6 +1028,7 @@ JAZZMIN_SETTINGS = {{
             if self.containerization:
                 self.create_file_from_template('docker_compose.j2', 'docker-compose.yml')
                 self.create_file_from_template('dockerfile.j2', 'Dockerfile')
+                self.create_file_from_template('dockerignore.j2', '.dockerignore')
                 self.create_file_from_template('entrypoint.sh.j2', 'entrypoint.sh')
 
             # Step 5: Generate models

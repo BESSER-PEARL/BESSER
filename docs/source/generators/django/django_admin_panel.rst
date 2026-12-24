@@ -44,7 +44,7 @@ After running the generator, the following files will be created:
 If `containerization=True`, the following files will also be generated for Docker deployment:
 
 - `docker-compose.yml`
-- `Dockerfile`
+- `Dockerfile` and `.dockerignore`
 - `entrypoint.sh`
 
 To run the application, follow the steps in :ref:`deploy`.

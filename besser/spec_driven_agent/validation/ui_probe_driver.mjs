@@ -162,18 +162,21 @@ async function declaredRoutes(backend) {
   }
 }
 
+// Passes everything both ways between ``socket`` and a port of this machine.
+function tunnel(socket, port) {
+  const upstream = net.connect(port, "127.0.0.1");
+  socket.pipe(upstream).pipe(socket);
+  socket.on("error", () => upstream.destroy());
+  upstream.on("error", () => socket.destroy());
+}
+
 // The bundle may name several local API addresses (a build-time one and a fallback): each
 // free one forwards to the backend. Returns the ports that lead to it: a busy one is another program's.
 async function forward(ports, backendPort) {
   const bound = [backendPort];
   for (const port of ports) {
     if (port === backendPort || !(await portFree(port))) continue;
-    const server = net.createServer((socket) => {
-      const upstream = net.connect(backendPort, "127.0.0.1");
-      socket.pipe(upstream).pipe(socket);
-      socket.on("error", () => upstream.destroy());
-      upstream.on("error", () => socket.destroy());
-    });
+    const server = net.createServer((socket) => tunnel(socket, backendPort));
     await new Promise((resolve) => {
       server.once("error", resolve);
       server.listen(port, "127.0.0.1", () => { bound.push(port); resolve(); });
@@ -300,14 +303,28 @@ function staticServer(site, base, backendPort, serving) {
 // it: one to ``ports`` on this machine passes, any other is dropped. So is a service worker's script.
 async function formGate(ports) {
   const gate = { passed: 0 };
+  const allowed = (address) => {
+    const url = URL.canParse(address) ? new URL(address) : null;
+    return url && isLocal(url) && ports.includes(Number(url.port)) ? url : null;
+  };
   const server = http.createServer((request, response) => {
-    const url = URL.canParse(request.url) ? new URL(request.url) : null;
-    if (!url || !isLocal(url) || !ports.includes(Number(url.port)) || request.headers["service-worker"]) {
+    const url = allowed(request.url);
+    if (!url || request.headers["service-worker"]) {
       request.socket.destroy();
       return;
     }
     gate.passed += 1;
     proxy(request, response, Number(url.port), url.pathname + url.search, url.host);
+  });
+  // A WebSocket asks for a connection to its server ("localhost:8000") and speaks through that.
+  server.on("connect", (request, socket) => {
+    const url = allowed(`http://${request.url}`);
+    if (!url) {
+      socket.destroy();
+      return;
+    }
+    socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    tunnel(socket, Number(url.port));
   });
   gate.address = `http://127.0.0.1:${await listen(server)}`;
   return gate;

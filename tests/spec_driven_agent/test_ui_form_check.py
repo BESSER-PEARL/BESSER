@@ -564,3 +564,25 @@ def test_a_submit_button_outside_its_form_is_not_one_left_out(tmp_path, monkeypa
                             monkeypatch)
     assert [form["shown"] for form in report["forms"]] == [True]
     assert not _not_checked(report)
+
+
+_LIVE = """const live = new WebSocket("ws://" + %s + "/live");
+live.onmessage = (event) => { document.querySelector("#rows").textContent = event.data; };"""
+
+
+@needs_browser
+def test_a_list_that_a_websocket_keeps_up_to_date_has_no_finding(tmp_path, monkeypatch):
+    pytest.importorskip("websockets")
+    port = _free_port()
+    page = _create_page(after="null", extra=_LIVE % f'"localhost:{port}"')
+    report, _ = _safety_app(tmp_path, page, monkeypatch, [port])
+    assert [form["shown"] for form in report["forms"]] == [True]
+    assert _about(report, "/") == [] and not _not_checked(report)
+
+
+@needs_browser
+def test_a_list_whose_websocket_cannot_connect_is_told_as_not_checked(tmp_path, monkeypatch):
+    # The web app's own server does not forward it.
+    report, audit = _safety_app(tmp_path, _create_page(after="null", extra=_LIVE % "location.host"), monkeypatch)
+    assert [r["status"] for r in audit if r["method"] == "POST"] == [201]
+    assert _about(report, "/") == [] and _not_checked(report)

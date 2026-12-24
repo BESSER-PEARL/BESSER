@@ -130,7 +130,7 @@ const fromSubmit = (stack) => Boolean(stack)
 class Tab {
   static async open(cdp, gate, browserContextId, url, end) {
     const tab = Object.assign(new Tab(), { cdp, browserContextId, end, posts: new Map(), inflight: new Set(),
-      last: Date.now(), loaded: false });
+      sockets: new Set(), last: Date.now(), loaded: false });
     tab.listener = (message) => {
       if (tab.sessionId && message.sessionId === tab.sessionId) tab.on(message.method, message.params || {});
     };
@@ -164,6 +164,10 @@ class Tab {
     } else if (method === "Network.loadingFinished" || method === "Network.loadingFailed") {
       this.last = Date.now();
       this.inflight.delete(p.requestId);
+    } else if (method === "Network.webSocketCreated") {
+      this.sockets.add(p.requestId); // until it is connected
+    } else if (method === "Network.webSocketHandshakeResponseReceived") {
+      if (p.response.status === 101) this.sockets.delete(p.requestId);
     } else if (method === "Page.loadEventFired") {
       this.loaded = true;
       this.last = Date.now();
@@ -253,7 +257,8 @@ async function tryForm(tab, opener, index, marker) {
   const until = Math.min(Date.now() + SHOW_MS, tab.end);
   while (!(result.shown = await shows()) && Date.now() < until) await sleep(100);
   if (!result.shown) {
-    if (!(await tab.reload())) return null;
+    // A WebSocket that does not connect here may be what tells the page of a new record.
+    if (tab.sockets.size || !(await tab.reload())) return null;
     // Only a page that shows the record once loaded again was out of date; any other one may not list it.
     result.shown_after_reload = await shows();
   }

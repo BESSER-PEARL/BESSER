@@ -43,15 +43,20 @@ STALLS = pytest.mark.parametrize("every, stall", [
 ], ids=["quiet", "many stalls", "long stalls"])
 
 
-@STALLS
-def test_linear_work_passes(assert_scales_linearly, machine, every, stall):
-    assert_scales_linearly(machine(linear, every, stall), 1000)
+FACTORS = pytest.mark.parametrize("factor", [4, 16])
 
 
+@FACTORS
 @STALLS
-def test_quadratic_work_fails(assert_scales_linearly, machine, every, stall):
+def test_linear_work_passes(assert_scales_linearly, machine, every, stall, factor):
+    assert_scales_linearly(machine(linear, every, stall), 1000, factor=factor)
+
+
+@FACTORS
+@STALLS
+def test_quadratic_work_fails(assert_scales_linearly, machine, every, stall, factor):
     with pytest.raises(AssertionError, match="not linear"):
-        assert_scales_linearly(machine(quadratic, every, stall), 1000)
+        assert_scales_linearly(machine(quadratic, every, stall), 1000, factor=factor)
 
 
 def test_one_slow_run_does_not_change_the_size_that_is_measured(assert_scales_linearly, machine):

@@ -44,49 +44,68 @@
 -- Note: pgcrypto (for gen_random_uuid()) is pre-enabled on every Supabase
 -- project. If targeting a non-Supabase Postgres, uncomment the line below:
 -- CREATE EXTENSION IF NOT EXISTS pgcrypto;
-{% if no_user_class %}
+{% for warning in warnings %}
 -- =============================================================================
--- {{ no_user_class }}
+-- {{ warning }}
 -- =============================================================================
-{% endif %}
+{% endfor %}
 
 -- =============================================================================
--- Check before the first change: a table that keeps its policies needs one that fits this file
+-- Check before the first change: do the tables that exist fit this file?
 -- =============================================================================
 DO {{ quote }}
 DECLARE
     decisions TEXT;
 BEGIN
-    SELECT string_agg(E'\n' || format(CASE
-               WHEN owner IS NOT NULL THEN
-                   '%1$s: to let each user reach only their own rows: CREATE POLICY %2$I ON public.%1$I TO authenticated USING ((SELECT auth.uid()) = %3$I); To add no access: the same with USING (false);'
+    SELECT string_agg(E'\n\n' || tablename || ': ' || CASE
+               WHEN no_owner THEN format(
+                   'in this file each row belongs to a user, and the table has no column %I for that user. Add the column and fill it, or rename the one that has the user now. The documentation has the steps.',
+                   owner)
+               WHEN owner IS NOT NULL THEN format(
+                   E'to let each user reach their own rows and no others:\n%sCREATE POLICY %I ON public.%I TO authenticated USING ((SELECT auth.uid()) = %I);',
+                   drop_policies, prefix || '_own', tablename, owner)
                WHEN of_users THEN
-                   '%1$s: its rows belong to users in this database (a policy uses auth.uid()), but not in this file. Link the class to the user class or set user_root. To share the table instead, see "From per-user to shared" in the documentation.'
-               ELSE
-                   '%1$s: to let every signed-in user read all rows: CREATE POLICY %2$I ON public.%1$I FOR SELECT TO authenticated USING (true); To add no access: the same with USING (false);'
-               END, tablename, policy, owner), '' ORDER BY tablename)
+                   'a policy asks who is signed in, so the rows may belong to users. If they do, link the class to the user class or set user_root.'
+               ELSE format(
+                   E'to let every signed-in user read all rows:\nCREATE POLICY %I ON public.%I FOR SELECT TO authenticated USING (true);',
+                   prefix || '_select_shared', tablename)
+               END || CASE WHEN no_owner THEN '' ELSE format(
+                   E'\nOr, to add no access:\nCREATE POLICY %I ON public.%I FOR SELECT TO authenticated USING (false);',
+                   prefix || '_select_none', tablename) END, '' ORDER BY tablename)
     INTO decisions
     FROM (VALUES
 {% for t in tables %}
 {% trace t.element, "row_level_security" %}
-        ('{{ t.literal }}', '{{ t.prefix_literal }}_{{ "own" if t.owner else "select_shared" }}', {% if t.owner %}'{{ t.owner_literal }}'{% else %}NULL{% endif %}){{ "," if not loop.last else "" }}
+        ('{{ t.literal }}', '{{ t.prefix_literal }}', {% if t.owner %}'{{ t.owner_literal }}'{% else %}NULL{% endif %}){{ "," if not loop.last else "" }}
 {% endtrace %}
 {% endfor %}
-    ) AS model(table_name, policy, owner)
-    JOIN pg_tables ON schemaname = 'public' AND tablename = table_name::name AND rowsecurity
+    ) AS model(table_name, prefix, owner)
+    JOIN pg_tables ON schemaname = 'public' AND tablename = table_name::name
     CROSS JOIN LATERAL (
-        SELECT coalesce(bool_or(concat(qual, with_check) LIKE '%auth.uid()%'), FALSE) AS of_users,
-               coalesce(bool_or(policyname = policy), FALSE) AS shared,
-               coalesce(bool_or(cmd IN ('SELECT', 'ALL') AND qual <> 'true' AND policyname NOT LIKE '%\_select\_shared'), FALSE) AS private
+        SELECT owner IS NOT NULL AND NOT EXISTS (
+                   SELECT 1 FROM pg_attribute
+                   WHERE attrelid = format('public.%I', pg_tables.tablename)::regclass AND attname = owner::name AND NOT attisdropped
+               ) AS no_owner,
+               -- PostgreSQL allows what any permissive policy allows: a new one limits nobody while the others stay
+               string_agg(format('DROP POLICY %I ON public.%I; ', policyname, tablename), '' ORDER BY policyname)
+                   FILTER (WHERE permissive = 'PERMISSIVE') AS drop_policies,
+               coalesce(bool_or(concat(qual, with_check) LIKE '%auth.%'), FALSE) AS of_users,
+               coalesce(bool_or(CASE
+                   WHEN owner IS NULL THEN policyname IN (prefix || '_select_shared', prefix || '_select_none')
+                   WHEN policyname = prefix || '_select_shared' THEN FALSE -- this file drops it
+                   ELSE cmd = 'SELECT' OR cmd = 'ALL' AND qual <> 'true' END), FALSE) AS fits
         FROM pg_policies WHERE schemaname = 'public' AND pg_policies.tablename = pg_tables.tablename
-    ) AS found
-    WHERE NOT CASE WHEN owner IS NULL THEN shared ELSE private END;
+    ) AS policies
+    WHERE no_owner OR rowsecurity AND NOT fits;
     IF decisions IS NOT NULL THEN
-        RAISE EXCEPTION 'Row level security is on for the tables below, and they have no policy for reading that fits this file. The file does not change the policies of such a table. Decide for each one, then run the file again. See "Tables that exist" in the documentation of the Supabase generator.%', decisions;
+        RAISE EXCEPTION 'The tables below exist and do not fit this file. Change each one as described, then run the file again. See "Tables that exist" in the documentation of the Supabase generator.%', decisions;
     END IF;
-    -- PostgreSQL and Supabase give this by default; a schema that was dropped and created again does not have it
-    IF NOT EXISTS (SELECT 1 FROM pg_class WHERE relnamespace = 'public'::regnamespace) THEN
+    -- A schema that was dropped and created again has no privileges at all: nobody revoked this one
+    IF (SELECT nspacl IS NULL FROM pg_namespace WHERE nspname = 'public')
+       OR NOT EXISTS (SELECT 1 FROM pg_class WHERE relnamespace = 'public'::regnamespace) THEN
         GRANT USAGE ON SCHEMA public TO authenticated;
+    ELSIF NOT has_schema_privilege('authenticated', 'public', 'USAGE') THEN
+        RAISE WARNING 'Signed-in users cannot use the schema "public", so the app reaches none of its tables. This file does not change that. To allow it: GRANT USAGE ON SCHEMA public TO authenticated;';
     END IF;
 END {{ quote }};
 

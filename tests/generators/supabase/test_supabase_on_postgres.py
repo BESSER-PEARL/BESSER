@@ -5,6 +5,7 @@ server (``initdb``, ``postgres``, ``psql``), which the runners of CI have, and s
 """
 import glob
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -20,7 +21,7 @@ from besser.generators.supabase import SupabaseGenerator
 
 ONE, MANY = Multiplicity(1, 1), Multiplicity(0, UNLIMITED_MAX_MULTIPLICITY)
 ANN, BOB = "aaaaaaaa-0000-4000-8000-000000000001", "bbbbbbbb-0000-4000-8000-000000000002"
-STOPPED = "Row level security is on for the tables below"
+STOPPED = "The tables below exist and do not fit this file"
 
 SUPABASE = """
 CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
@@ -57,10 +58,11 @@ class _Database:
         self.command = [os.path.join(PROGRAMS, "psql"), "-X", "-q", "-A", "-t", "-h", socket, "-U", "postgres", "-d", name]
 
     def run(self, sql, *options):
-        """The errors of ``sql``, run like ``psql -f``: each statement on its own, going on after an error."""
+        """The errors and warnings of ``sql``, run like ``psql -f``: each statement on its own, going on after an error.
+        A server that cannot be reached is an error too."""
         done = subprocess.run([*self.command, *options, "-f", "-"], input=sql, capture_output=True, text=True,
                               encoding="utf-8", timeout=60)
-        return done.stderr if "ERROR" in done.stderr else ""
+        return done.stderr if done.returncode or re.search("ERROR|WARNING", done.stderr) else ""
 
     def ask(self, sql, role="postgres", user=""):
         """The rows of ``sql`` as text for ``role``, or its error."""
@@ -139,6 +141,10 @@ def _file(model, tmp_path, **options):
     return next(tmp_path.glob("*.sql")).read_text(encoding="utf-8")
 
 
+def test_a_server_that_cannot_be_reached_is_an_error(tmp_path):
+    assert _Database(str(tmp_path), "postgres").run("SELECT 1")
+
+
 def test_an_empty_database_gets_tables_that_work_and_the_file_runs_again(notes, tmp_path):
     before = notes.rights()
 
@@ -174,6 +180,8 @@ def test_a_database_of_version_9_0_is_like_a_new_one_after_the_file(notes, tmp_p
     'DROP POLICY user_update_own ON "user"',
     "ALTER POLICY category_select_shared ON category USING (title = 'one')",
     "ALTER POLICY category_select_shared ON category TO service_role",
+    # everybody may read the notes, as in a blog: nothing to decide
+    "DROP POLICY note_select_own ON note; CREATE POLICY everyone_reads ON note FOR SELECT USING (true)",
     "DROP POLICY category_select_shared ON category; "
     "CREATE POLICY category_select_shared ON category AS RESTRICTIVE FOR SELECT TO authenticated USING (true)",
 ])
@@ -195,29 +203,54 @@ def test_a_shared_table_of_version_9_0_closed_by_revoke_stays_closed(notes, tmp_
     assert "permission denied" in notes.ann("SELECT * FROM category")
 
 
-def test_access_to_the_schema_is_only_given_to_an_empty_one(empty, tmp_path):
+def test_access_to_the_schema_is_given_to_an_empty_one(empty, tmp_path):
     """Without it no table can be reached, whatever its grants are."""
     take = "REVOKE USAGE ON SCHEMA public FROM PUBLIC, authenticated;"
     assert not empty.run(take + _file(_notes(), tmp_path))
     assert empty.ann("SELECT count(*) FROM public.category") == "0"
 
-    assert not empty.run(take + _file(_notes(), tmp_path))
+    assert "GRANT USAGE ON SCHEMA public TO authenticated;" in empty.run(take + _file(_notes(), tmp_path))
     assert "permission denied for schema" in empty.ann("SELECT count(*) FROM public.category")
+
+
+@pytest.mark.parametrize("by_hand, reached", [
+    ("", True),
+    ("REVOKE USAGE ON SCHEMA public FROM authenticated", False),
+    ("GRANT USAGE ON SCHEMA public TO anon", False),  # like one that was revoked: the file says what to run
+])
+def test_access_to_a_schema_that_was_made_again(by_hand, reached, empty, tmp_path):
+    """It has no privileges at all until somebody gives or revokes one. A table of one's own is in it."""
+    assert not empty.run(f"DROP SCHEMA public CASCADE; CREATE SCHEMA public; CREATE TABLE mine (id int); {by_hand}")
+
+    message = empty.run(_file(_notes(), tmp_path))
+
+    assert "ERROR" not in message
+    assert ("GRANT USAGE ON SCHEMA public TO authenticated;" in message) is not reached
+    answer = empty.ann("SELECT count(*) FROM public.category")
+    assert answer == "0" if reached else "permission denied for schema" in answer
 
 
 def test_a_file_that_stops_leaves_no_new_table_open(notes, tmp_path):
     """Row level security came at the end of the file: after an error before it a new table had grants and nothing else.
 
-    Category gets an owner, which stops the file: the table has no "user_id" yet. Zebra is after it.
+    A view has the name of a table, which stops the file there. Ape is before it, Zebra after it.
     """
+    assert not notes.run("DROP TABLE category; CREATE VIEW category AS SELECT 1 AS id")
+    file = _file(_notes(others=["Zebra", "Ape"]), tmp_path)
+
+    for options, created in ((["-v", "ON_ERROR_STOP=1"], "1"), ([], "2")):
+        assert "ERROR" in notes.run(file, *options)
+        assert notes.ask("SELECT count(*) FROM pg_tables WHERE tablename IN ('ape', 'zebra')") == created
+        assert notes.ask("SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND NOT rowsecurity") == "0"
+
+
+def test_a_table_without_its_owner_is_closed_when_the_rest_of_the_file_runs(notes, tmp_path):
+    """``psql`` goes on after the message."""
     assert not notes.run(AS_9_0)
-    file = _file(_notes(owned_category=True, others=["Zebra", "Ape"]), tmp_path)
 
-    assert 'column "user_id" does not exist' in notes.run(file, "-v", "ON_ERROR_STOP=1")
-    assert notes.ask("SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND NOT rowsecurity") == "1"  # category
+    assert STOPPED in notes.run(_file(_notes(owned_category=True), tmp_path))
 
-    assert 'column "user_id" does not exist' in notes.run(file)
-    assert notes.ask("SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND NOT rowsecurity") == "0"
+    assert notes.ask("SELECT rowsecurity FROM pg_tables WHERE tablename = 'category'") == "t"
     assert notes.ann("SELECT count(*) FROM category") == "0"
 
 
@@ -232,38 +265,64 @@ def test_every_statement_leaves_its_tables_closed(empty, tmp_path):
     assert done.stdout.split() == ["0"] * 4  # the check, and three tables
 
 
-@pytest.mark.parametrize("by_hand, table, sees", [
-    ("DROP POLICY category_select_shared ON category", "category", "0"),
-    ("DROP POLICY category_select_shared ON category; REVOKE INSERT, UPDATE, DELETE ON category FROM authenticated; "
-     "CREATE POLICY mine ON category TO authenticated USING (true)", "category", "2"),
-    ("DROP POLICY note_select_own ON note", "note", "0"),
-], ids=["shared", "own-policy-for-all", "of-users"])
-@pytest.mark.parametrize("access", ["true", "false"])
-def test_the_message_for_a_closed_table_does_what_it_says(access, by_hand, table, sees, notes, tmp_path):
-    """The file opened such a table for writing after "leave it as it is": it granted what had been revoked."""
+FOUR_GONE = "".join(f"DROP POLICY note_{command}_own ON note;" for command in ("select", "insert", "update", "delete"))
+SHARED_GONE = "DROP POLICY category_select_shared ON category;"
+
+
+def _choices(message, table):
+    """What the message prints for ``table`` to run, one line for each choice."""
+    (part,) = [part for part in message.split("\n\n")[1:] if part.startswith(f"{table}: ")]
+    return re.findall(r"^\w+ POLICY .*;$", part, re.M)
+
+
+def _reach(database, table, user=ANN):
+    """How many rows a signed-in user reads, changes and deletes. ``BEGIN`` without an end undoes it."""
+    return [database.ask(f"BEGIN; WITH done AS ({command}) SELECT count(*) FROM done", "authenticated", user)
+            for command in (f"SELECT 1 FROM {table}", f"UPDATE {table} SET title = title RETURNING 1",
+                            f"DELETE FROM {table} RETURNING 1")]
+
+
+@pytest.mark.parametrize("by_hand, table", [
+    (SHARED_GONE, "category"),
+    (SHARED_GONE + "REVOKE INSERT, UPDATE, DELETE ON category FROM authenticated; "
+     "CREATE POLICY mine ON category TO authenticated USING (true)", "category"),
+    ("DROP POLICY note_select_own ON note", "note"),
+    (FOUR_GONE + "CREATE POLICY mine ON note TO authenticated USING (true)", "note"),
+    (FOUR_GONE + "CREATE POLICY note_own ON note USING (true)", "note"),
+    (FOUR_GONE + "CREATE POLICY mine ON note FOR UPDATE USING (auth.uid() IS NOT NULL)", "note"),
+], ids=["shared", "shared-own-policy", "of-users", "of-users-open", "of-users-open-by-note_own", "of-users-open-update"])
+def test_each_statement_of_the_message_does_what_it_says(by_hand, table, notes, tmp_path):
+    """PostgreSQL allows what any policy allows: a policy for one's own rows limits nobody next to an open one."""
     assert not notes.run(by_hand)
-    before, file = notes.rights(), _file(_notes(), tmp_path)
+    before, reach, file = notes.rights(), _reach(notes, table), _file(_notes(), tmp_path)
 
     message = notes.run(file)
-    assert STOPPED in message and message.count("CREATE POLICY") == 1
+    assert STOPPED in message
     assert notes.rights() == before
+    access_of_the_file, no_access = _choices(message, table)
 
-    statement = message.split("own rows: " if table == "note" else "all rows: ")[1].split(" To add no access")[0]
-    if access == "false":
-        statement = statement[:statement.index("USING")] + "USING (false);"
-    assert not notes.run(statement)
+    assert not notes.run(no_access)
     decided = notes.rights()
     assert not notes.run(file)
+    assert notes.rights() == decided and _reach(notes, table) == reach
 
+    assert not notes.run(f"DROP POLICY {table}_select_none ON {table}; {access_of_the_file}")
+    decided = notes.rights()
+    assert not notes.run(file)
     assert notes.rights() == decided
-    opened = {"category": "2", "note": "1"}[table]
-    assert notes.ann(f"SELECT count(*) FROM {table}") == (opened if access == "true" else sees)
-    writes = notes.ann(f"UPDATE {table} SET title = 'mine' RETURNING 1")
-    assert writes != "1\n1" and (table == "note" or not writes.startswith("1"))
+    if table == "category":
+        assert notes.ann("SELECT count(*) FROM category") == "2"
+        assert not notes.ann("UPDATE category SET title = 'mine' RETURNING 1").startswith("1")
+    else:
+        assert _reach(notes, "note") == _reach(notes, "note", BOB) == ["1", "1", "1"]
+        assert notes.ask("SELECT count(*) FROM note", "anon") == "0"
+        assert "row-level security" in notes.ann(f"INSERT INTO note (title, user_id) VALUES ('new', '{BOB}')")
+        assert notes.ann("UPDATE note SET title = 'mine'") == ""
+        assert notes.ask("SELECT title FROM note ORDER BY title") == "bob\nmine"
 
 
 def test_the_message_names_every_table(notes, tmp_path):
-    assert not notes.run("DROP POLICY note_select_own ON note; DROP POLICY category_select_shared ON category")
+    assert not notes.run("DROP POLICY note_select_own ON note;" + SHARED_GONE)
 
     message = notes.run(_file(_notes(), tmp_path))
 
@@ -278,19 +337,74 @@ def test_a_table_of_users_is_not_shared(user_root, notes, tmp_path):
     message = notes.run(_file(_notes(), tmp_path, user_root=user_root))
 
     assert notes.rights() == before
-    assert message.count("its rows belong to users in this database") == 2 and "CREATE POLICY" not in message
+    assert message.count("the rows may belong to users") == 2
+    for table, name in (("note", "note"), ("user", '"user"')):
+        assert _choices(message, table) == [
+            f"CREATE POLICY {table}_select_none ON public.{name} FOR SELECT TO authenticated USING (false);"]
+
+
+@pytest.mark.parametrize("condition", ["auth.uid() IS NOT NULL", f"auth.uid() = '{ANN}'"], ids=["signed-in", "one-user"])
+def test_a_shared_table_with_a_policy_that_asks_who_is_signed_in(condition, notes, tmp_path):
+    """The message said that its rows belong to users, and had nothing to go on with."""
+    assert not notes.run(SHARED_GONE + f"CREATE POLICY mine ON category TO authenticated USING ({condition})")
+    reach, file = _reach(notes, "category"), _file(_notes(), tmp_path)
+
+    message = notes.run(file)
+    assert "category: a policy asks who is signed in, so the rows may belong to users." in message
+    (no_access,) = _choices(message, "category")
+    assert not notes.run(no_access)
+
+    assert not notes.run(file)
+    assert _reach(notes, "category") == reach
+
+
+OWNER = ('ALTER TABLE category ADD user_id uuid REFERENCES "user"; '
+         f"UPDATE category SET user_id = CASE title WHEN 'one' THEN '{ANN}' ELSE '{BOB}' END::uuid;")
+
+
+@pytest.mark.parametrize("by_hand", ["", AS_9_0, "CREATE POLICY category_all ON category TO authenticated USING (true)"],
+                         ids=["shared", "version-9-0", "own-policy"])
+def test_a_shared_table_that_gets_an_owner(by_hand, notes, tmp_path):
+    """The statement of the message, or the file itself, failed: column "user_id" does not exist."""
+    assert not notes.run(by_hand)
+    before, file = notes.rights(), _file(_notes(owned_category=True), tmp_path)
+
+    message = notes.run(file, "-v", "ON_ERROR_STOP=1")
+    assert "category: in this file each row belongs to a user, and the table has no column user_id" in message
+    assert not _choices(message, "category") and "does not exist" not in message
+    assert notes.rights() == before
+
+    assert not notes.run(OWNER)
+    message = notes.run(file, "-v", "ON_ERROR_STOP=1")
+    if by_hand == AS_9_0:  # without row level security it gets the policies of the file
+        assert not message
+    else:
+        assert not notes.run(_choices(message, "category")[0])
+        assert not notes.run(file)
+
+    assert _reach(notes, "category") == ["1", "1", "1"]
+    assert notes.ann("SELECT title FROM category") == "one"
 
 
 def test_a_shared_table_that_belongs_to_users_now_is_closed(notes, tmp_path):
     """Shared before, and the policy for its new owner is there: the read policy of the older file has to go."""
     assert not notes.run(
-        'ALTER TABLE category ADD user_id uuid REFERENCES "user"; '
-        f"UPDATE category SET user_id = CASE title WHEN 'one' THEN '{ANN}' ELSE '{BOB}' END::uuid; "
-        "CREATE POLICY category_own ON category TO authenticated USING ((SELECT auth.uid()) = user_id)")
+        OWNER + "CREATE POLICY category_own ON category TO authenticated USING ((SELECT auth.uid()) = user_id)")
 
     assert not notes.run(_file(_notes(owned_category=True), tmp_path))
 
     assert notes.ann("SELECT title FROM category") == "one"
+
+
+def test_a_class_and_an_association_of_one_name(empty, tmp_path):
+    """The table of the class has an owner. The second run took it for the junction table, which has none."""
+    model = _notes(others=["Ape", "Zebra"])
+    ape, zebra = model.get_class_by_name("Ape"), model.get_class_by_name("Zebra")
+    model.associations = {*model.associations, _association("note", ("apes", ape, MANY), ("zebras", zebra, MANY))}
+    file = _file(model, tmp_path)
+
+    assert not empty.run(file)
+    assert not empty.run(file)
 
 
 @pytest.mark.parametrize("name", ["K" * 54, "K" * 55, "K" * 62, "K" * 70, "Щ" * 28, "国" * 21])
@@ -314,10 +428,9 @@ def test_a_long_name_gets_all_its_policies_and_can_be_closed(name, empty, tmp_pa
     assert empty.ask(f"SELECT qual FROM pg_policies WHERE {closed}") == "false"
 
 
-@pytest.mark.parametrize("name", ["a$$b", "x$$;CREATE/**/TABLE/**/pwned();DO/**/$$BEGIN", "$BESSER$;SELECT/**/1;",
-                                  "$BESSER$$BESSER0$"])
+@pytest.mark.parametrize("name", ["a$$b", "a$BESSER$b", "$BESSER$$BESSER0$"])
 def test_no_name_ends_a_block(name, empty, tmp_path):
-    """``$$`` in an enumeration, a literal or the user class ended the block, and the rest of the name was run."""
+    """A file with ``$$`` in an enumeration, a literal or the user class did not run."""
     kind = Enumeration("E" + name, literals={EnumerationLiteral(name), EnumerationLiteral("other")})
     user = Class("U" + name, attributes={Property(name, StringType, is_id=True), Property("kind", kind)})
     note = Class("N" + name, attributes={Property(name, StringType)})

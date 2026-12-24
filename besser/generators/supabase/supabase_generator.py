@@ -46,7 +46,8 @@ class SupabaseGenerator(GeneratorInterface):
         users. Without a user-root that is every table, with a warning.
       - A new table gets its RLS, grants and policies in the statement that
         creates it. A table that exists keeps its grants and, when it has RLS,
-        its policies: the file stops when they do not fit the model.
+        its policies: the file stops when they do not fit the model, or when
+        the column with the owner of each row is missing.
       - All identifiers are double-quoted in DDL and escaped (``"`` doubled to
         ``""``) before reaching the template, so a malicious model name cannot
         break out of the quoted identifier and inject DDL.
@@ -342,6 +343,18 @@ class SupabaseGenerator(GeneratorInterface):
                 "fk_col_names": fk_col_names,
             }
 
+    @staticmethod
+    def _one_for_each_name(tables):
+        """``tables`` without those whose name an earlier one has, and a warning for each that is left out. PostgreSQL
+        cuts a name after 63 bytes, and ``CREATE TABLE IF NOT EXISTS`` would silently skip the second table."""
+        by_name, warnings = {}, []
+        for table in tables:
+            first = by_name.setdefault(table["element"].name.lower().encode()[:63], table)
+            if first is not table:
+                warnings.append(f"'{table['element'].name}' has no table of its own: the table of "
+                                f"'{first['element'].name}' has the same name. Rename one of them.")
+        return list(by_name.values()), warnings
+
     def _association_fks(self, user_root, per_user, fkeys):
         """
         Yield ``(table, column, references, nullable, association)`` for each association
@@ -410,8 +423,6 @@ class SupabaseGenerator(GeneratorInterface):
         self._reject_control_chars(self.model.name, "model name")
 
         user_root = self._find_user_root()
-        if user_root is None:
-            logger.warning(NO_USER_CLASS)
         per_user = self._per_user_classes(user_root)
         fkeys = get_foreign_keys(self.model)
 
@@ -432,6 +443,11 @@ class SupabaseGenerator(GeneratorInterface):
                 "is_per_user": cls in per_user,
             })
         tables.extend(self._junction_tables(user_root, per_user))
+        tables, warnings = self._one_for_each_name(tables)
+        if user_root is None:
+            warnings.insert(0, NO_USER_CLASS)
+        for warning in warnings:
+            logger.warning(warning)
 
         fk_alters = list(self._association_fks(user_root, per_user, fkeys))
         safe_enums = self._build_safe_enums()
@@ -448,7 +464,7 @@ class SupabaseGenerator(GeneratorInterface):
             model=self.model,
             tables=tables,
             user_root=user_root,
-            no_user_class=NO_USER_CLASS if user_root is None else None,
+            warnings=warnings,
             user_root_tbl=self._table_name(user_root) if user_root else None,
             user_root_key=self._key_column(user_root) if user_root else None,
             fk_alters=fk_alters,

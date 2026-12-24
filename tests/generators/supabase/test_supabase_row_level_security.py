@@ -139,8 +139,8 @@ def test_a_table_that_gets_an_owner_loses_the_shared_policy(tmp_path):
 
 
 @pytest.mark.parametrize("options, expected", [
-    ({}, ["('user', 'user_own', 'id')", "('note', 'note_own', 'user_id')", "('category', 'category_select_shared', NULL)"]),
-    ({"user_root": None}, [f"('{table}', '{table}_select_shared', NULL)" for table in ("user", "note", "category")]),
+    ({}, ["('user', 'user', 'id')", "('note', 'note', 'user_id')", "('category', 'category', NULL)"]),
+    ({"user_root": None}, [f"('{table}', '{table}', NULL)" for table in ("user", "note", "category")]),
 ], ids=["with-user-class", "user-root-none"])
 def test_the_file_checks_its_tables_before_the_first_change(options, expected, tmp_path):
     sql = _sql(_notes(), tmp_path, **options)
@@ -166,7 +166,7 @@ def test_the_policies_of_a_long_name_keep_different_names(length, tmp_path):
 @pytest.mark.parametrize("name, quote", [("a$$b", "$BESSER$"), ("a$BESSER$b", "$BESSER0$"),
                                          ("$BESSER$BESSER0$", "$BESSER1$")])
 def test_no_name_ends_a_block(name, quote, tmp_path):
-    """``$$`` in an enumeration or in the user class ended the block it was in, and the rest was run."""
+    """A file with ``$$`` in an enumeration or in the user class did not run."""
     kind = Enumeration("Kind" + name, literals={EnumerationLiteral(name)})
     user = Class("User" + name, attributes={Property(name, StringType, is_id=True), Property("kind", kind)})
 
@@ -192,3 +192,18 @@ def test_a_model_with_a_user_class_gives_no_warning(tmp_path, caplog):
         sql = _sql(_notes(), tmp_path)
 
     assert not caplog.records and NO_USER_CLASS not in sql
+
+
+def test_a_second_table_of_the_same_name_is_left_out_and_reported(tmp_path, caplog):
+    """``CREATE TABLE IF NOT EXISTS`` skipped it without a word."""
+    author, book = _class("Author"), _class("Book")
+    model = DomainModel("Library", types={author, book}, associations={
+        _association("book", ("authors", author, MANY), ("books", book, MANY))})
+    with caplog.at_level(logging.WARNING):
+        sql = _sql(model, tmp_path, user_root="Author")
+
+    assert set(_statements(sql)) == {"author", "book"} and '"authors_id"' not in sql
+    (record,) = caplog.records
+    assert record.getMessage() == ("'book' has no table of its own: the table of 'Book' has the same name. "
+                                   "Rename one of them.")
+    assert f"-- {record.getMessage()}\n" in sql.split("CREATE TABLE")[0]

@@ -207,6 +207,21 @@ def test_a_record_that_another_one_requires_is_not_deleted(answers, model, befor
     assert single[0] == 409 and single[1].endswith(f" requires at least 1 {needed}")
 
 
+def test_a_record_deleted_as_one_of_its_parent_class_is_needed_all_the_same(answers):
+    """The route of the parent class did not look at the links that only the subclass has."""
+    person, employee, team = _class("Person"), Class("Employee"), _class("Team")
+    model = _model([person, employee, team], [_link("staff", ("team", team, 0, 1), ("members", employee, 1, MANY))],
+                   [Generalization(general=person, specific=employee)])
+
+    *_, single, bulk, other, after = answers(
+        model, _add("person"), _add("team"), _add("employee", team=1), ("DELETE", "/person/2/", None),
+        ("DELETE", "/person/bulk/", [1, 2]), ("DELETE", "/person/1/", None), _all("person"))
+
+    assert single == bulk == [409, "Cannot delete Person 2: Team 1 requires at least 1 members"]
+    assert other[0] == 200
+    assert [row["id"] for row in after[1]] == [2]
+
+
 def test_null_for_the_required_parent_is_refused(answers):
     refused, kept, after = answers(
         _category(), *CATEGORIES, ("PUT", "/category/2/", {"name": "Bread", "parent": None}),

@@ -1594,6 +1594,12 @@ def {{ class.name | lower}}_delete_conflict(database, db_{{ class.name | lower}}
     would be left without a link it requires. Covers the parts deleted with it;
     ``deleting`` holds every record of the delete, since none of them can block it,
     and ``wholes`` the records on the way down to this part."""
+    {# A record of a subclass has links of its own. Imported here because a router can import its parent's #}
+    {% for subclass in class.all_specializations() | sort(attribute='name') if not subclass.is_abstract %}
+    if type(db_{{ class.name | lower}}) is {{ subclass.name }}:
+        from routers.{{ subclass.name | router_module }} import {{ subclass.name | lower }}_delete_conflict
+        return {{ subclass.name | lower }}_delete_conflict(database, db_{{ class.name | lower}}, deleting, wholes)
+    {% endfor %}
     {# The ORM cannot express a lower bound on the many side, so it is enforced here,
        like the "At least N required" check of the create endpoint.
        g = (other class, this end name, other end name, min, class at this end, association, association class or None) #}

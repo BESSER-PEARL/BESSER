@@ -1,8 +1,11 @@
 """A generator that is not BESSER's, declared in ``besser.toml`` (``[generator.NAME]``)."""
 
 import importlib.util
+import re
 
 import pytest
+
+from besser.cli.agent_files import GeneratedDir, _marked, guide_for
 
 needs_pygit2 = pytest.mark.skipif(importlib.util.find_spec("pygit2") is None,
                                   reason='regenerate merges with pygit2: pip install "besser[regen]"')
@@ -360,7 +363,8 @@ def test_building_another_output_does_not_run_the_projects_generator(project, be
     assert besser("init").returncode == 0
     alone = besser("build", "schemas")
     assert alone.returncode == 0, alone.stderr
-    assert "note: the guide in AGENTS.md was left as it is: the generator of notes, which was not run" in alone.stderr
+    assert "warning" not in alone.stderr and "generator of" not in alone.stderr  # nothing of the guide is about it
+    assert "`schemas/`" in (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
     assert (tmp_path / "schemas").exists() and not (tmp_path / "ran").exists()
 
     # What a build that ran it wrote about its output stays.
@@ -370,5 +374,58 @@ def test_building_another_output_does_not_run_the_projects_generator(project, be
     (tmp_path / "ran").unlink()
     write("besser.toml", (tmp_path / "besser.toml").read_text(encoding="utf-8").replace('"schemas"', '"dto"'))
     assert besser("build", "schemas").returncode == 0 and not (tmp_path / "ran").exists()
-    assert (tmp_path / "AGENTS.md").read_text(encoding="utf-8") == written[0]
+    assert "`schemas/`" in written[0]
+    assert (tmp_path / "AGENTS.md").read_text(encoding="utf-8") == written[0].replace("`schemas/`", "`dto/`")
     assert (tmp_path / ".ignore").read_text(encoding="utf-8") == written[1].replace("/schemas/", "/dto/")
+
+
+def test_a_build_of_one_output_brings_the_guide_up_to_the_configuration(project, besser, write, tmp_path):
+    """Before: the guide kept the old answers of the API until every output was built, and only a terminal was told."""
+    write("tools/my_generators/notes.py", "import pathlib\npathlib.Path('ran').touch()\n" + GENERATOR)
+    guide, config = tmp_path / "AGENTS.md", tmp_path / "besser.toml"
+    write("besser.toml", CONFIG + '\n[output.more]\ngenerator = "notes"\ndir = "more"\n\n[output.api]\n'
+          'generator = "backend"\ndir = "api"\noptions = { tests = true, uniform_responses = true }\n')
+
+    def answers(uniform):
+        text = config.read_text(encoding="utf-8")
+        write("besser.toml", re.sub(r"uniform_responses = \w+", f"uniform_responses = {uniform}", text))
+        built = besser("build", "api", output=None)  # as a pipe gets it
+        assert built.returncode == 0 and not (tmp_path / "ran").exists()
+        return guide.read_text(encoding="utf-8"), built.stderr
+
+    assert besser("init").returncode == 0
+    text, said = answers("false")  # before the project's generator ever ran
+    assert "else the bare object" in text and said == ""
+    for name in ("notes", "more"):  # one at a time: each adds its part and keeps the other's
+        assert besser("build", name).returncode == 0
+    (tmp_path / "ran").unlink()
+    text, said = answers("true")
+    assert "else the bare object" not in text and said == ""
+    assert "`out/` holds one" in text and "`more/` holds one" in text
+    assert "besser-guide" not in besser("guide").stdout
+    assert besser("build").returncode == 0 and guide.read_text(encoding="utf-8") == text
+    (tmp_path / "ran").unlink()
+
+    # Which text is whose is not known: it stays, and a pipe is told.
+    for change in (lambda: guide.write_text(re.sub("<!-- besser-guide:own .*\n", "", text), encoding="utf-8"),
+                   lambda: write("besser.toml", config.read_text(encoding="utf-8").replace('"more"', '"most"'))):
+        change()
+        before = guide.read_text(encoding="utf-8")
+        kept, said = answers("false")
+        assert kept == before and said.startswith("warning: the guide in AGENTS.md was left as it is and can be out of")
+        assert besser("build").returncode == 0 and "else the bare object" in guide.read_text(encoding="utf-8")
+        (tmp_path / "ran").unlink()
+
+
+def test_the_guide_keeps_what_each_generator_told():
+    """What a build that runs none of them reads back gives the same guide."""
+    told = [GeneratedDir("a", guide="## Same\n", own=True), GeneratedDir("b", guide="## Same", own=True),
+            GeneratedDir("c", guide="\n## In `{dir}/`\n\nText", own=True), GeneratedDir("bot", guide="## Of BESSER\n"),
+            GeneratedDir("api", "extensions.py", generates_tests=False, own=True),
+            GeneratedDir("process", kinds=("bpmn",), own=True)]
+    guide = guide_for(told)
+    kept = _marked(guide)
+    assert list(kept) == ["process", "api", "c", "b", "a"]
+    assert guide.count("## Same") == 1 and "`api/extensions.py`" in guide
+    assert guide_for([kept.get(output.path, output) for output in told]) == guide
+

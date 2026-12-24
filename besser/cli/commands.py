@@ -657,22 +657,24 @@ def _generated_dirs(config_path: Path, built: Collection[str] = ()) -> list[Gene
             path = Path(output.output_dir).relative_to(config_path.parent).as_posix()
         except ValueError:  # outside the project: nothing of the project to keep out of searches
             continue
+        own = _is_own(output)
         try:
             spec = get_generator(output.generator)
-            cls = spec.load_class() if output.name in built or spec.category != _PROJECT else None
+            cls = spec.load_class() if output.name in built or not own else None
             kinds = () if cls is None or cls.extension_file or spec.category in ("web_framework", "frontend") \
                 or getattr(cls, "agent_guide", None) else spec.models
         except Exception:  # an unknown generator, or a project's own that does not import: build reports it
             cls = None
         if not (isinstance(cls, type) and issubclass(cls, GeneratorInterface)):
-            dirs.append(GeneratedDir(path, unknown=True))
+            dirs.append(GeneratedDir(path, unknown=True, own=own))
             continue
         guide = getattr(cls, "agent_guide", None)
         on = {name: output.options.get(name) is True if name in spec.options else None
               for name in ("tests", "uniform_responses")}
         dirs.append(GeneratedDir(path, cls.extension_file, "gui" in spec.models, on["tests"], on["uniform_responses"],
                                  guide if isinstance(guide, str) and guide.strip() else None,
-                                 frontend_extension_file=getattr(cls, "frontend_extension_file", None), kinds=kinds))
+                                 frontend_extension_file=getattr(cls, "frontend_extension_file", None), kinds=kinds,
+                                 own=own))
     return dirs
 
 
@@ -2554,10 +2556,6 @@ def _build(names: Sequence[str], config_path: str, dry_run: bool, rerun: str, da
         guide = sync_guide(config_file.parent, generated, result.warnings)
         result.files.extend(guide)
         result.notes.extend(f"updated {path}: the guide follows the outputs of {config_path}" for path in guide)
-        not_run = [output.name for output in outputs if output not in selected and _is_own(output)]
-        if not_run and written_guide(config_file.parent) is not None:
-            result.notes.append(f"the guide in {AGENTS_FILENAME} was left as it is: the generator of "
-                                f"{', '.join(not_run)}, which was not run, has its part in it")
     result.text = "\n".join(lines)
     # A dry run is read for its list of files.
     result.brief = "" if dry_run else f"{verdict}: {' '.join(briefs)}"

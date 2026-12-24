@@ -848,6 +848,25 @@ def test_a_form_that_asks_for_a_later_end_is_saved(tmp_path, monkeypatch, kind, 
     assert _about(report, "/") == [] and not _not_checked(report)
 
 
+@needs_browser
+def test_a_field_the_form_shows_and_does_not_send_is_a_warning(tmp_path, monkeypatch):
+    form = _fields(_TITLE, '<label>Color<input name="color"></label>', "<button type=button>Close</button>")
+    body = "{title: f.elements.title.value, colour: f.elements.color.value}"
+    report, _ = _safety_app(tmp_path, _create_page("/visit/", body, form=form), monkeypatch)
+    (issue,) = _about(report, "/")
+    assert "request has no 'color'" in issue
+
+
+# The backend sends a POST without the last slash on to the route with it (307, the POST is repeated).
+@needs_browser
+@pytest.mark.parametrize("body, status", [(_BOOK, 201), ("{title: f.elements.title.value}", 422)])
+def test_a_save_that_is_sent_on_is_judged_by_its_last_answer(tmp_path, monkeypatch, body, status):
+    report, audit = _safety_app(tmp_path, _create_page("/book", body), monkeypatch)
+    assert ("/book", 307) in [(r["path"], r["status"]) for r in audit if r["method"] == "POST"]
+    assert [form["status"] for form in report["forms"]] == [status]
+    assert bool(_about(report, "/")) == (status == 422)
+
+
 def _choice(name, *values):
     return f'<select name="{name}" required><option value="">Choose</option>' + "".join(
         f'<option value="{value}">No. {value}</option>' for value in values) + "</select>"
@@ -879,14 +898,17 @@ def test_a_refusal_that_the_values_or_the_setup_can_cause_is_told_as_not_checked
     ("/visit/", _fields(_TITLE, '<input name="search">'), "{title: f.elements.title.value}",
      """document.forms[0].elements.search.oninput = () => rows.insertAdjacentHTML("afterend", "<div>Red</div>");
 document.forms[0].elements.search.placeholder = "Search a color";"""),
-    ("/visit/", _fields(_TITLE, "<button type=button>Continue</button>"), _ALL, ""),
+    ("/visit/", _fields(_TITLE, "<button type=button onclick=\"fetch('/touched')\">Continue</button>"), _ALL, ""),
     ("/task/", _fields(_TITLE), _ALL,
      """rows.insertAdjacentHTML("beforebegin", '<select aria-label="Project"><option value="">All</option></select>');"""),
+    ("/task/", _fields(_TITLE, label="Add task"), "{title: f.elements.title.value, project_id: window.project}",
+     """rows.insertAdjacentHTML("beforebegin", '<h2>Projects</h2><p onclick="project = 1">Website</p>');"""),
     ("/note/", _fields(_TITLE), "{title: f.elements.title.value, owner_id: localStorage.user}", ""),
-], ids=["picker", "suggestions", "later step", "choice beside the form", "signed-in user"])
+], ids=["picker", "suggestions", "later step", "choice beside the form", "card beside the form", "signed-in user"])
 def test_a_field_the_check_cannot_give_is_told_as_not_checked(tmp_path, monkeypatch, endpoint, form, body, extra):
     report, audit = _safety_app(tmp_path, _create_page(endpoint, body, form=form, extra=extra), monkeypatch)
     assert {r["status"] for r in audit if r["path"] == endpoint} == {422}
+    assert not [r for r in audit if r["path"] == "/touched"]
     assert _about(report, "/") == [] and _not_checked(report)
 
 

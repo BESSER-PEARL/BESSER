@@ -78,12 +78,16 @@ const PAGE_JS = String.raw`(() => {
     const all = forms(), same = all.filter((f) => nameOf(f) === window.besserName);
     return all.includes(window.besserForm) ? window.besserForm : same.length === 1 ? same[0] : undefined;
   };
-  // Whether the form has something to use that is neither filled in nor pressed here: a picker, stars, chips.
+  // Something a user can choose with that the check does not use: a picker, stars, chips, a card.
+  const chooser = (el) => {
+    const button = el.closest("button"), words = button && label(button);
+    return seen(el) && !el.closest("input, select, textarea, label, a")
+      && !(button && (button.type === "submit" && button.form || excluded(words) || creator(button)
+        || /^\W*(close|back|clear|help)\b/i.test(words)))
+      && (el.matches("button, [role], [tabindex], [onclick]") || getComputedStyle(el).cursor === "pointer");
+  };
   const otherControls = (f) => Array.from(f.elements).some((el) => el.type === "hidden" && !el.value)
-    || Array.from(f.querySelectorAll("*")).some((el) => seen(el) && !el.closest("input, select, textarea, label, a")
-      && !(el.closest("button") && (el.closest("button").type === "submit" || excluded(label(el.closest("button")))
-        || creator(el.closest("button"))))
-      && (el.matches("button, [role], [tabindex], [onclick]") || getComputedStyle(el).cursor === "pointer"));
+    || Array.from(f.querySelectorAll("*")).some(chooser);
   // Whether some of the form is not on the screen yet: a later step, a closed section.
   const laterParts = (f) => f.querySelector("details:not([open])") !== null
     || Array.from(f.elements).some((el) => (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) && !seen(el) && !el.value
@@ -177,6 +181,9 @@ const PAGE_JS = String.raw`(() => {
         // The fields of the page that belong to no form.
         beside: Array.from(document.querySelectorAll("input, select, textarea")).filter((el) => !el.form && seen(el))
           .flatMap(about).join(" "),
+        // The page's text when a record can be chosen on it, such as the project a task belongs to.
+        around: Array.from(document.querySelectorAll("body *")).some((el) => !el.closest("form, nav") && chooser(el))
+          ? document.body.innerText : "",
         // Suggestions that came up while typing count as another control.
         other: otherControls(form) || document.getElementsByTagName("*").length > window.besserSize,
         later: laterParts(form),
@@ -320,6 +327,7 @@ function asked(name, form) {
   const holds = (text) => words.length > 0 && words.every((word) => split(text).join(" ").includes(word));
   // The page takes the last ones from the signed-in user.
   return form.later || (form.other && holds(form.words)) || holds(form.beside)
+    || (/(_i|I)ds?$/.test(name) && holds(form.around))
     || words.some((word) => /^(user|owner|creator|created|account|tenant|session|token|login|authentication)$/.test(word));
 }
 

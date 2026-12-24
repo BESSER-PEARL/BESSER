@@ -419,7 +419,7 @@ A refusal is a warning only when it cannot come from the values the check used:
 - a 404 or 405 that says there is no such route, and a 415;
 - a 400 or 422 that says a field is missing or has another type. Not when the page
   can still supply that field: through a control the check does not use (a picker,
-  a suggestion, a field outside the form), in a part of the form that is not on the
+  a suggestion, a field or a record to choose outside the form), in a part of the form that is not on the
   screen yet, or from the signed-in user.
 
 A saved record that shows only after a reload is a warning only when everything the

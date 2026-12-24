@@ -57,7 +57,7 @@ def test_a_read_only_column_is_left_out_of_the_request_body(tmp_path):
 
     # ... and is not reported missing when it is required.
     validation = _block(source, "const missingFields", "if (missingFields.length > 0)")
-    assert validation.index("if (col.readOnly)") < validation.index("if (col.required)")
+    assert validation.index("if (col.readOnly)") < validation.index("if (isAsked(col))")
 
 
 def test_a_read_only_column_renders_display_only(tmp_path):

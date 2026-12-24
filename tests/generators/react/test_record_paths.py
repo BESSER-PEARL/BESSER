@@ -23,7 +23,7 @@ def test_a_key_is_encoded_in_the_url_of_its_row(build_app, run_ts, ts_function):
         'const API_BASE_URL = "http://api"; const dataBinding: any = { row_key_fields: ["name"] };',
         'const rowKeyFields = ["name"]; const sent: string[] = [];',
         "const axios = { delete: async (url: string) => { sent.push(new URL(url).href); } };",
-        "const setRowActionError = (_: string) => {}; const notifyDataChanged = () => {};",
+        "const setRowActionError = (_: string) => {}; const notifyDataChanged = () => {}, closeSaved = () => {};",
         'const getEndpoint = () => "/category/";',
         ts_function(table, "  const getRowId = (row: any) => {"),
         ts_function(table, "  const deleteRow = async (row: any) => {"),

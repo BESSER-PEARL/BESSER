@@ -385,3 +385,19 @@ def test_the_angle_of_a_gate_is_kept_or_named_in_a_warning(besser, write, tmp_pa
     assert run.returncode == 0
     kept = "theta=1.5" in (tmp_path / "back.py").read_text(encoding="utf-8")
     assert ("RXGate (theta 1.5)" in run.stderr) != kept
+
+
+def test_the_text_of_a_link_is_kept_or_named_in_a_warning(besser, write, tmp_path):
+    write("site.py", """
+        from besser.BUML.metamodel.gui import GUIModel, Link, Module, Screen
+        docs = Link(name="docs", description="", label="Read the docs", url="https://example.org")
+        home = Screen(name="Home", description="", view_elements={docs}, is_main_page=True)
+        gui = GUIModel(name="App", package="", versionCode="1", versionName="1.0", description="",
+                       modules={Module(name="App", screens={home})})
+        """)
+
+    run = besser("convert", "site.py", "-o", "site.json")
+    besser("convert", "site.json", "-o", "back.py")
+
+    assert run.returncode == 0
+    assert ("the text of docs" in run.stderr) != ("Read the docs" in (tmp_path / "back.py").read_text(encoding="utf-8"))

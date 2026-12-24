@@ -5,6 +5,7 @@ layout stay, and a change that cannot be made or makes the model invalid writes 
 """
 
 import difflib
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -1001,16 +1002,21 @@ model = DomainModel(name="H", types={a})
     assert f"attributes={left}\nmodel" in text
 
 
-def test_a_class_with_the_name_of_a_gui_class_gets_a_screen(edit, besser):
+def test_a_class_with_the_name_of_a_gui_class_gets_a_screen(edit, besser, tmp_path):
     """The variable is the class's name, as the editor writes it: the screen was built with the model's Table."""
     source = COMMENTED.replace("book", "Table").replace('"Book"', '"Table"')
     run, text = edit(source, "add-screen", "Table")
     assert run.returncode == 0, run.stderr
     assert "Table as GuiTable" in text and besser("validate", "model.py").returncode == 0
 
-    # The next command calls it as the file does.
-    run = besser("model", "add-class", "Menu", "label:str", "--screen")
-    assert run.returncode == 0, run.stderr
+    # The next commands find the table written with that name.
+    for change in (["add-class", "Menu", "label:str", "--screen"], ["add-attribute", "Table", "weight:int"],
+                   ["rename", "Table.pages", "sheets"], ["remove", "Table.title"]):
+        run = besser("model", *change)
+        assert run.returncode == 0, run.stderr
+    written = (tmp_path / "model.py").read_text(encoding="utf-8")
+    columns = written[written.index("= GuiTable("):written.index("DataBinding(domain_concept=Table")]
+    assert re.findall(r'label="(\w+)"', columns) == ["Sheets", "Genre", "Weight"]
 
 
 def test_names_can_start_with_any_letter(edit, besser):

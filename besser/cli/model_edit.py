@@ -159,14 +159,26 @@ def _snake(name: str) -> str:
 
 
 def _callee(node: ast.AST) -> str | None:
-    """The name a call calls: ``Property`` for ``Property(...)`` and ``structural.Property(...)``."""
+    """The name a call calls: ``Property`` for ``Property(...)`` and ``structural.Property(...)``, and ``Table`` for
+    ``GuiTable(...)`` in a file that imports it as such (``_name_aliased_calls``)."""
     if not isinstance(node, ast.Call):
         return None
+    if hasattr(node, "imported_name"):
+        return node.imported_name
     if isinstance(node.func, ast.Name):
         return node.func.id
     if isinstance(node.func, ast.Attribute):
         return node.func.attr
     return None
+
+
+def _name_aliased_calls(tree: ast.Module) -> None:
+    """Note on each call of a metamodel class that ``tree`` imports under another name which class it is."""
+    names = {alias.asname: alias.name for statement in tree.body if isinstance(statement, ast.ImportFrom)
+             and (statement.module or "").startswith("besser.BUML.metamodel") for alias in statement.names if alias.asname}
+    for node in ast.walk(tree) if names else ():
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in names:
+            node.imported_name = names[node.func.id]
 
 
 def _name_argument(call: ast.Call) -> ast.Constant | None:
@@ -211,6 +223,7 @@ class _Text:
     def __init__(self, text: str):
         self.text = text
         self.tree = ast.parse(text)
+        _name_aliased_calls(self.tree)
         self._lines = _LINE.findall(text)
         self._line_starts = [0]
         for line in self._lines:

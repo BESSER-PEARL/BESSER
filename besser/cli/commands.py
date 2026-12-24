@@ -2042,20 +2042,21 @@ def _lost_of_process(model: BPMNModel, written: BPMNModel) -> list[str]:
 
 def _lost_of_gui(model: GUIModel, written: GUIModel) -> list[str]:
     """What a GUI model says of itself that no page of the editor shows."""
-    def names_and_texts(gui: GUIModel) -> tuple[set[str], set[tuple[str, str, str]]]:
+    def names_and_texts(gui: GUIModel) -> tuple[set[str], set[tuple[str, str]], dict[str, str]]:
+        elements = [element for module in gui.modules for screen in module.screens for element in view_elements(screen)]
         return ({module.name for module in gui.modules},
-                {(kind, element.name, text) for module in gui.modules for screen in module.screens
-                 for element in view_elements(screen) for kind, text in (
-                     ("description", element.description),
-                     ("text", element.label if isinstance(element, Link) else None)) if text})
+                {(element.name, element.description) for element in elements if element.description},
+                {element.label: element.name for element in elements if isinstance(element, Link) and element.label})
 
     # The editor's version of every model is 1.0.
     lost = [f"{name} {value!r}" for name in ("package", "versionCode", "versionName")
             for value in [getattr(model, name)] if str(value).removesuffix(".0") not in ("", "1")
             and value != getattr(written, name)]
-    (modules, texts), (kept, still_there) = names_and_texts(model), names_and_texts(written)
+    modules, described, links = names_and_texts(model)
+    kept, still_described, still_linked = names_and_texts(written)  # the editor gives a link another name
     lost += [f"the name of the module {name!r}" for name in sorted(modules - kept)]
-    return lost + [f"the {kind} of {name}" for kind, name, _ in sorted(texts - still_there)]
+    lost += [f"the description of {name}" for name, _ in sorted(described - still_described)]
+    return lost + [f"the text of {name}" for text, name in links.items() if text not in still_linked]
 
 
 def _lost_parts(loaded: LoadedModels, output_path: Path, text: str) -> list[str]:

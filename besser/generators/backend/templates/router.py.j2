@@ -47,6 +47,8 @@
 {# Whether a path, of any class it links, or a filter may take a whole number (see Int64) #}
 {% set numbers = namespace(whole=class.all_attributes() | selectattr('type.name', 'in', ['int', 'integer']) | list) %}
 {% for other in classes if pk_types.get(other.name, 'int') == 'int' %}{% set numbers.whole = true %}{% endfor %}
+{# Whether a filter takes a float #}
+{% for attribute in class.all_attributes() if "GET" in http_methods and attribute.type.name == 'float' and not attribute.is_derived and not is_shadowed_by_association_end(attribute) %}{% set numbers.real = true %}{% endfor %}
 import logging
 {# Beside a type of the model called Annotated: pyflakes takes an alias in Annotated_[...] for a name #}
 {% set annotated = 'Annotated' if ('Annotated' | own) == 'Annotated' else ('typing' | own) ~ '.Annotated' %}
@@ -58,6 +60,9 @@ from fastapi import APIRouter, Depends, HTTPException, Body, Query{% if aliases_
 
 {% if numbers.whole %}
 from pydantic import Field
+{% endif %}
+{% if numbers.real %}
+from pydantic import FiniteFloat
 {% endif %}
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
@@ -73,8 +78,10 @@ from sql_alchemy import {{ underscore_types | join(', ') }}
 {% endif %}
 {# This module or sql_alchemy.py has a variable or function of that name #}
 {% set hidden_types = ['engine', 'router', 'get_all_' ~ class.name | lower, 'get_count_' ~ class.name | lower, 'get_paginated_' ~ class.name | lower] %}
+{% set enum_aliases = {} %}
 {% for name in class.all_attributes() | map(attribute='type.name') | unique | sort if name in hidden_types %}
-from pydantic_classes import {{ name }} as {{ name }}_values
+{% do enum_aliases.update({name: (name ~ '_values') | free_variable}) %}
+from pydantic_classes import {{ name }} as {{ enum_aliases[name] }}
 {% endfor %}
 from database import get_db, integrity_error_detail
 from bal_stdlib import *
@@ -382,9 +389,10 @@ def get_count_{{ class.name | lower}}(database: Session = Depends(get_db)) -> di
    that name. sorts: name for the client -> column. keys: the same, for what tells any two records apart.
    A stored secret (is_secret_attribute) is never a filter: matching on part of its value would let a caller recover
    it one character at a time, and so would the order. Neither is a derived attribute: its column is a stored copy
-   that nothing here keeps up to date. Types are matched by name: a converter makes PrimitiveDataType instances. #}
-{% set lists = namespace(filters=[], page_filters=[], sorts={}, keys={}, names=[], has_search=false) %}
-{% set filter_types = {'str': 'str' | own, 'string': 'str' | own, 'int': 'Int64' | own, 'integer': 'Int64' | own, 'float': 'float' | own, 'bool': 'bool' | own, 'boolean': 'bool' | own} %}
+   that nothing here keeps up to date. Types are matched by name: a converter makes PrimitiveDataType instances.
+   secret_key: the key is a stored secret, so keys holds all of sorts in its place. #}
+{% set lists = namespace(filters=[], page_filters=[], sorts={}, keys={}, names=[], has_search=false, secret_key=false) %}
+{% set filter_types = {'str': 'str' | own, 'string': 'str' | own, 'int': 'Int64' | own, 'integer': 'Int64' | own, 'float': 'FiniteFloat' | own, 'bool': 'bool' | own, 'boolean': 'bool' | own} %}
 {% set attribute_names = class.all_attributes() | map(attribute='name') | map('model_name') | list %}
 {% for owner in all_parents + [class] %}
 {% for attribute in owner.attributes | sort(attribute='name') if not is_secret_attribute(attribute) and not attribute.is_derived and not is_shadowed_by_association_end(attribute) and attribute.name not in lists.names %}
@@ -401,7 +409,7 @@ def get_count_{{ class.name | lower}}(database: Session = Depends(get_db)) -> di
         {% set lists.has_search = true %}
         {% do found.append((attribute.name, shown, filter_types[type], column, 'contains' if type in ['str', 'string'] else '==')) %}
     {% elif (is_enumeration or type in ['date', 'datetime']) and not hidden %}
-        {% do found.append((attribute.name, shown, type ~ ('_values' if type in hidden_types else ''), column, 'name' if is_enumeration else '==')) %}
+        {% do found.append((attribute.name, shown, enum_aliases.get(type, type), column, 'name' if is_enumeration else '==')) %}
         {% for bound, operator in [('_from', '>='), ('_to', '<=')] if not is_enumeration and shown ~ bound not in attribute_names %}
             {% do found.append((attribute.name ~ bound, shown ~ bound, type, column, operator)) %}
         {% endfor %}
@@ -414,28 +422,35 @@ def get_count_{{ class.name | lower}}(database: Session = Depends(get_db)) -> di
     {% endif %}
 {% endfor %}
 {% endfor %}
+{% for attribute in class.all_attributes() if (attribute.name | orm) == pk and (is_secret_attribute(attribute) or is_password_field(attribute.name | model_name, attribute.type.name)) %}
+    {% set lists.secret_key = true %}
+{% endfor %}
 {% if is_assoc_class %}
     {% for end in assoc_classes[class.name].ends %}
         {% do lists.keys.update({(end.name ~ '_id') | model_name: class.name ~ '.' ~ end.name ~ '_id'}) %}
     {% endfor %}
 {% else %}
     {% set key_column = class.name ~ '.' ~ pk %}
-    {% do lists.keys.update({(lists.sorts.items() | selectattr(1, 'equalto', key_column) | map(attribute=0) | first) | default(pk, true): key_column}) %}
+    {% do lists.keys.update(lists.sorts if lists.secret_key else {(lists.sorts.items() | selectattr(1, 'equalto', key_column) | map(attribute=0) | first) | default(pk, true): key_column}) %}
     {# Several subclasses can have a record with that key #}
     {% if kind %}{% do lists.keys.update({kind: ('sa_inspect' | own) ~ '(' ~ class.name ~ ').polymorphic_on'}) %}{% endif %}
 {% endif %}
-{# What a parameter of the routes must not hide #}
-{% set search_names = ['database', 'query', 'sa_inspect', 'with_type', class.name] %}
-{% set page_names = search_names + ['HTTPException', 'rows_by_key'] + (classes | map(attribute='name') | list) + (ns.end_name_multiple | map(attribute=4) | list) %}
+{# What a parameter of the routes must not hide: the template's names, also as written beside a model that has them (own) #}
+{% set search_names = ['database', 'query', 'sa_inspect', 'with_type'] %}
+{% set page_names = search_names + ['HTTPException', 'rows_by_key', 'skip', 'limit', 'detailed', 'sort'] %}
+{% set search_names = search_names + (search_names | map('own') | list) + [class.name] %}
+{% set page_names = page_names + (page_names | map('own') | list) + (classes | map(attribute='name') | list) + (ns.end_name_multiple | map(attribute=4) | list) %}
 {% macro filter_parameters(filters, used) %}
+{% set variables = filter_variables(filters, used) %}
 {% for name, shown, type, column, operator in filters %}
-    {% set variable = name ~ '_filter' if name in used else name %}
+    {% set variable = variables[shown] %}
     {{ variable }}: {% if variable != shown %}{{ annotated }}[{{ type }}, Query(alias="{{ shown }}")]{% else %}{{ type }}{% endif %} = None,
 {% endfor %}
 {% endmacro %}
 {% macro apply_filters(filters, used) %}
+{% set variables = filter_variables(filters, used) %}
 {% for name, shown, type, column, operator in filters %}
-    {% set variable = name ~ '_filter' if name in used else name %}
+    {% set variable = variables[shown] %}
     if {{ variable }} is not None:
         {% if operator == 'contains' %}
         query = query.filter({{ column }}.ilike(f"%{{ '{' ~ variable ~ '}' }}%"))

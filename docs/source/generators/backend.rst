@@ -480,15 +480,22 @@ Lists filter and sort on the server. This request answers the first 25 active me
   compare, and whether an enumeration follows the alphabet or the order of its literals (PostgreSQL).
 * Records that are equal otherwise, and lists without ``sort``, are in the order of the **primary key**, so that two
   pages do not share a record while the data stays the same. ``GET /{entity}/`` has no fixed order.
+* A primary key that is a **stored secret** (``passwordHash``) is no sort name and never decides the order, which would
+  tell how its values compare. The other sort names of the class, all of them, take its place. Records that are equal
+  in all of those have no fixed order, so two pages can share one of them. A class without any other sort name has no
+  fixed order at all, and SQL Server refuses its pages, since it needs an order for them.
 * An attribute named ``skip``, ``limit``, ``detailed`` or ``sort`` is a filter of ``/{entity}/search/`` only. An
   attribute that is itself named ``memberSince_from`` takes the place of that range filter.
 * A class has ``/{entity}/search/`` when it or a parent has a text, number or boolean attribute that is a filter.
+* The typed client of a generated React app takes the same parameters:
+  ``memberApi.page({ sort: "-memberSince", status: "ACTIVE", limit: 25 })``. It leaves out ``detailed``, which changes
+  the shape of the records.
 
 Limits, refused with ``422`` outside them:
 
 * A page has 1 to 1000 records (``limit``, 100 by default) and starts at ``skip``, 0 or more.
 * A bulk create or delete takes 1000 items at most; send a longer list in parts.
-* A ``float`` attribute takes no infinity or NaN, which JSON cannot hold, and a whole number, also as an id in
+* A ``float`` attribute or filter takes no infinity or NaN, which JSON cannot hold, and a whole number, also as an id in
   the address of an endpoint above, has 64 bits at most.
 
 An infinite number is answered with ``400`` instead when a required field is missing too, in a field that takes no

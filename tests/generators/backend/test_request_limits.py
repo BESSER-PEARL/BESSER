@@ -110,6 +110,14 @@ def test_a_link_with_such_a_number_is_refused(client):
     assert client.get("/booking/").json() == []
 
 
+@pytest.mark.parametrize("route", ["/trip/search/", "/trip/paginated/", "/booking/search/", "/booking/paginated/"])
+def test_a_float_filter_takes_a_finite_number(client, route):
+    name = "price" if "trip" in route else "paid"
+    for number in ("inf", "-Infinity", "NaN", "1e999"):
+        assert _refused(client.get(route, params={name: number})) == {name}
+    assert client.get(route, params={name: "1e3"}).status_code == 200
+
+
 @pytest.mark.parametrize("number", [2**63, -2**63 - 1, TOO_LARGE])
 def test_a_whole_number_of_more_than_64_bits_is_refused(client, number):
     assert _refused(client.post("/trip/", json=_trip(seats=number))) == {"seats"}
@@ -245,7 +253,7 @@ def test_an_association_class_between_keys_that_are_no_numbers_starts(tmp_path, 
         assert client.get("/call/").json() == []
 
 
-@pytest.mark.parametrize("name", ["Int64", "Limit", "ge", "Field", "Annotated", "Query", "ValidationError", "isfinite", "len"])
+@pytest.mark.parametrize("name", ["Int64", "Limit", "ge", "Field", "FiniteFloat", "Annotated", "Query", "ValidationError", "isfinite", "len"])
 @pytest.mark.parametrize("kind", ["class", "enumeration"])
 def test_a_type_of_the_model_named_like_what_the_limits_use(tmp_path, kind, name):
     trip = _class("Trip", seats=IntegerType, price=FloatType)

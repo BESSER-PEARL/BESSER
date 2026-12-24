@@ -226,6 +226,98 @@ def test_a_name_of_the_model_that_the_lists_use(tmp_path, kind, name):
     assert route_failures(tmp_path) == []
 
 
+@pytest.mark.parametrize("attributes, other", [
+    ({"database": DateType, "database_filter": StringType}, None),
+    ({"from": DateType, "from__from": StringType}, None),
+    # Beside a class of that name the route calls its own argument or variable sort_, database_, query_.
+    ({"sort_": StringType}, "sort"), ({"database_": DateType}, "database"), ({"query_": StringType}, "query"),
+    ({"HTTPException_": StringType}, "HTTPException")])
+def test_each_filter_has_an_argument_of_its_own(tmp_path, attributes, other):
+    entry = Class("Entry", attributes={Property("title", StringType), *(Property(*item) for item in attributes.items())})
+    types = {entry} | ({Class(other, attributes={Property("text", StringType)})} if other else set())
+    BackendGenerator(DomainModel("Names", types=types), output_dir=str(tmp_path), tests=True).generate()
+    contract = json.loads((tmp_path / "api_contract.json").read_text(encoding="utf-8"))
+    values = {name: ("2026-01-01", "2026-02-01") if type_ is DateType else ("a", "b") for name, type_ in attributes.items()}
+    with booted(tmp_path) as (client, _):
+        for index in (0, 1):
+            body = {"title": "t", **{name: pair[index] for name, pair in values.items()}}
+            assert client.post("/entry/", json=body).status_code == 200
+        for route in ("/entry/search/", "/entry/paginated/"):
+            for name, type_ in attributes.items():
+                assert _ids(client, route, **{name: values[name][1]}) == [2], (route, name)
+                if type_ is DateType:
+                    assert _ids(client, route, **{f"{name}_from": "2026-01-02"}) == [2]
+                    assert _ids(client, route, **{f"{name}_to": "2026-01-02"}) == [1]
+        assert _ids(client, "/entry/paginated/", sort="-id") == [2, 1]
+        assert client.get("/entry/paginated/?sort=nosuch").status_code == 422
+        for path, (served, listed) in _parameters(client, contract).items():
+            assert served == listed, path
+        if "database_filter" in attributes:  # hand-written code passes it under the attribute's name
+            import database
+            from routers.entry import search_entry
+            with database.SessionLocal() as session:
+                assert [record.id for record in search_entry(database_filter="b", database=session)] == [2]
+    assert route_failures(tmp_path) == []
+
+
+@pytest.mark.parametrize("name", ["router", "engine"])
+@pytest.mark.parametrize("taken_by", ["class", "association"])
+def test_the_second_name_of_an_enumeration_is_free(tmp_path, name, taken_by):
+    """The router imports the enumeration ``router`` under another name, which was ``router_values`` whatever the
+    model calls so."""
+    kind, stop = _enumeration(name, "A", "B"), Class("Stop", attributes={Property("place", StringType)})
+    entry = Class(f"{name}_values" if taken_by == "class" else "Entry", attributes={
+        Property("title", StringType), Property("status", kind)})
+    links = {_association(f"{name}_values", entry, "entries", stop, "stops")} if taken_by == "association" else set()
+    BackendGenerator(DomainModel("Names", types={kind, stop, entry}, associations=links), output_dir=str(tmp_path),
+                     tests=True).generate()
+    path = f"/{entry.name.lower()}/"
+    with booted(tmp_path) as (client, _):
+        for status in "AB":
+            assert client.post(path, json={"title": "t", "status": status}).status_code == 200
+        for route in ("search/", "paginated/"):
+            assert _ids(client, path + route, status="B") == [2]
+    assert route_failures(tmp_path) == []
+
+
+@pytest.mark.parametrize("key", ["passwordHash", "apiToken"])
+@pytest.mark.parametrize("inherited", [False, True])
+def test_the_order_of_a_list_does_not_follow_a_secret_key(tmp_path, key, inherited):
+    """Whoever can create accounts would find a stored hash by where their own lands."""
+    owner = Class("Owner", is_abstract=True, attributes={Property(key, StringType, is_id=True)}) if inherited else None
+    account = Class("Account", attributes={Property("label", StringType), Property("since", DateType),
+                                           *(() if inherited else [Property(key, StringType, is_id=True)])})
+    model = DomainModel("Portal", types={account} | ({owner} if inherited else set()),
+                        generalizations={Generalization(owner, account)} if inherited else set())
+    BackendGenerator(model, output_dir=str(tmp_path), tests=True).generate()
+    with booted(tmp_path) as (client, _):
+        for secret, label, since in (("m", "b", "2026-01-01"), ("a", "c", "2026-01-02"), ("z", "a", "2026-01-03"),
+                                     ("b", "a", "2026-01-04")):
+            assert client.post("/account/", json={key: secret, "label": label, "since": since}).status_code == 200
+        for sort in (key, f"-{key}", f"label,{key}"):
+            answer = client.get("/account/paginated/", params={"sort": sort})
+            assert answer.status_code == 422
+            assert answer.json()["detail"].partition(": ")[2] == "label, since"
+        days = {route: [record["since"][-1] for record in _records(client, route)]
+                for route in ("/account/paginated/", "/account/search/")}
+        assert days == dict.fromkeys(days, ["3", "4", "1", "2"])
+        pages = [client.get(f"/account/paginated/?limit=1&skip={skip}&sort=-label").json()["data"][0]["since"][-1]
+                 for skip in range(4)]
+        assert pages == ["2", "1", "3", "4"]
+        if inherited:
+            assert client.get(f"/owner/paginated/?sort={key}").status_code == 422
+            assert len(_records(client, "/owner/paginated/")) == 4
+
+
+def test_a_class_with_only_a_secret_key_still_has_a_list(tmp_path):
+    account = Class("Account", attributes={Property("passwordHash", StringType, is_id=True)})
+    BackendGenerator(DomainModel("Portal", types={account}), output_dir=str(tmp_path), tests=True).generate()
+    with booted(tmp_path) as (client, _):
+        assert client.post("/account/", json={"passwordHash": "a"}).status_code == 200
+        assert client.get("/account/paginated/").json()["total"] == 1
+        assert client.get("/account/paginated/?sort=passwordHash").status_code == 422
+
+
 def test_secret_password_and_derived_attributes_neither_filter_nor_sort(tmp_path):
     account = Class("Account", attributes={
         Property("email", StringType), Property("passwordHash", StringType), Property("password_digest", StringType),

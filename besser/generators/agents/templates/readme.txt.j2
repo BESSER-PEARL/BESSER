@@ -24,9 +24,9 @@ intent classifier:
 {% endfor %}
 {% endif %}
 
-{% set quote = '' if agent.name.isidentifier() else '"' %}
+{% set file = agent.name ~ '.py' %}
 To start the agent, run:
-    python {{ quote }}{{ agent.name }}.py{{ quote }}
+    python {{ file if agent.name.isidentifier() else file | shell_word }}
 
 {# The platform is chosen in baf_agent_template.py.j2. #}
 {% if a2a and not a2a.human_facing %}
@@ -45,7 +45,7 @@ under platforms, websocket):
 To write to it from a terminal, run this command while the agent runs, with the package
 above installed:
 
-    python -m websockets {{ websocket_address }}
+    python -m websockets {{ websocket_address | shell_word if '[' in websocket_address else websocket_address }}
 
 Then type your message in this form:
 

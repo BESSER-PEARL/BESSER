@@ -1,5 +1,9 @@
-"""The readme of an agent without a chat page says how to reach the agent and how to get one."""
+"""The readme of an agent: the command that starts it and, without a chat page, how to reach it and how to get one."""
 import asyncio
+import re
+import shutil
+import subprocess
+import sys
 import zipfile
 
 import pytest
@@ -48,6 +52,30 @@ def test_an_agent_without_a_chat_page_says_how_to_reach_it(tmp_path, config_yaml
     assert "change use_ui=False to use_ui=True in Coder.py" in readme
     assert (tmp_path / "Coder.py").read_text(encoding="utf-8").count("use_ui=False") == 1
     assert "Docker" not in readme
+
+
+@pytest.mark.parametrize("host, address", [("::1", "ws://[::1]:9003"), ("fe80::1", "ws://[fe80::1]:9003"),
+                                           ("::", "ws://localhost:9003")])
+def test_the_address_of_an_ipv6_host_has_brackets(tmp_path, host, address):
+    config_yaml = f"platforms:\n  websocket:\n    host: '{host}'\n    port: 9003\n"
+    readme = _readme(_agent(), tmp_path, WITHOUT_PAGE, config_yaml=config_yaml)
+    assert f"\n    {address}\n" in readme
+    command = re.search(r"\n    python -m websockets (.+)\n", readme)[1]
+    for shell in filter(None, map(shutil.which, ("sh", "zsh"))):  # zsh takes [::1] for a pattern
+        done = subprocess.run([shell, "-c", f"echo {command}"], capture_output=True, text=True, check=False)
+        assert (done.stdout, done.stderr) == (f"{address}\n", "")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no file with such a name")
+@pytest.mark.parametrize("name", ["Coder", "it's_ok", 'a_"b"_c', """it's_"so"_$HOME""", "`date`", "50%_\\_off!"])
+def test_the_start_command_names_the_file_of_the_agent(tmp_path, name):
+    """A shell read a_"b"_c.py as another file."""
+    agent = _agent()
+    agent.name = name
+    command = re.search(r"To start the agent, run:\n    python (.+)\n", _readme(agent, tmp_path, WITHOUT_PAGE))[1]
+    for shell in filter(None, map(shutil.which, ("sh", "zsh"))):
+        assert subprocess.run([shell, "-c", f"ls {command}"], cwd=tmp_path, capture_output=True, text=True,
+                              check=True).stdout == f"{name}.py\n"
 
 
 @pytest.mark.parametrize("config, platform", [

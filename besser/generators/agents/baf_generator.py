@@ -17,7 +17,7 @@ from besser.BUML.metamodel.state_machine.agent import (
     llm_provider_key,
 )
 from besser.BUML.metamodel.state_machine.state_machine import Body, CustomCodeAction
-from besser.utilities.template_escaping import register_escaping_filters
+from besser.utilities.template_escaping import register_escaping_filters, shell_word
 from besser.BUML.metamodel.structural import Method
 from besser.BUML.metamodel.traceability import LLM
 from besser.generators import GeneratorInterface
@@ -300,8 +300,8 @@ def link_default_database(config_yaml: str, db_entry: dict, db_name: str = DEFAU
 
 
 def listener_address(config_yaml: str, platform: str, default_port: int) -> tuple[str, int]:
-    """Host and port at which a program on the agent's computer reaches ``platform`` (``websocket`` or ``a2a``), as BAF
-    reads them from ``config.yaml``: without a usable port it takes its default one."""
+    """Host, as a URL writes it, and port at which a program on the agent's computer reaches ``platform`` (``websocket``
+    or ``a2a``), as BAF reads them from ``config.yaml``: without a usable port it takes its default one."""
     import yaml  # pylint: disable=import-outside-toplevel
     try:
         settings = yaml.safe_load(config_yaml)
@@ -314,8 +314,10 @@ def listener_address(config_yaml: str, platform: str, default_port: int) -> tupl
         port = int(settings.get('port'))
     except (TypeError, ValueError):
         port = default_port
-    host = settings.get('host') or 'localhost'
-    return 'localhost' if host in ('0.0.0.0', '::') else host, port  # it listens on every interface
+    host = str(settings.get('host') or 'localhost')
+    if host in ('0.0.0.0', '::'):  # it listens on every interface
+        host = 'localhost'
+    return f'[{host}]' if ':' in host else host, port  # an IPv6 address
 
 
 # A block-style ``key:`` or ``- key:`` line; group 5 is whatever follows the colon.
@@ -811,6 +813,7 @@ class BAFGenerator(GeneratorInterface):
         env.filters['json_literal'] = json_literal
         env.filters['yaml_scalar'] = yaml_scalar
         env.filters['profile_slug'] = profile_slug
+        env.filters['shell_word'] = shell_word
         register_escaping_filters(env)
         agent_template = env.get_template('baf_agent_template.py.j2')
         if generate_code_assets:

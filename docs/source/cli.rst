@@ -513,7 +513,14 @@ Errors and warnings are listed under the model they belong to:
        error: Attribute 'title' of class 'Book' has type 'Text', which is not in the domain model 'Broken'. ...
    FAILED: 1 error, 0 warnings
 
-Without a name, the model files ``besser.toml`` names are checked.
+Without a name, the model files ``besser.toml`` names are checked, and the last line says which. A mistake in
+that file, also in one ``[output.NAME]`` table, is exit status 2, as in ``besser build``: a model could be missing
+from the check.
+
+.. code-block:: console
+
+   $ besser validate | cat
+   OK: 0 errors, 0 warnings; from besser.toml: model.py, shop.py
 
 Warnings do not fail the command. Pass ``--strict`` to exit with status 1 on
 warnings too.

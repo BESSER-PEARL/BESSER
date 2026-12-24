@@ -42,6 +42,7 @@ from besser.cli.config import (
     CONFIG_EXAMPLE,
     CONFIG_FILENAME,
     ConfigError,
+    NoOutputError,
     OutputConfig,
     load_config,
     load_default_model,
@@ -334,15 +335,22 @@ def _project_models() -> list[str]:
     """The model files ``besser.toml`` names, that of a single output included.
 
     Raises:
-        ConfigError: There is no such file, it cannot be read or it names none.
+        ConfigError: There is no such file, it has a mistake (then a model may be missing here) or it names none.
     """
     name_one = "name a model file, or a directory of them"
     if not Path(CONFIG_FILENAME).exists():
         raise ConfigError(f"{name_one}: there is no {CONFIG_FILENAME} here to take it from")
-    named = [load_default_model(CONFIG_FILENAME), *(output.model for output in _outputs())]
-    models = list(dict.fromkeys(model for model in named if model))
+    default = load_default_model(CONFIG_FILENAME)
+    try:
+        outputs = load_config(CONFIG_FILENAME)
+    except NoOutputError:
+        outputs = []
+    models = list(dict.fromkeys(model for model in (default, *(output.model for output in outputs)) if model))
     if not models:
         raise ConfigError(f"{name_one}: {CONFIG_FILENAME} names none")
+    for model in models:
+        if Path(model).is_dir():  # a search would skip the .py files in it
+            raise ConfigError(f"{CONFIG_FILENAME}: the model {model} is a directory: name a model file")
     return models
 
 
@@ -353,11 +361,13 @@ def validate(model_paths: Sequence[str], strict: bool = False, exec_py: bool = F
     With ``ocl``, also check the domain models' OCL constraints and evaluate
     them on the object models. The exit status is the worst file's.
     """
+    taken = ""  # what the report says of the files nobody named
     if not model_paths:
         try:
             model_paths = _project_models()
         except ConfigError as exc:
             return failure("validate", str(exc), data=_nothing_checked())
+        taken = f"; from {CONFIG_FILENAME}: {', '.join(model_paths)}"
     found = find_model_files(model_paths, exec_py=exec_py)
     skipped = list(found.skipped)
     checker, warnings, notes = None, [], []
@@ -432,6 +442,7 @@ def validate(model_paths: Sequence[str], strict: bool = False, exec_py: bool = F
         verdict = f"FAILED: {counts} (--strict)"
     else:
         verdict = f"OK: {counts}"
+    verdict += taken
     skipped_lines = [f"skipped: {entry.path}: {entry.reason}" for entry in skipped]
     return Result(
         command="validate",
@@ -446,7 +457,7 @@ def validate(model_paths: Sequence[str], strict: bool = False, exec_py: bool = F
             "skipped": [{"file": entry.path, "reason": entry.reason} for entry in skipped],
             "diagnostics": [diagnostic for check in checks for diagnostic in check.diagnostics],
         },
-        text="\n".join([*lines, *skipped_lines, verdict]) if lines or skipped_lines else "",
+        text="\n".join([*lines, *skipped_lines, verdict]) if lines or skipped_lines or taken else "",
         shown_in_text=shown_in_text,
         traceback=traceback,
         # A failure needs its report; a success is its verdict, with the warnings printed on their own.

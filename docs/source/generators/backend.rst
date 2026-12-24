@@ -442,7 +442,7 @@ CRUD Operations
      - Get total count of entities
    * - GET
      - ``/{entity}/paginated/``
-     - Paginated list with ``skip``, ``limit``, ``detailed`` params
+     - Paginated list with ``skip``, ``limit``, ``detailed``, ``sort`` and filter params
    * - GET
      - ``/{entity}/search/``
      - Search by attributes (auto-generated filters)
@@ -464,6 +464,42 @@ CRUD Operations
    * - DELETE
      - ``/{entity}/bulk/``
      - Bulk delete by IDs
+
+Lists filter and sort on the server. This request answers the first 25 active members, the newest first::
+
+    GET /member/paginated/?sort=-memberSince&status=ACTIVE&limit=25
+
+* **Filters**, on ``/{entity}/paginated/`` and ``/{entity}/search/``: a text attribute by a part of it, without
+  regard to case, and a number, a boolean, an enumeration (by the name of the literal), a date or a datetime by the
+  exact value. A date or datetime also takes a range, ``memberSince_from`` and ``memberSince_to``, both included; a
+  datetime given as a day alone means its midnight. A record has to match every filter sent. ``total`` in the answer
+  counts the records the filters leave.
+* **Sorting**, on ``/{entity}/paginated/``: ``sort`` takes attribute names separated by commas, with ``-`` before one
+  for descending. Next to the filters, a time, a duration and the key can be sorted by. A name that is not allowed
+  answers ``422`` and lists those that are. The database decides where empty values go, how upper and lower case
+  compare, and whether an enumeration follows the alphabet or the order of its literals (PostgreSQL).
+* Records that are equal otherwise, and lists without ``sort``, are in the order of the **primary key**, so that two
+  pages do not share a record while the data stays the same. ``GET /{entity}/`` has no fixed order.
+* A primary key that is a **stored secret** (``passwordHash``) is no sort name and never decides the order, which would
+  tell how its values compare. The other sort names of the class, all of them, take its place. Records that are equal
+  in all of those have no fixed order, so two pages can share one of them. A class without any other sort name has no
+  fixed order at all, and SQL Server refuses its pages, since it needs an order for them.
+* An attribute named ``skip``, ``limit``, ``detailed`` or ``sort`` is a filter of ``/{entity}/search/`` only. An
+  attribute that is itself named ``memberSince_from`` takes the place of that range filter.
+* A class has ``/{entity}/search/`` when it or a parent has a text, number or boolean attribute that is a filter.
+* The typed client of a generated React app takes the same parameters:
+  ``memberApi.page({ sort: "-memberSince", status: "ACTIVE", limit: 25 })``. It leaves out ``detailed``, which changes
+  the shape of the records.
+
+Limits, refused with ``422`` outside them:
+
+* A page has 1 to 1000 records (``limit``, 100 by default) and starts at ``skip``, 0 or more.
+* A bulk create or delete takes 1000 items at most; send a longer list in parts.
+* A ``float`` attribute or filter takes no infinity or NaN, which JSON cannot hold, and a whole number, also as an id in
+  the address of an endpoint above, has 64 bits at most.
+
+An infinite number is answered with ``400`` instead when a required field is missing too, in a field that takes no
+float, or in the attributes of an association class sent inside a record it links. Nothing is stored then either.
 
 How the model shapes these endpoints:
 
@@ -499,9 +535,9 @@ How the model shapes these endpoints:
 * A **text identifier with a** ``/`` cannot be used in a path: the server reads
   ``a%2Fb`` as two segments and answers 404. Such a record can be found with
   ``GET /{entity}/search/`` and deleted with ``DELETE /{entity}/bulk/``.
-* The **search filters** are the text, number and boolean attributes of the
-  class and its parents, except derived attributes (their stored value is not
-  kept up to date by the generated code) and **stored secrets**.
+* The **filters and sort names** are attributes of the class and its parents,
+  except derived attributes (their stored value is not kept up to date by the
+  generated code) and **stored secrets**.
 * No response carries a **password**: ``main_api.py`` answers through
   ``PasswordFreeJSONResponse``, which drops every key whose name says password,
   at any depth, from every route, including routes you add that return a
@@ -528,7 +564,7 @@ How the model shapes these endpoints:
   back keeps the stored hash. ``API.md`` and ``api_contract.json`` name that
   body (``{"kind": "update", "unchanged": [...]}`` in the contract). Change a
   password through a route of your own that hashes it.
-* The search endpoint does not filter by an attribute whose name marks a
+* No list filters or sorts by an attribute whose name marks a
   stored secret, since a partial match would reveal its value one character at
   a time, but every other endpoint stores it like any other attribute and
   returns it unless its name says password (above). The name of a text attribute is read as camelCase or

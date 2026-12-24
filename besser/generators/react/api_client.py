@@ -51,7 +51,7 @@ def api_name(entity_name: str) -> str:
 
 # Types derived from a class, by role, and the suffix each adds to the class name.
 _DERIVED_TYPES = (("create", "Create"), ("detailed", "Detailed"), ("search", "Search"),
-                  ("link", "Link"), ("link_attributes", "LinkAttributes"))
+                  ("link", "Link"), ("link_attributes", "LinkAttributes"), ("page", "PageQuery"))
 
 
 def type_names(contract: dict) -> dict:

@@ -36,7 +36,7 @@ import ast
 import logging
 import os
 import re
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from jinja2 import Environment
 from besser.utilities.generation_trace import trace_source, traced_environment
@@ -142,6 +142,22 @@ def sent_parameters(method) -> list:
     which its code declares to get the database session."""
     injected = {"database"} if method.implementation_type.name == "CODE" and is_class_level(method.code) else ()
     return [parameter for parameter in method.parameters if parameter.name not in injected]
+
+
+def filter_variables(filters: list, used: Iterable[str]) -> Dict[str, str]:
+    """The argument of a route for each of its ``filters`` (see ``lists`` in ``router.py.j2``), by the name the client
+    uses: the filter's own name unless the route has it in ``used``. An attribute comes before the range of another."""
+    taken, variables = set(used), {}
+    for name, shown, *_ in sorted(filters, key=lambda entry: entry[4] in (">=", "<=")):
+        if name not in taken:
+            variables[shown] = name
+            taken.add(name)
+    for name, shown, *_ in filters:
+        if shown not in variables:
+            variable = f"{name}_filter"
+            variables[shown] = free_name(variable, taken) if variable in taken else variable
+            taken.add(variables[shown])
+    return variables
 
 
 def method_body(code: str) -> str:
@@ -361,7 +377,8 @@ def generate_modular_api(
 
     env = _make_env()
     # A class called Depends or query keeps its name; the templates' own gives way to it.
-    names = TemplateNames(env, generated_names(model))
+    imported = generated_names(model)
+    names = TemplateNames(env, imported)
     # `import *` leaves out a name with a leading underscore.
     env.globals['underscore_classes'] = sorted(name for name in class_names if name.startswith("_"))
     env.globals['underscore_types'] = sorted(
@@ -399,7 +416,8 @@ def generate_modular_api(
     # NEURAL_NETWORK methods get a generated body calling nn_runtime.run_network.
     nn_modules = collect_nn_modules(model)
     type_names = [type_.name for type_ in (*classes, *model.get_enumerations())]
-    env.filters['free_variable'] = lambda name: free_name(name, type_names) if name in type_names else name
+    env.filters['free_variable'] = lambda name: free_name(name, imported) if name in imported else name
+    env.globals['filter_variables'] = lambda filters, used: filter_variables(filters, map(names.resolve, used))
     env.globals['parameter_variables'] = lambda method: parameter_variables(method, type_names)
     env.filters['method_body'] = method_body
     env.filters['sent_parameters'] = sent_parameters

@@ -53,10 +53,22 @@ export interface [[ names.detailed ]] extends [[ names.record ]] {
 {% endfor %}
 }
 {% endif %}
+{% set page = api_routes[entity.name].crud.get("page") %}
+{% if page %}
+
+/** Query of GET [[ page.path ]]: `limit` records from `skip` on, `sort` by attributes separated by commas (`-` before
+    one for descending), and filters: text matches a substring, <name>_from and <name>_to are bounds (both included),
+    any other value exactly. */
+export interface [[ names.page ]] {
+{% for param in page.query if param.name != "detailed" %}
+  [[ param.name ]]?: [[ param.type | ts_type ]];
+{% endfor %}
+}
+{% endif %}
 {% set search = api_routes[entity.name].crud.get("search") %}
 {% if search %}
 
-/** Filters of GET [[ search.path ]]: text matches a substring, any other value exactly. */
+/** Filters of GET [[ search.path ]]: text matches a substring, <name>_from and <name>_to are bounds (both included), any other value exactly. */
 export interface [[ names.search ]] {
 {% for param in search.query %}
   [[ param.name ]]?: [[ param.type | ts_type ]];

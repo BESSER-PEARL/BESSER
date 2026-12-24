@@ -68,7 +68,7 @@ def is_secret_attribute(attribute: Property) -> bool:
     ``passcode``, ``secret`` or ``salt`` (``passwordHash``, ``clientSecret``), or
     ``token`` alone or after ``access``, ``refresh``, ``auth``, ``api``, ``reset``
     or ``session``. Any other last word (``passwordHint``, ``tokenCount``) and an
-    ``is`` / ``has`` prefix make ordinary data. Only the search filter depends
+    ``is`` / ``has`` prefix make ordinary data. Only the filters and the order of lists depend
     on this: the attribute is stored and validated like any other, and returned unless
     :func:`is_password_field` holds for it.
     """

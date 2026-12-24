@@ -44,9 +44,8 @@ def test_library_model_emits_tables_and_mn_junction(library_book_author_model, t
     assert 'REFERENCES public."author"("id") ON DELETE CASCADE' in sql
     assert "PRIMARY KEY (" in sql
 
-    # No user-root in the fixture, so no auth integration and no RLS.
+    # No user-root in the fixture, so no auth integration.
     assert "handle_new_user" not in sql
-    assert "ENABLE ROW LEVEL SECURITY" not in sql
 
 
 # ---------------------------------------------------------------------------

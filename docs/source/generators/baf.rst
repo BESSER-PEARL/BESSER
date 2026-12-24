@@ -57,7 +57,8 @@ The generated files land in the ``<<current_directory>>/output`` folder:
 
 - ``<AgentName>.py``: the agent script, named after the agent model — not ``agent.py``.
 - ``config.yaml``: the agent's configuration file.
-- ``readme.txt``: how to run the generated agent.
+- ``readme.txt``: how to install and start the generated agent. The install command names only the parts of BAF the
+  agent needs, and the PyArrow release that its chat page works with.
 - ``tools.py``: the agent's tool function definitions — only when the model declares tools.
 - ``skills/``: one Markdown file per skill, named after it — only when the model declares skills.
   A skill name that is not a valid identifier (``/``, ``..``) has those characters replaced by
@@ -80,6 +81,36 @@ element concerned when:
 - an action refers to an LLM that is not registered on the agent;
 - the generated ``<AgentName>.py`` does not parse, for example because of a syntax error in a custom code action. The
   message gives the line.
+
+The first start
+---------------
+
+The chat page opens without a question in the terminal. Streamlit, which shows it, asks for an email address the first
+time it runs on a computer; the agent sets ``STREAMLIT_SERVER_SHOW_EMAIL_PROMPT`` to ``false`` unless the variable is
+already set.
+
+An agent that calls an LLM needs the API key of its provider in ``config.yaml``, for example ``api_key`` under ``nlp``,
+``openai``. When a message needs the LLM and the key is missing or refused, the agent says so in the chat, once per
+message, next to its own replies and fallbacks:
+
+    The OpenAI API key is missing: set api_key under openai in config.yaml and restart the agent.
+
+When ``config.yaml`` has no value for the key, ``ANTHROPIC_API_KEY`` is used for Anthropic, and ``OPENAI_API_KEY`` for
+OpenAI and the other providers that BAF reaches with OpenAI's client: DeepSeek, Google, Groq, Meta, Mistral, OpenRouter,
+Qwen, Together and xAI. ``REPLICATE_API_TOKEN`` is always used first. When a key from a variable or from the parameters
+of the LLM is refused, the sentence says so.
+
+An Anthropic agent whose ``api_key`` is empty, and not ``YOUR-API-KEY``, also uses the other logins that Anthropic's
+client finds, such as ``ANTHROPIC_AUTH_TOKEN`` or a login profile on disk (``ANTHROPIC_CONFIG_DIR``). Everybody who can
+open the chat then uses the login of the person who starts the agent. When Anthropic refuses the login, or the client
+cannot read or renew it, the chat says that the login does not work. A profile whose configuration file is missing or
+broken counts as no login: the chat says that the key is missing, and the log has a warning when ``ANTHROPIC_PROFILE``
+or ``ANTHROPIC_CONFIG_DIR`` selects the profile.
+
+The provider's own error, which can repeat a part of the key, is left out of the chat and the log. This covers replies,
+intents, reasoning states, database questions and RAGs. It does not cover speech, and it cannot tell that Hugging Face
+refused a key, because BAF does not pass that answer on. An agent on a model of this computer (Ollama, Hugging Face
+without the API) needs no key.
 
 Intent classifier
 -----------------

@@ -1,0 +1,94 @@
+##############################
+# API KEYS
+##############################
+# Where config.yaml has each key, and the environment variable that is used when it has no value there.
+for _place, _variable in {{ api_key_places | python_repr }}.items():
+    _value = agent.config.get(_place)
+    _key = str(_value or '').strip()  # with a space, the provider's client shows the key in an error
+{% if 'ANTHROPIC_API_KEY' in api_key_places.values() %}
+    if _variable == 'ANTHROPIC_API_KEY' and not _key:  # its client knows other logins too, but only without a key
+        try:
+            from anthropic import Anthropic as _Anthropic
+            with _Anthropic() as _client:
+                if _client.api_key or _client.auth_token or getattr(_client, 'credentials', None):
+                    agent.config[_place] = None
+                    continue
+        except Exception as _error:  # its text is left out, like that of every error about a key
+            logging.getLogger(__name__).warning("Anthropic's client cannot use its login: %s", type(_error).__name__)
+{% endif %}
+    if os.environ.get(_variable) and (_value is None or _variable == 'REPLICATE_API_TOKEN'):  # BAF takes this one first
+        agent.config[_place] = None
+    else:
+        agent.config[_place] = _key or 'YOUR-API-KEY'  # without any, the agent would stop before it can say so
+
+
+class _KeyProblem(Exception):
+    """An API key is missing or refused. The provider's own message is left out: it repeats a part of the key."""
+
+
+def _tell_key_problems(service, provider, section, field):
+    """Make ``service``, an LLM or a RAG, say in the chat when the API key of ``provider`` is missing or refused.
+    ``section`` and ``field`` are its place in config.yaml. Any other error stays as it is."""
+    # The states and intents are variables of this file, and one may have the name of a builtin: 'next' or 'list'.
+    from builtins import Exception, getattr, hasattr, isinstance, list, next, setattr, str
+    from functools import wraps
+    from threading import current_thread
+
+    own = {**(getattr(service, 'parameters', None) or {})}  # a copy: BAF takes the key and the server out of them
+
+    def telling(method):
+        @wraps(method)
+        def call(*args, **kwargs):
+            try:
+                return method(*args, **kwargs)
+            except _KeyProblem:
+                raise
+            except Exception as error:
+                key = own.get('api_key') or agent.config.get(f'nlp.{section}.{field}')
+                missing = str(key).startswith('YOUR-')
+                status = getattr(error, 'status_code', getattr(error, 'status', None))
+                text = f'{error} {error.__cause__}'.lower()
+                # Without a key, Anthropic's client uses another login, and Anthropic refuses that one in other words.
+                login = not key and getattr(getattr(service, 'client', None), 'api_key', '') is None
+                words = 'oauth' in text or 'credential' in text if login else 'api key' in text
+                # A key that cannot be sent, for a space at its end, is told as a bad 'header value', with the key.
+                refused = status == 401 or status in (400, 403) and words or 'header value' in text
+                # The Replicate client that BAF installs raises an error without a status.
+                refused = refused or 'valid authentication token' in text
+                # A key with a line break or a character that is not ASCII is not sent.
+                refused = refused or status is None and ('header contains' in text or "'ascii' codec" in text)
+                if login and status in (None, 400, 403, 404) and 'reach token endpoint' not in text:  # no connection
+                    from anthropic import AnthropicError, APIError
+                    # An error of the client itself: it cannot read, renew or exchange the login.
+                    refused = refused or isinstance(error, AnthropicError) and not isinstance(error, APIError)
+                # With a server of its own, only the answer tells that something is wrong with the key.
+                if not refused and (own.get('base_url') or not missing):
+                    raise
+            # From here on the provider's error is gone, so no log shows it.
+            problem = f'The {provider} API key is missing: set' if missing else f'{provider} refused the API key: correct'
+            place = (f'{field} in the parameters of {service.name}' if own.get('api_key') else
+                     f'{field} under {section} in config.yaml' if key else 'it in the environment variables')
+            if login:  # Anthropic may not have been asked
+                problem = f'The {provider} login does not work: correct'
+                place = 'ANTHROPIC_AUTH_TOKEN or the login profile'
+            notice = f'{problem} {place} and restart the agent.'
+            # BAF does not always pass the session, but handles the messages of each one in a thread of its own.
+            session = next((known for known in list(agent._sessions.values())
+                            if known is kwargs.get('session') or known._event_thread is current_thread()), None)
+            told = False
+            if session is not None:  # it is told once per message
+                told = getattr(session, '_told_key_problem', None) == (session.event, notice)
+                session._told_key_problem = (session.event, notice)
+            if method.__name__ == 'predict_with_tools':
+                # A reasoning state would show an error as it is: it gets the sentence as the answer, or, when the
+                # chat has it already, no answer, and sends its own fallback message.
+                from baf.nlp.llm.llm import LLMResponse
+                return LLMResponse(text=None if told else notice)
+            if session is not None and not told:
+                session.reply(notice)
+            raise _KeyProblem(notice)
+        return call
+
+    for name in ('predict', 'chat', 'predict_with_tools', 'intent_classification', 'run', 'load_pdfs'):
+        if hasattr(service, name):
+            setattr(service, name, telling(getattr(service, name)))

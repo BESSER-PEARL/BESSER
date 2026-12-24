@@ -6,7 +6,9 @@ from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.pk_types import pk_python_types
-from besser.generators.python_names import attribute_type_names, python_safe_model
+from besser.generators.python_names import (
+    attribute_type_names, python_safe_model, with_own_members_in_links,
+)
 from besser.generators.structural_utils import (
     ascii_identifier,
     get_deferred_fk_associations,
@@ -92,7 +94,7 @@ class PydanticGenerator(GeneratorInterface):
         """
         require_valid_identifiers(self.model)
         model = self.model
-        self.model, model_names = python_safe_model(model)
+        self.model, model_names = python_safe_model(with_own_members_in_links(model) if self.backend else model)
         if not self.backend:  # the schemas of a backend carry the links as ids and <AssocClass>LinkCreate
             self.model = with_association_class_links(self.model, keep_direct=True)
         try:

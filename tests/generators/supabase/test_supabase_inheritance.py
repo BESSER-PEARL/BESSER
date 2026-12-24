@@ -81,7 +81,7 @@ def test_every_record_of_a_user_has_its_owner_and_policies(user_key, tmp_path):
     four = ["delete", "insert", "select", "update"]
     assert {table: columns.get("rls") for table, columns in tables.items() if table != "country"} == dict.fromkeys(
         ("user", "admin", "person", "employee", "manager", "document", "invoice", "city", "tag", "tagged"), four)
-    assert "rls" not in tables["country"]
+    assert tables["country"]["rls"] == []  # no policy of an owner
     assert all(f'REFERENCES public."user"("{user_key}")' in columns["user_id"]
                for table, columns in tables.items() if table not in ("user", "country"))
 
@@ -121,8 +121,8 @@ def test_the_key_is_the_own_identifier_or_the_inherited_one(tmp_path):
     tables = _tables(model, tmp_path)
 
     key = "UUID PRIMARY KEY DEFAULT gen_random_uuid()"
-    assert tables["machine"] == {"code": key}
-    assert tables["vehicle"] == {"code": "UUID NOT NULL UNIQUE DEFAULT gen_random_uuid()", "plate": key}
+    assert tables["machine"] == {"code": key, "rls": []}
+    assert tables["vehicle"] == {"code": "UUID NOT NULL UNIQUE DEFAULT gen_random_uuid()", "plate": key, "rls": []}
     assert 'REFERENCES public."machine"("code")' in tables["trip"]["machine_id"]
 
 

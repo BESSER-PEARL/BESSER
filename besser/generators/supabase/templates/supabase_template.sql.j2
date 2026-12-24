@@ -1,3 +1,20 @@
+{# Stops before "table" (an SQL expression) becomes readable, when its rows belong to users or somebody closed it. ::name cuts
+   a long name as PostgreSQL does. Two policy names can then be the same: qual tells an "_own" policy from the shared one. #}
+{% macro stop_before_sharing(table) %}
+    IF EXISTS (SELECT 1 FROM pg_policies
+               WHERE schemaname = 'public' AND tablename = {{ table }}::name AND qual IS DISTINCT FROM 'true'
+                 AND policyname IN (({{ table }} || '_select_own')::name, ({{ table }} || '_insert_own')::name,
+                                    ({{ table }} || '_update_own')::name, ({{ table }} || '_delete_own')::name)) THEN
+        RAISE EXCEPTION 'The rows of table "%" belong to users in this database, but not in this file, which would let every signed-in user read them. Link the class to the user class or set user_root. To share the table instead, see "From per-user to shared" in the documentation of the Supabase generator.', {{ table }};
+    END IF;
+    IF current_setting('besser.shared_tables_checked', true) IS DISTINCT FROM 'yes'
+       AND EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = {{ table }}::name AND rowsecurity)
+       AND NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = {{ table }}::name
+                         AND policyname = ({{ table }} || '_select_shared')::name) THEN
+        RAISE EXCEPTION 'Table "%" is closed in this database: row level security is on and there is no policy "%_select_shared". This file would let every signed-in user read it. Decide with one statement and run the file again. To share the table: CREATE POLICY % ON public.% FOR SELECT TO authenticated USING (true); To leave it as it is: the same with USING (false);',
+            {{ table }}, {{ table }}, quote_ident({{ table }} || '_select_shared'), quote_ident({{ table }});
+    END IF;
+{%- endmacro %}
 -- =============================================================================
 -- BESSER Supabase Generator
 -- Model: {{ model.name }}
@@ -20,7 +37,35 @@
 -- Note: pgcrypto (for gen_random_uuid()) is pre-enabled on every Supabase
 -- project. If targeting a non-Supabase Postgres, uncomment the line below:
 -- CREATE EXTENSION IF NOT EXISTS pgcrypto;
+{% if no_user_class %}
+-- =============================================================================
+-- {{ no_user_class }}
+-- =============================================================================
+{% endif %}
 
+{% if shared_tables %}
+-- =============================================================================
+-- Check before the first change: no shared table below is private or closed in this database
+-- =============================================================================
+SET besser.shared_tables_checked = 'no';
+{# Table names are lower case, so none can contain $SHARED$. #}
+DO $SHARED$
+DECLARE
+    shared TEXT;
+BEGIN
+    FOREACH shared IN ARRAY ARRAY[
+{% for t in shared_tables %}
+{% trace t.element, "row_level_security" %}
+        '{{ t.literal }}'{{ "," if not loop.last else "" }}
+{% endtrace %}
+{% endfor %}
+    ] LOOP
+{{ stop_before_sharing("shared") | indent(4, true) }}
+    END LOOP;
+    SET besser.shared_tables_checked = 'yes';
+END $SHARED$;
+
+{% endif %}
 {% if enums %}
 -- =============================================================================
 -- Enumerations
@@ -114,6 +159,13 @@ TO authenticated;
 -- Row Level Security
 -- =============================================================================
 {% if user_root %}
+-- these tables have an owner: remove the read policy of an earlier file in which they were shared
+{% for t in tables if t.is_per_user or t.is_user_root %}
+{% trace t.element, "row_level_security" %}
+DROP POLICY IF EXISTS "{{ t.name }}_select_shared" ON public."{{ t.name }}";
+{% endtrace %}
+{% endfor %}
+
 {% trace user_root, "row_level_security" %}
 ALTER TABLE public."{{ user_root_tbl }}" ENABLE ROW LEVEL SECURITY;
 
@@ -172,6 +224,30 @@ CREATE POLICY "{{ t.name }}_delete_own" ON public."{{ t.name }}"
     AS PERMISSIVE FOR DELETE
     TO authenticated
     USING ((SELECT auth.uid()) = "user_id");
+
+{% endtrace %}
+{% endfor %}
+{% for t in shared_tables %}
+{% trace t.element, "row_level_security" %}
+-- shared table: signed-in users can read; nobody can write through the API. Add a policy to allow it.
+DO $SHARED$ BEGIN
+{# Again: a client that goes on after an error comes here. A new table is closed as well when the project turns row level
+   security on by itself, which is why the second check only counts when the one at the start did not pass. #}
+{{ stop_before_sharing("'" ~ t.literal ~ "'") }}
+    -- a read policy that was narrowed by hand stays as it is
+    IF NOT EXISTS (SELECT 1 FROM pg_policies
+                   WHERE schemaname = 'public' AND tablename = '{{ t.literal }}'::name
+                     AND policyname = '{{ t.literal }}_select_shared'::name
+                     AND (qual IS DISTINCT FROM 'true' OR NOT roles && '{authenticated,public}')) THEN
+        DROP POLICY IF EXISTS "{{ t.name }}_select_shared" ON public."{{ t.name }}";
+        CREATE POLICY "{{ t.name }}_select_shared" ON public."{{ t.name }}"
+            AS PERMISSIVE FOR SELECT
+            TO authenticated
+            USING (true);
+    END IF;
+END $SHARED$;
+
+ALTER TABLE public."{{ t.name }}" ENABLE ROW LEVEL SECURITY;
 
 {% endtrace %}
 {% endfor %}

@@ -20,7 +20,7 @@ def sanitize_text(text):
     """
     if not isinstance(text, str):
         return text
-    # Normalize unicode representations
-    text = unicodedata.normalize("NFKD", text)
+    # One spelling for each accented letter, so equal texts compare equal; NFKC and NFKD would rewrite "m²" and "…"
+    text = unicodedata.normalize("NFC", text)
     # Strip control characters but keep Unicode letters and symbols
     return re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', '', text)

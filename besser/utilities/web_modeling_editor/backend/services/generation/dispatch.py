@@ -13,9 +13,13 @@ which maps the config to the generator's options. Every path returns a
 traces the generators recorded, and the diagrams it was generated from. Bad input
 raises ``ValidationError`` / ``ConversionError`` / ``GeneratorInputError`` (HTTP
 400, see ``routers/error_handler.py``).
+
+Class and GUI diagrams are converted and generators run on worker threads, off the
+event loop, for at most ``MAX_CONCURRENT_GENERATIONS`` requests at once; the others wait.
 """
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -23,6 +27,7 @@ import re
 import shutil
 import tempfile
 import uuid
+import weakref
 from typing import Any, Mapping, Optional, Tuple
 
 from fastapi import HTTPException
@@ -118,6 +123,30 @@ logger = logging.getLogger(__name__)
 # HTTP status of "read-aloud audio could not be generated" (see ``_run_web_app_generator``).
 READ_ALOUD_AUDIO_STATUS = 409
 
+# Generations running at once in this process; a request beyond them waits, it is not refused.
+MAX_CONCURRENT_GENERATIONS = 4
+
+# One semaphore per event loop (the server has one): an asyncio.Semaphore cannot be shared by two.
+_generation_slots: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+
+def _in_generation_slot(generate):
+    """Run the coroutine function ``generate`` in one of the ``MAX_CONCURRENT_GENERATIONS`` slots.
+
+    A function that has a slot must not call another one that takes a slot: with every slot taken
+    both would wait forever.
+    """
+    @functools.wraps(generate)
+    async def with_slot(*args, **kwargs) -> Generation:
+        loop = asyncio.get_running_loop()
+        slots = _generation_slots.get(loop)
+        if slots is None:
+            slots = _generation_slots[loop] = asyncio.Semaphore(MAX_CONCURRENT_GENERATIONS)
+        async with slots:
+            return await generate(*args, **kwargs)
+    return with_slot
+
+
 async def generate_from_project(input_data: ProjectInput) -> Generation:
     """Generate from a project: generators that need several diagrams (Web App,
     Docker Compose, the backend) or a non-class diagram, else the active diagram."""
@@ -197,6 +226,7 @@ async def generate_from_project(input_data: ProjectInput) -> Generation:
     return await generate_from_diagram(diagram_input)
 
 
+@_in_generation_slot
 async def generate_from_diagram(input_data: DiagramInput) -> Generation:
     """Generate from one diagram with the generator ``input_data.generator`` names."""
     with tempfile.TemporaryDirectory(prefix=f"{TEMP_DIR_PREFIX}{uuid.uuid4().hex}_") as temp_dir:
@@ -266,6 +296,7 @@ async def generate_from_diagram(input_data: DiagramInput) -> Generation:
         )
 
 
+@_in_generation_slot
 async def _handle_backend_project_generation(input_data: ProjectInput, config: dict) -> Generation:
     """Generate the FastAPI backend from the project's active ClassDiagram, with
     NN-implemented methods linked to the project's NNDiagrams."""
@@ -274,7 +305,7 @@ async def _handle_backend_project_generation(input_data: ProjectInput, config: d
         raise ValidationError("ClassDiagram is required for Backend generator")
 
     with tempfile.TemporaryDirectory(prefix=f"{TEMP_DIR_PREFIX}{uuid.uuid4().hex}_") as temp_dir:
-        buml_model = process_class_diagram(class_diagram.model_dump())
+        buml_model = await asyncio.to_thread(lambda: process_class_diagram(class_diagram.model_dump()))
         networks = _link_networks(buml_model, input_data)
         output = await _generate_backend(buml_model, config, temp_dir)
         return Generation(output, (DiagramRead.of(class_diagram.id, class_diagram.title, buml_model), *networks))
@@ -291,6 +322,7 @@ def _link_networks(domain_model, input_data: ProjectInput) -> Tuple[DiagramRead,
                  for key, network in networks.items() if key in by_id)
 
 
+@_in_generation_slot
 async def _handle_web_app_project_generation(input_data: ProjectInput, generator_info, config: dict) -> Generation:
     """Handle Web App generation from a complete project with both ClassDiagram and GUINoCodeDiagram.
     Optionally includes AgentDiagram if agent components are present in the GUI."""
@@ -334,9 +366,10 @@ async def _handle_web_app_project_generation(input_data: ProjectInput, generator
         for slug, gui_json in version_specs:
             # Re-derive the class BUML per version so the generator can't leak
             # mutations from one version into the next.
-            buml_model = process_class_diagram(class_diagram.model_dump())
+            buml_model = await asyncio.to_thread(lambda: process_class_diagram(class_diagram.model_dump()))
             networks = _link_networks(buml_model, input_data)
-            gui_model = process_gui_diagram(gui_json, class_diagram.model, buml_model)
+            # Off the event loop too: a GUI with many pages takes seconds.
+            gui_model = await asyncio.to_thread(process_gui_diagram, gui_json, class_diagram.model, buml_model)
             for read in (DiagramRead.of(class_diagram.id, class_diagram.title, buml_model),
                          DiagramRead.of(gui_diagram.id, gui_diagram.title, gui_model), *networks):
                 reads[read.diagram_id or f"#{len(reads)}"] = read
@@ -399,6 +432,7 @@ async def _handle_web_app_project_generation(input_data: ProjectInput, generator
         return Generation(output, tuple(reads.values()))
 
 
+@_in_generation_slot
 async def _handle_deployment_project_generation(
     input_data: ProjectInput, generator_info, generator_type: str
 ) -> Generation:
@@ -489,7 +523,7 @@ async def _handle_class_diagram_generation(
 ) -> Generation:
     """Handle class diagram based generation."""
     # Process the class diagram JSON data
-    buml_model = process_class_diagram(json_data)
+    buml_model = await asyncio.to_thread(process_class_diagram, json_data)
     logger.info("Generator type %s", generator_type)
     read = _read_of(json_data, buml_model)
 
@@ -517,7 +551,7 @@ async def _handle_object_diagram_generation(
     if not reference_payload:
         raise ValidationError("Object diagram generation requires reference class diagram data.")
 
-    domain_model = process_class_diagram(reference_payload)
+    domain_model = await asyncio.to_thread(process_class_diagram, reference_payload)
     object_model = process_object_diagram(json_data, domain_model)
 
     generator_instance = await _run_generator(generator_type, {"object": object_model}, temp_dir)

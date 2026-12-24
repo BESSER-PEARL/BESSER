@@ -28,6 +28,10 @@
     payload's `target` can also be a key of the other end. #}
 {%- macro target_type(x) -%}{% set type = pk_types.get(x[1], 'int') %}{% if type in ('date', 'datetime', 'time', 'timedelta') and type != pk_types.get(x[0], 'int') %}, {{ type }}{% endif %}{%- endmacro -%}
 {#- `name`, a link attribute in the code, as the client names it #}
+{#- An update may leave out what a new record may (get_deferred_ends), as long as the record still misses it #}
+{% macro unless_still_missing(x, existing) -%}
+{% if not x[8] %} and len({{ existing }}) >= {{ x[5] }}{% endif %}
+{%- endmacro %}
 {% macro link_attr_shown(assoc_class_name) %}{% set shown = {} %}{% for attribute in assoc_classes[assoc_class_name].attributes if (attribute.name | model_name) != attribute.name %}{% do shown.update({attribute.name: attribute.name | model_name}) %}{% endfor %}{% if shown %}{{ shown }}.get(name, name){% else %}name{% endif %}{% endmacro %}
 {% macro link_attr_names(assoc_class_name, include_ids=true) %}({% for attribute in assoc_classes[assoc_class_name].attributes|sort(attribute='name') if include_ids or not attribute.is_id %}'{{ attribute.name }}', {% endfor %}){% endmacro %}
 {#- `values`, a dict of link attributes by model name, keyed by the names the record maps them under (see the orm filter) #}
@@ -164,15 +168,15 @@ Limit = Annotated[int, Query(ge=1, le=1000)]
         {% endif %}
         {% if association.name in assoc_by_association %}
             {# The association is materialized by an association class, not by a foreign key or a secondary table #}
-            {% do ns.assoc_links.append((class1_name, class2_name, name_end1, name_end2, assoc_by_association[association.name], lns.end2 | least_on_save, lns.end2.multiplicity.max, lns.end1.multiplicity.min)) %}
+            {% do ns.assoc_links.append((class1_name, class2_name, name_end1, name_end2, assoc_by_association[association.name], lns.end2.multiplicity.min, lns.end2.multiplicity.max, lns.end1.multiplicity.min, lns.end2 is demanded)) %}
             {% if class1_name == class2_name and lns.end1.is_navigable %}
-            {% do ns.assoc_links.append((class1_name, class2_name, name_end2, name_end1, assoc_by_association[association.name], lns.end1 | least_on_save, lns.end1.multiplicity.max, lns.end2.multiplicity.min)) %}
+            {% do ns.assoc_links.append((class1_name, class2_name, name_end2, name_end1, assoc_by_association[association.name], lns.end1.multiplicity.min, lns.end1.multiplicity.max, lns.end2.multiplicity.min, lns.end1 is demanded)) %}
             {% endif %}
         {% elif lns.end1.multiplicity.max > 1 and lns.end2.multiplicity.max > 1 %}
-            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end1, name_end2, association.name | table_variable, lns.end2 | least_on_save, lns.end2.multiplicity.max, lns.end1.multiplicity.min)) %}
+            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end1, name_end2, association.name | table_variable, lns.end2.multiplicity.min, lns.end2.multiplicity.max, lns.end1.multiplicity.min, lns.end2 is demanded)) %}
             {# A class linked to itself holds both ends of the association #}
             {% if class1_name == class2_name and lns.end1.is_navigable %}
-            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end2, name_end1, association.name | table_variable, lns.end1 | least_on_save, lns.end1.multiplicity.max, lns.end2.multiplicity.min)) %}
+            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end2, name_end1, association.name | table_variable, lns.end1.multiplicity.min, lns.end1.multiplicity.max, lns.end2.multiplicity.min, lns.end1 is demanded)) %}
             {% endif %}
         {% elif lns.end1.multiplicity.max == 1 and lns.end2.multiplicity.max > 1 %}
             {# 1:N relationship - Library has many Books. The last field: a class linked to itself #}
@@ -225,14 +229,14 @@ Limit = Annotated[int, Query(ge=1, le=1000)]
         {% endif %}
         {% if association.name in assoc_by_association %}
             {# The inherited association is materialized by an association class #}
-            {% do ns.assoc_links.append((class1_name, class2_name, name_end1, name_end2, assoc_by_association[association.name], plns.end2 | least_on_save, plns.end2.multiplicity.max, plns.end1.multiplicity.min)) %}
+            {% do ns.assoc_links.append((class1_name, class2_name, name_end1, name_end2, assoc_by_association[association.name], plns.end2.multiplicity.min, plns.end2.multiplicity.max, plns.end1.multiplicity.min, plns.end2 is demanded)) %}
             {% if class1_name == class2_name and plns.end1.is_navigable %}
-            {% do ns.assoc_links.append((class1_name, class2_name, name_end2, name_end1, assoc_by_association[association.name], plns.end1 | least_on_save, plns.end1.multiplicity.max, plns.end2.multiplicity.min)) %}
+            {% do ns.assoc_links.append((class1_name, class2_name, name_end2, name_end1, assoc_by_association[association.name], plns.end1.multiplicity.min, plns.end1.multiplicity.max, plns.end2.multiplicity.min, plns.end1 is demanded)) %}
             {% endif %}
         {% elif plns.end1.multiplicity.max > 1 and plns.end2.multiplicity.max > 1 %}
-            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end1, name_end2, association.name | table_variable, plns.end2 | least_on_save, plns.end2.multiplicity.max, plns.end1.multiplicity.min)) %}
+            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end1, name_end2, association.name | table_variable, plns.end2.multiplicity.min, plns.end2.multiplicity.max, plns.end1.multiplicity.min, plns.end2 is demanded)) %}
             {% if class1_name == class2_name and plns.end1.is_navigable %}
-            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end2, name_end1, association.name | table_variable, plns.end1 | least_on_save, plns.end1.multiplicity.max, plns.end2.multiplicity.min)) %}
+            {% do ns.end_name_multiple.append((class1_name, class2_name, name_end2, name_end1, association.name | table_variable, plns.end1.multiplicity.min, plns.end1.multiplicity.max, plns.end2.multiplicity.min, plns.end1 is demanded)) %}
             {% endif %}
         {% elif plns.end1.multiplicity.max == 1 and plns.end2.multiplicity.max > 1 %}
             {# 1:N inherited relationship #}
@@ -723,8 +727,8 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     {% endfor %}
     {% if ns.end_name_multiple %}
     {% for x in ns.end_name_multiple %}
-    {# x[5] = how many the request must name, x[3] = relationship name #}
-    {% if x[5] > 0 %}
+    {# x[5] = min multiplicity, x[3] = relationship name, x[8] = whether a new record must name it #}
+    {% if x[8] %}
     if not {{ class.name | lower}}_data.{{x[3]}} or len({{ class.name | lower}}_data.{{x[3]}}) < {{x[5]}}:
         raise HTTPException(status_code=400, detail="At least {{x[5]}} {{x[1]}}(s) required")
     {% endif %}
@@ -748,7 +752,7 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     {% for x in ns.assoc_links %}
     {{x[3]}}_payload = getattr({{ class.name | lower}}_data, '{{x[3]}}', None)
     {% if x[6] > 1 %}
-    {% if x[5] > 0 %}
+    {% if x[8] %}
     if not {{x[3]}}_payload or len({{x[3]}}_payload) < {{x[5]}}:
         raise HTTPException(status_code=400, detail="At least {{x[5]}} {{x[1]}}(s) required")
     {% endif %}
@@ -1012,11 +1016,11 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
        this preflight before adding any item so refusal cannot partially write. #}
     {% set bulk_relations = namespace(required=false, fields=[]) %}
     {% for x in ns.end_name_multiple %}
-        {% if x[5] > 0 %}{% set bulk_relations.required = true %}{% endif %}
+        {% if x[8] %}{% set bulk_relations.required = true %}{% endif %}
         {% do bulk_relations.fields.append(x[3]) %}
     {% endfor %}
     {% for x in ns.assoc_links %}
-        {% if x[6] > 1 and x[5] > 0 %}{% set bulk_relations.required = true %}{% endif %}
+        {% if x[6] > 1 and x[8] %}{% set bulk_relations.required = true %}{% endif %}
         {% do bulk_relations.fields.append(x[3]) %}
     {% endfor %}
     {% for x in ns.one_to_many %}
@@ -1360,12 +1364,12 @@ async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lo
     {% for x in ns.assoc_links %}
     {{x[3]}}_payload = getattr({{ class.name | lower }}_data, '{{x[3]}}', None)
     if {{x[3]}}_payload is not None:
-        {% if x[6] > 1 and x[5] > 0 %}
-        if len({{x[3]}}_payload) < {{x[5]}}:
-            raise HTTPException(status_code=400, detail="At least {{x[5]}} {{x[1]}}(s) required")
-        {% endif %}
         existing_{{x[3]}}_links = {getattr(link_row, '{{x[3]}}_id'): link_row for link_row in database.query({{x[4]}}).filter(
             {{x[4]}}.{{x[2]}}_id == db_{{ class.name | lower }}.{{ link_keys[x[3]] }}).all()}
+        {% if x[6] > 1 and x[5] > 0 %}
+        if len({{x[3]}}_payload) < {{x[5]}}{{ unless_still_missing(x, 'existing_' ~ x[3] ~ '_links') }}:
+            raise HTTPException(status_code=400, detail="At least {{x[5]}} {{x[1]}}(s) required")
+        {% endif %}
         incoming_{{x[3]}}_links = {}
         for link in {% if x[6] > 1 %}{{x[3]}}_payload{% else %}[{{x[3]}}_payload]{% endif %}:
             {{x[3]}}_target = link_target(link{{ target_type(x) }})
@@ -1405,12 +1409,12 @@ async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lo
     {% for x in ns.end_name_multiple %}
     {# An omitted list leaves the links untouched; a sent list is reconciled #}
     if {{ class.name | lower }}_data.{{x[3]}} is not None:
-        {% if x[5] > 0 %}
-        if len({{ class.name | lower }}_data.{{x[3]}}) < {{x[5]}}:
-            raise HTTPException(status_code=400, detail="At least {{x[5]}} {{x[1]}}(s) required")
-        {% endif %}
         existing_{{ mn_var[x[3]] }}_ids = [assoc._mapping["{{x[3]}}"] for assoc in database.execute(
             {{x[4]}}.select().where({{x[4]}}.c["{{x[2]}}"] == db_{{ class.name | lower }}.{{ link_keys[x[3]] }}))]
+        {% if x[5] > 0 %}
+        if len({{ class.name | lower }}_data.{{x[3]}}) < {{x[5]}}{{ unless_still_missing(x, 'existing_' ~ mn_var[x[3]] ~ '_ids') }}:
+            raise HTTPException(status_code=400, detail="At least {{x[5]}} {{x[1]}}(s) required")
+        {% endif %}
 
         {{ mn_var[x[3]] }}s_to_remove = set(existing_{{ mn_var[x[3]] }}_ids) - set({{ class.name | lower }}_data.{{x[3]}})
         for {{ mn_var[x[3]] }}_id in {{ mn_var[x[3]] }}s_to_remove:

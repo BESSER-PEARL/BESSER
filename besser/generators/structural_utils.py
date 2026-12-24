@@ -226,18 +226,10 @@ def display_attribute(attributes: List[Property]) -> Optional[Property]:
     )
 
 
-def create_schema_demands_end(end: Property, fkeys: Dict[str, List[str]],
-                              link_associations: Collection[str] = ()) -> bool:
-    """Whether the backend refuses a new record that leaves out ``end``, unless a circle defers it
-    (see ``get_deferred_ends``). Takes what ``create_schema_accepts_end`` takes.
-
-    The foreign key of a mandatory end is demanded whatever way the association can be navigated (see
-    ``python_names.with_required_ends_navigable``). The many side of a 1:N is not: its records hold the key.
-    """
-    if end.multiplicity.min < 1:
-        return False
+def _is_demanded(end: Property, fkeys: Dict[str, List[str]], link_associations: Collection[str]) -> bool:
+    """Whether the backend refuses a new record that leaves out ``end``, unless a circle defers it."""
     association, near = end.owner, end.opposite_end()
-    if near is None:
+    if near is None or end.multiplicity.min < 1:
         return False
     if association.name in link_associations:
         return end.multiplicity.max > 1
@@ -248,19 +240,43 @@ def create_schema_demands_end(end: Property, fkeys: Dict[str, List[str]],
     return fkeys.get(association.name) == [near.type.name, end.name]
 
 
+def get_demanded_ends(model: DomainModel) -> frozenset:
+    """The ends (as ``end_key``) the backend refuses a new record without: the mandatory ones, except
+
+    - those of ``get_deferred_ends``, which break a circle of classes that need each other;
+    - the many side of a 1:N, whose records hold the key, so that they are created after this one;
+    - a to-one end through an association class: the link is a record of its own, made from either side.
+
+    A foreign key is demanded whatever way the association can be navigated (see
+    ``python_names.with_required_ends_navigable``).
+    """
+    fkeys, link_classes = get_foreign_keys(model), _link_classes(model)
+    return frozenset(
+        end_key(end) for association in model.associations for end in association.ends
+        if _is_demanded(end, fkeys, link_classes)
+    ) - get_deferred_ends(model)
+
+
+def _is_offered(end: Property, fkeys: Dict[str, List[str]], link_classes: Dict[str, AssociationClass]) -> bool:
+    """Whether the forms of the class that navigates to ``end`` can set it. One record through an association
+    class with a value of its own to fill in is chosen in the form of that class: a select has no place for it."""
+    if not (end.is_navigable and create_schema_accepts_end(end, fkeys, frozenset(link_classes))):
+        return False
+    link_class = link_classes.get(end.owner.name)
+    return end.multiplicity.max > 1 or link_class is None or all(
+        attribute.is_optional or attribute.default_value is not None or is_server_owned_attribute(attribute)
+        for attribute in link_class.attributes)
+
+
 def form_ends(domain_class: Class, model: DomainModel) -> List[Property]:
     """The ends a form that creates or changes a record of ``domain_class`` can set, oldest first: both ends
     of the association an association class materializes, else each end the ``<Class>Create`` schema has a
     field for and the class can navigate or a new record must name."""
     if isinstance(domain_class, AssociationClass):
         return sort_by_timestamp(set(domain_class.association.ends))
-    fkeys, link_associations = get_foreign_keys(model), _link_associations(model)
-    deferred = get_deferred_ends(model)
-    return [
-        end for end in sort_by_timestamp(domain_class.all_association_ends())
-        if (end.is_navigable and create_schema_accepts_end(end, fkeys, link_associations))
-        or (create_schema_demands_end(end, fkeys, link_associations) and end_key(end) not in deferred)
-    ]
+    fkeys, link_classes, demanded = get_foreign_keys(model), _link_classes(model), get_demanded_ends(model)
+    return [end for end in sort_by_timestamp(domain_class.all_association_ends())
+            if _is_offered(end, fkeys, link_classes) or end_key(end) in demanded]
 
 
 def form_parent_ends(domain_class: Class, model: DomainModel) -> List[Property]:
@@ -271,9 +287,9 @@ def form_parent_ends(domain_class: Class, model: DomainModel) -> List[Property]:
     return ends if isinstance(domain_class, AssociationClass) else [end for end in ends if end.multiplicity.max == 1]
 
 
-def _link_associations(model: DomainModel) -> frozenset:
-    """The names of the associations an association class materializes."""
-    return frozenset(cls.association.name for cls in model.get_classes() if isinstance(cls, AssociationClass))
+def _link_classes(model: DomainModel) -> Dict[str, AssociationClass]:
+    """Association name -> the association class that materializes it."""
+    return {cls.association.name: cls for cls in model.get_classes() if isinstance(cls, AssociationClass)}
 
 
 def _sorted_association_ends(association) -> list:
@@ -330,7 +346,7 @@ def get_deferred_ends(model: DomainModel) -> frozenset:
     table of its own (N:M), a foreign key, whose column then becomes nullable. Of several alike the last by
     name, so that the choice is stable across regenerations.
     """
-    fkeys, link_associations = get_foreign_keys(model), _link_associations(model)
+    fkeys, link_classes = get_foreign_keys(model), _link_classes(model)
     # Two tables that hold a NOT NULL key to each other cannot even be created.
     deferred = {(name, target, fkeys[name][1]) for name, target in _table_cycle_breakers(model, fkeys).items()}
     needs: Dict[str, List[tuple]] = {}  # class -> [(classes one of which must have a record, end)]
@@ -346,9 +362,8 @@ def get_deferred_ends(model: DomainModel) -> frozenset:
                 cost[key] = 3
                 needs[cls.name].append((_concrete_classes(end.type), key))
         for end in cls.all_association_ends():
-            demanded = create_schema_demands_end(end, fkeys, link_associations)
-            offered = end.is_navigable and create_schema_accepts_end(end, fkeys, link_associations)
-            if end.multiplicity.min < 1 or not (demanded or offered):
+            demanded = _is_demanded(end, fkeys, link_classes)
+            if end.multiplicity.min < 1 or not (demanded or _is_offered(end, fkeys, link_classes)):
                 continue
             key = end_key(end)
             cost[key] = 0 if not demanded else 1 if end.multiplicity.max > 1 else 2

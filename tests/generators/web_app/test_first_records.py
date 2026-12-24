@@ -14,7 +14,7 @@ import pytest
 from besser.BUML.metamodel.gui import DataBinding, GUIModel, Module, Screen
 from besser.BUML.metamodel.gui.dashboard import Table
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, DomainModel, Generalization, Multiplicity, Property, StringType,
+    AssociationClass, BinaryAssociation, Class, DomainModel, Generalization, Multiplicity, Property, StringType,
 )
 from besser.generators.backend import BackendGenerator
 from besser.generators.react import ReactGenerator
@@ -53,6 +53,9 @@ def fill_in(columns, record=None):
             body[name] = [] if many else None
         if column["required"] and not body[name]:
             missing.append(name)
+        link = column.get("association_class")
+        if link:
+            body[name] = [{"target": key, **{field["name"]: "text" for field in link["fields"]}} for key in body[name]]
     return body, missing
 
 waiting = list(forms)
@@ -70,13 +73,14 @@ while True:
     waiting = [entity for entity in waiting if entity not in added]
     if not added or not waiting:
         break
-for entity in report["added"]:
+changed = [entity for entity in report["added"] if "id" in rows(entity)[0]]  # a link has the keys of its two records
+for entity in changed:
     record = rows(entity)[0]
     body, _ = fill_in(forms[entity], record)
     answer = client.put(f"/{entity.lower()}/{key(record)}/", json=body)
     if answer.status_code != 200:
         report["refused"].append([entity, "PUT", answer.status_code, answer.text])
-for entity in report["added"]:
+for entity in changed:
     record = rows(entity)[0]
     report["unlinked"] += [f"{entity}.{column['path']}" for column in forms[entity]
                            if column["column_type"] == "lookup"
@@ -155,6 +159,15 @@ def _booking_through_a_parent():
     ], [Generalization(general=employee, specific=manager)])
 
 
+def _enrollment(students, courses, from_student=True):
+    """A student and a course, linked through a class with a grade of its own."""
+    student, course = _classes("Student", "Course")
+    link = _link("enrolls", ("students", student, students), ("courses", course, courses, from_student))
+    enrollment = AssociationClass("Enrollment", attributes={Property("grade", StringType)}, association=link)
+    return _model([student, course, enrollment], [link])
+
+
+NODE, = _classes("Node")
 SHAPES = {
     "both need the other": _customer_and_order(),
     "both need the other, only the customer lists it": _customer_and_order(from_order=False),
@@ -169,6 +182,9 @@ SHAPES = {
     "circle of one and at least one": _circle("1", "1..*"),
     "circle of one and at least one, one way": _circle("1", "1..*", both_ways=False),
     "circle through a subclass": _booking_through_a_parent(),
+    "of itself": _model([NODE], [_link("tree", ("parent", NODE, "1"), ("children", NODE, "0..*"))]),
+    "one, through a class with a value to fill in": _enrollment("1", "0..*"),
+    "at least one, through a class, listed by one side": _enrollment("0..*", "1..*", from_student=False),
 }
 
 
@@ -176,5 +192,55 @@ SHAPES = {
 def test_every_class_gets_its_first_record_and_its_links(model, tmp_path):
     forms, left = _fill_in(model, tmp_path)
 
-    assert left == {"added": left["added"], "refused": [], "unlinked": []}
-    assert sorted(left["added"]) == sorted(forms)
+    # The link through a class is there already when a student or a course was saved with it.
+    linked = [refusal for refusal in left["refused"] if refusal[0] == "Enrollment" and refusal[1] == 409]
+    assert (left["refused"], left["unlinked"]) == (linked, [])
+    assert sorted({*left["added"], *(entity for entity, *_ in linked)}) == sorted(forms)
+
+
+def _required(forms):
+    return {f"{entity}.{column['path']}": column["required"] for entity, columns in forms.items()
+            for column in columns if column["column_type"] == "lookup"}
+
+
+def test_only_the_end_that_breaks_the_circle_can_wait(tmp_path):
+    """A customer also needs a shop, which needs nobody: the form and the API still ask for it."""
+    model = _customer_and_order()
+    shop, = _classes("Shop")
+    customer = model.get_class_by_name("Customer")
+    model = _model([*model.get_classes(), shop], [
+        *model.associations, _link("registers", ("customers", customer, "0..*"), ("shop", shop, "1"))])
+
+    forms, left = _fill_in(model, tmp_path)
+
+    assert _required(forms) == {"Customer.orders": False, "Customer.shop": True, "PurchaseOrder.customer": True,
+                                "Shop.customers": False}
+    waiting = [column["path"] for columns in forms.values() for column in columns if column.get("deferred")]
+    assert waiting == ["orders"]
+    assert left["added"] == ["Shop", "Customer", "PurchaseOrder"]
+
+
+def test_the_api_asks_for_every_link_it_can_get(tmp_path):
+    """At least one of each: the customer is saved first, the order names it, and neither loses the other again."""
+    model = _customer_and_order(customer="1..*")
+    BackendGenerator(model, output_dir=str(tmp_path)).generate()
+    result = subprocess.run([sys.executable, "-c", """
+import json
+from fastapi.testclient import TestClient
+import main_api
+
+client = TestClient(main_api.app, raise_server_exceptions=False)
+order = {"label": "bread"}
+print(json.dumps([answer.status_code for answer in (
+    client.post("/purchaseorder/", json=order),
+    client.post("/purchaseorder/", json={**order, "customer": []}),
+    client.post("/customer/", json={"label": "Ada"}),
+    client.put("/customer/1/", json={"label": "Ada", "orders": []}),
+    client.post("/purchaseorder/", json={**order, "customer": [1]}),
+    client.put("/customer/1/", json={"label": "Ada Lovelace", "orders": [1]}),
+    client.put("/customer/1/", json={"label": "Ada", "orders": []}),
+    client.put("/purchaseorder/1/", json={**order, "customer": []}),
+)]))
+"""], cwd=str(tmp_path), capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout.strip().splitlines()[-1]) == [422, 400, 200, 200, 200, 200, 400, 400]

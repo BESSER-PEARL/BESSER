@@ -29,8 +29,8 @@ from besser.generators.python_names import (
 )
 from besser.generators.structural_utils import (
     end_key,
-    get_deferred_ends,
     get_deferred_fk_associations,
+    get_demanded_ends,
     get_foreign_keys,
     get_pk_py_types,
     get_table_keys,
@@ -173,7 +173,7 @@ class _ContractBuilder:
         self.classes = sorted(model.get_classes(), key=lambda c: c.name)
         self.fkeys = get_foreign_keys(model)
         self.deferred = get_deferred_fk_associations(model)
-        self.deferred_ends = get_deferred_ends(model)
+        self.demanded = get_demanded_ends(model)
         self.pk_types = get_pk_py_types(model)
         self.table_keys = get_table_keys(model)
         self.assoc_classes = {cls.name: cls for cls in self.classes if isinstance(cls, AssociationClass)}
@@ -282,8 +282,8 @@ class _ContractBuilder:
         return fields
 
     def _demands(self, end) -> bool:
-        """Whether a request must name a record at ``end``, among those the schema has a field for."""
-        return end.multiplicity.min > 0 and end_key(end) not in self.deferred_ends
+        """Whether a request must name a record at ``end``."""
+        return end_key(end) in self.demanded
 
     def _association_write_fields(self, cls: Class, association) -> List[dict]:
         ends = _sorted_ends(association)

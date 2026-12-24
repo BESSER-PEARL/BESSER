@@ -54,8 +54,7 @@ from besser.generators.backend.ocl_invariants import collect_invariants
 from besser.generators.pydantic_classes.ocl_utils import build_constraints_map, skip_rules_on_server_owned_attributes
 from besser.generators.structural_utils import (
     end_key,
-    get_deferred_ends,
-    get_foreign_keys,
+    get_demanded_ends,
     is_password_field,
     is_server_owned_attribute,
     is_shadowed_by_association_end,
@@ -380,8 +379,7 @@ class _ApiShape:
     def __init__(self, model: DomainModel, http_methods: list[str]):
         self.model = model
         self.http_methods = set(http_methods)
-        self.fkeys = get_foreign_keys(model)
-        self.deferred = get_deferred_ends(model)
+        self.demanded = get_demanded_ends(model)
         self.assoc_classes = get_association_classes(model)
         self.link_class = {info["association"]: name for name, info in self.assoc_classes.items()}
         self.pk_names = get_pk_names(model)
@@ -438,30 +436,19 @@ class _ApiShape:
                 ends = sorted(association.ends, key=lambda end: end.name)
                 if len(ends) != 2:
                     continue
-                if ends[0].type is ends[1].type:
-                    pairs = [(ends[1], ends[0]), (ends[0], ends[1])]  # as the templates read a self association
-                else:
-                    near = ends[0] if ends[0].type is owner else ends[1]
-                    pairs = [(near, ends[1] if near is ends[0] else ends[0])]
-                for near, far in pairs:
-                    shape = self._required_shape(association, near, far, self_association=len(pairs) == 2)
+                # A class linked to itself is at both ends
+                for far in ends if ends[0].type is ends[1].type else [end for end in ends if end.type is not owner]:
+                    shape = self._required_shape(association, far)
                     if shape:
                         required[far.name] = (association, far, max(far.multiplicity.min, 1), shape)
         return [required[name] for name in sorted(required)]
 
-    def _required_shape(self, association, near: Property, far: Property, self_association: bool) -> str | None:
-        if far.multiplicity.min == 0 or end_key(far) in self.deferred:
+    def _required_shape(self, association, far: Property) -> str | None:
+        if end_key(far) not in self.demanded:
             return None
         if association.name in self.link_class:
-            return "links" if far.multiplicity.max > 1 else None
-        if not self_association and not far.is_navigable:
-            return None
-        if far.multiplicity.max > 1:
-            return "ids" if near.multiplicity.max > 1 else None
-        holds_fk = self_association or self.fkeys.get(association.name, [""])[0] == near.type.name
-        if not holds_fk:
-            return None
-        return "id"
+            return "links"
+        return "ids" if far.multiplicity.max > 1 else "id"
 
     def guards(self, association, far: Property) -> bool:
         """Whether the objects at ``far`` of ``association`` need at least one object at its other end: the

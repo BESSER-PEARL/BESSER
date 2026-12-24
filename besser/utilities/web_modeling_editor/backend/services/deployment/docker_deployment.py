@@ -65,7 +65,8 @@ def get_container_on_port(port: int):
 def is_port_used(port: int, expected_container: str) -> bool:
     container_name = get_container_on_port(port)
     logger.debug("Container ID on port %d: %s", port, container_name)
-    return container_name is not None and container_name != expected_container
+    # Compose 1 names a container shop_web_1, Compose 2 shop-web-1.
+    return container_name is not None and container_name.replace("_", "-") != expected_container.replace("_", "-")
 
 def run_docker_compose(directory: str, project_name: str) -> str:
     """Build and start the Compose project in ``directory``, with new secrets and an empty database.
@@ -83,7 +84,7 @@ def run_docker_compose(directory: str, project_name: str) -> str:
     remove_volumes(directory)
 
     # Check if the port is already in use by another container
-    expected_container = project_name + "_web_1"
+    expected_container = project_name.lower() + "-web-1"
     if is_port_used(8000, expected_container):
         raise ValueError("A different container is already running on port 8000.")
 

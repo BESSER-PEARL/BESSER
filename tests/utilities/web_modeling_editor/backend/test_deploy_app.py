@@ -159,6 +159,21 @@ def test_enabled_deploys_with_timeouts(client, route_settings, fake_docker, stub
     assert len(set(secrets)) == 3 and all(len(secret) >= 16 for secret in secrets)
 
 
+@pytest.mark.parametrize("running, allowed", [
+    ("my_shop-web-1", True), ("my_shop_web_1", True), (None, True), ("other-web-1", False),
+], ids=["compose 2", "compose 1", "nothing", "another project"])
+def test_deploying_again_replaces_the_own_container_only(tmp_path, fake_docker, monkeypatch, running, allowed):
+    """Compose 2 writes ``-web-1``: the second deployment of an app took its own container for another one."""
+    (tmp_path / "docker-compose.yml").write_text("services:\n  web:\n    volumes: [x]\n")
+    fake_docker()
+    monkeypatch.setattr(docker_deployment, "get_container_on_port", lambda port: running)
+    if allowed:
+        assert docker_deployment.run_docker_compose(str(tmp_path), "My_Shop")
+    else:
+        with pytest.raises(ValueError, match="port 8000"):
+            docker_deployment.run_docker_compose(str(tmp_path), "My_Shop")
+
+
 def test_compose_failure_answers_502_without_internals(client, route_settings, fake_docker, stub_django, caplog):
     route_settings.docker_deploy_enabled = True
     error = subprocess.CalledProcessError(1, ["docker-compose", "build"], stderr=b"/srv/secret/path: boom")

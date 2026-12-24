@@ -1,6 +1,7 @@
 """
 This module generates Django code using Jinja2 templates based on BUML models.
 """
+import copy
 import importlib.util
 import logging
 import os
@@ -9,7 +10,9 @@ import shutil
 import subprocess
 import sys
 from besser.BUML.metamodel.gui import GUIModel, Module, Button, DataList, DataSourceElement
-from besser.BUML.metamodel.structural import AssociationClass, DomainModel, PrimitiveDataType, Enumeration, Property
+from besser.BUML.metamodel.structural import (
+    AssociationClass, Class, DomainModel, Enumeration, PrimitiveDataType, Property,
+)
 from besser.generators.association_classes import (
     class_links, linked_rows, unused_name, with_association_class_links,
 )
@@ -18,6 +21,7 @@ from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
+from besser.generators.python_names import _rename_in_code, free_name, is_reserved_word
 from besser.generators.sql_alchemy.ocl_check_constraints import constraint_name, get_unique_invariants
 from besser.generators.structural_utils import external_id_key, normalize_method_code
 from besser.utilities import sort_by_timestamp
@@ -39,6 +43,36 @@ _FIELD_CLASSES = {
     "str": "CharField", "int": "IntegerField", "float": "FloatField", "bool": "BooleanField", "date": "DateField",
     "datetime": "DateTimeField", "time": "TimeField", "timedelta": "DurationField", "any": "JSONField",
 }
+
+#: Attributes that say what a record is, best first: ``__str__`` returns one of them.
+_LABEL_NAMES = ("name", "title", "label", "email")
+
+
+def _field_renames(model: DomainModel) -> dict[str, str]:
+    """``{"from": "from_field"}`` for the attributes named like a Python keyword. The other generators write
+    ``from_``, but Django refuses a field name that ends with an underscore."""
+    members = [member for cls in model.get_classes()
+               for member in (*cls.attributes, *cls.association_ends(), *cls.methods)]
+    taken = {member.name for member in members}
+    renames = {}
+    for name in sorted({attribute.name for cls in model.get_classes() for attribute in cls.attributes
+                        if is_reserved_word(attribute.name)}):
+        field = first = f"{name.strip('_')}_field"
+        number = 2
+        while field in taken:
+            field, number = f"{first}_{number}", number + 1
+        renames[name] = field
+    return renames
+
+
+def _label_attribute(cls: Class) -> str | None:
+    """The attribute ``__str__`` returns when ``cls`` has no external id: a well-known one, own or inherited, else the
+    first of its own."""
+    attributes = [attribute for attribute in sort_by_timestamp(cls.all_attributes())
+                  if isinstance(attribute.type, PrimitiveDataType)]
+    known = [attribute for name in _LABEL_NAMES for attribute in attributes if attribute.name.lower() == name]
+    own = [attribute for attribute in attributes if attribute in cls.attributes]
+    return next((attribute.name for attribute in known + own), None)
 
 
 def _field_class(attribute: Property) -> str:
@@ -122,7 +156,7 @@ class DjangoGenerator(GeneratorInterface):
                                 linked_rows=linked_rows, unused_name=unused_name)
         self.env.globals.update(TEMPORAL_TYPES=TEMPORAL_TYPES, field_class=_field_class,
                                 temporal_literal=_temporal_literal, has_temporal_default=_has_temporal_default,
-                                signature_types=_signature_types)
+                                signature_types=_signature_types, label_attribute=_label_attribute)
         register_default_literals(self.env)
         # Register custom Jinja2 tests once for all methods
         self.env.tests['is_Button'] = self.is_button
@@ -133,9 +167,31 @@ class DjangoGenerator(GeneratorInterface):
         self.env.tests['has_field_default'] = _has_field_default
 
     def _linked_model(self) -> DomainModel:
-        """The model with the foreign keys of its association classes. The GUI model keeps referring to the classes of
-        ``self.model``: the templates find a class by its name."""
-        return with_association_class_links(self.model, keep_direct=True, key_fields=True)
+        """The model with the foreign keys of its association classes and the field names of ``_field_renames``. The GUI
+        model keeps referring to the classes of ``self.model``: the templates find a class by its name."""
+        model, renames = self.model, _field_renames(self.model)
+        if renames:
+            model = copy.deepcopy(model)
+            for cls in model.get_classes():
+                for attribute in cls.attributes:
+                    if attribute.name in renames:
+                        attribute.traced_as = copy.copy(attribute)  # keeps the name of the model, for the column
+                        attribute.name = renames[attribute.name]
+            _rename_in_code(model, renames)
+        return with_association_class_links(model, keep_direct=True, key_fields=True)
+
+    def _linked_gui(self) -> GUIModel:
+        """The GUI model with the field names of ``_field_renames``."""
+        renames = _field_renames(self.model)
+        if not renames:
+            return self.gui_model
+        gui = copy.deepcopy(self.gui_model)
+        for field in {field for module in gui.modules for screen in module.screens
+                      for component in screen.view_elements if self.is_list(component)
+                      for source in component.list_sources if self.is_model_element(source)
+                      for field in source.fields}:
+            field.name = renames.get(field.name, field.name)
+        return gui
 
     @property
     def gui_model(self) -> GUIModel:
@@ -246,6 +302,13 @@ class DjangoGenerator(GeneratorInterface):
 
     ## DjangoGeneratorModelsFile:
     @staticmethod
+    def _foreign_key_ends(cls: Class, fkeys: dict, one_to_one: dict) -> list[Property]:
+        """The association ends for which the model of ``cls`` has a foreign key or one-to-one field."""
+        return [end for end in cls.association_ends()
+                if (fkeys.get(end.owner.name) == cls.name and end.multiplicity.max <= 1)
+                or one_to_one.get(end.owner.name) == cls.name]
+
+    @staticmethod
     def get_external_id_keys(model: DomainModel, fkeys: dict, one_to_one: dict) -> dict:
         """Class name -> (fields of its external-id key, see ``external_id_key``; the
         ``UniqueConstraint`` name when there are two or more fields, else ``None``).
@@ -254,9 +317,7 @@ class DjangoGenerator(GeneratorInterface):
         """
         keys, used_names = {}, set()
         for cls in sorted(model.get_classes(), key=lambda c: c.name):
-            fk_ends = {end.name for end in cls.association_ends()
-                       if (fkeys.get(end.owner.name) == cls.name and end.multiplicity.max <= 1)
-                       or one_to_one.get(end.owner.name) == cls.name}
+            fk_ends = {end.name for end in DjangoGenerator._foreign_key_ends(cls, fkeys, one_to_one)}
             fields = [member.name for member in external_id_key(cls, fk_ends)]
             name = constraint_name(cls.name, "_".join(fields), used_names, prefix="uq") if len(fields) > 1 else None
             keys[cls.name] = (fields, name)
@@ -357,6 +418,67 @@ class DjangoGenerator(GeneratorInterface):
                                          external_id_keys=external_id_keys)
         self._write_rendered(file_path, generated_code)
 
+    ## DjangoGeneratorAdminFile:
+    def _admin_options(self, model: DomainModel) -> dict[str, dict]:
+        """Class name -> the options of its ``ModelAdmin``. An abstract class has none and is not registered."""
+        type_names = {type_.name for type_ in model.types}
+
+        def admin_name(name: str) -> str:
+            return free_name(name, type_names) if name in type_names else name
+
+        def is_text(attribute: Property) -> bool:
+            return isinstance(attribute.type, PrimitiveDataType) and attribute.type.name == "str"
+
+        def searchable_links(cls: Class) -> list[str]:
+            # Django refuses the search of a class that is not registered or has no search_fields.
+            return sorted(end.name.replace(" ", "_") for owner in {cls, *cls.all_parents()}
+                          for end in self._foreign_key_ends(owner, self.fkeys, self.one_to_one)
+                          if not end.type.is_abstract and any(map(is_text, end.type.all_attributes())))
+
+        options = {}
+        for cls in model.get_classes():
+            if cls.is_abstract:
+                continue
+            # What names a record comes first: that column links to it.
+            label = _label_attribute(cls)
+            attributes = sorted(sort_by_timestamp(cls.all_attributes()), key=lambda attribute: attribute.name != label)
+            lineage = [cls, *sorted(cls.all_parents(), key=lambda parent: parent.name)]
+            links = [link for owner in lineage for link in linked_rows(owner) if not link.link_class.is_abstract]
+            # The actions of an abstract class have no list of their own to be offered in.
+            actions = {}
+            for owner in lineage:
+                if owner is cls or owner.is_abstract:
+                    for method in sort_by_timestamp(owner.methods):
+                        actions.setdefault(method.name, f"{owner.name.lower()}_{method.name}_action")
+            options[cls.name] = {
+                "name": admin_name(f"{cls.name}Admin"),
+                "lists": {
+                    "list_display": [attribute.name for attribute in attributes],
+                    "search_fields": [attribute.name for attribute in attributes if is_text(attribute)],
+                    "list_filter": [attribute.name for attribute in attributes
+                                    if isinstance(attribute.type, Enumeration)
+                                    or attribute.type.name in ("bool", "date", "datetime")],
+                    "autocomplete_fields": searchable_links(cls),
+                },
+                "actions": list(actions.values()),
+                "inlines": [{
+                    "name": admin_name(cls.name + "".join(word[:1].upper() + word[1:]
+                                                          for word in link.rows.name.split("_")) + "Inline"),
+                    "model": link.link_class.name,
+                    "fk_name": link.role.name,
+                    "autocomplete_fields": [name for name in searchable_links(link.link_class)
+                                            if name != link.role.name],
+                } for link in links],
+            }
+        return options
+
+    def generate_admin(self):
+        """Generate ``admin.py``. Call ``generate_models`` first: it decides which class holds each foreign key."""
+        model = self._linked_model()
+        generated_code = self.env.get_template("admin.py.j2").render(
+            app_name=self.app_name, model=model, admin_options=self._admin_options(model), sort=sort_by_timestamp)
+        self._write_rendered(os.path.join(self._app_dir(), "admin.py"), generated_code)
+
     ## DjangoGeneratorURLsFile:
     def generate_urls(self):
 
@@ -439,7 +561,7 @@ class DjangoGenerator(GeneratorInterface):
 
         model = self._linked_model()
         generated_code = template.render(
-            app=self.gui_model,
+            app=self._linked_gui(),
             sort_by_timestamp=sort_by_timestamp,
             screens=screens,
             screen=main_page,
@@ -597,10 +719,10 @@ class DjangoGenerator(GeneratorInterface):
             self.module = sort_by_timestamp(self.gui_model.modules)[0]
 
         screens = self.module.screens
-        model = self._linked_model()
+        model, gui = self._linked_model(), self._linked_gui()
 
         # Generate HTML files for each screen in screens
-        for module in sort_by_timestamp(self.gui_model.modules):
+        for module in sort_by_timestamp(gui.modules):
             for screen in sort_by_timestamp(module.screens):
                 # Loop through view elements to find `source_name`
                 for component in sort_by_timestamp(screen.view_elements):
@@ -614,7 +736,7 @@ class DjangoGenerator(GeneratorInterface):
 
                                 # Render the HTML with specific screen data
                                 rendered_html = template.render(
-                                    app=self.gui_model,
+                                    app=gui,
                                     sort_by_timestamp=sort_by_timestamp,
                                     model=model,
                                     screens=screens,
@@ -647,10 +769,10 @@ class DjangoGenerator(GeneratorInterface):
             self.module = sort_by_timestamp(self.gui_model.modules)[0]
 
         screens = self.module.screens
-        model = self._linked_model()
+        model, gui = self._linked_model(), self._linked_gui()
 
         # Generate HTML files for each screen in screens
-        for module in sort_by_timestamp(self.gui_model.modules):
+        for module in sort_by_timestamp(gui.modules):
             for screen in sort_by_timestamp(module.screens):
                 # Loop through view elements to find `source_name`
                 for component in sort_by_timestamp(screen.view_elements):
@@ -664,7 +786,7 @@ class DjangoGenerator(GeneratorInterface):
 
                                 # Render the HTML with specific screen data
                                 rendered_html = template.render(
-                                    app=self.gui_model,
+                                    app=gui,
                                     sort_by_timestamp=sort_by_timestamp,
                                     model=model,
                                     screens=screens,
@@ -726,6 +848,13 @@ DATABASES = {
     }
 }
 """
+        static_settings = """
+# Where 'manage.py collectstatic' puts the style sheets of the admin. Django serves them itself only under
+# 'manage.py runserver' in debug mode, otherwise WhiteNoise does.
+STATIC_ROOT = os.environ.get('DJANGO_STATIC_ROOT') or BASE_DIR / 'staticfiles'
+if not DEBUG or importlib.util.find_spec('whitenoise'):
+    MIDDLEWARE.insert(1, 'whitenoise.middleware.WhiteNoiseMiddleware')
+"""
         jazzmin_settings = f"""
 # Admin template configuration
 JAZZMIN_SETTINGS = {{
@@ -759,11 +888,13 @@ JAZZMIN_SETTINGS = {{
         with open(settings_file_path, 'r', encoding='utf-8') as file:
             content = file.readlines()
 
-        # Ensure 'import os' is present
-        if not any(line.startswith('import os') for line in content):
+        # Ensure the modules used below are imported
+        for module in ('os', 'importlib.util'):
+            if any(line.startswith(f'import {module}') for line in content):
+                continue
             for index, line in enumerate(content):
                 if line.strip() and not line.strip().startswith('#'):
-                    content.insert(index, 'import os\n')
+                    content.insert(index, f'import {module}\n')
                     break
 
         if self.containerization is True:
@@ -782,6 +913,20 @@ JAZZMIN_SETTINGS = {{
                        + [new_database_config]
                        + content[end_index + 2:]
                     )
+
+        # Read what differs on a server from the environment. The line with the generated key stays as it is, for
+        # _SECRET_KEY_LINE, and so does the line below it: a change there conflicts with the key of an existing
+        # project when it is generated again.
+        for index, line in enumerate(content):
+            if line.startswith('DEBUG ='):
+                content[index] = ("DEBUG = os.environ.get('DJANGO_DEBUG', '1').strip().lower() "
+                                  "in ('1', 'true', 'yes', 'on')\n")
+            elif line.startswith('ALLOWED_HOSTS ='):
+                content[index] = ("# Without debug mode Django answers only to these names, separated by commas.\n"
+                                  "ALLOWED_HOSTS = [host.strip() for host in "
+                                  "os.environ.get('DJANGO_ALLOWED_HOSTS', '').split(',') if host.strip()]\n"
+                                  "\n# DJANGO_SECRET_KEY, when set, replaces the key above.\n"
+                                  "SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY') or SECRET_KEY\n")
 
         # Add the app to INSTALLED_APPS
         for index, line in enumerate(content):
@@ -805,6 +950,8 @@ JAZZMIN_SETTINGS = {{
                     # Insert the jazzmin app just before the closing bracket
                     content.insert(open_bracket_index + 1, "    'jazzmin',\n")
                 break
+
+        content.append(static_settings)
 
         # Add the JAZZMIN_SETTINGS block at the end of the file
         if jazzmin_settings.strip() not in ''.join(content):
@@ -886,8 +1033,7 @@ JAZZMIN_SETTINGS = {{
             # Step 5: Generate models
 
             self.generate_models()
-            self.create_file_from_template('admin.py.j2',
-                            os.path.join(self.app_name, "admin.py"))
+            self.generate_admin()
 
             # Step 6: Generate either admin panel or GUI-based components
             if self.gui_model:

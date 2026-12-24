@@ -6,6 +6,9 @@ RUN apt-get update && apt-get install -y postgresql-client
 # Set environment variables
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
+ENV DJANGO_DEBUG=0
+# Outside /code, which docker-compose.yml replaces with the folder of the project
+ENV DJANGO_STATIC_ROOT=/srv/static
 
 # Set the working directory inside the container
 WORKDIR /code

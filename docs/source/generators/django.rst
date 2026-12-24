@@ -90,14 +90,55 @@ B. Running with containerization (``containerization = True``)
 In this case, you will get a Django project configured to deploy using software containers: 
 one for the Django app server and another for the 
 `PostgreSQL database <https://www.postgresql.org/>`_.
-Go to the project folder and run the following command.
+Go to the project folder, choose the two secrets and start the containers. Without them, Docker Compose stops and names
+the missing variable.
 
 .. code-block:: bash
+
+    export POSTGRES_PASSWORD=...          # the password of the database
+    export DJANGO_SECRET_KEY=...          # a long random text; keep it, a new one signs every user out
+    export DJANGO_SUPERUSER_PASSWORD=...  # optional: creates the account "admin" with this password
 
     # Run docker-compose
     docker-compose up
 
-The container creates and applies the migrations when it starts, and stops with Django's message when that fails.
+The container creates and applies the migrations when it starts, and stops with Django's message when that fails. It then
+serves the project with `gunicorn <https://gunicorn.org/>`_, and the style sheets of the admin with
+`WhiteNoise <https://whitenoise.readthedocs.io/>`_.
+
+.. _django_settings_from_environment:
+
+Settings from the environment
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``settings.py`` reads these variables, with and without containers:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Variable
+     - Meaning
+     - Without it
+   * - ``DJANGO_SECRET_KEY``
+     - The key that signs the sessions.
+     - The key written in ``settings.py``; the compose file asks for one.
+   * - ``DJANGO_DEBUG``
+     - Debug mode: ``1`` or ``0``.
+     - On; off in the container.
+   * - ``DJANGO_ALLOWED_HOSTS``
+     - The names the server answers to, separated by commas, such as ``club.org,www.club.org``.
+     - ``localhost`` only, or no host at all without debug mode; the compose file allows ``localhost`` and ``127.0.0.1``.
+   * - ``DJANGO_STATIC_ROOT``
+     - The folder for ``manage.py collectstatic``.
+     - ``staticfiles`` in the project.
+
+The container serves plain HTTP. Behind a proxy that adds HTTPS, set ``CSRF_TRUSTED_ORIGINS`` in ``settings.py`` as well
+(``['https://club.org']``), or Django refuses the sign-in form.
+
+.. versionchanged:: 9.1.0
+   The compose file has no passwords of its own, no account is created without ``DJANGO_SUPERUSER_PASSWORD``, and the
+   container runs without debug mode. The requirements are Django 5.2, which has long-term support, ``gunicorn`` and
+   ``whitenoise``.
 
 .. _django_required_columns:
 
@@ -115,6 +156,10 @@ rows that exist: ``makemigrations`` asks for one, and fails in the container, wh
 .. code-block:: bash
 
     docker-compose run --rm --entrypoint python web manage.py makemigrations
+
+A containerized project that has a database already keeps the password that database was made with: the PostgreSQL image
+reads ``POSTGRES_PASSWORD`` only when it creates the database. Start with the old password in the variable, or change it
+in the database first (``ALTER USER postgres PASSWORD '...'``).
 
 .. _django_association_class_migration:
 
@@ -172,8 +217,20 @@ To access the admin panel of your web app, open your browser and navigate to:
 `http://localhost:8000/admin <http://localhost:8000/admin>`_
 
 Login Credentials:
-    + *If containerized*: The default username and password are both ``admin``.
+    + *If containerized*: The username is ``admin`` and the password the value of ``DJANGO_SUPERUSER_PASSWORD``. Without that
+      variable, create an account with ``docker-compose exec web python manage.py createsuperuser``.
     + *If not containerized*: Use the username and password you set in :ref:`Step A <no_containerization>` (``Create a superuser account``).
+
+The list of a class shows its own and inherited attributes, 50 records on a page. It searches the text attributes and
+filters by enumerations, booleans and dates. A link to one object is a field that searches the other class. The records of
+an association class are edited inside the two objects they link. A class that is abstract in the model has a table but
+no list of its own: a person is created as a member or as a coach.
+
+A record is shown by its external id. Without one, it is shown by its ``name``, ``title``, ``label`` or ``email``, own or
+inherited, else by its first own attribute.
+
+.. versionchanged:: 9.1.0
+   Search, filters and inlines are new. Abstract classes are no longer listed.
 
 **Home page**
 
@@ -191,6 +248,8 @@ Each attribute becomes a model field:
   ``DurationField``, ``any`` a ``JSONField``, and an enumeration a ``CharField`` with its literals as choices.
   An attribute whose type is a class has no field: generation stops and asks for an association instead.
 - An optional attribute gets ``null=True, blank=True``, so the admin and the forms accept an empty value.
+- An attribute named like a Python keyword gets the suffix ``_field``: ``from`` is the field ``from_field``. Its column
+  and its label are still ``from``.
 - A default value becomes ``default=...``. A date, a time or a duration is read from its ISO text
   (``2024-01-31``, ``2024-01-31T08:30``, ``08:30``, ``P1DT2H``); a duration may also be a number of seconds or
   ``1 day, 2:00:00``. The default of an attribute with several values is left out, with a warning in the log: the

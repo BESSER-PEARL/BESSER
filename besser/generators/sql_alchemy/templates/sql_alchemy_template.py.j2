@@ -356,14 +356,15 @@ class {{ asso_class.name }}(Base):
 {%- for asso_class in asso_classes %}
 #--- Relationships for association class {{ asso_class.name }}
     {#- A link that takes part in other associations can hold a second foreign
-        key to one of its ends, so its own relationships name their column. #}
-    {%- set pin = asso_class.name in referenced_asso %}
+        key to one of its ends, and ends of related classes are in one table, so
+        its own relationships name their column. #}
+    {%- set pin = asso_class.name in referenced_asso or share_objects(asso_class.association) %}
     {%- for end in asso_class.association.ends|sort(attribute='name') %}
-{{ asso_class.name }}.{{ end.name }}: Mapped_["{{ end.type.name }}"] = relationship("{{ end.type.name }}", back_populates="{{ asso_class.name | link_rows }}"{% if pin %}, foreign_keys=[{{ asso_class.name }}.{{ end.name }}_id]{% endif %})
+{{ asso_class.name }}.{{ end.name }}: Mapped_["{{ end.type.name }}"] = relationship("{{ end.type.name }}", back_populates="{{ asso_class.name | link_rows(end.name) }}"{% if pin %}, foreign_keys=[{{ asso_class.name }}.{{ end.name }}_id]{% endif %})
 {#- The link rows are owned by the linked entities: deleting one must delete its
     links (the FK is part of the link's composite primary key, so SQLAlchemy cannot
     null it out - without the cascade a delete fails with an AssertionError). #}
-{{ end.type.name }}.{{ asso_class.name | link_rows }}: Mapped_[List_["{{ asso_class.name }}"]] = relationship("{{ asso_class.name }}", back_populates="{{ end.name }}", cascade="all, delete-orphan"{% if pin %}, foreign_keys=[{{ asso_class.name }}.{{ end.name }}_id]{% endif %})
+{{ end.type.name }}.{{ asso_class.name | link_rows(end.name) }}: Mapped_[List_["{{ asso_class.name }}"]] = relationship("{{ asso_class.name }}", back_populates="{{ end.name }}", cascade="all, delete-orphan"{% if pin %}, foreign_keys=[{{ asso_class.name }}.{{ end.name }}_id]{% endif %})
     {%- endfor %}
 {#- The association ends are also reachable directly, under the names the model gives
     them, so that method bodies and OCL constraints written against the diagram (for

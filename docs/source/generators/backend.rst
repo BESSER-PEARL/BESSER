@@ -570,8 +570,7 @@ How the model shapes these endpoints:
 
 Known limits:
 
-* An association from a class to itself carried by an association class is
-  not supported (the generated app does not start serving).
+* An association class that specializes a class with a table is refused, see :doc:`alchemy`.
 * A record that is, directly or through others, one of its own parts cannot be
   deleted (``409``) until the cycle is broken. In a one-to-many from a class to
   itself that is not a composition, deleting a record whose to-one end points

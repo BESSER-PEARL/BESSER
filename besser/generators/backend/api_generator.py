@@ -49,7 +49,7 @@ from besser.generators.backend.nn_methods import collect_nn_modules, nn_method_c
 from besser.generators.backend.ocl_invariants import collect_invariants
 from besser.generators.python_names import (
     discriminator_name, free_name, generated_names, is_reserved_word, parameter_variables, python_safe_model,
-    register_table_names, router_modules,
+    register_table_names, router_modules, with_own_members_in_links,
 )
 from besser.generators.sql_alchemy.sql_alchemy_generator import orm_attribute_names
 from besser.generators.structural_utils import (
@@ -327,7 +327,7 @@ def generate_modular_api(
     ``include_router`` calls.
     """
     given_model = model
-    model, renamed = python_safe_model(model)
+    model, renamed = python_safe_model(with_own_members_in_links(model))
     classes = model.classes_sorted_by_inheritance()
     class_names = [cls.name for cls in classes]
     fkeys: Dict[str, List[str]] = get_foreign_keys(model)

@@ -26,7 +26,9 @@ from collections.abc import Iterable
 
 from jinja2 import Environment
 
-from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Method, Property
+from besser.BUML.metamodel.structural import (
+    AssociationClass, BinaryAssociation, Class, DomainModel, Enumeration, Method, Property,
+)
 from besser.generators.structural_utils import (
     get_deferred_fk_associations, get_foreign_keys, get_pk_py_types, get_table_keys,
 )
@@ -165,6 +167,41 @@ def without_repetitions(model: DomainModel) -> DomainModel:
                  if (link.general.name, link.specific.name) in generalizations]:
         reduced.remove_generalization(link)
     return reduced
+
+
+def with_own_members_in_links(model: DomainModel) -> DomainModel:
+    """``model`` with the attributes and invariants an association class inherits written in the class itself,
+    for the generators of tables and of the backend.
+
+    The table of a link class extends no other table, so an abstract parent without one only gives it columns.
+    A link class with another parent, or with two identifiers, is left as it is: ``_unusable_inheritance``
+    refuses it. Returns ``model`` itself when there is nothing to do.
+    """
+    tableless = _tableless_classes(model)
+
+    def takes_over(cls: Class) -> bool:
+        parents = cls.parents()
+        identifiers = [attribute for owner in (cls, *parents) for attribute in owner.attributes if attribute.is_id]
+        return (isinstance(cls, AssociationClass) and bool(parents) and len(identifiers) < 2
+                and all(parent.name in tableless for parent in parents))
+
+    if not any(map(takes_over, model.get_classes())):
+        return model
+    merged = copy.deepcopy(model)
+    for cls in sorted(filter(takes_over, merged.get_classes()), key=lambda cls: cls.name):
+        for parent in sorted(cls.parents(), key=lambda parent: parent.name):
+            names = {attribute.name for attribute in cls.attributes}
+            cls.attributes |= {copy.copy(attribute) for attribute in parent.attributes if attribute.name not in names}
+            inherited = {copy.copy(rule) for rule in merged.constraints if rule.context is parent}
+            for rule in inherited:
+                rule.context = cls
+                rule.name = free_name(f"{cls.name}_{rule.name}", {other.name for other in merged.constraints})
+                rule.expression = re.sub(rf"(\bcontext\s+){re.escape(parent.name)}\b", rf"\g<1>{cls.name}",
+                                         rule.expression, count=1)
+            merged.constraints |= inherited
+        for link in [link for link in merged.generalizations if link.specific is cls]:
+            merged.remove_generalization(link)
+    return merged
 
 
 def with_required_ends_navigable(model: DomainModel) -> DomainModel:
@@ -355,11 +392,19 @@ def join_table_names(model: DomainModel) -> dict[str, tuple[str, str]]:
     return names
 
 
-def link_rows_names(model: DomainModel) -> dict[str, str]:
-    """The attribute that lists the records of each association class on the classes it links.
+def share_objects(association: BinaryAssociation) -> bool:
+    """Whether one object can be at both ends: the class of an end is, or is a parent of, a class at the other."""
+    first, second = ({end.type, *end.type.all_specializations()} for end in association.ends)
+    return bool(first & second)
+
+
+def link_rows_names(model: DomainModel) -> dict[tuple[str, str], str]:
+    """The attribute that lists the records of an association class on each class it links, by the names of the
+    association class and of the end the listing object is at.
 
     The lower-case name and an ``s`` (``sales``), unless that is a keyword (``A``: ``as``) or a linked
-    class has a member of that name.
+    class has a member of that name. An object that can be at both ends has a list for each:
+    ``requirements_as_prerequisite``.
     """
     names = {}
     for cls in model.get_classes():
@@ -367,17 +412,22 @@ def link_rows_names(model: DomainModel) -> dict[str, str]:
             members = {member.name for end in cls.association.ends for linked in (end.type, *end.type.all_parents())
                        for member in (*linked.attributes, *linked.association_ends())}
             name = f"{cls.name.lower()}s"
-            names[cls.name] = free_name(name, members) if is_reserved_word(name) or name in members else name
+            shared = share_objects(cls.association)
+            for end in cls.association.ends:
+                own = f"{name}_as_{end.name}" if shared else name
+                names[cls.name, end.name] = free_name(own, members) if is_reserved_word(own) or own in members else own
     return names
 
 
 def register_table_names(env: Environment, model: DomainModel) -> None:
     """The filters ``table_variable`` and ``table_name`` (of an association) and ``link_rows`` (of an
-    association class): ``sql_alchemy.py`` and the routers must agree on them."""
+    association class, with the end of the object that has the list): ``sql_alchemy.py`` and the routers must
+    agree on them."""
     tables = join_table_names(model)
     env.filters["table_variable"] = lambda association: tables[association][0]
     env.filters["table_name"] = lambda association: tables[association][1]
-    env.filters["link_rows"] = link_rows_names(model).__getitem__
+    link_rows = link_rows_names(model)
+    env.filters["link_rows"] = lambda association_class, end: link_rows[association_class, end]
 
 
 #: What a method's route uses between reading the parameters and returning the result.
@@ -533,13 +583,22 @@ def _unusable_members(model: DomainModel) -> list[str]:
 
 def _unusable_inheritance(model: DomainModel, tables_only: bool = False) -> list[str]:
     """Classes whose table cannot extend that of their parents."""
-    model = without_repetitions(model)
+    model = without_repetitions(with_own_members_in_links(model))
     tableless = _tableless_classes(model)
     table_keys, key_types = get_table_keys(model), get_pk_py_types(model)
     problems = []
     for cls in sorted(model.get_classes(), key=lambda cls: cls.name):
         parents = sorted(parent.name for parent in cls.parents())
         with_table = [name for name in parents if name not in tableless]
+        links = sorted(parent.name for parent in cls.parents() if isinstance(parent, AssociationClass))
+        if parents and isinstance(cls, AssociationClass) and not links:
+            problems.append(f"Association class '{cls.name}' specializes '{with_table[0]}', which has a table of its "
+                            f"own that the table of a link cannot extend. Remove that generalization and give "
+                            f"'{cls.name}' the attributes it needs, or make '{with_table[0]}' an abstract class "
+                            "without parents and association ends." if with_table else
+                            f"Association class '{cls.name}' has more than one identifier with those of "
+                            f"{' and '.join(repr(name) for name in parents)}. Keep one of them.")
+            continue
         if len(with_table) > 1 or len(parents) - len(with_table) > 1 and not tables_only:
             problems.append(f"Class '{cls.name}' specializes {' and '.join(repr(name) for name in parents)}, and its "
                             "table can only extend one of them. Keep one generalization and make the others "
@@ -555,7 +614,6 @@ def _unusable_inheritance(model: DomainModel, tables_only: bool = False) -> list
             problems.append(f"Class '{cls.name}' specializes '{keyed[0][0]}', which declares the identifier "
                             f"'{keyed[0][1]}', and '{with_table[0]}', whose table already gives it a key. Keep one "
                             "generalization, or remove that identifier.")
-        links = sorted(parent.name for parent in cls.parents() if isinstance(parent, AssociationClass))
         if links:
             problems.append(f"Class '{cls.name}' specializes the association class '{links[0]}', whose records belong "
                             "to the two objects they link. Remove that generalization.")

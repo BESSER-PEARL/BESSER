@@ -133,6 +133,9 @@ router = APIRouter()
         {% if association.name in assoc_by_association %}
             {# The association is materialized by an association class, not by a foreign key or a secondary table #}
             {% do ns.assoc_links.append((class1_name, class2_name, name_end1, name_end2, assoc_by_association[association.name], lns.end2.multiplicity.min, lns.end2.multiplicity.max, lns.end1.multiplicity.min)) %}
+            {% if class1_name == class2_name and lns.end1.is_navigable %}
+            {% do ns.assoc_links.append((class1_name, class2_name, name_end2, name_end1, assoc_by_association[association.name], lns.end1.multiplicity.min, lns.end1.multiplicity.max, lns.end2.multiplicity.min)) %}
+            {% endif %}
         {% elif lns.end1.multiplicity.max > 1 and lns.end2.multiplicity.max > 1 %}
             {% do ns.end_name_multiple.append((class1_name, class2_name, name_end1, name_end2, association.name | table_variable, lns.end2.multiplicity.min, lns.end2.multiplicity.max, lns.end1.multiplicity.min)) %}
             {# A class linked to itself holds both ends of the association #}
@@ -191,6 +194,9 @@ router = APIRouter()
         {% if association.name in assoc_by_association %}
             {# The inherited association is materialized by an association class #}
             {% do ns.assoc_links.append((class1_name, class2_name, name_end1, name_end2, assoc_by_association[association.name], plns.end2.multiplicity.min, plns.end2.multiplicity.max, plns.end1.multiplicity.min)) %}
+            {% if class1_name == class2_name and plns.end1.is_navigable %}
+            {% do ns.assoc_links.append((class1_name, class2_name, name_end2, name_end1, assoc_by_association[association.name], plns.end1.multiplicity.min, plns.end1.multiplicity.max, plns.end2.multiplicity.min)) %}
+            {% endif %}
         {% elif plns.end1.multiplicity.max > 1 and plns.end2.multiplicity.max > 1 %}
             {% do ns.end_name_multiple.append((class1_name, class2_name, name_end1, name_end2, association.name | table_variable, plns.end2.multiplicity.min, plns.end2.multiplicity.max, plns.end1.multiplicity.min)) %}
             {% if class1_name == class2_name and plns.end1.is_navigable %}
@@ -1268,7 +1274,7 @@ async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lo
             if {{x[3]}}_target not in incoming_{{x[3]}}_links:
                 {% if x[7] > 0 %}
                 linked_{{x[3]}} = link_row.{{x[3]}}
-                if linked_{{x[3]}} is not None and len(linked_{{x[3]}}.{{ x[4] | link_rows }}) - 1 < {{x[7]}}:
+                if linked_{{x[3]}} is not None and len(linked_{{x[3]}}.{{ x[4] | link_rows(x[3]) }}) - 1 < {{x[7]}}:
                     raise HTTPException(status_code=409, detail="{{x[1]}} " + str({{x[3]}}_target) + " requires at least {{x[7]}} {{ x[2] | model_name }}")
                 {% endif %}
                 database.delete(link_row)
@@ -1375,9 +1381,9 @@ def {{ class.name | lower}}_delete_conflict(db_{{ class.name | lower}}, deleting
        g = (other class, this end name, other end name, min, this max, other max, association class or None) #}
     {% for g in ns.lower_bound_guards %}
     {% if g[6] %}
-    for link in list(db_{{ class.name | lower}}.{{ g[6] | link_rows }}):
+    for link in list(db_{{ class.name | lower}}.{{ g[6] | link_rows(g[1]) }}):
         related = link.{{ g[2] }}
-        if related is not None and related not in deleting and len(related.{{ g[6] | link_rows }}) - 1 < {{ g[3] }}:
+        if related is not None and related not in deleting and len(related.{{ g[6] | link_rows(g[2]) }}) - 1 < {{ g[3] }}:
             return "{{ g[0] }} " + str(getattr(related, '{{ g[0] | pk }}')) + " requires at least {{ g[3] }} {{ g[1] | model_name }}"
     {% else %}
     {# The relationship attribute is a collection or a scalar depending on the
@@ -1429,7 +1435,7 @@ async def delete_{{ class.name | lower}}({{ path_argument(ac_ends[0].name ~ '_id
     {% for other in class.association.ends|sort(attribute='name') if other != end %}
     {% if other.multiplicity.min > 0 %}
     linked_{{ end.name }} = db_{{ class.name | lower}}.{{ end.name }}
-    if linked_{{ end.name }} is not None and len(linked_{{ end.name }}.{{ class.name | link_rows }}) - 1 < {{ other.multiplicity.min }}:
+    if linked_{{ end.name }} is not None and len(linked_{{ end.name }}.{{ class.name | link_rows(end.name) }}) - 1 < {{ other.multiplicity.min }}:
         raise HTTPException(status_code=409, detail="Cannot delete this {{ class.name }}: {{ end.type.name }} " + str(getattr(linked_{{ end.name }}, '{{ end.type.name | pk }}')) + " requires at least {{ other.multiplicity.min }} {{ other.name | model_name }}")
     {% endif %}
     {% endfor %}
@@ -1634,12 +1640,12 @@ async def remove_{{x[3]}}_from_{{ class.name | lower}}({{ own_argument }}, {{ re
 
     {# Lower-bound guards on both sides of the link #}
     {% if x[5] > 0 %}
-    if len(db_{{ class.name | lower}}.{{ x[4] | link_rows }}) - 1 < {{x[5]}}:
+    if len(db_{{ class.name | lower}}.{{ x[4] | link_rows(x[2]) }}) - 1 < {{x[5]}}:
         raise HTTPException(status_code=409, detail="{{ class.name }} " + str({{ class.name | lower}}_id) + " requires at least {{x[5]}} {{ x[3] | model_name }}")
     {% endif %}
     {% if x[7] > 0 %}
     related_{{x[1]|lower}} = database.query({{x[1]}}).filter({{x[1]}}.{{ x[1] | pk }} == {{ related_param_name }}).first()
-    if related_{{x[1]|lower}} is not None and len(related_{{x[1]|lower}}.{{ x[4] | link_rows }}) - 1 < {{x[7]}}:
+    if related_{{x[1]|lower}} is not None and len(related_{{x[1]|lower}}.{{ x[4] | link_rows(x[3]) }}) - 1 < {{x[7]}}:
         raise HTTPException(status_code=409, detail="{{x[1]}} " + str({{ related_param_name }}) + " requires at least {{x[7]}} {{ x[2] | model_name }}")
     {% endif %}
 

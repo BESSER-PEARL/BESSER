@@ -43,6 +43,14 @@ abstract classes without a table, and an abstract class with an identifier besid
 an ``id`` of the type of its key. When a class extends a class with a table and an
 abstract one without, a query for the abstract class gives its record as a plain object of the abstract class.
 
+The table of an association class holds the foreign keys to the two objects it links, and each linked class lists its
+links under the lower-case class name and an ``s`` (``student.enrollments``). When one object can be at both ends,
+because the association is from a class to itself or to its parent, it has a list for each end:
+``course.requirements_as_prerequisite``. An association class can extend abstract classes without a table: their
+attributes and OCL rules become its own, and its records are not among those of the abstract class. One that extends a
+class with a table, or gets a second identifier, is refused: remove the generalization and give the association class
+the attributes it needs.
+
 The external ids (``is_external_id``) a class declares together form its key; an external id that is
 also the primary key is left out of it. One alone is a ``unique=True`` column; two or more are unique
 together, as one ``UniqueConstraint`` named ``uq_<table>_<columns>`` (capped at 30 characters) in the

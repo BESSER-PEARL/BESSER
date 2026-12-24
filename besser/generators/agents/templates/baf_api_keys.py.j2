@@ -80,6 +80,8 @@ def _tell_key_problems(service, provider, section, field):
             if session is not None:  # it is told once per message
                 told = getattr(session, '_told_key_problem', None) == (session.event, notice)
                 session._told_key_problem = (session.event, notice)
+                if missing:
+                    session._unread_event = session.event
             if method.__name__ == 'predict_with_tools':
                 # A reasoning state would show an error as it is: it gets the sentence as the answer, or, when the
                 # chat has it already, no answer, and sends its own fallback message.
@@ -93,3 +95,17 @@ def _tell_key_problems(service, provider, section, field):
     for name in ('predict', 'chat', 'predict_with_tools', 'intent_classification', 'run', 'load_pdfs'):
         if hasattr(service, name):
             setattr(service, name, telling(getattr(service, name)))
+
+
+def _unless_unread(fallback):
+    """``fallback``, the fallback body of a state, but not for a message that no LLM read because the API key is
+    missing. The chat says so already, and "I did not understand" after it would blame the question."""
+    from builtins import getattr
+    from functools import wraps
+
+    @wraps(fallback)  # BAF checks its signature
+    def body(session):
+        unread = getattr(session, '_unread_event', None)
+        if unread is None or unread is not session.event:
+            fallback(session)
+    return body

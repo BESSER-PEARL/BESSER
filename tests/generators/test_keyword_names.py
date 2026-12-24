@@ -239,6 +239,12 @@ def test_model_name_with_a_path_separator_is_refused(generator, name, tmp_path):
     assert not list(tmp_path.rglob("*.*"))
 
 
+def test_slash_message_says_what_the_name_breaks(tmp_path):
+    """Every generator that checks names refuses the slash, also those that do not write the model's name."""
+    with pytest.raises(InvalidIdentifierError, match="database file .* a generated backend"):
+        PythonGenerator(DomainModel("A/B", types=_trip("name").types), output_dir=str(tmp_path)).generate()
+
+
 def _generate_in_the_editor(title, generator, *names):
     from besser.utilities.web_modeling_editor.backend.backend import app
 

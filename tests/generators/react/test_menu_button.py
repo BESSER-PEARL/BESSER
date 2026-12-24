@@ -30,6 +30,16 @@ MENUS = {
         _box("nav", "nav", TITLE, _box("div", "right", _box("ul", "list", *ITEMS), _link("start", "ds-btn"))), "right"),
     "a menu by its class": (_box("div", "bar", TITLE, _box("div", "links", *LINKS), classes=["assistant-nav-header"]), "links"),
     "a menu in a page header": (_box("header", "header", _box("div", "row", TITLE, _box("nav", "nav", *LINKS))), "nav"),
+    "a menu before the page title": (_box("header", "header", _box("nav", "nav", *LINKS), TITLE), "one"),
+    "a boxed menu before the page title": (
+        _box("header", "header", _box("div", "row", _box("nav", "nav", *LINKS)), TITLE), "nav"),
+    "a menu between a name and the page title": (
+        _box("header", "header", {**TITLE, "id": "name"}, _box("nav", "nav", _box("ul", "list", *ITEMS)), TITLE), "list"),
+    "a menu that begins with a name": (
+        _box("header", "header", _box("nav", "nav", {**TITLE, "id": "name"}, *LINKS), TITLE), "one"),
+    "a menu between a name and a button": (
+        _box("header", "header", TITLE, _box("nav", "nav", *LINKS), _box("div", "right", {"type": "button", "id": "start"})),
+        "nav"),
     "two links": (_box("nav", "nav", TITLE, _box("div", "links", *LINKS[:2])), None),
     "links in the content": (_box("main", "main", _box("nav", "nav", *LINKS)), None),
     "links in a footer": (_box("div", "end", _box("nav", "nav", *LINKS), classes=["ds-footer"]), None),

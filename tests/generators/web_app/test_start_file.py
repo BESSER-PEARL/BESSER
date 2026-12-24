@@ -296,10 +296,14 @@ def _refused(app, sentence):
 
 
 @posix_only
-@pytest.mark.parametrize("version, found", [("v20.11.1", "has v20.11.1"), (None, "has none")])
-def test_node_is_missing_or_too_old(app, version, found):
-    if version:
-        app.tool("node", f'print("{version}")')
+@pytest.mark.parametrize("node, found", [
+    ('print("v20.11.1")', "has v20.11.1"),
+    ("raise SystemExit(126)", "has none"),  # a version manager's command, with no version chosen
+    (None, "has none"),
+])
+def test_node_is_missing_or_too_old(app, node, found):
+    if node:
+        app.tool("node", node)
     else:
         (app.tools / "node").unlink()
 

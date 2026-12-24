@@ -109,7 +109,10 @@ def use_a_supported_python():
 def find_npm():
     """The path of npm: on Windows it is npm.cmd, which only its full name starts."""
     node, npm = shutil.which("node"), shutil.which("npm")
-    version = subprocess.check_output([node, "--version"]).decode().strip() if node else ""
+    try:
+        version = subprocess.check_output([node, "--version"]).decode().strip() if node else ""
+    except (OSError, subprocess.CalledProcessError):  # a version manager's command, with no version chosen
+        version = ""
     major = re.match(r"v(\d+)", version)
     if npm and major and int(major.group(1)) >= NODE:
         return npm

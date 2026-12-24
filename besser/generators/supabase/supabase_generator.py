@@ -14,8 +14,8 @@ from besser.utilities.utils import sort_by_timestamp
 
 logger = logging.getLogger(__name__)
 
-NO_USER_CLASS = ("No user class in this model (see user_root): signed-in users can read every table, and nobody can "
-                 "write through the API. Add policies to allow it.")
+NO_USER_CLASS = ("No class of this model is the user class (see user_root): signed-in users can read every table, and "
+                 "nobody can write through the API. Add policies to allow it.")
 
 
 class SupabaseGenerator(GeneratorInterface):
@@ -425,6 +425,7 @@ class SupabaseGenerator(GeneratorInterface):
         rendered = template.render(
             model=self.model,
             tables=tables,
+            shared_tables=[t for t in tables if not t["is_per_user"] and not t["is_user_root"]],
             user_root=user_root,
             no_user_class=NO_USER_CLASS if user_root is None else None,
             user_root_tbl=self._table_name(user_root) if user_root else None,

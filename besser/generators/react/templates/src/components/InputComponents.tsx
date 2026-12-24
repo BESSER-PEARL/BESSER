@@ -320,7 +320,7 @@ export function DateRangeInput({ id, name, disabled, required }: DateRangeInputP
         style={dateStyle}
         onChange={(e) => setFrom(e.target.value)}
       />
-      <span style={{ color: "var(--bsr-muted, #94a3b8)", fontSize: "0.9em" }}>to</span>
+      <span style={{ color: "var(--bsr-muted, color-mix(in srgb, currentColor 70%, transparent))", fontSize: "0.9em" }}>to</span>
       <input
         type="date"
         name={name ? `${name}_to` : undefined}

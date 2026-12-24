@@ -996,7 +996,7 @@ export const TableComponent: React.FC<Props> = ({
                   {modalMode === 'edit' ? `Edit ${entityLabel || 'Register'}` : `Add ${entityLabel || 'Register'}`}
                 </h4>
                 <div style={{ marginTop: "3px", fontSize: "13px", color: "var(--bsr-muted, #64748b)" }}>
-                  Fields marked <span style={{ color: "var(--bsr-danger, #ef4444)" }}>*</span> are required
+                  Fields marked <span style={{ color: "var(--bsr-danger, #dc2626)" }}>*</span> are required
                 </div>
               </div>
               {validationError && (
@@ -1307,7 +1307,7 @@ export const TableComponent: React.FC<Props> = ({
                         >
                           <label id={`modal-label-${col.field}`} style={{ fontWeight: 500, color: "var(--bsr-text, #334155)" }}>
                             {col.label}
-                            {col.required && <span style={{ color: "var(--bsr-danger, #ef4444)", marginLeft: "4px" }}>*</span>}
+                            {col.required && <span style={{ color: "var(--bsr-danger, #dc2626)", marginLeft: "4px" }}>*</span>}
                             <span style={{ fontSize: minimumFontSize("11px"), color: "var(--bsr-muted, #64748b)", marginLeft: "6px" }}>
                               ({selectedValues.length} selected)
                             </span>
@@ -1412,7 +1412,7 @@ export const TableComponent: React.FC<Props> = ({
                                     const linkLabel = (
                                       <label htmlFor={linkInputId} style={{ fontWeight: 500, color: "var(--bsr-text, #334155)", fontSize: "13px" }}>
                                         {humanize(linkField.name)}
-                                        {linkField.required && <span style={{ color: "var(--bsr-danger, #ef4444)", marginLeft: "4px" }}>*</span>}
+                                        {linkField.required && <span style={{ color: "var(--bsr-danger, #dc2626)", marginLeft: "4px" }}>*</span>}
                                       </label>
                                     );
 
@@ -1513,7 +1513,7 @@ export const TableComponent: React.FC<Props> = ({
                       <div key={col.field} style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                         <label htmlFor={`modal-input-${col.field}`} style={{ fontWeight: 500, color: "var(--bsr-text, #334155)" }}>
                           {col.label}
-                          {col.required && <span style={{ color: "var(--bsr-danger, #ef4444)", marginLeft: "4px" }}>*</span>}
+                          {col.required && <span style={{ color: "var(--bsr-danger, #dc2626)", marginLeft: "4px" }}>*</span>}
                         </label>
                         <select
                           id={`modal-input-${col.field}`}
@@ -1547,7 +1547,7 @@ export const TableComponent: React.FC<Props> = ({
                       <div key={col.field} style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                         <label htmlFor={`modal-input-${col.field}`} style={{ fontWeight: 500, color: "var(--bsr-text, #334155)" }}>
                           {col.label}
-                          {col.required && <span style={{ color: "var(--bsr-danger, #ef4444)", marginLeft: "4px" }}>*</span>}
+                          {col.required && <span style={{ color: "var(--bsr-danger, #dc2626)", marginLeft: "4px" }}>*</span>}
                         </label>
                         <select
                           id={`modal-input-${col.field}`}
@@ -1591,7 +1591,7 @@ export const TableComponent: React.FC<Props> = ({
                         />
                         <label htmlFor={`modal-input-${col.field}`} style={{ fontWeight: 500, color: "var(--bsr-text, #334155)", cursor: "pointer" }}>
                           {col.label}
-                          {col.required && <span style={{ color: "var(--bsr-danger, #ef4444)", marginLeft: "4px" }}>*</span>}
+                          {col.required && <span style={{ color: "var(--bsr-danger, #dc2626)", marginLeft: "4px" }}>*</span>}
                         </label>
                       </div>
                     );
@@ -1601,7 +1601,7 @@ export const TableComponent: React.FC<Props> = ({
                     <div key={col.field} style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                       <label htmlFor={`modal-input-${col.field}`} style={{ fontWeight: 500, color: "var(--bsr-text, #334155)" }}>
                         {col.label}
-                        {col.required && <span style={{ color: "var(--bsr-danger, #ef4444)", marginLeft: "4px" }}>*</span>}
+                        {col.required && <span style={{ color: "var(--bsr-danger, #dc2626)", marginLeft: "4px" }}>*</span>}
                         {col.type === 'list' && (
                           <span style={{ fontSize: minimumFontSize("11px"), color: "var(--bsr-muted, #64748b)", marginLeft: "6px" }}>(comma-separated)</span>
                         )}
@@ -1866,7 +1866,8 @@ export const TableComponent: React.FC<Props> = ({
                     </td>
                   ))}
                   {resolvedOptions.rowActions.length > 0 && (
-                    <td style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>
+                    <td className="table-row-actions" style={{ padding: "6px 8px", whiteSpace: "nowrap" }}>
+                      <div>
                       {resolvedOptions.rowActions.map((action: { label: string; onClick: (row: any) => void }) => (
                         <button
                           key={action.label}
@@ -1879,6 +1880,7 @@ export const TableComponent: React.FC<Props> = ({
                           {action.label}
                         </button>
                       ))}
+                      </div>
                     </td>
                   )}
                   {resolvedOptions.actionButtons && (
@@ -1956,7 +1958,7 @@ export const TableComponent: React.FC<Props> = ({
               </span>
             )}
           </span>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
             <button
               type="button"
               onClick={() => setCurrentPage((prev) => Math.max(1, prev - 1))}

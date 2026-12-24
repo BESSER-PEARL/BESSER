@@ -129,3 +129,24 @@ def test_each_resource_has_an_address_of_its_own_and_cpu_limits_are_millicores(t
         assert re.search(r'limits = \{\s*cpu\s*= "2m"', text)
         for network in re.findall(r"= google_compute_network\.([\w-]+)\.id", text):
             assert ("google_compute_network", network) in addresses
+
+
+def test_the_numbers_of_the_resources_do_not_change_between_two_generations(tmp_path):
+    """They followed the order of a set: Terraform could replace a running service by another one."""
+    class Listed(set):
+        """A set that is read in the order given, as one of the orders a set can have."""
+
+        def __init__(self, items):
+            super().__init__(items)
+            self.items = items
+
+        def __iter__(self):
+            return iter(self.items)
+
+    texts = []
+    for backwards in (False, True):
+        model = _model(tmp_path)
+        for cluster in model.clusters:
+            cluster.services = Listed(sorted(cluster.services, key=lambda service: service.name, reverse=backwards))
+        texts.append(_generate(model, tmp_path / str(backwards))[1])
+    assert texts[0] == texts[1]

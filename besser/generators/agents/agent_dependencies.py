@@ -1,8 +1,8 @@
-"""Select BAF dependency groups from the agent code rendered for deployment."""
+"""Select BAF dependency groups from the rendered agent code."""
 
 import ast
 
-from besser.generators.agents.baf_version import BAF_VERSION
+from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
 
 
 def baf_dependency_extras(agent_code: str) -> tuple[str, ...]:
@@ -39,6 +39,5 @@ def baf_dependency_extras(agent_code: str) -> tuple[str, ...]:
 
 
 def baf_requirements(agent_code: str) -> tuple[str, ...]:
-    """What pip installs to run ``agent_code``, as the agent images do (``Dockerfile.j2``, which says why
-    PyArrow is pinned)."""
-    return f"besser-agentic-framework[{','.join(baf_dependency_extras(agent_code))}]=={BAF_VERSION}", "pyarrow==25.0.1"
+    """What pip installs to run ``agent_code``: in the agent images, with ``besser run`` and in the ``readme.txt``."""
+    return f"besser-agentic-framework[{','.join(baf_dependency_extras(agent_code))}]=={BAF_VERSION}", PYARROW_REQUIREMENT

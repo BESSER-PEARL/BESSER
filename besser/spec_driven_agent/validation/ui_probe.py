@@ -27,10 +27,10 @@ at. A screen that throws
 and shows nothing, for a reason of the app's own (not a backend or a script the
 check could not reach), is also returned as a blocker candidate for the trace.
 
-A create form whose save is answered with a 4xx or 5xx, and a page that shows a
-record it just saved only once it is loaded again, are warnings too. Neither
-blocks: a value the check cannot supply (a date picker, a suggestion to click,
-the signed-in user) looks like a field the form forgot.
+A create form whose save is refused for a reason the check's own values cannot be,
+and a page that shows a record it just saved only once it is loaded again, are
+warnings too. A refusal in doubt (a duplicate, a rule, a login, a picker the check
+does not use) is a ``not checked:`` note.
 
 Two findings block. ``screen api route:``, when none of the screens' data
 requests reached the backend because the delivered server answered them with
@@ -833,7 +833,8 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
     if report.get("forms_cut"):
         issues.append(f"{WARNING_PREFIX} {label} {COVERAGE} some create forms (their time ran out, the page never went "
                       "quiet, a label was unclear, a button was disabled or not one the check presses, a field could "
-                      "not be filled in, no save reached the app's backend, or a WebSocket did not connect)")
+                      "not be filled in, no save reached the app's backend, the refusal can come from the values the "
+                      "check used, or the page can show the record later)")
     left = report.get("unvisited") or []
     stop = report.get("stopped") or ("the time limit" if report.get("timed_out") else report.get("error"))
     if screens and not (left or stop) and len(result["candidates"]) == len(screens):

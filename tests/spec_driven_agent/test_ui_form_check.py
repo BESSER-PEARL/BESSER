@@ -16,6 +16,7 @@ import pytest
 
 from besser.spec_driven_agent.validation import ui_probe
 from besser.spec_driven_agent.validation.issues import _classify_issue
+from besser.spec_driven_agent.validation.user_wording import user_sentence
 from tests.spec_driven_agent.test_ui_screen_check import _free_port, _run, needs_browser
 
 # ``form(fields, send, after)``: one input per field; ``send`` builds the body; ``after`` runs once saved.
@@ -177,6 +178,13 @@ class Neighbour(BaseHTTPRequestHandler):
 class NeighbourServer(ThreadingHTTPServer):
     address_family = socket.AF_INET6 if ":" in ADDRESS[0] else socket.AF_INET
 threading.Thread(target=NeighbourServer(ADDRESS, Neighbour).serve_forever, daemon=True).start()
+datagrams = socket.socket(NeighbourServer.address_family, socket.SOCK_DGRAM)
+datagrams.bind(ADDRESS)
+def listen():
+    while datagrams.recvfrom(4096):
+        with open("audit.jsonl", "a") as out:
+            out.write(json.dumps({"server": "neighbour", "method": "UDP", "path": ""}) + "\\n")
+threading.Thread(target=listen, daemon=True).start()
 '''
 
 
@@ -193,7 +201,7 @@ def _safety_app(root, page, monkeypatch, ports=None, neighbour=None):
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-import asyncio, json
+import asyncio, json, os
 app = FastAPI()
 touched_and_recorded = asyncio.Event()
 rows = [{"title": "Existing book", "pages": 1}]
@@ -234,7 +242,47 @@ def touched(): return {}
 @app.get("/after-touched")
 async def after_touched(): await touched_and_recorded.wait()
 @app.api_route("/answers/{status}", methods=["GET", "POST"])
-def answers(status: int): return JSONResponse({"detail": "no"}, status)
+def answers(status: int, detail: str = "no"):
+    return JSONResponse({"detail": detail}, status, {"Location": "/answers/500"} if status == 303 else {})
+@app.get("/slow")
+async def slow(): await asyncio.sleep(3)
+@app.post("/raises")
+def raises(message: str): raise RuntimeError(message)
+@app.post("/stops")
+def stops(): os._exit(1)
+@app.websocket("/closes")
+async def closes(listener: WebSocket):
+    await listener.accept()
+    await listener.close(1008)
+enrolled = {("1", "1")}
+@app.post("/enrolment/", status_code=201)
+def enrol(body: dict):
+    pair = (body["student"], body["course"])
+    if pair in enrolled: return JSONResponse({"detail": "This enrolment exists already"}, 409)
+    enrolled.add(pair)
+@app.post("/trip/", status_code=201)
+def trip(body: dict):
+    if body["end"] <= body["start"]: return JSONResponse({"detail": "The end must be after the start"}, 400)
+    rows.append({"title": body["title"], "pages": 1})
+class Visit(BaseModel):
+    title: str
+    color: str
+@app.post("/visit/", status_code=201)
+def visit(body: Visit): rows.append({"title": body.title, "pages": 1})
+class Task(BaseModel):
+    title: str
+    project_id: int
+@app.post("/task/", status_code=201)
+def task(body: Task): pass
+class Note(BaseModel):
+    title: str
+    owner_id: int
+@app.post("/note/", status_code=201)
+def note(body: Note): pass
+@app.post("/novel/", status_code=201)
+def novel(body: dict):
+    if not body.get("writers"): return JSONResponse({"detail": "At least 1 Writer(s) required"}, 400)
+    rows.append({"title": body["title"], "pages": 1})
 @app.post("/code/", status_code=201)
 def code(book: Book):
     if not book.title.isdigit() or book.pages in taken: return JSONResponse({"detail": "taken"}, 409)
@@ -337,7 +385,7 @@ def test_a_separate_port_owned_by_the_check_can_save(tmp_path, monkeypatch):
 
 @needs_browser
 @pytest.mark.parametrize("endpoint, body, status", [
-    ("/answers/500", _BOOK, 500), ("/answers/400", _BOOK, 400), ("/no/such/route", _BOOK, 404),
+    ("/answers/500", _BOOK, 500), ("/novel/", _BOOK, 400), ("/no/such/route", _BOOK, 404),
     ("/book/", '{title: f.elements.title.value, pages: "many"}', 422),
     ("/book/", "{title: null, pages: 1}", 422)])
 def test_a_refused_create_form_is_a_warning_with_the_status(tmp_path, monkeypatch, endpoint, body, status):
@@ -507,7 +555,7 @@ fetch('/book/'); document.querySelector('form').onsubmit = e => {
 @needs_browser
 def test_a_missing_field_does_not_trigger_unclear_or_destructive_buttons(tmp_path, monkeypatch):
     page = '''<h1>Books</h1><form><input name="title" required>
-<button type="button">Delete book</button><button type="button">Continue</button><button>Create book</button>
+<button type="button">Delete book</button><button type="button">Help</button><button>Create book</button>
 </form><script>
 fetch('/book/'); document.querySelector('form').onsubmit = e => {
  e.preventDefault(); fetch('/book/', {method:'POST', headers:{'Content-Type':'application/json'},
@@ -622,7 +670,7 @@ def test_a_refused_form_whose_button_opens_another_form_is_still_a_warning(tmp_p
 show(below, "Create book", "/answers/500", '<button type="button" id="author">New author</button>');
 author.onclick = () => { show(above, "Create author", "/book/"); %s };""" % hide)
     report, audit = _safety_app(tmp_path, page, monkeypatch)
-    assert ("/book/", 201) in [(r["path"], r["status"]) for r in audit if r["method"] == "POST"]
+    assert {r["path"] for r in audit if r["method"] == "POST"} == {"/answers/500"}
     (issue,) = _about(report, "/")
     assert "POST /answers/500 answered 500" in issue
 
@@ -634,9 +682,12 @@ author.onclick = () => { show(above, "Create author", "/book/"); %s };""" % hide
     ('<button id="author"><span class="material-icons">add</span>New author</button>', True),
     ('<button id="author"><span class="material-icons">event</span> New author</button>', True),
     ('<button id="author"><svg><title>Plus</title></svg>New author</button>', True),
+    ('<button id="author"><svg width="9" height="9"><title>New author</title></svg></button>', True),
+    ('<button id="author"><span class="material-icons">library_add</span>new author</button>', True),
     ('<button id="author"><span class="material-icons">edit_note</span>New author</button>', False),
     ('<button id="author" title="Search first">New author</button>', False),
-], ids=["title", "aria-label", "icon", "icon and space", "svg title", "icon that says edit", "title that says search"])
+], ids=["title", "aria-label", "icon", "icon and space", "svg title", "only an svg title", "icon and lowercase text",
+        "icon that says edit", "title that says search"])
 def test_what_comes_before_a_buttons_text_does_not_hide_it(tmp_path, monkeypatch, button, pressed):
     page = _SLOTS % (button, 'author.onclick = () => show(below, "Create author", "/answers/500");')
     report, audit = _safety_app(tmp_path, page, monkeypatch)
@@ -708,3 +759,199 @@ def test_a_page_without_a_form_that_polls_adds_no_note(tmp_path, monkeypatch):
     report, _ = _safety_app(tmp_path, page, monkeypatch)
     assert any("did not settle" in issue for issue in report["issues"])
     assert not _not_checked(report)
+
+
+@needs_browser
+def test_a_word_before_a_capital_letter_is_no_icon(tmp_path, monkeypatch):
+    page = """<h1>Trips</h1><button>visit New York</button><script>fetch("/book/");
+document.querySelector("button").onclick = () => fetch("/touched");</script>"""
+    report, audit = _safety_app(tmp_path, page, monkeypatch)
+    assert not [r for r in audit if r["path"] == "/touched"]
+    assert not _not_checked(report)
+
+
+# Every saved record adds a card with a control of its own above "New member", which fails for every user.
+_CARDS = """<h1>Studio</h1><div id="project"></div><div id="cards"></div><div id="member"></div><script>
+const control = (label) => INLINE ? `<form><input name="title" required><button>${label}</button></form>`
+  : `<div><button type="button">${label}</button></div>`;
+const url = (label) => label === "New member" ? "/answers/500" : "/book/";
+const load = async () => { cards.innerHTML = (await fetch("/book/").then(r => r.json())).map((book) =>
+  `<section><p>${book.title}</p>${control("Add task")}</section>`).join(""); };
+project.innerHTML = control("New project"); member.innerHTML = control("New member"); load();
+onclick = ({ target }) => { if (target.type === "button") target.parentNode.innerHTML =
+  `<form data-of="${target.innerText}"><input name="title" required><button>Create it</button></form>`; };
+onsubmit = async (event) => { event.preventDefault(); const form = event.target;
+  await fetch(url(form.dataset.of || form.innerText.trim()), {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({title: form.elements.title.value, pages: 1})}); load(); };</script>"""
+
+
+@needs_browser
+@pytest.mark.parametrize("inline", ["true", "false"], ids=["forms", "buttons"])
+def test_a_saved_record_that_adds_forms_does_not_hide_the_next_one(tmp_path, monkeypatch, inline):
+    report, _ = _safety_app(tmp_path, _CARDS.replace("INLINE", inline), monkeypatch)
+    assert [form["path"] for form in report["forms"]] == ["/book/", "/book/", "/answers/500"]
+    (issue,) = _about(report, "/")
+    assert "POST /answers/500 answered 500" in issue
+
+
+@needs_browser
+def test_the_same_form_on_every_row_is_tried_once(tmp_path, monkeypatch):
+    rows = '<form><input name="text" required><button disabled>Add comment</button></form>' * 5
+    page = _create_page("/answers/500").replace("<h1>Books</h1>", "<h1>Books</h1>" + rows).replace(
+        'document.querySelector("form")', "document.forms[5]")
+    report, _ = _safety_app(tmp_path, page, monkeypatch)
+    assert any("POST /answers/500 answered 500" in issue for issue in _about(report, "/"))
+    assert _not_checked(report)
+
+
+@needs_browser
+def test_a_form_that_saves_its_parts_first_has_no_finding(tmp_path, monkeypatch):
+    form = """<form><input name="title" required><span id="parts"></span>
+<button type="button" id="add">Add writer</button><button>Create novel</button></form>"""
+    extra = """add.onclick = () => parts.insertAdjacentHTML("beforeend", '<input class="writer" required>');
+document.forms[0].onsubmit = async e => { e.preventDefault(); const f = e.target, writers = [];
+  for (const writer of f.querySelectorAll(".writer")) { await post("/book/", {title: writer.value, pages: 2}); writers.push(1); }
+  if ((await post("/novel/", {title: f.elements.title.value, writers})).ok) await load(); };"""
+    report, audit = _safety_app(tmp_path, _create_page(form=form, extra=extra), monkeypatch)
+    assert [(r["path"], r["status"]) for r in audit if r["method"] == "POST"] == [
+        ("/novel/", 400), ("/book/", 201), ("/novel/", 201)]
+    assert [(form["path"], form["status"], form["shown"]) for form in report["forms"]] == [("/novel/", 201, True)]
+    assert _about(report, "/") == [] and not _not_checked(report)
+
+
+@needs_browser
+def test_a_part_that_another_form_adds_is_told_as_not_checked(tmp_path, monkeypatch):
+    page = _SLOTS % ("", """
+show(below, "Create novel", "/novel/", '<button type="button" id="writer">Add writer</button>');
+writer.onclick = () => show(above, "Create writer", "/book/");""")
+    report, _ = _safety_app(tmp_path, page, monkeypatch)
+    assert _about(report, "/") == [] and _not_checked(report)
+
+
+def _fields(*inputs, label="Create book"):
+    return f"<form>{''.join(inputs)}<button>{label}</button></form>"
+
+
+_TITLE = '<input name="title" required>'
+_ALL = "Object.fromEntries(new FormData(f))"
+
+
+@needs_browser
+@pytest.mark.parametrize("kind, first, second", [
+    ("date", "start", "end"), ("date", "end", "start"), ("datetime-local", "start", "end"), ("time", "start", "end"),
+    ("month", "start", "end"), ("week", "start", "end"), ('date" min="2029-12-24', "start", "end")],
+    ids=["date", "end first", "datetime", "time", "month", "week", "date with a minimum"])
+def test_a_form_that_asks_for_a_later_end_is_saved(tmp_path, monkeypatch, kind, first, second):
+    form = _fields(_TITLE, *(f'<input type="{kind}" name="{name}" required>' for name in (first, second)))
+    report, _ = _safety_app(tmp_path, _create_page("/trip/", _ALL, form=form), monkeypatch)
+    assert [(form["status"], form["shown"]) for form in report["forms"]] == [(201, True)]
+    assert _about(report, "/") == [] and not _not_checked(report)
+
+
+def _choice(name, *values):
+    return f'<select name="{name}" required><option value="">Choose</option>' + "".join(
+        f'<option value="{value}">No. {value}</option>' for value in values) + "</select>"
+
+
+@needs_browser
+@pytest.mark.parametrize("values, saved", [((1,), []), ((1, 2), [201])], ids=["one pair", "another pair"])
+def test_a_pair_of_records_that_exists_already_is_no_warning(tmp_path, monkeypatch, values, saved):
+    form = _fields(_choice("student", *values), _choice("course", *values), label="Add enrolment")
+    report, _ = _safety_app(tmp_path, _create_page("/enrolment/", _ALL, form=form), monkeypatch)
+    assert [form["status"] for form in report["forms"]] == saved
+    assert _about(report, "/") == [] and _not_checked(report) != bool(saved)
+
+
+@needs_browser
+@pytest.mark.parametrize("endpoint", [
+    "/answers/400?detail=Relationship already exists", "/answers/400?detail=At least 10 characters required",
+    "/answers/400?detail=At least 2 pages required", "/answers/401", "/answers/403", "/answers/404?detail=Coupon not found",
+    "/answers/503", "/raises?message=UNIQUE constraint failed: book.title", "/raises?message=OPENAI_API_KEY is not set"])
+def test_a_refusal_that_the_values_or_the_setup_can_cause_is_told_as_not_checked(tmp_path, monkeypatch, endpoint):
+    report, _ = _safety_app(tmp_path, _create_page(endpoint), monkeypatch)
+    assert _about(report, "/") == [] and report["forms"] == []
+    assert _not_checked(report)
+
+
+@needs_browser
+@pytest.mark.parametrize("endpoint, form, body, extra", [
+    ("/visit/", _fields(_TITLE, "<p>Color</p><button type=button>Red</button>"), _ALL, ""),
+    ("/visit/", _fields(_TITLE, '<input name="search">'), "{title: f.elements.title.value}",
+     """document.forms[0].elements.search.oninput = () => rows.insertAdjacentHTML("afterend", "<div>Red</div>");
+document.forms[0].elements.search.placeholder = "Search a color";"""),
+    ("/visit/", _fields(_TITLE, "<button type=button>Continue</button>"), _ALL, ""),
+    ("/task/", _fields(_TITLE), _ALL,
+     """rows.insertAdjacentHTML("beforebegin", '<select aria-label="Project"><option value="">All</option></select>');"""),
+    ("/note/", _fields(_TITLE), "{title: f.elements.title.value, owner_id: localStorage.user}", ""),
+], ids=["picker", "suggestions", "later step", "choice beside the form", "signed-in user"])
+def test_a_field_the_check_cannot_give_is_told_as_not_checked(tmp_path, monkeypatch, endpoint, form, body, extra):
+    report, audit = _safety_app(tmp_path, _create_page(endpoint, body, form=form, extra=extra), monkeypatch)
+    assert {r["status"] for r in audit if r["path"] == endpoint} == {422}
+    assert _about(report, "/") == [] and _not_checked(report)
+
+
+@needs_browser
+def test_a_form_tried_after_the_backend_stopped_is_told_as_not_checked(tmp_path, monkeypatch):
+    page = _SLOTS % ("", 'show(above, "Create author", "/stops"); show(below, "Create book", "/book/");')
+    report, _ = _safety_app(tmp_path, page, monkeypatch)
+    assert _about(report, "/") == [] and _not_checked(report)
+
+
+@needs_browser
+def test_a_page_that_fails_after_a_save_does_not_make_the_save_fail(tmp_path, monkeypatch):
+    port = _free_port()
+    form = _CREATE.replace("<form>", f'<form method="post" action="http://localhost:{port}/answers/303">')
+    report, audit = _safety_app(tmp_path, f'<h1>Books</h1>{form}<script>fetch("/book/")</script>', monkeypatch, [port])
+    assert ("GET", "/answers/500", 500) in [(r["method"], r["path"], r["status"]) for r in audit]
+    assert _about(report, "/") == []
+
+
+@needs_browser
+@pytest.mark.parametrize("after, extra", [
+    ("(document.body.innerHTML = '<h1>Books</h1><p>Thank you</p>')", ""),
+    ("null", "setInterval(load, 5000);"),
+    ("null", 'new WebSocket("ws://localhost:PORT/closes").onmessage = load;')],
+    ids=["another view", "refreshes itself", "closed WebSocket"])
+def test_a_list_the_page_can_show_later_is_told_as_not_checked(tmp_path, monkeypatch, after, extra):
+    if "WebSocket" in extra:
+        pytest.importorskip("websockets")
+    port = _free_port()
+    page = _create_page(after=after, extra=extra.replace("PORT", str(port))).replace(
+        '<div id="rows">', '<h2>All books</h2><div id="rows">')
+    report, audit = _safety_app(tmp_path, page, monkeypatch, [port])
+    assert [r["status"] for r in audit if r["method"] == "POST"] == [201]
+    assert _about(report, "/") == [] and _not_checked(report)
+
+
+@needs_browser
+def test_a_list_that_loads_slowly_has_no_finding(tmp_path, monkeypatch):
+    after = "new Promise(done => setTimeout(done, 900)).then(() => fetch('/slow')).then(load)"
+    report, _ = _safety_app(tmp_path, _create_page(after=after), monkeypatch)
+    assert [form["shown"] for form in report["forms"]] == [True]
+    assert _about(report, "/") == [] and not _not_checked(report)
+
+
+@needs_browser
+def test_webrtc_sends_nothing_to_another_local_app(tmp_path, monkeypatch):
+    backend, other = _free_port(), _free_port()
+    # The later requests keep the page open while the connection looks for its addresses.
+    extra = f"""document.forms[0].addEventListener("submit", () => {{
+  const peer = new RTCPeerConnection({{iceServers: [{{urls: "stun:127.0.0.1:{other}"}}]}});
+  peer.createDataChannel("x"); peer.createOffer().then((offer) => peer.setLocalDescription(offer));
+  for (const ms of [300, 600, 900]) setTimeout(() => fetch("/book/"), ms); }});"""
+    report, audit = _safety_app(tmp_path, _create_page(extra=extra), monkeypatch, [backend],
+                                neighbour=("127.0.0.1", other))
+    assert [form["shown"] for form in report["forms"]] == [True]
+    assert not [r for r in audit if r["server"] == "neighbour"]
+
+
+def test_what_a_form_did_is_told_as_that_and_not_as_an_opened_screen():
+    routes = ui_probe._Routes([], [(r"^/books$", "src/Books.jsx")], None, False, False)
+    refused, unseen = ui_probe._form_findings("[web]", routes, "web", [
+        {"route": "/books", "path": "/book/", "status": 422, "missing": ["pages"], "form_id": "visible:0"},
+        {"route": "/books", "path": "/book/", "status": 201, "missing": [], "shown_after_reload": True,
+         "form_id": "visible:1"}])
+    assert user_sentence(refused) == ("A form of the app may be unable to save: the backend refused it when it was "
+                                      "filled in and submitted.")
+    assert user_sentence(unseen) == ("A new record that a form of the app saved was shown only after the page was "
+                                     "loaded again.")

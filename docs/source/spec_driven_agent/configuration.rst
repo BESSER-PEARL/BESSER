@@ -231,11 +231,9 @@ Feature flags
   their create forms and warn about screens that throw, show nothing or get a 5xx
   from the backend, records no screen shows, create forms the backend refuses and
   lists that do not show a saved record. :doc:`validation` lists which forms are
-  tried, which are reported as ``not checked:`` and which are left alone; a form
-  that needs a signed-in user, or that already holds a text the backend refuses,
-  gets the warning too. It is a blocker only when
-  no data request of any screen reaches the backend (``screen api route:``) or
-  every screen crashes (``screen crash:``). Needs a
+  tried, which are reported as ``not checked:`` and which are left alone. It is a
+  blocker only when no data request of any screen reaches the backend
+  (``screen api route:``) or every screen crashes (``screen crash:``). Needs a
   Chromium-family browser and Node.js 22; without them the check reports that
   it did not run. ``0``, ``false`` or ``no`` turns it off.
 - ``BESSER_LLM_ENABLE_AUTO_FIX`` (on) -- Let Phase 3 spend LLM turns repairing

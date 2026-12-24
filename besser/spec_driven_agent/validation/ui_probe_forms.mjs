@@ -3,7 +3,8 @@
 //
 // Only controls labelled as creating something are touched. All of it happens in one browser context
 // whose requests reach the check's own servers or nothing (the driver's formGate). A form is judged by
-// the POSTs its submit caused; when they do not settle whether it saved, it counts as left out.
+// the POSTs its submit caused; when they do not settle whether it saved, or a refusal can be about the
+// values used here and not the form, it counts as left out: a warning can make the agent change the form.
 
 const QUIET_MS = 400;
 const MAX_FORMS = 3;
@@ -19,17 +20,21 @@ const LOOK_MS = 3000;
 // with input/change events, which is what a controlled React or Vue field listens to.
 const PAGE_JS = String.raw`(() => {
   const seen = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
-  const labels = (el) => [el.getAttribute("aria-label"), el.getAttribute("title"),
-    el.tagName === "INPUT" ? el.value : el.innerText].filter(Boolean);
+  const text = (el) => (el.tagName === "INPUT" ? el.value : el.innerText.trim())
+    || el.querySelector("svg title")?.textContent || "";
+  const labels = (el) => [el.getAttribute("aria-label"), el.getAttribute("title"), text(el)].filter(Boolean);
   const label = (el) => labels(el).join(" ");
   // An id is read as words too: "searchForm", "search_form".
   const excluded = (text) => /\b(search|log\s*in|sign\s*in|filter|delete|remove|destroy|edit|update|cancel|reset)(e?s)?\b/i
     .test(text.replace(/([a-z])(?=[A-Z])|_/g, "$1 "));
   // A sign may come first, "+ Add book", or the name an icon font draws as an icon, "person_addNew guest".
-  const creates = (text) => [text, text.replace(/^[a-z][a-z0-9_]*\s*(?=[A-Z])/, "")]
-    .some((words) => !excluded(words) && /^\W*(create|add|new|save\s+new)\b/i.test(words));
+  const creates = (words) => [words, words.replace(/^[a-z][a-z0-9_]*(?=[A-Z])/, "")]
+    .some((part) => !excluded(part) && /^\W*(create|add|new|save\s+new)\b/i.test(part));
+  const withoutIcons = (el) => Array.from(el.querySelectorAll("[class*=icon i], [class*=symbol i]"))
+    .map((icon) => icon.innerText || "").filter((name) => /^[a-z][a-z0-9_]*$/.test(name))
+    .reduce((words, name) => words.replace(name, " "), text(el));
   // One of its labels is enough: a tooltip can say something else than the text. All count before it is pressed.
-  const creator = (el) => labels(el).some(creates);
+  const creator = (el) => [...labels(el), withoutIcons(el)].some(creates);
   const pressable = (el) => creator(el) && !el.disabled && !excluded(label(el));
   // A disabled one too: many forms enable it only once their fields are filled in.
   const submitOf = (f) => {
@@ -63,6 +68,38 @@ const PAGE_JS = String.raw`(() => {
   // Buttons of the form that do not submit it: one can add the part of the record that is missing.
   const extras = (f) => Array.from(f?.elements || [])
     .filter((el) => el.tagName === "BUTTON" && el.type === "button" && seen(el) && pressable(el));
+  // What a form or a button is, to find it again in a fresh tab: a saved record can add others before it.
+  const nameOf = (f) => [f.getAttribute("aria-label"), ...labels(submitOf(f))].join("|");
+  const keyOf = (f) => [nameOf(f), ...fieldsOf(f).filter((el) => !["checkbox", "radio"].includes(el.type))
+    .map((el) => el.type + ":" + el.name)].join("|");
+  const openerKey = (el) => [el.getAttribute("href"), ...labels(el)].join("|");
+  // The form under test, also after its page drew it again.
+  const held = () => {
+    const all = forms(), same = all.filter((f) => nameOf(f) === window.besserName);
+    return all.includes(window.besserForm) ? window.besserForm : same.length === 1 ? same[0] : undefined;
+  };
+  // Whether the form has something to use that is neither filled in nor pressed here: a picker, stars, chips.
+  const otherControls = (f) => Array.from(f.elements).some((el) => el.type === "hidden" && !el.value)
+    || Array.from(f.querySelectorAll("*")).some((el) => seen(el) && !el.closest("input, select, textarea, label, a")
+      && !(el.closest("button") && (el.closest("button").type === "submit" || excluded(label(el.closest("button")))
+        || creator(el.closest("button"))))
+      && (el.matches("button, [role], [tabindex], [onclick]") || getComputedStyle(el).cursor === "pointer"));
+  // Whether some of the form is not on the screen yet: a later step, a closed section.
+  const laterParts = (f) => f.querySelector("details:not([open])") !== null
+    || Array.from(f.elements).some((el) => (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) && !seen(el) && !el.value
+        && !["hidden", "file"].includes(el.type))
+      || (el.type === "button" && seen(el) && /\b(next|continue|more|step|advanced|details)\b/i.test(label(el))));
+  const about = (el) => [...["name", "id", "placeholder", "aria-label"].map((key) => el.getAttribute(key) || ""),
+    ...Array.from(el.labels || []).map((words) => words.innerText)];
+  // The page's texts outside forms and buttons.
+  const texts = () => {
+    const found = new Set(), walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const el = walker.currentNode.parentElement, words = walker.currentNode.data.trim();
+      if (words && !el.closest("form, button, script, style") && seen(el)) found.add(words);
+    }
+    return found;
+  };
   const set = (el, value) => {
     const owner = { INPUT: HTMLInputElement, SELECT: HTMLSelectElement, TEXTAREA: HTMLTextAreaElement }[el.tagName];
     Object.getOwnPropertyDescriptor(owner.prototype, "value").set.call(el, value);
@@ -71,14 +108,17 @@ const PAGE_JS = String.raw`(() => {
   };
   const number = (el, wanted) => String(Math.max(el.min === "" ? -Infinity : Number(el.min),
     Math.min(wanted, el.max === "" ? Infinity : Number(el.max))));
-  const valueFor = (el, marker) => {
+  const within = (el, value) => el.min && value < el.min ? el.min : el.max && value > el.max ? el.max : value;
+  // nth: how many days, hours, months or weeks later than the first field of its type.
+  const valueFor = (el, marker, nth) => {
+    const two = (n) => String(n).padStart(2, "0");
     switch (el.type) {
       case "number": case "range": return number(el, Number(marker) || 1);
-      case "date": return el.min || "2030-01-15";
-      case "datetime-local": return el.min || "2030-01-15T10:00";
-      case "time": return "10:00";
-      case "month": return "2030-01";
-      case "week": return "2030-W03";
+      case "date": return within(el, "2030-01-" + two(15 + nth));
+      case "datetime-local": return within(el, "2030-01-" + two(15 + nth) + "T10:00");
+      case "time": return within(el, two(10 + nth) + ":00");
+      case "month": return within(el, "2030-" + two(1 + nth));
+      case "week": return within(el, "2030-W" + two(3 + nth));
       case "email": return marker + "@example.com";
       case "url": return "https://example.com/" + marker;
       case "tel": return "+352" + marker.replace(/\D/g, "").padStart(6, "0");
@@ -88,17 +128,28 @@ const PAGE_JS = String.raw`(() => {
   };
   return {
     // "other": something may create a record and is not tried.
-    counts: () => ({ forms: forms().length, openers: openers().length,
+    look: () => ({ forms: forms().map(keyOf), openers: openers().map(openerKey),
       other: creators().length > openers().length || visible().some((f) => kind(f) === "unclear") }),
-    open: (index) => {
-      const opener = openers()[index];
+    remember: () => { window.besserTexts = texts(); },
+    open: (key) => {
+      const opener = openers().find((el) => openerKey(el) === key);
       opener?.click();
       return Boolean(opener);
     },
-    // The number of fields still without a value; a field kind it cannot fill counts as one.
-    fill: (index, marker) => {
-      const form = forms()[index];
+    // The form with this key, or the first one the pressed button opened.
+    take: (key) => {
+      const form = forms().find((f) => key === null || keyOf(f) === key);
+      window.besserForm = form;
+      window.besserName = form && nameOf(form);
+      return Boolean(form);
+    },
+    // again: the second try, with the other end of what can be chosen and later dates first.
+    // Returns "empty": the number of fields still without a value (a field kind it cannot fill counts as one),
+    // and what tells a value the form never asks for from one it asks for in a way not used here.
+    fill: (marker, again) => {
+      const form = held();
       if (!form) return null;
+      window.besserSize ??= document.getElementsByTagName("*").length;
       for (const el of fieldsOf(form)) {
         if (el.type === "checkbox") { if (!el.checked) el.click(); continue; }
         if (el.type === "radio") {
@@ -107,30 +158,60 @@ const PAGE_JS = String.raw`(() => {
         }
         if (el.type === "file") continue;
         if (el.tagName === "SELECT") {
-          const option = Array.from(el.options).find((o) => o.value !== "" && !o.disabled);
+          const option = Array.from(el.options).filter((o) => o.value !== "" && !o.disabled).at(again ? -1 : 0);
           if (option && !Array.from(el.selectedOptions).some((o) => o.value !== "")) set(el, option.value);
           continue;
         }
-        if (!el.value) set(el, valueFor(el, marker));
+        const alike = fieldsOf(form).filter((o) => o.type === el.type), at = alike.indexOf(el);
+        if (!el.value) set(el, valueFor(el, marker, (again ? alike.length - 1 - at : at) % 9));
       }
       // With the ones it does not touch: read-only, disabled, or a file input hidden behind its label.
       const empty = Array.from(form.elements).filter((el) => /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) && !el.value
         && !["checkbox", "radio", "hidden", "submit", "button", "reset", "image"].includes(el.type)
         && (seen(el) || el.type === "file")).length;
-      return empty + form.querySelectorAll(
-        "[role=combobox], [role=listbox], [contenteditable=true], [aria-haspopup=listbox], [aria-haspopup=dialog]").length;
+      return {
+        empty: empty + form.querySelectorAll(
+          "[role=combobox], [role=listbox], [contenteditable=true], [aria-haspopup=listbox], [aria-haspopup=dialog]").length,
+        values: fieldsOf(form).map((el) => el.value),
+        words: [form.innerText, ...Array.from(form.elements).flatMap(about)].join(" "),
+        // The fields of the page that belong to no form.
+        beside: Array.from(document.querySelectorAll("input, select, textarea")).filter((el) => !el.form && seen(el))
+          .flatMap(about).join(" "),
+        // Suggestions that came up while typing count as another control.
+        other: otherControls(form) || document.getElementsByTagName("*").length > window.besserSize,
+        later: laterParts(form),
+      };
     },
-    extras: (index) => extras(forms()[index]).length,
-    extra: (index, at) => extras(forms()[index])[at]?.click(),
-    submit: (index) => {
-      const form = forms()[index];
+    // The fields outside the form under test.
+    elsewhere: () => Array.from(document.querySelectorAll("input, select, textarea"))
+      .filter((el) => seen(el) && el.form !== held()).length,
+    extras: () => extras(held()).length,
+    extra: (at) => extras(held())[at]?.click(),
+    submit: () => {
+      const form = held();
       if (!form || !form.checkValidity() || submitOf(form).disabled) return false;
+      window.besserSent = true;
       submitOf(form).click();
       return true;
     },
     shows: (marker) => (document.body.innerText || "").toLowerCase().includes(marker),
+    // Whether what stood on the page before the save still does, and nothing refreshes it later than is waited here.
+    lasts: () => {
+      const now = texts();
+      return Boolean(window.besserTexts) && !window.besserTimer && [...window.besserTexts].every((words) => now.has(words));
+    },
   };
 })()`;
+
+// Runs before the page's own scripts: whether it set a timer, which can be what refreshes a list, that ends
+// after SHOW_MS. One set by the save itself mostly closes a message.
+const WATCH_TIMERS = `for (const name of ["setInterval", "setTimeout"]) {
+  const set = window[name];
+  window[name] = (run, ms, ...rest) => {
+    if (ms > ${SHOW_MS} && (name === "setInterval" || (ms < 30000 && !window.besserSent))) window.besserTimer = true;
+    return set.call(window, run, ms, ...rest);
+  };
+}`;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -153,6 +234,7 @@ class Tab {
       ({ sessionId: tab.sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true }));
       for (const domain of ["Runtime", "Network", "Page"]) await tab.send(`${domain}.enable`);
       await tab.send("Runtime.setAsyncCallStackDepth", { maxDepth: 64 });
+      await tab.send("Page.addScriptToEvaluateOnNewDocument", { source: WATCH_TIMERS });
       const passed = gate.passed;
       await tab.send("Page.navigate", { url });
       tab.quiet = await tab.settle();
@@ -171,16 +253,21 @@ class Tab {
       // A form without a handler of its own posts by loading a page.
       if (p.request.method === "POST" && (p.type === "Document" || fromSubmit(p.initiator.stack))) {
         this.posts.set(p.requestId, { id: p.requestId, url: p.request.url });
+      } else if (p.redirectResponse && p.request.method !== "POST" && this.posts.has(p.requestId)) {
+        this.posts.get(p.requestId).status = p.redirectResponse.status; // the page after the save is not the save
       }
     } else if (method === "Network.responseReceived") {
-      if (this.posts.has(p.requestId)) this.posts.get(p.requestId).status = p.response.status;
+      const post = this.posts.get(p.requestId);
+      if (post) post.status ??= p.response.status;
     } else if (method === "Network.loadingFinished" || method === "Network.loadingFailed") {
       this.last = Date.now();
       this.inflight.delete(p.requestId);
     } else if (method === "Network.webSocketCreated") {
-      this.sockets.add(p.requestId); // until it is connected
+      this.sockets.add(p.requestId); // while it is not connected
     } else if (method === "Network.webSocketHandshakeResponseReceived") {
       if (p.response.status === 101) this.sockets.delete(p.requestId);
+    } else if (method === "Network.webSocketClosed") {
+      this.sockets.add(p.requestId);
     } else if (method === "Page.loadEventFired") {
       this.loaded = true;
       this.last = Date.now();
@@ -226,62 +313,120 @@ class Tab {
   }
 }
 
-// Top-level body fields the backend answered it did not get at all (FastAPI's 422 "missing").
-function missingFields(body) {
-  try {
-    return JSON.parse(body).detail.filter((e) => e.type === "missing" && e.loc.length === 2 && e.loc[0] === "body")
-      .map((e) => String(e.loc[1]));
-  } catch {
-    return [];
+// Whether the page can get ``name`` ("author_id", "startDate") in a way the check does not use.
+function asked(name, form) {
+  const split = (text) => text.replace(/([a-z])(?=[A-Z])/g, "$1 ").toLowerCase().split(/[^\p{L}\d]+/u);
+  const words = split(name).filter((word) => word && word !== "id" && word !== "ids").map((word) => word.replace(/s$/, ""));
+  const holds = (text) => words.length > 0 && words.every((word) => split(text).join(" ").includes(word));
+  // The page takes the last ones from the signed-in user.
+  return form.later || (form.other && holds(form.words)) || holds(form.beside)
+    || words.some((word) => /^(user|owner|creator|created|account|tenant|session|token|login|authentication)$/.test(word));
+}
+
+// What a backend prints for a duplicate, a service it cannot reach here and a key it has not been given.
+const NOT_THE_FORM = new RegExp(["UNIQUE constraint", "duplicate key", "duplicate entry", "gaierror", "Connect\\w*Error",
+  "Connect\\w*Timeout", "Max retries exceeded", "ENOTFOUND", "ECONNREFUSED", "API[ _]?KEY", "environment variable"].join("|"), "i");
+
+// Why a refusal is the fault of the form or the backend: {missing: the body fields the request did not have}.
+// null when it can come from the values used here: a duplicate, a rule, a login, a service that is not there.
+function fault(status, body, form, log) {
+  const certain = { missing: [] };
+  if ([502, 503, 504].includes(status)) return null; // 502 is also this check's own answer once the backend is gone
+  if (status >= 500) {
+    const lacks = /(?:NOT NULL constraint failed: \w+\.|KeyError: ')(\w+)/.exec(log)?.[1];
+    return NOT_THE_FORM.test(log) || (lacks && asked(lacks, form)) ? null : certain;
   }
+  if (status === 404 || status === 405) { // no such route, as opposed to "Coupon not found"
+    return /^\s*(<|$)|cannot post|"(not found|method not allowed)"|(page|route|endpoint) not found/i.test(body) ? certain : null;
+  }
+  if (status === 415) return certain;
+  if (status !== 400 && status !== 422) return null;
+  let errors;
+  try { errors = JSON.parse(body).detail; } catch { /* not JSON */ }
+  if (Array.isArray(errors)) {
+    // FastAPI: a field that is not there or has another type; its other errors are about a value.
+    const typed = (input) => /NaN|Invalid/.test(input)
+      || form.values.some((value) => value === input || (value.length > 2 && input.includes(value)));
+    const wrong = errors.filter(({ type = "", loc = [], input }) => ["body", "query"].includes(loc[0])
+      && (/(^|\.)missing$|^json_invalid$|_type$/.test(type) || (/_parsing$/.test(type) && !typed(String(input))))
+      && !asked(String(loc.slice(1).findLast((part) => typeof part === "string") ?? ""), form));
+    return wrong.length ? { missing: wrong.filter((e) => /(^|\.)missing$/.test(e.type) && e.loc.length === 2 && e.loc[0] === "body")
+      .map((e) => String(e.loc[1])) } : null;
+  }
+  // "At least 1 Writer(s) required", but not a rule for a value: "at least 10 characters required", "a valid code".
+  if (!/\b(required|missing|(not|n't) be (empty|blank|null))\b/i.test(body)
+    || /\b(characters?|letters?|digits?|words?|long|(in)?valid|format)\b/i.test(body)) return null;
+  const names = body.toLowerCase().match(/\p{L}{3,}/gu).filter((word) => !new RegExp("^(detail|error|message|required|missing"
+    + "|least|most|one|the|this|and|are|must|not|can|cannot|empty|blank|null|fields?|value|please|for|with|has|have)$").test(word));
+  const low = /at least/i.test(body); // the form can ask for it and the value be too low
+  return names.some((name) => asked(name, { ...form, other: form.other || low })) ? null : certain;
 }
 
-// Fill in and submit form ``index`` once; what its save came to, or null when that is not certain.
-async function submitForm(tab, index, marker) {
-  const fill = () => tab.run(`fill(${index}, "${marker}")`);
+// Fill in and submit the form once; what its save came to, or null when that is not certain. ``path``: the save to
+// look for among several requests, otherwise the first one. ``doubt``: the refusal can come from the values.
+async function submitForm(tab, marker, log, path) {
+  const fill = () => tab.run(`fill("${marker}", ${/^\d/.test(marker)})`);
   await fill();
-  await sleep(100); // a field can depend on another one's value
-  const unfilled = await fill();
+  await tab.settle(); // a field can depend on another one's value, and suggestions can come up
+  const form = await fill();
   tab.posts.clear();
-  if (!(await tab.run(`submit(${index})`)) || !(await tab.settle())) return null;
-  const answered = [...tab.posts.values()].filter((post) => post.status);
+  const before = log();
+  if (!(await tab.run("submit()")) || !(await tab.settle())) return null;
+  const answered = [...tab.posts.values()].filter((post) => post.status)
+    .map((post) => ({ ...post, path: new URL(post.url).pathname }));
   const refused = answered.filter((post) => post.status >= 400);
-  if (!answered.length || (refused.length && (unfilled || refused.length < answered.length))) return null;
-  const [{ id, url, status }] = answered;
-  const { body } = status === 422 ? await tab.send("Network.getResponseBody", { requestId: id }).catch(() => ({})) : {};
-  return { path: new URL(url).pathname, status, missing: missingFields(body) };
+  if (!answered.length || (refused.length && (form.empty || refused.length < answered.length))) return null;
+  const { id, status, path: to } = answered.find((post) => post.path === path) || answered[0];
+  if (status < 400) return { path: to, status, missing: [] };
+  const { body = "", base64Encoded } = await tab.send("Network.getResponseBody", { requestId: id }).catch(() => ({ body: "?" }));
+  const wrote = log();
+  const why = fault(status, base64Encoded ? atob(body) : body, form,
+    wrote.startsWith(before) ? wrote.slice(before.length) : wrote.slice(-4000));
+  return { path: to, status, missing: why?.missing || [], doubt: !why };
 }
 
-// Try form ``index`` of the page, after pressing ``opener`` when it is given; null when it could not be judged.
-async function tryForm(tab, opener, index, marker) {
+// Try the form ``key`` of the page, or the one the button ``opener`` opens; null when it could not be judged.
+async function tryForm(tab, opener, key, marker, log) {
+  await tab.run("remember()");
   if (opener !== null) {
-    if (!(await tab.run(`open(${opener})`))) return null;
+    if (!(await tab.run(`open(${JSON.stringify(opener)})`))) return null;
     await tab.settle();
   }
-  let result = await submitForm(tab, index, marker);
+  if (!(await tab.run(`take(${JSON.stringify(key)})`))) return null;
+  let result = await submitForm(tab, marker, log);
   // A missing part can sit behind a button of the form ("add a line").
-  const extras = result?.status >= 400 ? Math.min(await tab.run(`extras(${index})`), MAX_EXTRAS) : 0;
+  const extras = result?.status >= 400 ? Math.min(await tab.run("extras()"), MAX_EXTRAS) : 0;
   for (let at = 0; at < extras && result.status >= 400; at += 1) {
-    await tab.run(`extra(${index}, ${at})`);
-    const again = await submitForm(tab, index, marker);
-    // A save to another address is that of another form, which the button opened.
+    const fields = await tab.run("elsewhere()");
+    await tab.run(`extra(${at})`);
+    await tab.settle();
+    // The part can be in another form, which the button opened and which is left alone.
+    const moved = await tab.run("elsewhere()") !== fields;
+    // The form can save the added part first.
+    const again = await submitForm(tab, marker, log, result.path);
     if (again?.path === result.path) result = again;
+    else if (result.status < 500) result.doubt = true;
+    if (moved && result.status >= 400 && result.status < 500) result.doubt = true;
   }
   if (!result || result.status >= 400) return result;
   const shows = () => tab.run(`shows("${marker}")`);
-  const until = Math.min(Date.now() + SHOW_MS, tab.end);
-  while (!(result.shown = await shows()) && Date.now() < until) await sleep(100);
+  const until = Date.now() + SHOW_MS;
+  // A request that still runs can be the one that brings the record.
+  while (!(result.shown = await shows()) && Date.now() < tab.end && (Date.now() < until || tab.inflight.size)) await sleep(100);
   if (!result.shown) {
-    // A WebSocket that does not connect here may be what tells the page of a new record.
-    if (tab.sockets.size || !(await tab.reload())) return null;
+    // A WebSocket that is not connected here may be what tells the page of a new record.
+    const judged = !tab.sockets.size && !tab.inflight.size && await tab.run("lasts()");
+    if (!(await tab.reload())) return null;
     // Only a page that shows the record once loaded again was out of date; any other one may not list it.
     result.shown_after_reload = await shows();
+    if (result.shown_after_reload && !judged) return null;
   }
   return result;
 }
 
-// ``screens``: [{route, url}]. Each result goes to ``record`` as it is known; true when some form was left out.
-export async function tryForms({ cdp, gate, screens, deadline, record }) {
+// ``screens``: [{route, url}]. ``log()``: what the backend printed. Each result goes to ``record`` as it is known;
+// true when some form was left out.
+export async function tryForms({ cdp, gate, screens, deadline, record, log }) {
   const { browserContextId } = await cdp.send("Target.createBrowserContext",
     { proxyServer: gate.address, proxyBypassList: "<-loopback>" }); // loopback too, which a browser leaves out itself
   await cdp.send("Browser.setDownloadBehavior", { behavior: "deny", browserContextId });
@@ -301,20 +446,30 @@ export async function tryForms({ cdp, gate, screens, deadline, record }) {
   let left = false;
   for (const { route, url, idle } of screens) {
     if (Date.now() + FORM_MS > deadline) return true;
-    const look = async (tab) => ({ quiet: tab.quiet, ...await tab.run("counts()") });
-    const { quiet, forms = 0, openers = 0, other = true } = (await onTab(url, look, idle ? FORM_MS : LOOK_MS)) || {};
-    if (other || forms > MAX_FORMS || openers > MAX_OPENERS || (!quiet && forms + openers > 0)) left = true;
-    const tries = !quiet ? [] : [...Array(Math.min(forms, MAX_FORMS)).keys()].map((index) => [null, index])
-      .concat([...Array(Math.min(openers, MAX_OPENERS)).keys()].map((opener) => [opener, 0]));
-    for (const [opener, index] of tries) {
+    const look = async (tab) => ({ quiet: tab.quiet, ...await tab.run("look()") });
+    const seen = { forms: [], openers: [], other: true, ...await onTab(url, look, idle ? FORM_MS : LOOK_MS) };
+    // The same form once per row or card is one form.
+    const forms = [...new Set(seen.forms)].slice(0, MAX_FORMS), openers = [...new Set(seen.openers)].slice(0, MAX_OPENERS);
+    if (seen.other || forms.length < seen.forms.length || openers.length < seen.openers.length
+      || (!seen.quiet && forms.length + openers.length > 0)) left = true;
+    const tries = !seen.quiet ? [] : [...forms.map((key, at) => [null, key, `visible:${at}`]),
+      ...openers.map((key, at) => [key, null, `${at}:0`])];
+    for (const [opener, key, form_id] of tries) {
       if (Date.now() + FORM_MS > deadline) return true;
       number += 1;
-      const submit = (marker) => onTab(url, (tab) => tab.quiet ? tryForm(tab, opener, index, marker) : null);
+      const submit = (marker) => onTab(url, (tab) => tab.quiet ? tryForm(tab, opener, key, marker, log) : null);
       let result = await submit(`formcheck${number}`);
-      // It can be the values that were refused (a number already taken, text for digits): once more, with digits.
-      if (result?.status >= 400) result = (await submit(String(7310000 + number))) || result;
-      if (result) record({ route, form_id: `${opener ?? "visible"}:${index}`, ...result });
-      else left = true;
+      // It can be the values that were refused (a number already taken, text for digits): once more, with others.
+      if (result?.status >= 400) {
+        const again = await submit(String(7310000 + number));
+        result = again ? { ...again, doubt: again.status >= 400 && (again.doubt || result.doubt) } : result;
+      }
+      if (!result || result.doubt) {
+        left = true;
+        continue;
+      }
+      delete result.doubt;
+      record({ route, form_id, ...result });
     }
   }
   return left;

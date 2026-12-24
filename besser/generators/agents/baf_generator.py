@@ -320,15 +320,19 @@ def listener_address(config_yaml: str, platform: str, default_port: int) -> tupl
     return f'[{host}]' if ':' in host else host, port  # an IPv6 address
 
 
-def web_app_start_command(agent_name: str, port: int) -> str:
-    """The shell command that starts an agent of a web app, from its folder, listening on the network on ``port``.
+def start_command(agent_name: str, web_app_port: int | None = None) -> str:
+    """The shell command that starts an agent from its folder; with ``web_app_port``, listening on the network on that
+    port.
 
-    It leaves ``config.yaml``, the user's file, as it is: BAF reads host and port when the agent runs, so they are set
-    just before that.
+    That one leaves ``config.yaml``, the user's file, as it is: BAF reads host and port when the agent runs, so they
+    are set just before that.
     """
+    file = f'{agent_name}.py'
+    if web_app_port is None:
+        return f"python {file if agent_name.isidentifier() else shell_word(file)}"
     return ("""python -c "import runpy, sys; agent = runpy.run_path(sys.argv[1])['agent']; """
             "from baf.platforms import websocket as ws; agent.set_property(ws.WEBSOCKET_HOST, '0.0.0.0'); "
-            f"""agent.set_property(ws.WEBSOCKET_PORT, {port}); agent.run()" {shell_word(f'{agent_name}.py')}""")
+            f"""agent.set_property(ws.WEBSOCKET_PORT, {web_app_port}); agent.run()" {shell_word(file)}""")
 
 
 # A block-style ``key:`` or ``- key:`` line; group 5 is whatever follows the colon.
@@ -538,12 +542,13 @@ class BAFGenerator(GeneratorInterface):
             :func:`link_default_database`). ``WebAppGenerator`` uses it to connect the
             agent to the web app's database.
         web_app_port (int, optional): The port at which the web app that the agent belongs to looks for it, whatever
-            its ``config.yaml`` has. ``readme.txt`` then starts the agent there. ``None`` (the default) for an agent on
-            its own.
+            its ``config.yaml`` has. ``readme.txt`` then starts the agent there, unless it is on Telegram. ``None`` (the
+            default) for an agent on its own.
         web_app_chat (bool, optional): Whether that web app shows the agent's chat, so that ``readme.txt`` does not
             say that the agent has none. Defaults to False.
 
     Attributes:
+        on_telegram (bool): After ``generate()``, whether the agent answers on Telegram, and so opens no WebSocket.
         traced_files (dict[str, FileTrace]): After ``generate()``, each file written with the elements it
             was rendered from: in ``<agent>.py`` the lines of each intent, entity, state (its creation and
             its behaviour) with its body, fallback body and transitions, in ``tools.py`` those of each
@@ -586,6 +591,7 @@ class BAFGenerator(GeneratorInterface):
         self.default_db = dict(default_db) if default_db else None
         self.web_app_port = web_app_port
         self.web_app_chat = web_app_chat
+        self.on_telegram = False
         self.config = flatten_agent_config_structure(config) if isinstance(config, dict) else config
         self.config_yaml = config_yaml
         self.openai_api_key = openai_api_key
@@ -840,7 +846,7 @@ class BAFGenerator(GeneratorInterface):
         env.filters['yaml_scalar'] = yaml_scalar
         env.filters['profile_slug'] = profile_slug
         env.filters['shell_word'] = shell_word
-        env.globals['web_app_start_command'] = web_app_start_command
+        env.globals['start_command'] = start_command
         register_escaping_filters(env)
         agent_template = env.get_template('baf_agent_template.py.j2')
         if generate_code_assets:
@@ -970,6 +976,7 @@ class BAFGenerator(GeneratorInterface):
             )
             agent_code = self._write_agent_module(agent_file, rendered)
             logger.info("Agent script generated at %s", self.build_generation_path(agent_file))
+        self.on_telegram = "agent.use_telegram_platform()" in agent_code
         if generate_code_assets:
             config_path = self.build_generation_path(file_name="config.yaml")
             if self.config_yaml is not None:
@@ -993,8 +1000,7 @@ class BAFGenerator(GeneratorInterface):
                 config=self.config, a2a=self.a2a_descriptor, in_docker_compose=self.deployment_component_metadata,
                 websocket_address="ws://%s:%s" % listener_address(config_yaml, 'websocket', 8765),
                 a2a_port=listener_address(config_yaml, 'a2a', 8000)[1], only_peers=self._only_peers(),
-                # The port is the WebSocket's, which an agent on Telegram does not open.
-                web_app_port=None if "agent.use_telegram_platform()" in agent_code else self.web_app_port,
+                web_app_port=None if self.on_telegram else self.web_app_port,
                 web_app_chat=self.web_app_chat),
                 trace_source(self.model, "readme.txt.j2#readme"))
             logger.info("Agent readme file generated at %s", readme_path)

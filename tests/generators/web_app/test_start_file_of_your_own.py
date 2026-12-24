@@ -127,6 +127,31 @@ def test_an_edit_in_the_start_file_besser_wrote_is_merged(tmp_path, written, fir
 
 
 @FIRST_RUNS
+@pytest.mark.parametrize("edit", [
+    lambda content: content + b"\nprint('mine')\n", lambda content: content + b"print('mine')",
+    lambda content: content[:-1], lambda content: content[:-1] + b" Mine.\n",
+], ids=["lines below", "a line right below", "no final newline", "in the line"])
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["LF", "CRLF"])
+def test_an_edit_at_its_last_line_is_merged(tmp_path, written, first_run, edit, newline):
+    """That line differs in each version of BESSER, so every update was a conflict with such an edit."""
+    app = tmp_path / "app"
+    edited = edit(written()).replace(b"\n", newline)
+    first_run(app, edited)
+    edited = (app / "start.py").read_bytes()
+    kept = edited[edited.index(b"# Written by BESSER ("):]
+
+    reports = [_web_app(app, *changes).regenerate() for changes in (LATER, LATEST)]
+
+    for report in reports:
+        assert (report.merged, report.conflicted, report.kept_as_yours) == (["start.py"], [], [])
+    content = (app / "start.py").read_bytes()
+    assert content.endswith(kept) and content.count(b"\n") == content.count(newline)
+    above = lambda text: text.replace(b"\r\n", b"\n").partition(b"# Written by BESSER (")[0]
+    assert above(content).endswith(above(written(*LATEST)))
+    assert not _web_app(app, *LATEST).regenerate().merged
+
+
+@FIRST_RUNS
 def test_without_its_last_line_it_is_yours(tmp_path, written, first_run):
     *lines, last = written().splitlines(keepends=True)
     assert last.startswith(b"# Written by BESSER (") and b"Delete this line to keep your own edits." in last

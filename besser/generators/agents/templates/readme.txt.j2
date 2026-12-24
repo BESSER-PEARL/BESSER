@@ -26,10 +26,10 @@ intent classifier:
 
 {% set file = agent.name ~ '.py' %}
 {% set word = file | shell_word %}
-{% set command = 'python ' ~ (file if agent.name.isidentifier() else word) %}
+{% set command = start_command(agent.name) %}
 {% if web_app_port %}
 To start the agent for the web app, run this in the folder of this file:
-    {{ web_app_start_command(agent.name, web_app_port) }}
+    {{ start_command(agent.name, web_app_port) }}
 {% else %}
 To start the agent, run:
     {{ command }}

@@ -31,6 +31,13 @@ def signed(content: bytes) -> bytes:
         content, _WRITTEN_BY_BESSER, _digest(content).encode("ascii"))
 
 
+def with_last_line_of(generated: bytes, content: bytes) -> bytes:
+    """``content``, a ``start.py`` that BESSER wrote, with the last line of ``generated``, the one it writes now. The
+    digest differs in each version, and a merge would take that for a change beside any edit at the end of the file."""
+    above, line, _ = lf(content).rpartition(_WRITTEN_BY_BESSER)
+    return above + line + generated.rpartition(_WRITTEN_BY_BESSER)[2] if line else content
+
+
 def is_unchanged(content: bytes) -> bool:
     """Whether ``content`` is a ``start.py`` as some version of BESSER wrote it. Neither the header that a record adds
     nor the line endings count."""

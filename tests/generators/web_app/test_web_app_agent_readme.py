@@ -11,10 +11,11 @@ from besser.BUML.metamodel.structural import Class, DomainModel, Property, Strin
 from besser.generators.web_app import WebAppGenerator
 
 WITHOUT_PAGE = {"agentPlatform": "websocket"}
+TELEGRAM = {"agentPlatform": "telegram"}
 NAMES = ["Help_Desk", "Sales"]
 
 
-def _generate(folder, chats, config=WITHOUT_PAGE, **options):
+def _generate(folder, chats, config=WITHOUT_PAGE, on_telegram=(), **options):
     """A web app with two agents and a chat, inside a box, for each name of ``chats``."""
     domain = DomainModel("Shop", types={Class("Book", attributes={Property("title", StringType)})})
     box = ViewContainer(name="box", description="", view_elements={
@@ -26,7 +27,8 @@ def _generate(folder, chats, config=WITHOUT_PAGE, **options):
     for agent in agents:
         agent.new_state("initial", initial=True)
     WebAppGenerator(domain, gui, output_dir=str(folder), agent_models=agents,
-                    agent_configs=dict.fromkeys(NAMES, config), **options).generate()
+                    agent_configs={**dict.fromkeys(NAMES, config), **dict.fromkeys(on_telegram, TELEGRAM)},
+                    **options).generate()
     return [(folder / "agents" / name.lower() / "readme.txt").read_text(encoding="utf-8") for name in NAMES]
 
 
@@ -55,10 +57,26 @@ def test_each_readme_has_the_command_that_starts_the_agent_for_the_web_app(tmp_p
         assert "README.md" not in readme
 
 
-def test_an_agent_on_telegram_has_no_command_for_a_websocket(tmp_path):
-    for name, readme in zip(NAMES, _generate(tmp_path, [], config={"agentPlatform": "telegram"})):
-        assert f"To start the agent, run:\n    python {name}.py\n" in readme
-        assert "WEBSOCKET" not in readme and "web app" not in readme
+@pytest.mark.parametrize("on_telegram", [NAMES, NAMES[:1], NAMES[1:]], ids=["both", "the first", "the second"])
+def test_an_agent_on_telegram_has_no_command_for_a_websocket(tmp_path, on_telegram):
+    """Neither in its readme.txt nor in the README.md of the app, which give the same command; the other agent has its
+    own there."""
+    readmes = _generate(tmp_path, [name for name in NAMES if name not in on_telegram], on_telegram=on_telegram)
+    readme_of_the_app = (tmp_path / "README.md").read_text(encoding="utf-8")
+    for name, readme, port in zip(NAMES, readmes, (8765, 8766)):
+        command = re.findall(r"\n    (python .+)\n", readme)[0]
+        assert f"\ncd agents/{name.lower()}\n{command}\n" in readme_of_the_app
+        if name in on_telegram:
+            assert command == f"python {name}.py" and f"To start the agent, run:\n    {command}\n" in readme
+            assert "WEBSOCKET" not in readme and "web app" not in readme
+            assert f"| Agent {name} | on Telegram |" in readme_of_the_app
+        else:
+            assert f"agent.set_property(ws.WEBSOCKET_PORT, {port}); agent.run()" in command
+            assert f"| Agent {name} | ws://localhost:{port} |" in readme_of_the_app
+    others = len(NAMES) - len(on_telegram)
+    assert readme_of_the_app.count("WEBSOCKET_PORT") == readme_of_the_app.count("ws://") == others
+    assert ("on its port above" in readme_of_the_app) == bool(others)
+    assert "An agent on Telegram has no port" in " ".join(readme_of_the_app.split()) or not others
 
 
 def test_the_port_of_the_users_config_yaml_is_not_the_web_apps(tmp_path):

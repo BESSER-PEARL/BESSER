@@ -175,21 +175,27 @@ def test_adaptive_pooling_without_a_layer_says_what_to_install(generation_type, 
 def test_only_adaptive_pooling_looks_for_its_layer(generation_type, tmp_path):
     TFGenerator(model=nn_buml(), output_dir=str(tmp_path), generation_type=generation_type).generate()
     code = (tmp_path / f"tf_nn_{generation_type}.py").read_text(encoding="utf-8")
-    assert "\nfrom keras import layers\n" in code
+    assert "\n    from keras import layers\n" in code
     assert "adaptive" not in code.lower() and "tensorflow_addons" not in code
 
 
-def run_training_script(input_format, normalize, generation_type, output_dir, monkeypatch, missing):
-    """Load a generated training script with stand-ins for its packages, and without the ``missing`` ones."""
+def run_training_script(input_format, normalize, generation_type, output_dir, monkeypatch, missing, broken=()):
+    """Load a generated script with stand-ins for its packages, without the ``missing`` ones and with nothing
+    in the ``broken`` ones. Without an ``input_format`` the network has no training data."""
     model = nn_buml()
-    model.train_data.input_format = input_format
-    model.train_data.image.normalize = normalize
+    if input_format is None:
+        model.train_data = model.test_data = None
+    else:
+        model.train_data.input_format = input_format
+        model.train_data.image.normalize = normalize
     for module in ("keras", "keras.models", "sklearn", "sklearn.metrics", "pandas", "PIL"):
         monkeypatch.setitem(sys.modules, module, MagicMock())
     monkeypatch.setitem(sys.modules, "tensorflow", SimpleNamespace(keras=SimpleNamespace(Model=object)))
     TFGenerator(model=model, output_dir=str(output_dir), generation_type=generation_type).generate()
     for module in missing:
         monkeypatch.setitem(sys.modules, module, None)
+    for module in broken:
+        monkeypatch.setitem(sys.modules, module, SimpleNamespace())
     script = output_dir / f"tf_nn_{generation_type}.py"
     runpy.run_path(str(script))
     return script.read_text(encoding="utf-8")
@@ -215,10 +221,15 @@ def test_normalized_images_keep_the_mean_and_std_of_the_helper(generation_type, 
 
 
 @pytest.mark.parametrize("input_format, normalize, missing, packages", [
-    ("images", False, "sklearn.metrics", "scikit-learn"),
-    ("images", True, BESSER_HELPER, "scikit-learn besser pillow"),
-    ("images", True, "PIL", "scikit-learn besser pillow"),
-    ("csv", False, "pandas", "scikit-learn pandas"),
+    (None, False, "tensorflow", "tensorflow"),
+    (None, False, "keras", "tensorflow"),
+    ("images", False, "tensorflow", "tensorflow scikit-learn"),
+    ("images", False, "keras", "tensorflow scikit-learn"),
+    ("images", False, "sklearn.metrics", "tensorflow scikit-learn"),
+    ("images", True, BESSER_HELPER, "tensorflow scikit-learn besser pillow"),
+    ("images", True, "PIL", "tensorflow scikit-learn besser pillow"),
+    ("csv", False, "tensorflow", "tensorflow scikit-learn pandas"),
+    ("csv", False, "pandas", "tensorflow scikit-learn pandas"),
 ])
 @pytest.mark.parametrize("generation_type", ["subclassing", "sequential"])
 def test_missing_package_says_what_to_install(
@@ -226,7 +237,16 @@ def test_missing_package_says_what_to_install(
     with pytest.raises(SystemExit) as stop:
         run_training_script(input_format, normalize, generation_type, tmp_path, monkeypatch, [missing])
     assert stop.value.code.startswith("This script needs more packages (")
+    assert missing in stop.value.code
     assert stop.value.code.endswith(f"): pip install {packages}")
+
+
+@pytest.mark.parametrize("broken", ["keras", "sklearn.metrics"])
+@pytest.mark.parametrize("generation_type", ["subclassing", "sequential"])
+def test_broken_package_shows_its_own_error(broken, generation_type, tmp_path, monkeypatch):
+    """It is installed, so the command to install it would not help."""
+    with pytest.raises(ImportError, match="cannot import name"):
+        run_training_script("images", False, generation_type, tmp_path, monkeypatch, [], [broken])
 
 
 if __name__ == "__main__":

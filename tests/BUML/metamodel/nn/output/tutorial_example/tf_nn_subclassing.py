@@ -1,14 +1,13 @@
 """TensorFlow code generated based on BUML."""
 
-import tensorflow as tf
-from keras import layers
-
 from datetime import datetime
 
 try:
+    import tensorflow as tf
+    from keras import layers
     from sklearn.metrics import classification_report
-except ImportError as error:
-    raise SystemExit(f"This script needs more packages ({error}): pip install scikit-learn")
+except ModuleNotFoundError as error:  # a package that is there but broken shows its own error
+    raise SystemExit(f"This script needs more packages ({error}): pip install tensorflow scikit-learn")
 
 # Define the network architecture
 class NeuralNetwork(tf.keras.Model):

@@ -64,8 +64,9 @@ Backends of models with inheritance
   ``?type=card`` names one, and its records carry their ``type``. An identifier
   the abstract class declares cannot be used in two subclasses.
 * **An abstract class** was listed, counted and searched with HTTP 500 until a
-  request for another class had come. ``sql_alchemy.py`` now configures its
-  mappers when it is imported, in a model with such a class.
+  request for another class had come. The backend now configures its mappers
+  when it starts, after ``extensions.py`` is loaded, and a ``sql_alchemy.py``
+  generated on its own when it is imported.
 * **An abstract class with a subclass that is itself specialized** was listed
   with HTTP 500 or with a record twice, and so was one with a subclass that also
   extends a class with a table.

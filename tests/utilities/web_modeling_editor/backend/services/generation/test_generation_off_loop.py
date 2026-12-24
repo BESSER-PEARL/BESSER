@@ -52,6 +52,18 @@ def _project(generator, current="ClassDiagram"):
         "diagrams": {"ClassDiagram": [_class_diagram()], "GUINoCodeDiagram": [GUI_DIAGRAM]}}
 
 
+def _gui(read_aloud):
+    return {"styles": [], "pages": [{"id": "home", "name": "Home", "frames": [{"component": {
+        "type": "wrapper", "components": [{"type": "text", "tagName": "p", "content": "Welcome",
+                                           "attributes": {"data-besser-read-aloud": read_aloud}}]}}]}]}
+
+
+def _silent_gui(read_aloud):
+    url, project = _project("web_app", "GUINoCodeDiagram")
+    project["diagrams"]["GUINoCodeDiagram"] = [{**GUI_DIAGRAM, "model": _gui(read_aloud)}]
+    return url, project
+
+
 @pytest.fixture(autouse=True)
 def _isolate_cwd(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
@@ -111,6 +123,9 @@ def test_the_gui_diagram_is_converted_off_the_event_loop(monkeypatch):
     pytest.param("backend", *_project("backend"), id="project-backend"),
     pytest.param("web_app", PROJECT, _PROJECT_CASES["web_app"][0], id="project-web-app"),
     pytest.param("docker_compose", PROJECT, _PROJECT_CASES["docker_compose"][0], id="project-docker-compose"),
+    pytest.param("agent", *_one("agent", AGENT_DIAGRAM), id="agent"),
+    pytest.param("web_app", *_silent_gui(False), id="project-web-app-read-aloud-off"),
+    pytest.param("web_app", *_silent_gui("false"), id="project-web-app-read-aloud-off-as-text"),
 ])
 def test_generations_over_the_cap_wait_and_other_requests_are_answered(monkeypatch, generator, url, body):
     monkeypatch.setattr(dispatch, "MAX_CONCURRENT_GENERATIONS", 2, raising=False)
@@ -157,6 +172,51 @@ def test_a_failed_generation_gives_its_place_back(monkeypatch):
     assert [response.status_code for response in responses] == [400, 200, 200, 200]
 
 
+def test_a_cancelled_generation_keeps_its_place_until_its_thread_ends(monkeypatch):
+    """A cancelled request freed its place while its thread went on, so more ran at once than the limit."""
+    monkeypatch.setattr(dispatch, "MAX_CONCURRENT_GENERATIONS", 1)
+    started, go = [], threading.Event()
+
+    @dispatch._in_generation_slot()
+    async def generate(name):
+        await asyncio.to_thread(lambda: (started.append(name), go.wait(TIMEOUT)))
+        return name
+
+    async def scenario():
+        first = asyncio.create_task(generate("first"))
+        while not started:
+            await asyncio.sleep(0.01)
+        waiting = asyncio.create_task(generate("waiting"))
+        third = asyncio.create_task(generate("third"))
+        await asyncio.sleep(0.05)
+        for task in (first, waiting):
+            task.cancel()
+        await asyncio.wait([third], timeout=0.5)
+        running = list(started)
+        go.set()
+        return running, await third, [first.cancelled(), waiting.cancelled()]
+
+    running, answer, cancelled = asyncio.run(asyncio.wait_for(scenario(), TIMEOUT))
+
+    assert running == ["first"]
+    assert answer == "third" and started == ["first", "third"]  # the one cancelled in the queue never ran
+    assert cancelled == [True, True]
+
+
+@pytest.mark.parametrize("config, asks", [
+    (None, False),
+    ({}, False),
+    ({"agentPlatform": "streamlit", "presentation": {"agentStyle": "original"}}, False),
+    ({"languages": {"source": "en", "target": []}}, False),
+    ({"languages": {"source": "en", "target": ["fr"]}}, True),
+    ({"configurations": [{"name": "plain", "config": {}}, {"name": "old", "config": {"agentStyle": "formal"}}]}, True),
+    ({"variations": [{"name": "old", "config": {"presentation": {"agentStyle": "formal"}}}]}, True),
+    ({"personalizationMapping": [{"name": "old", "configuration": {"agentLanguage": "french"}}]}, True),
+])
+def test_an_agent_goes_without_a_place_only_when_an_ai_service_rewrites_it(config, asks):
+    assert dispatch._personalizes_with_ai(config) is asks
+
+
 class _Speech(tts.Text2Speech):
     """A voice that waits for ``ask`` before it answers one silent sample."""
 
@@ -187,9 +247,7 @@ def _with_agent_config_of_the_project():
     return PROJECT, {**project, "settings": {"generator": "web_app", "config": {"agentConfig": FORMAL_AGENT["config"]}}}
 
 
-READ_ALOUD_GUI = {"styles": [], "pages": [{"id": "home", "name": "Home", "frames": [{"component": {
-    "type": "wrapper", "components": [{"type": "text", "tagName": "p", "content": "Welcome",
-                                       "attributes": {"data-besser-read-aloud": "true"}}]}}]}]}
+READ_ALOUD_GUI = _gui("true")
 
 
 def _read_aloud(config):

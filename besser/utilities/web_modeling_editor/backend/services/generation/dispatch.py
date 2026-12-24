@@ -150,8 +150,11 @@ def _in_generation_slot(unless=None):
             slots = _generation_slots.get(loop)
             if slots is None:
                 slots = _generation_slots[loop] = asyncio.Semaphore(MAX_CONCURRENT_GENERATIONS)
-            async with slots:
-                return await generate(input_data, *args, **kwargs)
+            await slots.acquire()
+            work = asyncio.ensure_future(generate(input_data, *args, **kwargs))
+            work.add_done_callback(lambda _: slots.release())
+            # A cancelled request cannot stop the thread that generates for it: the slot stays taken until that ends.
+            return await asyncio.shield(work)
         return with_slot
     return decorate
 
@@ -159,7 +162,19 @@ def _in_generation_slot(unless=None):
 def _agents_may_ask_ai(input_data: ProjectInput, *default_configs) -> bool:
     """Whether an LLM may personalize an agent of the project while it is generated."""
     configs = [*default_configs, *(diagram.config for diagram in input_data.diagrams.get("AgentDiagram", []))]
-    return any(isinstance(config, dict) and personalization_uses_llm(config) for config in configs)
+    return any(map(_personalizes_with_ai, configs))
+
+
+def _personalizes_with_ai(config) -> bool:
+    """Whether ``config`` or one of the variants in it (``languages``, ``configurations``, ``variations``, ...)
+    asks an LLM to rewrite the agent."""
+    if isinstance(config, list):
+        return any(map(_personalizes_with_ai, config))
+    if not isinstance(config, dict):
+        return False
+    languages = config.get("languages")
+    return (bool(isinstance(languages, dict) and languages.get("target")) or personalization_uses_llm(config)
+            or any(map(_personalizes_with_ai, config.values())))
 
 
 def _web_app_may_ask_ai(input_data: ProjectInput) -> bool:
@@ -171,7 +186,8 @@ def _web_app_may_ask_ai(input_data: ProjectInput) -> bool:
     if config.get("readAloudAudio") is False:
         return False
     gui_diagram = input_data.get_active_diagram("GUINoCodeDiagram")
-    return "data-besser-read-aloud" in json.dumps([gui_diagram and gui_diagram.model, config.get("webAppVersions")])
+    screens = json.dumps([gui_diagram and gui_diagram.model, config.get("webAppVersions")])
+    return any(f'"data-besser-read-aloud": {on}' in screens for on in ("true", '"true"'))
 
 
 async def generate_from_project(input_data: ProjectInput) -> Generation:
@@ -275,12 +291,16 @@ async def generate_from_diagram(input_data: DiagramInput) -> Generation:
 
     # Handle agent generators (different diagram type). The agent helpers convert the
     # diagram themselves, once per variant, so the read records the diagram alone.
-    # No generation slot: an LLM may personalize the agent.
     if generator_info.category == "ai_agent":
-        output = await generate_agent_output(json_data)
-        return Generation(output, (DiagramRead(input_data.id, input_data.title, Agent.__name__),))
+        return await _handle_agent_generation(input_data, json_data)
 
     return await _handle_single_diagram_generation(input_data, json_data, generator_info)
+
+
+@_in_generation_slot(unless=lambda input_data: _personalizes_with_ai(input_data.config))
+async def _handle_agent_generation(input_data: DiagramInput, json_data: dict) -> Generation:
+    output = await generate_agent_output(json_data)
+    return Generation(output, (DiagramRead(input_data.id, input_data.title, Agent.__name__),))
 
 
 @_in_generation_slot()

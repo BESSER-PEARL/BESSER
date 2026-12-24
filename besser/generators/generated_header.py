@@ -18,6 +18,8 @@ _ADVICE = "edit the model, not this file"
 README_FILE = "README.md"
 #: The last line of the one BESSER wrote.
 README_MARKER = "<!-- Written by BESSER with the backend. Delete this line to keep your own edits. -->"
+# The endings of a copy that an editor, a merge or a person left behind, which nobody reads as the README.
+_BACKUP_ENDINGS = ("~", ".bak", ".backup", ".old", ".orig", ".rej", ".save", ".swo", ".swp", ".temp", ".tmp")
 # A template that writes its own header names BESSER near the top: it is not given a second one.
 _OWN_HEADER_LINES = 5
 
@@ -78,15 +80,28 @@ def mark_generated(files: dict[str, bytes], extension_file: str | None = None,
     return marked
 
 
-def is_users_readme(path: str) -> bool:
-    """Whether what is at ``path`` is the user's own README, which no generation touches: anything whose last line
-    is not ``README_MARKER``. A file with a merge conflict, or with text added below the marker, is the user's too."""
-    if not os.path.lexists(path):
-        return False
-    if not os.path.isfile(path):
-        return True
-    with open(path, encoding="utf-8", errors="replace") as file:
-        return not file.read().rstrip().endswith(README_MARKER)
+def find_readme(folder: str) -> tuple[str, bool]:
+    """The name of the README in ``folder``, and whether it is the user's: no generation touches that one or adds a
+    second one to it. Without a README, the name BESSER gives its own.
+
+    A ``README.md`` is the user's unless its last line is ``README_MARKER``: one with a merge conflict, or with text
+    added below the marker, is the user's too. So is a ``readme.md`` where there is no ``README.md``: BESSER's own,
+    renamed, keeps its new name. A README in any other format is always the user's; a backup, as README.bak, is none.
+    """
+    names = os.listdir(folder) if os.path.isdir(folder) else []
+    for name in sorted(names, key=lambda name: (name != README_FILE, name.lower() != README_FILE.lower(), name)):
+        path = os.path.join(folder, name)
+        stem, extension = os.path.splitext(name.lower())
+        if stem != "readme" or extension.endswith(_BACKUP_ENDINGS):
+            continue
+        if name.lower() != README_FILE.lower():
+            if os.path.isdir(path):
+                continue
+        elif os.path.isfile(path):
+            with open(path, encoding="utf-8", errors="replace") as file:
+                return name, not file.read().rstrip().endswith(README_MARKER)
+        return name, True
+    return README_FILE, False
 
 
 def without_header(content: bytes) -> bytes:

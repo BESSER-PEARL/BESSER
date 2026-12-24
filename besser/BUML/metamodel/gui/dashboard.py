@@ -7,13 +7,18 @@ from besser.BUML.metamodel.gui.binding import DataBinding
 from besser.BUML.metamodel.gui.style import Styling
 from besser.BUML.metamodel.structural import Property
 
+DEFAULT_AGENT_TITLE = "BESSER Agent"
+"""The title the web editor gives every new agent component: one its user has not titled."""
+
+
 class AgentComponent(ViewComponent):
     """Represents a BESSER Agent component in the GUI.
 
     Args:
         name (str): The name of the agent component.
         agent_name (str | None): The name of the agent diagram to reference.
-        agent_title (str | None): Display title for the agent component.
+        agent_title (str | None): Display title for the agent component. ``None`` and
+            ``DEFAULT_AGENT_TITLE`` both mean that it has no title of its own.
     """
 
     def __init__(

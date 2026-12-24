@@ -16,7 +16,7 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence, TypeVar
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Sequence, TypeVar
 
 from besser.BUML.metamodel.bpmn import BPMNModel
 from besser.BUML.metamodel.deployment import DeploymentModel, Provider, PublicCluster
@@ -42,6 +42,7 @@ from besser.cli.config import (
     CONFIG_EXAMPLE,
     CONFIG_FILENAME,
     ConfigError,
+    NoOutputError,
     OutputConfig,
     load_config,
     load_default_model,
@@ -293,6 +294,11 @@ def _check_file(path: str, loaded: LoadedModels, strict: bool,
 _EXEC_PY_HINT = "pass --exec-py to load the .py files found in a directory"
 
 
+def _nothing_checked(skipped: Sequence[SkippedFile] = ()) -> dict[str, Any]:
+    return {"model_files": [], "models": [], "results": [], "diagnostics": [],
+            "skipped": [{"file": entry.path, "reason": entry.reason} for entry in skipped]}
+
+
 def _nothing_to_validate(model_paths: Sequence[str], found: ModelFiles, exec_py: bool) -> Result:
     where = ", ".join(model_paths)
     skipped_py = sum(skipped.reason == SKIP_PY for skipped in found.skipped)
@@ -304,9 +310,7 @@ def _nothing_to_validate(model_paths: Sequence[str], found: ModelFiles, exec_py:
     else:
         message = (f"nothing to validate: no editor .json export found in {where} "
                    "(.py models in a directory are loaded with --exec-py)")
-    skipped = [{"file": skipped.path, "reason": skipped.reason} for skipped in found.skipped]
-    return failure("validate", message, data={"model_files": [], "models": [], "results": [], "skipped": skipped,
-                                               "diagnostics": []})
+    return failure("validate", message, data=_nothing_checked(found.skipped))
 
 
 def _ocl_note(constraints: int, evaluations: int, unevaluated: int) -> str:
@@ -327,12 +331,43 @@ def _load_error_text(path: str, message: str) -> str:
     return f"{path}: does not load: {message.removeprefix(f'{ShownPath(path)}: ').removeprefix(f'{path}: ')}"
 
 
+def _project_models() -> list[str]:
+    """The model files ``besser.toml`` names, that of a single output included.
+
+    Raises:
+        ConfigError: There is no such file, it has a mistake (then a model may be missing here) or it names none.
+    """
+    name_one = "name a model file, or a directory of them"
+    if not Path(CONFIG_FILENAME).exists():
+        raise ConfigError(f"{name_one}: there is no {CONFIG_FILENAME} here to take it from")
+    default = load_default_model(CONFIG_FILENAME)
+    try:
+        outputs = load_config(CONFIG_FILENAME)
+    except NoOutputError:
+        outputs = []
+    models = list(dict.fromkeys(model for model in (default, *(output.model for output in outputs)) if model))
+    if not models:
+        raise ConfigError(f"{name_one}: {CONFIG_FILENAME} names none")
+    for model in models:
+        if Path(model).is_dir():  # a search would skip the .py files in it
+            raise ConfigError(f"{CONFIG_FILENAME}: the model {model} is a directory: name a model file")
+    return models
+
+
 def validate(model_paths: Sequence[str], strict: bool = False, exec_py: bool = False, ocl: bool = False) -> Result:
-    """Run ``validate()`` on every model of each file, and of each model file found in a directory.
+    """Run ``validate()`` on every model of each file, and of each model file found in a directory; without a
+    path, on those of the files ``besser.toml`` names.
 
     With ``ocl``, also check the domain models' OCL constraints and evaluate
     them on the object models. The exit status is the worst file's.
     """
+    taken = ""  # what the report says of the files nobody named
+    if not model_paths:
+        try:
+            model_paths = _project_models()
+        except ConfigError as exc:
+            return failure("validate", str(exc), data=_nothing_checked())
+        taken = f"; from {CONFIG_FILENAME}: {', '.join(model_paths)}"
     found = find_model_files(model_paths, exec_py=exec_py)
     skipped = list(found.skipped)
     checker, warnings, notes = None, [], []
@@ -407,6 +442,7 @@ def validate(model_paths: Sequence[str], strict: bool = False, exec_py: bool = F
         verdict = f"FAILED: {counts} (--strict)"
     else:
         verdict = f"OK: {counts}"
+    verdict += taken
     skipped_lines = [f"skipped: {entry.path}: {entry.reason}" for entry in skipped]
     return Result(
         command="validate",
@@ -421,7 +457,7 @@ def validate(model_paths: Sequence[str], strict: bool = False, exec_py: bool = F
             "skipped": [{"file": entry.path, "reason": entry.reason} for entry in skipped],
             "diagnostics": [diagnostic for check in checks for diagnostic in check.diagnostics],
         },
-        text="\n".join([*lines, *skipped_lines, verdict]) if lines or skipped_lines else "",
+        text="\n".join([*lines, *skipped_lines, verdict]) if lines or skipped_lines or taken else "",
         shown_in_text=shown_in_text,
         traceback=traceback,
         # A failure needs its report; a success is its verdict, with the warnings printed on their own.
@@ -468,7 +504,7 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
     outputs = _outputs()
     backend = not outputs or not all(map(_is_own, outputs))
     if class_name is not None:
-        return _class_info(loaded, class_name, data, _own_generators("describe_class", loaded.path), backend)
+        return _class_info(loaded, class_name, data, _own_generators("describe_class", loaded.path), backend, outputs)
 
     warnings = [*loaded.errors, *loaded.warnings]
     notes = [
@@ -483,8 +519,9 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
                                       for model in loaded.of_kind("domain"))
     for model in loaded.models:
         is_current = id(model) in current
+        http_methods = _backend_methods(outputs, loaded, model)
         try:
-            entry = describe_model(model, current=is_current, everything=everything)
+            entry = describe_model(model, current=is_current, everything=everything, http_methods=http_methods)
             if not backend and "backend_endpoints" in entry:
                 entry["backend_endpoints"] = {}  # not this project's routes: --class X has its generator's
         except Exception as exc:  # a model too broken to walk: say so and keep its name and kind
@@ -492,7 +529,7 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
                      "current": is_current, "counts": {}}
             warnings.append(f"{model.name}: cannot be summarised: {type(exc).__name__}: {exc}")
         models.append(entry)
-        lines.extend(summary_lines(entry, overview, full=everything))
+        lines.extend(summary_lines(entry, overview, full=everything, http_methods=http_methods))
     if overview:
         lines.append(f"A large model: names only. 'besser info {loaded.path} --class X' shows a class in full with "
                      f"its page; --all shows everything.")
@@ -524,9 +561,10 @@ def _can_generate(spec: GeneratorSpec, loaded: LoadedModels) -> bool:
 
 
 def _class_info(loaded: LoadedModels, class_name: str, data: dict[str, Any], own: Sequence[_OwnGenerator] = (),
-                backend: bool = True) -> Result:
+                backend: bool = True, outputs: Sequence[OutputConfig] = ()) -> Result:
     """``info --class``: one class of the file's domain models, in full; ``own``: the project's generators
-    that describe what they write for it, in place of BESSER's backend unless ``backend``."""
+    that describe what they write for it, in place of BESSER's backend unless ``backend``, whose routes are
+    those of the ``outputs``."""
     found = [(model, model.model.get_class_by_name(class_name)) for model in loaded.of_kind("domain")]
     found = [(model, cls) for model, cls in found if cls is not None]
     if not found:
@@ -552,7 +590,8 @@ def _class_info(loaded: LoadedModels, class_name: str, data: dict[str, Any], own
                 continue
             if said:
                 described.setdefault(generator.spec.id, {label: list(texts) for label, texts in said.items()})
-        entries.append({"model": model.name, **describe_class(model.model, cls, backend, described)})
+        entries.append({"model": model.name, **describe_class(model.model, cls, backend, described,
+                                                              _backend_methods(outputs, loaded, model))})
     for entry in entries:  # and where the class shows: the screens with a table of it
         entry["pages"] = [page for gui in loaded.of_kind("gui") for page in class_pages(gui.model, entry["name"])]
     lines = []
@@ -607,25 +646,27 @@ def _write_starter_files(kind: str, folder: Path, force: bool, notes: list[str])
     return written
 
 
-def _generated_dirs(config_path: Path, built: bool = False) -> list[GeneratedDir]:
+def _generated_dirs(config_path: Path, ran: Collection[str] = ()) -> list[GeneratedDir]:
     """The output folders the configuration file at ``config_path`` lists, relative to its folder; none
     when there is no such file or it does not load (``build`` reports that). The class of a project's own
-    generator is imported only when ``built``, after the build that ran it: else its folder is ``unknown``."""
+    generator is imported only when it is among ``ran``, the generators a build just ran: else its folder is
+    ``unknown``."""
     dirs = []
     for output in _outputs(str(config_path)):
         try:
             path = Path(output.output_dir).relative_to(config_path.parent).as_posix()
         except ValueError:  # outside the project: nothing of the project to keep out of searches
             continue
+        left_out = _is_own(output) and output.generator not in ran
         try:
             spec = get_generator(output.generator)
-            cls = spec.load_class() if built or spec.category != _PROJECT else None
+            cls = None if left_out else spec.load_class()
             kinds = () if cls is None or cls.extension_file or spec.category in ("web_framework", "frontend") \
                 or getattr(cls, "agent_guide", None) else spec.models
         except Exception:  # an unknown generator, or a project's own that does not import: build reports it
             cls = None
         if not (isinstance(cls, type) and issubclass(cls, GeneratorInterface)):
-            dirs.append(GeneratedDir(path, unknown=True))
+            dirs.append(GeneratedDir(path, unknown=True, left_out=left_out))
             continue
         guide = getattr(cls, "agent_guide", None)
         on = {name: output.options.get(name) is True if name in spec.options else None
@@ -1031,6 +1072,26 @@ def _is_own(output: OutputConfig) -> bool:
         return False
 
 
+def _backend_methods(outputs: Sequence[OutputConfig], loaded: LoadedModels, model: LoadedModel) -> set[str] | None:
+    """The ``http_methods`` of the backends that ``outputs`` generate from ``model`` of the file ``loaded``; None, for
+    all methods, when one of them has no such option set or there is no backend."""
+    methods: set[str] = set()
+    for output in outputs:
+        if output.generator not in _INIT_TEST_FIXTURES or Path(output.model).resolve() != loaded.path.resolve():
+            continue
+        try:
+            if _models_for(get_generator(output.generator), loaded, output.use)[0]["domain"] is not model:
+                continue
+        except GeneratorInputError:  # build reports it
+            continue
+        given = output.options.get("http_methods") if output.generator == "backend" else None
+        if not given:
+            return None
+        given = option_assignments({"http_methods": given})
+        methods.update(parse_options(get_generator("backend"), given)["http_methods"])
+    return methods or None
+
+
 def _own_generators(hook: str, model_path: Path) -> list[_OwnGenerator]:
     """The outputs of ``besser.toml`` that a generator of the project writes from the file at ``model_path``, when
     it overrides the class method ``hook`` of ``GeneratorInterface``.
@@ -1385,7 +1446,11 @@ def _regenerate_command(spec: GeneratorSpec, model_path: str | None, output_dir:
         tail.append("--adopt")
     model = "<that model>" if model_path is None else shell_quoted(model_path)
     command = f"besser regenerate {shell_quoted(spec.id)} {model} {' '.join(map(shell_quoted, tail))}"
-    # In single quotes as the other commands named in messages, unless shell quoting is in it.
+    return _named(command)
+
+
+def _named(command: str) -> str:
+    """``command`` as a message names it: in single quotes, unless shell quoting is in it."""
     return f'"{command}"' if "'" in command else f"'{command}'"
 
 
@@ -1518,13 +1583,18 @@ class _Tee:
         self._partial = ""
 
 
+# What a generator logs of a README it leaves alone: a warning of the result, as a --json caller must know of it.
+_KEPT_README = "was not written by BESSER and is kept as it is"
+
+
 class _LogLines(logging.Handler):
     """Keeps the messages logged at warning level or above; each still reaches standard error as it would
-    without this handler (Python's last-resort handler, when no other handler takes it)."""
+    without this handler (Python's last-resort handler, when no other handler takes it). The one of
+    ``_KEPT_README`` goes to ``warnings`` instead, which the command prints."""
 
-    def __init__(self, lines: collections.deque[str]):
+    def __init__(self, lines: collections.deque[str], warnings: list[str]):
         super().__init__(logging.WARNING)
-        self._lines = lines
+        self._lines, self._warnings = lines, warnings
 
     def _handled_elsewhere(self, name: str) -> bool:
         logger: logging.Logger | None = logging.getLogger(name)
@@ -1535,17 +1605,22 @@ class _LogLines(logging.Handler):
         return False
 
     def emit(self, record: logging.LogRecord) -> None:
+        if _KEPT_README in record.getMessage():
+            if record.getMessage() not in self._warnings:  # a run repeated without a record says it again
+                self._warnings.append(record.getMessage())
+            return
         self._lines.extend(line for line in record.getMessage().splitlines() if line.strip())
         if logging.lastResort is not None and not self._handled_elsewhere(record.name):
             logging.lastResort.handle(record)
 
 
 @contextlib.contextmanager
-def _generator_said() -> Iterator[collections.deque[str]]:
+def _generator_said(warnings: list[str]) -> Iterator[collections.deque[str]]:
     """Send what is printed to standard error (``stdout_to_stderr``) and keep the last lines a generator
-    prints or logs (warnings and errors) while it runs, for a run that writes nothing to say why."""
+    prints or logs (warnings and errors) while it runs, for a run that writes nothing to say why. That it kept
+    the user's README is added to ``warnings``."""
     lines: collections.deque[str] = collections.deque(maxlen=_GENERATOR_SAID_LINES)
-    handler = _LogLines(lines)
+    handler = _LogLines(lines, warnings)
     root = logging.getLogger()
     with stdout_to_stderr():
         tee = _Tee(sys.stdout, lines)
@@ -1596,7 +1671,7 @@ def _generate_dry_run(spec: GeneratorSpec, model_path: str, output_dir: str, opt
     """
     warnings, notes = given.warnings, given.notes
     try:
-        with _generator_said() as said:
+        with _generator_said(warnings) as said:
             plan, data["recorded"] = _with_record(spec, output_dir, warnings, lambda record: preview_generator(
                 spec.id, given.models, output_dir, given.options, record=record))
     except regeneration.RegenerationError as exc:
@@ -1649,7 +1724,7 @@ def generate(generator_id: str, model_path: str, output_dir: str, option_assignm
     created = _created_by_run(output_dir)
     had_record = Path(output_dir, regeneration.RECORD_FILENAME).exists()
     try:
-        with _alone("generate", output_dir, data), _generator_said() as said:
+        with _alone("generate", output_dir, data), _generator_said(warnings) as said:
             written, data["recorded"] = _with_record(spec, output_dir, warnings, lambda record: run_generator(
                 spec.id, given.models, output_dir, given.options, record=record))
             if data["recorded"]:
@@ -1700,6 +1775,10 @@ _REPORT_WARNINGS = {
     "kept_removed_from_model": (
         "the model no longer produces these files and they may hold your work, so they were kept",
         "the model no longer produces these files and they may hold your work, so they would be kept",
+    ),
+    "kept_as_yours": (
+        "this README is yours since you edited it; it was kept, and is not generated any more",
+        "this README is yours since you edited it; it would be kept, and not generated any more",
     ),
     "not_restored": (
         "you deleted these files and the model changed them; they stay deleted",
@@ -2141,7 +2220,8 @@ def convert(inputs: str | Sequence[str], output_path: str, dry_run: bool = False
         fmt = _source_format(inputs, source_format)
         # Refused before the file is loaded (a .py model is executed): there is nothing to convert.
         if fmt is None and not class_diagram and source.suffix.lower() == written_format:
-            return failure("convert", _SAME_FORMAT.format(held=source.name, target=target.name), data=data)
+            return failure("convert", _SAME_FORMAT.format(held=source.name, target=target.name)
+                           + _code_hint(source, output_path), data=data)
         if fmt is not None and fmt.name == written_format == "plantuml":
             return failure("convert", f"{source.name} is PlantUML already: convert it to a .py or .json model", data=data)
         overwritten = _overwritten_source(inputs, target)
@@ -2179,7 +2259,7 @@ def convert(inputs: str | Sequence[str], output_path: str, dry_run: bool = False
         _remove_empty_output(created, str(target.parent), recorded=False, had_record=True)
         return dataclasses.replace(stopped.result, data=data)
     except ModelLoadError as exc:
-        return failure("convert", str(exc), data=data, cause=exc)
+        return failure("convert", f"{exc}{_code_hint(source, output_path)}", data=data, cause=exc)
     except Exception as exc:
         return failure("convert", f"cannot convert {source}: {type(exc).__name__}: {exc}", EXIT_FAILED, data, exc)
 
@@ -2197,6 +2277,20 @@ def convert(inputs: str | Sequence[str], output_path: str, dry_run: bool = False
 
 
 _BUML_IMPORT = re.compile(r"^(from|import) besser\.BUML\b", re.MULTILINE)
+# What the classes that 'convert --from code' reads are made with: SQLAlchemy, Django, Pydantic, dataclasses.
+_DATA_CLASS = re.compile(r"\b(Column|mapped_column|Mapped|Model|Abstract(Base)?User|BaseModel|SQLModel|dataclass)\b")
+
+
+def _code_hint(source: Path, output_path: str) -> str:
+    """How to import ``source`` when it is Python code with data classes and no B-UML script, to end an error with;
+    else nothing."""
+    if source.suffix.lower() != ".py" or not source.is_file():
+        return ""
+    text = source.read_text(encoding="utf-8", errors="replace")
+    if _BUML_IMPORT.search(text) or not (re.search(r"^\s*class \w", text, re.MULTILINE) and _DATA_CLASS.search(text)):
+        return ""
+    command = f"besser convert {shell_quoted(source.parent.as_posix())} -o {shell_quoted(output_path)} --from code"
+    return f". {source.name} is no B-UML script: to import the classes of its code, name its folder: {_named(command)}"
 
 
 def _overwritten_source(inputs: Sequence[str], target: Path) -> str | None:
@@ -2458,7 +2552,7 @@ def _build(names: Sequence[str], config_path: str, dry_run: bool, rerun: str, da
     lines.append(verdict)
     if not dry_run:
         config_file = Path(config_path)
-        generated = _generated_dirs(config_file, built=True)
+        generated = _generated_dirs(config_file, ran=[output.generator for output in selected])
         updated = sync_ignore(config_file.parent, generated, result.warnings)
         result.files.extend(updated)
         result.notes.extend(f"updated {path}: the generated folders of {config_path}" for path in updated)

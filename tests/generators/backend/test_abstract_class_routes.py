@@ -144,3 +144,26 @@ def test_a_declared_id_is_not_given_to_two_subclasses(run_generated_backend):
     """)
 
     assert result == {"created": [200, 409], "names": ["student"]}
+
+
+def test_an_abstract_class_is_read_right_after_the_start(run_generated_backend, tmp_path):
+    """Before: 500 until a request read a class with a table. A subclass of extensions.py counts too."""
+    (tmp_path / "extensions.py").write_text("""
+from sqlalchemy.orm import Mapped, mapped_column
+from database import SessionLocal
+from sql_alchemy import Base, Vehicle
+
+class Bus(Vehicle):
+    __tablename__ = "bus"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    __mapper_args__ = {"polymorphic_identity": "bus", "concrete": True}
+
+Base.metadata.create_all(SessionLocal.kw["bind"])
+with SessionLocal.kw["bind"].begin() as connection:  # not a session, which would have the classes mapped
+    connection.execute(Bus.__table__.insert().values(plate="EF-3"))
+""", encoding="utf-8")
+    answer = run_generated_backend(_model(), """
+    answer = client.get("/vehicle/")
+    print(json.dumps({"status": answer.status_code, "plates": [item["plate"] for item in answer.json()]}))
+    """)
+    assert answer == {"status": 200, "plates": ["EF-3"]}

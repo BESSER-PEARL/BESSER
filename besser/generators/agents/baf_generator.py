@@ -12,7 +12,9 @@ import keyword
 import re
 import tempfile
 
-from besser.BUML.metamodel.state_machine.agent import Agent, GUIReplyAction
+from besser.BUML.metamodel.state_machine.agent import (
+    Agent, AgentState, Auto, GUIReplyAction, IntentMatcher, SimpleIntentClassifierConfiguration,
+)
 from besser.BUML.metamodel.state_machine.state_machine import Body, CustomCodeAction
 from besser.utilities.template_escaping import register_escaping_filters
 from besser.BUML.metamodel.structural import Method
@@ -585,6 +587,54 @@ class BAFGenerator(GeneratorInterface):
         technology_chosen = config.get('intentRecognitionTechnology') in ('llm-based', 'classical')
         return not technology_chosen and self.model.default_ic_config is None and not ic_llm_name
 
+    def _uses_classical_ic(self, ic_llm_name: str, state: Optional[AgentState] = None) -> bool:
+        """True when BAF's classical classifier matches the intents of ``state``: by the state's own configuration,
+        else by the default of the agent (chosen or as fallback), which is also the answer without a state."""
+        ic_config = state.ic_config if state is not None and state.ic_config is not None \
+            else self.model.default_ic_config
+        if ic_config is not None:
+            return isinstance(ic_config, SimpleIntentClassifierConfiguration)
+        config = self.config if isinstance(self.config, dict) else {}
+        return (config.get('intentRecognitionTechnology') == 'classical'
+                or self._uses_classical_ic_fallback(ic_llm_name))
+
+    def _agent_and_variants(self) -> list[Agent]:
+        """The agent and its personalized variants, which are generated into the same module."""
+        mappings = self.config.get('personalizationMapping') if isinstance(self.config, dict) else None
+        variants = (mapping.get('agent_model', mapping.get('model')) for mapping in mappings or [])
+        return [self.model, *(variant for variant in variants if variant)]
+
+    def _intents_known_by_name(self, ic_llm_name: str) -> list[str]:
+        """The intents without a training phrase that a state with the classical classifier, which learns from them,
+        waits for.
+
+        BAF does not start when no intent of such a state has one, so the template gives such an intent its name as the
+        only phrase. An intent that another agent sends (A2A) is left out: BAF never classifies it.
+        """
+        received = {(edge.get('source_state'), edge.get('target_state'), edge.get('intent'))
+                    for edge in (self.a2a_descriptor or {}).get('inbound_edges', [])}
+        agents = self._agent_and_variants()
+        global_states = [state for state, _ in self.model.global_initial_states]
+        awaited = []
+        # BAF adds the global intents to every other state that waits for something, also to the one that routes to
+        # the variants, which has the default classifier.
+        reads_global_intents = len(agents) > 1 and self._uses_classical_ic(ic_llm_name)
+        for state in (state for agent in agents for state in agent.states):
+            if not self._uses_classical_ic(ic_llm_name, state):
+                continue
+            for transition in state.transitions:
+                conditions = transition.conditions if isinstance(transition.conditions, list) else [transition.conditions]
+                awaited += [
+                    condition.intent for condition in conditions if isinstance(condition, IntentMatcher)
+                    and (state.name, transition.dest.name, condition.intent.name) not in received
+                ]
+                auto = transition.is_auto() or any(isinstance(condition, Auto) for condition in conditions)
+                if not auto and state not in global_states:
+                    reads_global_intents = True
+        if reads_global_intents:
+            awaited += [intent for _, intent in self.model.global_initial_states]
+        return sorted({intent.name for intent in awaited if not intent.training_sentences} - {'fallback_intent'})
+
     def generate(self):
         """
         Generates the BAF agent code and saves it to the specified output directory.
@@ -609,9 +659,7 @@ class BAFGenerator(GeneratorInterface):
 
         def uses_action(name: str) -> bool:
             """Whether a state of the agent, or of a personalized variant of it, runs an action of this class."""
-            mappings = self.config.get('personalizationMapping') if isinstance(self.config, dict) else None
-            agents = [self.model, *(mapping.get('agent_model', mapping.get('model')) for mapping in mappings or [])]
-            return any(is_class(action, name) for agent in agents if agent for state in agent.states
+            return any(is_class(action, name) for agent in self._agent_and_variants() for state in agent.states
                        for body in (state.body, state.fallback_body) if body for action in body.actions)
 
         def replace_agent_session_with_session_in_signature(func: Method) -> str:
@@ -776,6 +824,13 @@ class BAFGenerator(GeneratorInterface):
                 "intent classifier, which needs PyTorch.",
                 self.model.name,
             )
+        intents_known_by_name = self._intents_known_by_name(ic_llm_name)
+        if intents_known_by_name:
+            logger.warning(
+                "The classical intent classifier of agent '%s' recognizes these intents only by their name, because "
+                "they have no training phrase: %s. Add phrases to them, or choose the LLM-based intent classifier.",
+                self.model.name, ", ".join(intents_known_by_name),
+            )
 
         if config_for_personalization and 'personalizationMapping' in config_for_personalization:
             for mapping in config_for_personalization['personalizationMapping']:
@@ -793,6 +848,7 @@ class BAFGenerator(GeneratorInterface):
                 deployment_component_bindings=deployment_component_bindings,
                 ic_llm_name=ic_llm_name,
                 classical_ic_fallback=classical_ic_fallback,
+                intents_known_by_name=intents_known_by_name,
             )
             self._write_agent_module(agent_file, rendered)
         else:
@@ -806,6 +862,7 @@ class BAFGenerator(GeneratorInterface):
                 deployment_component_bindings=deployment_component_bindings,
                 ic_llm_name=ic_llm_name,
                 classical_ic_fallback=classical_ic_fallback,
+                intents_known_by_name=intents_known_by_name,
             )
             self._write_agent_module(agent_file, rendered)
             logger.info("Agent script generated at %s", self.build_generation_path(agent_file))
@@ -827,7 +884,8 @@ class BAFGenerator(GeneratorInterface):
             readme_template = env.get_template('readme.txt.j2')
             readme_path = self.build_generation_path(file_name="readme.txt")
             self._write_traced("readme.txt", readme_template.render(
-                agent=self.model, classical_ic_fallback=classical_ic_fallback, baf_version=BAF_VERSION),
+                agent=self.model, classical_ic_fallback=classical_ic_fallback,
+                intents_known_by_name=intents_known_by_name, baf_version=BAF_VERSION),
                 trace_source(self.model, "readme.txt.j2#readme"))
             logger.info("Agent readme file generated at %s", readme_path)
 

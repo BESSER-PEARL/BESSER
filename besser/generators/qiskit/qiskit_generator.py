@@ -140,6 +140,7 @@ class QiskitGenerator(GeneratorInterface):
             backend_type=self.backend_type,
             shots=self.shots,
             helper_classes=helper_classes,
+            has_measurements=has_measurements,
             uses_time=re.search(r"R[XYZ]Gate\((?:2|np\.pi)\*.*\bt\b", code) is not None
         )
         self._write_traced("qiskit_circuit.py", rendered, trace_source(self.model, "qiskit_circuit.py.j2#circuit"))

@@ -25,6 +25,7 @@ from besser.BUML.metamodel.gui import (
     ViewContainer,
 )
 from besser.BUML.metamodel.gui.dashboard import (
+    DEFAULT_AGENT_TITLE,
     AgentComponent,
     BarChart,
     FieldColumn,
@@ -918,9 +919,9 @@ class GuiSerializationMixin:
 
         if isinstance(element, AgentComponent):
             node["agent-name"] = element.agent_name or ""
-            node["agent-title"] = element.agent_title or "BESSER Agent"
+            node["agent-title"] = self._agent_title(element)
             node["agent_name"] = element.agent_name or ""
-            node["agent_title"] = element.agent_title or "BESSER Agent"
+            node["agent_title"] = node["agent-title"]
 
         # Clean up raw GrapesJS series from attributes for chart components
         # We use the processed series array instead of the raw JSON string
@@ -983,6 +984,19 @@ class GuiSerializationMixin:
                 type_name = "enum" if isinstance(field.type, Enumeration) else getattr(field.type, "name", "str")
                 columns.append({"column_type": "field", "field": field.name, "type": type_name})
         return columns
+
+    def _agent_title(self, chat: AgentComponent) -> str:
+        """The title a chat shows: its own, else its agent's name when the app has other chats to tell it from."""
+        title = chat.agent_title or DEFAULT_AGENT_TITLE
+        if title != DEFAULT_AGENT_TITLE or not chat.agent_name:
+            return title
+
+        def chats(element) -> int:
+            children = getattr(element, "view_elements", None) or []
+            return isinstance(element, AgentComponent) + sum(chats(child) for child in children)
+
+        total = sum(chats(screen) for module in self.gui_model.modules for screen in module.screens)
+        return chat.agent_name if total > 1 else title
 
     def _remember_element(self, node: Dict[str, Any], element: ViewComponent) -> Dict[str, Any]:
         """Note which GUI element a serialized node came from, so that the page built from it can be traced.

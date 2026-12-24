@@ -56,6 +56,19 @@ _RESERVED_COMPONENT_NAMES = frozenset({
 })
 
 
+_HTML_ENTITY = re.compile(r"&#?\w+;")
+
+
+def jsx_attribute(name: str, value: str) -> str:
+    """``name="value"`` as a JSX attribute that holds exactly ``value``.
+
+    JSX reads the text between the quotes as it stands, except that it decodes HTML entities: a value that
+    JSON has to escape (``"``, ``\\``, a line break) or that holds an entity is written as ``name={"value"}``.
+    """
+    text = json.dumps(value, ensure_ascii=False)
+    return f"{name}={{{text}}}" if "\\" in text or _HTML_ENTITY.search(text) else f"{name}={text}"
+
+
 class _PageRenderContext:
     def __init__(self, record_class: Optional[str] = None) -> None:
         self.imports: Set[str] = set()
@@ -437,8 +450,8 @@ class PageBuilderMixin:
                     + self._href(url, address)
                     + (' aria-current="page"' if item.get("current") else "")
                     + on_click
-                    + (f" target={json.dumps(target)}" if target else "")
-                    + (f" rel={json.dumps(rel)}" if rel else "")
+                    + (" " + jsx_attribute("target", target) if target else "")
+                    + (" " + jsx_attribute("rel", rel) if rel else "")
                     + f">{label_expr}</a></li>"
                 )
             # The entries src/extensions.tsx adds (menuLinks), styled as the generated ones.
@@ -606,7 +619,7 @@ class PageBuilderMixin:
                 style=style,
                 extra_props={
                     "agent-name": node.get("agent-name") or node.get("agent_name") or "",
-                    "agent-title": node.get("agent-title") or node.get("agent_title") or "BESSER Agent",
+                    "agent-title": node.get("agent-title") or node.get("agent_title"),
                 },
                 style_prop_name="styles",
                 include_class_name=False,
@@ -743,7 +756,7 @@ class PageBuilderMixin:
         context.imports.add("MenuExtras")
         props = "" if tag in ("ul", "ol") else " inList={false}"
         if node["menu_link_class"]:
-            props += f" linkClassName={json.dumps(node['menu_link_class'])}"
+            props += " " + jsx_attribute("linkClassName", node["menu_link_class"])
         return f"{' ' * indent}<MenuExtras{props} />"
 
     @classmethod
@@ -1538,9 +1551,7 @@ class PageBuilderMixin:
             body = ("\n" + pad).join(
                 json.dumps(value, ensure_ascii=False, indent=2).splitlines())
             return f"{name}={{{body}}}"
-        text = json.dumps(value, ensure_ascii=False)
-        # A quoted attribute of JSX knows no escapes, and reads "&copy;" as a character
-        return f"{name}={text}" if text == f'"{value}"' and "&" not in value else f"{name}={{{text}}}"
+        return jsx_attribute(name, value)
 
     # ------------------------------------------------------------------ #
     # Style helpers for page rendering

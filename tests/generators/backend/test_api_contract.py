@@ -219,12 +219,12 @@ def test_a_saved_version_1_contract_still_renders():
     saved = {**contract, "contract_version": 1,
              "base_url": {"env": "VITE_API_URL", "default": "http://localhost:8000"}}
 
-    before, _, routes = render_api_markdown(saved).partition("\n- A relation is WRITTEN")
+    before, _, routes = render_api_markdown(saved, "Tasks API").partition("\n- A relation is WRITTEN")
 
     assert before.endswith("\n- Base URL: `VITE_API_URL` (default `http://localhost:8000`)."
                            " Paths end with `/` except `/health` and `/statistics`.")
     # The versions differ in the address only.
-    assert routes == render_api_markdown(contract).partition("\n- A relation is WRITTEN")[2] != ""
+    assert routes == render_api_markdown(contract, "Tasks API").partition("\n- A relation is WRITTEN")[2] != ""
 
 
 def test_method_parameters_are_described_as_the_route_reads_them():

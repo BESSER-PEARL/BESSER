@@ -15,7 +15,7 @@ from besser.BUML.metamodel.gui import (
     Color, Position, Size, Styling, MetricCard
 )
 from besser.BUML.metamodel.gui.dashboard import (
-    AgentComponent, COLUMN_FORMATS, Column, FieldColumn, LookupColumn, ExpressionColumn,
+    DEFAULT_AGENT_TITLE, AgentComponent, COLUMN_FORMATS, Column, FieldColumn, LookupColumn, ExpressionColumn,
     Map, MapLayer, MapLayerType,
 )
 from besser.BUML.metamodel.gui.dashboard import Series
@@ -957,7 +957,7 @@ def parse_agent_component(view_comp: Dict[str, Any], class_model, domain_model) 
 
     # Parse agent component properties
     agent_name = attrs.get('agent-name', '')
-    agent_title = attrs.get('agent-title', 'BESSER Agent')
+    agent_title = attrs.get('agent-title', DEFAULT_AGENT_TITLE)
 
 
     # Create agent component

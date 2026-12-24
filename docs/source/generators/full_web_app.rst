@@ -90,12 +90,17 @@ WebSocket services.
   port 8765 of that host.
 * **Local docker-compose** — one service block per agent with port offsets
   (``8765``, ``8766``, ...) and a build-time ``VITE_AGENT_URLS`` argument injected into the
-  frontend image. Each agent's Dockerfile rewrites the websocket and Streamlit ``host`` in
-  its ``config.yaml`` to ``0.0.0.0`` so the published ports reach it; the ``config.yaml`` in
+  frontend image. Each agent's Dockerfile rewrites the websocket and Streamlit ``host`` and
+  ``port`` in its ``config.yaml`` so the published ports reach it; the ``config.yaml`` in
   the output keeps ``localhost``. Outside Docker, the commands in the app's ``README.md`` start
   each agent on the network, on its own port, and ``npm run dev`` reads the map from
   ``docker-compose.yml``. An agent whose name has letters outside ASCII is the service
   ``agent-<n>``, its place in the list, because Docker Compose refuses such a service name.
+* **Test pages** — an agent also opens a chat page of its own, the Streamlit UI, on the port
+  ``platforms.websocket.streamlit.port`` of its ``config.yaml``: ``5000`` for the first agent,
+  ``5001`` for the second, and so on, so that all of them can run at the same time. A port you
+  set stays. ``5000`` is also what the editor's config form fills in: when several agents name
+  it, the first one keeps it.
 * **Database access** — every agent is connected to the web app's database, so a
   ``DBReply`` action with the *default* database (``db_selection_type='default'``) queries
   the data the backend serves. ``db1`` in the agent's ``config.yaml`` — the database such an

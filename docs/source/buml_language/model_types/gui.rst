@@ -228,6 +228,8 @@ For data visualization and dashboard-style interfaces, the metamodel includes:
 
 - **AgentComponent**: A component that integrates a BESSER Agent Framework (BAF) agent
   into the user interface, enabling conversational or AI-driven interactions.
+  ``agent_title`` is the heading of the chat. A chat without one, or with the editor's default
+  ``BESSER Agent``, shows the name of its agent when the app has more than one chat.
 
 A ``MetricCard``'s or a chart ``Series``' ``DataBinding`` may carry an optional
 ``aggregation`` (a ``DataAggregation``: ``SUM``, ``AVG``, ``COUNT``, ``MIN``,

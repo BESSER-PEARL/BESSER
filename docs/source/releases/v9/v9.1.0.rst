@@ -59,6 +59,13 @@ Backends of models with inheritance
   foreign keys, a ``user_id`` and the four policies. What the user class is linked
   to through its own parent belongs to the user too. The same model always gives
   the same file.
+* **Supabase: shared tables are read-only.** Every signed-in user could change
+  and delete the rows of a table that belongs to no user, such as a list of
+  countries. Every table now has row level security. Running a new file makes
+  these tables read-only for signed-in users and closes them for others, also in
+  a database that exists: an app that writes to one needs a policy first. The file
+  stops instead of opening a table that has rows of users or that you closed by
+  hand. See :ref:`supabase-upgrade-shared`.
 * **An abstract class whose subclasses have the same id.** ``/payment/1/`` read,
   changed or deleted the first of card 1 and cash 1. It now answers 409 until
   ``?type=card`` names one, and its records carry their ``type``. An identifier

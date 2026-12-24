@@ -5,7 +5,7 @@ POSTs the canonical v4 wire shape ({nodes, edges}) to /besser_api/generate-outpu
 with generator='supabase' and exercises the user_root config contract:
 
 - valid user_root -> 200, stable HTTP filename supabase_output.sql, auth.users mirror
-- empty user_root -> 200, auth integration skipped (no mirror, no RLS)
+- empty user_root -> 200, auth integration skipped (no mirror, every table read-only)
 - invalid user_root -> 400 with the exact router detail message
 """
 
@@ -134,7 +134,7 @@ class TestSupabaseGenerateOutputV4:
         assert "ENABLE ROW LEVEL SECURITY" in body
 
     def test_generate_supabase_empty_user_root_skips_auth(self, supabase_input):
-        """Empty user_root means 'skip auth integration' (no mirror, no RLS)."""
+        """Empty user_root means 'skip auth integration' (no mirror); every table is then read-only."""
         payload = {**supabase_input, "config": {"user_root": ""}}
         response = _post("/besser_api/generate-output", json=payload)
         assert response.status_code == 200, response.text
@@ -142,7 +142,8 @@ class TestSupabaseGenerateOutputV4:
         body = response.text
         assert "auth.users" not in body
         assert "handle_new_user" not in body
-        assert "ENABLE ROW LEVEL SECURITY" not in body
+        assert body.count("ENABLE ROW LEVEL SECURITY;") == 2
+        assert '_own" ON' not in body  # no policy of an owner
         # The tables themselves are still emitted.
         assert 'CREATE TABLE IF NOT EXISTS public."user"' in body
         assert 'CREATE TABLE IF NOT EXISTS public."note"' in body

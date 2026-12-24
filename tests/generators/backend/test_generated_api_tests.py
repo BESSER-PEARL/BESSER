@@ -147,11 +147,7 @@ def _many_to_many_model() -> DomainModel:
 
 
 def _self_association_model() -> DomainModel:
-    """A required self association (no first object can exist) and an optional one.
-
-    The backend generator itself writes a broken app for an N:M or a 1:1 self association (an ambiguous
-    secondary join, an unknown ``<end>_id`` keyword): their tests are skipped (see the test at the end).
-    """
+    """A required self association, which the first object is saved without, and an optional one."""
     node = Class(name="Node", attributes={Property(name="label", type=StringType)})
     person = Class(name="Person", attributes={Property(name="name", type=StringType)})
     return DomainModel(
@@ -263,7 +259,7 @@ MODELS = {
     "attribute_types": (_attribute_types_model, {"passed": 1}),
     "one_to_one": (_one_to_one_model, {"passed": 3}),
     "many_to_many": (_many_to_many_model, {"passed": 3}),
-    "self_association": (_self_association_model, {"passed": 1, "skipped": 1}),
+    "self_association": (_self_association_model, {"passed": 2}),
     "composite": (_composite_model, {"passed": 3}),
     "ocl": (_ocl_model, {"passed": 2}),
     "association_class": (_association_class_model, {"passed": 2, "skipped": 1}),
@@ -575,14 +571,11 @@ def test_make_creates_the_required_objects_and_takes_your_values(tmp_path):
 def test_a_class_samples_cannot_make_says_why(tmp_path):
     BackendGenerator(_inheritance_model(), output_dir=str(tmp_path / "pets"), tests=True).generate()
     BackendGenerator(_association_class_model(), output_dir=str(tmp_path / "grades"), tests=True).generate()
-    BackendGenerator(_self_association_model(), output_dir=str(tmp_path / "self"), tests=True).generate()
 
     pets = (tmp_path / "pets" / "tests" / "samples.py").read_text(encoding="utf-8")
     assert "'animal': 'Animal is abstract: make one of its subclasses (Cat, Dog)'" in pets
     grades = (tmp_path / "grades" / "tests" / "samples.py").read_text(encoding="utf-8")
     assert "'grade': 'Grade is an association class:" in grades
-    cycle = (tmp_path / "self" / "tests" / "samples.py").read_text(encoding="utf-8")
-    assert "a cycle of required association ends" in cycle
 
 
 def test_samples_keep_the_values_a_constraint_needs(tmp_path):

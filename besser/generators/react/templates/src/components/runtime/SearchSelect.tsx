@@ -19,6 +19,7 @@ export interface SearchSelectProps {
   style?: CSSProperties;
   "aria-required"?: boolean;
   "aria-invalid"?: boolean;
+  "aria-describedby"?: string;
 }
 
 // A list with more choices than this gets a search

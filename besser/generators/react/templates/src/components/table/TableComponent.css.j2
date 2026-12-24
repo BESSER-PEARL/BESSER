@@ -147,6 +147,11 @@
   background-color: var(--bsr-selected, color-mix(in srgb, var(--ds-primary, #2563eb) 16%, var(--ds-surface, #ffffff)));
 }
 
+/* The record of the last save, until its message is closed. */
+.table-row[data-saved] {
+  background-color: color-mix(in srgb, #22c55e 18%, var(--ds-surface, var(--bsr-surface, #ffffff)));
+}
+
 .table-select {
   width: 1%;
   padding: 4px 4px 4px 12px;

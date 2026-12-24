@@ -293,7 +293,8 @@ def test_the_dialog_and_its_errors_are_announced(build_app, run_ts, ts_function)
     assert 'role="dialog" aria-modal="true" aria-labelledby={`${id}-dialog-title`}' in flat
     assert "<h4 id={`${id}-dialog-title`}" in flat and '{validationError && ( <div role="alert"' in flat
     # Every control of a field that can be required or refused, the association class's included.
-    assert flat.count("{...controlState(`modal-input-${col.field}`, col.required)}") == 3
+    assert flat.count("{...controlState(`modal-input-${col.field}`, col.required)}") == 2
+    assert flat.count("{...controlState(`modal-input-${col.field}`, isAsked(col))}") == 1  # a link
     assert flat.count("{...controlState(linkInputId, linkField.required)}") == 2
     states = run_ts('const invalidFields = ["a"];\n' + ts_function(table, "  const controlState = ")
                     + '\nconsole.log(JSON.stringify([controlState("a", true), controlState("b", false)]));\n')

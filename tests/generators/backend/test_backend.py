@@ -143,7 +143,7 @@ def test_simple_generator(simple_model, tmpdir):
     pydantic_markers = [
         "class name1Create(BaseModel):",
         "attr1: int",
-        "assocs2: List[int]",
+        "assocs2: Optional[List[int]] = None",  # each class needs the other, so one of them can be saved first
         "class name2Create(BaseModel):",
         "attr2: int",
         "assocs1: List[int]"

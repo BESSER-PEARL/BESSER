@@ -58,6 +58,23 @@ def test_the_app_has_a_readme_that_tells_how_to_run_it(tmp_path):
     assert "agents/" not in readme
 
 
+def test_the_backend_is_installed_in_a_virtual_environment(tmp_path):
+    """The Python of Homebrew refuses to install packages outside one ("externally-managed-environment")."""
+    out = _generate(tmp_path)
+    steps = _read(out, "README.md").split("## Run it without Docker\n")[1]
+
+    assert steps.split("```bash\n")[1].split("```")[0].splitlines() == [
+        "cd backend", "python3 -m venv .venv", "source .venv/bin/activate", "pip install -r requirements.txt",
+        "python main_api.py"]
+    # Without activating: PowerShell runs no activation script unless its execution policy was changed.
+    assert steps.split("```bat\n")[1].split("```")[0].splitlines() == [
+        "cd backend", "py -m venv .venv", r".venv\Scripts\python -m pip install -r requirements.txt",
+        r".venv\Scripts\python main_api.py"]
+    # It goes neither into the user's repository nor into the image.
+    assert ".venv/" in _read(out, ".gitignore").splitlines()
+    assert "**/.venv" in _read(out, "backend", ".dockerignore").splitlines()
+
+
 def test_the_api_is_titled_after_the_app(tmp_path):
     out = _generate(tmp_path, app_name="Book_Catalogue")
 

@@ -230,14 +230,18 @@ def test_it_mentions_the_tests_only_when_there_are_some(tmp_path):
 
 
 def test_it_promises_no_record_it_cannot_create(tmp_path):
-    """No POST route, or two classes that need each other first."""
-    assert "curl" not in _generate(tmp_path / "read_only", _library(), http_methods=["GET"])
-
-    hen, egg = _class("Hen", name=StringType), _class("Egg", size=IntegerType)
-    first = DomainModel(name="Farm", types={hen, egg}, associations={_requires(hen, egg), _requires(egg, hen)})
-    readme = _generate(tmp_path / "circle", first)
+    readme = _generate(tmp_path / "read_only", _library(), http_methods=["GET"])
     assert "curl" not in readme
     assert "python main_api.py" in readme
+
+
+def test_two_classes_that_need_each_other_have_an_example_that_works(tmp_path):
+    hen, egg = _class("Hen", name=StringType), _class("Egg", size=IntegerType)
+    first = DomainModel(name="Farm", types={hen, egg}, associations={_requires(hen, egg), _requires(egg, hen)})
+    readme = _generate(tmp_path / "circle", first, tests=True)
+    path, body = re.search(r'curl -X POST http://localhost:8000(\S+) .* -d "(.*)"', readme).groups()
+    with booted(tmp_path / "circle") as (client, _):
+        assert client.post(path, json=json.loads(body.replace('\\"', '"'))).status_code == 200
 
 
 def test_your_own_readme_is_kept(tmp_path, caplog):

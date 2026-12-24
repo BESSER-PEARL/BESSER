@@ -230,7 +230,10 @@ Feature flags
   create records through its API, open its screens in a headless browser, submit
   their create forms and warn about screens that throw, show nothing or get a 5xx
   from the backend, records no screen shows, create forms the backend refuses and
-  lists that do not show a saved record (:doc:`validation`); a blocker only when
+  lists that do not show a saved record. :doc:`validation` lists which forms are
+  tried, which are reported as ``not checked:`` and which are left alone; a form
+  that needs a signed-in user, or that already holds a text the backend refuses,
+  gets the warning too. It is a blocker only when
   no data request of any screen reaches the backend (``screen api route:``) or
   every screen crashes (``screen crash:``). Needs a
   Chromium-family browser and Node.js 22; without them the check reports that

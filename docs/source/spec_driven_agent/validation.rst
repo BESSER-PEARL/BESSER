@@ -374,37 +374,65 @@ the screens.
 
 A form is tried when its submit button's text or label, or the form's
 ``aria-label``, starts with ``Create``, ``Add``, ``New`` or ``Save new`` (a sign
-may come first: ``+ Add book``) and nothing on it says search, login, filter,
-edit or delete. A button of the page, or a link that only changes the page's
-query, is pressed when its label says the same, to open such a form; so is a
-non-submit button of the form (``Add line``) after a refusal. No other control is
-touched. A form whose labels do not tell what it does (``OK``, ``Save``, another
-language) is reported as ``not checked:``; a button that does not say it creates
-something, such as a lone ``+``, is left alone without a note. At most three
-visible forms and four openers are tried per screen, each in a fresh tab.
+may come first: ``+ Add book``). It is not when one of these, or its ``id``,
+``name`` or ``role``, says search, log in, sign in, filter, edit, update, delete,
+remove, destroy, cancel or reset, also in the plural, or when it has a password
+or search field. The submit button may be disabled at first: the form is sent
+once filling in its fields has enabled it. Text a form already holds is kept, and
+so is a choice already made.
+
+To open such a form, the check presses a button (``button`` or ``role="button"``),
+or a link that only changes the page's query, whose label says the same and which
+is outside a form, a table, a list item and a ``nav``. After a refusal it also
+presses such a button inside the form that does not submit it (``Add line``). No
+other control is touched. At most three visible forms and four of these buttons
+are tried per screen, each in a fresh tab.
 
 The forms are tried in a browser context of their own, whose every request goes
 through a proxy of the check. It passes what is addressed to the web app or to
-the backend started for this check, on the ports the check itself bound, and
-drops everything else, whichever tab, new window or worker sends it: another
-program on this machine receives nothing. Service workers cannot be installed
-there, and downloads are refused. When the browser does not use that proxy,
-nothing is filled in or clicked.
+the backend started for this check, on the ports the check itself bound, a
+WebSocket included, and drops everything else, whichever tab, new window or
+worker sends it: another program on this machine receives nothing. Service
+workers cannot be installed there, and downloads are refused. When the browser
+does not use that proxy, nothing is filled in or clicked.
 
 A form is judged by the ``POST`` requests its submit button caused: those whose
 call stack leads back to that click, and the page load of a form without a
 script. Requests the screen sends by itself, while loading, on a timer or while
 a field is typed in, do not count. A form that is refused is submitted once more
 in a fresh tab with digits in its fields, because the first values can be what
-was wrong (a number an existing record has, letters where digits belong). It is
-reported as ``not checked:``, never passed over, when no such request was
-answered, when some were accepted and others refused, when it was refused and
-has a field the check cannot fill (a file, a read-only date, a select with no
-option, a custom picker), or when the page did not go quiet; so are forms beyond
-the limits above and forms whose turn did not come. A save that a script starts
-only after its framework re-rendered (an effect) cannot be traced back to the
-click and is ``not checked:`` too. Inputs outside a ``<form>``, edit forms and
-pages behind a login are not exercised.
+was wrong (a number an existing record has, letters where digits belong).
+
+One ``not checked:`` note per frontend says that create forms were left out. It
+is given for:
+
+- a form whose labels do not tell what it does (``OK``, ``Save``, another
+  language), or that says both, such as ``Create account`` with a password;
+- a button that says it creates something and is not pressed, because it is
+  disabled or in a table, a list item, a ``nav`` or a form that is not tried;
+- a form whose submit button stays disabled, or that the browser finds invalid,
+  once its fields are filled in;
+- a form that sent no ``POST`` that was answered, which includes a save that a
+  script starts only after its framework re-rendered (an effect), because it
+  cannot be traced back to the click;
+- a form with some requests accepted and others refused, or a refused one with a
+  field the check cannot fill (a file, a read-only date, a select with no option,
+  a custom picker);
+- a saved record the page does not show while a WebSocket of the page is not
+  connected: one the web app's server would have to forward, or one of another
+  service, is not reached here;
+- a page with such a form or button that did not go quiet, forms beyond the limits
+  above, and forms whose turn did not come.
+
+Left alone without a note are:
+
+- a form that only says it searches, logs in, filters, edits or deletes;
+- a button that does not say it creates something, such as a lone ``+``, any
+  other element that reacts to a click (a ``div``, an ``<input type="button">``),
+  and a form that appears only after using one of those, such as a tab;
+- fields outside a ``<form>``, and a form without a field or a submit button,
+  unless a button there says it creates something;
+- pages behind a login, and an app without a backend.
 
 The delivered server is read from the output
 (``scaffold_repair.delivered_api_routes``), not from the Vite dev server, whose
@@ -502,9 +530,14 @@ and, when the router names it, the page's source file:
   for a FastAPI 422, the required fields the request does not have. It does not
   block and starts no repair, because the check cannot tell a form that is broken
   from a value it cannot supply: a suggestion to click, a format only the backend
-  knows, a button outside the form, the signed-in user, an earlier step;
-- a create form that saved a record the page showed only once it was loaded
-  again. A page that does not show the record after that either is not judged.
+  knows, a button outside the form, an earlier step. Two of these limits are
+  common: a form on a screen that opens without a login but whose save needs a
+  signed-in user is answered 401 or 403, and text a form already holds is sent as
+  it is, also when the backend refuses it;
+- a create form that saved a record the page did not show within 2.5 seconds but
+  did once it was loaded again. A page that does not show the record after that
+  either is not judged, nor is one whose form had no empty text field, because the
+  check looks for the text it typed.
 
 A warning that starts with ``not checked:`` says what the check could not look
 at, not what the app does: a 5xx "in the sandbox (no network there)" when the

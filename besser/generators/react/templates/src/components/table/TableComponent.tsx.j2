@@ -293,7 +293,7 @@ export const TableComponent: React.FC<Props> = ({
     form_columns: (options as any)?.formColumns ?? (options as any)?.form_columns ?? EMPTY_COLUMNS,
     actionButtons: (options as any)?.actionButtons ?? (options as any)?.["action-buttons"] ?? false,
     searchable: options?.searchable ?? true,
-    canCreate: options?.canCreate ?? true,
+    canCreate: (options?.canCreate ?? true) && !(relation?.single && tableData.length > 0) && !relation?.loading,
     rowScreenPath: options?.rowScreenPath ?? "",
     selectRows: options?.selectRows ?? false,
     headerColor: options?.headerColor ?? "",
@@ -302,9 +302,6 @@ export const TableComponent: React.FC<Props> = ({
     emptyText: options?.emptyText ?? "",
     rowActions: options?.rowActions ?? EMPTY_COLUMNS,
   };
-
-  const canCreate = resolvedOptions.canCreate && !(relation?.single && tableData.length > 0) && !relation?.loading;
-  const canAdd = resolvedOptions.actionButtons && canCreate;
 
   const normalizeOptionColumns = (rawColumns: any[]): TableColumn[] => {
     if (!Array.isArray(rawColumns) || rawColumns.length === 0) {
@@ -898,7 +895,7 @@ export const TableComponent: React.FC<Props> = ({
   // dialog and endpoint (re-registered each render so they see current state).
   useEffect(() => registerTableActions(id, {
     create: () => {
-      if (!canCreate) {
+      if (!resolvedOptions.canCreate) {
         setRowActionError("Nothing can be added to this list.");
         return;
       }
@@ -987,7 +984,7 @@ export const TableComponent: React.FC<Props> = ({
               Download CSV
             </button>
           )}
-          {canAdd && <button
+          {resolvedOptions.actionButtons && resolvedOptions.canCreate && <button
             style={{
               padding: '6px 14px',
               background: 'var(--ds-primary, linear-gradient(90deg, #2563eb 0%, #1e40af 100%))',
@@ -1762,7 +1759,7 @@ export const TableComponent: React.FC<Props> = ({
             backgroundColor: "var(--ds-background, var(--bsr-raised, #f8fafc))",
           }}
         >
-          {resolvedOptions.emptyText || `No ${`${entityLabel.toLowerCase()} records`.trim()} yet.${canAdd ? " Add the first one." : ""}`}
+          {resolvedOptions.emptyText || `No ${`${entityLabel.toLowerCase()} records`.trim()} yet.${resolvedOptions.actionButtons && resolvedOptions.canCreate ? " Add the first one." : ""}`}
         </div>
       ) : (
         <SideScroll className={columnsOpen ? "table-scroll table-columns-open" : "table-scroll"}>

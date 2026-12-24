@@ -36,12 +36,24 @@ share one primary key. That is the identifier of the abstract class when it has 
 routes of the :doc:`backend` and the foreign keys to the subclass use it, unless the abstract class has an
 identifier too.
 
+SQLAlchemy makes that union from the subclasses it knows when it configures its mappers. Call ``configure_mappers()`` of
+``sqlalchemy.orm`` after the import of ``sql_alchemy.py`` and of your own subclasses: before that, a query for the
+abstract class fails. The :doc:`backend` does it when it starts.
+
 The table of a class below one with a table is keyed by ``id``, the foreign key to the parent's table. An
 ``is_id`` attribute of that class is a ``unique=True`` column beside it, which the routes and the foreign keys
 to the class use. A class can extend one class with a table only: the generator refuses a second one, two
 abstract classes without a table, and an abstract class with an identifier beside one with a table, unless that is
 an ``id`` of the type of its key. When a class extends a class with a table and an
 abstract one without, a query for the abstract class gives its record as a plain object of the abstract class.
+
+The table of an association class holds the foreign keys to the two objects it links, and each linked class lists its
+links under the lower-case class name and an ``s`` (``student.enrollments``). When one object can be at both ends,
+because the association is from a class to itself or to its parent, it has a list for each end:
+``course.requirements_as_prerequisite``. An association class can extend abstract classes without a table: their
+attributes and OCL rules become its own, and its records are not among those of the abstract class. One that extends a
+class with a table, or gets a second identifier, is refused: remove the generalization and give the association class
+the attributes it needs.
 
 The external ids (``is_external_id``) a class declares together form its key; an external id that is
 also the primary key is left out of it. One alone is a ``unique=True`` column; two or more are unique

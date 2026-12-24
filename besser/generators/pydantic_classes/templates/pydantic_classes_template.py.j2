@@ -231,7 +231,7 @@ class {{ class.name }}{% if backend %}Create{% endif %}{% if class.parents() %}(
             {# The association carries an association class: links travel as
                <AssocClass>LinkCreate payloads (target id + association attributes). #}
             {%- for end in association.ends|sort(attribute='name') %}
-                {%- if end.type.name != class.name %}
+                {%- if end.opposite_end().type.name == class.name %}
                     {%- if end.multiplicity.max > 1 %}
                         {%- if end.multiplicity.min == 0 %}
     {{ end.name }}: Optional[List[Union["{{ link_class }}", {{ pk_types.get(end.type.name, 'int') }}]]] = None  # via association class (optional)

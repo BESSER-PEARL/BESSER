@@ -19,7 +19,8 @@ import textwrap
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, DomainModel, Generalization, Multiplicity, Property, StringType,
+    AssociationClass, BinaryAssociation, Class, DomainModel, Generalization, IntegerType, Multiplicity, Property,
+    StringType,
 )
 from besser.generators.backend import BackendGenerator
 from besser.generators.pydantic_classes import PydanticGenerator
@@ -263,9 +264,15 @@ ONE_TO_ONE_SCRIPT = """
         with_mentee = client.get("/person/", params={"detailed": True}).json()
         client.put(f"/person/{ada['id']}/", json={"name": "Ada", "mentor": alan["id"]})
         circular = client.get("/person/", params={"detailed": True})
+        before = client.get("/person/count/").json()
+        bulk = client.post("/person/bulk/", json=[{"name": "Tim"}, {"name": "Vint", "mentee": ada["id"]}])
+        after = client.get("/person/count/").json()
+        bulk_mentor = client.post("/person/bulk/", json=[{"name": "Tim", "mentor": edsger["id"]}]).json()
+        tim = client.get(f"/person/{bulk_mentor['created_ids'][0]}/").json()["person"]
         print(json.dumps({"ada": ada, "alan": alan, "grace": grace, "edsger": edsger, "chained": chained,
                           "ada_mentored": ada_mentored, "moved": moved, "with_mentee": with_mentee,
-                          "circular_status": circular.status_code, "circular": circular.json()}))
+                          "circular_status": circular.status_code, "circular": circular.json(),
+                          "bulk": [bulk.status_code, bulk.json(), before == after], "tim": tim}))
 """
 
 
@@ -290,6 +297,60 @@ def test_one_to_one_end_without_the_column_is_stored_on_the_other_record(one_to_
     assert one_to_one["moved"] == {"ada": None, "edsger": grace}
     listed = next(item for item in one_to_one["with_mentee"] if item["id"] == grace)
     assert listed["mentee"]["id"] == one_to_one["edsger"]["id"]
+
+
+def test_a_bulk_create_refuses_the_end_without_the_column(one_to_one):
+    """It answered 200 and stored no link."""
+    status, body, nothing_stored = one_to_one["bulk"]
+    assert (status, nothing_stored) == (422, True)
+    assert "use POST /person/" in body["detail"]
+    assert one_to_one["tim"]["mentor_id"] == one_to_one["edsger"]["id"]
+
+
+KEY_0_SCRIPT = """
+    with TestClient(main_api.app) as client:
+        client.post("/person/", json={"code": 0, "name": "Ada"})
+        client.post("/firm/", json={"code": 0, "title": "LIST"})
+        refused = [client.post("/person/bulk/", json=[{"code": 1, "name": "Tim", end: 0}]).status_code
+                   for end in ("mentee", "employer")]
+        count = client.get("/person/count/").json()["count"]
+        stored = [client.post("/person/bulk/", json=[{"code": 1, "name": "Tim", "mentor": 0, "mentee": None}]),
+                  client.post("/badge/bulk/", json=[{"number": 1, "owner": 0}])]
+        print(json.dumps([refused, count, [answer.status_code for answer in stored],
+                          client.get("/person/1/").json()["person"]["mentor_id"],
+                          client.get("/badge/1/").json()["badge"]["owner_id"]]))
+"""
+
+
+def test_a_bulk_create_sees_a_link_to_the_key_0(tmp_path):
+    """0 counted as nothing: the link of a one-to-one was dropped (200), and a required one was "missing"."""
+    model = _mentoring_model()
+    person = model.get_class_by_name("Person")
+    person.attributes |= {Property(name="code", type=IntegerType, is_id=True)}
+    firm = Class(name="Firm", attributes={Property(name="code", type=IntegerType, is_id=True),
+                                          Property(name="title", type=StringType)})
+    badge = Class(name="Badge", attributes={Property(name="number", type=IntegerType, is_id=True)})
+    owns = BinaryAssociation(name="Owns", ends={
+        Property(name="owner", type=person, multiplicity=Multiplicity(1, 1)),
+        Property(name="badges", type=badge, multiplicity=Multiplicity(0, "*"))})
+    works = BinaryAssociation(name="Works", ends={
+        Property(name="employer", type=firm, multiplicity=Multiplicity(0, 1)),
+        Property(name="staff", type=person, multiplicity=Multiplicity(0, "*"))})
+    job = AssociationClass(name="Job", attributes={Property(name="hours", type=IntegerType, is_optional=True)},
+                           association=works)
+    model.types |= {firm, badge, job}
+    model.associations |= {owns, works}
+    assert _run_client(tmp_path, model, KEY_0_SCRIPT) == [[422, 422], 1, [200, 200], 0, 0]
+
+
+def test_a_bulk_create_refuses_a_link_to_the_empty_text(tmp_path):
+    model = _mentoring_model()
+    model.get_class_by_name("Person").attributes |= {Property(name="code", type=StringType, is_id=True)}
+    assert _run_client(tmp_path, model, """
+    with TestClient(main_api.app) as client:
+        print(json.dumps([client.post("/person/bulk/", json=[{"code": "a", "name": "Tim", **link}]).status_code
+                          for link in ({"mentee": ""}, {"mentor": ""}, {})]))
+""") == [422, 400, 200]
 
 
 def test_one_to_one_records_pointing_at_each_other_can_be_listed(one_to_one):

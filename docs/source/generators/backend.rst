@@ -574,8 +574,7 @@ How the model shapes these endpoints:
 
 Known limits:
 
-* An association from a class to itself carried by an association class is
-  not supported (the generated app does not start serving).
+* An association class that specializes a class with a table is refused, see :doc:`alchemy`.
 * A record that is, directly or through others, one of its own parts cannot be
   deleted (``409``) until the cycle is broken. In a one-to-many from a class to
   itself that is not a composition, deleting a record whose to-one end points
@@ -652,8 +651,8 @@ writes (its React frontend reads only the status of a create or update, then the
 The option changes nothing else: an association class is addressed by the ids of
 its two ends and answers the bare link on ``GET``, ``POST`` and ``PUT`` alike;
 ``GET /x/`` and ``GET /x/paginated/`` without ``detailed`` answer bare objects;
-``POST /x/bulk/`` answers ``{"created_count", "created_ids", "message"}``; a method
-route answers ``{"method", "status", "result", "output"}`` with the class name or the
+``POST /x/bulk/`` answers ``{"created_count", "created_ids", "message"}``, and 422 for a
+record that names a list of links, or a one-to-one link within its class, which are not columns of its table; a method route answers ``{"method", "status", "result", "output"}`` with the class name or the
 instance id; the relationship routes under ``/x/{x_id}/<end>/`` answer a message or the
 related objects.
 

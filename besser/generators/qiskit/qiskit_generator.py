@@ -160,11 +160,11 @@ class QiskitGenerator(GeneratorInterface):
         return variables
 
     @staticmethod
-    def _at(positions: list[str], index: int, noun: str) -> str:
+    def _at(positions: list[str], index: int, noun: str, owner: str = "the circuit") -> str:
         """The code of the qubit or classical bit ``index``, which is numbered across the registers."""
         if not 0 <= index < len(positions):
             has = f"{noun}s 0 to {len(positions) - 1}" if positions else f"no {noun}"
-            raise ValueError(f"an operation uses {noun} {index}, and the circuit has {has}")
+            raise ValueError(f"an operation uses {noun} {index}, and {owner} has {has}")
         return positions[index]
 
     def _qubit(self, index: int) -> str:
@@ -225,6 +225,7 @@ class QiskitGenerator(GeneratorInterface):
         # Generate function definitions
         functions = []
         for gate in function_gates.values():
+            own_qubits = [str(index) for index in range(len(gate.target_qubits))]
             as_gate = id(gate) in controlled
             func_lines = [
                 f"def {self._function_name(gate)}(num_qubits):",
@@ -240,6 +241,10 @@ class QiskitGenerator(GeneratorInterface):
                     continue
                 code = self._get_nested_gate_code(nested_gate)
                 self._warn_left_out(nested_gate, code)
+                if not code.startswith("#"):
+                    for index in (*nested_gate.control_qubits, *getattr(nested_gate, "input_qubits", []),
+                                  *nested_gate.target_qubits):
+                        self._at(own_qubits, index, "qubit", f"the function '{gate.name}'")
                 if as_gate:
                     code = code.replace(".to_instruction()", ".to_gate()")
                 for line in code.split("\n"):

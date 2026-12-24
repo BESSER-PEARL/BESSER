@@ -28,6 +28,44 @@ intent classifier:
 To start the agent, run:
     python {{ quote }}{{ agent.name }}.py{{ quote }}
 
+{# The platform is chosen in baf_agent_template.py.j2. #}
+{% if a2a and not a2a.human_facing %}
+This agent has no chat page: it only talks to other agents.
+{% if a2a.a2a_server %}
+They send it their messages over A2A, to the path /a2a on port {{ a2a_port }} (in config.yaml,
+under platforms, a2a).
+{% endif %}
+
+{% elif config and config['agentPlatform'] == 'websocket' %}
+This agent has no chat page. It answers over a WebSocket, at this address (in config.yaml,
+under platforms, websocket):
+
+    {{ websocket_address }}
+
+To write to it from a terminal, run this command while the agent runs, with the package
+above installed:
+
+    python -m websockets {{ websocket_address }}
+
+Then type your message in this form:
+
+    {"action": "user_message", "message": "Hello"}
+
+{% if only_peers and not a2a %}
+In its model, this agent only talks to other agents ({{ only_peers | join(', ') }}). Started on
+its own, it is not connected to them. It answers you too, but it may not understand a message
+that they would not send.
+
+{% endif %}
+To get a chat page, change use_ui=False to use_ui=True in {{ agent.name }}.py and start the agent
+again. The page opens in your browser, and the terminal shows its address.
+{% if in_docker_compose %}
+
+When Docker Compose runs this agent, the address has the port that docker-compose.yml
+publishes for it (the first number under ports). A chat page needs its own port there.
+{% endif %}
+
+{% endif %}
 In case your agent uses an LLM, you will need to configure the LLM credentials in the config.yaml file.
 
 Check out the official BAF repository and documentation for detailed information: 

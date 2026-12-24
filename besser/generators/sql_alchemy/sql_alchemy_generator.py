@@ -1,10 +1,10 @@
 import logging
 import os
 from functools import partial
-from besser.generators.default_literals import register_default_literals
+from besser.generators.default_literals import register_default_literals, server_default
 from besser.BUML.metamodel.structural import AssociationClass, DomainModel, Property
 from besser.generators import GeneratorInterface
-from besser.generators.generator_interface import require_valid_identifiers
+from besser.generators.generator_interface import require_database_file_name, require_valid_identifiers
 from besser.generators.sql_alchemy.ocl_check_constraints import (
     constraint_name, get_check_constraints, get_unique_invariants,
 )
@@ -406,7 +406,9 @@ class SQLAlchemyGenerator(GeneratorInterface):
             ocl_check_constraints = self.ocl_check_constraints
         if dbms not in self.VALID_DBMS:
             raise ValueError(f"Invalid DBMS. Valid options are {', '.join(self.VALID_DBMS)}.")
-        
+        if dbms == "sqlite" and methods:  # without methods only its tables are read
+            require_database_file_name(self.model)
+
         # Validate the model for reserved name conflicts
         self.validate_model()
 
@@ -473,6 +475,8 @@ class SQLAlchemyGenerator(GeneratorInterface):
         # used to be interpolated raw into the generated module — which
         # SQLGenerator then EXECUTES. These emit literals, never expressions.
         register_default_literals(env)
+        # A modelled default is also written as a DEFAULT clause of the DDL, for the target database
+        env.filters['server_default'] = partial(server_default, dbms=dbms)
         template = env.get_template('sql_alchemy_template.py.j2')
         rendered = template.render(
             classes=classes,

@@ -19,6 +19,8 @@ the ``generate`` method as follows:
 
 The ``dbms`` parameter specifies the target database management system. 
 In this example, we use ``sqlite``, but you can also specify ``postgresql``, ``mysql``, ``mssql``, ``mariadb``, or ``oracle``.
+With ``sqlite`` the generator refuses a model whose name holds a slash (``Orders/Invoices``), since the database file is
+named after the model. The other databases take such a name.
 
 A ``str`` attribute becomes a long-text ``Text`` column: ``TEXT`` on
 PostgreSQL and SQLite (unbounded), ``TEXT`` on MySQL and MariaDB (up to 64 KB), ``VARCHAR(max)`` on
@@ -90,6 +92,15 @@ attribute (``min_value`` / ``max_value``) becomes an inclusive ``CheckConstraint
 
 Both can also be given to the generator when you create it, which is how
 :doc:`regenerating` gets them, as it calls ``generate`` with no arguments.
+
+A default value of an attribute is written twice: as ``default=`` (the ORM applies it) and as
+``server_default=`` (the ``DEFAULT`` clause of ``CREATE TABLE``, which the database applies). Without the
+second, a row inserted by plain SQL leaves the column empty. The value is always written as a literal of the
+attribute's type: a number as ``text("42")``, a ``bool`` as ``true()`` / ``false()`` (each database spells it
+its own way), a date or an enumeration member as a quoted string, and a ``str`` as a quoted string in parentheses,
+which MySQL requires for a ``TEXT`` column. Oracle gets typed date
+literals. A ``timedelta`` attribute, an ``any`` attribute and a multi-valued attribute keep ``default=``
+only, with a warning in the log. See the :doc:`sql` generator for the resulting DDL.
 
 A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) is a ``String(n)`` column
 (``VARCHAR(n)``) on every database, Oracle included, instead of the unbounded ``Text`` type. A primary key,

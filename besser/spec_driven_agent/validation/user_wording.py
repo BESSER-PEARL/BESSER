@@ -125,6 +125,9 @@ _ACCEPTANCE = re.compile(r"^acceptance: entity (?P<entity>\w+) — (?P<detail>.*
 _RULE = re.compile(r"^rule(?P<unverified> unverified)?: \S+: (?:POST \S+ - )?(?P<entity>\w+) invariant (?P<name>\S+) ")
 _SCREENS_NOT_RUN = re.compile(r"^screens: not run \((?P<reason>.*)\)$", re.S)
 _NOT_SHOWN = re.compile(r"^screen warning: \[[^\]]*\] created an? (?P<entity>\w+) through the API .* was not found")
+# The two warnings of ui_probe._form_findings.
+_FORM_REFUSED = re.compile(r"^screen warning: \[[^\]]*\] route .*?: the create form may be unable to save: ")
+_FORM_NOT_SHOWN = re.compile(r"^screen warning: \[[^\]]*\] route .*?: the create form saved a record ")
 # What the screen check could not look at (ui_probe.COVERAGE), as opposed to what it saw.
 _SCREEN_COVERAGE = re.compile(r"^screen warning: \[[^\]]*\](?: route \S+(?: \([^)]*\))?)?:? not checked: ")
 
@@ -365,6 +368,11 @@ def user_finding(message: str) -> Finding:
         article = "An" if entity[:1].lower() in "aeiou" else "A"
         return Finding(f"{article} {entity} was created through the app's API, but its text was not found in the "
                        "page text or form fields of any screen that was opened.", "record_not_shown", entity)
+    if _FORM_REFUSED.match(text):
+        return Finding("A form of the app may be unable to save: the backend refused it when it was filled in and "
+                       "submitted.")
+    if _FORM_NOT_SHOWN.match(text):
+        return Finding("A new record that a form of the app saved was shown only after the page was loaded again.")
     if _SCREEN_COVERAGE.match(text):
         return Finding("Part of the app's screens could not be checked in a browser; the run's detailed report "
                        "says what was not covered.", "screens_unchecked")

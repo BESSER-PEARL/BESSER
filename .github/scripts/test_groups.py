@@ -6,6 +6,8 @@ import sys
 
 AGENT = Path("tests/spec_driven_agent")
 CLI = Path("tests/cli")
+# Over half the time of the remaining suite: together they ran into the 20 minutes a job has.
+BACKEND = Path("tests/generators/backend")
 AGENT_GROUPS = ("agent-1", "agent-2", "agent-3")
 # CI run 49520545701 put both the 120-class scenarios and the five-step
 # CRM workflow in the same job. Keep these expensive files on different runners
@@ -29,8 +31,10 @@ def inputs(group):
         return QUICK
     if group == "cli":
         return [str(CLI)]
+    if group == "backend":
+        return [str(BACKEND)]
     if group == "other":
-        return ["tests", f"--ignore={AGENT}", f"--ignore={CLI}", *(f"--ignore={path}" for path in QUICK)]
+        return ["tests", f"--ignore={AGENT}", f"--ignore={CLI}", f"--ignore={BACKEND}", *(f"--ignore={path}" for path in QUICK)]
 
     # Spread adjacent (often related) modules across runners. Keep each file
     # intact for xdist's loadfile scheduler and its module-scoped fixtures.

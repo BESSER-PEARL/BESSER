@@ -8,7 +8,10 @@ import zipfile
 
 import pytest
 
-from besser.BUML.metamodel.state_machine.agent import Agent, ReceiveTextEvent, TelegramPlatform, WebSocketPlatform
+from besser.BUML.metamodel.state_machine.agent import (
+    Agent, AgentReply, ReceiveTextEvent, TelegramPlatform, WebSocketPlatform,
+)
+from besser.BUML.metamodel.state_machine.state_machine import Body
 from besser.generators.agents.baf_generator import BAFGenerator, GenerationMode
 from besser.generators.docker_compose.docker_compose_generator import _a2a_descriptor_from_tags
 from besser.utilities.web_modeling_editor.backend.services.generation.agents import generate_agent_output
@@ -102,6 +105,18 @@ def test_the_readme_of_any_other_agent_stays_as_it_is(tmp_path, config, platform
     readme = _readme(agent, tmp_path, config)
     assert "\n    python Coder.py\n\nIn case your agent uses an LLM" in readme
     assert "chat page" not in readme and ONLY_AGENTS not in readme
+    on_telegram = platform is TelegramPlatform or (config or {}).get("agentPlatform") == "telegram"
+    assert ("This agent is on Telegram. Before you start it" in readme.split("To start the agent")[0]) == on_telegram
+    assert ("in config.yaml, under platforms, telegram, as token.\n" in readme) == on_telegram
+
+
+def test_a_reply_about_telegram_does_not_put_an_agent_there(tmp_path):
+    """It was looked for in the generated code, which holds the texts of the agent too."""
+    agent = _agent()
+    agent.states[0].set_body(Body("greet_body", actions=[AgentReply("Write agent.use_telegram_platform() for that.")]))
+    readme = _readme(agent, tmp_path, WITHOUT_PAGE)
+    assert "agent.use_telegram_platform()" in (tmp_path / "Coder.py").read_text(encoding="utf-8")
+    assert "on Telegram" not in readme
 
 
 def test_an_agent_that_waits_for_other_agents_says_so(tmp_path):

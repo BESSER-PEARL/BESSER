@@ -28,19 +28,27 @@ Serves the production build locally for a quick smoke test.
 ## Environment Variables
 
 The app calls port [[ api_port ]] of the host it was opened on.
-{% if 'AgentComponent' in used_components %}
+{% if a_chat_connects %}
 Each chat connects to its own agent there, on the port that `docker-compose.yml`, next to this
 folder, lists for it (8765 without that file).
+{% endif %}
+{% if chats_without_agent %}
+[[ 'Only these' if a_chat_connects else 'The chats' ]] connect to nothing, and say why on the page:
+
+{% for why in chats_without_agent.values() | unique | sort %}
+- [[ why ]]
+{% endfor %}
+
 {% endif %}
 To use other addresses with `npm run dev` and `npm run build`, set them in a `.env` file in this folder:
 
 ```
 VITE_API_URL=https://api.example.com
-{% if 'AgentComponent' in used_components %}
+{% if a_chat_connects %}
 VITE_AGENT_URL=wss://agent.example.com
 {% endif %}
 ```
-{% if 'AgentComponent' in used_components %}
+{% if a_chat_connects %}
 
 With several agents, give each its own address, by agent name:
 `VITE_AGENT_URLS='{"Sales_Agent":"wss://sales.example.com","Help_Agent":"wss://help.example.com"}'`.
@@ -52,7 +60,7 @@ the folder of `docker-compose.yml`:
 ```bash
 VITE_API_URL=https://api.example.com docker compose up --build
 ```
-{% if 'AgentComponent' in used_components %}
+{% if a_chat_connects %}
 
 An agent's address goes into `docker-compose.yml` itself: in `VITE_AGENT_URLS`, write
 `"wss://agent.example.com"` in place of its port.

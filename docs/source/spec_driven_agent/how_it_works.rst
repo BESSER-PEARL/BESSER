@@ -78,7 +78,10 @@ The three phases
    Flutter app", "I only need the REST API now"; new features and a reworded
    description of the same target do not), whether the newest message reports
    a failure of the existing app (``is_failure_report``), and which entity it
-   is about (``reported_entity``). A changed target is built next to the
+   is about (``reported_entity``). For a web app or a backend, a changed target
+   counts only when its kind differs from the recorded one, or when the answer
+   names a stack other than the recorded one; otherwise the existing stack is kept.
+   A changed target is built next to the
    existing project; a failure report makes the run a fix run, gated on that
    failure: a blocker that names the reported entity, from a check of the app
    (a runtime probe, the data contract, the acceptance matrix), leaves it

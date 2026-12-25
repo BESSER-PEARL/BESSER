@@ -18,7 +18,7 @@ export interface FormBlockProps {
   // "edit" changes the record the page shows, "create" adds one
   mode?: "create" | "edit";
   kept?: KeptValue[];
-  // The mandatory links the form does not offer, and the class each leads to
+  // The mandatory links without a field in the form, and the class each leads to
   linksToAdd?: Array<{ field: string; entity: string }>;
   // The page to open after saving, else the text to show
   successPath?: string;
@@ -103,7 +103,7 @@ export const FormBlock: React.FC<FormBlockProps> = ({
   const stored = JSON.stringify(open.record ? initialValues(fields, open.record) : {});
   const initial: Record<string, any> = useMemo(() => JSON.parse(stored), [stored]);
 
-  // One the form does not offer is known to miss on a new record, and on a saved one that shows it
+  // One without a field is known to be missing on a new record, and on a saved one that shows it
   const elsewhere = linksToAdd.filter(({ field }) => !editing || lacksLink(open.record, field))
     .map(({ field, entity: other }) => humanize(other === entity ? field : other).toLowerCase());
 

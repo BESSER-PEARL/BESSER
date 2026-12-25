@@ -51,9 +51,9 @@ if '{{ end_name }}' in {{ class.name | lower }}_data.model_fields_set and {{ cla
 {%- endmacro %}
 {#- `records` leave the `one` their foreign key `key` names, whose `links` may need them. In a block of a route #}
 {% macro refuse_if_short(records, one, key, links, least) -%}
-short = left_short(database, {{ key }}, {{ records }}, {{ least }})
-        if short is not None:
-            raise HTTPException(status_code=409, detail="{{ one }} " + str(short) + " requires at least {{ least }} {{ links | model_name }}")
+short_key = left_short(database, {{ key }}, {{ records }}, {{ least }})
+        if short_key is not None:
+            raise HTTPException(status_code=409, detail="{{ one }} " + str(short_key) + " requires at least {{ least }} {{ links | model_name }}")
 {%- endmacro %}
 {#- Whether the record with the key `value` at the other end of a many-to-many needs the link to this one. Counted in
     the table: an attribute of that record can have the name of its list #}
@@ -1249,7 +1249,7 @@ async def bulk_delete_{{ class.name | lower}}(ids: list[{{ bounded(pk_types.get(
         else:
             not_found.append(item_id)
 
-    # Records deleted together do not block each other. One that has to stay keeps them all.
+    # Records deleted together do not block each other. One that cannot be deleted keeps them all.
     deleting = taken_along(found.values())
     for item_id, db_{{ class.name | lower}} in found.items():
         conflict = {{ class.name | lower}}_delete_conflict(database, db_{{ class.name | lower}}, deleting)

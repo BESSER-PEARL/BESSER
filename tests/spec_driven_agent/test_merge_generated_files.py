@@ -20,7 +20,7 @@ import pytest
 
 pygit2 = pytest.importorskip("pygit2")
 
-from besser.BUML.metamodel.structural import IntegerType, StringType  # noqa: E402
+from besser.BUML.metamodel.structural import Class, IntegerType, Multiplicity, Property, StringType  # noqa: E402
 import besser.spec_driven_agent.pipeline.regeneration as regeneration_module  # noqa: E402
 import besser.spec_driven_agent.state.generator_output as generator_output_module  # noqa: E402
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator  # noqa: E402
@@ -264,6 +264,32 @@ def test_the_router_of_a_removed_class_is_deleted(app):
     regeneration = _regenerate(app, shelf_model(library=None))
 
     assert "backend/routers/library.py" in regeneration.removed
+
+
+@pytest.mark.parametrize("library, word", [(None, "Statement"), ("Library", "Short")])
+def test_the_router_of_a_removed_class_is_deleted_whatever_it_was_called(tmp_path, library, word):
+    """A dropped file whose name another file still says is kept, so the generated code uses none of these ordinary
+    names of a class for something else: in an app without links, and in one whose links are all required.
+
+    ``word`` is one the code of only that app had."""
+    names = ["Trip", "Parent", "Circle", "Direction", "Stay", "Union", "Zip", word]
+
+    def model(*more):
+        shelf = shelf_model(library=library)
+        for association in shelf.associations:
+            for end in association.ends:
+                end.multiplicity = Multiplicity(1, end.multiplicity.max)
+        shelf.types = shelf.types | {Class(name, attributes={Property(name="label", type=StringType)}) for name in more}
+        return shelf
+
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    generate_backend(workspace, model(*names))
+
+    regeneration = _regenerate(workspace, model())
+
+    assert regeneration.kept_in_use == []
+    assert sorted(regeneration.removed) == sorted(f"backend/routers/{name.lower()}.py" for name in names)
 
 
 def test_a_refused_delete_is_reported_and_the_rest_still_lands(app):

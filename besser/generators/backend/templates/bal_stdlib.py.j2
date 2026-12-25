@@ -70,7 +70,6 @@ from enum import Enum as _Enum
 from graphlib import CycleError as _CycleError, TopologicalSorter as _TopologicalSorter
 
 from sqlalchemy import inspect as _inspect
-from sqlalchemy.orm import MANYTOONE as _MANYTOONE
 from sqlalchemy.orm.attributes import set_committed_value as _set_committed_value
 
 _UNSET = object()
@@ -132,9 +131,8 @@ def rows_by_key(query, key, keys):
 
 def taken_along(records):
     """``records`` and all that a delete of them takes along: their parts and their links."""
-    states = [_inspect(record) for record in records]
-    return set(records).union(
-        item[0] for state in states for item in state.mapper.cascade_iterator("delete", state))
+    return {*records, *(item[0] for record in records
+                        for item in _inspect(record).mapper.cascade_iterator("delete", _inspect(record)))}
 
 
 def _both_ways(link):
@@ -143,16 +141,17 @@ def _both_ways(link):
 
 
 def open_circles(database, records):
-    """Empties a link in each circle among ``records``, all deleted together, where every row would wait for the next
-    one to go first: a record linked to itself, two linked to each other.
+    """Empties a link wherever ``records``, all deleted together, wait for each other to go first: a record linked to
+    itself, two linked to each other.
 
-    A statement does it, since a ``before_update`` rule is for the records that stay.
+    Written to the table itself, since a ``before_update`` rule is for the records that are not deleted.
     """
-    classes = {type(record) for record in records}
+    record_types = {type(record) for record in records}
     links = [(record, link) for record in records for link in _inspect(record).mapper.relationships
-             # SQLAlchemy empties a post_update link itself
-             if link.direction is _MANYTOONE and not link.post_update
-             and any(issubclass(cls, link.mapper.class_) for cls in classes) and getattr(record, link.key) in records]
+             # Only a link whose key is in the row of the record. SQLAlchemy empties a post_update link itself
+             if not link.post_update and all(column.references(other) for column, other in link.local_remote_pairs)
+             and any(issubclass(cls, link.mapper.class_) for cls in record_types)
+             and getattr(record, link.key) in records]
     while True:
         waits_for = {}
         for record, link in links:
@@ -160,18 +159,19 @@ def open_circles(database, records):
         try:
             return _TopologicalSorter(waits_for).prepare()
         except _CycleError as error:
-            circle = set(zip(error.args[1][1:], error.args[1]))
-        # Not a link that deletes a part with its whole, and one with an optional column if there is one: the rows of
-        # a circle without are in the tables of a class and its parent class, which are emptied one after the other.
+            stuck = error.args[1]  # each waits for the one before it
+        waiting = {(stuck[at], stuck[at - 1]) for at in range(1, len(stuck))}
+        # Not a link that deletes a part with its whole, and one with an optional column if there is one. Without one,
+        # the rows are in the tables of a class and the class it inherits from, which are emptied one after the other.
         record, link = min(
-            (found for found in links if (found[0], getattr(found[0], found[1].key)) in circle
+            (found for found in links if (found[0], getattr(found[0], found[1].key)) in waiting
              and not any(way.cascade.delete for way in _both_ways(found[1]))),
             key=lambda found: not all(column.nullable for column in found[1].local_columns))
         links.remove((record, link))
         for column in link.local_columns:
             if column.nullable:
                 database.execute(column.table.update().values({column: None}).where(*(
-                    key == getattr(record, link.parent.get_property_by_column(key).key)
+                    key == getattr(record, _inspect(record).mapper.get_property_by_column(key).key)
                     for key in column.table.primary_key)))
         named = getattr(record, link.key)
         for back in _both_ways(link)[1:]:

@@ -124,7 +124,7 @@ FastAPI backend (CRUD + ORM + schemas) (``backend``)
      - any of ``GET``, ``POST``, ``PUT``, ``DELETE``
      - ``GET``, ``POST``, ``PUT``, ``DELETE``
    * - ``uniform_responses``
-     - Creating, updating and listing a record answer in the shape of reading it ({"x": record, ...}) for every class; off, only a class linked to several records does and the others answer the bare record.
+     - Creating, updating and listing answer in the same JSON shape as reading one record, for every class; otherwise the shape depends on the links of the class.
      - on, off
      - off
    * - ``list_search``
@@ -152,7 +152,7 @@ full-stack web app (FastAPI + React + Docker) (``web_app``)
      - Values
      - Default
    * - ``uniform_responses``
-     - Creating, updating and listing a record answer in the shape of reading it ({"x": record, ...}) for every class; off, only a class linked to several records does and the others answer the bare record.
+     - Creating, updating and listing answer in the same JSON shape as reading one record, for every class; otherwise the shape depends on the links of the class.
      - on, off
      - off
    * - ``list_search``

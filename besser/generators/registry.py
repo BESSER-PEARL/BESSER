@@ -184,8 +184,8 @@ _UNIFORM_RESPONSES = GeneratorOption(
     name="uniform_responses",
     label="Same answer shape for every class",
     description=(
-        'Creating, updating and listing a record answer in the shape of reading it ({"x": record, ...}) for every '
-        "class; off, only a class linked to several records does and the others answer the bare record"
+        "Creating, updating and listing answer in the same JSON shape as reading one record, for every class; "
+        "otherwise the shape depends on the links of the class"
     ),
     default=False,
 )

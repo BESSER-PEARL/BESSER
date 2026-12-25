@@ -1322,9 +1322,10 @@ async def push_spec_driven_to_github(
     Flow:
       1. Gate on the ``X-GitHub-Session`` header (same helper the other
          GitHub endpoints use — the real token never reaches the client).
-      2. Resolve the stored run from the run registry (404 when it
-         has been swept past its TTL — the user must re-generate).
-      3. Copy the stored file tree into a fresh temp dir, skipping build/
+      2. Resolve the stored run from the run registry (404 when neither
+         its workspace nor its ZIP download is left — the user must re-generate).
+      3. Copy the stored file tree (unpacked from the download once the
+         workspace is gone) into a fresh temp dir, skipping build/
          dependency dirs, ``.besser_*`` internals, and any ``.env`` that
          carries a real secret.
       4. Inject ``buml/`` model files + ``buml/diagrams.json``.
@@ -1353,7 +1354,7 @@ async def push_spec_driven_to_github(
 
     # ---- 2. Resolve the stored run (non-destructive; None if swept) ----
     entry = await runtime.registry.get(req.run_id)
-    if entry is None or not entry.temp_dir or not os.path.isdir(entry.temp_dir):
+    if entry is None or modify_base(entry) == (None, None):
         # Machine-usable code the frontend can branch on, plus a human
         # hint: "This generation has expired — re-generate to push."
         raise HTTPException(status_code=404, detail="run_expired")

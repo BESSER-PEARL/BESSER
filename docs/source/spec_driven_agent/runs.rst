@@ -204,9 +204,10 @@ runs survive a dropped connection:
   numbering from where it stopped, so a cursor from that attempt replays the
   whole new attempt. A finished run's events are deleted after
   ``BESSER_LLM_DOWNLOAD_TTL_SECONDS``; its status record stays for 24 hours,
-  as long as its workspace can be resumed, so numbering continues after that too.
+  as long as its workspace can be resumed (longer when
+  ``BESSER_LLM_ARCHIVE_TTL_SECONDS`` is), so numbering continues after that too.
   Once its events are deleted, ``/events`` and ``events.json`` answer ``410``
-  (Gone) while the status endpoint still answers; after the 24 hours all three
+  (Gone) while the status endpoint still answers; after that all three
   answer ``404``.
 
 .. code-block:: bash
@@ -222,10 +223,13 @@ Losing *every* subscriber starts a grace period (default 5 minutes) before the
 producer is cooperatively stopped — which bounds unattended BYOK spend. A
 client polling ``events.json`` counts as present: the run is stopped only when
 no stream is open *and* no poll arrived within the grace period. When
-the event store itself fails mid-run (a full disk, a lock held past its
-timeout), or the backend stops, the run's worker is cancelled (as above, the
+the event store itself refuses a frame (a full disk, a lock held past its
+timeout), the frame is tried again for 30 seconds while the run goes on. When it
+is still refused, or the backend stops, the run's worker is cancelled (as above, the
 command it is running is stopped at once), and its concurrency slot is freed only once the worker has stopped;
-the run is recorded ``failed`` (``interrupted`` on shutdown).
+the run is recorded ``failed`` (``interrupted`` on shutdown). If the store refuses
+that too, the run is settled the next time it is read or followed once the store
+writes again: ``interrupted``, with the ``worker_lost`` frame described below.
 
 When the process receives SIGTERM (a deploy, a container stop), it starts no
 new run: ``POST /besser_api/spec-driven/generate`` and ``.../resume/{run_id}``
@@ -274,7 +278,10 @@ sequence numbers, and names no server path. The resume response opens only
 after the checkpoint is accepted, so a resume waits that long before its
 stream starts. The previous attempt's frames are replaced only once the checkpoint is
 accepted, which the new attempt's stream shows as a ``step`` "Resuming from the
-saved checkpoint". Likewise a run that fails or is cancelled after writing a
+saved checkpoint". A finished run whose ZIP cannot be written (a full disk) is tried
+once more after freeing what the run installed; when that fails too, it ends in a
+``done`` event with ``incomplete`` set, its download answers ``404``, and its files
+stay for an edit or a push. Likewise a run that fails or is cancelled after writing a
 checkpoint keeps its workspace, so an abandoned run that reports
 ``resumeAvailable: true`` can be resumed.
 

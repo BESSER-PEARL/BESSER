@@ -172,3 +172,17 @@ def test_a_store_from_before_the_sweep_flag_opens_and_keeps_its_swept_runs_gone(
         assert not store.events_swept("c9" * 16)
     finally:
         store.close()
+
+
+def test_a_run_record_stays_as_long_as_its_download(spec_driven_runtime):
+    """``backend.py`` passes the archive lifetime, which a server can set to weeks."""
+    store = spec_driven_runtime.durable_runs.store
+    run_id = "a5" * 16
+    _finished_run(store, run_id)
+    with store._conn:
+        store._conn.execute("UPDATE spec_runs SET updated_at = updated_at - 90000 WHERE run_id = ?", (run_id,))
+
+    store.sweep_expired(_TTL_SECONDS, 30 * 86400)
+    assert store.get_run(run_id) is not None
+    store.sweep_expired(_TTL_SECONDS)  # 25 hours old: gone at the default lifetimes
+    assert store.get_run(run_id) is None

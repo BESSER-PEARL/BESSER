@@ -41,14 +41,20 @@ The three phases
    builds (``unsupported_stack``); words of the domain ("express delivery",
    "Swift Logistics") are left to the model, not to a word list. Such a stack
    is written from scratch ("a REST API in Go"), even when the answer also
-   names a generator. A NONE for a web app or a backend with no unsupported
+   names a generator: the stack the user named wins, the log names both, and the
+   progress card says that no generator builds it. An empty value sent as text
+   (``""`` in quotes, ``null``) names no stack. A NONE for a web app or a backend with no unsupported
    stack contradicts the rules, so it gets the generator the loaded models
    call for (the FastAPI scaffold for a class diagram); for an ``other``
    target, NONE stands. A web app whose project holds a class model and a GUI
    model gets ``generate_web_app`` when the answer is the FastAPI scaffold or
    NONE, so a request that mentions a REST API keeps its designed screens; the
    answer stands when the user asked for an architecture pattern, which the
-   call names in ``architecture``. A gateway that ignores the forced tool call, or a
+   call names in ``architecture``. ``generate_baf`` for a web app with a class
+   model counts as NONE: the agent is one part of that app. When the project's
+   GUI diagram could not be converted and the target is a web app, the run stops
+   after this call with a message naming the pages, before anything is generated.
+   A gateway that ignores the forced tool call, or a
    client without one, is asked for the same answer as a JSON object in plain
    text. When no selection call runs (an approved generator, a run with no
    class diagram), or the selection call fails, one small call decides the

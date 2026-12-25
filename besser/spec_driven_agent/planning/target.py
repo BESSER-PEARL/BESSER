@@ -76,7 +76,7 @@ CREATE_TOOL_PROPERTIES = {
     "architecture": {
         "type": "string",
         "description": ("The architecture pattern the user asks for by name, e.g. 'hexagonal', 'MVC', "
-                        "'microservices'; '' when they name none."),
+                        "'microservices'; '' when they name none. REST and client-server are no pattern."),
     },
 }
 
@@ -110,6 +110,15 @@ EXISTING APP: this request changes an app that already exists (described below).
   model classes below), else a short noun for the feature; '' otherwise."""
 
 
+def _answer_text(value) -> str:
+    """A free-text field of a model's answer, or ``""`` when it names nothing: some models
+    send an empty value as ``'""'``, ``"-"`` or ``"null"``, and quote a real one."""
+    text = str(value or "").strip("\"'` \t\r\n")
+    if text.lower() in ("null", "none", "n/a") or not any(char.isalnum() for char in text):
+        return ""
+    return text[:120]
+
+
 # Caps the judge prompt on a large model; the classes past it stay unlisted.
 _MAX_ENTITY_REQUIREMENTS = 20
 
@@ -135,11 +144,11 @@ class Target:
         kind = payload.get("kind", payload.get("target_kind"))
         if kind not in TARGET_KINDS:
             return None
-        description = str(payload.get("description", payload.get("target_description")) or "").strip()
+        description = _answer_text(payload.get("description", payload.get("target_description")))
         has_ui = payload.get("has_user_interface")
         if not isinstance(has_ui, bool):
             has_ui = kind == WEB_APP
-        return cls(kind=kind, description=description[:120], has_user_interface=has_ui)
+        return cls(kind=kind, description=description, has_user_interface=has_ui)
 
 
 def gains_first_ui(previous: Target | None, target: Target | None) -> bool:
@@ -186,21 +195,18 @@ class Routing:
     def from_payload(cls, payload) -> Routing:
         payload = payload if isinstance(payload, dict) else {}
 
-        def _text(key: str) -> str:
-            return str(payload.get(key) or "").strip()[:120]
-
         def _flag(key: str) -> bool:
             # Some providers send a forced tool's boolean as a string.
             return str(payload.get(key)).lower() == "true"
 
         return cls(
             target=Target.from_payload(payload),
-            generator=_text("generator"),
-            unsupported_stack=_text("unsupported_stack"),
-            architecture=_text("architecture"),
+            generator=str(payload.get("generator") or "").strip("\"'` \t\r\n")[:120],
+            unsupported_stack=_answer_text(payload.get("unsupported_stack")),
+            architecture=_answer_text(payload.get("architecture")),
             changes_target=_flag("changes_target"),
             is_failure_report=_flag("is_failure_report"),
-            reported_entity=_text("reported_entity"),
+            reported_entity=_answer_text(payload.get("reported_entity")),
         )
 
     @classmethod

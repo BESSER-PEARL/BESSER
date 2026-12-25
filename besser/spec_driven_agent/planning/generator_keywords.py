@@ -60,7 +60,8 @@ def keyword_generator(models, instructions: str) -> str | None:
     if models.agent_model is not None and (
         models.primary_kind == "agent"
         or _has("baf")
-        or _has("chatbot")
+        # With designed screens a chatbot is one part of the web app.
+        or (_has("chatbot") and not (models.gui_model and models.domain_model))
         or "agent framework" in lower
     ):
         return "generate_baf"

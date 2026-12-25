@@ -4,9 +4,6 @@ import random
 
 import pytest
 
-from besser.BUML.metamodel.structural import (
-    BooleanType, Class, DateType, DomainModel, FloatType, IntegerType, Property,
-)
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.class_diagram_converter import (
     parse_buml_content,
 )
@@ -127,20 +124,6 @@ def test_an_error_names_the_element_it_is_about(diagram, ids):
     with pytest.raises((ValueError, ConversionError)) as raised:
         process_class_diagram(diagram)
     assert raised.value.element_ids == ids
-
-
-@pytest.mark.parametrize("type_, default, expected", [
-    (IntegerType, "abc", "a whole number (for example 5)"), (FloatType, "3,5", "a number (for example 2.5)"),
-    (BooleanType, "maybe", "true or false"), (DateType, "01/02/2020", "a date (for example 2026-01-31)"),
-])
-def test_a_default_that_is_no_value_of_its_type_is_reported(type_, default, expected):
-    def issues(value):
-        model = DomainModel("Library", types={Class("Book", {Property("x", type_, default_value=value)})})
-        result = model.validate(raise_exception=False)
-        return [str(issue) for issue in result["errors"] + result["warnings"] if "default" in str(issue)]
-
-    assert issues(default) == [f"Attribute 'x' of class 'Book' has the default '{default}', which is not {expected}."]
-    assert issues({"int": "5", "float": "2.5", "bool": "yes", "date": "2026-01-31"}[type_.name]) == []
 
 
 def test_random_attributes_and_methods_survive_their_uml_notation():

@@ -25,6 +25,7 @@ _PREC_IMPLIES = 10
 _PREC_OR = 20
 _PREC_XOR = 30
 _PREC_AND = 40
+_PREC_EQUAL = 45
 _PREC_COMP = 50
 _PREC_ADD = 60
 _PREC_MUL = 70
@@ -74,7 +75,7 @@ _OP_PREC = {
     "xor": _PREC_XOR,
     "and": _PREC_AND,
     "<": _PREC_COMP, ">": _PREC_COMP, "<=": _PREC_COMP, ">=": _PREC_COMP,
-    "=": _PREC_COMP, "<>": _PREC_COMP,
+    "=": _PREC_EQUAL, "<>": _PREC_EQUAL,
     "+": _PREC_ADD, "-": _PREC_ADD,
     "*": _PREC_MUL, "/": _PREC_MUL,
 }

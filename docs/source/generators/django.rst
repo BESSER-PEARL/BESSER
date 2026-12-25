@@ -300,7 +300,7 @@ OCL Invariants
 ``clean()`` checks the invariants that compare the attributes of one record: with a value
 (``self.quantity > 0``), with a pattern (``self.code.matches('[A-Z]+')``), with an enumeration literal
 (``self.status <> Status::CLOSED``) or with each other (``self.shipped >= self.placed``, whose error is on the form as a
-whole). ``<Class>.allInstances()->isUnique(<attribute>)`` becomes ``unique=True`` on the field. Any other invariant is
+whole), and with the operations on text, numbers and dates listed in :doc:`pydantic`. ``<Class>.allInstances()->isUnique(<attribute>)`` becomes ``unique=True`` on the field. Any other invariant is
 **not** checked: a ``TODO`` comment on its class in ``models.py`` holds the rule and the reason, and the generator logs a
 warning.
 

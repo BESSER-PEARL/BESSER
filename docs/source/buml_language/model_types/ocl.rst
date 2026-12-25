@@ -117,7 +117,9 @@ What a rule can use
   * - For
     - Write
   * - Logic
-    - ``and``, ``or``, ``xor``, ``not``, ``implies``, ``if <condition> then <value> else <value> endif``
+    - ``and``, ``or``, ``xor``, ``not``, ``implies``, ``if <condition> then <value> else <value> endif``.
+      As in the OCL standard, ``<``, ``<=``, ``>`` and ``>=`` are read before ``=`` and ``<>``, and those before ``and``:
+      ``self.express = self.price > 100`` says that ``express`` is true exactly when the price is above 100.
   * - A name for a value
     - ``let total : Real = self.price * self.quantity in total > 10 and total < 100``. The type is optional, and one
       ``let`` may name several values, with a comma between them.

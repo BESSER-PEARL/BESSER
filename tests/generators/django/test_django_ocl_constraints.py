@@ -332,9 +332,9 @@ def test_a_rule_over_two_fields_is_checked():
 
 
 def test_a_rule_that_is_not_checked_is_named(caplog):
-    output = _render_models(_order_rule("self.code.size() > 2"))
+    output = _render_models(_order_rule("self.code.substring(1, 1) = 'A'"))
     compile(output, "<generated>", "exec")
     assert "# TODO: the OCL constraint 'rule' is NOT checked in this project." in output
-    assert "# OCL: context Order inv rule: self.code.size() > 2" in output
+    assert "# OCL: context Order inv rule: self.code.substring(1, 1) = 'A'" in output
     assert "def clean(" not in output and "ValidationError" not in output
     assert "'rule' of Order is not checked by the Django project" in caplog.text

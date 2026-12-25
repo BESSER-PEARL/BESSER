@@ -79,6 +79,13 @@ def test_a_textbook_construct_is_read_and_printed(context, rule, printed):
     assert _shape(_parse(context, text)) == _shape(tree)
 
 
+def test_an_ordering_is_read_before_an_equality():
+    for rule in ("self.vip = self.age > 3", "self.age > 3 = self.vip"):
+        tree = _parse("Customer", rule)
+        assert tree.operation == "=" and pretty_print(tree) == rule
+    assert pretty_print(_parse("Customer", "self.vip = (self.vip <> true)")) == "self.vip = (self.vip <> true)"
+
+
 @pytest.mark.parametrize("context, rule, said", [
     ("Customer", "self.agee > 3", "Property 'agee' not found in context 'Customer'"),
     ("Customer", "self.age => 3", "Write '>='"),
@@ -143,7 +150,7 @@ class _RandomRule:
         pick = self.random.choice
         if depth == 0:
             return f"{self.number(scope, 0)} {pick(['=', '<>', '<', '<=', '>', '>='])} {self.number(scope, 0)}"
-        shape = self.random.randrange(8)
+        shape = self.random.randrange(9)
         if shape == 0:
             return f"({self.boolean(scope, depth - 1)}) {pick(['and', 'or', 'xor', 'implies'])} ({self.boolean(scope, depth - 1)})"
         if shape == 1:
@@ -159,6 +166,9 @@ class _RandomRule:
                 variable = self.variable()
                 inner = [*scope, (variable, many[1])]
                 return f"{many[0]}->{pick(['forAll', 'exists', 'one'])}({variable} | {self.boolean(inner, depth - 1)})"
+        if shape == 8:  # `<` is read before `=`
+            same = f"{self.number(scope, 0)} {pick(['<', '>='])} {self.number(scope, 0)}"
+            return f"{same} {pick(['=', '<>'])} {pick([same, 'true', f'({self.boolean(scope, depth - 1)})'])}"
         if shape == 6:
             text = self.text(scope)
             if text:

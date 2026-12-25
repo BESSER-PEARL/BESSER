@@ -5191,7 +5191,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # The modular backend's database.py checks these, and its unique columns refuse a
         # duplicate, before each commit.
         checked_at_commit = set()
-        if self._generator_used in self._COMMIT_CHECKING_GENERATORS:
+        commits = self._generator_used in self._COMMIT_CHECKING_GENERATORS
+        if commits:
             checked_at_commit = ({inv["name"] for inv in collect_invariants(self.domain_model)}
                                  | {constraint.name for constraint, _ in
                                     SQLAlchemyGenerator(self.domain_model).get_unique_invariants()})
@@ -5204,7 +5205,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             if constraint.name in checked_at_commit:
                 continue
             try:
-                parsed = parse_ocl_constraint(constraint, self.domain_model)
+                parsed = parse_ocl_constraint(constraint, self.domain_model, from_tree=not commits)
             except Exception:
                 parsed = None
             if not (isinstance(parsed, dict) and parsed.get("skipped")):

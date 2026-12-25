@@ -136,15 +136,36 @@ def collect_invariants(model: DomainModel) -> List[Dict[str, str]]:
 
 def translate_invariant(constraint, model: DomainModel) -> Optional[str]:
     """``constraint`` as a Python expression over ``obj``, or None when it is outside the subset."""
-    translator = _Translator(constraint.context, orm_attribute_names(model), model)
     try:
-        python, kind, _ = translator.expr(_parse(constraint, model))
+        python = _translate(_Translator(constraint.context, orm_attribute_names(model), model), constraint)
     except _Unsupported as reason:
         logger.debug("OCL invariant %s not translated: %s", constraint.name, reason)
         return None
-    if kind != "bool" or (translator.part_ends and translator.ops - _HOLD_ON_EMPTY):
-        return None
     _check_safe(python)
+    return python
+
+
+def translate_record_rule(constraint, model: DomainModel, django: bool = False) -> Optional[str]:
+    """A rule on the attributes of one record as plain Python over ``self``, or None for any other rule.
+
+    For a class without a database session. An operation on an empty value and a division by zero raise
+    ``TypeError``: the rule does not apply to that record.
+    """
+    try:
+        python = _translate(_RecordTranslator(constraint.context, {}, model), constraint)
+        tree = _PlainPython(constraint.context, model, django).visit(ast.parse(python, mode="eval"))
+        python = ast.unparse(tree)
+        ast.parse(python, mode="eval")  # an attribute may have the name of a keyword
+    except (_Unsupported, SyntaxError) as reason:
+        logger.debug("OCL invariant %s needs more than one record: %s", constraint.name, reason)
+        return None
+    return python
+
+
+def _translate(translator: "_Translator", constraint) -> str:
+    python, kind, _ = translator.expr(_parse(constraint, translator.model))
+    if kind != "bool" or (translator.part_ends and translator.ops - _HOLD_ON_EMPTY):
+        raise _Unsupported("it is no condition, or refuses the first record")
     return python
 
 
@@ -198,7 +219,7 @@ class _Translator:
         if isinstance(node, StringLiteralExpression):
             return repr(unescape_ocl_string(str(node.value))), "str", None
         if isinstance(node, EnumLiteralExpression):
-            return repr(node.value.name), "enum", None
+            return self._enumeration_literal(node.value), "enum", None
         if isinstance(node, DateLiteralExpression):
             return self._date(str(node.value))
         if isinstance(node, CollectionLiteralExp):
@@ -225,6 +246,10 @@ class _Translator:
                                                      *linked_ends(owner)}:
                 return self._navigate(base, owner, prop)
         raise _Unsupported(f"{prop.name} is not a feature of the context")
+
+    @staticmethod
+    def _enumeration_literal(literal) -> str:
+        return repr(literal.name)
 
     def _property_call(self, node: PropertyCallExpression) -> _Step:
         base, kind, owner = self.expr(node.source)
@@ -528,6 +553,96 @@ class _Translator:
         if any(a.name == name and not is_shadowed_by_association_end(a) for a in element.all_attributes()):
             name = self.orm_names.get(name, name)
         return f"_is_unique({items}, {name!r})", "bool", None
+
+
+class _RecordTranslator(_Translator):
+    """Keeps the enumeration of a literal, which a field of a record holds as its member."""
+
+    @staticmethod
+    def _enumeration_literal(literal) -> str:
+        return f"{literal.owner.name}.{literal.name}"
+
+
+class _PlainPython(ast.NodeTransformer):
+    """A check over ``obj`` and the helpers of ``database.py`` as Python over ``self`` that needs no helper."""
+
+    #: The helpers whose empty values Python refuses by itself, or that only ``database.py`` needs.
+    _AS_IS = {"_val", "_literal", "_distinct"}
+    _OF_A_STRING = {"upper", "lower", "find", "startswith", "endswith"}
+    _ORDERINGS = {"<": ast.Lt, "<=": ast.LtE, ">": ast.Gt, ">=": ast.GtE}
+
+    def __init__(self, context: Class, model: DomainModel, django: bool):
+        self.attributes = {attribute.name for attribute in context.all_attributes()}
+        self.enumerations = {enumeration.name for enumeration in model.get_enumerations()}
+        self.django = django
+
+    def generic_visit(self, node):
+        if not isinstance(node, (*_ALLOWED_NODES, ast.boolop, ast.operator, ast.unaryop, ast.cmpop)) or isinstance(
+                node, (ast.ListComp, ast.GeneratorExp, ast.Lambda)):
+            raise _Unsupported(f"a {type(node).__name__} in a rule on one record")
+        return super().generic_visit(node)
+
+    def visit_Name(self, node):
+        if node.id not in _BUILTINS:  # the record itself, or a helper
+            raise _Unsupported(node.id)
+        return node
+
+    def visit_Attribute(self, node):
+        if not isinstance(node.value, ast.Name) or node.value.id not in self.enumerations:
+            raise _Unsupported(node.attr)
+        return ast.Constant(node.attr) if self.django else node
+
+    def visit_Call(self, node):
+        if isinstance(node.func, ast.Attribute):
+            if node.func.attr not in self._OF_A_STRING:
+                raise _Unsupported(node.func.attr)
+            # ``str.upper(None)`` is the TypeError of every other operation on an empty value.
+            return ast.Call(_name(f"str.{node.func.attr}"), [self.visit(node.func.value), *map(self.visit, node.args)], [])
+        helper = node.func.id
+        if helper == "_nav" and isinstance(node.args[0], ast.Name) and node.args[0].id == "obj":
+            if node.args[1].value not in self.attributes:
+                raise _Unsupported(f"{node.args[1].value} is another record")
+            return ast.Attribute(ast.Name("self"), node.args[1].value)
+        if helper in self._AS_IS:
+            return self.visit(node.args[0])
+        if helper == "_cmp":
+            return ast.Compare(self.visit(node.args[0]), [self._ORDERINGS[node.args[1].value]()], [self.visit(node.args[2])])
+        if helper == "_divide":
+            return self._division(self.visit(node.args[0]), node.args[1].value, self.visit(node.args[2]))
+        if helper == "_matches":
+            found = ast.Call(_name("re.fullmatch"), [self.visit(node.args[1]), self.visit(node.args[0])], [])
+            return ast.Compare(found, [ast.IsNot()], [ast.Constant(None)])
+        if helper == "_iso" and isinstance(node.args[1], ast.Constant):
+            return ast.Call(self._day(f"{node.args[0].value}.fromisoformat"), [node.args[1]], [])
+        if helper == "_now" and isinstance(node.args[1], ast.Constant) and node.args[1].value == 0:
+            return ast.Call(self._day("date.today" if node.args[0].value == "date" else "datetime.now"), [], [])
+        return self.generic_visit(node)
+
+    def _day(self, function: str) -> ast.expr:
+        return _name(f"_datetime.{function}" if self.django else function)
+
+    @staticmethod
+    def _division(left: ast.expr, operation: str, right: ast.expr) -> ast.expr:
+        """``left / right``, or OCL's ``div`` and ``mod``, which round towards zero.
+
+        A divisor that may be zero is written ``(right or None)``, so that a division by zero raises the
+        ``TypeError`` of an empty value.
+        """
+        above_zero = isinstance(right, ast.Constant) and right.value > 0
+        size = right if above_zero or operation == "/" else ast.Call(ast.Name("abs"), [right], [])
+        divisor = size if above_zero else ast.BoolOp(ast.Or(), [size, ast.Constant(None)])
+        if operation == "/":
+            return ast.BinOp(left, ast.Div(), divisor)
+        operator = ast.FloorDiv() if operation == "div" else ast.Mod()
+        rounded = ast.BinOp(ast.Call(ast.Name("abs"), [left], []), operator, divisor)
+        negative = ast.Compare(left, [ast.Lt()], [ast.Constant(0)])
+        if operation == "div" and not above_zero:
+            negative = ast.Compare(negative, [ast.NotEq()], [ast.Compare(right, [ast.Lt()], [ast.Constant(0)])])
+        return ast.IfExp(negative, ast.UnaryOp(ast.USub(), rounded), rounded)
+
+
+def _name(dotted: str) -> ast.expr:
+    return ast.parse(dotted, mode="eval").body
 
 
 def _is_computed(node) -> bool:

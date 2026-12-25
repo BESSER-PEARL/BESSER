@@ -1030,8 +1030,8 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
 
 {% endif %}
 
-{% if "POST" in http_methods and not is_assoc_class %}
-{% if not class.is_abstract %}
+{% if not is_assoc_class %}
+{% if "POST" in http_methods and not class.is_abstract %}
 @router.post("/{{ class.name | lower}}/bulk/", response_model=None, tags=["{{ class.name }}"])
 async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create], database: Session = Depends(get_db)) -> dict:
     """Create multiple {{ class.name }} entities at once, 1000 at most"""
@@ -1202,6 +1202,7 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
 {% endif %}
 
 
+{% if "DELETE" in http_methods %}
 @router.delete("/{{ class.name | lower}}/bulk/", response_model=None, tags=["{{ class.name }}"])
 async def bulk_delete_{{ class.name | lower}}(ids: list[{{ bounded(pk_types.get(class.name, 'int')) }}]{{ kind_argument }}, database: Session = Depends(get_db)) -> dict:
     """Delete multiple {{ class.name }} entities at once, 1000 at most"""
@@ -1234,6 +1235,7 @@ async def bulk_delete_{{ class.name | lower}}(ids: list[{{ bounded(pk_types.get(
         "not_found": not_found,
         "message": f"Successfully deleted {deleted_count} {{ class.name }} entities"
     }
+{% endif %}
 {% endif %}
 
 {% if class.is_read_only == False %}

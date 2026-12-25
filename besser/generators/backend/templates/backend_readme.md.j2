@@ -54,6 +54,8 @@ Before you put it online:
   `accounts.PUBLIC_ROUTES`. A route with a parameter that you add in `before_routers` also answers the open paths
   it matches (`/{name}` answers `/health`).
 - Passwords are stored as argon2 hashes in the table `besser_account` of the database: keep the database private.
+- `besser migrate` names `besser_account` and `besser_session` as tables that are not of the model and leaves them.
+  Never give it `--drop` for them: that removes every account and opens sign-up again.
 {% endif %}
 {% if record %}
 

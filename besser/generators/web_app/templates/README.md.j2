@@ -106,7 +106,8 @@ Before you put the app online:
 - Sign-in attempts are limited: 5 per user name and 60 per address in 15 minutes. Behind a reverse proxy, set the
   backend's environment variable `FORWARDED_ALLOW_IPS` to the proxy's address, or every visitor counts as the proxy
   and 60 attempts lock everybody out.
-- Keep the database private: it holds the password hashes (argon2), in the table `besser_account`.
+- Keep the database private: it holds the password hashes (argon2), in the table `besser_account`. `besser migrate`
+  names that table and `besser_session` as not of the model and leaves them: never give it `--drop` for them.
 {% if agent_models %}
 - The agent{{ "s" if agent_models | length > 1 }} of this app answer{{ "" if agent_models | length > 1 else "s" }} anyone who reaches {{ "their" if agent_models | length > 1 else "its" }} port, signed in or not, and can read the
   backend's database file. Keep {{ "those ports" if agent_models | length > 1 else "that port" }} closed to the outside, or run the app without

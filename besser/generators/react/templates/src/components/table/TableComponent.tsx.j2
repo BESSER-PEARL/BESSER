@@ -67,6 +67,9 @@ interface TableColumn {
   fixed?: boolean;
   // The backend accepts null for it (an optional attribute)
   nullable?: boolean;
+  // The page that lists the records of a link's class, and what that page is called
+  listPath?: string;
+  listName?: string;
   // The attribute's value range (an int or float attribute); either bound can be missing
   minValue?: number;
   maxValue?: number;
@@ -370,6 +373,8 @@ export const TableComponent: React.FC<Props> = ({
           readOnly: Boolean((col as any).readOnly ?? (col as any).read_only),
           fixed: Boolean((col as any).fixed),
           nullable: Boolean((col as any).nullable),
+          listPath: (col as any).listPath,
+          listName: (col as any).listName,
           minValue: toBound((col as any).minValue ?? (col as any).min_value),
           maxValue: toBound((col as any).maxValue ?? (col as any).max_value),
         };
@@ -638,6 +643,35 @@ export const TableComponent: React.FC<Props> = ({
     if (loaded.length > 0) return "";
     return `No ${entity} yet.${isAsked(col) ? " Add one first." : ""}`;
   };
+
+  // What an empty table says to add first: the classes a new record has to name a record of, and that have none yet.
+  // The record a page is open for is given, and a link that can wait is not needed.
+  const canAddFirst = normalizedRows.length === 0 && resolvedOptions.actionButtons && resolvedOptions.canCreate;
+  const neededFirst = useMemo(
+    () => formColumns.filter((col) => col.columnType === 'lookup' && col.entity && col.required && !col.deferred
+      && col.path !== relation?.end && col.entity !== dataBinding?.entity),
+    [formColumns, relation?.end, dataBinding?.entity]
+  );
+  const [missingFirst, setMissingFirst] = useState<TableColumn[]>([]);
+  // What an empty table has none of. On the page of a record the class has records, only not for this record: the
+  // table's title says which ("No led teams yet." on the page of a manager).
+  const emptySubject = relation && title
+    ? title.replace(/^[A-Z](?=[a-z])/, (first) => first.toLowerCase())
+    : `${entityLabel.toLowerCase()} records`.trim();
+  useEffect(() => {
+    if (!canAddFirst || neededFirst.length === 0) {
+      setMissingFirst([]);
+      return;
+    }
+    let asked = true;
+    // A class that cannot be read counts as one that has records: the hint must not send anyone the wrong way
+    Promise.all(neededFirst.map((col) => fetchLookupOptions(col.entity!).then((found) => found.length === 0, () => false)))
+      .then((isEmpty) => {
+        if (asked) setMissingFirst(neededFirst.filter((col, index) => isEmpty[index]
+          && neededFirst.findIndex((other) => other.entity === col.entity) === index));
+      });
+    return () => { asked = false; };
+  }, [canAddFirst, neededFirst, dataVersion]);
 
   const hasUnsavedChanges = () => JSON.stringify([formValues, linkAttrValues]) !== openedValuesRef.current;
 
@@ -1879,7 +1913,27 @@ export const TableComponent: React.FC<Props> = ({
             backgroundColor: "var(--ds-background, var(--bsr-raised, #f8fafc))",
           }}
         >
-          {resolvedOptions.emptyText || `No ${`${entityLabel.toLowerCase()} records`.trim()} yet.${resolvedOptions.actionButtons && resolvedOptions.canCreate ? " Add the first one." : ""}`}
+          {resolvedOptions.emptyText || `No ${emptySubject} yet.${resolvedOptions.actionButtons && resolvedOptions.canCreate && missingFirst.length === 0 ? " Add the first one." : ""}`}
+          {!resolvedOptions.emptyText && missingFirst.length > 0 && (
+            <span className="table-add-first">
+              {" Before the first one, add: "}
+              {missingFirst.map((col, index) => (
+                <React.Fragment key={col.field}>
+                  {index > 0 && ", "}
+                  {col.listPath && navigate ? (
+                    <a
+                      href={col.listPath}
+                      onClick={(event) => { event.preventDefault(); navigate(col.listPath!); }}
+                      style={{ color: "var(--bsr-accent, var(--ds-primary, #2563eb))" }}
+                    >
+                      {col.listName || humanize(col.entity!)}
+                    </a>
+                  ) : humanize(col.entity!).toLowerCase()}
+                </React.Fragment>
+              ))}
+              {"."}
+            </span>
+          )}
         </div>
       ) : (
         <SideScroll className={columnsOpen ? "table-scroll table-columns-open" : "table-scroll"}>

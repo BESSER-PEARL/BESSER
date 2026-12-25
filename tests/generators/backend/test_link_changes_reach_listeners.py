@@ -210,3 +210,70 @@ def test_a_rule_reads_the_key_an_inherited_link_refers_to(run_generated_backend,
     assert found["update"] == [["a", None, None], ["c", "b-m", "m"], ["m", None], ["x", None], ["y", "b-m"]]
     assert found["tasks"] == 2
     assert found["stored"] == [["a", None], ["b", "b-m"], ["c", "b-m"]]
+
+
+def test_a_rule_runs_for_each_record_a_delete_leaves_without_an_optional_link(run_generated_backend, tmp_path):
+    """The rule of a category without its parent saw the parent it had, so that the delete went through."""
+    (tmp_path / "extensions.py").write_text(textwrap.dedent("""
+        from fastapi import HTTPException
+        from sqlalchemy import event
+        from sql_alchemy import Booking, Employee, Step
+
+        SEEN = []
+
+
+        @event.listens_for(Employee, "before_update")
+        @event.listens_for(Step, "before_update")
+        @event.listens_for(Booking, "before_update", propagate=True)
+        def rule(mapper, connection, record):
+            key = {"Employee": "manager_id", "Step": "preceding_id"}.get(type(record).__name__, "room_id")
+            SEEN.append([record.name, getattr(record, key)])
+            if record.name == "strict" and getattr(record, key) is None:
+                raise HTTPException(422, "This one keeps its link")
+
+
+        def setup(app):
+            @app.get("/seen")
+            def seen():
+                found = sorted(SEEN)
+                SEEN.clear()
+                return found
+    """), encoding="utf-8")
+
+    found = run_generated_backend(_model(), """
+        def delete(path, body=None):
+            client.get("/seen")
+            answer = client.request("DELETE", path, json=body)
+            return [answer.status_code, client.get("/seen").json()]
+
+        def add(path, **values):
+            assert client.post(path, json=values).status_code == 200
+
+        found = {}
+        for name, manager in (("a", None), ("b", 1), ("c", 2), ("strict", 3), ("own", None)):
+            add("/employee/", name=name, manager=manager)
+        client.put("/employee/5/", json={"name": "own", "manager": 5})
+        found["manager"] = delete("/employee/1/")
+        found["refused"] = [delete("/employee/3/"), delete("/employee/bulk/", [2, 3])]
+        found["together"] = delete("/employee/bulk/", [3, 4])
+        found["its own manager"] = delete("/employee/5/")
+        found["employees"] = [[row["name"], row["manager_id"]] for row in client.get("/employee/").json()]
+
+        add("/step/", name="one")
+        add("/step/", name="two", preceding=1)
+        found["step"] = delete("/step/1/")
+
+        add("/room/", name="r", beds=2)
+        add("/booking/", name="x", day=1, room=1)
+        add("/groupbooking/", name="y", day=2, room=1)
+        found["room"] = delete("/room/1/")
+        print(json.dumps(found))
+    """)
+
+    assert found["manager"] == [200, [["b", None]]]
+    assert found["refused"] == [[422, [["strict", None]]]] * 2
+    # No rule runs for a record that is deleted too.
+    assert found["together"] == found["its own manager"] == [200, []]
+    assert found["employees"] == [["b", None]]
+    assert found["step"] == [200, [["two", None]]]
+    assert found["room"] == [200, [["x", None], ["y", None]]]

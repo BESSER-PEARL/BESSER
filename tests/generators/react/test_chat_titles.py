@@ -59,7 +59,7 @@ def test_the_name_of_an_agent_fits_a_phone(build_app, lay_out, name):
     inner, icon, title = re.search(r"<div style=\{headerStyle\}>\s*<div style=\{(\{.*?\})\}>\s*<img.*?style=\{(\{.*?\})\}"
                                    r"\s*/>\s*<h3 style=\{(\{.*?\})\}>", chat, re.DOTALL).groups()
     body = f"""<main></main><script>
-      const isConnected = false, isConnecting = true;
+      const isConnected = false, isConnecting = true, whyNoAgent = undefined;
       const element = (tag, style, ...children) => {{
         const made = Object.assign(document.createElement(tag), {{ textContent: "" }});
         Object.assign(made.style, style);

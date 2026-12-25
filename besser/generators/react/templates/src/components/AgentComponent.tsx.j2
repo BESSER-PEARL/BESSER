@@ -7,6 +7,9 @@ interface Props {
   styles?: CSSProperties;
 }
 
+// Why a chat has no agent to talk to, by its agent-name. It connects to nothing, so that no other agent answers in it.
+const WITHOUT_AGENT = new Map<string, string>(Object.entries([[ chats_without_agent | tojson ]]));
+
 const agentOnThisHost = (port: number): string => `ws://${window.location.hostname}:${port}`;
 
 export const AgentComponent: React.FC<Props> = ({
@@ -21,6 +24,7 @@ export const AgentComponent: React.FC<Props> = ({
   const [isConnecting, setIsConnecting] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const messageListRef = useRef<HTMLDivElement>(null);
+  const whyNoAgent = WITHOUT_AGENT.get(agentName);
 
   // GUI components store ``agent-name`` verbatim from the diagram title (e.g.
   // "Library Agent"), but BUML Agent names — and therefore the JSON map keys
@@ -28,6 +32,7 @@ export const AgentComponent: React.FC<Props> = ({
   // own: a space or a hyphen becomes an underscore. Backend emits exactly one
   // canonical key per agent, so this lookup is deterministic.
   const agentUrl = useMemo(() => {
+    if (WITHOUT_AGENT.has(agentName)) return null;
     const raw = import.meta.env.VITE_AGENT_URLS as string | undefined;
     if (raw && agentName) {
       try {
@@ -47,6 +52,7 @@ export const AgentComponent: React.FC<Props> = ({
   }, [agentName]);
 
   useEffect(() => {
+    if (!agentUrl) return;
     // Auto-reconnect with linear-then-capped backoff. Needed because Render
     // free-tier services sleep after 15 min of idle and take 1–5 minutes to
     // cold-start (classical intent classifiers retrain on every boot). Without
@@ -251,7 +257,7 @@ export const AgentComponent: React.FC<Props> = ({
     alignItems: "center",
     gap: "8px",
     fontSize: "12px",
-    color: isConnected ? "var(--bsr-ok, #166534)" : isConnecting ? "var(--bsr-warn, #92400e)" : "var(--bsr-danger, #b91c1c)",
+    color: whyNoAgent ? "var(--ds-muted, var(--bsr-muted, #475569))" : isConnected ? "var(--bsr-ok, #166534)" : isConnecting ? "var(--bsr-warn, #92400e)" : "var(--bsr-danger, #b91c1c)",
   };
 
   const messagesStyle: CSSProperties = {
@@ -323,7 +329,7 @@ export const AgentComponent: React.FC<Props> = ({
         </div>
         <div style={statusStyle}>
           <span>{isConnected ? "●" : "○"}</span>
-          <span>{isConnected ? "Connected" : isConnecting ? "Connecting..." : "Disconnected"}</span>
+          <span>{whyNoAgent ? "No chat here" : isConnected ? "Connected" : isConnecting ? "Connecting..." : "Disconnected"}</span>
         </div>
       </div>
 
@@ -331,11 +337,11 @@ export const AgentComponent: React.FC<Props> = ({
       <div ref={messageListRef} style={messagesStyle}>
         {messages.length === 0 && (
           <div style={{ textAlign: "center", color: "var(--ds-muted, var(--bsr-muted, color-mix(in srgb, currentColor 70%, transparent)))", padding: "20px" }}>
-            {isConnected
+            {whyNoAgent ?? (isConnected
               ? "Start a conversation with the agent..."
               : isConnecting
               ? "Connecting to agent..."
-              : "Not connected. Please check the agent service."}
+              : "Not connected. Please check the agent service.")}
           </div>
         )}
         {messages.map((msg, index) => (

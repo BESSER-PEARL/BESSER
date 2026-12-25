@@ -11,11 +11,11 @@ services:
         # Without a value: the one of the shell that runs docker compose. When it is not set there,
         # the app calls port 8000 of the host it was opened on.
         - VITE_API_URL
-{% if agent_models %}
-        # The port of each agent below, by agent name, on the host the app was opened on.
+{% if agent_addresses %}
+        # The port of each agent below{{ ' that is not on Telegram' if none in agent_ports }}, by agent name, on the host the app was opened on.
         # A full address (ws://... or wss://...) in place of a port is used as it is.
         # `npm run dev` reads this line too.
-        - 'VITE_AGENT_URLS={ {%- for agent in agent_models %}{{ agent.name | tojson | replace('$', '$$') }}:{{ 8765 + loop.index0 }}{% if not loop.last %},{% endif %}{% endfor -%} }'
+        - 'VITE_AGENT_URLS={ {%- for name, port in agent_addresses %}{{ name | tojson | replace('$', '$$') }}:{{ port }}{% if not loop.last %},{% endif %}{% endfor -%} }'
 {% endif %}
     ports:
       - "3000:3000"
@@ -54,9 +54,11 @@ services:
       dockerfile: ../{{ slug }}/Dockerfile
     command: ["python", {{ (agent.name ~ '.py') | tojson | replace('$', '$$') }}]
 {% endif %}
+{% if agent_ports[loop.index0] %}
     ports:
-      - "{{ 8765 + loop.index0 }}:8765"
+      - "{{ agent_ports[loop.index0] }}:8765"
       - "{{ 5000 + loop.index0 }}:5000"
+{% endif %}
     volumes:
       - {{ service(loop.index) }}_data:/app/data
 {% if link_agent_database %}

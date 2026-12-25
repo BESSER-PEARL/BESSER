@@ -258,6 +258,9 @@ Generated web apps
   ``.env`` files (the frontend image keeps its own, which the build reads).
 * The agents of an app can also run side by side without Docker: each has a port of its own for its test page, and the
   app's ``README.md`` gives the commands. A chat without a title shows its agent's name when the app has several.
+* An agent on Telegram has no port in ``docker-compose.yml``, and the app's ``README.md`` and the agent's ``readme.txt``
+  say where its bot token goes. A chat on a page that names such an agent, or one that the app does not have, connects
+  to nothing and says why. Before, the first agent could answer in it.
 
 .. admonition:: Generating an existing web app again
    :collapsible:

@@ -1121,7 +1121,8 @@ After the first deploy, pushing updates to this repo will auto-redeploy.
 
 ## Local Development
 
-**Frontend and backend, with one command** (Python 3.11 or later and Node.js 22 or later):
+**Frontend and backend, with one command** (Python 3.11 or later, on Debian and Ubuntu with the package
+`python3-venv`, and Node.js 22 or later):
 ```bash
 python3 start.py
 ```

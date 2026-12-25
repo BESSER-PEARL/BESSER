@@ -79,6 +79,9 @@ What is Generated
   ``mappedBy`` on the inverse side. A non-navigable end produces no field.
   A foreign key column is named after the role it stores, ``origin_id`` for the end
   ``origin``, or ``origin_id_fk`` when the table already has that column.
+- **Links in JSON**: ``GET /api/customer/1`` shows the purchases of the customer, each without the links that can lead
+  back to a customer (``@JsonIgnoreProperties`` on the getter), so that the answer ends. Read ``GET /api/purchase/7``
+  for all of a purchase. One-way links that never lead back are shown whole.
 - **Association classes**: ``Enrollment`` on the association between ``Student`` and ``Course`` has a required
   ``@ManyToOne`` to each of the two, named after the ends, and a ``@UniqueConstraint`` on the pair (on the one foreign key
   when the opposite end holds one object). ``Student.enrollments`` is the ``@OneToMany`` side, deleted with the student,

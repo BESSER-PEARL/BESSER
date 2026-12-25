@@ -134,6 +134,13 @@ def to_java_accessor_suffix(name: str) -> str:
     return field[0].upper() + field[1:]
 
 
+def to_json_name(name: str) -> str:
+    """str: The JSON name of a field: Jackson reads it from ``getX`` and lower-cases every capital it starts with."""
+    suffix = to_java_accessor_suffix(name)
+    capitals = len(suffix) - len(suffix.lstrip("ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+    return suffix[:capitals].lower() + suffix[capitals:]
+
+
 def to_snake_case(name: str) -> str:
     """str: The sanitized ``snake_case`` form of a name (column/table names)."""
     sanitized = to_java_identifier(name)

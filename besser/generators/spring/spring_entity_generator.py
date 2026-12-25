@@ -28,6 +28,7 @@ from besser.generators.spring.java_types import (
     to_java_accessor_suffix,
     to_java_class_name,
     to_java_field_name,
+    to_json_name,
     to_snake_case,
     validate_java_package,
 )
@@ -60,6 +61,7 @@ class SpringEntityGenerator(SpringSubGenerator):
         # The end of an association class -> its column; a table -> the columns of its unique keys.
         self._link_columns: dict[Property, str] = {}
         self._link_keys: defaultdict[str, List[List[str]]] = defaultdict(list)
+        self._links_in_json: dict[str, List[AssociationView]] = {}
 
     def generate(self):
         self._map_tables()
@@ -173,6 +175,33 @@ class SpringEntityGenerator(SpringSubGenerator):
             columns.add(column)
         return column
 
+    def _shown_links(self, cls: Class) -> List[AssociationView]:
+        """The links the JSON of an object of type ``cls`` can show: those of the class, of its parents and, as the
+        object may be of a subclass, of its subclasses."""
+        if cls.name not in self._links_in_json:
+            family = {cls, *cls.all_parents(), *cls.all_specializations()}
+            self._links_in_json[cls.name] = [
+                view for member in sorted(family, key=lambda c: c.name)
+                for view in self.association_views.get(member.name, [])
+                # The rows of an association class are @JsonIgnore
+                if not isinstance(view[0], LinkAssociation) or view[2] is view[0].role]
+        return self._links_in_json[cls.name]
+
+    def _links_that_lead_back(self, cls: Class) -> List[str]:
+        """The JSON names of the links of ``cls`` that can lead back to themselves, sorted: an object that is shown
+        as the link of another one leaves them out, or the answer would never end."""
+        def leads_back(link: AssociationView) -> bool:
+            reached = [link[2].type]
+            for linked in reached:  # grows while it is read
+                for view in self._shown_links(linked):
+                    if view is link:
+                        return True
+                    if view[2].type not in reached:
+                        reached.append(view[2].type)
+            return False
+
+        return sorted({to_json_name(link[2].name) for link in self._shown_links(cls) if leads_back(link)})
+
     def _prepare_relations(self, views: List[AssociationView]) -> List[dict]:
         relations: List[dict] = []
 
@@ -229,8 +258,12 @@ class SpringEntityGenerator(SpringSubGenerator):
                     f'        inverseJoinColumns = @JoinColumn(name = "{to_snake_case(target.name)}_id"))'
                 )
 
+            hidden_in_json = ([] if isinstance(assoc, LinkAssociation) and target is not assoc.role
+                              else self._links_that_lead_back(target.type))
+
             relations.append({
                 "element": assoc,
+                "hidden_in_json": hidden_in_json,
                 "assoc": join_table,
                 "source_property": to_java_field_name(source.name),
                 "target_property": to_java_field_name(target.name),
@@ -472,6 +505,8 @@ class SpringEntityGenerator(SpringSubGenerator):
                     imports.add(type_import)
 
         for relation in relations:
+            if relation["hidden_in_json"]:
+                imports.add("com.fasterxml.jackson.annotation.JsonIgnoreProperties")
             if relation["is_list"]:
                 imports.add("java.util.List")
                 imports.add("java.util.ArrayList")

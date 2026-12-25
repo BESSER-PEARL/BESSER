@@ -52,7 +52,7 @@ def test_a_web_app_has_accounts_in_its_backend_and_its_screens_when_asked(client
 
 
 @pytest.mark.parametrize("generator", ["backend", "web_app"])
-@pytest.mark.parametrize("config", [{}, {"accounts": False}, None])
+@pytest.mark.parametrize("config", [{"accounts": False}, {"tests": False}])
 def test_without_the_option_the_app_is_as_before(client, generator, config):
     files = _files(client.post(PLAIN_PROJECT, json=_project(generator, config)))
     plain = _files(client.post(PLAIN_PROJECT, json=_project(generator, {})))

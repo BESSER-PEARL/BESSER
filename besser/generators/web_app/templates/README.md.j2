@@ -109,9 +109,8 @@ Before you put the app online:
 - Keep the database private: it holds the password hashes (argon2), in the table `besser_account`. `besser migrate`
   names that table and `besser_session` as not of the model and leaves them: never give it `--drop` for them.
 {% if agent_models %}
-- The agent{{ "s" if agent_models | length > 1 }} of this app answer{{ "" if agent_models | length > 1 else "s" }} anyone who reaches {{ "their" if agent_models | length > 1 else "its" }} port, signed in or not, and can read the
-  backend's database file. Keep {{ "those ports" if agent_models | length > 1 else "that port" }} closed to the outside, or run the app without
-  the agent.
+- An agent of this app answers anyone who reaches its port, signed in or not, and can read the backend's database
+  file. Keep the agent ports closed to the outside, or run the app without an agent.
 {% endif %}
 - The API's docs stay open at `/docs`. `backend/accounts.py` is the whole mechanism: what is open
   (`PUBLIC_ROUTES`), how long a sign-in lasts and the limits are at its top.

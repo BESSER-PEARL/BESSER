@@ -604,8 +604,11 @@ and, when the router names it, the page's source file:
   part lies beyond the right edge are named with their pages, in one finding for the
   whole app. Not counted: a control in a box of its own that scrolls sideways (a wide
   table's; the area that holds the page's ``h1`` or is its ``main`` is not such a box),
-  one placed outside on purpose (a closed drawer, a carousel's next slide), and a wide
-  page whose controls can all be reached;
+  one placed outside on purpose (a closed drawer, a submenu not opened, a carousel's next
+  slide), and a wide page whose controls can all be reached. Only the right edge is
+  looked at: controls beyond the left one, as on a wide right-to-left page or in a menu
+  aligned to the right, are not reported. A page that does not answer within two seconds
+  at that width gets a ``not checked:`` warning;
 - a create form whose save was refused for a reason the values the check used cannot
   be (see above), with the status and, for a FastAPI 422, the required fields the
   request does not have. It does not block and starts no repair. A form that works

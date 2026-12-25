@@ -26,6 +26,8 @@ const LATE_RENDER_MS = 3000;
 const PHONE = { width: 390, height: 844, deviceScaleFactor: 1, mobile: false };
 const PHONE_SETTLE_MS = 100;
 const PHONE_RECHECK_MS = 400;
+// A page that hangs or opens a dialog when its window changes is not waited for as long as a load is.
+const PHONE_ANSWER_MS = 2000;
 // The browser's start is given at least this long, and then whatever the check has left that still
 // leaves one screen its time: on a loaded machine a start has taken more than 30 seconds.
 const BROWSER_START_MS = 30000;
@@ -70,10 +72,12 @@ const RENDERED_JS = (markers) => `(() => {
 
 // The controls whose larger part lies right of the window's edge. Not meant: one in a box of its own that scrolls
 // sideways (a wide table's; an area with the page's h1 is the page itself, which scrolls only by accident), and
-// one put outside on purpose, a closed drawer or a carousel's next slide.
+// one put outside on purpose, a closed drawer or a carousel's next slide: placed outside a box that cuts it off
+// (the page itself too), or marked as not there (inert, aria-hidden, invisible). The left edge is not looked at.
 const OFF_SCREEN_JS = `(() => {
   const width = document.documentElement.clientWidth;
-  const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
+  const shown = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    && !el.closest("[inert], [aria-hidden=true]");
   const outside = (el) => {
     let placed = false;
     for (let box = el; box && box !== document.body; box = box.parentElement) {
@@ -84,7 +88,8 @@ const OFF_SCREEN_JS = `(() => {
       if (style.position === "fixed") return left < width - 1;
       placed ||= style.position === "absolute" || style.transform !== "none";
     }
-    return true;
+    return !(placed && [document.body, document.documentElement]
+      .some((root) => /hidden|clip/.test(getComputedStyle(root).overflowX)));
   };
   const name = (el) => [el.getAttribute("aria-label"), el.labels?.[0]?.innerText, el.innerText, el.title,
     el.placeholder, el.name, el.type === "submit" && el.value, el.tagName.toLowerCase()]
@@ -487,8 +492,9 @@ async function visit(cdp, url, ownPorts) {
     found: [], idle: false, loaded: false, ms: 0, links: [], error: null, request_count: 0, backend_log: "",
     // Data requests the delivered server answered with index.html; requests that reached the backend.
     fallbacks: [], routed: 0, dev_proxied: [],
-    // The page in a phone's window: how many pixels wider than it, and the controls beyond its edge.
-    phone: null, phone_ms: 0,
+    // The page in a phone's window: how many pixels wider than it, and the controls beyond its edge;
+    // unanswered when it was opened there and gave no answer in time.
+    phone: null, phone_ms: 0, phone_unanswered: false,
   };
   const started = Date.now();
   const logFrom = backendLog.length;
@@ -585,6 +591,7 @@ async function visit(cdp, url, ownPorts) {
   };
   cdp.listeners.add(listener);
   let targetId = null;
+  let browserContextId;
   const end = Math.min(started + cfg.screen_ms, deadline - 1000);
   const look = async () => {
     const evaluated = await cdp.send("Runtime.evaluate",
@@ -597,18 +604,21 @@ async function visit(cdp, url, ownPorts) {
   };
   const lookAtPhoneWidth = async () => {
     const from = Date.now();
-    await cdp.send("Emulation.setDeviceMetricsOverride", PHONE, sessionId);
+    await cdp.send("Emulation.setDeviceMetricsOverride", PHONE, sessionId, PHONE_ANSWER_MS);
     for (const wait of [PHONE_SETTLE_MS, PHONE_RECHECK_MS]) {
       if (Date.now() + wait >= end) break;
       await sleep(wait);
-      const evaluated = await cdp.send("Runtime.evaluate", { expression: OFF_SCREEN_JS, returnByValue: true }, sessionId);
+      const evaluated = await cdp.send("Runtime.evaluate", { expression: OFF_SCREEN_JS, returnByValue: true }, sessionId,
+        PHONE_ANSWER_MS);
       screen.phone = evaluated.result?.value ?? null;
       if (!screen.phone?.controls.length) break; // only a page with something to report is looked at twice
     }
     screen.phone_ms = Date.now() - from;
   };
   try {
-    ({ targetId } = await cdp.send("Target.createTarget", { url: "about:blank" }));
+    // A profile of its own: what a page stores (also when its window changes) is not there for the next one.
+    ({ browserContextId } = await cdp.send("Target.createBrowserContext"));
+    ({ targetId } = await cdp.send("Target.createTarget", { url: "about:blank", browserContextId }));
     ({ sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true }));
     for (const domain of ["Runtime", "Network", "Page", "Log"]) await cdp.send(`${domain}.enable`, {}, sessionId);
     const navigation = await cdp.send("Page.navigate", { url }, sessionId);
@@ -630,12 +640,15 @@ async function visit(cdp, url, ownPorts) {
     }
     // Last, and no longer listening: what the other width makes the page do is not what loading it did.
     cdp.listeners.delete(listener);
-    if (screen.rendered && screen.error_page === null) await lookAtPhoneWidth().catch(() => {});
+    if (screen.rendered && screen.error_page === null) {
+      await lookAtPhoneWidth().catch(() => { screen.phone_unanswered = true; });
+    }
   } catch (error) {
     screen.error = cut(error.message);
   } finally {
     cdp.listeners.delete(listener);
     if (targetId) await cdp.send("Target.closeTarget", { targetId }).catch(() => {});
+    if (browserContextId) await cdp.send("Target.disposeBrowserContext", { browserContextId }).catch(() => {});
     screen.ms = Date.now() - started;
     screen.backend_log = backendLog.slice(logFrom).slice(-2000);
   }

@@ -1,6 +1,7 @@
 import copy as _copy  # aliased: `from .structural import *` would re-export it
 from abc import ABC
 from collections import Counter as _Counter  # aliased: `from .structural import *` would re-export it
+from datetime import date as _date, time as _time  # aliased: `from .structural import *` would re-export it
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal as _Decimal  # aliased: `from .structural import *` would re-export it
 from enum import Enum
@@ -751,12 +752,31 @@ def _is_float_default(value: Any) -> bool:
         return False
 
 
-#: Whether a default is a value of a primitive type, by the name of the type.
-_DEFAULT_CHECKS = {"bool": _is_bool_default, "int": _is_int_default, "float": _is_float_default}
+def _is_iso_default(type_: type):
+    """A check for a date or time: any value that is not text, or text in ISO form."""
+    def check(value: Any) -> bool:
+        if not isinstance(value, str):
+            return True
+        try:
+            type_.fromisoformat(value.strip())
+        except ValueError:
+            return False
+        return True
+    return check
 
 
-def _article(type_name: str) -> str:
-    return f"an {type_name}" if type_name[0] in "aeiou" else f"a {type_name}"
+#: Primitive type -> (whether a default is a value of it, how a message names such a value).
+_DEFAULT_CHECKS = {
+    "bool": (_is_bool_default, "a bool"),
+    "int": (_is_int_default, "an int"),
+    "float": (_is_float_default, "a float"),
+    "date": (_is_iso_default(_date), "a date in ISO form (2026-01-31)"),
+    "datetime": (_is_iso_default(datetime), "a datetime in ISO form (2026-01-31T08:30)"),
+    "time": (_is_iso_default(_time), "a time in ISO form (08:30)"),
+}
+_DEFAULT_REFUSED = "The Pydantic, SQLAlchemy, SQL and JSON Schema generators refuse the model."
+_DEFAULT_KEPT = ("The JSON Schema generator refuses the model, and the generated Pydantic and SQLAlchemy code "
+                 "keeps the text as the default.")
 
 
 def _check_max_length(attr_name: str, type_: Any, max_length: Any) -> int:
@@ -3237,15 +3257,18 @@ class DomainModel(Model):
                     ))
 
     def _validate_default_types(self, warnings: list[str]):
-        """Warn about a default that is no value of its ``bool``, ``int`` or ``float`` attribute.
+        """Warn about a default that is no value of its ``bool``, ``int``, ``float``, ``date``, ``datetime``
+        or ``time`` attribute.
 
-        The generators that write a default as a literal of its type refuse such a model
-        (``generators/default_literals.python_default``). The values read as a boolean are the ones
-        they accept; a float that is not finite has no literal either.
+        The generators that write a default as a literal of its type refuse a number or a boolean that is
+        none (``generators/default_literals.python_default``): the values read as a boolean are the ones
+        they accept, and a float that is not finite has no literal either. Text that is no ISO date or
+        time is written as it stands.
         """
         for cls in sorted(self.get_classes(), key=lambda c: c.name):
             for attr in sorted(cls.attributes, key=lambda a: a.name):
-                check = _DEFAULT_CHECKS.get(attr.type.name) if isinstance(attr.type, PrimitiveDataType) else None
+                check, named = _DEFAULT_CHECKS.get(
+                    attr.type.name if isinstance(attr.type, PrimitiveDataType) else None, (None, None))
                 default = attr.default_value
                 if check is None or default is None or default == "":
                     continue
@@ -3254,11 +3277,11 @@ class DomainModel(Model):
                     values = list(default) if isinstance(default, (list, tuple)) else str(default).split(",")
                 wrong = [value for value in values if not check(value)]
                 if wrong:
+                    effect = _DEFAULT_REFUSED if attr.type.name in ("bool", "int", "float") else _DEFAULT_KEPT
                     warnings.append(ValidationIssue(
                         f"Default that is no value of its type: attribute '{attr.name}' of class '{cls.name}' "
-                        f"has the default {wrong[0]!r}, which is not {_article(attr.type.name)}. The Pydantic, "
-                        f"SQLAlchemy, SQL and JSON Schema generators refuse the model. Set a value of that type, "
-                        f"or remove the default.",
+                        f"has the default {wrong[0]!r}, which is not {named}. {effect} Set a value of that "
+                        f"type, or remove the default.",
                         attr, cls,
                     ))
 

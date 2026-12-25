@@ -5,12 +5,14 @@ import os
 import subprocess
 import sys
 import textwrap
+from datetime import date
 
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    AssociationClass, BinaryAssociation, BooleanType, Class, DomainModel, Enumeration, EnumerationLiteral,
-    FloatType, Generalization, IntegerType, Method, Multiplicity, Parameter, Property, StringType,
+    AssociationClass, BinaryAssociation, BooleanType, Class, DateTimeType, DateType, DomainModel, Enumeration,
+    EnumerationLiteral, FloatType, Generalization, IntegerType, Method, Multiplicity, Parameter, Property,
+    StringType, TimeType,
 )
 
 
@@ -141,6 +143,9 @@ def test_findings_come_in_the_same_order_whatever_the_order_of_the_sets():
     (FloatType, "1e3", None), (FloatType, 2, None), (FloatType, "abc", "'abc'"), (FloatType, float("nan"), "nan"),
     (BooleanType, True, None), (BooleanType, "Yes", None), (BooleanType, "0", None), (BooleanType, "maybe", "'maybe'"),
     (StringType, "anything", None),
+    (DateType, "2026-01-31", None), (DateType, date(2026, 1, 31), None), (DateType, "tomorrow", "'tomorrow'"),
+    (DateTimeType, "2026-01-31T08:30", None), (DateTimeType, "now", "'now'"),
+    (TimeType, "08:30", None), (TimeType, "noon", "'noon'"),
 ])
 def test_a_default_that_is_no_value_of_its_type(type_, default, wrong):
     model = _model()

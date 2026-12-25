@@ -379,7 +379,8 @@ Each message says what is wrong, why it breaks generation, and how to fix it.
      - warning
      - Default that is no value of its type: attribute 'stock' of class 'Book' has the default 'many',
        which is not an int. … Set a value of that type, or remove the default. Checked for ``bool``,
-       ``int`` and ``float`` attributes, with the values the generators accept.
+       ``int`` and ``float`` attributes, with the values the generators accept, and for text that is
+       no ISO ``date``, ``datetime`` or ``time``.
    * - Relationship outside the model
      - warning
      - Association outside the model: association 'labels' links 'Product' and 'Tag' but is not in the

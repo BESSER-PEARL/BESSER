@@ -920,8 +920,8 @@ Conversion
   A CSV file is UTF-8, with or without a byte order mark, and separated by ``,`` or by ``;``, in which case ``2,5`` is
   read as a decimal number. Columns with a blank header and cells beyond the header are ignored. A header or file name
   that is not an identifier is turned into one (``first name`` becomes ``first_name``)
-- ``POST /text-to-domain-model`` -- One file, a SQL script (``.sql``, ``.ddl``) or a PlantUML class diagram (``.puml``,
-  ``.plantuml``, ``.pu``), to domain model JSON, same response as
+- ``POST /text-to-domain-model`` -- One file, a SQL script (``.sql``, ``.ddl``), a PlantUML class diagram (``.puml``,
+  ``.plantuml``, ``.pu``) or a draw.io class diagram (``.drawio``, ``.xml``), to domain model JSON, same response as
   ``/csv-to-domain-model``. For a pasted text, send it as a ``.txt`` file: its content then says the format. ``warnings`` has one entry
   (``left-out``) for each kind of thing the diagram does not hold. The file is at most 2 MB of UTF-8 or UTF-16 text. It is parsed, never
   executed, in a process of its own that is stopped after 30 seconds and has none of the server's secrets. 400 with the

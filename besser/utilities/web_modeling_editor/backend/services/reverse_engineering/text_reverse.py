@@ -50,6 +50,12 @@ def _read_plantuml(text: str, _name: str) -> tuple[DomainModel, list[str]]:
     return read_plantuml_leniently(text)
 
 
+def _read_drawio(text: str, _name: str) -> tuple[DomainModel, list[str]]:
+    from besser.BUML.notations.structuralDrawIO import read_drawio
+
+    return read_drawio(text)
+
+
 @dataclass(frozen=True)
 class _Format:
     extensions: tuple[str, ...]
@@ -60,6 +66,7 @@ class _Format:
 
 _READERS = (
     _Format((".puml", ".plantuml", ".pu"), _read_plantuml, begins_with=("@startuml",)),
+    _Format((".drawio", ".xml"), _read_drawio, begins_with=("<mxfile", "<mxgraphmodel", "<?xml")),
     _Format((".sql", ".ddl"), _read_sql),  # last: the format of a text that begins with no mark
 )
 TEXT_EXTENSIONS = frozenset(extension for reader in _READERS for extension in reader.extensions) | {".txt"}

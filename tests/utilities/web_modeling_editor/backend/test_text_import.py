@@ -15,6 +15,11 @@ from tests.utilities.web_modeling_editor.backend._asgi_client import AsgiClient 
 SQL = b"""CREATE TABLE public.team (id serial PRIMARY KEY, name text NOT NULL);
 CREATE TABLE public.player (id serial PRIMARY KEY, team_id int NOT NULL REFERENCES public.team (id), tags text[]);"""
 PLANTUML = b"@startuml\nclass Team {\n  name : string\n}\nclass Player\nTeam \"1\" -- \"0..*\" Player : has\n@enduml\n"
+DRAWIO = b"""<mxfile><diagram><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>
+<mxCell id="2" value="Team" style="swimlane;" vertex="1" parent="1"/>
+<mxCell id="3" value="Player" style="swimlane;" vertex="1" parent="1"/>
+<mxCell id="4" style="endArrow=none;" edge="1" parent="1" source="2" target="3"/></root></mxGraphModel></diagram></mxfile>"""
+
 
 def _post(content: bytes, filename: str):
     return AsgiClient(app).post("/besser_api/text-to-domain-model", files={"file": (filename, content)})
@@ -23,6 +28,7 @@ def _post(content: bytes, filename: str):
 @pytest.mark.parametrize("content, filename", [
     (SQL, "team.sql"), (SQL, "pasted.txt"), (SQL.decode().encode("utf-16"), "team.SQL"),
     (PLANTUML, "team.puml"), (PLANTUML, "team.plantuml"), (PLANTUML, "pasted.txt"),
+    (DRAWIO, "team.drawio"), (DRAWIO, "team.xml"), (DRAWIO, "pasted.txt"),
 ])
 def test_a_text_becomes_a_class_diagram(content, filename):
     response = _post(content, filename)
@@ -43,6 +49,7 @@ def test_what_is_left_out_is_named():
 @pytest.mark.parametrize("content, filename, status, reason", [
     (b"SELECT 1;", "a.sql", 400, "No table was found"),
     (b"@startuml\n@enduml", "a.puml", 400, "class"),
+    (b"<bpmn:definitions xmlns:bpmn='x'/>", "a.xml", 400, "draw.io"),
     (b"\x89PNG\r\n\x1a\n", "a.sql", 400, "UTF-8"),
     (b"", "a.sql", 400, "empty|No table"),
     (SQL, "a.exe", 415, "file type"),

@@ -703,7 +703,7 @@ def _convert_spreadsheets(file_paths: list[str]) -> dict:
 @handle_endpoint_errors("text_to_domain_model_endpoint")
 async def text_to_domain_model_endpoint(slots: TextImportSlotsDep, file: UploadFile = File(...)):
     """
-    Reads a SQL script (``CREATE TABLE``) or a PlantUML class diagram, and returns its B-UML
+    Reads a SQL script (``CREATE TABLE``), a PlantUML class diagram or a draw.io class diagram, and returns its B-UML
     domain model as JSON, in the same shape as ``/csv-to-domain-model``. The extension of the file says the format; of
     a ``.txt`` file, its content does. ``warnings`` names what the class diagram does not hold.
     """

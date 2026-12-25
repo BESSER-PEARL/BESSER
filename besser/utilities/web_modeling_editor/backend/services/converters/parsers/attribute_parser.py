@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 
 _NOTATION = "'name: type', for example 'price: float', 'email: str [0..1]' or '+ status: str = open'"
 _MODIFIERS = re.compile(r"\{([^{}]*)\}\s*$")
+#: The types that are no usual first word of a name of two words, as in "long description" or "time zone".
+_TYPE_WORDS = {"str", "string", "int", "integer", "float", "bool", "boolean", "datetime", "timedelta"}
 _BOUNDS = re.compile(r"\[([^\[\]]*)\]\s*$")
 
 
@@ -99,8 +101,9 @@ def parse_attribute_text(text: str, user_types=()) -> Optional[AttributeText]:
             name = name[:bounds.start()].strip()
 
     if len(name.split()) == 2 and not (has_visibility and type_text):
-        # "str title". Any other first word is left out, so that a model saved with one still opens.
-        type_first, last = type_before_name(name, user_types) if not type_text else (None, name)
+        # "int age". Any other first word is left out, so that a model saved with one still opens.
+        if not type_text and name.split()[0].lower() in _TYPE_WORDS:
+            type_first, last = type_before_name(name, user_types)
         if type_first is None:
             left_out, last = name.split()
         name = last

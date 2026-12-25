@@ -661,9 +661,9 @@ _ANCHOR_ADVICE = (
 
 
 _IMPORT_BREAK_ADVICE = (
-    "Do not resend it unchanged. Either define the missing name in this same "
-    "file before the code that uses it, or call read_file on the file to see "
-    "the name it actually exports and use that spelling."
+    "Do not resend it unchanged. Fix what the reason names. For a missing name, "
+    "define it in this same file before the code that uses it, or call read_file "
+    "on the file to see the name it actually exports and use that spelling."
 )
 
 
@@ -961,6 +961,7 @@ def _new_syntax_error(rel_path: str, before: str, after: str) -> tuple[str, int]
 # edits it often; a rollback catches that, but wastes the whole attempt.
 _STRUCTURAL_MODULES = ("sql_alchemy.py", "pydantic_classes.py")
 _IMPORT_SMOKE_TIMEOUT = 20
+_IMPORT_REASON_CHARS = 600
 # Not copied into the import probe's scratch copy: nothing a module import reads.
 _IMPORT_PROBE_SKIP = ("node_modules", "__pycache__", ".git", "venv", ".venv", ".besser_*", "*.db")
 # A file an edit tool creates: what open() gives under the usual 022 umask, so
@@ -1008,11 +1009,19 @@ def _breaks_module_import(path: str, before: str, after: str,
     if name not in _STRUCTURAL_MODULES:
         return None
     folder = os.path.dirname(path) or "."
-    probe = (f"import {name[:-3]}\n"
+    # The reason on one line: an error's own last line can be only a web address (Pydantic).
+    probe = ("import sys, traceback\n"
              "try:\n"
-             "    from sqlalchemy.orm import configure_mappers; configure_mappers()\n"
-             "except ImportError:\n"
-             "    pass\n")
+             f"    import {name[:-3]}\n"
+             "    try:\n"
+             "        from sqlalchemy.orm import configure_mappers; configure_mappers()\n"
+             "    except ImportError:\n"
+             "        pass\n"
+             "except Exception as error:\n"
+             "    text = ''.join(traceback.TracebackException.from_exception(error).format_exception_only())\n"
+             "    if isinstance(error, SyntaxError):\n"
+             "        text = f'{type(error).__name__}: {error}'\n"
+             f"    sys.exit(' '.join(text.split())[:{_IMPORT_REASON_CHARS}])\n")
     try:
         work = tempfile.mkdtemp(prefix="besser_import_probe_")
     except OSError as exc:  # e.g. the system temp folder is full; the workspace may not be
@@ -1031,8 +1040,7 @@ def _breaks_module_import(path: str, before: str, after: str,
                 [sys.executable, "-c", probe], workspace=workspace or folder, writable=[work],
                 cwd=scratch, timeout=_IMPORT_SMOKE_TIMEOUT, env=_safe_subprocess_env(),
             )
-            return result.returncode == 0, (result.stderr or "").strip().splitlines()[-1:] and \
-                (result.stderr or "").strip().splitlines()[-1] or ""
+            return result.returncode == 0, "".join((result.stderr or "").strip().splitlines()[-1:])
         except SandboxUnavailable as exc:
             logger.warning("write-time import check skipped, sandbox unavailable: %s", exc)
             return True, ""

@@ -92,7 +92,7 @@ PREFIX = "create contract:"
 UNVERIFIED_PREFIX = "create unverified:"
 ACTION_PREFIX = "action call:"
 ACTION_UNVERIFIED_PREFIX = "action unverified:"
-# A record the probe created whose item or collection route then answered 5xx.
+# A record the probe created whose item or collection route then answered 5xx, or whose update or delete did.
 READ_PREFIX = "read contract:"
 # A warning (issues.py default): account records anyone can change in an app with its own login.
 OPEN_ACCOUNT_PREFIX = "open account writes:"
@@ -466,8 +466,14 @@ def _issues_from_report(report: dict, rel: str) -> list[str]:
     return issues
 
 
+def tested_route(read: dict) -> str:
+    """The route of a read, as findings are compared by it: an update or delete with its method."""
+    return f"{read['method']} {read['route']}" if read.get("method") else str(read.get("route"))
+
+
 def _read_issue_text(name: str, entry: dict, read: dict, rel: str) -> str:
-    """Render one read of a created record that did not answer 2xx (see ``_read_back``).
+    """Render one read of a created record that did not answer 2xx (see ``_read_back``), or one
+    update or delete of it that crashed (see ``_write_back``).
 
     Only a 5xx is an observed failure: an item route may refuse another caller and a
     list may need a query parameter, so any other answer leaves the create unverified.
@@ -475,10 +481,14 @@ def _read_issue_text(name: str, entry: dict, read: dict, rel: str) -> str:
     status, route = read.get("status"), read["route"]
     body = (read.get("body") or "")[:_BODY_CHARS]
     if not isinstance(status, int) or status >= 500:
+        method = read.get("method", "GET")
+        doing, screens, call = {
+            "PUT": ("updating", "edits", "update"), "DELETE": ("deleting", "deletes", "delete"),
+        }.get(method, ("reading", "lists or opens", "read"))
         text = (
-            f"{READ_PREFIX} {rel}: GET {route} - observed a server failure reading {name} after the "
-            f"probe created one ({status}: {body}). Every screen or client that lists or opens a "
-            f"{name} gets this error. Handle the read without an unhandled server failure"
+            f"{READ_PREFIX} {rel}: {method} {route} - observed a server failure {doing} {name} after the "
+            f"probe created one ({status}: {body}). Every screen or client that {screens} a "
+            f"{name} gets this error. Handle the {call} without an unhandled server failure"
         )
         site = read.get("site")
         if site:
@@ -910,16 +920,6 @@ def _build_payload(schema: dict, schemas: dict, relationships: dict, ids: dict,
             offset = 1 + (len(date_fields) - 1 - index if variant[0] == "dates" else index)
         payload[field] = _sample(field, resolved, offset, entity=entity,
                                  ordinal=ordinal, unique=field in unique_fields)
-    return payload, unresolved
-
-
-def _variants(schema: dict, schemas: dict):
-    yield ("base",)
-    props = schema.get("properties", {})
-    if sum(_resolve(props.get(f, {}), schemas).get("format") in _DATE_FORMATS
-           for f in schema.get("required", [])) > 1:
-        yield ("dates",)
-    for field in schema.get("required", []):
     own_text = (f"p{ordinal}-", f"probe-{ordinal}-")
     if variant == _OPTIONAL_TEXT and not any(str(value).startswith(own_text) for value in payload.values()):
         for field in props:
@@ -928,12 +928,22 @@ def _variants(schema: dict, schemas: dict):
                     and _relationship_for(field, relationships) is None):
                 payload[field] = valid.get(field) or _sample(field, resolved, 1, entity=entity, ordinal=ordinal,
                                                              unique=field in unique_fields)
+    return payload, unresolved
+
+
+def _variants(schema: dict, schemas: dict):
+    if os.environ.get(_SCREEN_DATA_ENV):
+        yield _OPTIONAL_TEXT
+    yield ("base",)
+    props = schema.get("properties", {})
+    if sum(_resolve(props.get(f, {}), schemas).get("format") in _DATE_FORMATS
+           for f in schema.get("required", [])) > 1:
+        yield ("dates",)
+    for field in schema.get("required", []):
         resolved = _resolve(props.get(field, {}), schemas)
         for literal in resolved.get("enum", [])[1:]:
             yield ("enum", field, literal)
         if resolved.get("type") == "boolean":
-    if os.environ.get(_SCREEN_DATA_ENV):
-        yield _OPTIONAL_TEXT
             yield ("bool", field, False)
 
 
@@ -1195,6 +1205,33 @@ async def _read_back(app, client, spec: dict, schemas: dict, auth: dict, session
         elif status in (401, 403):
             unexpected.append({"route": route, "status": status, "silent": True})
     return unexpected
+
+
+async def _write_back(app, client, spec: dict, entity: str, item_route: str | None, create_fresh) -> list[dict]:
+    """Update a new ``entity`` record with the body that created it, then delete it. Returned: a write that
+    answered 5xx, with its fix site. A refusal may be the app's rule and is no finding; one for want of
+    a login is returned as ``silent``, like a read's."""
+    if not item_route or item_route.count("{") != 1:
+        return []
+    methods = [method for method in ("PUT", "DELETE") if method.lower() in spec["paths"][item_route]]
+    fresh = await create_fresh(entity) if methods else None
+    if fresh is None:
+        return []
+    failed = []
+    for method in methods:
+        try:
+            response = await client.request(method, item_url(item_route, fresh[0]),
+                                            json=fresh[1] if method == "PUT" else None)
+            status, text = response.status_code, response.text or ""
+        except Exception as exc:  # the app raised: a server would answer 500
+            status, text = "EXC", f"{type(exc).__name__}: {exc}"
+        write = {"method": method, "route": item_route, "status": status}
+        if not isinstance(status, int) or status >= 500:
+            failed.append({**write, "body": text[:_BODY_CHARS],
+                           "site": _handler_site(app, item_route, entity, method=method)})
+        elif status in (401, 403):
+            failed.append({**write, "silent": True})
+    return failed
 
 
 def _lists_record(response, record_id, entity: str | None = None) -> bool:
@@ -2276,6 +2313,9 @@ def _probe_cwd() -> dict:
                             entity=entity, ordinal=ordinal,
                             unique_fields=unique_fields.get(entity, frozenset()))
                         response, attempt = await request(path, payload, variant)
+                        optional = sorted(set(payload) - set(schema.get("required", [])))
+                        if optional:
+                            attempt["optional"] = optional
                         attempts.append(attempt)
                         if (attempt.get("unique_collision") and entity in composite_links
                                 and not leaf_retry_used):
@@ -2313,9 +2353,6 @@ def _probe_cwd() -> dict:
                                 ids[entity] = None
                             created_variants[entity] = variant
                             break
-                        optional = sorted(set(payload) - set(schema.get("required", [])))
-                        if optional:
-                            attempt["optional"] = optional
                     verdict = next(
                         (v for v in _VERDICT_ORDER if any(a["outcome"] == v for a in attempts)),
                         "invalid",
@@ -2389,6 +2426,12 @@ def _probe_cwd() -> dict:
             rules, ordinal = await _probe_rules(
                 request, read_state, spec, schemas, orm, subclasses, unique_fields, creates,
                 created_variants, ids, ordinal, _load_model_rules())
+            # Behind the rules: a deleted record may take records with it that they need.
+            for entity, entry in entities.items():
+                if entry["verdict"] in CONSTRUCTED and not os.environ.get(_SCREEN_DATA_ENV):
+                    writes = await _write_back(app, client, spec, entity, read_routes.get(entity), create_fresh)
+                    if writes:
+                        entry["reads"] = [*entry.get("reads", []), *writes]
         return {"entities": entities, "actions": actions, "action_calls": action_calls,
                 "auth": auth, "open_account_writes": open_writes, "account_writes_not_checked": not_checked,
                 "rules": rules}

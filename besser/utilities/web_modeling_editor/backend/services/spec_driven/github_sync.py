@@ -664,7 +664,7 @@ def _write_deploy_files(workdir: str, owner: str, repo: str, text: str) -> list[
     except render_blueprint.LayoutRefused as refused:
         logger.warning("Pushed app in %s/%s no longer deploys as before: %s", owner, repo, refused)
         files = {"render.yaml": text}
-        warnings = [f"This app can no longer be deployed as before ({refused}). The previous deploy settings were kept."]
+        warnings = [f"This app can no longer be deployed as before. {refused} The previous deploy settings were kept."]
     with _push_writes(workdir):
         for path, content in files.items():
             target = os.path.join(workdir, *path.split("/"))

@@ -238,7 +238,8 @@ def _differences_in_words(engine, base, remedy):
 
 def _hidden_records(connection, base):
     """What makes a start without Alembic hide records or mix them, in words: a table that would be made empty, and a
-    table or link with values that the model does not have. Those that an earlier update left over are known."""
+    table or link with values that the model does not have, or has to another class. Those that an earlier
+    update left over are known."""
     inspector = sa.inspect(connection)
     tables = {table.name: table for table in base.metadata.tables.values()}
     existing, marked = set(inspector.get_table_names()), _marked_tables(inspector)
@@ -247,10 +248,16 @@ def _hidden_records(connection, base):
                if not name.startswith(OWN_TABLES) and _any(connection, name)]
     for name in sorted(existing & set(tables)):
         columns = {column["name"]: column for column in inspector.get_columns(name)}
-        links = {column for key in inspector.get_foreign_keys(name) for column in key["constrained_columns"]}
-        hidden += [f"the link {column} of its table {name} has values and is not in the model"
-                   for column in sorted(links - {column.name for column in tables[name].columns})
-                   if not _is_marked(columns[column]) and _any(connection, name, sa.column(column).is_not(None))]
+        now = {column.name: {(key.column.table.name, key.column.name) for key in column.foreign_keys}
+               for column in tables[name].columns}
+        links = sorted({(column, key["referred_table"], referred) for key in inspector.get_foreign_keys(name)
+                        for column, referred in zip(key["constrained_columns"], key["referred_columns"])})
+        for column, target, referred in links:
+            if (target, referred) in now.get(column, ()) or column not in now and _is_marked(columns[column]):
+                continue
+            if _any(connection, name, sa.column(column).is_not(None)):
+                hidden.append(f"the link {column} of its table {name} has values and " + (
+                    f"refers to {target}.{referred}, which it does not in the model" if column in now else "is not in the model"))
     return hidden
 
 

@@ -953,6 +953,25 @@ def test_without_alembic_links_are_not_hidden(app):
     assert "the link author_id of its table book" in stopped_without_alembic(app)
 
 
+def test_without_alembic_a_link_to_another_class_is_not_followed(app):
+    """The person of number 1 got the books of the author of number 1."""
+    def generate(to, *key):
+        author, person, book = cls("Author", text("name", is_id="author" in key)), cls("Person", text("name")), cls("Book", text("title"))
+        app.generate(author, person, book, associations=[
+            link("writes", ("author", person if to == "Person" else author), ("books", book))])
+
+    generate("Author")
+    app.first(HERBERT, ["POST", "/person/", {"name": "Paul"}], ["POST", "/book/", {"title": "Dune", "author": 1}])
+    generate("Person")
+    said = "the link author_id of its table book has values and refers to author.id, which it does not in the model"
+    assert said in stopped_without_alembic(app)
+    generate("Author", "author")  # the name is the identifier now
+    assert said in stopped_without_alembic(app)
+    generate("Author")
+    (app.folder / "alembic.py").write_text("raise ImportError('not installed')", encoding="utf-8")
+    assert app.start(BOOKS)[0][0]["author_id"] == 1  # the model it was made from still starts
+
+
 def test_without_alembic_a_new_database_and_a_known_one_start(app):
     (app.folder / "alembic.py").write_text("raise ImportError('not installed')", encoding="utf-8")
 

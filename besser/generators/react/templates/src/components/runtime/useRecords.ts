@@ -27,11 +27,18 @@ export interface RecordContext {
 
 /** The key of the record a record page shows: the one of its address or, for a link of an association class, which
     has two there, the `keyField` of the loaded record. Undefined on any other page, and until that is loaded. */
-const useOpenRecordKey = (keyField = "id"): string | undefined => {
+export const useOpenRecordKey = (keyField = "id"): string | undefined => {
   const { record } = useRecord();
   const parts = Object.values(useParams()).filter((part): part is string => Boolean(part));
   if (parts.length < 2) return parts[0];
   return record?.[keyField] === undefined ? undefined : String(record[keyField]);
+};
+
+/** Whether the page shows no record for a component that is about the open one: the page says so once, the
+    component shows nothing. */
+export const useRecordGone = (context: RecordContext | undefined): boolean => {
+  const { status } = useRecord();
+  return Boolean(context) && (status === "missing" || status === "several");
 };
 
 /** A path of `RecordContext` for one open record: "/author/{author_id}/books/" -> "/author/7/books/". */
@@ -66,8 +73,9 @@ export const isRelatedTo = (record: any, context: RecordContext, recordKey: stri
   return keys.some((key: any) => key !== undefined && key !== null && String(key) === recordKey);
 };
 
-const loadRecords = async (endpoint: string, detailed: boolean, context: RecordContext | undefined,
-                           recordKey: string | undefined, keyFields: string[]): Promise<any[]> => {
+/** The records of an endpoint or, with a `context`, those of them that are related to the record `recordKey`. */
+export const loadRecords = async (endpoint: string, detailed: boolean, context: RecordContext | undefined,
+                                  recordKey: string | undefined, keyFields: string[]): Promise<any[]> => {
   const query = detailed ? { detailed: true } : undefined;
   if (!context) {
     return extractRows(await apiRequest<unknown>("GET", endpoint, { query }));
@@ -134,6 +142,7 @@ export const useRecords = (dataBinding: Record<string, any> | undefined, detaile
   const openRecord = useOpenRecordKey(context?.key);
   const recordKey = context ? openRecord : undefined;
   const recordStatus = useRecord().status;
+  const gone = useRecordGone(context);
   const waiting = Boolean(context) && recordKey === undefined && recordStatus === "loading";
   const dataVersion = useDataVersion();
   const [attempt, setAttempt] = useState(0);
@@ -172,7 +181,7 @@ export const useRecords = (dataBinding: Record<string, any> | undefined, detaile
     rows: endpoint ? own?.rows : [],
     // The related records of an unknown record fail before the page knows that there is none
     failed: Boolean(own?.failed) && !(context && recordStatus === "loading"),
-    gone: Boolean(context) && (recordStatus === "missing" || recordStatus === "several"),
+    gone,
     retry: () => setAttempt((count) => count + 1),
     recordKey,
   };

@@ -166,7 +166,13 @@ Dynamic data tables with:
   filter joins conditions with ``and``, and a condition may stand in parentheses;
   there is no ``or``. A condition on a to-many relation (``tags.title = 'urgent'``) holds when any
   related record matches, and ``!=`` when none does. Times are compared with or
-  without their seconds
+  without their seconds. A date can be compared with ``today``, and with a day so many
+  days before or after it: ``due_on < 'today'`` (overdue), ``starts_on >= 'today' and
+  starts_on <= 'today+7'`` (the next seven days), ``paid_on >= 'today-30'``. The day is the
+  one of the calendar where the app is used, taken each time the rows are filtered; a text
+  attribute that holds the word ``today`` is still compared as text. A date with a time is
+  compared with a day, relative or fixed, as with the whole day: it *is* that day from
+  midnight to midnight local time, and is *after* it from the next midnight on
 - Opt-in options a page can pass in ``options``: ``rowLink`` (a route a row
   click opens, each ``{field}`` replaced by the row's value), ``initialFilters``
   (column filter values to start with), ``emptyText`` (the empty state's text)
@@ -215,7 +221,10 @@ Card list
 
 A ``DataList`` with a ``data_binding`` becomes a ``CardListBlock``: each record as a card
 or as a row, with its title, the text below it, a badge and a picture. Filter, start
-order, related records and the click that opens a record work as in a table.
+order, related records and the click that opens a record work as in a table. With
+``DataList.searchable`` the list has a search box above its records: it looks in the title,
+the text below it and the badge as the cards show them (the search of the tables), and says
+when no record matches.
 
 MethodButton
 ^^^^^^^^^^^^
@@ -469,6 +478,11 @@ of the CRUD list, and applies the binding's filter to the rows it returns. The r
 one under ``data``, ``results``, ``items``, ``records`` or ``list``) is described
 with ``DataBinding`` in :doc:`../buml_language/model_types/gui`. Tables, maps and
 forms always use the CRUD list.
+
+On a record page, a metric card or a chart series whose binding has a ``context_end`` is
+about the records of the open record only: the total of this order's lines, the tasks of this
+project by status. They are found as a table of the page finds them (``runtime/useRecords.ts``),
+then the binding's filter is applied; until the page knows its record, nothing is counted.
 
 MapBlock
 ^^^^^^^^

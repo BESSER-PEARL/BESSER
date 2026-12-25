@@ -184,12 +184,18 @@ page, the first other page is used.
 - ``DataBinding.context_end`` is the association end that leads from the ``record_class`` of
   the page to the class of the binding: only the records related to the open record are shown.
   When the binding shows an association class (``Enrollment``), it is the end that leads to the
-  other record of its links (``courses``, on the page of a student).
+  other record of its links (``courses``, on the page of a student). The binding of a
+  ``MetricCard`` and of a chart ``Series`` takes it too: the number of books of the open author,
+  or his books per genre. In the editor JSON it is the ``context-end`` attribute of the table,
+  card list, metric card or chart (a chart's applies to each of its series); without it, all
+  records are shown, as before.
 - ``RecordDetails.fields`` lists attributes and association ends in the order they are shown;
   an empty list means every attribute of the class but passwords, and each single related record.
 - ``DataList`` with a ``data_binding`` shows records: ``layout`` is ``"cards"`` (default) or
   ``"list"``, and ``title_field``, ``subtitle_field``, ``badge_field`` and ``image_field`` name
   the attributes shown.
+- ``DataList.searchable`` (default ``False``) gives the records a search box, which looks in the
+  title, the text below it and the badge (``searchable`` in the editor JSON).
 - ``row_screen`` (``Table`` and ``DataList``) is the record page a click on a record opens.
   ``sort_field`` and ``sort_direction`` (``"asc"``, the default, or ``"desc"``) are the first sort.
 - ``Table.searchable`` (default ``True``) says whether the table has a search box.
@@ -239,6 +245,12 @@ aggregation of its ``data_field`` over all records; a chart series groups the
 records by its ``label_field`` and aggregates each group. In the editor JSON it
 is the ``aggregation`` attribute of the metric card, of a chart series, or of
 the chart (for all its series).
+
+``DataBinding.filter_expression`` keeps only the records that meet its conditions, joined with
+``and``: ``status = 'open' and total > 100``. The value of a condition on a date or date-time
+attribute may be ``today``, ``today-7`` or ``today+30`` instead of a fixed date: the day so many
+days from the day the app is used (``due_on < 'today'``). It holds for every component that has
+a filter: tables, card lists, metric cards and chart series.
 
 A series whose ``label_field`` is a date may set ``group_by`` on its binding to
 ``"day"``, ``"week"``, ``"month"`` or ``"year"`` (``group-by`` in the editor JSON).

@@ -808,6 +808,8 @@ def _write_data_list(f, var_name, data_list, created_vars, pending_button_events
         params.append(f'list_sources={{{", ".join(source_vars)}}}')
     if data_list.layout != "cards":
         params.append(f'layout="{data_list.layout}"')
+    if data_list.searchable:
+        params.append('searchable=True')
     if data_list.sort_direction != "asc":
         params.append(f'sort_direction="{data_list.sort_direction}"')
     _write_constructor(f, var_name, 'DataList', params, data_list)

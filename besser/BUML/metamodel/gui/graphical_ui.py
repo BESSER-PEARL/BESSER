@@ -862,6 +862,7 @@ class DataList(RecordCollection):
         subtitle_field (Property | None): The attribute shown under the title.
         badge_field (Property | None): The attribute shown as a badge.
         image_field (Property | None): The attribute holding the address of a record's picture.
+        searchable (bool): Whether the records have a search box above them (default: False).
 
     Attributes:
         name (str): The name of the list.
@@ -873,12 +874,13 @@ class DataList(RecordCollection):
         subtitle_field (Property | None): The attribute shown under the title.
         badge_field (Property | None): The attribute shown as a badge.
         image_field (Property | None): The attribute holding the address of a record's picture.
+        searchable (bool): Whether the records have a search box above them.
     """
 
     def __init__(self, name: str, description: str = "", list_sources: set[DataSource] = None, visibility: str = "public",
                  timestamp: int = None, styling: Styling = None, layout: str = "cards", title_field: Property | None = None,
                  subtitle_field: Property | None = None, badge_field: Property | None = None,
-                 image_field: Property | None = None, **kwargs):
+                 image_field: Property | None = None, searchable: bool = False, **kwargs):
         super().__init__(name, description, visibility, timestamp, styling=styling, **kwargs)
         self.list_sources: set[DataSource] = list_sources if list_sources is not None else set()
         self.layout = layout
@@ -886,6 +888,7 @@ class DataList(RecordCollection):
         self.subtitle_field = subtitle_field
         self.badge_field = badge_field
         self.image_field = image_field
+        self.searchable = searchable
 
     @property
     def list_sources(self) -> set[DataSource]:
@@ -954,6 +957,16 @@ class DataList(RecordCollection):
     def image_field(self, image_field: Property | None):
         """Property | None: Set the attribute holding the address of a record's picture."""
         self.__image_field = _require_optional(image_field, Property, "image_field")
+
+    @property
+    def searchable(self) -> bool:
+        """bool: Get whether the records have a search box above them."""
+        return self.__searchable
+
+    @searchable.setter
+    def searchable(self, searchable: bool):
+        """bool: Set whether the records have a search box above them."""
+        self.__searchable = bool(searchable)
 
     def __repr__(self):
         return f'DataList({self.name}, {self.description}, {self.list_sources}, {self.visibility}, {self.timestamp}, {self.styling})'

@@ -993,14 +993,17 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
                 if element.mode == "edit" and element.data_binding is not None and record_class is None:
                     logger.warning("The form %r changes the open record, but its page shows no record", element.name)
             end_name = (element.custom_attributes or {}).get("context-end")
-            if end_name and getattr(element, "data_binding", None) is not None:
+            # A chart draws the records of its series: the setting of the chart is theirs
+            for bound in (element, *(getattr(element, "series", None) or ())) if end_name else ():
+                if getattr(bound, "data_binding", None) is None:
+                    continue
                 end = None if lost_class else find_context_end(
-                    end_name, record_class, element.data_binding.domain_concept, class_model)
+                    end_name, record_class, bound.data_binding.domain_concept, class_model)
                 if end is not None or (record_class is None and not lost_class):
-                    element.data_binding.context_end = end
+                    bound.data_binding.context_end = end
                 else:
                     # The end or the class was renamed or deleted: every record would look as if it belonged to the open one
-                    element.data_binding = None
+                    bound.data_binding = None
             if isinstance(element, ViewContainer):
                 resolve_record_references(element.view_elements, record_class, lost_class)
 

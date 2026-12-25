@@ -23,6 +23,7 @@
     {%- set is_pk = attribute.is_id or (attribute.name == ids.get(class.name)) %}
     {%- set alternate_key = is_alternate_key(attribute) %}
     {%- set _audit_norm = attribute.name | lower | replace('_', '') %}
+    {%- set several = attribute is many_valued and not is_pk %}
     {#- A derived attribute is computed by the server, so the client never sends
         one and the INSERT would otherwise violate NOT NULL. Default it where the
         type has an unambiguous zero; where it has none (an enum), make the column
@@ -40,7 +41,7 @@
         and attribute.default_value is none and not is_audit_default %}
     {%- set derived_zero = {'int': '0', 'float': '0', 'str': '""', 'string': '""',
                             'bool': 'False'}.get(attribute.type.name) %}
-    {%- set nullable = (attribute.is_optional and not is_pk) or (derived_unset and not derived_zero) %}
+    {%- set nullable = (attribute.is_optional and not is_pk) or (derived_unset and (several or not derived_zero)) %}
     {#- external_id_key: the class's external-id key as column names. A key of
         one column is unique on its own; a longer one is a composite constraint
         in __table_args__. Either way the constraint indexes the column.
@@ -53,12 +54,15 @@
     {%- if mapped_name %}
     # Column "{{ attribute.name }}": SQLAlchemy's declarative base reserves the name, so {{ class.name }}.{{ attribute.name }} is not this column.
     {%- endif %}
-    {{ mapped_name or attribute.name }}: Mapped_[{% if nullable %}Optional_[{{ mapped_type(attribute.type.name) }}]{% else %}{{ mapped_type(attribute.type.name) }}{% endif %}] = mapped_column({% if mapped_name %}"{{ attribute.name }}", {% endif %}{{ column_name(attribute.name) }}{% if attribute.type.name in enumerations|map(attribute='name') %}Enum({{ attribute.type.name }}){% elif attribute.type.name == 'str' %}{{ string_type(attribute, is_pk or in_key or unique_needed) }}{% else %}{{types[attribute.type.name]}}{% endif %}
+    {{ mapped_name or attribute.name }}: Mapped_[{% if several %}List_[{{ mapped_type(attribute.type.name) }}]{% elif nullable %}Optional_[{{ mapped_type(attribute.type.name) }}]{% else %}{{ mapped_type(attribute.type.name) }}{% endif %}] = mapped_column({% if mapped_name %}"{{ attribute.name }}", {% endif %}{{ column_name(attribute.name) }}{% if several %}_MutableList.as_mutable(_Several({{ mapped_type(attribute.type.name) }})){% elif attribute.type.name in enumerations|map(attribute='name') %}Enum({{ attribute.type.name }}){% elif attribute.type.name == 'str' %}{{ string_type(attribute, is_pk or in_key or unique_needed) }}{% else %}{{types[attribute.type.name]}}{% endif %}
     {%- if is_pk and not alternate_key %}, primary_key=True{% endif %}
     {%- if is_pk and attribute.name == 'id' and attribute.type.name in ('str', 'string') and attribute.default_value is none %}, default=_new_str_id{% endif %}
     {%- if unique_needed %}, unique=True{% endif %}
     {%- if nullable %}, nullable=True{% endif %}
-    {%- if derived_unset and derived_zero %}, default={{ derived_zero }}{% endif %}
+    {%- if several and nullable and not default_source(attribute) %}, default=list
+    {%- elif derived_unset and derived_zero %}, default={{ derived_zero }}
+        {%- if tables_only %}, server_default={{ {'0': 0, 'False': False}.get(derived_zero, '') | server_default(attribute.type.name) }}{% endif %}
+    {%- endif %}
     {#- Server-owned audit timestamps: stamp createdAt/updatedAt on the server
         (and re-stamp updatedAt on every update) so the client never supplies
         them. Only when the user didn't give an explicit default and it isn't a
@@ -76,8 +80,14 @@
         the backend user. python_default/enum_default coerce to the declared
         type and repr() the result, raising at generation time on anything that
         is not expressible as a literal. #}
-    {%- if attribute.default_value is not none %}, default=
-        {%- if attribute.type.__class__.__name__ == 'Enumeration' -%}
+    {%- set own_default = default_source(attribute, owner=class.name ~ '.' ~ attribute.name, prefix='dt_')
+        if several or attribute.type.name == 'timedelta' else attribute.default_value %}
+    {%- if own_default is not none %}, default=
+        {%- if several -%}
+            lambda: {{ own_default }}
+        {%- elif attribute.type.name == 'timedelta' -%}
+            {{ own_default }}
+        {%- elif attribute.type.__class__.__name__ == 'Enumeration' -%}
             {{ enum_default(attribute.default_value, attribute.type.name, members=attribute.type.literals, owner=class.name ~ '.' ~ attribute.name) }}
         {%- elif temporal_default(attribute.default_value, attribute.type.name) is not none -%}
             {{ mapped_type(attribute.type.name) }}.fromisoformat({{ temporal_default(attribute.default_value, attribute.type.name).isoformat() | python_default('str') }})

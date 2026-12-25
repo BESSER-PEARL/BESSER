@@ -20,6 +20,7 @@ from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
     is_alternate_key,
+    is_many_valued,
     is_shadowed_by_association_end,
     is_tableless,
     key_attribute,
@@ -437,6 +438,11 @@ class SQLAlchemyGenerator(GeneratorInterface):
         def column(name: str) -> str:
             return beside_key.get(name) or model_names.get(name, name)
 
+        def on_delete(end: Property) -> str:
+            """What a key to the whole of a composition adds in a script: the classes delete the parts themselves.
+            SQL Server refuses a table that two such keys can reach."""
+            return ', ondelete="CASCADE"' if end.is_composite and not methods and dbms != "mssql" else ""
+
         index_names = set()
 
         def has_free_index_name(table: str, column_name: str) -> bool:
@@ -463,10 +469,12 @@ class SQLAlchemyGenerator(GeneratorInterface):
                            is_alternate_key=is_alternate_key,
                            end_hidden_by_attribute=end_hidden_by_attribute,
                            has_free_index_name=has_free_index_name,
+                           on_delete=on_delete, tables_only=not methods,
                            string_type=partial(self.get_string_type, dbms=dbms),
                            orm_names=orm_names,
                            share_objects=share_objects)
         # The mapped attribute name of a model attribute (see orm_attribute_names)
+        env.tests['many_valued'] = is_many_valued
         env.filters['orm'] = lambda name: orm_names.get(name, name)
         env.filters['column'] = column
         env.filters['discriminator_name'] = discriminator_name

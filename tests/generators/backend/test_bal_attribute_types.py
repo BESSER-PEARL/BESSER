@@ -36,18 +36,18 @@ def test_the_remainder_of_a_float_is_saved_in_a_float_attribute(tmp_path):
 
 
 def test_an_attribute_with_several_values_has_the_type_the_backend_stores(tmp_path):
-    """The backend stores such an attribute as one value, but BAL expected a list and refused to assign one.
-    An association end is still a list."""
+    """It is a list, like an association end, and a change inside the list is saved."""
     with _library(tmp_path, [
-        ("label", StringType, 'this.tags = "x"; return this.tags;'),
-        ("kept", StringType, 't = this.tags; return t + "!";'),
+        ("label", StringType, 'this.tags = str[]{"x", "y"}; return this.tags[1];'),
+        ("more", IntegerType, 'this.tags.add("z"); return this.tags.size();'),
     ], [
         ("first", IntegerType, "books = this.books; return books[0].pages;"),
         ("total", IntegerType, "s = 0; for (b in this.books) { s = s + b.pages; } return s;"),
     ]) as client:
         book = create(client, "book", pages=7, price=2.0)
-        assert call(client, "book", book, "label") == "x"
-        assert call(client, "book", book, "kept") == "x!"
+        assert call(client, "book", book, "label") == "y"
+        assert call(client, "book", book, "more") == "3"
+        assert client.get(f"/book/{book}/").json()["book"]["tags"] == ["x", "y", "z"]
         shelf = create(client, "shelf", name="S", books=[book])
         assert call(client, "shelf", shelf, "first") == "7"
         assert call(client, "shelf", shelf, "total") == "7"

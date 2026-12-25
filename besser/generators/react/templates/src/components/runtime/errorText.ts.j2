@@ -69,6 +69,9 @@ const fieldProblem = ({ type = "", msg = "", input, ctx = {} }: any): string => 
     string_too_short: `enter at least ${ctx.min_length} characters`,
     string_too_long: `enter at most ${ctx.max_length} characters`,
     too_short: `choose at least ${ctx.min_length}`,
+{% if many_valued %}
+    too_long: `choose at most ${ctx.max_length}`,
+{% endif %}
   };
   return limits[type] ?? "this value cannot be used";
 };
@@ -97,3 +100,4 @@ export const errorText = (err: any, labels: Record<string, string | undefined> =
   const text = typeof detail === "object" ? detail?.message : detail;
   return typeof text === "string" && text ? readable(text, status) : REFUSED;
 };
+

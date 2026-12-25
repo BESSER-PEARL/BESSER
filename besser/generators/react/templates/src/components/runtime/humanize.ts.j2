@@ -43,6 +43,11 @@ export const formatValue = (value: any, type?: string): string => {
   if (typeof value === "boolean") {
     return value ? "Yes" : "No";
   }
+{% if many_valued %}
+  if (Array.isArray(value)) {
+    return value.map((item) => formatValue(item, type)).join(", ");
+  }
+{% endif %}
   const kind = (type || "").toLowerCase();
   if (typeof value === "string") {
     if (kind === "enum") {
@@ -59,3 +64,4 @@ export const formatValue = (value: any, type?: string): string => {
   }
   return JSON.stringify(value);
 };
+

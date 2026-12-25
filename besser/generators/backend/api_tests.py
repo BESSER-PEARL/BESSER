@@ -56,6 +56,7 @@ from besser.generators.structural_utils import (
     end_key,
     get_demanded_ends,
     is_password_field,
+    is_many_valued,
     is_server_owned_attribute,
     is_shadowed_by_association_end,
 )
@@ -130,6 +131,8 @@ def _type_name(attribute: Property) -> str:
 
 def _json_source(value: Any) -> str:
     """The python source of ``value`` as the JSON payload carries it."""
+    if isinstance(value, list):
+        return f"[{', '.join(map(_json_source, value))}]"
     if isinstance(value, enum.Enum):
         return repr(value.name)
     if isinstance(value, (date, datetime, time)):
@@ -267,6 +270,13 @@ def _fitted(text: str, attribute: Property) -> str:
 def _candidates(cls: Class, attribute: Property, ordinal: int, expressions: list[str]) -> list | None:
     """The values tried for ``attribute`` of an object numbered ``ordinal``, the likeliest first; None for a
     type no value is generated for."""
+    values = _single_values(cls, attribute, ordinal, expressions)
+    if values and is_many_valued(attribute):
+        return [[values[n % len(values)] for n in range(max(attribute.multiplicity.min, 1))]]
+    return values
+
+
+def _single_values(cls: Class, attribute: Property, ordinal: int, expressions: list[str]) -> list | None:
     kind = _type_name(attribute)
     numbers, strings, patterns = _constants(expressions)
     if kind == "enum":
@@ -702,6 +712,8 @@ def _numbered_source(cls: Class, attribute: Property) -> str | None:
     """The source of a value of ``attribute`` that differs for each ``n``, as ``_candidates`` numbers its
     first choice; None for a type whose values are not numbered."""
     kind = _type_name(attribute)
+    if is_many_valued(attribute):
+        return None
     if kind in ("str", "string"):
         text = (f"{cls.name.lower()}-{attribute.name.lower()}-" if attribute.is_id
                 else f"{cls.name} {attribute.name} ")

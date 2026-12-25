@@ -53,6 +53,13 @@ With ``backend=True``, ``nested_creations=True`` (off by default) lets the many-
 ends of a ``<Class>Create`` schema take a new object as well as the id of an existing one. The generated backend does not store
 such an object in every request: see the known limits in :doc:`backend`.
 
+An attribute with several values (``tags: str [1..3]``) is a list that holds between one and three values. A list of
+linked records checks its multiplicity the same way; with ``backend=True`` it checks the most, and the router the least.
+Without ``backend``, creating an object of an abstract class raises ``TypeError``.
+
+.. versionchanged:: 9.1.0
+   An attribute with several values took one, and the number of links was not checked.
+
 Association Classes
 -------------------
 

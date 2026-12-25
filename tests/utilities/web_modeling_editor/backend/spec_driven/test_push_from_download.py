@@ -4,10 +4,13 @@ import asyncio
 import json
 import os
 import shutil
+from datetime import datetime
+from types import SimpleNamespace
 
 import pytest
 
 from besser.spec_driven_agent.state.project_files import record_project_files
+from besser.utilities.web_modeling_editor.backend.services.deployment import model_attribution
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import runner as runner_module
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.github_sync import run_seed
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
@@ -83,6 +86,8 @@ def _entry(run_id):
 
 
 def test_the_download_pushes_what_the_workspace_would(run_id, monkeypatch, tmp_path):
+    # The two pushes can fall in different seconds, which the model's ``addedAt`` times show.
+    monkeypatch.setattr(model_attribution, "datetime", SimpleNamespace(now=lambda _zone: datetime(2026, 12, 25)))
     entry = _entry(run_id)
     kept = tmp_path / "kept"
     shutil.copytree(entry.temp_dir, kept)

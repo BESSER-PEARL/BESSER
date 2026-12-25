@@ -7565,7 +7565,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         return written
 
     def _record_project_files(self, tool_name: str, arguments: object) -> None:
-        """Record what a write tool or a command's ``>`` wrote in a build's output folder. Best-effort."""
+        """Record what a write tool or a command's heredoc wrote in a build's output folder. Best-effort."""
         if not isinstance(arguments, dict):
             return
         if tool_name in _SHELL_TOOLS:

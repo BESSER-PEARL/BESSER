@@ -581,15 +581,16 @@ reading a trace and wondering why a run did what it did.
    * - Source in a build folder
      - ``dist``, ``build``, ``target`` and MSBuild's ``bin`` and ``obj`` are left out
        for what a build writes there, not for their name: ``internal/build/version.go``
-       is source. Such a file is kept when a write tool or a command's ``>`` or
-       ``tee`` wrote it, or when it came with the imported repository or the previous
-       app; ``.besser_project_files.json`` in the workspace records which ones. So is
-       a file with the same suffix beside a kept one, for a repository that tracks its
-       ``dist`` and whose build renames the bundles. The download, the push, the seed
-       of an edit, the recipe's ``output_files``, the line attribution and the agent's
-       file list agree on it, and secrets, databases and dependencies in such a folder
-       stay out as anywhere else. Source that a command moves or copies there, or that
-       a script writes, is not recognised and is left out.
+       is source. Such a file is kept when a write tool or a heredoc (``cat > file <<EOF``)
+       wrote it, or when it came with the imported repository or the previous app;
+       ``.besser_project_files.json`` in the workspace records which ones. So is a file
+       with the suffix of a recorded one that is gone, in the same folder, for a
+       repository that tracks its ``dist`` and whose build renames the bundles. The
+       download, the push, the seed of an edit, the recipe's ``output_files``, the line
+       attribution and the agent's file list agree on it, and secrets, databases and dependencies in such a folder
+       stay out as anywhere else. Source that gets there another way (a command moves
+       or prints it, a script writes it) is not told from a build's output and is left
+       out.
    * - Files built for the user
      - The agent is told to copy a finished file the user asked for into
        ``deliverables/``, an ordinary folder, delivered with its archives (a

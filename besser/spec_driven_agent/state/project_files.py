@@ -2,7 +2,7 @@
 
 ``dist``, ``build`` and ``target`` are left out of a delivery by name, as is what MSBuild
 writes to ``bin`` and ``obj``. A source file can lie there too (``internal/build/version.go``),
-and only its origin tells it from output: a write tool wrote it, a command's ``>`` did, or it
+and only its origin tells it from output: a write tool or a heredoc wrote it, or it
 came with the repository or the previous app. Those paths are recorded in the workspace, so
 packaging, a push and the seed of an edit, which run at different times and in different
 processes, keep the same files.
@@ -39,9 +39,10 @@ PROJECT_FILES_FILENAME = ".besser_project_files.json"
 # Never delivered, wherever they lie.
 _NEVER_KEPT_DIRS = _RECIPE_EXCLUDED_DIRS - BUILD_OUTPUT_DIRS
 _LOCK = threading.Lock()  # the run's tools can run in parallel threads
-# ``cd folder``, ``> file``, ``>> file`` and ``tee file`` in a shell command.
-_SHELL_WRITE = re.compile(
-    r"""(?:\b(?P<cd>cd)\s+|(?<![0-9&=<-])>{1,2}\s*|\btee\s+(?:-a\s+)?)(?P<quote>["']?)(?P<path>[^\s"'|;&<>()]+)(?P=quote)""")
+_HEREDOC = re.compile(r"""<<-?\s*(["']?)(\w+)\1""")
+_CD = re.compile(r"""^\s*cd\s+(["']?)([^\s"']+)\1\s*$""")
+# ``> file``, ``>> file`` and ``tee file``.
+_WRITTEN_TO = re.compile(r"""(?:(?<![0-9&=<-])>{1,2}|\btee\s+(?:-a\s+)?)\s*(["']?)([^\s"'|;&<>()]+)\1""")
 
 
 def msbuild_output(dirs: Iterable[str], names: Iterable[str]) -> set[str]:
@@ -107,12 +108,13 @@ def _output_folders(workspace: str, msbuild_only: bool = False) -> Iterable[tupl
 def kept_files(workspace: str) -> list[str]:
     """The project's own files in the build output folders of ``workspace``.
 
-    A file of the same kind beside a recorded one counts too: a repository that tracks its
-    ``dist`` gets the renamed bundles of a new build with the page that loads them."""
+    Where a recorded file is gone, the files of its kind beside it count too: a repository that
+    tracks its ``dist`` gets the renamed bundles of a new build with the page that loads them."""
     kinds: dict[str, set[str]] = {}
     recorded = recorded_files(workspace)
     for rel in recorded:
-        kinds.setdefault(posixpath.dirname(rel), set()).add(posixpath.splitext(rel)[1])
+        gone = not os.path.exists(os.path.join(workspace, *rel.split("/")))
+        kinds.setdefault(posixpath.dirname(rel), set()).update([posixpath.splitext(rel)[1]] if gone else ())
     found = []
     for folder, suffixes in kinds.items():
         path = os.path.join(workspace, *folder.split("/"))
@@ -162,13 +164,23 @@ def msbuild_files(workspace: str) -> list[str]:
 
 
 def shell_written_paths(command: str, working_dir: str = "") -> set[str]:
-    """Workspace-relative paths a shell command redirects output to (``cat > a/b.go <<EOF``)."""
+    """Workspace-relative paths a shell command writes given text to: ``cat > a/b.go <<EOF``.
+    What any other command prints to a file can be a build's output (``esbuild a.ts > dist/a.js``)."""
     start = cwd = posixpath.normpath(working_dir.replace("\\", "/") or ".")
     found = set()
-    for match in _SHELL_WRITE.finditer(command):
-        path = posixpath.normpath(posixpath.join(cwd, match["path"]))
-        if match["cd"]:
-            cwd = path
-        else:
-            found |= {path, posixpath.normpath(posixpath.join(start, match["path"]))}
+    end_of_text = None
+    for line in command.splitlines():
+        if end_of_text is not None:
+            if line.strip() == end_of_text:
+                end_of_text = None
+            continue
+        for part in re.split(r"&&|\|\||;", line):
+            if moved := _CD.match(part):
+                cwd = posixpath.normpath(posixpath.join(cwd, moved[2]))
+            if not (text := _HEREDOC.search(part)):
+                continue
+            end_of_text = text[2]
+            if all(stage.split()[:1] in (["cat"], ["tee"]) for stage in part.split("|")):
+                for _quote, path in _WRITTEN_TO.findall(part):
+                    found |= {posixpath.normpath(posixpath.join(folder, path)) for folder in (cwd, start)}
     return found

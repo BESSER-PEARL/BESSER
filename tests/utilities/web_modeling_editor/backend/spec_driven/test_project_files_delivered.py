@@ -12,7 +12,7 @@ import pytest
 
 from besser.spec_driven_agent.agent.prompt_builder import build_inventory
 from besser.spec_driven_agent.state import agent_trace
-from besser.spec_driven_agent.state.project_files import record_project_files, shell_written_paths
+from besser.spec_driven_agent.state.project_files import record_project_files
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import github_sync
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import runner as runner_module
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import SmartGenerationRunner
@@ -204,10 +204,10 @@ def test_a_failed_run_kept_for_a_resume_keeps_the_source(tmp_path):
 
 @pytest.mark.parametrize("command, working_dir", [
     ("mkdir -p internal/build && cat > internal/build/version.go <<'EOF'\npackage build\nEOF", ""),
-    ("cd internal && mkdir -p build && echo 'package build' | tee build/version.go", ""),
-    ("mkdir -p build && echo 'package build' >> \"build/version.go\"", "internal"),
+    ("cd internal && mkdir -p build && cat <<EOF | tee build/version.go\npackage build\nEOF", ""),
+    ("mkdir -p build\ncat <<-'EOF' >> \"build/version.go\"\npackage build\nEOF\ngo vet ./... || true", "internal"),
 ])
-def test_source_a_command_redirects_to_a_file_is_the_agents_own(command, working_dir, tmp_path):
+def test_source_a_command_writes_from_a_heredoc_is_the_agents_own(command, working_dir, tmp_path):
     (tmp_path / "internal").mkdir()
     subprocess.run(command, shell=True, check=True, cwd=tmp_path / working_dir, capture_output=True)
     orchestrator = _build_orchestrator(tmp_path)
@@ -217,8 +217,37 @@ def test_source_a_command_redirects_to_a_file_is_the_agents_own(command, working
     assert "internal/build/loans" not in orchestrator._workspace_file_list()
 
 
-def test_a_build_command_writes_no_source():
-    assert shell_written_paths("go build -o build/loans ./... 2>build/err.txt && node dist/index.js") == set()
+@pytest.mark.parametrize("command", [
+    "npx esbuild src/a.ts --bundle > dist/bundle.js",
+    "npx sass src/a.scss > dist/bundle.js && npm run build | tee dist/bundle.js",
+    "node build.mjs <<EOF > dist/bundle.js\nlet a\nEOF",
+    "cat <<EOF | npx esbuild > dist/bundle.js\nlet a\nEOF",
+    # The text itself may name the command.
+    "cat > README.md <<'EOF'\nRun:\n> dist/bundle.js\nnpx esbuild src/a.ts > dist/bundle.js\nEOF",
+])
+def test_what_a_build_command_prints_stays_out_of_every_delivery(command, tmp_path):
+    result = tmp_path / "besser_llm_example"
+    result.mkdir()
+    orchestrator = _build_orchestrator(result)
+    _write(orchestrator, {"src/a.ts": "let a = 1\n", "README.md": "# Demo\n"})
+    for name in ("bundle.js", "chunk.js"):
+        put(result, f"dist/{name}", "let a=1;\n")
+    orchestrator._record_project_files("run_command", {"command": command})
+
+    assert "dist/bundle.js" not in build_inventory(str(result), None, "none")
+    names, _done, entry = _package(result, orchestrator)
+    assert names == ["README.md", "src/a.ts"] == _pushed(result, tmp_path)
+    seeded = tmp_path / "edit"
+    runner_module._seed_workspace_from_base(str(result), str(seeded))
+    assert _files(seeded) == ["README.md", "src/a.ts"]
+
+
+def test_a_script_kept_in_a_build_folder_does_not_bring_the_bundles_beside_it(tmp_path):
+    orchestrator = _build_orchestrator(tmp_path)
+    _write(orchestrator, {"build/bundle.js": "require('esbuild')\n"})
+    for number in range(3):
+        put(tmp_path, f"build/chunk-{number}.js", "let a=1;\n")
+    assert orchestrator._workspace_file_list() == ["build/bundle.js"]
 
 
 def test_a_damaged_record_is_no_record(tmp_path):

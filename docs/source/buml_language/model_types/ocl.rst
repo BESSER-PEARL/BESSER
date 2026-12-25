@@ -74,6 +74,10 @@ The header of a method may hold several ``pre`` and ``post`` in the same way.
 The optional **description** field next to the textbox accepts a plain-language
 explanation; the validator surfaces that text as the violation reason instead
 of the raw OCL when the constraint fails.
+Generated applications answer with it too (:ref:`rule messages <pydantic-rule-messages>`).
+
+Not every application checks every rule. Validating a class diagram names the rules that a FastAPI backend, a web
+application or a Django project leaves out: a rule that none of them checks is a warning.
 
 Navigation uses the names of attributes and association ends exactly as they
 appear in the diagram, and names are case-sensitive. An association end drawn

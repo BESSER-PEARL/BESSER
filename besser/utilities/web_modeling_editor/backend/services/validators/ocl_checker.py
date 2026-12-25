@@ -18,6 +18,7 @@ from besser.BUML.notations.ocl.BOCLLexer import BOCLLexer
 from besser.BUML.notations.ocl.BOCLParser import BOCLParser
 from besser.BUML.notations.ocl.error_handling import BOCLErrorListener, BOCLSyntaxError
 from besser.BUML.notations.ocl.pretty_printer import pretty_print
+from besser.generators.rule_coverage import CHECKING_GENERATORS, unchecked_rules
 
 logger = logging.getLogger(__name__)
 
@@ -343,7 +344,30 @@ def _check_value_ranges(object_model) -> Tuple[list, list]:
     return valid, invalid
 
 
-def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = True):
+def rules_left_out(domain_model, generator: Optional[str] = None) -> dict[str, tuple[bool, str]]:
+    """The invariants a generated application does not check: rule name -> whether that leaves the rule without any
+    check, and what to say.
+
+    ``generator`` is the one about to run; without it, every generator whose applications check rules counts.
+    """
+    if not domain_model.constraints or generator is not None and generator not in CHECKING_GENERATORS:
+        return {}
+    try:
+        found = {name: unchecked_rules(domain_model, name)
+                 for name in ([generator] if generator else CHECKING_GENERATORS)}
+    except Exception:  # a model a generator cannot take is still checked: its rules are read without this answer
+        logger.exception("Could not tell which OCL rules the generated applications check")
+        return {}
+    left_out = {}
+    for rule in sorted(set().union(*found.values())):
+        where = [name for name, reasons in found.items() if rule in reasons]
+        applications = " or ".join(CHECKING_GENERATORS[name] for name in where)
+        left_out[rule] = (len(where) == len(found), f"not checked by {applications}: {found[where[0]][rule]}")
+    return left_out
+
+
+def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = True,
+                         left_out: Optional[dict[str, tuple[bool, str]]] = None):
     """
     Check all OCL constraints in the domain model — class invariants plus
     method preconditions and postconditions — and the value ranges of its
@@ -360,6 +384,10 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
     that are syntactically valid but could not be evaluated against
     ``object_model`` (see :func:`_evaluation_limitation`); they also appear
     in ``valid_constraints``, since no violation was found.
+
+    ``left_out`` (see :func:`rules_left_out`) says which invariants generated
+    applications do not check: one that none of them checks is a warning
+    instead of a valid constraint, any other entry says who leaves it out.
     """
     try:
         constraints = list(_collect_all_constraints(domain_model))
@@ -412,8 +440,14 @@ def check_ocl_constraint(domain_model, object_model = None, evaluate: bool = Tru
                     # feed it directly to the BOCL parser.
                     try:
                         _parse_only(source)
+                        nowhere, note = (left_out or {}).get(constraint.name if kind == "invariant" else None, (False, ""))
+                        if nowhere:
+                            warnings.append(about(f"OCL {label} is {note}"))
+                            continue
+                        if note:
+                            note = f" - {note[0].upper()}{note[1:]}"
                         valid_constraints.append(about(
-                            f"✅ {label} '{expression}'{not_evaluated_note}{explanation_suffix}"
+                            f"✅ {label} '{expression}'{not_evaluated_note}{note}{explanation_suffix}"
                         ))
                     except BOCLSyntaxError as syntax_err:
                         invalid_constraints.append(about(

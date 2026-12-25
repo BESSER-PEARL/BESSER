@@ -79,8 +79,8 @@ def test_an_empty_nullable_value_is_sent_as_null(build_app):
         "if (col.nullable && col.type !== 'list' && col.type !== 'bool' && col.type !== 'boolean' "
         "&& (value === undefined || value === null || value === '')) { "
         "// An optional field left empty has no value: null, not \"\" or 0 processedValues[col.field] = null;")
-    # Before the coercions that turned it into "" (text, dates) or 0 (numbers).
-    assert sends_null < submit.index("processedValues[col.field] = isNaN(intValue) ? 0 : intValue;")
+    # Before the value is sent as text or as a number.
+    assert sends_null < submit.index("processedValues[col.field] = toValue(col.type, typed);")
     assert sends_null < submit.index("processedValues[col.field] = value;")
 
 

@@ -172,11 +172,13 @@ REQUESTS = """
 def test_a_request_that_breaks_a_rule_is_refused_and_told_which(tmp_path):
     rules = [("Order", "self.status = 'OPEN' and self.placed > '2026-01-01'", "", ""),
              ("Order", "self.lines->forAll(l | l.qty > 0)", "", "")]
-    answers = _run(_model(rules), tmp_path, REQUESTS)
+    model = _model(rules)
+    next(rule for rule in model.constraints if rule.name == "r1").description = "Every line needs a quantity"
+    answers = _run(model, tmp_path, REQUESTS)
     assert answers["line"] == 200
     assert (answers["closed"][0], answers["early"][0], answers["empty line"][0]) == (422, 422, 422)
     assert "breaks the rule r0: context Order inv r0: self.status = 'OPEN'" in str(answers["closed"][1])
-    assert "breaks the rule r1" in str(answers["empty line"][1])
+    assert "breaks the rule r1: Every line needs a quantity" in str(answers["empty line"][1])
 
 
 def test_the_helpers_are_written_only_for_the_rules_that_need_them(tmp_path):

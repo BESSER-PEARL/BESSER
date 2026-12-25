@@ -36,6 +36,10 @@ def _warnings(model, start):
     return [warning for warning in result["warnings"] if warning.startswith(start)]
 
 
+def _errors(model, start):
+    return [error for error in model.validate(raise_exception=False)["errors"] if error.startswith(start)]
+
+
 def test_the_model_has_no_finding_before_the_edit():
     assert _model().validate(raise_exception=False) == {"success": True, "errors": [], "warnings": []}
 
@@ -44,7 +48,7 @@ def test_an_association_that_was_never_added_to_the_model():
     model = _model()
     BinaryAssociation(name="labels", ends={
         _end("tags", model.get_class_by_name("Tag")), _end("tagged", model.get_class_by_name("Product"))})
-    found = _warnings(model, "Association outside the model")
+    found = _errors(model, "Association outside the model")
     assert len(found) == 1
     assert "association 'labels' links 'Product' and 'Tag' but is not in the domain model 'Shop'" in found[0]
     assert "Add it with add_association()" in found[0]
@@ -53,7 +57,7 @@ def test_an_association_that_was_never_added_to_the_model():
 def test_a_generalization_that_was_never_added_to_the_model():
     model = _model()
     Generalization(general=model.get_class_by_name("Product"), specific=model.get_class_by_name("Tag"))
-    found = _warnings(model, "Generalization outside the model")
+    found = _errors(model, "Generalization outside the model")
     assert len(found) == 1 and "'Tag' specializes 'Product'" in found[0]
     assert found[0].endswith("Add it with add_generalization(), and 'Product' with add_type() if the model "
                              "does not hold it.")
@@ -62,7 +66,7 @@ def test_a_generalization_that_was_never_added_to_the_model():
 def test_an_association_class_whose_association_was_removed():
     model = _model()
     model.remove_association(next(iter(model.associations)))
-    found = _warnings(model, "Association class without its association")
+    found = _errors(model, "Association class without its association")
     assert len(found) == 1 and "'Line' is built on association 'bought'" in found[0]
     assert found[0].endswith("Add the association back with add_association(), or remove 'Line'.")
 
@@ -72,7 +76,7 @@ def test_one_class_copied_into_the_model_keeps_links_the_model_does_not_hold():
     twin = copy.deepcopy(model.get_class_by_name("Order"))
     twin.name = "OrderCopy"
     model.add_type(twin)
-    found = _warnings(model, "Association outside the model")
+    found = _errors(model, "Association outside the model")
     assert len(found) == 1 and "association 'bought' links 'OrderCopy'" in found[0]
 
 
@@ -105,10 +109,19 @@ def test_a_removed_association_that_a_later_edit_puts_back_on_its_classes():
         _end("tags", model.get_class_by_name("Tag")), _end("orders", model.get_class_by_name("Order"))})
     model.add_association(tagged)
     model.remove_association(tagged)
-    assert _warnings(model, "Association outside the model") == []
+    assert _errors(model, "Association outside the model") == []
     next(end for end in tagged.ends if end.name == "orders").type = model.get_class_by_name("Product")
-    found = _warnings(model, "Association outside the model")
+    found = _errors(model, "Association outside the model")
     assert len(found) == 1 and "association 'tagged' links 'Product' and 'Tag'" in found[0]
+
+
+def test_the_links_of_a_hidden_class_are_not_outside_the_model():
+    model = _model()
+    hidden, product = Class(name="..."), model.get_class_by_name("Product")
+    model.add_type(hidden)
+    model.add_association(BinaryAssociation(name="more", ends={_end("rest", hidden), _end("shown", product)}))
+    model.add_generalization(Generalization(general=hidden, specific=product))
+    assert model.validate(raise_exception=False)["errors"] == []
 
 
 def test_a_method_typed_by_a_hidden_class_is_not_reported():

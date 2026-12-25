@@ -76,7 +76,7 @@ def test_an_association_end_and_a_method_meet_in_both_directions():
     [warning] = _clashes(model)
     assert "class 'OnlineOrder' has an attribute or association end 'items'" in warning
 
-    base, special = Class("Base"), Class("Special", methods={Method("items")})
+    item, base, special = Class("Item"), Class("Base"), Class("Special", methods={Method("items")})
     contains = BinaryAssociation("Contains", ends={Property("items", item), Property("base", base)})
     model = _model([item, base, special], {special: [base]})
     model.associations = {contains}

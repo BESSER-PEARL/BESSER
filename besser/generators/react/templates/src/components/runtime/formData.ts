@@ -38,7 +38,8 @@ const toNumber = (text: string, whole: boolean): number | string => {
   return Number.isFinite(number) && (!whole || Number.isInteger(number)) ? number : typed;
 };
 
-const toValue = (type: string | undefined, raw: string | undefined): any => {
+/** What a control holds, as the attribute's type: a text that is no such value is sent as typed, for the server to name. */
+export const toValue = (type: string | undefined, raw: string | undefined): any => {
   const text = raw ?? "";
   switch ((type || "str").toLowerCase()) {
     case "int":

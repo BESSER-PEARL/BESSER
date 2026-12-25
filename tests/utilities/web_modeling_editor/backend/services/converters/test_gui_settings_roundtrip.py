@@ -352,6 +352,7 @@ def test_a_text_or_address_changed_in_the_file_is_imported(component, old, new, 
     {"type": "gui-input-text", "attributes": {"data-gui-type": "Text", "data-label": "", "data-field-name": "title"}},
     {"type": "bar-chart", "attributes": {"chart-title": "", "data-source": "cls-Book"}},
     {"type": "metric-card", "attributes": {"metric-title": "", "data-source": "cls-Book"}},
+    {"type": "map", "attributes": {"map-title": ""}},
     {"type": "gui-input-slider", "attributes": {"data-gui-type": "Slider", "data-min": "0.50", "data-max": "1e3"}},
 ])
 def test_a_setting_nobody_changed_stays_as_it_is_stored(component):

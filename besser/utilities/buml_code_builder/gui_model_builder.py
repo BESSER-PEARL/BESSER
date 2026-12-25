@@ -831,7 +831,7 @@ def _write_line_chart(f, var_name, chart, created_vars=None):
     params = [f'name="{_escape_string(chart.name)}"']
     if series_vars:
         params.append(f'series=[{", ".join(series_vars)}]')
-    if hasattr(chart, 'title') and chart.title:
+    if chart.title is not None:
         params.append(f'title="{_escape_string(chart.title)}"')
     if hasattr(chart, 'primary_color') and chart.primary_color:
         params.append(f'primary_color="{_escape_string(chart.primary_color)}"')
@@ -870,7 +870,7 @@ def _write_bar_chart(f, var_name, chart, created_vars=None):
     params = [f'name="{_escape_string(chart.name)}"']
     if series_vars:
         params.append(f'series=[{", ".join(series_vars)}]')
-    if hasattr(chart, 'title') and chart.title:
+    if chart.title is not None:
         params.append(f'title="{_escape_string(chart.title)}"')
     if hasattr(chart, 'primary_color') and chart.primary_color:
         params.append(f'primary_color="{_escape_string(chart.primary_color)}"')
@@ -909,7 +909,7 @@ def _write_pie_chart(f, var_name, chart, created_vars=None):
     params = [f'name="{_escape_string(chart.name)}"']
     if series_vars:
         params.append(f'series=[{", ".join(series_vars)}]')
-    if hasattr(chart, 'title') and chart.title:
+    if chart.title is not None:
         params.append(f'title="{_escape_string(chart.title)}"')
     if hasattr(chart, 'primary_color') and chart.primary_color:
         params.append(f'primary_color="{_escape_string(chart.primary_color)}"')
@@ -946,7 +946,7 @@ def _write_radar_chart(f, var_name, chart, created_vars=None):
     params = [f'name="{_escape_string(chart.name)}"']
     if series_vars:
         params.append(f'series=[{", ".join(series_vars)}]')
-    if hasattr(chart, 'title') and chart.title:
+    if chart.title is not None:
         params.append(f'title="{_escape_string(chart.title)}"')
     if hasattr(chart, 'primary_color') and chart.primary_color:
         params.append(f'primary_color="{_escape_string(chart.primary_color)}"')
@@ -981,7 +981,7 @@ def _write_radial_bar_chart(f, var_name, chart, created_vars=None):
     params = [f'name="{_escape_string(chart.name)}"']
     if series_vars:
         params.append(f'series=[{", ".join(series_vars)}]')
-    if hasattr(chart, 'title') and chart.title:
+    if chart.title is not None:
         params.append(f'title="{_escape_string(chart.title)}"')
     if hasattr(chart, 'primary_color') and chart.primary_color:
         params.append(f'primary_color="{_escape_string(chart.primary_color)}"')
@@ -1206,7 +1206,7 @@ def _write_map_layer(f, layer_var, layer_comp, created_vars):
 def _write_map(f, var_name, map_comp, created_vars):
     """Write code for a Map component and its layers."""
     params = [f'name="{_escape_string(map_comp.name)}"']
-    if hasattr(map_comp, "title") and map_comp.title:
+    if map_comp.title is not None:
         params.append(f'title="{_escape_string(map_comp.title)}"')
     if hasattr(map_comp, "center_latitude") and map_comp.center_latitude is not None:
         params.append(f"center_latitude={map_comp.center_latitude}")
@@ -1249,7 +1249,7 @@ def _write_agent_component(f, var_name, agent):
 def _write_metric_card(f, var_name, card):
     """Write code for a MetricCard component."""
     params = [f'name="{_escape_string(card.name)}"']
-    if hasattr(card, 'metric_title') and card.metric_title:
+    if card.metric_title is not None:
         params.append(f'metric_title="{_escape_string(card.metric_title)}"')
     if hasattr(card, 'format') and card.format:
         params.append(f'format="{_escape_string(card.format)}"')

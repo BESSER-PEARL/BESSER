@@ -13,10 +13,15 @@ const sentence = (text: string): string => {
   return `${trimmed.charAt(0).toUpperCase()}${trimmed.slice(1)}${/[.!?]$/.test(trimmed) ? "" : "."}`;
 };
 
+// The editor calls a rule without a name <Class>_inv_<n>_<m>
+const notAllowed = (rule?: string): string =>
+  (rule && !/_inv_\d+_\d+$/.test(rule) ? `this is not allowed: "${humanize(rule)}"` : "this is not allowed");
+
 // What the server answers in the words of the model, with ids, rules and column names, in those of the app
 const SENTENCES: [RegExp, (...parts: string[]) => string][] = [
   [/^Several (\w+) records have the /, (cls) => `Several records have this address. Open the ${name(cls)} from its list again.`],
-  [/^(\w+) .* breaks the rule (\w+): /, (_, rule) => `This is not allowed: "${humanize(rule)}".`],
+  // The backend gives the description of the rule, or the rule itself when it has none
+  [/^\w+ .* breaks the rule (\w+): (.*)/, (rule, why) => (/^context /i.test(why) ? notAllowed(rule) : why)],
   [/^Cannot delete (?:this )?(\w+).*?: (?:.*, and )?(\w+) \S+ requires at least (\d+) (\w+)$/,
     (cls, other, min, end) => `This ${name(cls)} cannot be deleted: ${needs(cls === other ? `another ${name(cls)}` : a(other), min, end)}.`],
   [/^(\w+) \S+ requires at least (\d+) (\w+)$/, (cls, min, end) => needs(a(cls), min, end)],
@@ -45,16 +50,17 @@ const readable = (detail: string, status: number): string => {
 };
 
 const COMPARISONS: Record<string, string> = {
-  ">": "more than", ">=": "at least", "<": "less than", "<=": "at most", "==": "", "!=": "something other than",
+  ">": "more than ", ">=": "at least ", "<": "less than ", "<=": "at most ", "==": "", "!=": "something other than ",
 };
 
-/** A rule of the model that the value breaks, as the generated validators word it: "pages must be >= 10". */
+/** A rule of the model that the value breaks, as the generated validators word it: its description, "pages must be >= 10",
+    or its name before the rule itself. */
 const brokenRule = (msg: string): string => {
   const text = msg.replace(/^Value error, /, "");
-  const named = /^Constraint '(\w+)' violated: /.exec(text);
-  if (named) return `this is not allowed: "${humanize(named[1])}"`;
-  const compared = /^\w+ must be ([<>=!]=?) (\S+)$/.exec(text);
-  return compared ? `must be ${COMPARISONS[compared[1]]} ${compared[2]}`.replace("  ", " ") : text;
+  const broken = /^Constraint(?: '([^']+)')? violated: /.exec(text);
+  if (broken) return notAllowed(broken[1]);
+  const compared = anyScript(/^\w+ (must be (?:[<>=!]=? |yes$|no$).*)$/).exec(text);
+  return compared ? compared[1].replace(/([<>=!]=?) (?=['\d-])/g, (_, sign) => COMPARISONS[sign]) : text;
 };
 
 /** What is wrong with one field, from an item of FastAPI's answer to invalid input (422). */

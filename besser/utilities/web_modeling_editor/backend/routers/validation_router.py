@@ -51,6 +51,7 @@ from besser.utilities.web_modeling_editor.backend.services.validators.ocl_checke
     OCL_CHECK_FAILED_MESSAGE,
     check_ocl_constraint,
     contract_warnings,
+    rules_left_out,
 )
 from besser.utilities.web_modeling_editor.backend.services.validators.alloy.semantic_consistency import (
     check_semantic_consistency,
@@ -358,7 +359,8 @@ async def _validation_result(input_data: DiagramInput, kg_slots, settings) -> di
                 if not evaluate and diagram_type == "ObjectDiagram" and buml_model.constraints:
                     validation_warnings.append(OCL_SYNTAX_ONLY_WARNING)
             else:
-                ocl_results = check_ocl_constraint(buml_model)
+                ocl_results = check_ocl_constraint(
+                    buml_model, left_out=rules_left_out(buml_model, input_data.generator))
             if ocl_results.get("message") == OCL_CHECK_FAILED_MESSAGE:
                 failure = "internal_error"
 

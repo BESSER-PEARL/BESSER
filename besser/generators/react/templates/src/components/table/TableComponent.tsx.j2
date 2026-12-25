@@ -67,9 +67,9 @@ interface TableColumn {
   fixed?: boolean;
   // The backend accepts null for it (an optional attribute)
   nullable?: boolean;
-  // The page that lists the records of a link's class, and what that page is called
+  // Another page where records of a link's class are added, and the class of these records: it can be a subclass
   listPath?: string;
-  listName?: string;
+  listEntity?: string;
   // The attribute's value range (an int or float attribute); either bound can be missing
   minValue?: number;
   maxValue?: number;
@@ -376,7 +376,7 @@ export const TableComponent: React.FC<Props> = ({
           fixed: Boolean((col as any).fixed),
           nullable: Boolean((col as any).nullable),
           listPath: (col as any).listPath,
-          listName: (col as any).listName,
+          listEntity: (col as any).listEntity,
           minValue: toBound((col as any).minValue ?? (col as any).min_value),
           maxValue: toBound((col as any).maxValue ?? (col as any).max_value),
         };
@@ -1928,7 +1928,7 @@ export const TableComponent: React.FC<Props> = ({
                       onClick={(event) => { event.preventDefault(); navigate(col.listPath!); }}
                       style={{ color: "var(--bsr-accent, var(--ds-primary, #2563eb))" }}
                     >
-                      {col.listName || humanize(col.entity!)}
+                      {humanize(col.listEntity || col.entity!).toLowerCase()}
                     </a>
                   ) : humanize(col.entity!).toLowerCase()}
                 </React.Fragment>

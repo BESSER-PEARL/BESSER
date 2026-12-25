@@ -9,7 +9,7 @@ Deployment Model
 
 First, define your deployment model using the provided :doc:`grammar <../buml_language/model_building/deployment_grammar>`:
 
-.. code-block:: python
+.. code-block:: text
 
     Deployment model{
         applications {
@@ -125,7 +125,7 @@ Then, use the Terraform Generator to create the Terraform configuration files:
 
     from besser.generators.terraform import TerraformGenerator
 
-    terraform_generator = TerraformGenerator(deployment_model=deployment_model)
+    terraform_generator = TerraformGenerator(deployment_model=deployment_model, output_dir="output")
     terraform_generator.generate()
 
 This will create the necessary Terraform files in directories named ``<provider_name>_<cluster_name>/``.

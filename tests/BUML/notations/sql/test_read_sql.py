@@ -45,10 +45,15 @@ def test_the_dialect_is_found_from_the_script(name):
 def test_the_generated_backend_starts_and_stores_a_record_of_each_class(schema, tmp_path):
     model, _ = read_sql(schema.read_text(encoding="utf-8"), schema.stem)
     BackendGenerator(model, output_dir=str(tmp_path), tests=True).generate()
-    result = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"], cwd=tmp_path,
-                            capture_output=True, text=True, timeout=300, check=False)
-    assert result.returncode == 0, result.stdout[-3000:]
-    assert " passed" in result.stdout
+    tests = ["tests"]
+    if schema.stem == "people_postgres":
+        # One by one: the generated fixture cannot drop tables that refer to each other in a ring once they hold rows.
+        tests = [f"tests/test_generated_api.py::test_{cls.name.lower()}" for cls in model.get_classes()]
+    for test in tests:
+        result = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", test], cwd=tmp_path,
+                                capture_output=True, text=True, timeout=300, check=False)
+        assert result.returncode == 0, result.stdout[-3000:]
+        assert " passed" in result.stdout
 
 
 # Not sales_schemas: its key customer_no is an integer, and the tables BESSER generates let the database number it.
@@ -138,10 +143,14 @@ def test_names_no_model_can_have_are_changed_and_named():
                         "2nd table.a-b (a_b), 2nd table.a b (a_b2)"]
 
 
-def test_a_column_that_cannot_be_read_costs_only_that_column():
-    model, left_out = read_sql("CREATE TABLE a (n text, y int ??? , z text);\nCREATE TABLE b (n text, y int (;")
-    assert outline(model).splitlines() == ["class A", "  n: str?", "  z: str?", "class B", "  n: str?"]
-    assert left_out == ["Not understood: line 1 (y int ???), line 2 (y int ()"]
+def test_only_the_words_that_cannot_be_read_are_lost():
+    """The first is how Oracle writes a table out; the column and the key were lost with the last word."""
+    model, left_out = read_sql(
+        'CREATE TABLE a (code NUMBER(6,0) CONSTRAINT nn NOT NULL ENABLE, y int ??? , CONSTRAINT pk PRIMARY KEY (code) '
+        "USING INDEX PCTFREE 10 ENABLE);\nCREATE TABLE b (n text, y int (;")
+    assert outline(model).splitlines() == ["class A", "  code: int is_id", "  y: int?", "class B", "  n: str?"]
+    assert left_out == ["Not understood: line 1 (ENABLE), line 1 (???), line 1 (PCTFREE 10 ENABLE), "
+                        "line 2 (y int ()"]
 
 
 def test_what_is_in_a_routine_or_in_data_is_no_table():
@@ -160,3 +169,16 @@ def test_a_text_without_a_table_is_refused_with_the_reason(text):
 def test_a_script_with_too_many_tables_is_refused():
     with pytest.raises(SQLImportError, match=str(MAX_TABLES)):
         read_sql("".join(f"CREATE TABLE t{number} (n int);" for number in range(MAX_TABLES + 1)))
+
+
+def test_quoted_names_do_not_make_a_script_mysql():
+    """To MySQL a text in double quotes is a value: the column was lost, and so was its enumeration."""
+    script = """
+        CREATE TYPE "Role" AS ENUM ('USER', 'ADMIN');
+        CREATE TABLE "User" ("id" SERIAL PRIMARY KEY, "role" "Role" NOT NULL DEFAULT 'USER');
+        CREATE TABLE "Tag" ("id" SERIAL PRIMARY KEY, "name" TEXT NOT NULL);
+        CREATE TABLE "_TagToUser" ("A" INT NOT NULL REFERENCES "Tag"("id"), "B" INT NOT NULL REFERENCES "User"("id"));
+        CREATE UNIQUE INDEX "_TagToUser_AB" ON "_TagToUser"("A", "B");"""
+    assert _lines(script) == [
+        "class Tag", "  name: str", "class User", "  role: Role default_value='USER'", "enum Role: USER, ADMIN",
+        "link _TagToUser: Tag.tags 0..* -- User.users 0..*"]

@@ -449,7 +449,8 @@ def _plural(role: str) -> str:
 def _end_name(table: Table, key: ForeignKey, target: Table) -> str:
     """What a foreign key calls the object it points to: ``owner_id`` and ``ownerId`` -> ``owner``.
 
-    A key over several columns, or one that only repeats the target's key, says nothing: then the target's name."""
+    A key over several columns, a single letter, or a name that only repeats the target's key says nothing: then the
+    target's name."""
     if len(key.columns) != 1:
         return _role(target.name)
     name = table.columns[key.columns[0]].name
@@ -459,7 +460,7 @@ def _end_name(table: Table, key: ForeignKey, target: Table) -> str:
         starts_a_word = not head[-1:].isalnum() or tail[0].isupper() and not head.isupper()
         if suffix and key_of(tail) == suffix and head.strip("_ -") and starts_a_word:
             return _role(head.strip("_ -"))
-    return _role(target.name if key_of(name) == target_key else name)
+    return _role(target.name if key_of(name) == target_key or len(name) == 1 else name)
 
 
 # -- types and values --------------------------------------------------------------------------------------------

@@ -24,6 +24,9 @@ from besser.BUML.notations.left_out import LeftOut
 _DIALECTS = {"postgres": "PostgreSQL", "mysql": "MySQL", "sqlite": "SQLite", "tsql": "SQL Server", "oracle": "Oracle"}
 #: The statements the dialects are compared on; reading a large dump five times takes long.
 _COMPARED_STATEMENTS = 60
+#: How many words are taken off the end of a part that cannot be read, to read what is before them.
+_MAX_TRIES = 40
+_BRACKETS = {TokenType.R_PAREN: 1, TokenType.L_PAREN: -1}
 #: Far more tables than a diagram can show.
 MAX_TABLES = 500
 
@@ -174,6 +177,14 @@ class _Statement:
         words = self.words(6)
         return words[0] in ("CREATE", "ALTER") and "TABLE" in words
 
+    @property
+    def declared_type(self) -> str | None:
+        """The type a ``CREATE TYPE ... AS`` or ``CREATE DOMAIN ... AS`` declares."""
+        words = self.words(8)
+        if words[:1] == ["CREATE"] and words[1:2] in (["TYPE"], ["DOMAIN"]) and "AS" in words:
+            return key_of(self.tokens[words.index("AS") - 1].text)
+        return None
+
     def part(self, start: int, end: int) -> str:
         """The text of the tokens ``start`` to ``end``, the last one included."""
         offset = self.tokens[0].start
@@ -219,9 +230,10 @@ def _parse(sql: str, dialect: str) -> exp.Expression | None:
 
 
 def _misfit(statements: list[_Statement], dialect: str) -> float:
-    """How badly ``dialect`` reads the tables of a script: the statements it does not read, and the types and
-    column words it does not know."""
+    """How badly ``dialect`` reads the tables of a script: the statements it does not read, the columns it sees no
+    name in, and the types neither it nor the script knows."""
     about_tables = [statement for statement in statements if statement.is_about_a_table]
+    declared = {statement.declared_type for statement in statements}
     unread = unknown = 0
     for statement in about_tables[:_COMPARED_STATEMENTS]:
         tree = statement.parse()
@@ -230,7 +242,9 @@ def _misfit(statements: list[_Statement], dialect: str) -> float:
         elif isinstance(tree, exp.Create) and isinstance(tree.this, exp.Schema):
             columns = [item for item in tree.this.expressions if isinstance(item, exp.ColumnDef)]
             unknown += len(tree.this.expressions) == 0
+            unknown += sum(not column.name for column in columns)
             unknown += sum(isinstance(column.kind, exp.DataType) and column.kind.this == exp.DataType.Type.USERDEFINED
+                           and key_of(column.kind.sql().replace('"', "").split(".")[-1]) not in declared
                            for column in columns)
     # A script without a table fits no dialect better than another.
     return unread * 10 + unknown if about_tables else 0
@@ -285,8 +299,25 @@ class _Reader:
         if kind:
             self.left_out.add(f"The database's {_KINDS_NAMED[kind]} were left out", f"line {self.statement.line}")
 
+    def _readable(self, before: str, start: int, end: int, after: str, kind: type[exp.Expression]) -> int:
+        """Where the longest beginning of the tokens ``start`` to ``end`` ends that is a ``kind`` between ``before``
+        and ``after``; -1 when there is none. A column then loses the words after it that cannot be read, not itself."""
+        tokens, tries, depth = self.statement.tokens, 0, 0
+        for last in range(end, min(start, end - 1), -1):  # a name alone is a column only when nothing follows it
+            is_inside, depth = depth != 0, depth + _BRACKETS.get(tokens[last].token_type, 0)
+            if is_inside or tries == _MAX_TRIES:
+                continue
+            tries += 1
+            if isinstance(_parse(f"{before}{self.statement.part(start, last)}{after}", self.statement.dialect), kind):
+                if last < end:
+                    self._unread(self.statement.part(last + 1, end), tokens[last + 1].line)
+                return last
+        self._unread(self.statement.part(start, end), tokens[start].line)
+        return -1
+
     def _create_without_unread_parts(self) -> None:
-        """Read a CREATE TABLE without the columns, constraints and storage options that cannot be read."""
+        """Read a CREATE TABLE without the parts of its columns and constraints, and the storage options, that cannot
+        be read."""
         tokens, parts = self.statement.tokens, self.statement.part
         depth = opening = first = 0
         items: list[tuple[int, int]] = []
@@ -309,10 +340,8 @@ class _Reader:
         head = parts(0, opening - 1) if opening else ""
         read = []
         for start, end in items:
-            if isinstance(_parse(f"{head} ({parts(start, end)})", self.statement.dialect), exp.Create):
-                read.append(parts(start, end))
-            else:
-                self._unread(parts(start, end), tokens[start].line)
+            if (last := self._readable(f"{head} (", start, end, ")", exp.Create)) >= start:
+                read.append(parts(start, last))
         tree = _parse(f"{head} ({', '.join(read)})", self.statement.dialect) if read else None
         if isinstance(tree, exp.Create):
             self._create(tree)
@@ -343,12 +372,10 @@ class _Reader:
             if column is not None and value is not None:
                 column.default = value.expressions[0]
                 return
-        tree = _parse(f"{part(0, end - 1)} {part(add, last)}", self.statement.dialect) if add > end else None
-        if isinstance(tree, exp.Alter):
-            for action in tree.args.get("actions") or []:
+        head = f"{part(0, end - 1)} "
+        if (last := self._readable(head, add, last, "", exp.Alter)) >= add:
+            for action in _parse(head + part(add, last), self.statement.dialect).args.get("actions") or []:
                 self._alter(table, action)
-        else:
-            self._unread(self.statement.text, self.statement.line)
 
     # -- statements --------------------------------------------------------------------------------------------
 
@@ -374,8 +401,8 @@ class _Reader:
         properties = properties.expressions if properties else []
         name = tree.this.this if isinstance(tree.this, exp.Schema) else tree.this
         if any(isinstance(p, (exp.TemporaryProperty, exp.PartitionedOfProperty)) for p in properties) \
-                or name.name.startswith("#"):
-            return  # a table of one session, or a part of another table
+                or name.name.startswith(("#", "sqlite_")):
+            return  # a table of one session, a part of another table, or one SQLite keeps for itself
         if not isinstance(tree.this, exp.Schema):
             self.left_out.add("Tables without a list of columns were left out", name.name)
             return

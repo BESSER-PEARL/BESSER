@@ -57,6 +57,7 @@ What a script becomes
 
 ``left_out`` names what the model does not hold: views, functions and triggers, types without an equivalent (they become
 text), values the database computes (``now()``), rules over several columns, and links to tables that are not in the
-script. A column or a constraint that cannot be read is left out alone, with its line. Data in the script is ignored.
+script. Of a column or a constraint, only the words that cannot be read are left out, and named with their line. Data in the
+script is ignored.
 
 A text without a table is an ``SQLImportError``, which is a ``ValueError``. So is a script with more than 500 tables.

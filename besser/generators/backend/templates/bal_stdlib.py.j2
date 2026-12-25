@@ -185,7 +185,7 @@ def other_holders(database, key, value, without):
 
     Not read from the record they are linked to: an attribute of it can have the name of the list."""
     return database.query(key.class_).filter(key == value).count() - sum(
-        isinstance(record, key.class_) and getattr(record, key.key) == value for record in without)
+        isinstance(record, key.class_) and getattr(record, key.key) == value for record in set(without))
 
 
 def left_short(database, key, records, least):

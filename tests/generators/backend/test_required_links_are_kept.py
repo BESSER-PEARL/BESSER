@@ -315,6 +315,19 @@ def test_a_player_who_is_not_the_last_one_leaves_or_moves(answers):
     assert [row["team_id"] for row in after[1]] == [2, None, 1]
 
 
+def test_a_record_named_twice_in_a_list_is_counted_once(answers):
+    """Counted twice, the library seemed to lose the book that stays, and the request was refused with 409."""
+    library, book = _class("Library"), _class("Book")
+    model = _model([library, book], [_link("shelf", ("library", library, 0, 1), ("books", book, 1, MANY))])
+    *_, taken, last, after = answers(
+        model, _add("library"), _add("book", library=1), _add("book", library=1), _add("library", books=[1, 1]),
+        _add("library", books=[2, 2]), _all("book"))
+
+    assert taken[0] == 200, taken
+    assert last == [409, "Library 1 requires at least 1 books"]
+    assert [row["library_id"] for row in after[1]] == [2, 1]
+
+
 def _guests(most_bookings=1):
     """The guests of a booking are not in its API: its number of guests has the name."""
     booking, guest = _class("Booking", "guests"), _class("Guest")

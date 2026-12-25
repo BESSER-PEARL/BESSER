@@ -277,7 +277,9 @@ class NamedElement(Element):
         if not isinstance(name, str) or name.strip() == "":
             raise ValueError("Name cannot be empty or whitespace-only.")
         if ' ' in name:
-            raise ValueError(f"'{name}' is invalid. Name cannot contain spaces.")
+            raise ValueError(
+                f"'{name}' is invalid. Name cannot contain spaces. Write for example '{'_'.join(name.split())}'."
+            )
         if '-' in name and not type(self)._NAME_ALLOWS_HYPHENS:
             raise ValueError(f"'{name}' is invalid. Hyphens are not allowed; use '_' instead.")
         if keyword.iskeyword(name):

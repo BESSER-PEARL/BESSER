@@ -713,7 +713,7 @@ def parse_table(view_comp: Dict[str, Any], class_model, domain_model) -> Table:
     """
     Parses a table component, resolving data binding, columns, and presentation options.
     """
-    attrs = view_comp.get('attributes', {})
+    attrs = view_comp.get('attributes') or {}
 
     owner = f"table {attrs.get('chart-title') or attrs.get('id')!r}"
     data_binding = _build_data_binding(attrs, class_model, domain_model, owner=owner, reads_endpoint=False)

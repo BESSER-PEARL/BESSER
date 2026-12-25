@@ -77,8 +77,9 @@ from besser.spec_driven_agent.execution.sandbox import (
 from besser.spec_driven_agent.execution.shell_session import ShellSession
 from besser.utilities.workspace_fs import (
     copytree_plain, is_link, makedirs_plain, open_plain, open_plain_write, remove_plain, walk_plain,
-    write_atomic_plain, write_atomic_plain_bytes,
+    write_atomic_plain_bytes,
 )
+from besser.utilities.three_way_merge import lf, with_endings_of
 from besser.spec_driven_agent.repair.dependency_pins import pin_requirements_file
 from besser.spec_driven_agent.agent.edit_apply import (
     LITERAL_DOTS_HINT,
@@ -970,7 +971,10 @@ _NEW_FILE_MODE = 0o644
 
 
 def _commit_source(path: str, text: str, workspace: str) -> None:
-    """Replace ``path`` with ``text`` in one rename, ``\\n`` line endings.
+    """Replace ``path`` with ``text`` in one rename.
+
+    An existing file keeps its line endings: written with others, a user's file
+    shows every line as changed after an edit of one.
 
     A reader sees the old file or the new one, never a prefix; a failure on
     the way (disk full, the worker killed) leaves the old file whole. An
@@ -985,10 +989,11 @@ def _commit_source(path: str, text: str, workspace: str) -> None:
     if info is not None and not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
         raise PermissionError(f"not a regular file: {path}")
     mode = stat.S_IMODE(info.st_mode) if info is not None and stat.S_ISREG(info.st_mode) else _NEW_FILE_MODE
-    # newline="\n": the default translates "\n" to os.linesep, which on a
-    # Windows host re-encodes the whole file as CRLF - and the React
-    # generator copies some templates verbatim out of a CRLF checkout.
-    write_atomic_plain(path, text, root=workspace, newline="\n", mode=mode)
+    content = text.encode("utf-8")
+    if info is not None and stat.S_ISREG(info.st_mode):
+        with open_plain(path, "rb", root=workspace) as handle:
+            content = with_endings_of(handle.read(), lf(content))
+    write_atomic_plain_bytes(path, content, root=workspace, mode=mode)
 
 
 def _breaks_module_import(path: str, before: str, after: str,

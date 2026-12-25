@@ -73,8 +73,9 @@ a scratch copy of the module's folder, so a refused edit never reaches the
 workspace, even for the length of the check. ``write_file``, ``modify_file``
 and ``replace_file_lines`` write a temp file and rename it over the target,
 with ``\n`` line endings on every host: a failure part-way leaves the old file
-whole, an existing file keeps its permissions, and nothing reading the
-workspace sees a half-written file. Only the
+whole, an existing file keeps its permissions and its line endings, and nothing reading the
+workspace sees a half-written file. A push to GitHub stores a text file with ``\n`` where the
+repository holds it so (``eol=crlf`` in ``.gitattributes``). Only the
 ``N| `` line numbering that ``read_file`` displays (``7| code``, or the padded
 ``   7| code`` of the post-edit echo) is stripped from edit text, and only
 when it is uniform; a single copied numbered line is refused

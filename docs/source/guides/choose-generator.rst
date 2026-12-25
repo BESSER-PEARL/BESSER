@@ -31,7 +31,7 @@ When to use which
      - Seconds.
      - Minutes.
    * - It costs
-     - Nothing. No account, no key, no connection.
+     - Nothing, and no account or key, except for two features under `What it costs`_.
      - Calls to a language model: see `What it costs`_.
    * - After a model change
      - Generate again; :doc:`your edits can be kept <../generators/regenerating>`.
@@ -85,4 +85,4 @@ With your own key, your provider charges you, and a run stops at the budget you 
 5 USD in the web editor and from Python, and 2 USD with ``besser spec-driven run``.
 
 **The generated part costs nothing.** The generator writes the code that follows from the model, for free, and the
-agent starts from that code and writes the rest. For code that no generator writes, there is nothing to save.
+agent starts from that code and writes the rest.

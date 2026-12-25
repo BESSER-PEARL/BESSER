@@ -911,7 +911,7 @@ name one of each).
        operations take the class as any other. Removing the class, its
        association or a class at one of its ends removes both. The backend
        answers 409 to a second object for a pair, and addresses one by both
-       ids (:ref:`backend-association-classes`). Two ends of the same class are
+       ids (:doc:`/generators/rest_api`). Two ends of the same class are
        refused, as the backend cannot serve them: the message gives the class
        and the two associations to add instead.
    * - ``add-method CLASS 'name(param:type, ...) -> type' [--code CODE]``

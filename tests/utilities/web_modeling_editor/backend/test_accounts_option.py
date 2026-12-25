@@ -9,6 +9,7 @@ import zipfile
 
 import pytest
 
+from tests.utilities.web_modeling_editor.backend.test_github_round_trip import SESSION, github  # noqa: F401 (fixture)
 from tests.utilities.web_modeling_editor.backend.test_traced_generation_all import (
     AGENT_DIAGRAM,
     CLASS_DIAGRAM,
@@ -66,3 +67,18 @@ def test_a_value_that_is_not_true_or_false_is_refused(client, generator):
     response = client.post(PLAIN_PROJECT, json=_project(generator, {"accounts": "yes"}))
     assert response.status_code == 400
     assert "accounts must be true or false" in response.text
+
+
+@pytest.mark.parametrize("accounts, status", [(True, 400), (False, 200)])
+def test_an_app_whose_people_sign_in_is_not_deployed_to_render(client, github, accounts, status):  # noqa: F811
+    """Render's free plan loses the accounts, and the next visitor would become the administrator."""
+    project = _project("web_app", {})
+    project["settings"]["generatorOptions"] = {"web_app": {"accounts": accounts}}
+    project["deploy_config"] = {"repo_name": "library"}
+
+    response = client.post("/besser_api/github/deploy-webapp", json=project, headers=SESSION)
+
+    assert response.status_code == status, response.text
+    assert bool(github.repos) is not accounts
+    if accounts:
+        assert "would become its administrator" in response.json()["detail"]

@@ -71,7 +71,9 @@ that was already broken is never refused, so it can be repaired.
   An extra counts as declared too: ``celery[redis]`` declares ``redis``.
 - Frontend contract — high-precision correctness defects that leave the UI
   visibly broken: a router with no home route (blank on load), or a form whose
-  submit handler is a no-op (cannot save).
+  submit handler is a no-op (cannot save). A form that saves without a REST
+  call (browser storage, a hosted database's client, a GraphQL mutation) and an app
+  with no server of its own are not reported.
 - Data contract — generated code that disagrees with the domain model's
   declared identifier types or server-owned fields, or that fakes success for
   an unimplemented method.
@@ -221,7 +223,8 @@ finding names the file, the line and the change to make:
   ``<Route>`` declares. The rule is skipped when a route path is held in a
   variable.
 - ``form json textarea:`` (blocker) — the form is a single textarea whose text
-  is passed to ``JSON.parse`` as the record.
+  is passed to ``JSON.parse`` as the record. A textarea outside the form, or one
+  whose parsed text is one field of the record, is not reported.
 - ``form field type:`` (warning) — a text input for a field the create schema
   types as a number, date, datetime or boolean. It is reported only when the
   field-to-schema mapping is unambiguous. It is a warning because a user who
@@ -2005,7 +2008,8 @@ broken artifact as a green success is worse than spending a few more turns.
    Spring or axum backend reports no route finding at all rather than one per
    entity. The ``page`` and ``create`` cells do not depend on the backend; they are
    *not read* when the pages are in files other than scripts (above). The ``create`` cell of an abstract class is *not expected*: its
-   records are created through its subclasses.
+   records are created through its subclasses. So is that of an association class,
+   which is created with the objects it links.
    A create whose path is read off a metadata entry the page hands down
    through components (``<EntityPage entity={ENTITIES.order} />`` passing its
    ``entity`` prop on to a form that calls ``api.post(entity.path, ...)``) is

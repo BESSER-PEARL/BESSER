@@ -103,7 +103,9 @@ A deployment's file names only what differs from the default:
   ``thinking: {"type": "disabled"}`` is rejected) and
   ``reasoning_effort_for_tools`` (the ``reasoning_effort`` an OpenAI model
   needs to accept function tools, e.g. ``"none"``). A new model with one of
-  these quirks is then a catalog edit, not a release:
+  these quirks is then a catalog edit, not a release. A Claude model without an
+  entry that refuses a forced tool, or thinking turned off, is asked the ``auto``
+  way for the rest of the run:
 
   .. code-block:: json
 

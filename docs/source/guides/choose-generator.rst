@@ -31,7 +31,7 @@ When to use which
      - Seconds.
      - Minutes.
    * - It costs
-     - Nothing. No account, no key, no connection.
+     - Nothing, and no account or key, except for two features under `What it costs`_.
      - Calls to a language model: see `What it costs`_.
    * - After a model change
      - Generate again; :doc:`your edits can be kept <../generators/regenerating>`.
@@ -75,11 +75,14 @@ warns about, a model it cannot turn into working code. Generate into a new folde
 What it costs
 -------------
 
-**Models and generators are free.** They run without a language model.
+**Models and generators are free.** They run without a language model, unless you switch on one of two features that
+call OpenAI while generating: the personalisation of an agent that translates or rewrites its texts, and recorded
+speech for read-aloud buttons. The editor records that speech whenever your screens have such a button; in Python it
+is off unless you set ``read_aloud_audio=True``.
 
 **The assistant and the agent call a language model.** The hosted editor offers a free one, with a limit for each run.
-With your own key, your provider charges you, and a run stops at the budget you set: 5 USD if you change nothing.
+With your own key, your provider charges you, and a run stops at the budget you set. If you change nothing, that is
+5 USD in the web editor and from Python, and 2 USD with ``besser spec-driven run``.
 
-**Generate first: it is cheaper.** The generator writes the code that follows from the model, for free. The agent starts
-from that code and writes only the rest, so you pay for fewer calls. The more of your application the model describes, the
-more you save. For code that no generator writes, there is nothing to save.
+**The generated part costs nothing.** The generator writes the code that follows from the model, for free, and the
+agent starts from that code and writes the rest.

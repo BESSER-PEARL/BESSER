@@ -159,7 +159,6 @@ def test_run_does_not_invoke_model_deltas_but_modify_does(tmp_path, monkeypatch)
         lambda instr: calls.append("delta"),
     )
     monkeypatch.setattr(orch, "_run_phase1", lambda instr: None)
-    monkeypatch.setattr(orch, "_run_phase0_5_metadata", lambda instr: None)
     monkeypatch.setattr(orch, "_apply_adaptive_budget", lambda: None)
     monkeypatch.setattr(orch, "_validate_phase1_output", lambda: [])
     monkeypatch.setattr(orch, "_run_phase2", lambda instr, extra_issues=None: None)

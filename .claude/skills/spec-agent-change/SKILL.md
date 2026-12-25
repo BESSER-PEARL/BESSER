@@ -62,9 +62,10 @@ directory. Three different records, often confused: the run log (`.besser_trace.
 ## Done when
 
 ```bash
-python -m pytest tests/spec_driven_agent tests/utilities/web_modeling_editor/backend/spec_driven -n auto --dist loadfile -q
+python -m pytest tests/spec_driven_agent/test_prompt_budget.py tests/spec_driven_agent/test_<changed module>.py -q
 ruff check besser/ && lint-imports
 python docs/check_docs.py --offline
 ```
-pass (the agent suite is the slow part of the test suite: a few minutes with `-n auto`). For a behavior change,
-read the run log `.besser_trace.jsonl` of a real or replayed run rather than trusting the unit tests alone.
+pass, and CI is green on the pull request: it runs all of `tests/spec_driven_agent` (almost half an hour on 4 cores
+locally, on three runners there). For a behavior change, read the run log `.besser_trace.jsonl` of a real or
+replayed run rather than trusting the unit tests alone.

@@ -18,7 +18,7 @@ import pytest
 from besser.BUML.metamodel.structural import (
     Class, DomainModel, PrimitiveDataType, Property,
 )
-from besser.spec_driven_agent.agent.prompt_builder import _other_target_rule
+from besser.spec_driven_agent.agent.prompt_builder import _target_rule
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.planning import requirements_ledger
 from besser.spec_driven_agent.planning.agent_wiring import AGENT_DATA_KIND
@@ -184,9 +184,9 @@ def test_a_path_outside_the_workspace_is_never_formatted(tmp_path):
 # -- 4. The non-web rule -------------------------------------------------------
 
 def test_non_web_rule_asks_for_visible_controls_and_nothing_unrequested():
-    rule = _other_target_rule(DESKTOP)
+    rule = _target_rule(DESKTOP)
     assert "visible at the default window size" in rule
-    assert "default window size" not in _other_target_rule(CLI)
+    assert "default window size" not in _target_rule(CLI)
     # Installers and data-folder policy are features: built only when asked for.
     assert "PyInstaller" not in rule and "LOCALAPPDATA" not in rule
 

@@ -733,6 +733,25 @@ def test_a_name_that_code_binds_is_told_from_the_state(body, runs):
     assert problems == [] if runs else "the state 'error' has the name of something else" in problems[0]
 
 
+@pytest.mark.parametrize("name", ["help", "print"])
+@pytest.mark.parametrize("body, runs", [
+    ("{0}.visits = getattr({0}, 'visits', 0) + 1\nsession.reply({0}.visits)", True),
+    ("session.reply({0}.visits)", False),
+    ("{0}.visits = 1\n{0}()", False),
+    ("session.reply({0}.__doc__)", False),  # what a builtin has itself can be meant
+])
+def test_a_state_named_like_a_builtin_keeps_an_attribute(name, body, runs):
+    from besser.BUML.metamodel.state_machine.state_machine import CustomCodeAction
+
+    agent = Agent("named")
+    start, other = agent.new_state("start", initial=True), agent.new_state(name)
+    start.when_no_intent_matched().go_to(other)
+    other.set_body(Body("b", actions=[CustomCodeAction(
+        source="def visit(session):\n" + textwrap.indent(body.format(name), "    ") + "\n")]))
+    problems = BAFGenerator.check_model(agent)
+    assert problems == [] if runs else f"the state '{name}' has the name of something else" in problems[0]
+
+
 @pytest.mark.parametrize("name", ["greeting", "hello"])
 @pytest.mark.parametrize("used_after", [False, True])
 def test_a_function_named_like_a_state_or_intent_the_module_is_done_with(tmp_path, name, used_after):
@@ -778,7 +797,6 @@ def test_code_beside_the_functions_binds_names_too(statement):
     ("logging", "import logging", "logging.raiseExceptions = False"),
     ("Session", "from x import Session", "Session.limit = 5"),
     ("helper", "def helper():\n    pass", "helper.calls = 1"),
-    ("print", "", "print.calls = 1"),
     ("print", "", "print.__class__"),
     ("Session", "from x import Session", "Session.__doc__"),
 ])

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import fnmatch
 import ipaddress
+import itertools
 import logging
 import math
 import os
@@ -748,15 +749,21 @@ def scrub_secret_files(
     *,
     excluded_names: Iterable[str] = (),
     secrets: Iterable[str] = (),
+    also: Iterable[str] = (),
 ) -> SecretScrubResult:
     """Remove populated ``.env`` files and redact secrets in other text files.
 
     Files are modified in place before they are registered for download or
     copied to GitHub. Symlinks, special files (FIFOs, devices) and files outside
     ``workdir`` are never opened.
-    Unreadable, binary, and files larger than 2 MiB are left untouched.
+    Unreadable, binary, and files larger than 2 MiB are left untouched. ``also`` names
+    files (relative, ``/``-separated) to scrub although a folder of theirs is excluded.
     """
     root_path = os.path.realpath(workdir)
+    also_by_folder: dict[str, list[str]] = {}
+    for rel in also:
+        folder, _, name = rel.rpartition("/")
+        also_by_folder.setdefault(os.path.join(root_path, *folder.split("/")), []).append(name)
     excluded = tuple(excluded_names)
     secrets = tuple(secrets)
     removed: list[str] = []
@@ -766,7 +773,8 @@ def scrub_secret_files(
 
     # walk_plain/open_plain skip links and special files: open() on a FIFO
     # the run left behind (``mkfifo``) blocks packaging forever.
-    for root, dirs, files in walk_plain(root_path):
+    for root, dirs, files in itertools.chain(walk_plain(root_path), (
+            (folder, [], names) for folder, names in also_by_folder.items())):
         dirs[:] = [
             name
             for name in dirs

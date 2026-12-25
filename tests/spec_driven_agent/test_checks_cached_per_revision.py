@@ -22,7 +22,7 @@ from besser.spec_driven_agent.execution import sandbox as sandbox_mod
 from besser.spec_driven_agent.pipeline import orchestrator as orchestrator_mod
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.validation.frontend_build import collect_frontend_build_issues
-from besser.spec_driven_agent.validation.issues import _check_did_not_run, required_check_unverified
+from besser.spec_driven_agent.validation.issues import required_check_unverified, uncompiled_sources
 
 
 class _Usage:
@@ -113,9 +113,9 @@ def test_a_compiler_verdict_is_reused_until_the_tree_changes(orch, tmp_path, mon
 
 @pytest.mark.parametrize("skipped", [
     required_check_unverified("tsc [.]", "timed out after 60s"),
-    _check_did_not_run("cargo [.]", "timed out after 180s"),
-    _check_did_not_run("kotlinc [src/main/kotlin]", "could not be launched: [Errno 12]"),
-    _check_did_not_run("cargo [.]", "its dependencies could not be fetched"),
+    uncompiled_sources("Rust", "timed out after 180s", "."),
+    uncompiled_sources("Kotlin", "could not be launched: [Errno 12]", "src/main/kotlin"),
+    uncompiled_sources("Rust", "its dependencies could not be fetched", "."),
 ])
 def test_a_check_that_did_not_run_is_retried(orch, monkeypatch, skipped):
     calls = []

@@ -24,7 +24,7 @@ import uuid
 import zipfile
 import zlib
 from itertools import zip_longest
-from typing import Optional
+from typing import Collection, Optional
 
 import httpx
 
@@ -42,6 +42,7 @@ from besser.spec_driven_agent.run_report import RECIPE_FILENAME
 from besser.spec_driven_agent.pipeline.constants import DELIVERABLES_DIR
 from besser.spec_driven_agent.state import agent_trace
 from besser.spec_driven_agent.state.built_results import copy_results
+from besser.spec_driven_agent.state.project_files import record_project_files, recorded_files
 from besser.utilities.provenance import (
     AGENTS_FILENAME,
     PROVENANCE_FILENAME,
@@ -147,16 +148,17 @@ _AI_CO_AUTHORS = {"@anthropic.com": "claude", "@cursor.com": "cursor", "@aider.c
                   "@openai.com": "codex", "+copilot@users.noreply.github.com": "copilot"}
 
 
-def _hidden_from_run(path: str, scrubbed: list[str]) -> bool:
+def _hidden_from_run(path: str, scrubbed: list[str], own: Collection[str] = ()) -> bool:
     """True for a repo path the pushed run could not hold, so its absence is no deletion.
 
     The seed and the push copy skip ``_EXCLUDED_OUTPUT_DIRS`` and BESSER's
     internal files, and the push removes secret ``.env`` files (``scrubbed``).
+    ``own``: the project's files the run did hold in a build folder.
     The internal files a run carries are its own: a stale copy is deleted.
     """
     if path in scrubbed:
         return True
-    if path in CARRIED_RUN_FILES:
+    if path in CARRIED_RUN_FILES or path in own:
         return False
     return any(
         fnmatch.fnmatch(part, pattern)
@@ -422,6 +424,7 @@ async def push_run_to_github(
         # Whoever comes back to this repo, here or in another coding tool, reads what the run left:
         # the records in .besser/, and one fixed pointer to them in AGENTS.md.
         seed_sha, held_files = run_seed(entry.temp_dir, owner, repo_name)
+        own_files = recorded_files(entry.temp_dir)
         recipe = read_run_json(os.path.join(workdir, RECIPE_FILENAME))
         recap = build_recap(recipe)
         if recap:
@@ -513,7 +516,8 @@ async def push_run_to_github(
             # such a run can have deleted one; any other run adds and updates.
             preserve_existing_files=seed_sha is None,
             base_commit_sha=base_sha,
-            keep_path=lambda path: (path in too_large or path in withheld or _hidden_from_run(path, scrubbed)
+            keep_path=lambda path: (path in too_large or path in withheld
+                                    or _hidden_from_run(path, scrubbed, own_files)
                                     or (held_files is not None and path not in held_files)),
             model_merge=repo_model.ModelMerge(effective_export) if effective_export else None,
             base_hashes={path: digest for path, digest in (held_files or {}).items() if digest},
@@ -660,7 +664,7 @@ def _write_deploy_files(workdir: str, owner: str, repo: str, text: str) -> list[
     except render_blueprint.LayoutRefused as refused:
         logger.warning("Pushed app in %s/%s no longer deploys as before: %s", owner, repo, refused)
         files = {"render.yaml": text}
-        warnings = [f"This app can no longer be deployed as before ({refused}). The previous deploy settings were kept."]
+        warnings = [f"This app can no longer be deployed as before. {refused} The previous deploy settings were kept."]
     with _push_writes(workdir):
         for path, content in files.items():
             target = os.path.join(workdir, *path.split("/"))
@@ -806,6 +810,7 @@ async def _import_repo_as_run(
     extract_dir = create_run_workspace(run_id)
     try:
         await github.download_repo_tarball(owner, repo, commit_sha, dest_dir=extract_dir)
+        await _in_thread(record_project_files, extract_dir)
         # Before the hashes below: this note is not a change the run made.
         await _note_commits_since_run(github, owner, repo, commit_sha, extract_dir)
         # The registry persists a manifest pointing at one file of the run;
@@ -925,6 +930,7 @@ async def import_generated_code(content: bytes, file_name: str, registry: SmartR
     run_dir = create_run_workspace(run_id)
     try:
         stored = await _in_thread(_store_generated_code, content, name, is_zip, run_dir)
+        await _in_thread(record_project_files, run_dir)
     except BaseException:
         shutil.rmtree(run_dir, ignore_errors=True)
         raise

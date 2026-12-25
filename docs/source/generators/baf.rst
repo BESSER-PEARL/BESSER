@@ -102,7 +102,9 @@ message:
     The OpenAI API key is missing: set api_key under openai in config.yaml and restart the agent.
 
 When the key is missing, the fallback of the state is left out for that message: no LLM read it, so "I did not
-understand" would be wrong. All other replies stay, and so does the fallback when a key is refused.
+understand" would be wrong. A fallback that asks another LLM of the agent, one that has its key, a server of its own
+or runs on this computer, still answers, unless it asks the one without a key first. All other replies stay, and so does
+the fallback when a key is refused.
 
 When ``config.yaml`` has no value for the key, ``ANTHROPIC_API_KEY`` is used for Anthropic, and ``OPENAI_API_KEY`` for
 OpenAI and the other providers that BAF reaches with OpenAI's client: DeepSeek, Google, Groq, Meta, Mistral, OpenRouter,
@@ -138,7 +140,14 @@ PyTorch for it.
 A state with its own ``ic_config`` uses that classifier instead of the default one.
 
 The classical classifier learns from training phrases. It recognizes an intent that has none only by the name of the
-intent; the generator logs a warning with these intents and lists them in ``readme.txt``.
+intent and by the words that underscores separate in it: ``Say_goodbye`` by "Say_goodbye" and "say goodbye", but not by
+"please say goodbye". The words do not count when they could be a phrase of another intent that the state waits for:
+one with other endings or signs, or with other words in the place of a parameter. Next to an intent with the phrase
+"Show books?", ``Show_book`` is recognized only by "Show_book"; next to the phrase "order pizza" with the parameter
+"pizza", ``Order_status`` only by "Order_status". A phrase that is nothing but a parameter counts only as it is
+written. The name itself always counts, also when it is one word and a phrase of another intent: the intent that the
+state waits for first gets that message. The generator logs a warning with the intents that have no phrase and lists
+them in ``readme.txt``.
 
 
 A2A and authored behavior
@@ -255,6 +264,11 @@ where you should place your PDF documents before running the agent. The folder
 name is the lower-cased RAG element name (e.g. ``Knowledge_Base`` becomes
 ``knowledge_base/``). Without a PDF there the agent starts with an empty store; with one, each start
 empties the store and indexes the folder again.
+
+With OpenAI embeddings, an agent that cannot index the folder at its start, because there is no connection to OpenAI or
+the API key is missing or refused, starts all the same and indexes it at the first question for which that works; until
+then a question to the documents gets the problem in the chat instead of an answer. Any other error, such as a rate
+limit, stops the start.
 
 
 Reasoning States and Multi-LLM

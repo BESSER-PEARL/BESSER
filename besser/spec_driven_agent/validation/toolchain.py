@@ -1,9 +1,9 @@
 """Whether the generated project compiles on its own toolchain.
 
 One collector per toolchain - ruff for Python, ``tsc`` for TypeScript,
-``cargo check`` for Rust, ``kotlinc`` for Kotlin, ``javac`` for Java - plus the two helpers that
-turn what they report into the re-run commands and the reminder Phase 3 puts
-in front of the model.
+``cargo check`` for Rust, ``kotlinc`` for Kotlin, ``javac`` for Java, ``go vet`` for Go
+(``issues.COMPILERS``) - plus the two helpers that turn what they report into the
+re-run commands and the reminder Phase 3 puts in front of the model.
 
 A missing or disabled compiler is an unverified check, never a source defect:
 reporting clean because nothing ran is how a frontend that does not compile
@@ -29,6 +29,8 @@ from besser.spec_driven_agent.execution.process import (
     timeout_cause,
 )
 from besser.spec_driven_agent.validation.issues import (
+    COMPILERS,
+    DEPENDENCIES_UNSEEN,
     ValidationIssue,
     _check_did_not_run,
     required_check_unverified,
@@ -51,6 +53,12 @@ _UNCOMPILED_LANGUAGES = {
 }
 
 
+def no_toolchain(language: str, count: int) -> str:
+    """The note for ``count`` ``language`` files on a host that has no compiler for them."""
+    return uncompiled_sources(
+        language, f"the build server has no {language} toolchain; {count} file(s) were not compiled")
+
+
 def _collect_uncompiled_source_issues(output_dir: str, compiled: frozenset[str]) -> list[str]:
     """One not-confirmed note per compiled language that nothing here compiles.
 
@@ -71,10 +79,7 @@ def _collect_uncompiled_source_issues(output_dir: str, compiled: frozenset[str])
             if ext in _UNCOMPILED_LANGUAGES and ext not in compiled:
                 language = _UNCOMPILED_LANGUAGES[ext]
                 counts[language] = counts.get(language, 0) + 1
-    return [
-        uncompiled_sources(language, f"the build server has no {language} toolchain; {count} file(s) were not compiled")
-        for language, count in sorted(counts.items())
-    ]
+    return [no_toolchain(language, count) for language, count in sorted(counts.items())]
 
 
 # Formatting a few generated files takes seconds; more means ruff is stuck.
@@ -137,9 +142,8 @@ def _toolchain_commands_for(
 ) -> list[str]:
     """Pick the right re-run command for each toolchain in the report.
 
-    Looks at the prefix on each blocker message (``tsc [...]:``,
-    ``cargo [...]:``, ``kotlinc [...]:``) and returns the matching
-    command (with the project sub-path) the LLM should invoke via
+    Looks at the prefix on each blocker message (``issues.COMPILERS``) and
+    returns the matching command (in the project's folder) the LLM should invoke via
     ``run_command`` to verify its fix. Without shell tools there is no
     ``run_command``, so each line names the check the harness re-runs.
     The list is deduplicated so the same command isn't suggested twice
@@ -148,29 +152,12 @@ def _toolchain_commands_for(
     commands: list[str] = []
     seen: set[str] = set()
     for issue in toolchain_blockers:
-        msg = issue.message
-        # Extract the bracketed sub-path: ``tsc [frontend]:`` -> ``frontend``
-        match = _re.match(r"(tsc|cargo|kotlinc|javac|go) \[([^\]]+)\]:", msg)
-        if not match:
+        compiler = next((c for c in COMPILERS if issue.message.startswith(c.prefix)), None)
+        # The bracketed sub-path: ``tsc [frontend]:`` -> ``frontend``
+        match = _re.match(r"\w+ \[([^\]]+)\]:", issue.message)
+        if not compiler or not match:
             continue
-        tool, path = match.group(1), match.group(2)
-        if tool == "tsc":
-            # ``npx tsc --noEmit`` works whether or not tsc is on
-            # PATH globally — npm projects nearly always have it
-            # installed locally as a devDependency.
-            command, working_dir = "npx tsc --noEmit", path
-        elif tool == "cargo":
-            command, working_dir = "cargo check", path
-        elif tool == "kotlinc":
-            # The .kt files under the module root, compiled to
-            # /dev/null.
-            command, working_dir = f'kotlinc -nowarn -d /tmp/out $(find {path} -name "*.kt")', "."
-        elif tool == "javac":
-            command, working_dir = 'javac -proc:none -nowarn -d /tmp/out $(find . -name "*.java")', path
-        elif tool == "go":
-            command, working_dir = "go vet ./...", path
-        else:  # pragma: no cover - defensive
-            continue
+        command, working_dir = compiler.rerun, match.group(1)
         cmd = (f"run_command: command='{command}', working_dir='{working_dir}'" if shell_tools
                else f"`{command}` in {working_dir}")
         if cmd not in seen:
@@ -727,6 +714,7 @@ def _collect_cargo_issues(output_dir: str) -> list[str]:
     cargo_bin = _shutil.which("cargo") or _shutil.which("cargo.exe")
 
     crates: list[str] = []
+    sources = 0
     for root, _, files in walk_plain(output_dir):
         rel_root = os.path.relpath(root, output_dir).replace("\\", "/")
         if rel_root.startswith(_SNAPSHOT_DIR):
@@ -736,14 +724,16 @@ def _collect_cargo_issues(output_dir: str) -> list[str]:
         parts = rel_root.split("/")
         if "target" in parts or "vendor" in parts:
             continue
+        sources += sum(name.endswith(".rs") for name in files)
         if "Cargo.toml" in files:
             crates.append(root)
 
     if not crates:
-        return []
+        return ([uncompiled_sources("Rust", f"no Cargo.toml found; {sources} file(s) were not compiled")]
+                if sources else [])
     if not cargo_bin:
         # A Rust project that nothing compiled is unverified, not clean.
-        return [_check_did_not_run("cargo check", "cargo is not installed on this host")]
+        return [no_toolchain("Rust", sources)]
 
     # Redirect cargo's build cache OUT of the user workspace: without
     # this, ``target/`` (thousands of files for a typical axum crate)
@@ -772,16 +762,13 @@ def _collect_cargo_issues(output_dir: str) -> list[str]:
                 env=cargo_env,
             )
         except SandboxUnavailable as exc:
-            issues.append(_check_did_not_run(
-                f"cargo [{rel}]", str(exc)))
+            issues.append(uncompiled_sources("Rust", str(exc), rel))
             continue
         except subprocess.TimeoutExpired as exc:
-            issues.append(_check_did_not_run(f"cargo [{rel}]", timeout_cause(exc, "timed out after 180s")))
+            issues.append(uncompiled_sources("Rust", timeout_cause(exc, "timed out after 180s"), rel))
             continue
         except OSError as exc:
-            issues.append(
-                _check_did_not_run(f"cargo [{rel}]", f"could not be launched: {exc}")
-            )
+            issues.append(uncompiled_sources("Rust", f"could not be launched: {exc}", rel))
             continue
 
         # cargo emits diagnostics on stderr in short format like:
@@ -798,8 +785,7 @@ def _collect_cargo_issues(output_dir: str) -> list[str]:
         if result.returncode != 0 and _CARGO_FETCH_FAILED_RE.search(result.stderr or ""):
             # No network in the sandbox: an unfetched dependency is not a
             # compile error in the generated code.
-            issues.append(_check_did_not_run(
-                f"cargo [{rel}]", "its dependencies could not be fetched"))
+            issues.append(uncompiled_sources("Rust", "its dependencies could not be fetched", rel))
             continue
         if not err_lines:
             # Non-zero exit with no parseable error lines (rare —
@@ -819,7 +805,8 @@ def _collect_cargo_issues(output_dir: str) -> list[str]:
     return issues
 
 
-KOTLINC_DEPENDENCIES_UNSEEN = "kotlinc cannot see its dependencies"
+KOTLINC_DEPENDENCIES_UNSEEN = f"kotlinc {DEPENDENCIES_UNSEEN}"
+_KOTLIN_LAYOUT = "only src/main/kotlin of a Gradle or Maven module is compiled here"
 _KOTLIN_PACKAGE_RE = _re.compile(r"^\s*package\s+(?P<package>[\w.]+)", _re.M)
 _KOTLIN_IMPORT_RE = _re.compile(r"^\s*import\s+(?P<path>[\w.*]+)", _re.M)
 _KOTLIN_UNRESOLVED_RE = _re.compile(
@@ -923,8 +910,8 @@ def _collect_kotlinc_issues(output_dir: str) -> list[str]:
     Syntax/type errors in standalone Kotlin files with no external deps
     still surface as blockers.
 
-    When a Kotlin module exists but ``kotlinc`` is not on PATH it reports
-    the check as not run, like tsc.
+    Kotlin it cannot compile (no ``kotlinc``, an Android module, another
+    source layout) is one ``uncompiled_sources`` note, never a blocker.
     """
     import shutil as _shutil
     import subprocess
@@ -935,41 +922,37 @@ def _collect_kotlinc_issues(output_dir: str) -> list[str]:
         or _shutil.which("kotlinc.cmd")
     )
 
-    # Locate Kotlin source roots. We look for ``src/main/kotlin``
-    # under any directory containing a Gradle or Maven build file.
-    modules: list[tuple[str, str]] = []
-    android_modules: list[str] = []
-    for root, dirs, files in walk_plain(output_dir):
-        rel_root = os.path.relpath(root, output_dir).replace("\\", "/")
-        if rel_root.startswith(_SNAPSHOT_DIR):
-            continue
-        parts = rel_root.split("/")
-        if "build" in parts or ".gradle" in parts or "target" in parts:
-            # Don't recurse into build output / Gradle / Maven caches.
-            dirs[:] = []
-            continue
-        has_build = (
-            "build.gradle.kts" in files
-            or "build.gradle" in files
-            or "pom.xml" in files
-        )
-        if not has_build:
-            continue
-        src_main_kotlin = os.path.join(root, "src", "main", "kotlin")
-        if os.path.isdir(src_main_kotlin):
-            if _is_android_module(root):
-                android_modules.append(rel_root)
-            else:
-                modules.append((root, src_main_kotlin))
-
-    issues: list[str] = [
-        _check_did_not_run(f"kotlinc [{rel}]", "Android module: the build server has no Android SDK")
-        for rel in android_modules
-    ]
-    if not modules:
-        return issues
+    # ``src/main/kotlin`` of a Gradle or Maven module is compiled; one note counts
+    # every other Kotlin source, except a compiled module's tests.
+    sources = _jvm_modules(output_dir, ".kt")
+    if not sources:
+        return []
     if not kotlinc_bin:
-        return issues + [_check_did_not_run("kotlinc", "kotlinc is not installed on this host")]
+        return [no_toolchain("Kotlin", sum(map(len, sources.values())))]
+    modules: list[tuple[str, str]] = []
+    skipped: dict[str, list[str]] = {}
+    not_compiled = 0
+    for rel, paths in sorted(sources.items()):
+        root = os.path.normpath(os.path.join(output_dir, rel))
+        src_main_kotlin = os.path.join(root, "src", "main", "kotlin")
+        if _is_android_module(root):
+            reason, left = "Android module: the build server has no Android SDK", paths
+        elif os.path.isdir(src_main_kotlin) and any(
+                os.path.isfile(os.path.join(root, name)) for name in _JAVA_BUILD_FILES):
+            modules.append((root, src_main_kotlin))
+            compiled = (src_main_kotlin + os.sep, os.path.join(root, "src", "test") + os.sep)
+            left = [path for path in paths if not path.startswith(compiled)]
+            reason = _KOTLIN_LAYOUT
+        else:
+            reason, left = _KOTLIN_LAYOUT, paths
+        if left:
+            skipped.setdefault(reason, []).append(rel)
+            not_compiled += len(left)
+    issues: list[str] = []
+    if skipped:
+        issues.append(uncompiled_sources(
+            "Kotlin", f"{'; '.join(skipped)}; {not_compiled} file(s) were not compiled",
+            *(rel for rels in skipped.values() for rel in rels)))
 
     for module_dir, src_root in modules:
         module_rel = (
@@ -998,12 +981,10 @@ def _collect_kotlinc_issues(output_dir: str) -> list[str]:
             )
         except subprocess.TimeoutExpired as exc:
             # A timed-out module must not read as "compiled clean".
-            issues.append(_check_did_not_run(f"kotlinc [{module_rel}]", timeout_cause(exc, "timed out after 180s")))
+            issues.append(uncompiled_sources("Kotlin", timeout_cause(exc, "timed out after 180s"), module_rel))
             continue
         except OSError as exc:
-            issues.append(
-                _check_did_not_run(f"kotlinc [{module_rel}]", f"could not be launched: {exc}")
-            )
+            issues.append(uncompiled_sources("Kotlin", f"could not be launched: {exc}", module_rel))
             continue
 
         # kotlinc reports diagnostics on stderr as
@@ -1043,7 +1024,7 @@ def _collect_kotlinc_issues(output_dir: str) -> list[str]:
                     issues.append(uncompiled_sources(
                         "Kotlin",
                         f"{KOTLINC_DEPENDENCIES_UNSEEN} (unresolved reference {missing_ext[0]}); "
-                        f"{len(kt_files)} file(s) were not compiled",
+                        f"{len(kt_files)} file(s) were not compiled", module_rel,
                     ))
                     continue
         for line in err_lines[:10]:
@@ -1071,11 +1052,11 @@ _JAVAC_UNSEEN_RE = _re.compile(r"\.java:\d+: error: (?:package (?P<package>[\w.]
                                r"|module not found: (?P<module>[\w.]+))")
 _JAVA_PACKAGE_RE = _re.compile(r"^\s*package\s+(?P<package>[\w.]+)\s*;", _re.M)
 # Java that javac could not compile without the project's dependencies: settled by the tree alone.
-JAVAC_DEPENDENCIES_UNSEEN = "javac cannot see its dependencies"
+JAVAC_DEPENDENCIES_UNSEEN = f"javac {DEPENDENCIES_UNSEEN}"
 
 
-def _java_modules(output_dir: str) -> dict[str, list[str]]:
-    """The workspace's ``.java`` files (full paths) by module: the nearest folder above them that
+def _jvm_modules(output_dir: str, extension: str) -> dict[str, list[str]]:
+    """The workspace's ``extension`` files (full paths) by module: the nearest folder above them that
     holds a Maven or Gradle build file, else the workspace (``"."``). Build output is skipped."""
     modules: dict[str, list[str]] = {}
     roots: set[str] = set()
@@ -1088,7 +1069,7 @@ def _java_modules(output_dir: str) -> dict[str, list[str]]:
                    and not d.startswith(".")]
         if any(name in files for name in _JAVA_BUILD_FILES):
             roots.add(rel_root)
-        sources = [os.path.join(root, name) for name in files if name.endswith(".java")]
+        sources = [os.path.join(root, name) for name in files if name.endswith(extension)]
         if sources:
             module = rel_root
             while module not in roots and module != ".":
@@ -1130,9 +1111,9 @@ def _javac_module_issues(output_dir: str, javac_bin: str, rel: str, sources: lis
             )
         except subprocess.TimeoutExpired as exc:
             cause = timeout_cause(exc, f"javac timed out after {_JAVAC_TIMEOUT_SECONDS}s")
-            return [uncompiled_sources("Java", f"{cause}; {not_compiled}")]
+            return [uncompiled_sources("Java", f"{cause}; {not_compiled}", rel)]
         except OSError as exc:
-            return [uncompiled_sources("Java", f"javac could not be launched: {exc}; {not_compiled}")]
+            return [uncompiled_sources("Java", f"javac could not be launched: {exc}; {not_compiled}", rel)]
     if result.returncode == 0:
         return []
     lines = [line.strip() for line in (result.stderr or "").splitlines() if line.strip()]
@@ -1140,7 +1121,7 @@ def _javac_module_issues(output_dir: str, javac_bin: str, rel: str, sources: lis
     if not errors:
         # javac itself failed (no JDK behind the macOS stub, a bad flag): nothing was checked.
         tail = lines[-1][:200] if lines else f"exit code {result.returncode}"
-        return [uncompiled_sources("Java", f"javac did not run: {tail}; {not_compiled}")]
+        return [uncompiled_sources("Java", f"javac did not run: {tail}; {not_compiled}", rel)]
     unseen = [match for match in map(_JAVAC_UNSEEN_RE.search, errors) if match]
     declared = _declared_java_packages(sources)
     missing = sorted({f"package {match['package']} does not exist" for match in unseen
@@ -1150,7 +1131,7 @@ def _javac_module_issues(output_dir: str, javac_bin: str, rel: str, sources: lis
         # A package the module does not declare, or a required module, is a dependency the build
         # server does not have (a Maven or Gradle one, JavaFX, another module): every use of it is
         # an error that says nothing about the generated code.
-        return [uncompiled_sources("Java", f"{JAVAC_DEPENDENCIES_UNSEEN} ({missing[0]}); {not_compiled}")]
+        return [uncompiled_sources("Java", f"{JAVAC_DEPENDENCIES_UNSEEN} ({missing[0]}); {not_compiled}", rel)]
     located = [line.removeprefix(output_dir.rstrip("/\\") + os.sep) for line in errors]
     issues = [f"javac [{rel}]: {line}" for line in located[:_JAVAC_MAX_REPORTED]]
     if len(located) > _JAVAC_MAX_REPORTED:
@@ -1159,7 +1140,7 @@ def _javac_module_issues(output_dir: str, javac_bin: str, rel: str, sources: lis
 
 
 def _collect_javac_issues(output_dir: str) -> list[str]:
-    """Type-check the workspace's Java with ``javac``, once per module (``_java_modules``).
+    """Type-check the workspace's Java with ``javac``, once per module (``_jvm_modules``).
 
     A type error is a ``javac [<module>]:`` blocker. Java that did not compile for a reason its
     code does not show (no ``javac``, a timeout, javac failing to start, or a package the module
@@ -1168,13 +1149,12 @@ def _collect_javac_issues(output_dir: str) -> list[str]:
     """
     import shutil as _shutil
 
-    modules = _java_modules(output_dir)
+    modules = _jvm_modules(output_dir, ".java")
     if not modules:
         return []
     javac_bin = _shutil.which("javac")
     if not javac_bin:
-        count = sum(map(len, modules.values()))
-        return [uncompiled_sources("Java", f"the build server has no Java toolchain; {count} file(s) were not compiled")]
+        return [no_toolchain("Java", sum(map(len, modules.values())))]
     return [issue for rel, sources in sorted(modules.items())
             for issue in _javac_module_issues(output_dir, javac_bin, rel, sources)]
 
@@ -1257,15 +1237,14 @@ def _collect_go_issues(output_dir: str) -> list[str]:
                 timeout=_GO_VET_TIMEOUT_SECONDS, env=go_env,
             )
         except SandboxUnavailable as exc:
-            issues.append(required_check_unverified(f"go [{rel}]", str(exc)))
+            issues.append(uncompiled_sources("Go", str(exc), rel))
             continue
         except subprocess.TimeoutExpired as exc:
-            issues.append(required_check_unverified(
-                f"go [{rel}]", timeout_cause(exc, f"timed out after {_GO_VET_TIMEOUT_SECONDS}s"),
-            ))
+            issues.append(uncompiled_sources(
+                "Go", timeout_cause(exc, f"timed out after {_GO_VET_TIMEOUT_SECONDS}s"), rel))
             continue
         except OSError as exc:
-            issues.append(required_check_unverified(f"go [{rel}]", f"could not be launched: {exc}"))
+            issues.append(uncompiled_sources("Go", f"could not be launched: {exc}", rel))
             continue
 
         if result.returncode == 0:
@@ -1273,9 +1252,7 @@ def _collect_go_issues(output_dir: str) -> list[str]:
 
         combined = "\n".join(part for part in (result.stderr, result.stdout) if part)
         if _GO_FETCH_FAILED_RE.search(combined):
-            issues.append(required_check_unverified(
-                f"go [{rel}]", "external Go modules could not be resolved offline",
-            ))
+            issues.append(uncompiled_sources("Go", "external Go modules could not be resolved offline", rel))
             continue
 
         raw_lines = [
@@ -1293,6 +1270,6 @@ def _collect_go_issues(output_dir: str) -> list[str]:
             issues.append(
                 f"go [{rel}]: (+{len(err_lines) - _GO_MAX_REPORTED} more errors truncated)"
             )
-    if has_unmod_go:
-        issues.append(uncompiled_sources("Go", "no go.mod found to run go vet"))
+    if has_unmod_go:  # "." is no module then, so this covers none of the modules above
+        issues.append(uncompiled_sources("Go", "no go.mod found to run go vet", "."))
     return issues

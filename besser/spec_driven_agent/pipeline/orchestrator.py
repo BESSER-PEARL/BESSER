@@ -62,7 +62,7 @@ from besser.spec_driven_agent.planning.model_rules import (
     is_dropped_by_model_change,
 )
 from besser.spec_driven_agent.planning.user_request import user_request
-from besser.spec_driven_agent.run_recap import load_recipe, request_text
+from besser.spec_driven_agent.run_recap import request_text
 from besser.spec_driven_agent.outcome import RunOutcome, StopReason
 from besser.spec_driven_agent.planning.specification import validate_specification
 from besser.spec_driven_agent.agent.history_eviction import (
@@ -108,6 +108,7 @@ from besser.spec_driven_agent.errors import (
     DeadlineReached,
     EmptyInstructionsError,
     InvalidApiKeyError,
+    UnreadableDiagramError,
 )
 from besser.spec_driven_agent.planning.gap_analyzer import (
     _note_derived_enum_initial_state, _placement_advice, analyze_gaps_via_llm, derived_attribute_tasks,
@@ -144,6 +145,7 @@ from besser.spec_driven_agent.planning.generator_keywords import (
 )
 from besser.spec_driven_agent.planning.target import (
     BACKEND,
+    CREATE_TOOL_PROPERTIES,
     MODIFY_TOOL_PROPERTIES,
     OTHER,
     entity_requirements,
@@ -154,16 +156,15 @@ from besser.spec_driven_agent.planning.target import (
     WEB_APP,
     Routing,
     Target,
+    answer_text,
+    gains_first_ui,
 )
 from besser.spec_driven_agent.planning.stack_metadata import (
     effective_rivals,
-    detect_routed_stack,
-    detect_stack,
-    pre_generate_metadata,
     routed_frontend_framework,
-    stack_label,
 )
 from besser.spec_driven_agent.agent.runbook import (
+    find_backend,
     LARGE_FOLDER_FILES,
     RuntimeFileRemoval,
     app_runtime_files,
@@ -194,7 +195,8 @@ from besser.spec_driven_agent.validation.docker_context import (
     dockerfile_copy_issues,
     missing_copy_manifests,
 )
-from besser.spec_driven_agent.validation.frontend_build import install_markers
+from besser.spec_driven_agent.validation.acceptance import draws_screens
+from besser.spec_driven_agent.validation.frontend_build import install_markers, is_web_app_manifest
 from besser.spec_driven_agent.validation.model_conformance import model_drift, model_elements_not_in_code
 from besser.spec_driven_agent.validation.python_imports import (
     _declared_dependency_roots as _declared_dependency_roots,
@@ -239,6 +241,7 @@ from besser.spec_driven_agent.validation.issues import (
     _classify_issue,
     _hard_blockers,
     dependency_check_issue,
+    hidden_families,
     is_completion_issue,
     is_not_confirmed,
     keeps_checkpoint,
@@ -272,6 +275,13 @@ from besser.spec_driven_agent.state.agent_trace import (
     harness_writes, load_start_state, record_generated_files, split_installed,
 )
 from besser.spec_driven_agent.state.api_workflows import save_workflows as save_api_workflows
+from besser.spec_driven_agent.state.project_files import (
+    kept_files,
+    record_project_files,
+    shell_written_paths,
+    walk_project,
+    written_by_earlier_runs,
+)
 from besser.spec_driven_agent.state.recipe_size import bounded_recipe
 from besser.spec_driven_agent.state.tracing import (
     EVENT_CHECKPOINT,
@@ -545,8 +555,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._gui_left_out = gui_left_out
         self._assembly_issues = [
             {key: str(issue.get(key, ""))[:limit] for key, limit in (
-                ("diagram_id", 120), ("diagram_type", 80), ("diagnostic", 160),
-            )}
+                ("diagram_id", 120), ("diagram_type", 80), ("diagnostic", 160), ("pages", 300),
+            ) if key != "pages" or issue.get(key)}
             for issue in assembly_issues or [] if isinstance(issue, dict)
         ]
         self.agent_model = agent_model
@@ -764,12 +774,6 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # into the gap-analyser fallback + SSE stream, so neither the
         # user nor Phase 2 is left guessing why the scaffold is missing.
         self._phase1_failure_reason: str | None = None
-        # Phase 0.5 stack id (e.g. ``"nextjs"``) and the list of metadata
-        # files it created. Both stay None / [] when Phase 0.5 didn't
-        # run (Python stacks, or unknown target). Used by the inventory
-        # builder to surface "these files were pre-created" to the LLM.
-        self._phase0_5_stack: str | None = None
-        self._phase0_5_files: list[str] = []
         # What the run builds (planning/target.py), decided by the Phase 1
         # selector call; None keeps the pre-target behaviour.
         self.target: Target | None = None
@@ -785,6 +789,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # whether that call answered at all on this create run.
         self._unsupported_stack = ""
         self._routed = False
+        # The architecture pattern the routing answer names; only the generator choice reads it.
+        self._requested_architecture = ""
         self._inventory: str = ""
         # True once the client's per-call output-token limit was raised
         # above its default: by ``_apply_adaptive_budget`` for a pure
@@ -1125,18 +1131,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._collect_model_contract_issues()
         self._record_scaffold_output()
 
-        # -- Phase 0.5: Stack-metadata floor (only when no Phase 1 ran) ---
-        # When Phase 1 picked a Python generator (Django / FastAPI /
-        # SQLAlchemy / Pydantic / plain Python), the deterministic
-        # generator already emitted the manifest. Phase 0.5 only
-        # intervenes when Phase 1 was a no-op — i.e. the target is a
-        # stack BESSER doesn't generate (Next.js, Rust, Kotlin / Spring).
-        # This leaves the Python paths untouched.
-        self._run_phase0_5_metadata(instructions)
-
         # -- Adaptive budget: raise the cap for from-scratch runs ---------
-        # Must run after Phase 1 (needs ``self._generator_used``) and
-        # after Phase 0.5 (needs ``self._phase0_5_stack`` for logging) but
+        # Must run after Phase 1 (needs ``self._generator_used``) but
         # before Phase 2, since that's the loop the raised cost/runtime
         # cap and the raised client max_tokens actually apply to.
         self._apply_adaptive_budget()
@@ -1352,7 +1348,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._requirements = checkpoint.requirements
         self._architecture = checkpoint.architecture
         if checkpoint.routed_stack is not None:
-            self._routed, self._unsupported_stack = True, checkpoint.routed_stack
+            self._routed, self._unsupported_stack = True, answer_text(checkpoint.routed_stack)
         self._project_fingerprint = checkpoint.project_fingerprint
         from besser.spec_driven_agent.state.checkpoint import restore_api_scenarios
         self._api_scenarios = restore_api_scenarios(checkpoint.api_scenarios)
@@ -1575,11 +1571,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             if self.on_progress:
                 self.on_progress(0, "__skipped__", "no_generator")
             self._drop_unused_generator_tools()
-            if self.target is not None and not self.target.is_web_app and self.on_phase_details:
+            unbuilt = self._unsupported_stack and f"{self._unsupported_stack} project" or (
+                self.target.description if self.target is not None and not self.target.is_web_app else "")
+            if unbuilt and self.on_phase_details:
                 self.on_phase_details(
-                    "generate",
-                    f"No BESSER generator builds a {self.target.description}: "
-                    "it is written from scratch")
+                    "generate", f"No BESSER generator builds a {unbuilt}: it is written from scratch")
 
     def _select_generator(self, instructions: str = "") -> str | None:
         """
@@ -1619,6 +1615,18 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "deciding it with a separate call")
             self._decide_target(instructions)
 
+        self._refuse_unreadable_gui()
+        if (llm_result == "generate_baf" and self.target is not None and self.target.is_web_app
+                and default_generator(self, instructions) in ("generate_web_app", "generate_fastapi_backend")):
+            logger.info("Phase 1: generate_baf answered for a web app; the agent is one part of it")
+            llm_result = ""
+        # A web app with designed screens is generated from them, whatever backend words the request has.
+        if (llm_result in ("", "generate_fastapi_backend") and self.target is not None and self.target.is_web_app
+                and self.domain_model is not None and self.gui_model is not None
+                and not self._unsupported_stack and not self._requested_architecture):
+            logger.info("Phase 1: %s answered for a web app with a GUI model; using generate_web_app",
+                        llm_result or "NONE")
+            return "generate_web_app"
         if llm_result:
             return llm_result
         # A non-web target never falls back to a web scaffold: keywords would
@@ -1653,6 +1661,18 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             logger.warning("Phase 1: no generator decided; defaulting to %s for the loaded models",
                            fallback)
         return fallback
+
+    def _refuse_unreadable_gui(self) -> None:
+        """Stop before anything is built: a web app without its designed screens is not the one asked for."""
+        issue = next((i for i in self._assembly_issues if i["diagram_type"] == "GUINoCodeDiagram"
+                      and i["diagnostic"] != "missing_domain_model"), None)
+        if issue is None or self.gui_model is not None or self.target is None or not self.target.is_web_app:
+            return
+        where = (f"these pages hold a component that cannot be converted: {issue['pages']}" if issue.get("pages")
+                 else f"diagram {issue['diagram_id']}, {issue['diagnostic']}")
+        raise UnreadableDiagramError(
+            f"The GUI diagram could not be read ({where}). The web app would be built without its designed "
+            "screens, so nothing was generated. Correct or remove them in the GUI editor and generate again.")
 
     def _select_generator_with_llm(self, instructions: str) -> str | None:
         """Use a cheap LLM call to pick the best generator for Phase 1."""
@@ -1736,13 +1756,17 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "- generate_web_app includes React + FastAPI + Docker — most complete if GUI available\n"
                 "- A web_app target with no GUI model (and no named framework) → "
                 "generate_fastapi_backend; its React frontend is written in the customization phase\n"
+                "- A web_app target with a domain and a GUI model → generate_web_app, also when the request "
+                "mentions a backend, an API, FastAPI or REST; choose freely only when the user asks for an "
+                "architecture pattern\n"
                 "- If a Quantum circuit is present and the user asks for quantum/Qiskit code → generate_qiskit\n"
                 "- If state machines are present, pick the generator that fits the rest of the request — "
                 "the LLM in Phase 2 will wire state transitions on top of the generator output\n"
                 "- BPMN/workflow/process requests with a BPMN model: generate_bpmn\n"
                 "- PyTorch/torch requests with an NN model: generate_pytorch\n"
                 "- TensorFlow/Keras requests with an NN model: generate_tensorflow\n"
-                "- Agent/chatbot/BAF requests with an Agent model: generate_baf\n"
+                "- An Agent model and a request for the agent or chatbot itself → generate_baf; for a web_app "
+                "target the agent is one part of it, and the web_app rules above decide\n"
                 "- JSON fixture/seed requests with an Object model: generate_json_object\n"
                 "- Supabase requests with a Domain model: generate_supabase\n"
                 "- Pick a generator only when its output IS what the user wants built. Answer NONE "
@@ -1751,8 +1775,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "library), and for a framework BESSER does not support (NestJS, Next.js, Express, "
                 "Spring Boot, Go, Rust). A Python / FastAPI / Django web app or backend always gets a "
                 "generator\n"
-                "- For a web_app or backend target: 'backend', 'API', 'FastAPI' or 'REST' → "
-                "generate_fastapi_backend; 'Django' → generate_django\n"
+                "- A backend target ('backend', 'API', 'FastAPI' or 'REST') → generate_fastapi_backend; "
+                "'Django' → generate_django for a web_app or a backend\n"
             )
 
             # Use the main client with a short response.
@@ -1847,7 +1871,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         no forced tools, is asked for the same answer as JSON text. Returns
         ``None`` when no usable answer came back; the caller decides what to record.
         """
-        modify_properties = MODIFY_TOOL_PROPERTIES if modify else {}
+        run_properties = MODIFY_TOOL_PROPERTIES if modify else CREATE_TOOL_PROPERTIES
         choose_tool = {
             "name": "choose_generator",
             "description": (
@@ -1858,7 +1882,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "type": "object",
                 # A modify run decides the change first, then the target it implies.
                 "properties": {
-                    **modify_properties,
+                    **run_properties,
                     **TARGET_TOOL_PROPERTIES,
                     **STACK_TOOL_PROPERTIES,
                     "generator": {
@@ -1867,7 +1891,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     },
                 },
                 "required": [
-                    *modify_properties, *TARGET_TOOL_PROPERTIES, *STACK_TOOL_PROPERTIES, "generator",
+                    *run_properties, *TARGET_TOOL_PROPERTIES, *STACK_TOOL_PROPERTIES, "generator",
                 ],
             },
         }
@@ -1898,13 +1922,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # A client without forced tools, or a gateway that ignored them: the same
         # answer as a JSON object in plain text.
         schema = choose_tool["input_schema"]
+        choices = "; ".join(f"{name} is one of {', '.join(field['enum'])}"
+                            for name, field in schema["properties"].items() if "enum" in field)
         try:
             response = self.client.chat(
                 system="You select the best code generator. Reply with a JSON object holding your selection.",
                 messages=[{"role": "user", "content": (
                     f"{prompt}\n\nReply with ONLY a JSON object with the keys "
-                    f"{', '.join(schema['required'])}; generator is one of "
-                    f"{', '.join(schema['properties']['generator']['enum'])}.")}],
+                    f"{', '.join(schema['required'])}; {choices}.")}],
                 tools=[],
             )
         except Exception as exc:
@@ -1959,6 +1984,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         if routing.target is not None:
             self._routed = True
             self._unsupported_stack = routing.unsupported_stack
+            self._requested_architecture = routing.architecture
 
     def _record_target(self, target: Target | None) -> None:
         if target is None:
@@ -1968,113 +1994,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._trace.write(EVENT_TARGET, **target.to_dict())
 
     # ==================================================================
-    # Phase 0.5: Stack-metadata pre-generation
-    # ==================================================================
-
-    def _run_phase0_5_metadata(self, instructions: str) -> None:
-        """Pre-create a minimal build-metadata file for non-Python stacks.
-
-        BESSER's deterministic generators only cover the Python family.
-        For Next.js / Rust / Kotlin requests, the customise loop would
-        otherwise have to invent ``tsconfig.json`` / ``Cargo.toml`` /
-        ``build.gradle.kts`` from scratch — which it occasionally forgets,
-        breaking the per-project compile check.
-
-        This step writes a stack-appropriate manifest as a floor under
-        the customise loop. The LLM is free to extend it (adding
-        dependencies, scripts, etc.) but doesn't have to remember to
-        create it.
-
-        Guarantees:
-          - No-op when Phase 1 actually ran a generator (Python stacks
-            are untouched).
-          - No-op when the target stack isn't one we have a template
-            for (e.g. Go, Ruby, Express — left to the customise loop).
-          - Strictly additive: if a file already exists at the target
-            path, it is preserved (covers the rare case where the
-            executor wrote one before Phase 0.5 ran).
-        """
-        # Don't second-guess BESSER's own generators. If Phase 1 ran a
-        # Python generator, the manifest is already on disk and almost
-        # certainly more tailored than our static template would be.
-        if self._generator_used:
-            return
-        # The templates are server projects (Spring Boot, axum, Next.js): a
-        # "Kotlin Android app" or a "Rust CLI" must not get one.
-        if self.target is not None and self.target.kind == OTHER:
-            logger.info("Phase 0.5: skipped for a %s target", self.target.description)
-            return
-
-        # The routing answer decided the stack: words of the request may be
-        # its domain ("a cargo company", "rust-proof paint").
-        if self._routed:
-            stack_id = detect_routed_stack(self._unsupported_stack)
-        else:
-            stack_id = detect_stack(instructions)
-            if stack_id is not None:
-                logger.warning("Phase 0.5: no routing answer; the %s template was picked "
-                               "from the request's keywords", stack_label(stack_id))
-        if stack_id is None:
-            logger.debug("Phase 0.5: no stack with a template (routed stack %r); skipping",
-                         self._unsupported_stack)
-            return
-
-        try:
-            written = pre_generate_metadata(stack_id, self.output_dir)
-        except Exception as exc:  # pragma: no cover - defensive
-            # A broken template must not abort the whole run — log and
-            # fall through to the customise loop, which can still try
-            # to author the files itself.
-            logger.warning(
-                "Phase 0.5 template write failed for %s: %s", stack_id, exc,
-            )
-            return
-
-        if not written:
-            return
-
-        self._phase0_5_stack = stack_id
-        self._phase0_5_files = list(written)
-        # Tell the customise loop these files already exist. Otherwise
-        # ``_inventory`` is empty for non-Python stacks (Phase 1 skipped)
-        # and the LLM has no signal that the manifest is on disk —
-        # so it might rewrite it from scratch, the very thing this
-        # phase is here to prevent.
-        bullet_files = "\n".join(f"  - {p}" for p in written)
-        self._inventory = (
-            f"Phase 0.5 pre-generated a minimal {stack_label(stack_id)} "
-            f"project manifest:\n{bullet_files}\n\n"
-            "These are MINIMAL but VALID build-config files. Build your "
-            "application on top of them — read them with `read_file` and "
-            "use `modify_file` to add dependencies as needed. Do NOT "
-            "rewrite them from scratch."
-        )
-        self._trace.write(
-            EVENT_PHASE_ENTER,
-            phase="phase0_5",
-            stack=stack_id,
-            files=list(written),
-        )
-        self._trace.write(EVENT_PHASE_EXIT, phase="phase0_5", stack=stack_id)
-        if self.on_progress:
-            # Use the same "skipped" sentinel shape so the
-            # progress card stays compact — we don't want a new top-level
-            # row for what is essentially a tiny scaffolding step.
-            self.on_progress(
-                0,
-                "__metadata__",
-                f"{stack_label(stack_id)}: {', '.join(written)}",
-            )
-
-    # ==================================================================
     # Adaptive response sizing for from-scratch runs
     # ==================================================================
 
     def _apply_adaptive_budget(self) -> None:
         """Raise only the output-token ceiling for from-scratch runs.
 
-        Called from ``run()`` / ``resume()`` after Phase 1 (and Phase 0.5)
-        have run, so ``self._generator_used`` is authoritative:
+        Called from ``run()`` / ``resume()`` after Phase 1
+        has run, so ``self._generator_used`` is authoritative:
 
         - ``None`` means Phase 1 found nothing to run -- either there was
           no domain/quantum model at all (state-machine/agent-only
@@ -2420,6 +2347,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     action_endpoints=self._expected_action_endpoints(),
                     target=self.target,
                     can_call=self._verification_call_allowed,
+                    routed_stack=self._unsupported_stack,
+                    previous_target=self._previous_target,
                 )
                 call["outcome"] = "failed" if gap_tasks is None else "ok"
                 call["tasks"] = len(gap_tasks or [])
@@ -3523,6 +3452,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             raise
         publish("done" if execution.succeeded else "error")
         seconds = round(time.monotonic() - started, 3)
+        # The project's own file in a folder a build writes to: the delivery keeps it by this record.
+        if tool_name in _WRITE_TOOLS_ON_RECORD and execution.succeeded or tool_name in _SHELL_TOOLS:
+            self._record_project_files(tool_name, block.input)
         # A landed edit may have satisfied a checkable item. Close it here
         # rather than making the model spend turns arguing for it.
         if execution.succeeded and tool_name in _WRITE_TOOLS_ON_RECORD:
@@ -4640,6 +4572,21 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     def _scaffold_family(self) -> str | None:
         return self._SCAFFOLD_FAMILIES.get(self._generator_used or "")
 
+    #: Generators of one part of that stack, which belong to no scaffold family.
+    _STACK_PART_GENERATORS = ("generate_react", "generate_rest_api", "generate_sqlalchemy", "generate_pydantic")
+
+    def _on_generated_stack(self) -> bool:
+        """The app is on the stack BESSER generates (FastAPI, React): a generator wrote it, or
+        this run writes it and the user named no other. The prompts name its tools only then."""
+        if (self._scaffold_family() or self._generator_used in self._STACK_PART_GENERATORS
+                or find_backend(self.output_dir)):
+            return True
+        # A modified project with no recorded target is one no BESSER run built.
+        if (self._generator_used or self._unsupported_stack
+                or (self._modify_mode and self._seed_target is None)):
+            return False
+        return self.target is None or self.target.kind != OTHER
+
     def _restore_scaffold_requirements(self, build_contexts: dict[str, str], write: bool = True) -> set[str]:
         """Put back a requirements.txt a Phase 2 edit deleted from a FastAPI scaffold.
 
@@ -4844,6 +4791,34 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 return True
         return False
 
+    def _has_pages(self) -> bool:
+        """Frontend files, or pages in a language the checks do not read (ERB, Razor, ...)."""
+        from besser.spec_driven_agent.validation.acceptance import holds_unread_pages
+
+        return self._has_frontend_files() or holds_unread_pages(self.output_dir)
+
+    def _missing_pages_would_show(self) -> bool:
+        """Whether no pages found means none exist: a new app's frontend is a script one unless its
+        stack says otherwise, and so is one over a backend the checks read. Another stack, or the
+        app a modify run got, may draw its pages in code or in an unknown format."""
+        stack = self._unsupported_stack or ""
+        if (not stack and not self._modify_mode or routed_frontend_framework(stack)
+                or "react" in stack.lower() or self._scaffold_family()):
+            return True
+        try:
+            return bool(build_endpoint_manifest(self.output_dir) or self._django_projects()
+                        or not self._workspace_file_list())
+        except Exception:
+            return True
+
+    def _frontend_written(self) -> bool:
+        """The verifier of a frontend item; raises when it cannot tell, which is no failed check."""
+        if self._has_pages():
+            return True
+        if self._missing_pages_would_show():
+            return False
+        raise RuntimeError("no check here reads this stack's pages")
+
     _FRONTEND_CHECKLIST_TASK = (
         "Create the React frontend (none exists yet) — write these files "
         "with write_file: frontend/package.json (react, react-dom, "
@@ -4858,8 +4833,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
     def _frontend_task_text(self) -> str:
         """The item's text: React and Vite unless the routing answer names another
-        frontend framework (an unknown or missing one keeps React). A Django
-        scaffold without a GUI model has no templates: the item asks for them."""
+        stack, then its frontend framework or, when it names none, the stack itself.
+        A Django scaffold without a GUI model has no templates: the item asks for them."""
         if self._scaffold_family() == "django":
             return (
                 "Create the Django pages (none exist yet) — write with write_file the "
@@ -4867,8 +4842,18 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "urls for a home page and, per entity, a list page with a table plus working "
                 f"Create/Edit/Delete forms. {self._FRONTEND_TASK_FILES_CLAUSE}")
         framework = routed_frontend_framework(self._unsupported_stack)
-        if not framework:
+        if framework == "React" or (not self._unsupported_stack and (
+                not self._modify_mode or self._on_generated_stack()
+                or gains_first_ui(self._previous_target, self.target))):
             return self._FRONTEND_CHECKLIST_TASK
+        if not framework:
+            stack = (f"the stack the user asked for ({self._unsupported_stack})" if self._unsupported_stack
+                     else "the framework this project already uses")
+            return (
+                f"Create the web frontend (none was found) with {stack} — write its files with write_file: the pages or "
+                "templates that stack uses, a home page with a nav, and per entity a list page with "
+                "a table plus working Create/Edit/Delete that save through the backend. "
+                f"{self._FRONTEND_TASK_FILES_CLAUSE}")
         return (
             f"Create the {framework} frontend (none exists yet) — write its files with "
             f"write_file: the project manifest and entry point {framework} uses, an app "
@@ -4876,15 +4861,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "the backend routes), and per entity a list page with a table plus working "
             f"Create/Edit/Delete wired to the API. {self._FRONTEND_TASK_FILES_CLAUSE}")
 
-    def _routed_entity_pages(self, cell: str = "page") -> dict[str, bool]:
-        """{class: its acceptance-matrix ``cell`` (``page``, or ``screen``) holds} for each model class
+    def _routed_entity_pages(self, cell: str = "page") -> dict[str, bool | str | None]:
+        """{class: its acceptance-matrix ``cell`` (``page``, or ``screen``)} for each model class
         with a backend route, association classes left out: they are edited inline."""
         from besser.BUML.metamodel.structural import AssociationClass
         from besser.spec_driven_agent.validation.acceptance import build_acceptance_matrix
 
         linked = {cls.name for cls in self.domain_model.get_classes() if isinstance(cls, AssociationClass)}
         matrix = build_acceptance_matrix(self.output_dir, self.domain_model, screens=cell == "screen") or {}
-        return {cls: cells.get(cell) is True for cls, cells in sorted(matrix.items())
+        return {cls: cells.get(cell) for cls, cells in sorted(matrix.items())
                 if cells.get("route") and cls not in linked}
 
     def _frontend_checklist_task(self) -> dict:
@@ -4895,9 +4880,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         file closes it."""
         routed = list(self._routed_entity_pages()) if self.gui_model is None and self.domain_model else []
         if not routed:
-            # Only a routed stack naming a script framework rules out server templates as its pages.
+            # Only a routed stack naming a script framework other than React rules out server templates as its pages.
             return {"text": self._frontend_task_text(), "verify": self._has_script_frontend_files
-                    if routed_frontend_framework(self._unsupported_stack) else self._has_frontend_files}
+                    if routed_frontend_framework(self._unsupported_stack) not in ("", "React")
+                    else self._frontend_written}
         text = self._frontend_task_text().replace(self._FRONTEND_TASK_FILES_CLAUSE, (
             f"Build a screen for each class with backend routes ({', '.join(routed)}) unless the request "
             "scopes the UI to fewer screens, in which case the request wins."))
@@ -4924,15 +4910,20 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """Frontend files exist, at least one routed class has a screen (a component named
         for it, or a generic one its metadata drives: a file that only links to or names
         the class is none), and the app renders a route that can serve home (files alone,
-        if no class is routed).
+        if no class is routed or the matrix does not read the app's pages).
 
         The route check: an ``entities.js`` naming every class marks each one as a
         page in the matrix, before any screen exists (r10-p81, r11-p81).
         """
-        if not self._has_frontend_files():
+        from besser.spec_driven_agent.validation.acceptance import NOT_READ
+
+        # A routed stack naming a script framework rules out server templates as its pages.
+        if not (self._has_script_frontend_files() if routed_frontend_framework(self._unsupported_stack)
+                else self._has_pages()):
             return False
         screens = self._routed_entity_pages("screen")
-        return not screens or (any(screens.values()) and self._frontend_route_serves_home())
+        return (not screens or NOT_READ in screens.values()
+                or (True in screens.values() and self._frontend_route_serves_home()))
 
     def _frontend_route_serves_home(self) -> bool:
         """``frontend_contract``'s home-route signal: a route that is an index, "/" or computed."""
@@ -4987,7 +4978,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         gate, which is enforcement, not prose.
         """
         tasks: list = []
-        if self._asks_for_frontend() and not self._has_frontend_files():
+        if self._asks_for_frontend() and not self._has_pages():
             # Cheat-proof: done is refused until the frontend exists.
             tasks.append(self._frontend_checklist_task())
         if not self._modify_mode and agent_data_requirement(self._app_agent(), self.domain_model):
@@ -5049,8 +5040,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """A finding per checklist item no check closed."""
         conversion_requirements = [item for item in self._requirements_for_validation()
                                    if item.get("conversion_issue_id")]
-        verified_conversion_texts = set()
-        if self.enable_requirements_ledger and conversion_requirements:
+        verified_conversion_texts, verified_ids = set(), set()
+        steps = [task for task in self.executor.open_tasks() + self.executor.blocked_tasks()
+                 + self.executor.unverified_tasks() if task.get("requirements")]
+        if self.enable_requirements_ledger and (conversion_requirements or steps):
             # Phase 3 may implement a rule without closing its Phase 2 task.
             # Only the current source+requirements judgment can discharge it;
             # a stale verdict or a task_list claim cannot.
@@ -5062,6 +5055,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             ) if item["status"] == "implemented"}
             verified_conversion_texts = {item["text"] for item in conversion_requirements
                                          if item["id"] in verified_ids}
+        # A step the agent closed is confirmed when the judge finds every requirement it delivers in the
+        # source. An open or blocked one is not: it may hold work no requirement names.
+        for task in steps:
+            if task["done"] and not task.get("blocked") and not task.get("blocked_reason"):
+                shown = verified_ids.issuperset(task["requirements"])
+                task["verification"] = "evidence_checked" if shown else "unverified"
         # A Phase 3 edit can satisfy a formerly open or blocked item: settle
         # every item from the current tree first, never from a claim. An item
         # with a check is judged on the tree the run ends with, not where it closed.
@@ -5248,11 +5247,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         Otherwise 'build a hotel reservation web app' can ship an API-only
         tree — presence of a backend reads as success.
         Fires only when the request asks for a UI (``_asks_for_frontend``)
-        AND the workspace holds not a single frontend artifact
-        (js/ts/tsx/jsx/html or a package.json).
+        AND the workspace holds no page at all (``_has_pages``). On a stack whose
+        pages may be in a form nothing here reads, that is a check that did not run.
         """
-        if not self._asks_for_frontend() or self._has_frontend_files():
+        if not self._asks_for_frontend() or self._has_pages():
             return []
+        if not self._missing_pages_would_show():
+            return [_check_did_not_run("the missing-frontend check", "no check here reads this stack's pages")]
         return [
             "frontend contract: the instructions request a web app / "
             "frontend, but the output contains no frontend files at all "
@@ -6080,8 +6081,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         workspace = os.path.realpath(self.output_dir)
         rels = sorted(self._workspace_file_list())
         # What packaging deletes as the app's own writes (a generated key) is no source.
-        runtime = set(app_runtime_files(workspace, self._written_paths() | self._files_at_start,
+        written = self._written_paths()
+        runtime = set(app_runtime_files(workspace, written | self._files_at_start,
                                         self.executor.command_app_files)[0])
+        # A build rewrites a ``dist`` the repository tracks: only what a tool wrote there is an edit.
+        runtime.update(set(kept_files(workspace)) - written)
         names_by_dir: dict[str, set[str]] = {}
         for rel in rels:
             folder, _, name = rel.rpartition("/")
@@ -6517,7 +6521,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         scaffold_snapshot = ""
         if (
             AgentSettings().llm_inline_scaffold
-            and (self._generator_used or self._phase0_5_files)
+            and self._generator_used
         ):
             try:
                 scaffold_snapshot = build_scaffold_snapshot(self.output_dir)
@@ -6546,6 +6550,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 mutation_coverage=mutation_coverage_applies(self.domain_model, known_requirements),
                 use_client=True,
                 recap=recap_sections,
+                generated=self._on_generated_stack(),
             )
         except Exception:
             logger.debug("Endpoint manifest build failed", exc_info=True)
@@ -6584,6 +6589,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             previous_target=self._previous_target,
             routed_stack=self._unsupported_stack if self._routed else None,
             scaffold_family=self._scaffold_family(),
+            generated_stack=self._on_generated_stack(),
             # Without both, the runtime-verification runbook never renders.
             allow_shell=self.allow_shell_tools,
             output_dir=self.output_dir,
@@ -6607,12 +6613,17 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         pre-send check stops Phase 2 with ``context_window`` as before. Unknown windows,
         and windows with the room, get the prompt unchanged.
         """
+        generated = self._on_generated_stack()
         rules = (
-            "\nAfter each coherent backend change call validate_app. It returns actual "
-            "startup and data-entry failures, even when shell tools are disabled. Ending "
+            ("\nAfter each coherent backend change call validate_app. It returns actual "
+             "startup and data-entry failures, even when shell tools are disabled. "
+             if generated else
+             "\nAfter each coherent change call validate_app. It returns the failures the harness can observe. ")
+            + "Ending "
             "your turn runs it by itself: call it after code changes, never just before you finish. "
-            "Fix import/DDL errors first, then schema-router contracts and business "
-            "behavior. Schema edits require updating all consumers and forms. "
+            + ("Fix import/DDL errors first, then schema-router contracts and business "
+               "behavior. Schema edits require updating all consumers and forms. " if generated else
+               "Fix what stops the build or the start first, then behavior. ")
             + ("Use test_api to exercise complete workflows with persisted values and negative "
                "cases from the original specification, not just health endpoints. Read routes "
                "and request schemas first. " if self._test_api_offered else "")
@@ -7085,8 +7096,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """
         files: list[str] = []
         try:
-            for root, dirs, fnames in walk_plain(self.output_dir):
-                dirs[:] = [d for d in dirs if d not in _RECIPE_EXCLUDED_DIRS]
+            for root, _dirs, fnames in walk_project(self.output_dir, _RECIPE_EXCLUDED_DIRS):
                 for f in fnames:
                     if f.startswith(".besser_"):
                         continue
@@ -7426,7 +7436,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         started), ``records`` (it started, but no entity was created and no workflow created a
         record; a Django project that started, where no check creates one, is ``records`` with
         ``RECORDS_NOT_CHECKABLE``, marked ``configured_off``) or ``build`` (a frontend with a
-        ``package.json`` was never built; or compiled
+        ``package.json`` was never built, ``draws_screens``; or compiled
         sources nothing compiled, ``uncompiled_language``, marked ``configured_off``). The reasons
         are fixed phrases, never an error's text: the run record carries them.
         ``configured_off`` marks a class the server has switched off (the ledger, the startup
@@ -7469,18 +7479,25 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 gaps.append(("records", "every create the check tried was refused", False))
             elif not booted and self._django_started():
                 gaps.append(("records", RECORDS_NOT_CHECKABLE, True))
-        if (self._checks_that_ran()["frontend_build"] == "not_run"
-                and any(rel.rpartition("/")[2] == "package.json" for rel in self._workspace_file_list())):
-            if not (self.enable_toolchain_validation and self.allow_shell_tools):
-                gaps.append(("build", "the build check is off on this server", True))
-            else:
-                gaps.append(("build", (self._frontend_not_installed or "its dependencies were not installed")
-                             if any(m.startswith("verification setup:") or DEPENDENCIES_NOT_INSTALLED in m
-                                    for m in messages)
-                             else _stopped_by(skipped) if skipped else "the build did not run", False))
-        if uncompiled := sorted({language for language in map(uncompiled_language, messages) if language}):
+        unbuilt = [os.path.join(self.output_dir, rel) for rel in self._workspace_file_list()
+                   if rel.rpartition("/")[2] == "package.json"
+                   and self._checks_that_ran()["frontend_build"] == "not_run"]
+        frontend = any(is_web_app_manifest(path) or draws_screens(os.path.dirname(path)) for path in unbuilt)
+        uncompiled = {language for language in map(uncompiled_language, messages) if language}
+        build_off = not (self.enable_toolchain_validation and self.allow_shell_tools)
+        if frontend and build_off:
+            gaps.append(("build", "the build check is off on this server", True))
+        elif frontend:
+            gaps.append(("build", (self._frontend_not_installed or "its dependencies were not installed")
+                         if any(m.startswith("verification setup:") or DEPENDENCIES_NOT_INSTALLED in m
+                                for m in messages)
+                         else _stopped_by(skipped) if skipped else "the build did not run", False))
+        elif unbuilt and any(rel.endswith(".ts") for rel in self._workspace_file_list()) and (
+                build_off or any(family == "toolchain" for family, _ in hidden_families(messages))):
+            uncompiled.add("TypeScript")  # a Node program without screens: an Express server, a CLI
+        if uncompiled:
             # Set by the server's toolchain, like a check switched off: no edit or resume gives it evidence.
-            gaps.append(("build", f"nothing on this server compiled its {' and '.join(uncompiled)} code", True))
+            gaps.append(("build", f"nothing on this server compiled its {' and '.join(sorted(uncompiled))} code", True))
         return gaps
 
     def _unprobeable_reason(self) -> str | None:
@@ -7553,17 +7570,27 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 written.add(rel)
         return written
 
+    def _record_project_files(self, tool_name: str, arguments: object) -> None:
+        """Record what a write tool or a command's heredoc wrote in a build's output folder. Best-effort."""
+        if not isinstance(arguments, dict):
+            return
+        if tool_name in _SHELL_TOOLS:
+            paths = shell_written_paths(str(arguments.get("command") or ""), str(arguments.get("working_dir") or ""))
+        else:
+            paths = {posixpath.normpath(str(arguments.get("path") or "").strip().replace("\\", "/"))}
+        try:
+            record_project_files(self.output_dir, paths)
+        except OSError:
+            logger.warning("Could not record %s; a build folder's source there may be left out of the delivery",
+                           ", ".join(sorted(paths)), exc_info=True)
+
     def _find_inherited_folders(self) -> tuple[str, ...]:
         """The large folders of the seed that an earlier run's commands filled, by its line attribution
         (``split_installed``). None in a seed without one, such as a repository BESSER did not write."""
         installed, app, certain = split_installed(load_start_state(self.output_dir))
         if not installed:
             return ()
-        recipe = load_recipe(self.output_dir)
-        files = recipe.get("output_files") if isinstance(recipe, dict) else None
-        # Written by a write tool, so the app's own, when the seed's recipe still says so.
-        app |= {entry["path"] for entry in (files if isinstance(files, list) else ())
-                if isinstance(entry, dict) and entry.get("llm_modified") and isinstance(entry.get("path"), str)}
+        app |= written_by_earlier_runs(self.output_dir)  # the app's own, when the seed's recipe still says so
         # Uncertain, only their number tells: the write tools do not write that many files, and a
         # folder can be large by a person's images or the app's media beside a few files of the agent.
         enough = 1 if certain else LARGE_FOLDER_FILES + 1
@@ -7693,7 +7720,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             built = find_built_results(self.output_dir)
             delivered = [os.path.join(self.output_dir, *rel.split("/")) for rel in built.delivered]
             for root, dirs, fnames in walk_plain(self.output_dir):
-                dirs[:] = [d for d in dirs if d not in _RECIPE_EXCLUDED_DIRS]
+                dirs[:] = [d for d in dirs if d not in _RECIPE_EXCLUDED_DIRS]  # ``built.delivered`` has the rest
                 delivered += [os.path.join(root, f) for f in fnames
                               if not f.startswith(".besser_") and not is_excluded_output_file(f)]
             for full in delivered:
@@ -7955,7 +7982,7 @@ def _bounded_history_entry(entry: dict) -> dict:
 # Frontend source larger than this is a bundle, not a screen (frontend_contract's cap).
 _FRONTEND_SOURCE_MAX_BYTES = 1_000_000
 # Sources of a single-page app; a server's page templates are not among them.
-_SCRIPT_FRONTEND_EXTS = (".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte")
+_SCRIPT_FRONTEND_EXTS = (".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".razor")
 
 # validate_app's marker for a static frontend warning: reported, never refused.
 _ADVISORY_PREFIX = "advisory, not a blocker: "

@@ -484,3 +484,19 @@ def test_an_empty_or_planned_diagram_is_not_named():
 def test_a_project_with_only_unread_types_says_which_they_are():
     with pytest.raises(ValueError, match="Not read by a run: Component diagrams"):
         assemble_models_from_project(_project_holding(ComponentDiagram=[_drawn()]))
+
+
+def test_the_pages_that_cannot_be_read_are_named():
+    good = {"id": "p1", "name": "Home", "frames": [{"component": {"type": "wrapper", "components": []}}]}
+    bad = {"id": "p2", "name": "Contact", "frames": ["not a frame"]}
+
+    def gui_issue(pages):
+        result = assemble_models_from_project(_project_with({
+            "ClassDiagram": [{"id": "cd1", "title": "Library", "model": CLASS_DIAGRAM_MODEL}],
+            "GUINoCodeDiagram": [{"id": "g1", "title": "Screens",
+                                  "model": {"type": "GUINoCodeDiagram", "pages": pages}}]}))
+        assert (result.gui_model is None) == bool(result.assembly_issues)
+        return result.assembly_issues
+
+    assert gui_issue([good]) == [] and gui_issue([]) == []
+    assert gui_issue([good, bad])[0]["pages"] == "Contact"

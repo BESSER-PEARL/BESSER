@@ -97,7 +97,8 @@ def test_a_frontend_that_ignores_the_api_url_is_flagged(tmp_path):
     (lambda r: (_web_app(r), _web_app(r, prefix="old/")), "more than one backend"),
     (lambda r: (_write(r, "backend/main_api.py", "print('no app')\n"), _write(r, "backend/requirements.txt")),
      "does not create a FastAPI app"),
-    (lambda r: _write(r, "README.md"), "No FastAPI backend"),
+    (lambda r: _write(r, "README.md"), "no app code yet"),
+    (lambda r: _write(r, "go.mod"), "this repository has none. What you saved stays"),
     # Seen on a real app tree: main_api.py with no dependency list beside it.
     (lambda r: _write(r, "app/backend/main_api.py", "app = FastAPI()\n"), "no requirements.txt"),
 ])
@@ -218,7 +219,24 @@ def test_a_repo_without_a_deployable_app_says_why(monkeypatch, tmp_path):
 
     r = _go_live(monkeypatch, _RepoGitHub(str(tmp_path)))
 
-    assert r.status_code == 422 and "Django" in r.json()["detail"]
+    assert r.status_code == 422 and "Django" in r.json()["detail"]["message"]
+    assert r.json()["detail"]["code"] == "not_fastapi"
+
+
+@pytest.mark.parametrize("extra, code", [
+    ([], "no_app"),
+    ([".github/workflows/ci.yml", "LICENSE", "render.yaml"], "no_app"),
+    (["cmd/main.go"], "no_backend"),
+])
+@pytest.mark.parametrize("saved_at", ["buml/diagrams.json", "models/shop.json"])
+def test_a_repo_that_holds_only_the_saved_project_has_its_own_code(tmp_path, saved_at, extra, code):
+    """There the classic deploy, which generates the app from the diagrams, is the way on."""
+    _write(str(tmp_path), saved_at, '{"project": {"diagrams": {}}}')
+    for path in ["README.md", ".besser/project.json", ".agent-trace/trace.json", *extra]:
+        _write(str(tmp_path), path)
+    with pytest.raises(render_blueprint.LayoutRefused) as refused:
+        render_blueprint.detect_layout(str(tmp_path))
+    assert refused.value.reason == code
 
 
 def test_go_live_stays_off_until_the_server_turns_it_on(monkeypatch, tmp_path, route_settings):

@@ -87,7 +87,7 @@
     "it could not run:": {"not_a_finding": "the reason inside a did-not-run note"},
     "it crashed:": {"not_a_finding": "the error of a probe report"},
     "the app did not start:": {"not_a_finding": "the error of a probe report"},
-    "some files were left unformatted:": {"not_a_finding": "the reason inside a did-not-run note"},
+    "the files were left unformatted:": {"not_a_finding": "the reason inside a did-not-run note"},
     "the second account could not log in:": {"not_a_finding": "a state the authorization check records"},
     "create path not resolved:": {"not_a_finding": "detail text inside an 'acceptance:' finding"},
     "not checked:": {"not_a_finding": "detail text inside a 'screen warning:' finding"},

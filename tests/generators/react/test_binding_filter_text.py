@@ -112,6 +112,26 @@ def test_a_value_without_quotes_can_hold_the_word_or(kept_of):
     assert kept_of(rows, ["t = War or Peace", "t = War or t = Peace"]) == {"t = War or Peace": [1], "t = War or t = Peace": [2]}
 
 
+def test_a_word_or_beside_another_condition_is_still_part_of_the_value(kept_of):
+    """"Peace" was dropped from its side of the "or", so the filter kept rows it had left out."""
+    rows = [{"id": 1, "t": "War or Peace", "n": 2}, {"id": 2, "t": "War", "n": 1},
+            {"id": 3, "t": "Peace", "n": 3}, {"id": 4, "t": "Peace or War", "n": 9}]
+    expected = {
+        "t = War or Peace and n = 2": [1],
+        "n = 2 and t = War or Peace": [1],
+        "t = Peace or War, n = 1": [],
+        "(t = War or Peace and n = 2) or n = 9": [1, 4],
+        "(t = War or Peace) or n = 1": [1, 2],
+        "(t = War and n = 1) or (t = Peace and n = 3)": [2, 3],
+    }
+    assert kept_of(rows, list(expected)) == expected
+
+
+def test_an_or_without_spaces_is_no_query_string(kept):
+    expected = {"n=1||n=2": [1, 2], "s=Draft&n=1": [1]}
+    assert kept(list(expected)) == expected
+
+
 def test_what_the_editor_writes_is_read_back(kept_of):
     """The texts the editor's "Only show records where" rows write (conditionTrait.test.ts pins the same ones)."""
     rows = [

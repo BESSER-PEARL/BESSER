@@ -85,16 +85,29 @@ class _FakeSimulator:
     def __init__(self):
         self.requests: List[httpx.Request] = []
         self.create_status = 200
+        self.running: List[str] = []  # ids of the sessions the simulator holds
+        self.most_running = 0
+        self.creating: Optional[asyncio.Event] = None  # set when a creation arrives, if given
+        self.create_gate: Optional[asyncio.Event] = None  # a creation waits for it, if given
 
-    def handler(self, request: httpx.Request) -> httpx.Response:
+    async def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         path = request.url.path
         if request.method == "POST" and path == "/sessions":
+            if self.creating:
+                self.creating.set()
+            if self.create_gate:
+                await self.create_gate.wait()
             body = json.loads(request.content)
+            if self.create_status == 200:
+                self.running.append(body["session_id"])
+                self.most_running = max(self.most_running, len(self.running))
             return httpx.Response(self.create_status, json={"session_id": body["session_id"], "port": 7700})
         if request.method == "GET" and path.endswith("/files"):
             return httpx.Response(200, json={"files": [{"path": "out.txt", "content": "hi"}], "directories": []})
         if request.method == "DELETE":
+            session_id = path.rsplit("/", 1)[-1]
+            self.running = [sid for sid in self.running if sid != session_id]
             return httpx.Response(200, json={"ok": True})
         return httpx.Response(404, json={"detail": "not found"})
 
@@ -123,18 +136,18 @@ def fast_generation(monkeypatch):
     monkeypatch.setattr(asr, "_generate_agent_code_and_config", _fake_generate)
 
 
-def _request(method: str, url: str, github_session: Optional[str] = None,
-             client: Tuple[str, int] = ("127.0.0.1", 123), **kwargs) -> httpx.Response:
+async def _send(method: str, url: str, github_session: Optional[str] = None,
+                client: Tuple[str, int] = ("127.0.0.1", 123), **kwargs) -> httpx.Response:
     headers = kwargs.pop("headers", {})
     if github_session:
         headers["X-GitHub-Session"] = github_session
+    transport = ASGITransport(app=app, client=client)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+        return await ac.request(method, url, headers=headers, **kwargs)
 
-    async def _go():
-        transport = ASGITransport(app=app, client=client)
-        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
-            return await ac.request(method, url, headers=headers, **kwargs)
 
-    return _run(_go())
+def _request(method: str, url: str, github_session: Optional[str] = None, **kwargs) -> httpx.Response:
+    return _run(_send(method, url, github_session, **kwargs))
 
 
 def _create_session(github_session: Optional[str] = ALICE, **kwargs) -> httpx.Response:
@@ -337,13 +350,23 @@ def test_create_session_simulator_rejection_is_502_without_leaking_body(simulato
     assert _create_session().status_code == 200
 
 
-def test_per_actor_session_cap(simulator, fast_generation):
-    assert _create_session(ALICE).status_code == 200
-    second = _create_session(ALICE)
-    assert second.status_code == 429
-    assert "active agent simulation session" in second.json()["detail"]
-    # Another actor is not affected by Alice's cap.
-    assert _create_session(BOB).status_code == 200
+def test_per_actor_session_cap(simulator, fast_generation, fake_ws_connect):
+    """A simulation that is used in one tab is neither ended nor joined by a start in another."""
+    async def _scenario():
+        first = (await _start(ALICE)).json()["sessionId"]
+        chat = await _open_chat(first, ALICE)
+        second = await _start(ALICE)
+        assert second.status_code == 429
+        assert "active agent simulation session" in second.json()["detail"]
+        # Another actor is not affected by Alice's cap.
+        assert (await _start(BOB)).status_code == 200
+        assert first in simulator.running and len(simulator.running) == 2
+
+        await chat.send_text("still there?")
+        assert await chat.receive_json() == {"echo": "still there?"}
+        await chat.disconnect()
+
+    _run(_scenario())
 
 
 def test_session_cap_frees_up_after_stop(simulator, fast_generation):
@@ -664,6 +687,165 @@ def test_ws_invalid_session_id_closes_4400(simulator, fake_ws_connect):
         ws = _WebSocketClient(f"{BASE}/not-a-uuid/ws")
         await ws.connect()
         await ws.expect_close(4400)
+
+    _run(_scenario())
+
+
+# ---------------------------------------------------------------------------
+# Starting again after the page was reloaded or closed during a start
+# ---------------------------------------------------------------------------
+
+async def _start(github_session: str) -> httpx.Response:
+    return await _send("POST", f"{BASE}/sessions", github_session, json=_session_payload())
+
+
+async def _start_and_leave(github_session: str, leave: asyncio.Event) -> None:
+    """``POST /sessions`` from a client whose connection drops when ``leave`` is set."""
+    body = [{"type": "http.request", "body": json.dumps(_session_payload()).encode(), "more_body": False}]
+
+    async def _receive():
+        if body:
+            return body.pop()
+        await leave.wait()
+        return {"type": "http.disconnect"}
+
+    async def _nobody_reads(_message):
+        pass
+
+    await app({
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
+        "path": f"{BASE}/sessions", "raw_path": f"{BASE}/sessions".encode(), "root_path": "", "query_string": b"",
+        "headers": [(b"host", b"testserver"), (b"content-type", b"application/json"),
+                    (b"x-github-session", github_session.encode())],
+        "client": ("127.0.0.1", 123), "server": ("testserver", 80),
+    }, _receive, _nobody_reads)
+
+
+async def _open_chat(session_id: str, github_session: str) -> _WebSocketClient:
+    chat = _WebSocketClient(f"{BASE}/{session_id}/ws")
+    await chat.connect()
+    await chat.send_json({"type": "auth", "githubSession": github_session})
+    assert await chat.receive_json() == {"type": "auth_ok"}
+    return chat
+
+
+def _deleted(simulator) -> List[str]:
+    return [request.url.path.rsplit("/", 1)[-1] for request in simulator.requests if request.method == "DELETE"]
+
+
+def test_start_again_after_leaving_during_a_start(simulator, fast_generation):
+    async def _scenario():
+        simulator.creating, simulator.create_gate, leave = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        dropped = asyncio.create_task(_start_and_leave(ALICE, leave))
+        await simulator.creating.wait()
+        leave.set()
+        again = asyncio.create_task(_start(ALICE))
+        await asyncio.sleep(0.05)
+        simulator.create_gate.set()
+        await dropped
+        return await again
+
+    # Far longer than the test may take: this start is freed by its dropped connection.
+    response = _run(asyncio.wait_for(_scenario(), timeout=2.5))
+    assert response.status_code == 200, response.text
+    assert simulator.running == [response.json()["sessionId"]]
+    # The user never held more than the one session the cap allows.
+    assert simulator.most_running == 1
+
+
+def test_a_start_whose_client_left_before_the_simulator_was_asked_creates_nothing(simulator, monkeypatch):
+    async def _scenario():
+        generating, leave = asyncio.Event(), asyncio.Event()
+
+        async def _slow_generation(*_args):
+            generating.set()
+            await asyncio.sleep(0.1)
+            return "print('agent')", "platforms: {}\n", [], {}, []
+
+        monkeypatch.setattr(asr, "_generate_agent_code_and_config", _slow_generation)
+        dropped = asyncio.create_task(_start_and_leave(ALICE, leave))
+        await generating.wait()
+        leave.set()
+        await dropped
+
+    _run(_scenario())
+    assert simulator.requests == []
+    assert len(app.state.agent_simulator.sessions) == 0
+
+
+def test_start_again_when_nobody_received_the_answer(simulator, fast_generation, monkeypatch):
+    """The answer was on its way when the page went: the session is there, but no chat opens."""
+    monkeypatch.setattr(agent_simulation, "CHAT_OPEN_GRACE_SECONDS", 0.2)
+    lost = _create_session(ALICE).json()["sessionId"]
+    response = _create_session(ALICE)
+    assert response.status_code == 200, response.text
+    assert simulator.running == [response.json()["sessionId"]]
+    assert simulator.most_running == 1
+    # The replaced session is not the user's any more, and its chat does not open.
+    assert _request("GET", f"{BASE}/sessions/{lost}/files", ALICE).status_code == 404
+
+
+def test_a_simulation_that_another_tab_is_opening_is_not_ended(simulator, fast_generation, fake_ws_connect):
+    async def _scenario():
+        first = (await _start(ALICE)).json()["sessionId"]
+        second = asyncio.create_task(_start(ALICE))
+        await asyncio.sleep(0.05)  # the second start arrives before the first tab's chat is open
+        chat = await _open_chat(first, ALICE)
+        response = await second
+        assert response.status_code == 429
+        assert simulator.running == [first] and _deleted(simulator) == []
+        await chat.disconnect()
+
+    _run(_scenario())
+
+
+def test_start_again_when_the_chat_could_not_be_opened(simulator, fast_generation, monkeypatch):
+    monkeypatch.setattr(agent_simulation, "CHAT_OPEN_GRACE_SECONDS", 0)
+
+    async def _refuse(*_args, **_kwargs):
+        raise OSError("simulator WebSocket is not reachable")
+
+    monkeypatch.setattr(asr, "_ws_connect", _refuse)
+
+    async def _scenario():
+        first = (await _start(ALICE)).json()["sessionId"]
+        chat = await _open_chat(first, ALICE)
+        await chat.expect_close(1011)
+        response = await _start(ALICE)
+        assert response.status_code == 200, response.text
+        assert simulator.running == [response.json()["sessionId"]]
+
+    _run(_scenario())
+
+
+def test_a_start_never_replaces_the_session_of_another_user(simulator, fast_generation, monkeypatch):
+    monkeypatch.setattr(agent_simulation, "CHAT_OPEN_GRACE_SECONDS", 0)
+    alices = _create_session(ALICE).json()["sessionId"]
+    first = _create_session(BOB).json()["sessionId"]
+    second = _create_session(BOB).json()["sessionId"]
+    assert _deleted(simulator) == [first]
+    assert simulator.running == [alices, second]
+    assert _request("GET", f"{BASE}/sessions/{alices}/files", ALICE).status_code == 200
+
+
+def test_with_room_for_two_only_the_abandoned_session_is_replaced(monkeypatch):
+    monkeypatch.setattr(agent_simulation, "CHAT_OPEN_GRACE_SECONDS", 0)
+    registry = SimulationSessionRegistry(max_sessions_per_actor=2, ttl_seconds=900)
+
+    async def _scenario():
+        used, replaced = await registry.reserve_or_replace("actor")
+        assert replaced is None
+        registry.mark_answered(used)
+        assert registry.open_chat(used, "actor")
+        assert not registry.open_chat(used, "somebody else")
+        abandoned, replaced = await registry.reserve_or_replace("actor")
+        assert replaced is None  # there was room
+        registry.mark_answered(abandoned)
+
+        newest, replaced = await registry.reserve_or_replace("actor")
+        assert replaced == abandoned
+        assert registry.is_owner(used, "actor") and registry.is_owner(newest, "actor")
+        assert not registry.is_owner(abandoned, "actor")
 
     _run(_scenario())
 

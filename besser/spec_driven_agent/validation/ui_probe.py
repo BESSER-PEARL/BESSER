@@ -79,6 +79,8 @@ CRASH_PREFIX = "screen crash:"
 NOT_RUN_PREFIX = "screens: not run"
 # Opens a warning that says what the check could not look at, not what the app does.
 COVERAGE = "not checked:"
+# Opens a warning about controls a phone's user does not see.
+OFF_PHONE = "these controls are outside the screen of a phone"
 # The trace key of screens that threw and showed nothing (see the module docstring).
 BLOCKER_CANDIDATES = "screen_blocker_candidates"
 
@@ -686,6 +688,35 @@ def _form_findings(label: str, routes: _Routes, rel: str, forms: list[dict]) -> 
     return issues
 
 
+def _phone_findings(label: str, routes: _Routes, rel: str, screens: list[dict]) -> list[str]:
+    """The controls that lie outside a phone's window, in one finding: a menu every page has is one defect."""
+    pages: dict[str, list[str]] = {}
+    for screen in screens:
+        for control in (screen.get("phone") or {}).get("controls") or []:
+            pages.setdefault(control, []).append(screen.get("route") or "/")
+    groups: dict[tuple, list[str]] = {}
+    for control, where in pages.items():
+        groups.setdefault(tuple(where), []).append(f"'{control}'")
+    if not groups:
+        return []
+    opened = sum(1 for screen in screens if screen.get("phone"))
+
+    def named(where: tuple) -> str:
+        if len(where) == opened > 1:
+            return f"every page ({opened})"
+        shown = [f"{route} ({file})" if (file := _matching_file(route, routes, rel)) else route for route in where]
+        return _listed(shown)
+
+    parts = [f"{_listed(controls, 6)} on {named(where)}"
+             for where, controls in sorted(groups.items(), key=lambda group: -len(group[0]))]
+    wider = max((screen.get("phone") or {}).get("wider") or 0 for screen in screens)
+    return [f"{WARNING_PREFIX} {label} {OFF_PHONE} (390 px wide"
+            + (f"; the pages are up to {wider} px wider" if wider else "") + "): "
+            + "; ".join(parts[:4]) + (f"; and {len(parts) - 4} more groups" if len(parts) > 4 else "")
+            + ". Let rows of links, buttons and fields wrap, and put a wide table in a box of its own that scrolls "
+              "sideways (overflow-x: auto)"]
+
+
 def _matching_file(route: str, routes: _Routes, rel: str) -> str:
     """The workspace-relative page file serving ``route`` ("" if unknown)."""
     for pattern, page in routes.declared:
@@ -847,6 +878,7 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
         result["screens"].append({"project": rel, "route": route, "file": file,
                                   "rendered": screen.get("rendered") is True,
                                   "seconds": round((screen.get("ms") or 0) / 1000, 1)})
+    issues.extend(_phone_findings(label, routes, rel, screens))
     issues.extend(_form_findings(label, routes, rel, report.get("forms") or []))
     result["forms"] = report.get("forms") or []
     result["forms_seconds"] = (report.get("forms_ms") or 0) / 1000

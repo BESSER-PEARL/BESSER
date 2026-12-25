@@ -31,6 +31,27 @@ Architecture
 * ``DELETE /sessions/{id}`` (or expiry after
   ``AGENT_SIMULATOR_SESSION_LIFETIME_SECONDS``) kills the session.
 
+Starting again after leaving
+----------------------------
+
+A user may hold ``AGENT_SIMULATOR_MAX_SESSIONS_PER_ACTOR`` sessions at a time.
+A session nobody can use does not keep them from starting the next one:
+
+* When the connection of a start drops before the answer, because the page was
+  reloaded or closed, the backend ends that session as soon as the simulator
+  has created it.
+* When the start was answered but no chat is open 3 seconds later, nobody
+  received the answer (or the chat could not be opened). At the limit, the
+  user's next start ends that session on the simulator and takes its place. A
+  client that calls ``POST /sessions`` itself should therefore open the chat
+  right away.
+
+At the limit, a new start waits until it is known whether the other session is
+used: until its chat opens, or at most those 3 seconds after its answer. A
+session with an open chat, for example in another tab, is never ended: the new
+start is refused with ``429``, and the user has to stop the other simulation
+first. All of this concerns the user's own sessions only.
+
 Security model
 --------------
 
@@ -237,7 +258,8 @@ Backend (read from ``.env``):
      - Most actors the in-process rate limiter tracks at once.
    * - ``AGENT_SIMULATOR_MAX_SESSIONS_PER_ACTOR``
      - ``1``
-     - Concurrent simulation sessions per user.
+     - Concurrent simulation sessions per user (see *Starting again after
+       leaving*).
    * - ``AGENT_SIMULATOR_RESTRICT_CUSTOM_CODE``
      - ``true``
      - Refuse to simulate agents that contain custom Python code actions.

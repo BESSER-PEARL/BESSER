@@ -96,9 +96,10 @@ WebSocket services.
   frontend image. Each agent's Dockerfile rewrites the websocket and Streamlit ``host`` and
   ``port`` in its ``config.yaml`` so the published ports reach it; the ``config.yaml`` in
   the output keeps ``localhost``. Outside Docker, the commands in the app's ``README.md`` start
-  each agent on the network, on its own port (one on Telegram has none), and ``npm run dev`` reads the map from
-  ``docker-compose.yml``. An agent whose name has letters outside ASCII is the service
-  ``agent-<n>``, its place in the list, because Docker Compose refuses such a service name.
+  each agent on the network, on its own port, and ``npm run dev`` reads the map from
+  ``docker-compose.yml``. An agent on Telegram has no port and is not in the map. An agent whose name
+  has letters outside ASCII is the service ``agent-<n>``, its place in the list, because Docker
+  Compose refuses such a service name.
 * **Test pages** — an agent also opens a chat page of its own, the Streamlit UI, on the port
   ``platforms.websocket.streamlit.port`` of its ``config.yaml``: ``5000`` for the first agent,
   ``5001`` for the second, and so on, so that all of them can run at the same time. A port you
@@ -465,7 +466,8 @@ agent, with its folder, its file and its port. The first agent of an app, called
 
 The second line starts the agent on the network, on its port, whatever host and port its ``config.yaml`` has,
 and leaves that file as it is. The port is 8765 for the first agent, 8766 for the second, and so on.
-An agent on Telegram opens no port: its second line is ``python Helper.py``.
+An agent on Telegram opens no port: its second line is ``python Helper.py``. Before it starts, with Docker Compose
+too, it needs its bot token in its ``config.yaml``, under ``platforms``, ``telegram``, as ``token``.
 Install the agent first, as its ``readme.txt`` says.
 
 **Frontend** (Node.js 22 or newer):

@@ -102,6 +102,9 @@ def test_the_readme_of_any_other_agent_stays_as_it_is(tmp_path, config, platform
     readme = _readme(agent, tmp_path, config)
     assert "\n    python Coder.py\n\nIn case your agent uses an LLM" in readme
     assert "chat page" not in readme and ONLY_AGENTS not in readme
+    on_telegram = platform is TelegramPlatform or (config or {}).get("agentPlatform") == "telegram"
+    assert ("This agent is on Telegram. Before you start it" in readme.split("To start the agent")[0]) == on_telegram
+    assert ("in config.yaml, under platforms, telegram, as token.\n" in readme) == on_telegram
 
 
 def test_an_agent_that_waits_for_other_agents_says_so(tmp_path):

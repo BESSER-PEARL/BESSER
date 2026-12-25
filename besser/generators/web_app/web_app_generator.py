@@ -369,6 +369,9 @@ class WebAppGenerator(GeneratorInterface):
                 # Back-compat: keep the scalar variable populated so any out-of-tree
                 # template fork that still reads ``agent_model`` keeps working.
                 agent_model=self.agent_models[0] if self.agent_models else None,
+                agent_ports=self._agent_ports,
+                agent_addresses=[(agent.name, port) for agent, port in zip(self.agent_models, self._agent_ports)
+                                 if port],
                 name=self.model.name,
                 link_agent_database=self.link_agent_database,
                 webapp_db_mount=WEBAPP_DB_MOUNT,

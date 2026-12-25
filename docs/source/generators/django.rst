@@ -61,6 +61,8 @@ Keep in mind that the ``containerization`` parameter in the code generator deter
 A. Running without containerization (``containerization = False``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+The ``README.md`` of the project repeats these steps.
+
 **Recommendation**: Use Python 3.12 or higher for optimal performance.
 
 In this case, you will get a Django project configured to deploy with a 
@@ -253,9 +255,9 @@ inherited, else by its first own attribute.
 
 **Home page**
 
-If you have generated the full web app, you can also check the home page and different forms at:
-
-`http://localhost:8000 <http://localhost:8000>`_
+`http://localhost:8000 <http://localhost:8000>`_ leads to the admin. With a GUI model that has a ``DataList`` it shows the
+home page of the generated pages instead. For a home page of your own, add its path to the list in ``urls.py`` of the
+project.
 
 Attributes
 ----------

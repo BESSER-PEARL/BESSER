@@ -913,12 +913,27 @@ class DjangoGenerator(GeneratorInterface):
             self.is_list(component) for module in self.gui_model.modules for screen in module.screens
             for component in screen.view_elements)
 
+    def open_on_the_admin(self):
+        """Send ``/`` to the admin in the ``urls.py`` of ``startproject``, which has no page there. The two additions
+        stay away from the lines a project edits, so that generating it again merges them."""
+        file_path = os.path.join(self._project_dir(), self.project_name, "urls.py")
+        with open(file_path, encoding="utf-8") as file:
+            content = file.read()
+        admin_import = "from django.contrib import admin\n"
+        content = content.replace(admin_import, "from django.views.generic import RedirectView\n" + admin_import, 1)
+        content += ("\n# The site opens on the admin. A home page in the list above comes before this line.\n"
+                    "urlpatterns += [path('', RedirectView.as_view(pattern_name='admin:index'))]\n")
+        with open(file_path, "w", encoding="utf-8") as file:
+            file.write(content)
+
     def create_file_from_template(self, template_name, output_name):
         """Create a file from a Jinja2 template."""
         template = self.env.get_template(template_name)
         file_path = os.path.join(self._project_dir(), output_name)
         self._write_rendered(file_path, template.render(app_name=self.app_name,
                                                         project_name=self.project_name,
+                                                        containerization=self.containerization,
+                                                        has_pages=self._has_pages(),
                                                         model=self.model,
                                                         sort=sort_by_timestamp))
 
@@ -1112,8 +1127,9 @@ JAZZMIN_SETTINGS = {{
             # Step 2: Update settings.py
             self.update_settings()
 
-            # Step 3: Create requirements.txt
+            # Step 3: Create requirements.txt and the instructions
             self.create_file_from_template('requirements.txt.j2', 'requirements.txt')
+            self.create_file_from_template('readme.md.j2', 'README.md')
 
             # Step 4: Generate containerization files if enabled
             if self.containerization:
@@ -1143,8 +1159,10 @@ JAZZMIN_SETTINGS = {{
                                               many_to_many=self.many_to_many,
                                               fkeys=self.fkeys)
                 self.generate_project_urls()
-            elif self.gui_model:
-                logger.warning("No screen of the GUI model has a DataList: the Django project gets its admin only.")
+            else:
+                if self.gui_model:
+                    logger.warning("No screen of the GUI model has a DataList: the Django project gets its admin only.")
+                self.open_on_the_admin()
 
             logger.info("Django project generation completed successfully!")
 

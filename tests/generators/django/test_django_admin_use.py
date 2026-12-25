@@ -1,5 +1,7 @@
 """What a person does with a generated project: start it, correct a record in the admin, call a method of the class."""
 
+import re
+
 import pytest
 
 from besser.BUML.metamodel.gui import GUIModel, Module, Screen
@@ -17,13 +19,34 @@ def _shop():
     return DomainModel("Shop", types={Class("Item", attributes={Property("name", StringType)})})
 
 
-def test_screens_without_a_list_get_no_pages(tmp_path):
-    """The one page of the project had the name of the first screen and nothing else."""
+@pytest.mark.parametrize("screens", [False, True])
+def test_the_first_page_leads_to_the_admin(run_site, tmp_path, screens):
+    """It was the welcome page of Django, or for a GUI model without a ``DataList`` a page with only the name of its
+    first screen: these templates make pages for lists only."""
     home = Screen("Home", view_elements=set(), is_main_page=True, **_SIZES)
     gui = GUIModel("app", package="", versionCode="1", versionName="1", description="", screenCompatibility=False,
-                   modules={Module("main", screens={home})})
-    DjangoGenerator(_shop(), project_name="site_", app_name="shop", output_dir=str(tmp_path), gui_model=gui).generate()
+                   modules={Module("main", screens={home})}) if screens else None
+    assert run_site(_shop(), """
+first = client.get("/")
+print(json.dumps([first.status_code, first.headers["Location"], client.get(first.headers["Location"]).status_code]))
+""", gui_model=gui) == [302, "/admin/", 200]
     assert not (tmp_path / "site_" / "shop" / "templates").exists()
+
+
+@pytest.mark.parametrize("containerization", [False, True])
+def test_the_readme_says_how_to_start(tmp_path, containerization):
+    """The commands were in the documentation of BESSER only, and ``migrate`` alone made no tables."""
+    DjangoGenerator(_shop(), project_name="site_", app_name="shop", output_dir=str(tmp_path),
+                    containerization=containerization).generate()
+    readme = (tmp_path / "site_" / "README.md").read_text(encoding="utf-8")
+    assert "shop/models.py" in readme and "{" not in readme
+    commands = re.findall(r"^python manage\.py (\w+)", readme, re.MULTILINE)
+    assert commands == ([] if containerization else ["makemigrations", "migrate", "createsuperuser", "runserver"])
+    compose = tmp_path / "site_" / "docker-compose.yml"
+    assert compose.exists() == ("docker compose up" in readme) == containerization
+    if containerization:
+        required = set(re.findall(r"\$\{(\w+):\?", compose.read_text(encoding="utf-8")))
+        assert required and required <= set(re.findall(r"export (\w+)=", readme))
 
 
 def test_the_key_of_a_record_cannot_be_changed(run_site):

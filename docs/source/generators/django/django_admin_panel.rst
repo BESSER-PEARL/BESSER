@@ -39,7 +39,7 @@ After running the generator, the following files will be created:
 
 - A project folder containing essential Django files such as `settings.py`, `urls.py`, etc.
 - An application folder including `models.py` and `admin.py`.
-- `manage.py` and `requirements.txt` for managing the application.
+- `manage.py` and `requirements.txt` for managing the application, and a `README.md` that says how to start it.
 
 If `containerization=True`, the following files will also be generated for Docker deployment:
 

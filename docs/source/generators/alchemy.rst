@@ -30,6 +30,10 @@ external-id key or unique through an OCL invariant (below) becomes ``String(255)
 these long types; foreign keys that reference it get the same type. To index or constrain another
 ``str`` column as unique, give it ``String(255)`` first.
 
+A ``float`` attribute keeps all digits of a Python ``float``: the column is ``DOUBLE`` on MySQL and MariaDB, whose
+``FLOAT`` rounds ``199999.99`` to ``200000``. ``create_all`` does not change a column that exists:
+``ALTER TABLE bill MODIFY total DOUBLE NOT NULL;``.
+
 The primary key of a table is the ``is_id`` attribute of its class, else an attribute named ``id``, else a
 surrogate integer ``id``. An abstract class without parents or associations has no table: its columns are
 copied into the table of each direct subclass, and it is read as the union of these tables, which therefore

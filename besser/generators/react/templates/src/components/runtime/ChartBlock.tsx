@@ -70,6 +70,12 @@ export const ChartBlock: React.FC<ChartBlockProps> = (props) => {
   const waiting = Boolean(context) && recordKey === undefined;
   const gone = useRecordGone(context);
 
+  // Another record is open: the records of the last one are not its records
+  useEffect(() => {
+    setRecords({});
+    setFailed(false);
+  }, [recordKey]);
+
   useEffect(() => {
     if (waiting || gone) return;
     let current = true;

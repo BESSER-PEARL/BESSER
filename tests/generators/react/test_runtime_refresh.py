@@ -14,7 +14,7 @@ PAGES = {"Orders": [
 # The dependency lists of the effects that fetch, per runtime component.
 RELOADING_EFFECTS = {
     "MetricCardBlock.tsx": ["    dataVersion,\n  ]);"],
-    "ChartBlock.tsx": ["}, [bound, dataVersion, attempt]);"],
+    "ChartBlock.tsx": ["}, [bound, recordKey, waiting, gone, dataVersion, attempt]);"],
     # A table, a card list and a data list load through it
     "useRecords.ts": ["}, [source, waiting, dataVersion, attempt]);"],
 }

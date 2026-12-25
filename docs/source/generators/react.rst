@@ -155,7 +155,9 @@ Dynamic data tables with:
   without their seconds. A date can be compared with ``today``, and with a day so many
   days before or after it: ``due_on < 'today'`` (overdue), ``starts_on >= 'today' and
   starts_on <= 'today+7'`` (the next seven days), ``paid_on >= 'today-30'``. The day is the
-  one of the calendar where the app is used, taken each time the rows are filtered; a text
+  one of the calendar where the app is used, taken each time the rows are filtered (a page left
+  open over midnight follows once its records are loaded again, by a write in the app or a
+  reload); a text
   attribute that holds the word ``today`` is still compared as text. A date with a time is
   compared with a day, relative or fixed, as with the whole day: it *is* that day from
   midnight to midnight local time, and is *after* it from the next midnight on

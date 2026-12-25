@@ -286,7 +286,8 @@ What happens to each file
      - Stays deleted. When the new model changes that file, the agent is told
        it was not restored.
    * - No longer produced by the model (the router of a removed class)
-     - Deleted when untouched, unless another file of the app still names it.
+     - Deleted when untouched, unless another file of the app still names it (a file
+       that is just as the generator writes it does not count).
        Kept and reported otherwise.
    * - Belongs to a renamed class
      - ``routers/<class>.py`` and ``routers/<class>_methods.py`` move to the

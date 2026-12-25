@@ -1176,7 +1176,7 @@ severity a finding was built or stored with:
   error (a 401, 403 or 404) and its list did not show it, and no ``test_api`` scenario settled it; ``runtime unverified:`` is the same
   finding once no scenario did;
 - ``rule unverified:`` — a model invariant no request tested: the generator does
-  not enforce it in the Create schema, or the probe could not build or send a
+  not enforce it in the Create schema and the probe cannot evaluate it, or the probe could not build or send a
   create that breaks it (see the runtime probe above);
 - ``validation unverified:`` — a required check did not run (a runtime check
   without a sandbox, a judge that returned no verdicts, a build that timed out),

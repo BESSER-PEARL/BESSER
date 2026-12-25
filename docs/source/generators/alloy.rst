@@ -1,107 +1,64 @@
 Alloy Specifications Generator
 ==============================
 
-This code generator produces an `Alloy specification <https://alloytools.org/>`_ from a B-UML
-:doc:`../buml_language/model_types/structural` and its OCL invariants. The
-:doc:`object diagram generator <../utilities/object_diagram_generator>` analyzes this specification to check the
-satisfiability of the model and to generate object diagrams. For a complete walkthrough, see the
-:doc:`../examples/semantic_check_example`.
+An `Alloy specification <https://alloytools.org/>`_ of a :doc:`class diagram <../buml_language/model_types/structural>` and its
+OCL invariants, to find out whether objects that respect all the rules can exist.
 
-Let's generate the Alloy specification for our :doc:`../examples/library_example`.
-You must create an ``AlloyGenerator`` object, provide the :doc:`../buml_language/model_types/structural`,
-and use the ``generate`` method as follows:
+What you get
+------------
 
-.. code-block:: python
-
-    from besser.generators.alloy import AlloyGenerator
-
-    generator = AlloyGenerator(model=library_model)
-    generator.generate(scope=3)
-
-The ``model.als`` file will be generated in the ``<<current_directory>>/output`` folder, and it will look as
-follows:
+One file, ``model.als``. Each class is a signature with a field for each attribute and association end; multiplicities and
+invariants are facts; the ``run`` command searches for an example.
 
 .. code-block:: alloy
-
-    module model
-    open date
-    open strings
-
-    sig Author {
-      Author_email: Str,
-      Author_name: Str,
-      Author_publishes: set Book
-    }
+    :caption: output/model.als
 
     sig Book {
       Book_pages: Int,
-      Book_release: Date,
-      Book_title: Str,
-      Book_writtenBy: set Author,
-      Book_locatedIn: one Library
+      Book_title: Str
     }
 
-    sig Library {
-      Library_address: Str,
-      Library_name: Str,
-      Library_has: set Book
-    }
+Smallest example
+----------------
 
-    one sig Str_str0 extends Str {
-    }
+.. code-block:: python
 
-    one sig Str_str1 extends Str {
-    }
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
+    from besser.generators.alloy import AlloyGenerator
 
-    one sig Str_str2 extends Str {
-    }
+    book = Class(name="Book", attributes={Property(name="title", type=StringType),
+                                          Property(name="pages", type=IntegerType)})
+    library_model = DomainModel(name="Library", types={book})
 
-    one sig Date_2017_04_12 extends Date {
-    }
+    AlloyGenerator(library_model).generate(scope=3)
 
-    one sig Date_2033_12_31 extends Date {
-    }
+With ``scope=3`` Alloy searches with up to 3 objects of each class. Most readers do not need this file itself: the
+:doc:`object diagram generator <../utilities/object_diagram_generator>` runs it for you and draws the example it finds, and in the
+editor **Quality Check > Semantic check** does the same. :doc:`../examples/semantic_check_example` is a complete walk.
 
-    one sig Date_2037_11_17 extends Date {
-    }
+In the editor: **Generate > Formal Methods > Alloy Specification**. In a terminal: ``besser generate alloy model.py -o out``.
 
-    fact { all a: Book | #(a.Book_writtenBy) >= 1 }
+Options
+-------
 
-    fact { Author_publishes = ~Book_writtenBy }
+- ``model``: the class diagram.
+- ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
 
-    fact { Library_has = ~Book_locatedIn }
+``generate()`` takes:
 
-    fact { dateLt[Date_2017_04_12, Date_2033_12_31] and dateLt[Date_2033_12_31, Date_2037_11_17] }
-
-    pred instance_model {
-      some Author
-      some Book
-      some Library
-    }
-
-    run instance_model for 3 Author, 3 Book, 3 Library, 3 Str, 3 Date, 3 Int
-
-Each class becomes a signature, with a field per attribute and association end. The ``Str`` and ``Date``
-constants are the strings and dates that instances can use. The facts state the multiplicity constraints, that the
-two ends of bidirectional associations are inverses of each other, and the order of the dates. The ``run``
-command searches for an instance with up to 3 objects per class, 3 strings, 3 dates, and integers with
-bitwidth 3 (i.e., integers in [-4, 3]).
-
-Configuration Parameters
-------------------------
-
-At its creation, the ``AlloyGenerator`` class can be configured with the following parameters:
-
-- ``model``: The structural model to be used for generating the Alloy specification.
-- ``output_dir``: (Optional) The directory where the generated Alloy specification will be saved.
-
-The ``generate`` method takes:
-
-- ``scope``: (Optional, default ``5``) The number of objects of each class to search for.
-- ``seed``: (Optional, default ``0``) The seed of the random dates in the specification.
+- ``scope``: the number of objects of each class to search for. Default: 5.
+- ``seed``: the seed of the random dates in the specification. Default: 0.
 
 After ``generate``, ``get_specification_path()`` returns the path of ``model.als``, and
 ``get_scopes()`` describes the bounds, e.g. "5 objects per class, integers in [-16, 15] and 5 strings".
+
+What it does not do
+-------------------
+
+- **Prove that a model is right.** It looks for an example with the number of objects you give; a larger one may
+  exist when it finds none.
+- **Translate every model.** It raises an ``AlloyTranslationError`` instead of writing something inexact: see
+  `Unsupported Features`_.
 
 OCL Invariants
 --------------
@@ -129,19 +86,8 @@ The specification then includes the following fact:
 
     fact { all self:this/Book|(self.Book_pages > 10) }
 
-Web Editor
-----------
-
-In the web editor, the Alloy specification of a class diagram can be downloaded from
-**Generate > Formal Methods > Alloy Specification**.
-
 Unsupported Features
 --------------------
-
-The Alloy generator is a new feature of BESSER and is still under development. When a model cannot be translated
-faithfully, the generator raises an ``AlloyTranslationError`` instead of approximating it. This avoids invalid
-satisfiability results and the generation of invalid instances. We plan to add support for new features
-periodically.
 
 Supported attribute types are ``bool``, enumerations, integers with a relatively small bitwidth, and ``date`` and
 ``str``, which are uninterpreted: they can only be compared with ``=`` and ``<>``.

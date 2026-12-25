@@ -13,7 +13,7 @@ PAGES = ROOT / "docs" / "source" / "generators"
 ORDER = ["What you get", "Smallest example", "Options", "What it does not do"]
 NAMES = ["python", "java", "pydantic", "sql", "alchemy", "supabase", "json_schema", "rdf", "test_case", "rest_api", "backend",
          "spring", "flutter", "django/django_admin_panel", "react", "full_web_app", "json_object", "bpmn", "pytorch", "tensorflow",
-         "qiskit", "baf", "docker_compose"]
+         "qiskit", "baf", "docker_compose", "alloy"]
 
 
 def _sections(text):

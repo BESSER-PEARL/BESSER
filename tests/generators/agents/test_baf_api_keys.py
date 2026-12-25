@@ -118,6 +118,14 @@ def helper(tmp_path, request):
             def intent_classification(self, message):
                 return does(message)
 
+            def run_retrieval(self, question):
+                return does(question)
+
+            def run(self, question, llm):
+                """As a RAG of BAF: the documents first, then its LLM."""
+                self.run_retrieval(question)
+                return llm(question)
+
         model = Model()
         module["_tell_key_problems"](model, "OpenAI", "openai", "api_key")
         return SimpleNamespace(model=model, said=said, session=session, agent=agent, problem=module["_KeyProblem"],
@@ -472,13 +480,30 @@ READER = pytest.mark.parametrize("helper", [lambda: _reader("openai")], indirect
     ConnectionError("no internet"), type("ConnectError", (TransportError,), {})("no internet"),
     type("APITimeoutError", (APIConnectionError,), {})("Request timed out."),
 ])
-def test_an_agent_with_documents_says_that_it_is_offline(helper, error):
-    """A question to it had no answer at all. Its LLM is asked first, when the state reads intents."""
+def test_an_agent_with_documents_says_that_it_is_offline(helper, caplog, error):
+    """A question to it had no answer at all. Its LLM is asked first, when the state reads intents. The log says why: a
+    proxy or a certificate can be the reason, too."""
     run = helper(KEY, _raises(error))
     for ask in (run.model.intent_classification, run.model.predict):
         with pytest.raises(run.problem, match="no connection"):
             ask("Hello")
     assert run.said == [OFFLINE]
+    assert caplog.messages == [f"No connection to OpenAI: {error!r}"] * 2
+
+
+@READER
+@pytest.mark.parametrize("error", [
+    ConnectionError("not started"), APIConnectionError("not started"), ProviderError(401, "Unauthorized")])
+def test_the_llm_of_a_rag_is_not_told_as_openai(helper, error):
+    """It can run on another server, like Ollama. Only the documents are searched with OpenAI."""
+    run = helper(KEY, lambda question: [])
+    with pytest.raises(type(error), match=str(error)):
+        run.model.run("When?", _raises(error))
+    assert run.said == []
+    run = helper(KEY, _raises(error))
+    with pytest.raises(run.problem):
+        run.model.run("When?", lambda question: "At nine")
+    assert run.said == [REFUSED if isinstance(error, ProviderError) else OFFLINE]
 
 
 @READER
@@ -747,3 +772,35 @@ def test_a_rag_without_internet_starts_and_says_so(chat, tmp_path, monkeypatch, 
     (tmp_path / "leaflet" / "fines.pdf").write_bytes(b"%PDF-1.4")
     assert chat(agent, 1, KEY) == [OFFLINE]
     assert f"The documents of leaflet are not indexed. {OFFLINE}" in caplog.text
+
+
+@pytest.mark.parametrize("error, reason", [("offline", "Connection error."), ("refused", "Unauthorized")])
+def test_the_chat_does_not_blame_openai_for_the_llm_of_a_rag(chat, monkeypatch, capfd, error, reason):
+    """The documents are searched with OpenAI, and Ollama is not started or refuses the question. The chat sent the
+    user to their internet connection or their OpenAI key, and the log did not name Ollama."""
+    pytest.importorskip("chromadb")
+    openai = pytest.importorskip("openai")
+    pytest.importorskip("baf.nlp.rag.rag")
+    from langchain_community.embeddings import OpenAIEmbeddings
+    from openai.resources.chat.completions import Completions
+
+    def fail(self, **given):
+        if error == "offline":
+            raise openai.APIConnectionError(request=None)
+        raise openai.AuthenticationError(reason, body=None, response=SimpleNamespace(
+            request=None, status_code=401, headers={}))
+
+    monkeypatch.setattr(OpenAIEmbeddings, "embed_query", lambda self, text: [0.5, 0.5])
+    monkeypatch.setattr(Completions, "create", fail)
+    agent = _reader("openai")
+    agent.rags[0].name = f"notes_{error}"  # see _reader
+    waiting, answering = agent.states
+    answering.body.actions[0].rag_db_name = agent.rags[0].name
+    after = agent.new_state("after")
+    after.set_body(Body("ask_more", actions=[AgentReply("Anything else?")]))
+    answering.transitions.clear()
+    answering.go_to(after)
+    after.go_to(waiting)
+    assert chat(agent, 1, KEY) == ["Anything else?"]
+    log = "".join(capfd.readouterr())
+    assert reason in log and "llm_ollama.py" in log

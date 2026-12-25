@@ -30,6 +30,9 @@ def _tell_key_problems(service, provider, section, field):
     """Make ``service``, an LLM or a RAG, say in the chat when the API key of ``provider`` is missing or refused.
     ``section`` and ``field`` are its place in config.yaml. Any other error stays as it is."""
     # The states and intents are variables of this file, and one may have the name of a builtin: 'next' or 'list'.
+{% if rag_needs_openai %}
+    import logging
+{% endif %}
     from builtins import Exception, getattr, hasattr, isinstance, list, next, setattr, str
     from functools import wraps
     from threading import current_thread
@@ -73,6 +76,8 @@ def _tell_key_problems(service, provider, section, field):
                     offline = kinds & {'APIConnectionError', 'ConnectionError', 'TransportError'}
                     if own.get('base_url') or not offline:
                         raise
+                    # The cause can be another one, like a proxy or a certificate. No provider wrote it: it has no key.
+                    logging.getLogger(__name__).warning('No connection to %s: %r', provider, error.__cause__ or error)
 {% else %}
                     raise
 {% endif %}
@@ -107,7 +112,8 @@ def _tell_key_problems(service, provider, section, field):
             raise _KeyProblem(notice)
         return call
 
-    for name in ('predict', 'chat', 'predict_with_tools', 'intent_classification', 'run', 'load_pdfs'):
+    # Not 'run' of a RAG: it also asks an LLM, which can be on another server and tells its own problems.
+    for name in ('predict', 'chat', 'predict_with_tools', 'intent_classification', 'run_retrieval', 'load_pdfs'):
         if hasattr(service, name):
             setattr(service, name, telling(getattr(service, name)))
 

@@ -257,10 +257,11 @@ async def execute_{{ class.name | lower }}_{{ clean_name }}(
         {% endfor %}
         {% if method_code %}
         {% set method_body = method_code | method_body %}
-        {% set method_body_replaced = method_body.replace('self', '_' + class.name|lower + '_object') %}
 
-        async def wrapper(_{{ class.name | lower }}_object{% for param in method_params if param[6] != param[0] and param[0] is not reserved_word %}, {{ param[0] }}{% endfor %}):
-{{ method_body_replaced | indent(4, first=True) | indent(4, first=True) }}
+        {# The code runs as written: `self` is the record. Replacing the letters "self" in the text also
+           changed attribute names (self_service) and the words of messages ("yourself"). #}
+        async def wrapper(self{% for param in method_params if param[6] != param[0] and param[0] is not reserved_word %}, {{ param[0] }}{% endfor %}):
+{{ method_body | indent(4, first=True) | indent(4, first=True) }}
 
         result = await wrapper(_{{ class.name | lower }}_object{% for param in method_params if param[6] != param[0] and param[0] is not reserved_word %}, {{ param[6] }}{% endfor %})
         # Commit DB

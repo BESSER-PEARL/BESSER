@@ -51,7 +51,8 @@ Open **Quality Check > Syntactic check**. The editor says **Diagram is valid**, 
 -------------------
 
 Open **Generate > Web > Web Application**. The project has no screens yet, so the button reads **Create screens and
-generate**: the editor makes an overview page and a page for each class, which you can change later in the GUI diagram.
+generate**: the editor makes an overview and, for each class, a page with a table and a page for one record. You can change
+them later in the GUI diagram.
 
 The browser downloads ``web_app.zip``, and the new screens open in the GUI diagram. The file holds a React frontend, a
 FastAPI backend with a database, and a ``README.md``. This step uses no language model: the same model gives the same

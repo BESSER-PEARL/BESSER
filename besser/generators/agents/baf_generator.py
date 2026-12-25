@@ -500,13 +500,6 @@ def _has_phrase(intent: Intent) -> bool:
     return any(str(sentence).strip() for sentence in intent.training_sentences)
 
 
-def _phrases_from_names(intents: list[Intent]) -> dict[str, list[str]]:
-    """The phrases for each of ``intents`` without one, by its name: the name and the words in it, ``Say_goodbye`` and
-    ``Say goodbye``. The generated agent leaves out words that BAF reads like a phrase of another intent."""
-    return {name: list(dict.fromkeys([name, readable_name(name) or name]))
-            for name in sorted({intent.name for intent in intents if not _has_phrase(intent)})}
-
-
 def _conditions(transition: Transition) -> list[Condition]:
     return transition.conditions if isinstance(transition.conditions, list) else [transition.conditions]
 
@@ -892,6 +885,7 @@ class BAFGenerator(GeneratorInterface):
         env.globals['resolve_rag_var_name'] = resolve_rag_var_name
         env.globals['extract_braced_vars'] = extract_braced_vars
         env.globals['has_phrase'] = _has_phrase
+        env.globals['readable_name'] = readable_name
         env.filters['python_repr'] = repr
         env.filters['json_literal'] = json_literal
         env.filters['yaml_scalar'] = yaml_scalar
@@ -991,7 +985,7 @@ class BAFGenerator(GeneratorInterface):
             )
         classical_intents = self._intents_of_classical_ic(ic_llm_name)
         # BAF does not start when no intent of a state has a phrase: the template gives these their name as one.
-        intents_known_by_name = _phrases_from_names(classical_intents)
+        intents_known_by_name = sorted({intent.name for intent in classical_intents if not _has_phrase(intent)})
         if intents_known_by_name:
             logger.warning(
                 "The classical intent classifier of agent '%s' recognizes these intents only by their name, because "

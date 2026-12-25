@@ -140,12 +140,14 @@ PyTorch for it.
 A state with its own ``ic_config`` uses that classifier instead of the default one.
 
 The classical classifier learns from training phrases. It recognizes an intent that has none only by the name of the
-intent and by the words that underscores separate in it: ``Say_goodbye`` by "Say_goodbye" and "say goodbye". The words
-do not count when a state also waits for another intent with a phrase, or a name, that is the same to the classifier.
-It does not look at the endings of words: next to an intent with the phrase "show books", ``Show_book`` is recognized
-only by "Show_book". The name itself always counts, also when it is one word and a phrase of another intent: the
-intent that the state waits for first gets that message. The generator logs a warning with the intents that have no
-phrase and lists them in ``readme.txt``.
+intent and by the words that underscores separate in it: ``Say_goodbye`` by "Say_goodbye" and "say goodbye", but not by
+"please say goodbye". The words do not count when they could be a phrase of another intent that the state waits for:
+one with other endings or signs, or with other words in the place of a parameter. Next to an intent with the phrase
+"Show books?", ``Show_book`` is recognized only by "Show_book"; next to the phrase "order pizza" with the parameter
+"pizza", ``Order_status`` only by "Order_status". A phrase that is nothing but a parameter counts only as it is
+written. The name itself always counts, also when it is one word and a phrase of another intent: the intent that the
+state waits for first gets that message. The generator logs a warning with the intents that have no phrase and lists
+them in ``readme.txt``.
 
 
 A2A and authored behavior

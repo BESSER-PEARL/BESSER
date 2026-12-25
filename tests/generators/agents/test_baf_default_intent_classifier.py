@@ -18,6 +18,7 @@ import importlib.util
 import json
 import logging
 import pathlib
+import re
 import runpy
 import subprocess
 import sys
@@ -92,10 +93,11 @@ def test_explicit_classical_choice_is_not_the_fallback(tmp_path, caplog):
 
 
 HEADLESS_SCRIPT = textwrap.dedent("""
-    import importlib, json, os, sys
+    import importlib, json, os, sys, torch
     os.chdir(sys.argv[1])
     sys.path.insert(0, sys.argv[1])
     agent = importlib.import_module(sys.argv[2]).agent
+    torch.manual_seed(0)
     agent.train()
     engine = agent.nlp_engine
     results = []
@@ -106,6 +108,9 @@ HEADLESS_SCRIPT = textwrap.dedent("""
             for sentence in intent.training_sentences:
                 best = engine.get_best_intent_prediction(classifier.predict(sentence))
                 results.append([sentence, intent.name, best.intent.name if best else None])
+        for message in sys.argv[3:]:
+            best = engine.get_best_intent_prediction(classifier.predict(message))
+            results.append([message, state.name, best.intent.name if best else None])
     print("RESULTS " + json.dumps(results))
 """)
 
@@ -200,15 +205,16 @@ def _phrases(code):
             if isinstance(call, ast.Call) and getattr(call.func, "attr", "") == "new_intent"}
 
 
-@pytest.mark.parametrize("name, phrases, known", [
-    ("Say_goodbye", [], ["Say_goodbye", "Say goodbye"]),
-    ("Say_goodbye", [""], ["", "Say_goodbye", "Say goodbye"]),
-    ("Say_goodbye", ["bye"], ["bye"]),
-    ("_show__orders_", [], ["_show__orders_", "show orders"]),
-    ("Greeting", [], ["Greeting"]),
-    ("_", [], ["_"]),
+@pytest.mark.parametrize("name, phrases, known, words", [
+    ("Say_goodbye", [], ["Say_goodbye"], "say goodbye"),
+    ("Say_goodbye", [""], ["", "Say_goodbye"], "say goodbye"),
+    ("Say_goodbye", ["bye"], ["bye"], None),
+    ("_show__orders_", [], ["_show__orders_"], "show orders"),
+    ("Greeting", [], ["Greeting"], None),
+    ("_", [], ["_"], None),
 ])
-def test_the_words_of_a_name_are_a_phrase(name, phrases, known, tmp_path):
+def test_an_intent_without_a_phrase_is_known_by_the_words_of_its_name(name, phrases, known, words, tmp_path):
+    """The classifier learns only the name: with the words too, it would read messages for other intents differently."""
     agent = Agent("Quiet")
     start, elsewhere = agent.new_state("start", initial=True), agent.new_state("elsewhere")
     start.when_intent_matched(agent.new_intent(name, phrases)).go_to(elsewhere)
@@ -218,13 +224,14 @@ def test_the_words_of_a_name_are_a_phrase(name, phrases, known, tmp_path):
     code = _generate(agent, tmp_path)
 
     assert _phrases(code) == {name: known, "Order": ["a pizza"], "Bye": ["say goodbye"]}
-    assert (f"\n_leave_to_other_intents(['{name}'])\n" in code) is (name in known and len(known) > 1)
-    assert ("_leave_to_other_intents" in code) is (name in known and len(known) > 1)
+    assert (f"\n_know_by_words({ {name: words} })\n" in code) is bool(words)
+    assert ("_know_by_words" in code) is bool(words)
 
 
-def _agent_with_a_rival(name, phrase, where):
+def _agent_with_a_rival(name, phrase, where="start", fragment=None):
     """An agent whose start waits for ``name`` and ``Say_goodbye``, both without a phrase. The intent ``Rival`` with
-    ``phrase`` is awaited in the state ``where``, or is the intent of a global state."""
+    ``phrase``, in which ``fragment`` is a parameter, is awaited in the state ``where``, or is the intent of a global
+    state."""
     agent = Agent("Quiet")
     agent.default_ic_config = CLASSICAL
     LLMOpenAI(agent=agent, name="gpt-4o-mini", parameters={})
@@ -232,6 +239,8 @@ def _agent_with_a_rival(name, phrase, where):
     states = {"start": start, "elsewhere": agent.new_state("elsewhere"),
               "asks the LLM": agent.new_state("asking", ic_config=LLM_BASED)}
     bare, rival = agent.new_intent(name), agent.new_intent("Rival", [phrase, "something else"])
+    if fragment:
+        rival.parameter("what", fragment, agent.new_entity("thing", entries={fragment: [], "pasta": []}))
     start.when_intent_matched(bare).go_to(start)
     start.when_intent_matched(agent.new_intent("Say_goodbye")).go_to(start)
     if where == "global":
@@ -242,60 +251,78 @@ def _agent_with_a_rival(name, phrase, where):
     return agent
 
 
-def test_words_that_are_the_phrase_of_another_intent_are_left_to_it(tmp_path, monkeypatch):
+# The name of an intent without a phrase, a phrase of another intent of the state, the parameter in it, and whether the
+# words of the name could be that phrase.
+RIVALS = [
+    ("Show_book", "show books", None, True),
+    ("Show_book", "Show book!", None, True),
+    ("Show_book", "Show books?", None, True),
+    ("Whats_new", "What's new?", None, True),
+    ("Check_in_now", "check-in now", None, True),
+    ("Order_pizza", "order pizza", "pizza", True),
+    ("Order_pasta", "Order pizzas, please?", "pizzas", False),
+    ("Order_pasta_please", "Order pizzas, please?", "pizzas", True),
+    ("Show_book", "show all books", None, False),
+    ("I_do_know", "I don't know", None, False),
+    ("Show_book", "pizza", "pizza", False),
+]
+
+
+@pytest.mark.parametrize("name, phrase, fragment, taken", RIVALS)
+def test_words_that_could_be_a_phrase_of_another_intent_are_left_to_it(
+        name, phrase, fragment, taken, tmp_path, monkeypatch):
     """The function of the generated agent, with a stand-in for BAF that reads "books" like "book", as BAF does."""
-    code = _generate(_agent_with_a_rival("Show_book", "show books", "start"), tmp_path)
-    parts = [node for node in ast.parse(code).body if "_leave_to_other_intents" in ast.unparse(node)]
+    code = _generate(_agent_with_a_rival(name, phrase, fragment=fragment), tmp_path)
+    parts = [node for node in ast.parse(code).body if "_know_by_words" in ast.unparse(node)]
     assert len(parts) == 2
     for module, stand_in in {
-        "baf": SimpleNamespace(nlp=SimpleNamespace(NLP_LANGUAGE="nlp.language")),
-        "baf.nlp.preprocessing.pipelines": SimpleNamespace(lang_map={"en": "english"}),
         "baf.nlp.preprocessing.text_preprocessing": SimpleNamespace(
-            tokenize=lambda phrase, language: [word.rstrip("s") for word in phrase.lower().split()]),
+            process_text=lambda text, engine: " ".join(word.rstrip("s") for word in text.split())),
+        "baf.nlp.utils": SimpleNamespace(
+            replace_value_in_sentence=lambda text, value, new: re.sub(rf"\b{re.escape(value)}\b", new, text, count=1)),
     }.items():
         monkeypatch.setitem(sys.modules, module, stand_in)
 
-    class Intent(SimpleNamespace):
-        def process_training_sentences(self, nlp_engine):
-            self.processed_training_sentences = list(self.training_sentences)
-
-    intents = {name: Intent(name=name, training_sentences=phrases) for name, phrases in _phrases(code).items()}
-    config = {"nlp.language": "english"}
-    agent = SimpleNamespace(
-        intents=list(intents.values()), global_initial_states=[], nlp_engine=None, get_property=config.get,
-        set_property=config.__setitem__,
-        states=[SimpleNamespace(intents=list(intents.values()), ic_config=SimpleIntentClassifierConfiguration())])
+    parameters = [SimpleNamespace(fragment=fragment)] if fragment else []
+    intents = [SimpleNamespace(name=intent, training_sentences=phrases, parameters=parameters)
+               for intent, phrases in _phrases(code).items()]
+    classifier = SimpleNamespace(predict=lambda message: [SimpleNamespace(intent=intent, score=.2) for intent in intents])
+    state = type("State", (), {"intents": intents, "ic_config": SimpleIntentClassifierConfiguration()})()
+    engine = SimpleNamespace(_intent_classifiers={})
+    engine.initialize = lambda: engine._intent_classifiers.update({state: classifier})
     a_state_of_that_name = dict.fromkeys(name for name in dir(builtins) if not name.startswith("_"))
     exec(compile(ast.Module(parts, []), "generated", "exec"), {  # pylint: disable=exec-used
-        **a_state_of_that_name, "agent": agent,
+        **a_state_of_that_name, "agent": SimpleNamespace(nlp_engine=engine),
         "SimpleIntentClassifierConfiguration": SimpleIntentClassifierConfiguration})
+    engine.initialize()
 
-    assert {name: intent.training_sentences for name, intent in intents.items()} == {
-        "Show_book": ["Show_book"], "Say_goodbye": ["Say_goodbye", "Say goodbye"],
-        "Rival": ["show books", "something else"]}
-    assert config == {"nlp.language": "en"}
+    def scores(message):
+        return {prediction.intent.name: prediction.score for prediction in classifier.predict(message)}
+
+    as_before = dict.fromkeys([name, "Rival", "Say_goodbye"], .2)
+    assert scores(name.replace("_", " ")) == (as_before if taken else {**dict.fromkeys(as_before, 0), name: 1})
+    assert scores("Say goodbye!") == {**dict.fromkeys(as_before, 0), "Say_goodbye": 1}
+    assert scores("please say goodbye") == as_before
 
 
-@pytest.mark.parametrize("name, phrase, where, language, taken", [
-    ("Show_book", "show books", "start", "en", True),
-    ("Show_book", "Show book!", "start", "en", True),
-    ("I_do_know", "I don't know", "start", "en", True),
-    ("Show_book", "show books", "global", "en", True),
-    ("Buch_zeigen", "Bücher zeigen", "start", "de", True),
-    ("Buch_zeigen", "Bücher zeigen", "start", "german", True),
-    ("Buch_zeigen", "Bücher zeigen", "start", "en", False),
-    ("Show_book", "show all books", "start", "en", False),
-    ("Show_book", "show books", "elsewhere", "en", False),
-    ("Show_book", "show books", "asks the LLM", "en", False),
+@pytest.mark.parametrize("name, phrase, fragment, where, language, taken", [
+    *[(name, phrase, fragment, "start", "en", taken) for name, phrase, fragment, taken in RIVALS],
+    ("Show_book", "show books", None, "global", "en", True),
+    ("Buch_zeigen", "Bücher zeigen", None, "start", "de", True),
+    ("Buch_zeigen", "Bücher zeigen", None, "start", "german", True),
+    ("Buch_zeigen", "Bücher zeigen", None, "start", "en", False),
+    ("Show_book", "show books", None, "elsewhere", "en", False),
+    ("Show_book", "show books", None, "asks the LLM", "en", False),
 ])
 @pytest.mark.parametrize("personalized", [False, True])
-def test_baf_reads_the_words_like_the_phrase_of_another_intent(
-        name, phrase, where, language, taken, personalized, tmp_path, monkeypatch):
+def test_only_the_words_of_a_name_are_read_differently_than_by_baf(
+        name, phrase, fragment, where, language, taken, personalized, tmp_path, monkeypatch):
     pytest.importorskip("baf.core.agent")
+    pytest.importorskip("torch")
     # Another test may have changed the home folder while NLTK was imported.
     data = importlib.import_module("nltk.data")
     monkeypatch.setattr(data, "path", [str(pathlib.Path.home() / "nltk_data"), *data.path])
-    agent = _agent_with_a_rival(name, phrase, where)
+    agent = _agent_with_a_rival(name, phrase, where, fragment)
     variant = {"personalizationMapping": [
         {"name": "Young", "agent_model": copy.deepcopy(agent), "configuration": {}}]}
     _generate(agent, tmp_path, config=variant if personalized else None)
@@ -303,13 +330,28 @@ def test_baf_reads_the_words_like_the_phrase_of_another_intent(
     config.write_text(config.read_text(encoding="utf-8").replace("language: en", f"language: {language}"),
                       encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-
-    phrases = {intent.name: intent.training_sentences for intent in runpy.run_path("Quiet.py")["agent"].intents}
+    generated = runpy.run_path("Quiet.py")["agent"]
+    generated._init_global_states()
+    generated.nlp_engine.initialize()
+    generated.nlp_engine.ner.train()
+    classifiers = {state.name: classifier for state, classifier in generated.nlp_engine._intent_classifiers.items()}
 
     for suffix in ["", "_Young"] if personalized else [""]:
-        assert phrases[name + suffix] == ([name] if taken else [name, name.replace("_", " ")])
-        assert phrases["Say_goodbye" + suffix] == ["Say_goodbye", "Say goodbye"]
-        assert phrases["Rival" + suffix] == [phrase, "something else"]
+        classifier = classifiers["start" + suffix]
+
+        def answers(message, predict):
+            return {prediction.intent.name: float(prediction.score) for prediction in predict(message)}
+
+        def by_baf(message):
+            return answers(message, lambda text: type(classifier).predict(classifier, text))
+
+        words = name.replace("_", " ")
+        for message, expected in {words: None if taken else name, words.lower() + "?": None if taken else name,
+                                  "say goodbye": "Say_goodbye", phrase: None, "something else": None,
+                                  "say something": None, "goodbye": None}.items():
+            assert answers(message, classifier.predict) == (
+                {intent: float(intent == expected + suffix) for intent in by_baf(message)} if expected
+                else by_baf(message)), message
 
 
 def _agent_with_help(default, connect, profiles=(), **classifiers):
@@ -388,7 +430,7 @@ def test_a_global_intent_gets_a_phrase_when_the_classical_classifier_reads_it(ma
     with caplog.at_level(logging.WARNING, logger="besser.generators.agents.baf_generator"):
         BAFGenerator(agent, output_dir=str(tmp_path), generation_mode=GenerationMode.CODE_ONLY, **options).generate()
 
-    known = ["Get_help", "Get help"] if read else []
+    known = ["Get_help"] if read else []
     assert _phrases((tmp_path / "Quiet.py").read_text(encoding="utf-8"))["Get_help"] == known
     assert ("no training phrase: Get_help." in caplog.text) is read
     assert ("\n- Get_help\n" in (tmp_path / "readme.txt").read_text(encoding="utf-8")) is read
@@ -461,27 +503,57 @@ def test_a_personalized_agent_understands_the_words_of_a_global_intent(case, tmp
     agent, options = GLOBAL_INTENTS[case][0]()
     _generate(agent, tmp_path, **options)
 
-    completed = subprocess.run([sys.executable, "-c", HEADLESS_SCRIPT, str(tmp_path), "Quiet"],
+    completed = subprocess.run([sys.executable, "-c", HEADLESS_SCRIPT, str(tmp_path), "Quiet", "get help"],
                                capture_output=True, text=True, timeout=600, check=False)
 
     assert completed.returncode == 0, completed.stderr
-    assert '["Get help", "Get_help", "Get_help"]' in completed.stdout
+    assert re.search(r'\["get help", "\w+", "Get_help"\]', completed.stdout)
 
 
 @pytest.mark.skipif(
     importlib.util.find_spec("baf") is None or importlib.util.find_spec("torch") is None,
     reason="running a generated agent needs besser-agentic-framework and torch",
 )
+@pytest.mark.parametrize("name, phrase, fragment, message", [
+    ("Show_book", "show books", None, "show books"),
+    ("Show_book", "Show books?", None, "show books"),
+    ("I_do_know", "I don't know", None, "I don't know"),
+    ("Order_pizza", "order pizza", "pizza", "order pizza"),
+    ("Order_pizza", "order pizza", "pizza", "order pasta"),
+    ("Pizza_menu", "order pizza", "pizza", "order pizza"),
+])
 @pytest.mark.parametrize("where", ["start", "global"])
-def test_a_phrase_reaches_its_intent_and_not_one_whose_name_has_the_same_words(where, tmp_path):
-    """"show books" went to ``Show_book``, which the state waits for first."""
-    _generate(_agent_with_a_rival("Show_book", "show books", where), tmp_path)
+def test_a_phrase_reaches_its_intent_and_not_one_whose_name_has_its_words(
+        name, phrase, fragment, message, where, tmp_path):
+    """"show books" went to ``Show_book``, which the state waits for first, and "order pizza" to ``Pizza_menu``."""
+    _generate(_agent_with_a_rival(name, phrase, where, fragment), tmp_path)
 
-    completed = subprocess.run([sys.executable, "-c", HEADLESS_SCRIPT, str(tmp_path), "Quiet"],
-                               capture_output=True, text=True, timeout=600, check=False)
+    completed = subprocess.run(
+        [sys.executable, "-c", HEADLESS_SCRIPT, str(tmp_path), "Quiet", message, "say goodbye", name],
+        capture_output=True, text=True, timeout=600, check=False)
 
     assert completed.returncode == 0, completed.stderr
-    line = next(line for line in completed.stdout.splitlines() if line.startswith("RESULTS "))
-    results = {sentence: (intent, answer) for sentence, intent, answer in json.loads(line[len("RESULTS "):])}
-    assert results["show books"] == ("Rival", "Rival")
-    assert results["Say goodbye"] == ("Say_goodbye", "Say_goodbye")
+    results = json.loads(next(line for line in completed.stdout.splitlines() if line.startswith("RESULTS "))[8:])
+    for expected in [[message, "start", "Rival"], ["say goodbye", "start", "Say_goodbye"], [name, "start", name]]:
+        assert expected in results
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("baf") is None or importlib.util.find_spec("torch") is None,
+    reason="running a generated agent needs besser-agentic-framework and torch",
+)
+def test_two_names_that_differ_by_an_ending_are_both_known_by_their_words(tmp_path):
+    agent = Agent("Quiet")
+    start = agent.new_state("start", initial=True)
+    for name in ("View_order", "View_orders"):
+        start.when_intent_matched(agent.new_intent(name)).go_to(start)
+    _generate(agent, tmp_path)
+
+    completed = subprocess.run(
+        [sys.executable, "-c", HEADLESS_SCRIPT, str(tmp_path), "Quiet", "view order", "view orders"],
+        capture_output=True, text=True, timeout=600, check=False)
+
+    assert completed.returncode == 0, completed.stderr
+    for name in ("View_order", "View_orders"):
+        assert f'["{name}", "{name}", "{name}"]' in completed.stdout
+        assert f'["{name.replace("_", " ").lower()}", "start", "{name}"]' in completed.stdout

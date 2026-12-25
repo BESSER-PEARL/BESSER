@@ -627,7 +627,10 @@ How the model shapes these endpoints:
   parent) and when the record is required by a part that would be deleted with its
   whole. The known limits below name what it does not look at.
   ``DELETE /{entity}/bulk/`` deletes all the records or none, and records deleted
-  in the same request do not hold each other.
+  in the same request do not hold each other. The exception is records that require
+  each other through links that cannot wait: of two employees who are each other's
+  required contact, where a contact is any person, the database refuses the delete
+  (``409``) until one of them has another contact.
 
 Known limits:
 
@@ -638,6 +641,11 @@ Known limits:
   another partner leaves the former one without, and the answer does not say so.
   Refusing it would tie the two records together for good, since neither can be
   deleted alone.
+* A ``PUT`` that changes **both ends of a link of a class to itself**, or to its parent
+  class, checks each end alone. Ann mentors Ben and Cat and needs at least one mentee:
+  a ``PUT`` of Ben with another mentor (or none) and with Cat as a mentee leaves Ann
+  without one, and the answer does not say so. When one end is changed first, the
+  request for the other is refused (``409``).
 * The links that others require **to an association class** are not looked at. With a
   class ``Enrollment`` between students and courses, and a teacher that needs at least
   one enrollment, deleting the last enrollment of the teacher, directly or with its

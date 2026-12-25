@@ -1022,6 +1022,8 @@ def _breaks_module_import(path: str, before: str, after: str,
              "        from sqlalchemy.orm import configure_mappers; configure_mappers()\n"
              "    except ImportError:\n"
              "        pass\n"
+             "except NameError:\n"
+             "    raise\n"  # one line, and before Python 3.12 only the interpreter adds the spelling it suggests
              "except Exception as error:\n"
              "    text = ''.join(traceback.TracebackException.from_exception(error).format_exception_only())\n"
              "    if isinstance(error, SyntaxError):\n"

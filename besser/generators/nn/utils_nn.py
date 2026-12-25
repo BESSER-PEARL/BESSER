@@ -1766,7 +1766,8 @@ def compute_mean_std(image_dir: str, num_samples: int = 100,
         target_size (tuple): The desired size of the iamges.
 
     Returns:
-        - The mean and std of the samples.
+        - Whether to scale to 0..1, and the mean and std of the samples.
+          A channel with one value everywhere gets the std 1.
 
     """
     image_files = [os.path.join(root, file)
@@ -1788,8 +1789,11 @@ def compute_mean_std(image_dir: str, num_samples: int = 100,
     else:
         scale=False
 
-    return (scale, np.mean(all_pixels, axis=0).tolist(),
-            np.std(all_pixels, axis=0).tolist())
+    std = np.std(all_pixels, axis=0)
+    # Its own std is 0, or a rounding error next to 0, and the images are divided by it
+    std[all_pixels.min(axis=0) == all_pixels.max(axis=0)] = 1
+
+    return scale, np.mean(all_pixels, axis=0).tolist(), std.tolist()
 
 
 # Tensor operations that keep every value, so the activation before them still describes the output.

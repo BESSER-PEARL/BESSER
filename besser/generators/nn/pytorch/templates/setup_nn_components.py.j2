@@ -53,6 +53,28 @@ import torch.nn.functional as F
 {% endmacro -%}
 
 
+{#- The lines of print_imports for a script: without a package it needs, it stops and says what to install. #}
+{%- macro print_script_imports(model, modules_details) %}
+{%- set date_import = "from datetime import datetime" %}
+{%- set lines = print_imports(model, modules_details).splitlines() | map("trim") | select | list %}
+{%- set imported = [] %}
+{%- for line in lines %}{% set _ = imported.append(line.split()[1].split(".")[0]) %}{% endfor %}
+{%- set pip_names = {"torch": "torch", "torchvision": "torchvision", "sklearn": "scikit-learn", "pandas": "pandas",
+                     "besser": "besser"} %}
+{%- set modules = pip_names | select("in", imported) | list %}
+{%- if date_import in lines %}
+{{ date_import }}
+{% endif %}
+try:
+    {{ lines | reject("equalto", date_import) | join("\n") | indent }}
+except ModuleNotFoundError as error:
+    if __name__ != "__main__" or error.name not in {{ modules | tojson }}:
+        raise  # imported by another program, or the package is there but does not load: this error says why
+    raise SystemExit(f"This script needs more packages ({error}): pip install
+        {%- for module in modules %} {{ pip_names[module] }}{% endfor %}")
+{% endmacro -%}
+
+
 {%- macro print_sequential(model, modules_details) %}
 {% if modules_details.get('_lambda_needed', False) %}
 # Lambda wrapper for sequential compatibility

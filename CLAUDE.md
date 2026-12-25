@@ -33,9 +33,10 @@ python -m besser.utilities.web_modeling_editor.backend.backend   # backend alone
 python -m besser --help                                   # the `besser` command, from a checkout
 docker compose up --build                                 # backend :9000 + frontend :8080
 ```
-CI (`.github/workflows/ci.yml`) splits the suite with `.github/scripts/test_groups.py` and runs it on Python 3.11
-and 3.12. Tests that need `torch`, `bubblewrap`, Node 22 or `tsc` skip when those are missing; the `agent-*` and
-`other` groups of CI have them all, so a local skip is not a pass for those paths.
+CI (`.github/workflows/ci.yml`) splits the suite with `.github/scripts/test_groups.py` and runs it on Python 3.12,
+and on 3.11 too for pushes and pull requests into `master`. Tests that need `torch`, `bubblewrap`, Node 22 or `tsc`
+skip when those are missing; the `agent-*` and `other` groups of CI have them all, so a local skip is not a pass for
+those paths.
 
 ## Linting
 `lint-imports` enforces the layers: CLI -> editor backend -> Spec-Driven Agent -> generators -> notations ->

@@ -626,7 +626,8 @@ Review and merging
 ~~~~~~~~~~~~~~~~~~
 
 * All PRs must pass automated checks. The CI workflow runs five jobs — tests
-  on Python 3.11 and 3.12, the Ruff lint above with the import-layer contracts,
+  on Python 3.12 (on 3.11 too once merged, and for PRs into ``master``), the
+  Ruff lint above with the import-layer contracts,
   the editor's OpenAPI schema check, a wheel build and install, and a docs
   build that fails on any Sphinx warning (``python docs/check_docs.py``) — plus
   CodeQL from the security workflow.

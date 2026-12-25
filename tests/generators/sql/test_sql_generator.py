@@ -547,7 +547,7 @@ def test_statements_end_without_blank_line_or_trailing_spaces(tmpdir):
     ddl = _read_sql(output_dir, "sqlite")
 
     assert ddl.startswith("CREATE TABLE ")
-    assert ddl.count(");\n") == 2
+    assert ddl.count(");\n") == 3  # two tables, and the index of the foreign key
     assert "\n;" not in ddl
     assert "\n\n\n" not in ddl and ddl.endswith(");\n")
     assert all(line == line.rstrip() for line in ddl.splitlines())

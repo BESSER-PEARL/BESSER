@@ -73,7 +73,7 @@ def test_inline_svg_is_generated_as_svg(build_app):
     assert "<filter " in page and "<feDropShadow " in page
     assert '"strokeWidth": "10"' in page and '"strokeLinecap": "round"' in page
     assert '"stroke-width"' not in page
-    assert '"aria-label": "Exhibition"' in page
+    assert 'aria-label="Exhibition"' in page
     assert '{"Fortress"}</text>' in page
 
 

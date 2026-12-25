@@ -169,8 +169,8 @@ def test_a_label_saved_by_the_editor_without_its_tag_is_a_label(page):
 def test_an_input_with_only_a_placeholder_keeps_its_design(page):
     source = page({"tagName": "input", "attributes": {"type": "text", "name": "title", "placeholder": "Title"}})
 
-    title = jsx_tag(source, "input", '"aria-label": "Title"')
-    assert "<label" not in source[:source.index('"aria-label": "Title"')]
+    title = jsx_tag(source, "input", 'aria-label="Title"')
+    assert "<label" not in source[:source.index('aria-label="Title"')]
     assert 'placeholder="Title"' in title
 
 

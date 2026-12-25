@@ -7,7 +7,7 @@ import { loadRows } from "./loadRows";
 
 // The chart library is half of the app: a page loads it when it shows a chart. When that fails (no connection, or the
 // app was built anew since the page was opened), the page stays and offers to load itself again.
-const onDemand = (load: () => Promise<React.ComponentType<any>>) => lazy(() => load().then(
+const onDemand = (load: () => Promise<React.ComponentType<any>>) => lazy<React.ComponentType<any>>(() => load().then(
   (component) => ({ default: component }),
   () => ({ default: () => <DataMessage text="Could not load the chart" onRetry={() => window.location.reload()} /> }),
 ));

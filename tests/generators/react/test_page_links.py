@@ -288,6 +288,5 @@ def test_a_record_page_keeps_the_mark_of_the_list_it_belongs_to(build_app, jsx):
     app = build_app({"Book": [("title", "str")]}, {
         "Books": [_screen_menu("Books")], "Authors": [],
         "Record": {"record_class": "cls-Book", "components": [_screen_menu("Books")]}})
-    record = app.page("Record")
-    assert record.count("aria-current") == 1
-    assert 'href="/books"' in jsx(record, "a", contains="aria-current")
+    assert '<Navigation current="/books" />' in app.page("Record")
+    assert 'href="/books"' in jsx(app.file("components", "Navigation.tsx"), "a", contains='current === "/books"')

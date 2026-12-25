@@ -77,7 +77,7 @@ console.log(JSON.stringify(shown));
 
 
 def test_the_table_turns_to_the_page_of_the_saved_record(table, run_ts, ts_function):
-    first_page = _between(table, "  useEffect(() => {\n    setCurrentPage(1);", "filteredRows.length]);\n")
+    first_page = _between(table, "  useEffect(() => {\n    setCurrentPage(1);", "rowTotal]);\n")
     turn = _between(table, "  useEffect(() => {\n    if (turnToRef.current === undefined)", "[sortedAndFilteredRows]);\n")
     # Effects run in the order they are written: the one that goes back to the first page must not have the last word.
     assert table.index(first_page) < table.index(turn)
@@ -92,6 +92,7 @@ let filteredRows: any[] = [], sortedAndFilteredRows: any[] = [];
 const show = (rows: any[]) => {{
   filteredRows = sortedAndFilteredRows = rows;
   effects = [];
+  const rowTotal = filteredRows.length;
 {first_page}
 {turn}
   effects.forEach(([run, now], index) => {{
@@ -117,7 +118,7 @@ def test_the_message_says_why_the_record_is_not_among_the_rows(table, run_ts, ts
     reasons = run_ts(f"""
 {_between(table, "const getRowKey = ", chr(10) + "};" + chr(10))}
 const rowIdentity = ["id"];
-let saved: any, filteredRows: any[], normalizedRows: any[], searchText = "";
+let saved: any, filteredRows: any[], normalizedRows: any[], searchText = "", part: any;
 {ts_function(table, "  const savedIsHidden = (")}
 const reason = (message: any, shown: any[], all: any[]) => {{
   saved = message; filteredRows = shown; normalizedRows = all; return savedIsHidden();
@@ -127,10 +128,11 @@ console.log(JSON.stringify([
   reason(message, [ada], [ada]), reason(message, [], [ada]), reason(message, [], []),
   reason({{ ...message, loaded: false }}, [], []), reason({{ ...message, rowKey: undefined }}, [], []), reason(null, [], []),
   (searchText = "Bob", reason(message, [], [ada])),
+  (part = {{ total: 900 }}, reason(message, [], [])),  // the first rows of a long list: the others are being loaded
 ]));
 """)
 
-    assert reasons == ["", "The filters hide it.", "This table does not show it.", "", "", "", "The search hides it."]
+    assert reasons == ["", "The filters hide it.", "This table does not show it.", "", "", "", "The search hides it.", ""]
 
 
 def test_both_saves_say_so_in_colours_that_read(app, table, contrast):

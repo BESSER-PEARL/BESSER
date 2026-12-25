@@ -252,8 +252,8 @@ const key = (name: string, shiftKey = false): any => ({ key: name, shiftKey, pre
 def _dialog_log(run_ts, ts_function, app, script):
     table, hook = app.file("components", "table", "TableComponent.tsx"), app.file("components", "runtime", "useDialog.ts")
     controls = next(line for line in hook.splitlines() if line.startswith("const CONTROLS = "))
-    functions = "\n".join((ts_function(table, "  const closeAfterAsking = "),
-                           ts_function(hook, "export const keepTabInside = ").replace("export ", "")))
+    keep_tab = hook[hook.index("const keepTabInside = "):]
+    functions = ts_function(table, "  const closeAfterAsking = ") + "\n" + keep_tab[:keep_tab.index("\n};\n") + 4]
     unsaved = next(line for line in table.splitlines() if "const hasUnsavedChanges = " in line)
     return run_ts(f"{DIALOG_STUBS}\n{controls}\n{unsaved}\n{functions}\n{script}\nconsole.log(JSON.stringify(log));\n")
 

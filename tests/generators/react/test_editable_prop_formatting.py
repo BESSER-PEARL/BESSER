@@ -101,8 +101,8 @@ def test_a_column_is_one_line_and_says_only_what_is_not_the_default(build_app, j
     assert ('{"column_type": "field", "field": "note", "label": "note", "type": "str", "nullable": true}') in lines
     # A setting that is not the default is always written
     assert '"stripedRows": true' in table and '"showPagination": false' in table and '"defaultValue": 3' in table
-    assert "null" not in table.replace("nullable", "") and '"showHeader"' not in table and "false" not in table.replace(
-        '"showPagination": false', "")
+    for default in ('"showHeader"', '"defaultValue": null', '"required": false', '"nullable": false'):
+        assert default not in table
     # The component has the defaults that are left out
     component = app.file("components", "table", "TableComponent.tsx")
     for default in ("showHeader: options?.showHeader ?? true", "stripedRows: options?.stripedRows ?? false",

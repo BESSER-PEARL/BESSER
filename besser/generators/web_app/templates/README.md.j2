@@ -99,6 +99,16 @@ administrator adds the other accounts under the name at the top right, **Manage 
 password that its owner changes under **Change password**. A member sees and changes the same data as the
 administrator; only the administrator manages accounts. A sign-in lasts 12 hours.
 
+The administrator gives a member who forgot the password a new one under **Manage accounts**. If the only administrator
+forgot it, run this in the folder `backend`, on the computer the app runs on, with the same `DATABASE_URL` if you set one.
+On Windows, write `.venv\Scripts\python` for `.venv/bin/python`; with Docker Compose, `docker compose exec backend python`.
+It asks for the user name and a new password (8 to 128 characters). The app may keep running; if it answers "Too many
+attempts", wait 15 minutes or start it again.
+
+```bash
+.venv/bin/python -c "import accounts, getpass; db = accounts._Sessions(); row = db.query(accounts._AccountRow).filter_by(username=accounts._normal_username(input('User name: '))).one(); row.password_hash = accounts._hash(getpass.getpass('New password: ')); db.commit()"
+```
+
 Before you put the app online:
 
 - Make the first account first. Until it exists, whoever opens the app can make it.

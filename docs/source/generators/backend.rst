@@ -328,7 +328,8 @@ signed-in account on every route:
 - With ``tests=True``, the ``client`` fixture is signed in as the first account, a second fixture ``anonymous`` has
   no session, and ``tests/test_accounts.py`` checks who is let in.
 
-The generated ``README.md`` tells how the first account is made and what to check before the API is put online. There
+The generated ``README.md`` tells how the first account is made, what to do when the only administrator forgets the
+password, and what to check before the API is put online. There
 are two roles and no rights per class or per record yet. ``besser migrate`` names ``besser_account`` and
 ``besser_session`` as tables that are not of the model and leaves them as they are: never answer it with ``--drop``
 for them, which removes every account and opens sign-up again.

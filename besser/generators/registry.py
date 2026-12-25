@@ -213,8 +213,8 @@ _ACCOUNTS = GeneratorOption(
     name="accounts",
     label="People sign in",
     description=(
-        "Every route needs a signed-in account (the first one made is the administrator, who adds the others), "
-        "and a web app shows sign-in, the account menu and the accounts"
+        "Every route needs a signed-in account, and a web app shows sign-in, the account menu and the accounts. "
+        "The first person who opens the app becomes its administrator and adds the others, so open it yourself first"
     ),
     default=False,
 )

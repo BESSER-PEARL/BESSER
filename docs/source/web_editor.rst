@@ -8,10 +8,10 @@ download generated code. Open `editor.besser-pearl.org
 Start using the editor
 ----------------------
 
-* :doc:`start/browser`: create a project and download your first code.
+* :doc:`start/browser`: go from a model to a running app.
 * `Editor user guide <https://besser.readthedocs.io/projects/besser-web-modeling-editor/en/latest/>`_:
   diagram tools, project backups, display settings, and AI features.
-* :doc:`guides/choose-generator`: choose an output for your model.
+* :doc:`guides/choose-generator`: choose a generator or the agent for your model.
 * :doc:`guides/build-with-ai`: review a model and generate an application.
 
 The editor guide is the reference for interface instructions and screenshots.

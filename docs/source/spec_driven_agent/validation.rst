@@ -656,6 +656,10 @@ answered 2xx with the record's id in it. A read refused 401 or 403 is retried
 signed in through the app's register/login
 routes, as a refused create is. A collection route that refuses without a server
 error (a required query parameter, a 404) is no finding.
+As its last step the probe creates one more record per class, sends its own create body
+to the ``PUT`` of the item route and then deletes it. A 5xx on either is a
+``read contract:`` blocker that names the method; a refusal (4xx) is not reported,
+since it may be a rule of the app.
 Last, the probe tests the model's OCL invariants (``invariant_rules.py``). An
 invariant the FastAPI scaffold enforces in its ``<Name>Create`` schema (one
 attribute against a literal, such as ``self.capacity > 0``, a compound of those,

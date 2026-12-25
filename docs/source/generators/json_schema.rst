@@ -134,6 +134,8 @@ Each class directory contains:
   - `example.jsonld`: A JSON-LD example with context.
   - `example-normalized.jsonld`: An NGSI-LD normalized example.
 
+The schema and the examples of a class include the attributes and links of its parents.
+
 Note that ``ADOPTERS.yaml`` and ``notes.yaml`` are written **per class**, inside each
 class directory — nothing is written to the output root in ``smart_data`` mode.
 

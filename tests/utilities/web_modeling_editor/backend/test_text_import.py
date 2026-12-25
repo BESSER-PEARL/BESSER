@@ -46,6 +46,21 @@ def test_what_is_left_out_is_named():
         {"code": "left-out", "message": "Types the model does not have became text: player.tags (TEXT[])"}]
 
 
+@pytest.mark.parametrize("content, filename, message", [
+    (PLANTUML.replace(b"name : string", b"code : UUID"), "team.puml",
+     "The type 'UUID' of Team.code is not in the diagram, read as text (line 3)"),
+    (DRAWIO.replace(b"</root>", b"""<mxCell id="5" value="+ code: UUID" style="text;" vertex="1" parent="2"/></root>"""),
+     "team.drawio", "The type 'UUID' of Team.code is not in the diagram, read as text"),
+])
+def test_an_attribute_of_an_unknown_type_is_kept_as_text(content, filename, message):
+    diagram = _post(content, filename).json()
+
+    model = process_class_diagram({"title": "team", "model": diagram["model"]})
+    assert [(attribute.name, attribute.type.name) for attribute in model.get_class_by_name("Team").attributes] == [
+        ("code", "str")]
+    assert message in [warning["message"] for warning in diagram["warnings"]]
+
+
 @pytest.mark.parametrize("content, filename, status, reason", [
     (b"SELECT 1;", "a.sql", 400, "No table was found"),
     (b"@startuml\n@enduml", "a.puml", 400, "class"),

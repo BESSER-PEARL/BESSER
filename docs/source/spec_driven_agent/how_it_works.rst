@@ -162,7 +162,9 @@ The three phases
    backend routes, says that a narrower UI scope in the request wins, and
    closes only once a routed app with at least one entity screen exists: a component named
    for a class, or a generic one whose entity metadata names it (a file that only links to
-   a class's route is no screen). Phase 3 checks every closed item that has a check again
+   a class's route is no screen). Pages in files those checks do not read (Vue or Svelte
+   components, ERB, Blade, Razor or JSP templates) close it too, and on a stack that may
+   draw its pages in code it is reported as not confirmed, never as a blocker. Phase 3 checks every closed item that has a check again
    on the tree the run ends with. A new project with both a class model and an agent model
    gets a checklist item to connect them (with a GUI model, only when a
    screen uses the agent or the run targets the agent; the generated web app

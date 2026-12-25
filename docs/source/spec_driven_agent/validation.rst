@@ -191,7 +191,8 @@ configuration. A relative import that resolves to no file, and a ``.jsx`` /
 ``.tsx`` file containing JSX in a project that imports no React and configures
 no automatic JSX runtime, are blockers: both leave a blank page in the browser.
 The JSX rule reports one finding per project, naming the files, since one
-config line fixes them all. Import specifiers are read from code tokens, so
+config line fixes them all. It applies only to a project that declares or
+imports React: Solid and others compile JSX without it. Import specifiers are read from code tokens, so
 the word ``import`` or ``from`` inside a string literal or JSX text is not
 an import.
 An undeclared package is reported as a warning, because a bundler can still
@@ -1095,8 +1096,9 @@ Findings are classified into three severities:
        a GUI model whose screens bind at least one class, a class no screen
        offers to create, through a table with action buttons, a form or a
        create button, is not asked for a create path; it reads script source
-       only, so an app with no script source whose page templates hold a form that
-       posts to its server gets one "did not run" note instead of per-class findings, and a class
+       only, so an app whose pages are in other files (templates with a form that posts to its
+       server, naming the class when the app also has scripts, Vue or Svelte components, ERB, Blade, Razor or JSP) gets one
+       "did not run" note instead of per-class findings, and a class
        whose page renders a shared component, handing it a value, that posts to a
        path held in a variable it cannot trace is listed as not resolved, not as
        missing; a page named for a class creates that class only), ``entity coverage:`` (for an ``other`` target used through screens, the
@@ -1997,8 +1999,8 @@ broken artifact as a green success is worse than spending a few more turns.
    not *missing*, on stacks its route parser does not read. That parser
    understands FastAPI decorators in ``.py`` files, so an Express, Django,
    Spring or axum backend reports no route finding at all rather than one per
-   entity. The ``page`` and ``create`` cells are stack-independent and still
-   apply. The ``create`` cell of an abstract class is *not expected*: its
+   entity. The ``page`` and ``create`` cells do not depend on the backend; they are
+   *not read* when the pages are in files other than scripts (above). The ``create`` cell of an abstract class is *not expected*: its
    records are created through its subclasses.
    A create whose path is read off a metadata entry the page hands down
    through components (``<EntityPage entity={ENTITIES.order} />`` passing its

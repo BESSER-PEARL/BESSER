@@ -66,7 +66,12 @@ export const CardListBlock: React.FC<Props> = ({ id, list = {}, dataBinding, cla
     const image = list.imageField ? imageSource(record[list.imageField]) : undefined;
     const content = (
       <>
-        {list.imageField && <span className="card-list-image">{image && <img src={image} alt="" loading="lazy" />}</span>}
+        {list.imageField && (
+          <span className="card-list-image">
+            {/* A picture that does not load leaves its place empty, as a record without a picture does */}
+            {image && <img src={image} alt="" loading="lazy" onError={(event) => { event.currentTarget.hidden = true; }} />}
+          </span>
+        )}
         <span className="card-list-text">
           <span className="card-list-title">{text(record, list.titleField) || `#${key ?? index + 1}`}</span>
           {list.subtitleField && <span className="card-list-subtitle">{text(record, list.subtitleField)}</span>}

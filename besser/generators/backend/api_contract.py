@@ -427,10 +427,10 @@ class _ContractBuilder:
             add("get", "GET", record_path, flat if is_link else wrapped, path_params=key_params, query=kind)
         if "POST" in self.http_methods and not cls.is_abstract:
             add("create", "POST", base, write_response, request=body)
-        if "POST" in self.http_methods and not is_link:
-            if not cls.is_abstract:
-                add("bulkCreate", "POST", f"{base}bulk/", {"kind": "bulk_create", "id_type": self.pk_type(name)},
-                    request={"kind": "create_list", "entity": name})
+        if "POST" in self.http_methods and not is_link and not cls.is_abstract:
+            add("bulkCreate", "POST", f"{base}bulk/", {"kind": "bulk_create", "id_type": self.pk_type(name)},
+                request={"kind": "create_list", "entity": name})
+        if "DELETE" in self.http_methods and not is_link:
             add("bulkDelete", "DELETE", f"{base}bulk/", {"kind": "bulk_delete", "id_type": self.pk_type(name)},
                 query=kind, request={"kind": "id_list", "type": self.pk_type(name)})
         if cls.is_read_only:

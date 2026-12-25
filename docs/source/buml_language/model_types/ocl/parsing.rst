@@ -34,19 +34,10 @@ Basic usage
   constraint.ast         # <OperationCallExpression operation='>='>  — parsed AST (OCLExpression)
   constraint.context     # <Class name='Account'>
 
-If ``context_class`` is omitted, the class is parsed from the ``context X
-inv|pre|post|init`` header and resolved against ``model.types``.
+If ``context_class`` is omitted, the class is parsed from the header (``context X inv:``,
+``context X::method(p: Type) pre:``) and resolved against ``model.types``.
 
-.. note::
-
-  The auto-detect only matches the simple ``context Class inv|pre|post|init``
-  shape (used by invariants). Preconditions, postconditions, and init
-  constraints carry the longer ``context Class::method(p: Type) pre|post:``
-  or ``context Class::attribute : Type init:`` headers — for those you must
-  pass ``context_class`` explicitly. The supported shapes are summarized in
-  :doc:`../ocl`.
-
-``parse_ocl`` returns one constraint, so a text with several ``inv`` under one
+``parse_ocl`` returns one constraint, so a text with several ``inv``, ``pre`` or ``post`` under one
 header raises ``BOCLSyntaxError``. ``split_invariants`` writes it as one text per
 invariant:
 

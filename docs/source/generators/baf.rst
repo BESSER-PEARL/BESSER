@@ -102,7 +102,8 @@ message:
     The OpenAI API key is missing: set api_key under openai in config.yaml and restart the agent.
 
 When the key is missing, the fallback of the state is left out for that message: no LLM read it, so "I did not
-understand" would be wrong. All other replies stay, and so does the fallback when a key is refused.
+understand" would be wrong. A fallback that asks another LLM of the agent, one that has its key, a server of its own
+or runs on this computer, still answers. All other replies stay, and so does the fallback when a key is refused.
 
 When ``config.yaml`` has no value for the key, ``ANTHROPIC_API_KEY`` is used for Anthropic, and ``OPENAI_API_KEY`` for
 OpenAI and the other providers that BAF reaches with OpenAI's client: DeepSeek, Google, Groq, Meta, Mistral, OpenRouter,
@@ -138,7 +139,9 @@ PyTorch for it.
 A state with its own ``ic_config`` uses that classifier instead of the default one.
 
 The classical classifier learns from training phrases. It recognizes an intent that has none only by the name of the
-intent; the generator logs a warning with these intents and lists them in ``readme.txt``.
+intent and by the words in it: ``Say_goodbye`` by "Say_goodbye" and "say goodbye". Words that are a phrase of another
+intent of the same state stay with that intent. The generator logs a warning with the intents that have no phrase and
+lists them in ``readme.txt``.
 
 
 A2A and authored behavior

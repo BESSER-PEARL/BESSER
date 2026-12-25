@@ -1,11 +1,14 @@
 {#- Django model template generator #}
 {%- import "django_fields.py.j2" as django_fields -%}
 {%- import "method_body.py.j2" as method_body -%}
-{%- set ns_re = namespace(uses_re=false) %}
+{%- set ns_re = namespace(uses_re=false, checks=false) %}
 {%- for cls_constraints in (constraints_map or {}).values() %}
 {%- for constraint in cls_constraints %}
-{%- if constraint.python_expression is defined and 're.match(' in constraint.python_expression %}
+{%- if constraint.uses_re %}
 {%- set ns_re.uses_re = true %}
+{%- endif %}
+{%- if constraint.notice is not defined %}
+{%- set ns_re.checks = true %}
 {%- endif %}
 {%- endfor %}
 {%- endfor %}
@@ -26,7 +29,7 @@ from datetime import {{ signature_types(model) | join(", ") }}
 
 {% endif %}
 from django.db import models
-{% if constraints_map %}
+{% if ns_re.checks %}
 from django.core.exceptions import ValidationError
 {% endif %}
 
@@ -157,7 +160,15 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
     {%- endif %}
 
     {# OCL Constraint Validators #}
-    {%- if constraints_map and class_obj.name in constraints_map %}
+    {%- set rules = (constraints_map or {}).get(class_obj.name, []) %}
+    {%- for rule in rules if rule.notice is defined %}
+
+    {% for line in rule.notice %}
+    {{ line }}
+    {% endfor %}
+    {%- endfor %}
+    {%- set rules = rules | selectattr("notice", "undefined") | list %}
+    {%- if rules %}
 
     def clean(self):
         """
@@ -168,7 +179,15 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
         """
         super().clean()
         errors = {}
-        {% for constraint in constraints_map[class_obj.name] %}
+        {% for constraint in rules %}
+        {% if constraint.model_expression is defined %}
+        try:
+            holds = {{ constraint.model_expression }}
+        except TypeError:  # An empty field cannot be ordered or computed with: the rule does not apply.
+            holds = True
+        if not holds:
+            errors.setdefault('__all__', []).append({{ constraint.message_repr }})
+        {% else %}
         {# An empty field has no value to check; a required one is refused by the field's own validation. #}
         if self.{{ constraint.property }} is not None:
             {% if constraint.python_expression is defined %}
@@ -179,6 +198,7 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
             if not (self.{{ constraint.property }} {{ constraint.python_operator }} {{ constraint.value_repr }}):
                 errors.setdefault('{{ constraint.property }}', []).append({{ constraint.message_repr }})
             {% endif %}
+        {% endif %}
         {%- endfor %}
         if errors:
             raise ValidationError(errors)

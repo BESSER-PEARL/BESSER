@@ -32,7 +32,9 @@ import logging
 import re
 from typing import Optional, Dict, Any, List
 
+from besser.BUML.metamodel.structural import Enumeration
 from besser.BUML.notations.ocl.api import blank_comments
+from besser.BUML.notations.ocl.visitor import linked_ends
 
 logger = logging.getLogger(__name__)
 
@@ -146,13 +148,15 @@ def format_enforced_at_commit_comment(name: Optional[str], expression: str,
 # Public API
 # ---------------------------------------------------------------------------
 
-def parse_ocl_constraint(constraint, domain_model) -> Optional[Dict[str, Any]]:
+def parse_ocl_constraint(constraint, domain_model, text_enumerations: bool = False) -> Optional[Dict[str, Any]]:
     """
     Translate the text of an OCL constraint into validation info, with this module's patterns.
 
     Args:
         constraint: A Constraint object from the domain model
-        domain_model: Not used: the text is enough. Kept for the callers that pass it.
+        domain_model: Gives the enumerations ``text_enumerations`` needs.
+        text_enumerations: The target holds an enumeration literal as its name (Django): a literal
+            is compared as text.
 
     Returns:
         A dict describing a field validator, a model validator, or a skipped
@@ -160,6 +164,10 @@ def parse_ocl_constraint(constraint, domain_model) -> Optional[Dict[str, Any]]:
     """
     constraint_name = getattr(constraint, 'name', None)
     expression = blank_comments(constraint.expression)
+    if text_enumerations:
+        names = "|".join(re.escape(enumeration.name) for enumeration in domain_model.get_enumerations())
+        if names:
+            expression = _replace_outside_quotes(expression, rf"\b(?:{names})::(\w+)", r"'\1'")
     body = _extract_expression_body(expression)
 
     if not body or _is_untranslatable(body):
@@ -176,14 +184,27 @@ def parse_ocl_constraint(constraint, domain_model) -> Optional[Dict[str, Any]]:
     # The regex parsers take any ``self.<name>``: a validator on a name the class does not have
     # stops the generated module from importing.
     context = constraint.context
-    features = {feature.name for feature in context.all_attributes() | context.all_association_ends()}
+    features = {feature.name for feature in (*context.all_attributes(), *context.all_association_ends(),
+                                             *linked_ends(context))}
     unknown = sorted(rule_attributes(result) - features)
     if unknown:
         reason = f"'{context.name}' has no attribute or association end '{unknown[0]}'"
         logger.warning("OCL constraint '%s' is not enforced: %s", constraint_name, reason)
         return {'skipped': True, 'reason': reason}
 
+    if _compares_typed_text(constraint.context, result, body, text_enumerations):
+        return {'skipped': True, 'reason': "it compares an enumeration, date or time with text"}
+
     return _finalize_result(result, constraint_name)
+
+
+def _compares_typed_text(context, result: Dict[str, Any], body: str, text_enumerations: bool) -> bool:
+    """Whether a rule on an enumeration, date or time attribute holds text: Python's comparison of the
+    two is always false (``Status.OPEN == 'OPEN'``) or raises (``date < '2026-01-31'``)."""
+    types = {attribute.name: attribute.type for attribute in context.all_attributes()}
+    return _STRING_LITERAL.search(body) is not None and any(
+        isinstance(types.get(name), Enumeration) and not text_enumerations or getattr(types.get(name), "name", "") in ("date", "datetime", "time")
+        for name in rule_attributes(result))
 
 
 def get_constraints_for_class(
@@ -192,6 +213,7 @@ def get_constraints_for_class(
     domain_model,
     include_model_level: bool = False,
     include_skipped: bool = False,
+    text_enumerations: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     Get all parsed constraints for a specific class.
@@ -199,12 +221,12 @@ def get_constraints_for_class(
     Args:
         constraints: Set of Constraint objects from the domain model
         class_name: Name of the class to get constraints for
-        domain_model: Passed on to :func:`parse_ocl_constraint`, which does not use it
+        domain_model: Passed on to :func:`parse_ocl_constraint`
         include_model_level: Include multi-property constraints, which need a
-            model-level validator. Callers that only render per-field validators
-            (e.g. the Django generator) leave this off.
+            model-level validator. Callers that only render per-field validators leave this off.
         include_skipped: Include untranslatable constraints as ``{'skipped': True}``
             so the caller can leave a trace comment instead of dropping them.
+        text_enumerations: See :func:`parse_ocl_constraint`.
 
     Returns:
         List of parsed constraint dicts, ordered by constraint name so the
@@ -219,7 +241,7 @@ def get_constraints_for_class(
     ]
 
     for constraint in sorted(relevant, key=lambda c: (c.name or "")):
-        result = parse_ocl_constraint(constraint, domain_model)
+        result = parse_ocl_constraint(constraint, domain_model, text_enumerations)
         if not result:
             continue
         if result.get('skipped') and not include_skipped:
@@ -283,6 +305,8 @@ def get_rejected_constraints_for_class(
         rejected.append({
             'rejected': True,
             'constraint_name': name,
+            'expression': expression,
+            'reason': reason,
             'comment_lines': _format_unenforced_comment(name, expression, reason),
         })
 
@@ -293,6 +317,7 @@ def build_constraints_map(
     domain_model,
     include_model_level: bool = False,
     include_skipped: bool = False,
+    text_enumerations: bool = False,
 ) -> Dict[str, List[Dict[str, Any]]]:
     """
     Build a mapping from class names to their parsed OCL constraints.
@@ -303,6 +328,7 @@ def build_constraints_map(
         include_skipped: Include untranslatable constraints as ``{'skipped': True}``,
             and constraints the OCL converter rejected outright -- read from
             ``domain_model.conversion_issues`` -- as ``{'rejected': True}``.
+        text_enumerations: See :func:`parse_ocl_constraint`.
 
     Returns:
         Dict mapping class name -> list of parsed constraints
@@ -324,6 +350,7 @@ def build_constraints_map(
             domain_model,
             include_model_level=include_model_level,
             include_skipped=include_skipped,
+            text_enumerations=text_enumerations,
         )
         if conversion_issues:
             class_constraints = class_constraints + get_rejected_constraints_for_class(
@@ -453,7 +480,7 @@ def _collapse_whitespace_outside_quotes(text: str) -> str:
     return _apply_outside_quotes(text, lambda part: re.sub(r"\s+", " ", part)).strip()
 
 
-def _unescape_ocl_string(raw: str) -> str:
+def unescape_ocl_string(raw: str) -> str:
     """
     Resolve the escape sequences of an OCL string literal.
 
@@ -500,7 +527,7 @@ def _translate_matches(text: str) -> str:
         raw = match.group('sq')
         if raw is None:
             raw = match.group('dq')
-        regex = _unescape_ocl_string(raw)
+        regex = unescape_ocl_string(raw)
         target = re.sub(r"\s+", "", match.group('target'))
         return f"re.fullmatch({_regex_literal(regex)}, {target}) is not None"
 
@@ -672,7 +699,7 @@ def _build_compound_message(property_name: str, body: str, python_expression: st
         raw = pure_match.group('sq')
         if raw is None:
             raw = pure_match.group('dq')
-        return f"{property_name} must match '{_unescape_ocl_string(raw)}'"
+        return f"{property_name} must match '{unescape_ocl_string(raw)}'"
 
     if 're.fullmatch(' in python_expression:
         readable = _collapse_whitespace_outside_quotes(body)
@@ -714,7 +741,7 @@ def _parse_value(value_str: str) -> Dict[str, Any]:
 
     # Check for string (single quotes in OCL)
     if value_str.startswith("'") and value_str.endswith("'"):
-        str_val = _unescape_ocl_string(value_str[1:-1])
+        str_val = unescape_ocl_string(value_str[1:-1])
         return {'value': str_val, 'repr': repr(str_val), 'type': 'str'}
 
     # Check for boolean

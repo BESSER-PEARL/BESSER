@@ -415,6 +415,38 @@ class TestGenerateOutput:
         # Should succeed -- empty model generates an empty/stub file
         assert response.status_code == 200
 
+    @pytest.mark.parametrize("generator", ["sql", "python", "backend"])
+    def test_a_class_generator_refuses_another_diagram(self, client, state_machine_input, generator):
+        """Read as a class diagram it has no classes, and the download was empty."""
+        response = client.post("/besser_api/generate-output", json={**state_machine_input, "generator": generator})
+        assert response.status_code == 400
+        detail = response.json()["detail"]
+        assert "reads a ClassDiagram" in detail and "is a StateMachineDiagram" in detail
+
+    def test_a_class_generator_reads_a_diagram_without_a_type(self, client, class_diagram_input):
+        model = {key: value for key, value in class_diagram_input["model"].items() if key != "type"}
+        typed = client.post("/besser_api/generate-output", json={**class_diagram_input, "generator": "sql"})
+        untyped = client.post("/besser_api/generate-output", json={**class_diagram_input, "model": model, "generator": "sql"})
+        assert typed.status_code == untyped.status_code == 200
+        assert typed.content == untyped.content
+
+    def test_a_class_generator_reads_the_class_diagram_of_a_project(
+        self, client, class_diagram_input, state_machine_input,
+    ):
+        """Whatever diagram is open in it."""
+        project = {
+            "id": "p", "type": "Project", "name": "Shop", "createdAt": "2026-01-01T00:00:00Z",
+            "diagrams": {"ClassDiagram": [{"id": "c", **class_diagram_input}],
+                         "StateMachineDiagram": [{"id": "s", **state_machine_input}]},
+            "settings": {"generator": "sql", "config": {}},
+        }
+        of_class, of_states = (
+            client.post("/besser_api/generate-output-from-project", json={**project, "currentDiagramType": current})
+            for current in ("ClassDiagram", "StateMachineDiagram"))
+        assert of_class.status_code == of_states.status_code == 200
+        assert b"CREATE TABLE" in of_states.content
+        assert of_states.content == of_class.content
+
     def test_generate_with_sql_dialect_config(self, client, class_diagram_input):
         """SQL generation respects dialect config."""
         payload = {

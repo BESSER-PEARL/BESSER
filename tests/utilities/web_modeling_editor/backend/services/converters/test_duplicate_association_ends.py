@@ -14,6 +14,8 @@ hand us two ``Loan -> Member`` links both rolled ``"member"`` on the Member end
 instead of propagating the crash.
 """
 
+import itertools
+
 import pytest
 
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.class_diagram_processor import (
@@ -125,3 +127,51 @@ def test_distinct_roles_on_distinct_classes_are_untouched():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def _inherits(child, parent):
+    return {"id": f"{child}-is-a-{parent}", "type": "ClassInheritance", "source": child, "target": parent, "data": {}}
+
+
+# Names by hierarchy, in any drawing order; the web editor's diagram-helpers.test.ts has the first one
+_HIERARCHIES = {
+    "a class and its subclass": (
+        {"person": "Person", "employee": "Employee", "address": "Address"},
+        [_rel("lives", "person", None, "address", None), _rel("works", "employee", None, "address", None),
+         _inherits("employee", "person")]),
+    "a subclass of a subclass": (
+        {"person": "Person", "employee": "Employee", "boss": "Boss", "address": "Address"},
+        [_rel("lives", "person", None, "address", None), _rel("leads", "boss", None, "address", None),
+         _inherits("employee", "person"), _inherits("boss", "employee")]),
+    "two superclasses": (
+        {"a": "A", "b": "B", "child": "Child", "part": "Part"},
+        [_rel("one", "a", "x", "part", None), _rel("two", "b", "y", "part", None),
+         _inherits("child", "a"), _inherits("child", "b")]),
+    "only the far roles are typed": (
+        {"person": "Person", "employee": "Employee", "address": "Address"},
+        [_rel("lives", "address", None, "person", "owner"), _rel("works", "address", None, "employee", "manager"),
+         _inherits("employee", "person")]),
+}
+
+
+@pytest.mark.parametrize("shape", _HIERARCHIES)
+def test_a_link_like_an_inherited_one_is_accepted_in_every_drawing_order(shape):
+    """The answer depended on the order in which the lines were drawn: accepted, or "cannot have two association
+    ends with the same name" over a name that is shown nowhere."""
+    classes, drawn = _HIERARCHIES[shape]
+    elements = {cid: _class(cid, name) for cid, name in classes.items()}
+    for order in itertools.permutations(drawn):
+        domain_model = process_class_diagram(_diagram(elements, {edge["id"]: edge for edge in order}))
+        _assert_end_names_unique_per_class(domain_model)
+        (renamed,) = [w for w in domain_model.ocl_warnings if "through inheritance" in w]
+        last = [edge["id"] for edge in order if edge["id"] in ("lives", "works", "leads", "one", "two")][-1]
+        assert renamed.element_ids == (last,)
+
+
+def test_links_with_names_of_their_own_are_not_renamed():
+    classes, (lives, works, inherits) = _HIERARCHIES["a class and its subclass"]
+    works = _rel("works", "employee", None, "address", "office")
+    elements = {cid: _class(cid, name) for cid, name in classes.items()}
+    domain_model = process_class_diagram(_diagram(elements, {"lives": lives, "works": works, "is": inherits}))
+    assert {end.name for end in domain_model.get_class_by_name("Employee").all_association_ends()} == {"address", "office"}
+    assert not [w for w in domain_model.ocl_warnings if "through inheritance" in w]

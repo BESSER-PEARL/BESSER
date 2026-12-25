@@ -63,6 +63,7 @@ from besser.generators.structural_utils import (
     is_many_valued,
     is_password_field,
     is_server_owned_attribute,
+    is_shadowed_by_association_end,
     key_attribute,
     needs_a_value,
     settable_ends,
@@ -93,6 +94,11 @@ _PERSONALIZATION_FONT_STYLESHEETS = (
      "&family=Lexend:wght@400;700&family=Fredoka:wght@400;700&display=swap"),
     (("OpenDyslexic",), "https://cdn.jsdelivr.net/npm/@fontsource/opendyslexic@5.3.0/index.css"),
 )
+
+
+def _not_a_field(attribute: Property) -> bool:
+    """Whether the API takes no value for ``attribute``: the server sets it, or a relation has its name."""
+    return is_server_owned_attribute(attribute) or is_shadowed_by_association_end(attribute)
 
 
 def _enum_options(enumeration: Enumeration) -> List[str]:
@@ -743,6 +749,8 @@ class GuiSerializationMixin:
                 column_dict = {"label": col.label}
 
                 if isinstance(col, FieldColumn):
+                    if isinstance(col.field, Property) and is_shadowed_by_association_end(col.field):
+                        continue  # A record holds the relation under this name
                     column_dict["column_type"] = "field"
                     column_dict["field"] = col.field.name if hasattr(col.field, "name") else str(col.field)
 
@@ -806,7 +814,7 @@ class GuiSerializationMixin:
                 attributes = list(domain_concept.all_attributes())
                 attributes = sort_by_timestamp(attributes) if attributes else []
                 for attr in attributes:
-                    if is_server_owned_attribute(attr):
+                    if _not_a_field(attr):
                         continue
                     field_type = getattr(attr, "type", None)
                     column_dict = {
@@ -1291,7 +1299,7 @@ class GuiSerializationMixin:
         if form is None or form.data_binding is None:
             return {}
         attribute = getattr(getattr(input_field, "data_binding", None), "data_field", None)
-        if attribute is None or is_server_owned_attribute(attribute):
+        if attribute is None or _not_a_field(attribute):
             return {}
         fixed = (form.mode == "edit"
                  and attribute.name in self._kept_by_updates(form.data_binding.domain_concept)) or None
@@ -1375,7 +1383,7 @@ class GuiSerializationMixin:
         kept = [
             {"field": attribute.name}
             for attribute in sort_by_timestamp(list(domain_class.all_attributes()))
-            if attribute.name not in changed and not is_server_owned_attribute(attribute)
+            if attribute.name not in changed and not _not_a_field(attribute)
         ]
         for end in self._settable_ends(domain_class):
             column = self._lookup_form_column(end, is_association_row=is_linked_end(domain_class, end))
@@ -2158,7 +2166,7 @@ class GuiSerializationMixin:
 
         fields: List[Dict[str, Any]] = []
         for attr in attributes:
-            if is_server_owned_attribute(attr):
+            if _not_a_field(attr):
                 continue
             attr_type = getattr(attr, "type", None)
             field_dict: Dict[str, Any] = {"name": attr.name, "type": "str"}

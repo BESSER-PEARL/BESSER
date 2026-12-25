@@ -12,7 +12,7 @@ from typing import Any, Callable, Optional, Union
 
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import (
-    errors_about, generalization_layout_key, type_layout_key,
+    ConversionProblems, generalization_layout_key, type_layout_key,
 )
 
 logger = logging.getLogger(__name__)
@@ -117,14 +117,23 @@ def _build_type_lookup(domain_model: DomainModel) -> dict[str, Union[Class, Enum
     }
 
 
-def _resolve_type(type_name: str, type_lookup: dict[str, Union[Class, Enumeration]]) -> Type:
-    """Resolve a type name to a metamodel type object."""
+def _refused_types(nodes: list[dict]) -> dict[str, Class]:
+    """A stand-in for each drawn class and enumeration, by name: the ones in the model are preferred to it."""
+    return {
+        (node_data(node).get("name") or "").strip(): Class("...")
+        for node in nodes
+        if node.get("type") == "class" and _class_v4_kind(node) in ("Class", "AbstractClass", "Enumeration")
+    }
+
+
+def _resolve_type(type_name: str, type_lookup: dict[str, Union[Class, Enumeration]], owner: str) -> Type:
+    """Resolve the type name ``owner`` (``"attribute 'Book.pages'"``) states to a metamodel type object."""
     if not isinstance(type_name, str):
-        raise ConversionError(f"Invalid type {type_name!r}: a type must be given as a string.")
+        raise ConversionError(f"Invalid type {type_name!r} of {owner}: a type must be given as a string.")
     try:
         name = resolve_type_name(type_name, type_lookup)
     except ValueError as e:
-        raise ConversionError(f"Unknown type '{type_name}': {e}.") from e
+        raise ConversionError(f"Unknown type '{type_name}' of {owner}: {e}.") from e
     resolved = type_lookup.get(name)
     return resolved if resolved is not None else PrimitiveDataType(name)
 
@@ -260,6 +269,7 @@ def _process_enumerations(
     domain_model: DomainModel,
     layout_positions: dict[str, Any],
     comment_elements: dict[str, str],
+    problems: ConversionProblems,
 ) -> None:
     """Create ``Enumeration`` instances for every enumeration class node and
     record their layout bounds. Also collects ``Comments`` nodes for later
@@ -283,46 +293,38 @@ def _process_enumerations(
         if _class_v4_kind(node) != "Enumeration":
             continue
 
-        element_name = (data.get("name") or "").strip()
-        if not element_name or any(char.isspace() for char in element_name):
-            raise ConversionError(
-                f"Invalid enumeration name: '{element_name}'. Names cannot contain whitespace or be empty.",
-                element_ids=(node_id,),
+        with problems.about(node_id):
+            element_name = (data.get("name") or "").strip()
+            if not element_name or any(char.isspace() for char in element_name):
+                raise ConversionError(
+                    f"Invalid enumeration name: '{element_name}'. Names cannot contain whitespace or be empty."
+                )
+
+            literals = []
+            seen_literal_names = set()
+            for literal in _rows(data, "attributes", element_name):
+                with problems.about(literal.get("id"), node_id):
+                    literal_name = (literal.get("name") or "").strip()
+                    if not literal_name:
+                        raise ConversionError(f"Empty enumeration literal name in '{element_name}'.")
+                    if literal_name in seen_literal_names:
+                        raise ConversionError(f"Duplicate enumeration literal '{literal_name}' in '{element_name}'.")
+                    seen_literal_names.add(literal_name)
+                    literals.append(EnumerationLiteral(
+                        name=literal_name, timestamp=parse_iso_timestamp(literal.get("timestamp")),
+                        id=literal.get("id"),
+                    ))
+
+            enum = Enumeration(
+                name=element_name, literals=set(literals),
+                timestamp=parse_iso_timestamp(data.get("timestamp")),
+                id=node_id,
             )
-
-        literals = []
-        seen_literal_names = set()
-        for literal in _rows(data, "attributes", element_name):
-            literal_name = (literal.get("name") or "").strip()
-            if not literal_name:
-                raise ConversionError(
-                    f"Empty enumeration literal name in '{element_name}'.",
-                    element_ids=(literal.get("id"), node_id),
-                )
-            if literal_name in seen_literal_names:
-                raise ConversionError(
-                    f"Duplicate enumeration literal '{literal_name}' in '{element_name}'.",
-                    element_ids=(literal.get("id"), node_id),
-                )
-            seen_literal_names.add(literal_name)
-            literals.append(EnumerationLiteral(
-                name=literal_name, timestamp=parse_iso_timestamp(literal.get("timestamp")),
-                id=literal.get("id"),
-            ))
-
-        enum = Enumeration(
-            name=element_name, literals=set(literals),
-            timestamp=parse_iso_timestamp(data.get("timestamp")),
-            id=node_id,
-        )
-        # Preserve insertion order from the JSON for round-trip fidelity.
-        enum._ordered_literals = list(literals)
-        try:
+            # Preserve insertion order from the JSON for round-trip fidelity.
+            enum._ordered_literals = list(literals)
             domain_model.add_type(enum)
-        except ValueError as e:
-            raise ConversionError(str(e), element_ids=(node_id,))
 
-        layout_positions[type_layout_key(enum)] = _node_layout(node, nodes_by_id)
+            layout_positions[type_layout_key(enum)] = _node_layout(node, nodes_by_id)
 
 
 def _process_classes(
@@ -332,6 +334,7 @@ def _process_classes(
     layout_positions: dict[str, Any],
     method_diagram_refs: dict[tuple[str, str], dict[str, str]],
     all_warnings: list[str],
+    problems: ConversionProblems,
 ) -> tuple[dict[str, Class], dict[str, Method]]:
     """Create classes with their attributes and methods.
 
@@ -355,20 +358,19 @@ def _process_classes(
         node_id = node.get("id")
         data = node_data(node)
         class_name = (data.get("name") or "").strip()
-        if not class_name or any(char.isspace() for char in class_name):
-            raise ConversionError(
-                f"Invalid class name: '{class_name}'. Names cannot contain whitespace or be empty.",
-                element_ids=(node_id,),
-            )
+        with problems.about(node_id):
+            if not class_name or any(char.isspace() for char in class_name):
+                raise ConversionError(
+                    f"Invalid class name: '{class_name}'. Names cannot contain whitespace or be empty."
+                )
 
-        is_abstract = kind == "AbstractClass"
-        metadata = None
-        description = data.get("description")
-        uri = data.get("uri")
-        icon = data.get("icon")
-        if description or uri or icon:
-            metadata = Metadata(description=description, uri=uri, icon=icon)
-        try:
+            is_abstract = kind == "AbstractClass"
+            metadata = None
+            description = data.get("description")
+            uri = data.get("uri")
+            icon = data.get("icon")
+            if description or uri or icon:
+                metadata = Metadata(description=description, uri=uri, icon=icon)
             cls = Class(
                 name=class_name, is_abstract=is_abstract, metadata=metadata,
                 timestamp=parse_iso_timestamp(data.get("timestamp")),
@@ -379,17 +381,16 @@ def _process_classes(
                     raise ValueError(f"The model cannot have types with duplicate names: {cls.name}")
                 known_names.add(cls.name)
             pending_classes.add(cls)
-        except ValueError as e:
-            raise ConversionError(str(e), element_ids=(node_id,))
-        class_id_to_class[node_id] = cls
-        layout_positions[type_layout_key(cls)] = _node_layout(node, nodes_by_id)
+            class_id_to_class[node_id] = cls
+            layout_positions[type_layout_key(cls)] = _node_layout(node, nodes_by_id)
 
     # Validate and rebuild model elements once for the whole batch.
     if pending_classes:
         domain_model.types = domain_model.types | pending_classes
 
-    # Rebuild lookup so class-typed cross-references resolve in pass 2.
-    type_lookup = _build_type_lookup(domain_model)
+    # Rebuild lookup so class-typed cross-references resolve in pass 2. A class or enumeration that was
+    # refused resolves too: what refers to it is not a second problem.
+    type_lookup = {**_refused_types(nodes), **_build_type_lookup(domain_model)}
 
     # Pass 2: attributes and methods.
     for node in nodes:
@@ -401,59 +402,54 @@ def _process_classes(
 
         data = node_data(node)
         class_name = (data.get("name") or "").strip()
-        # By id, not by name: several placeholder classes ("...") share a name.
-        cls = class_id_to_class.get(node.get("id"))
-        if not cls:
-            continue
+        # By id, not by name: several placeholder classes ("...") share a name. The members of a refused class
+        # are read too, for their own problems.
+        cls = class_id_to_class.get(node.get("id")) or Class("...")
 
         attribute_names: set[str] = set()
         for attr in _rows(data, "attributes", class_name):
             row_ids = (attr.get("id"), node.get("id"))
-            name = _text_field(attr, "name", class_name).strip()
-            attr_type = attr.get("attributeType")
-            visibility = attr.get("visibility", "public")
-            is_optional = attr.get("isOptional", False)
-            is_id = attr.get("isId", False)
-            is_external_id = attr.get("isExternalId", False)
-            is_derived = attr.get("isDerived", False)
-            is_read_only = bool(attr.get("isReadOnly", False))
-            default_value = attr.get("defaultValue")
-            # v4 rows carry the visibility and the type in fields of their own (see uml-v4-shape.md). A
-            # name in UML notation ("+ price: float = 3", an old save or a hand-written file) is read as
-            # such: a name can hold none of its symbols, and what it says wins over the row's fields.
-            if attr_type is None or ":" in name or name[:1] in (*VISIBILITY_MAP, "/"):
-                with errors_about(*row_ids):
+            with problems.about(*row_ids):
+                name = _text_field(attr, "name", class_name).strip()
+                attr_type = attr.get("attributeType")
+                visibility = attr.get("visibility", "public")
+                is_optional = attr.get("isOptional", False)
+                is_id = attr.get("isId", False)
+                is_external_id = attr.get("isExternalId", False)
+                is_derived = attr.get("isDerived", False)
+                is_read_only = bool(attr.get("isReadOnly", False))
+                default_value = attr.get("defaultValue")
+                # v4 rows carry the visibility and the type in fields of their own (see uml-v4-shape.md). A
+                # name in UML notation ("+ price: float = 3", an old save or a hand-written file) is read as
+                # such: a name can hold none of its symbols, and what it says wins over the row's fields.
+                if attr_type is None or ":" in name or name[:1] in (*VISIBILITY_MAP, "/"):
                     written = parse_attribute_text(name, type_lookup) if name else None
-                if written is None:
-                    logger.warning("Skipping an attribute without a name in class '%s'.", class_name)
+                    if written is None:
+                        logger.warning("Skipping an attribute without a name in class '%s'.", class_name)
+                        continue
+                    if written.left_out:
+                        reason = (f"The attribute '{written.left_out} {written.name}' of '{class_name}' is read as "
+                                  f"'{written.name}': a name has no spaces, write '{written.left_out}_{written.name}'")
+                        logger.warning(reason)
+                        all_warnings.append(ValidationIssue(reason, *row_ids))
+                    if attr_type is None or ":" in name:
+                        attr_type = written.type
+                    if name[:1] in VISIBILITY_MAP or "visibility" not in attr:
+                        visibility = written.visibility
+                    name = written.name
+                    is_optional = is_optional or written.is_optional
+                    is_id = is_id or written.is_id
+                    is_derived = is_derived or written.is_derived
+                    is_read_only = is_read_only or written.is_read_only
+                    default_value = written.default if default_value is None else default_value
+
+                if not name:
                     continue
-                if written.left_out:
-                    reason = (f"The attribute '{written.left_out} {written.name}' of '{class_name}' is read as "
-                              f"'{written.name}': a name has no spaces, write '{written.left_out}_{written.name}'")
-                    logger.warning(reason)
-                    all_warnings.append(ValidationIssue(reason, *row_ids))
-                if attr_type is None or ":" in name:
-                    attr_type = written.type
-                if name[:1] in VISIBILITY_MAP or "visibility" not in attr:
-                    visibility = written.visibility
-                name = written.name
-                is_optional = is_optional or written.is_optional
-                is_id = is_id or written.is_id
-                is_derived = is_derived or written.is_derived
-                is_read_only = is_read_only or written.is_read_only
-                default_value = written.default if default_value is None else default_value
+                if name in attribute_names:
+                    raise ConversionError(f"Duplicate attribute name '{name}' found in class '{class_name}'")
+                attribute_names.add(name)
 
-            if not name:
-                continue
-            if name in attribute_names:
-                raise ConversionError(
-                    f"Duplicate attribute name '{name}' found in class '{class_name}'",
-                    element_ids=(attr.get("id"), node.get("id")),
-                )
-            attribute_names.add(name)
-
-            with errors_about(*row_ids):
-                type_obj = _resolve_type(attr_type, type_lookup)
+                type_obj = _resolve_type(attr_type, type_lookup, f"attribute '{class_name}.{name}'")
                 if default_value == "" and type_obj.name != "str":
                     default_value = None  # a default field the user emptied
                 property_ = Property(
@@ -470,115 +466,115 @@ def _process_classes(
 
         for method in _rows(data, "methods", class_name):
             row_ids = (method.get("id"), node.get("id"))
-            with errors_about(*row_ids):
+            with problems.about(*row_ids):
                 visibility, name, parameters, return_type = parse_method(
                     _text_field(method, "name", class_name), domain_model, type_lookup=type_lookup,
                 )
 
-            # v4 method rows carry structured fields written by the React
-            # Flow inspector (``ClassNodeElement`` in
-            # packages/library/lib/types/nodes/NodeProps.ts): ``visibility``,
-            # ``parameters`` ([{id, name, parameterType, defaultValue}]) and
-            # ``returnType``. Prefer those over name-string parsing; the
-            # legacy "+ name(p: t): r" signature form stays as the fallback
-            # for older fixtures and imports.
-            row_visibility = method.get("visibility")
-            if isinstance(row_visibility, str) and row_visibility.strip():
-                visibility = row_visibility.strip()
+                # v4 method rows carry structured fields written by the React
+                # Flow inspector (``ClassNodeElement`` in
+                # packages/library/lib/types/nodes/NodeProps.ts): ``visibility``,
+                # ``parameters`` ([{id, name, parameterType, defaultValue}]) and
+                # ``returnType``. Prefer those over name-string parsing; the
+                # legacy "+ name(p: t): r" signature form stays as the fallback
+                # for older fixtures and imports.
+                row_visibility = method.get("visibility")
+                if isinstance(row_visibility, str) and row_visibility.strip():
+                    visibility = row_visibility.strip()
 
-            structured_params = method.get("parameters")
-            if isinstance(structured_params, list) and structured_params:
-                parameters = []
-                for param_row in structured_params:
-                    if not isinstance(param_row, dict):
-                        continue
-                    param_name = (param_row.get("name") or "").strip()
-                    raw_type = param_row.get("parameterType") or param_row.get("type") or "any"
-                    param_dict: dict = {"name": param_name, "type": raw_type}
-                    if param_row.get("defaultValue") is not None:
-                        param_dict["default"] = param_row["defaultValue"]
-                    parameters.append(param_dict)
+                structured_params = method.get("parameters")
+                if isinstance(structured_params, list) and structured_params:
+                    parameters = []
+                    for param_row in structured_params:
+                        if not isinstance(param_row, dict):
+                            continue
+                        param_name = (param_row.get("name") or "").strip()
+                        raw_type = param_row.get("parameterType") or param_row.get("type") or "any"
+                        param_dict: dict = {"name": param_name, "type": raw_type}
+                        if param_row.get("defaultValue") is not None:
+                            param_dict["default"] = param_row["defaultValue"]
+                        parameters.append(param_dict)
 
-            # ``returnType`` is the canonical structured field (the
-            # inspector mirrors it onto ``attributeType``). v3->v4 migrated
-            # rows carry the return type *only* on ``attributeType``
-            # (versionConverter's ``parseLegacyNameFormat`` path), so
-            # consult it as a last resort — but only when neither
-            # ``returnType`` nor the legacy ``: type`` name suffix yielded one.
-            structured_return = method.get("returnType")
-            if not (isinstance(structured_return, str) and structured_return.strip()):
-                fallback_return = method.get("attributeType")
-                structured_return = fallback_return if not return_type else None
-            if isinstance(structured_return, str) and structured_return.strip():
-                normalized_return = structured_return.strip()
-                # ``any`` is the frontend's "no explicit return type"
-                # default — treat it like the absent legacy ``: type``
-                # suffix so generators don't grow spurious annotations.
-                if normalized_return.lower() != "any":
-                    # A deleted class or an old signature fragment ("int): any")
-                    # must not fail the whole diagram, as on development.
-                    try:
-                        _resolve_type(normalized_return, type_lookup)
-                        return_type = normalized_return
-                    except ConversionError as error:
-                        reason = f"The return type of method '{class_name}.{name}' is left out: {error}"
-                        logger.warning(reason)
-                        all_warnings.append(ValidationIssue(reason, method.get("id"), node.get("id")))
+                # ``returnType`` is the canonical structured field (the
+                # inspector mirrors it onto ``attributeType``). v3->v4 migrated
+                # rows carry the return type *only* on ``attributeType``
+                # (versionConverter's ``parseLegacyNameFormat`` path), so
+                # consult it as a last resort — but only when neither
+                # ``returnType`` nor the legacy ``: type`` name suffix yielded one.
+                structured_return = method.get("returnType")
+                if not (isinstance(structured_return, str) and structured_return.strip()):
+                    fallback_return = method.get("attributeType")
+                    structured_return = fallback_return if not return_type else None
+                if isinstance(structured_return, str) and structured_return.strip():
+                    normalized_return = structured_return.strip()
+                    # ``any`` is the frontend's "no explicit return type"
+                    # default — treat it like the absent legacy ``: type``
+                    # suffix so generators don't grow spurious annotations.
+                    if normalized_return.lower() != "any":
+                        # A deleted class or an old signature fragment ("int): any")
+                        # must not fail the whole diagram, as on development.
+                        try:
+                            _resolve_type(normalized_return, type_lookup, f"method '{class_name}.{name}'")
+                            return_type = normalized_return
+                        except ConversionError as error:
+                            reason = f"The return type of method '{class_name}.{name}' is left out: {error}"
+                            logger.warning(reason)
+                            all_warnings.append(ValidationIssue(reason, method.get("id"), node.get("id")))
 
-            method_code = method.get("code", "")
-            method_name_is_malformed = (
-                isinstance(name, str) and name.count("(") != name.count(")")
-            )
-            if method_name_is_malformed or (not parameters and method_code):
-                parsed_from_code = parse_method_signature_from_code(
-                    method_code, domain_model, type_lookup=type_lookup,
+                method_code = method.get("code", "")
+                method_name_is_malformed = (
+                    isinstance(name, str) and name.count("(") != name.count(")")
                 )
-                if parsed_from_code:
-                    parsed_name, parsed_parameters, parsed_return_type = parsed_from_code
-                    if method_name_is_malformed and parsed_name:
-                        name = parsed_name
-                    if not parameters and parsed_parameters:
-                        parameters = parsed_parameters
-                    if not return_type and parsed_return_type:
-                        return_type = parsed_return_type
-
-            impl_type_str = method.get("implementationType", "none")
-            if isinstance(impl_type_str, str):
-                impl_type_str = impl_type_str.strip().lower()
-            state_machine_id = method.get("stateMachineId", "")
-            quantum_circuit_id = method.get("quantumCircuitId", "")
-            neural_network_id = method.get("neuralNetworkId", "")
-
-            impl_type_map = {
-                "none": MethodImplementationType.NONE,
-                "code": MethodImplementationType.CODE,
-                "bal": MethodImplementationType.BAL,
-                "state_machine": MethodImplementationType.STATE_MACHINE,
-                "quantum_circuit": MethodImplementationType.QUANTUM_CIRCUIT,
-                "neural_network": MethodImplementationType.NEURAL_NETWORK,
-            }
-            implementation_type = impl_type_map.get(impl_type_str, MethodImplementationType.NONE)
-            if implementation_type == MethodImplementationType.NONE and method_code:
-                implementation_type = MethodImplementationType.CODE
-
-            method_params = []
-            for param in parameters:
-                param_type_name = param.get('type', 'any')
-                param_name = param.get('name')
-                if not param_name:
-                    logger.warning(
-                        "Skipping parameter with missing name in method '%s' of class '%s'.",
-                        name, class_name,
+                if method_name_is_malformed or (not parameters and method_code):
+                    parsed_from_code = parse_method_signature_from_code(
+                        method_code, domain_model, type_lookup=type_lookup,
                     )
-                    continue
-                with errors_about(*row_ids):
-                    param_type_obj = _resolve_type(param_type_name, type_lookup)
-                    param_obj = Parameter(name=param_name, type=param_type_obj)
-                if 'default' in param:
-                    param_obj.default_value = param['default']
-                method_params.append(param_obj)
+                    if parsed_from_code:
+                        parsed_name, parsed_parameters, parsed_return_type = parsed_from_code
+                        if method_name_is_malformed and parsed_name:
+                            name = parsed_name
+                        if not parameters and parsed_parameters:
+                            parameters = parsed_parameters
+                        if not return_type and parsed_return_type:
+                            return_type = parsed_return_type
 
-            with errors_about(*row_ids):
+                impl_type_str = method.get("implementationType", "none")
+                if isinstance(impl_type_str, str):
+                    impl_type_str = impl_type_str.strip().lower()
+                state_machine_id = method.get("stateMachineId", "")
+                quantum_circuit_id = method.get("quantumCircuitId", "")
+                neural_network_id = method.get("neuralNetworkId", "")
+
+                impl_type_map = {
+                    "none": MethodImplementationType.NONE,
+                    "code": MethodImplementationType.CODE,
+                    "bal": MethodImplementationType.BAL,
+                    "state_machine": MethodImplementationType.STATE_MACHINE,
+                    "quantum_circuit": MethodImplementationType.QUANTUM_CIRCUIT,
+                    "neural_network": MethodImplementationType.NEURAL_NETWORK,
+                }
+                implementation_type = impl_type_map.get(impl_type_str, MethodImplementationType.NONE)
+                if implementation_type == MethodImplementationType.NONE and method_code:
+                    implementation_type = MethodImplementationType.CODE
+
+                method_params = []
+                for param in parameters:
+                    param_type_name = param.get('type', 'any')
+                    param_name = param.get('name')
+                    if not param_name:
+                        logger.warning(
+                            "Skipping parameter with missing name in method '%s' of class '%s'.",
+                            name, class_name,
+                        )
+                        continue
+                    param_type_obj = _resolve_type(
+                        param_type_name, type_lookup, f"parameter '{param_name}' of method '{class_name}.{name}'",
+                    )
+                    param_obj = Parameter(name=param_name, type=param_type_obj)
+                    if 'default' in param:
+                        param_obj.default_value = param['default']
+                    method_params.append(param_obj)
+
                 method_obj = Method(
                     name=name,
                     visibility=visibility,
@@ -589,24 +585,23 @@ def _process_classes(
                     id=method.get("id"),
                 )
 
-            # Diagram references are resolved later by project-level
-            # processing (see ``method_nn_linker`` for neural networks).
-            if state_machine_id or quantum_circuit_id or neural_network_id:
-                method_diagram_refs[(class_name, name)] = {
-                    "stateMachineId": state_machine_id or "",
-                    "quantumCircuitId": quantum_circuit_id or "",
-                    "neuralNetworkId": neural_network_id or "",
-                }
+                # Diagram references are resolved later by project-level
+                # processing (see ``method_nn_linker`` for neural networks).
+                if state_machine_id or quantum_circuit_id or neural_network_id:
+                    method_diagram_refs[(class_name, name)] = {
+                        "stateMachineId": state_machine_id or "",
+                        "quantumCircuitId": quantum_circuit_id or "",
+                        "neuralNetworkId": neural_network_id or "",
+                    }
 
-            if return_type:
-                with errors_about(*row_ids):
-                    method_obj.type = _resolve_type(return_type, type_lookup)
+                if return_type:
+                    method_obj.type = _resolve_type(return_type, type_lookup, f"method '{class_name}.{name}'")
 
-            cls.add_method(method_obj)
+                cls.add_method(method_obj)
 
-            method_id = method.get("id")
-            if method_id:
-                method_id_to_method[method_id] = method_obj
+                method_id = method.get("id")
+                if method_id:
+                    method_id_to_method[method_id] = method_obj
 
     return class_id_to_class, method_id_to_method
 
@@ -620,13 +615,16 @@ def _dedupe_end_name(name: str, owner_class, reserved: set[str] = frozenset()) -
     the end's own type (see :meth:`Class.association_ends`, which drops the end
     whose ``type`` is the class itself). ``reserved`` lets a caller also avoid
     names claimed by a sibling end in the same (self-)association that hasn't been
-    attached to the model yet.
+    attached to the model yet. A subclass has the ends of ``owner_class`` too, so
+    the name is unique among everything each subclass reaches. The web editor names
+    the ends by the same rule (``getEndRoles`` in ``diagram-helpers.ts``).
 
     Because ``owner_class.all_association_ends()`` reflects associations already
     added earlier in the processing loop, calling this incrementally as each
     association is built keeps every class's end names unique.
     """
-    taken = {e.name for e in owner_class.all_association_ends()} | set(reserved)
+    taken = {end.name for cls in (owner_class, *owner_class.all_specializations())
+             for end in cls.all_association_ends()} | set(reserved)
     if name not in taken:
         return name
     counter = 1
@@ -672,6 +670,7 @@ def _process_relationships(
     comment_elements: dict[str, str],
     comment_links: dict[str, list[str]],
     all_warnings: list[str],
+    problems: ConversionProblems,
 ) -> tuple[dict[str, set[str]], dict[str, BinaryAssociation]]:
     """Process associations, generalizations, and link edges."""
     association_class_candidates: dict[str, set[str]] = {}
@@ -682,7 +681,8 @@ def _process_relationships(
     nodes_by_id = {n.get("id"): n for n in nodes if n.get("id")}
     edge_ids: set[str] = {e.get("id") for e in edges if e.get("id")}
 
-    for edge in edges:
+    # Inheritance first: the name of an association end depends on the ends a class inherits.
+    for edge in sorted(edges, key=lambda edge: edge.get("type") != "ClassInheritance"):
         rel_type = edge.get("type")
         source_id = edge.get("source")
         target_id = edge.get("target")
@@ -775,100 +775,111 @@ def _process_relationships(
                 ))
                 target_navigable = True
 
-            with errors_about(rel_id):
+            with problems.about(rel_id, where=f"Relationship between '{source_class.name}' and '{target_class.name}'"):
                 source_multiplicity = parse_multiplicity(edge_data.get("sourceMultiplicity", "1"))
                 target_multiplicity = parse_multiplicity(edge_data.get("targetMultiplicity", "1"))
 
-            # Association-end names must be unique per *owning* class, else the
-            # metamodel raises a hard ValueError. The owner of an end is the class
-            # on the opposite side of the end's own type: the source end (typed by
-            # source_class) is owned by target_class, and vice versa. Two
-            # associations can legitimately give one class an end with the same
-            # role name (e.g. two Loan->Member links both rolled "member"), so
-            # suffix such collisions deterministically. Covers both explicit
-            # roles and the auto-derived (class-name) fallbacks.
-            source_role = edge_data.get("sourceRole") or source_class.name.lower()
-            target_role = edge_data.get("targetRole") or target_class.name.lower()
+                # Association-end names must be unique per *owning* class, else the
+                # metamodel raises a hard ValueError. The owner of an end is the class
+                # on the opposite side of the end's own type: the source end (typed by
+                # source_class) is owned by target_class, and vice versa. Two
+                # associations can legitimately give one class an end with the same
+                # role name (e.g. two Loan->Member links both rolled "member"), so
+                # suffix such collisions deterministically. Covers both explicit
+                # roles and the auto-derived (class-name) fallbacks.
+                source_role = edge_data.get("sourceRole") or source_class.name.lower()
+                target_role = edge_data.get("targetRole") or target_class.name.lower()
 
-            source_role = _dedupe_end_name(source_role, target_class)
-            # For a self-association both ends are owned by the same class, so the
-            # target end must also avoid the name we just assigned the source end.
-            reserved = {source_role} if source_class is target_class else set()
-            target_role = _dedupe_end_name(target_role, source_class, reserved)
+                source_role = _dedupe_end_name(source_role, target_class)
+                # For a self-association both ends are owned by the same class, so the
+                # target end must also avoid the name we just assigned the source end.
+                reserved = {source_role} if source_class is target_class else set()
+                target_role = _dedupe_end_name(target_role, source_class, reserved)
+                for key, drawn, role, owner in (("sourceRole", source_class, source_role, target_class),
+                                                ("targetRole", target_class, target_role, source_class)):
+                    wanted = edge_data.get(key) or drawn.name.lower()
+                    own = {end.name for end in owner.association_ends()} | reserved
+                    if role != wanted and wanted not in own:
+                        all_warnings.append(ValidationIssue(
+                            f"The link from '{owner.name}' to '{drawn.name}' is called '{role}': through "
+                            f"inheritance, a class already has another link called '{wanted}'. "
+                            f"Give the link a role name of its own.",
+                            rel_id,
+                        ))
 
-            source_property = Property(
-                name=source_role,
-                type=source_class,
-                multiplicity=source_multiplicity,
-                is_navigable=source_navigable,
-                timestamp=parse_iso_timestamp(edge_data.get("sourceTimestamp")),
-            )
+                source_property = Property(
+                    name=source_role,
+                    type=source_class,
+                    multiplicity=source_multiplicity,
+                    is_navigable=source_navigable,
+                    timestamp=parse_iso_timestamp(edge_data.get("sourceTimestamp")),
+                )
 
-            target_property = Property(
-                name=target_role,
-                type=target_class,
-                multiplicity=target_multiplicity,
-                is_navigable=target_navigable,
-                is_composite=is_composite,
-                timestamp=parse_iso_timestamp(edge_data.get("targetTimestamp")),
-            )
+                target_property = Property(
+                    name=target_role,
+                    type=target_class,
+                    multiplicity=target_multiplicity,
+                    is_navigable=target_navigable,
+                    is_composite=is_composite,
+                    timestamp=parse_iso_timestamp(edge_data.get("targetTimestamp")),
+                )
 
-            association_name = edge_data.get("name") or f"{source_class.name}_{target_class.name}"
-            if association_name in existing_assoc_names:
-                counter = 1
-                while f"{association_name}_{counter}" in existing_assoc_names:
-                    counter += 1
-                association_name = f"{association_name}_{counter}"
+                association_name = edge_data.get("name") or f"{source_class.name}_{target_class.name}"
+                if association_name in existing_assoc_names:
+                    counter = 1
+                    while f"{association_name}_{counter}" in existing_assoc_names:
+                        counter += 1
+                    association_name = f"{association_name}_{counter}"
 
-            association = BinaryAssociation(
-                name=association_name,
-                ends={source_property, target_property},
-                timestamp=parse_iso_timestamp(edge_data.get("timestamp")),
-                id=rel_id,
-            )
-            domain_model.associations.add(association)
-            existing_assoc_names.add(association.name)
-            association_by_id[rel_id] = association
+                association = BinaryAssociation(
+                    name=association_name,
+                    ends={source_property, target_property},
+                    timestamp=parse_iso_timestamp(edge_data.get("timestamp")),
+                    id=rel_id,
+                )
+                domain_model.associations.add(association)
+                existing_assoc_names.add(association.name)
+                association_by_id[rel_id] = association
 
-            # "source_role" records the drawn orientation so BUML -> JSON puts
-            # each end (and its saved handles / points) back on the same side.
-            rel_layout: dict[str, Any] = {"source_role": source_role}
-            if edge_data.get("points"):
-                rel_layout["path"] = edge_data["points"]
-            if edge_data.get("isManuallyLayouted") is not None:
-                rel_layout["isManuallyLayouted"] = edge_data["isManuallyLayouted"]
-            if edge.get("sourceHandle"):
-                rel_layout["source_direction"] = edge["sourceHandle"]
-            if edge.get("targetHandle"):
-                rel_layout["target_direction"] = edge["targetHandle"]
-            layout_positions[f"rel_{association_name}"] = rel_layout
+                # "source_role" records the drawn orientation so BUML -> JSON puts
+                # each end (and its saved handles / points) back on the same side.
+                rel_layout: dict[str, Any] = {"source_role": source_role}
+                if edge_data.get("points"):
+                    rel_layout["path"] = edge_data["points"]
+                if edge_data.get("isManuallyLayouted") is not None:
+                    rel_layout["isManuallyLayouted"] = edge_data["isManuallyLayouted"]
+                if edge.get("sourceHandle"):
+                    rel_layout["source_direction"] = edge["sourceHandle"]
+                if edge.get("targetHandle"):
+                    rel_layout["target_direction"] = edge["targetHandle"]
+                layout_positions[f"rel_{association_name}"] = rel_layout
 
         elif rel_type == "ClassInheritance":
-            # The metamodel crashes on a cycle instead of rejecting it.
-            if target_class in source_class.all_specializations():
-                raise ConversionError(
-                    f"Inheritance cycle: '{source_class.name}' cannot inherit from "
-                    f"'{target_class.name}', which already inherits from it.",
-                    element_ids=(rel_id,),
+            with problems.about(rel_id):
+                # The metamodel crashes on a cycle instead of rejecting it.
+                if target_class in source_class.all_specializations():
+                    raise ConversionError(
+                        f"Inheritance cycle: '{source_class.name}' cannot inherit from "
+                        f"'{target_class.name}', which already inherits from it."
+                    )
+                if any(g.general is target_class and g.specific is source_class
+                       for g in domain_model.generalizations):
+                    continue  # the same inheritance drawn twice is one generalization
+                generalization = Generalization(
+                    general=target_class, specific=source_class,
+                    timestamp=parse_iso_timestamp(edge_data.get("timestamp")),
+                    id=rel_id,
                 )
-            if any(g.general is target_class and g.specific is source_class
-                   for g in domain_model.generalizations):
-                continue  # the same inheritance drawn twice is one generalization
-            generalization = Generalization(
-                general=target_class, specific=source_class,
-                timestamp=parse_iso_timestamp(edge_data.get("timestamp")),
-                id=rel_id,
-            )
-            domain_model.generalizations.add(generalization)
-            gen_layout: dict[str, Any] = {}
-            if edge_data.get("points"):
-                gen_layout["path"] = edge_data["points"]
-            if edge.get("sourceHandle"):
-                gen_layout["source_direction"] = edge["sourceHandle"]
-            if edge.get("targetHandle"):
-                gen_layout["target_direction"] = edge["targetHandle"]
-            if gen_layout:
-                layout_positions[generalization_layout_key(source_class, target_class)] = gen_layout
+                domain_model.generalizations.add(generalization)
+                gen_layout: dict[str, Any] = {}
+                if edge_data.get("points"):
+                    gen_layout["path"] = edge_data["points"]
+                if edge.get("sourceHandle"):
+                    gen_layout["source_direction"] = edge["sourceHandle"]
+                if edge.get("targetHandle"):
+                    gen_layout["target_direction"] = edge["targetHandle"]
+                if gen_layout:
+                    layout_positions[generalization_layout_key(source_class, target_class)] = gen_layout
 
     return association_class_candidates, association_by_id
 
@@ -1272,25 +1283,31 @@ def process_class_diagram(json_data: dict[str, Any]) -> DomainModel:
     all_warnings: list[str] = []
     method_diagram_refs: dict[tuple[str, str], dict[str, str]] = {}
 
-    _process_enumerations(nodes, domain_model, layout_positions, comment_elements)
+    problems = ConversionProblems()
+    _process_enumerations(nodes, domain_model, layout_positions, comment_elements, problems)
 
     type_lookup = _build_type_lookup(domain_model)
 
     class_id_to_class, method_id_to_method = _process_classes(
-        nodes, domain_model, type_lookup, layout_positions, method_diagram_refs, all_warnings,
+        nodes, domain_model, type_lookup, layout_positions, method_diagram_refs, all_warnings, problems,
     )
 
     type_lookup = _build_type_lookup(domain_model)
 
     association_class_candidates, association_by_id = _process_relationships(
         nodes, edges, domain_model, class_id_to_class, layout_positions,
-        comment_elements, comment_links, all_warnings,
+        comment_elements, comment_links, all_warnings, problems,
     )
 
     _process_association_classes(
         association_class_candidates, association_by_id,
         nodes, domain_model, class_id_to_class, all_warnings,
     )
+    if problems.issues:
+        # The names of the elements that were read, too: they would be the next answer.
+        problems.issues.extend(domain_model.invalid_identifier_names())
+        raise ConversionError.of(problems.issues)
+
     # The comments below go on the promoted classes, not on the ones they replace.
     type_lookup = _build_type_lookup(domain_model)
 

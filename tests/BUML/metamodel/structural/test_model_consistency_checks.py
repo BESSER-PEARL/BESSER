@@ -1,5 +1,6 @@
 """``validate()`` on a model whose parts disagree after an edit, and the order of its findings."""
 import copy
+import inspect
 import json
 import os
 import subprocess
@@ -101,6 +102,14 @@ def test_an_enumeration_default_error_carries_the_attribute():
     errors = model.validate(raise_exception=False)["errors"]
     assert len(errors) == 1 and errors[0].element_ids == ("attribute-1",)
     assert errors[0].endswith("Use one of them, or add the literal.")
+
+
+def test_validate_runs_every_check_it_defines():
+    """A check that is defined and not in the table of ``validate()`` reports nothing, and nobody notices."""
+    table = inspect.getsource(DomainModel.validate)
+    checks = [name for name in vars(DomainModel) if name.startswith("_validate_")]
+    assert len(checks) > 30
+    assert [name for name in checks if f"self.{name}," not in table] == []
 
 
 ORDER_SCRIPT = textwrap.dedent('''

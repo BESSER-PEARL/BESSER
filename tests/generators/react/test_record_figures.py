@@ -105,3 +105,17 @@ def test_the_blocks_show_nothing_on_the_page_of_a_record_that_does_not_exist(bui
     for block in ("MetricCardBlock.tsx", "ChartBlock.tsx"):
         source = app.file("components", "runtime", block)
         assert "const gone = useRecordGone(context);" in source and "if (gone) return null;" in source, block
+
+
+def test_the_figure_of_the_last_record_does_not_stay_on_the_page_of_the_next(build_app):
+    """A link from one record to another keeps the blocks: the figure and the chart of the last record stayed
+    while the next one loaded, and beside "Could not load" when that failed."""
+    app = _order_page(build_app)
+
+    card = app.file("components", "runtime", "MetricCardBlock.tsx")
+    assert "useEffect(() => {\n    setValue(null);\n    setFailed(false);\n  }, [recordKey]);" in card
+    chart = app.file("components", "runtime", "ChartBlock.tsx")
+    assert "useEffect(() => {\n    setRecords({});\n    setFailed(false);\n  }, [recordKey]);" in chart
+    # Cleared before the records of the next one are asked for
+    for source, load in ((card, "loadRows({"), (chart, "Promise.all(bound.map")):
+        assert source.index("}, [recordKey]);") < source.index(load)

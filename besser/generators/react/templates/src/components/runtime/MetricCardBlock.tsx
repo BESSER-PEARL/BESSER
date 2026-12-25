@@ -40,6 +40,12 @@ export const MetricCardBlock: React.FC<MetricCardBlockProps> = ({
   const waiting = Boolean(context) && recordKey === undefined;
   const gone = useRecordGone(context);
 
+  // Another record is open: the figure of the last one is not its figure
+  useEffect(() => {
+    setValue(null);
+    setFailed(false);
+  }, [recordKey]);
+
   useEffect(() => {
     if (!endpoint || waiting || gone) return;
     let current = true;

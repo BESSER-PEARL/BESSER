@@ -770,10 +770,16 @@ def _apply_chart_series_attributes(chart: Any, attrs: Dict[str, Any]) -> None:
     entries = [_merge_series_entry(series, _series_entry(series), match)
                for series, match in zip(series_list, matches)]
     attrs["series"] = entries if isinstance(raw, list) else json.dumps(entries)
-    if getattr(chart, "data_binding", None) is None:
-        ends = [series.data_binding.context_end for series in series_list
-                if series.data_binding is not None and series.data_binding.context_end is not None]
-        _set_attribute(attrs, "context-end", ends[0].name if ends else None)
+    bound = [series.data_binding for series in series_list if series.data_binding is not None]
+    # No series is bound: the relation the chart names is gone, and the stored choice says which one it was.
+    # Without it the chart would show all records after the next import.
+    if getattr(chart, "data_binding", None) is None and bound:
+        ends = sorted({binding.context_end.name for binding in bound if binding.context_end is not None})
+        if len(ends) > 1 or (ends and any(binding.context_end is None for binding in bound)):
+            logger.warning("The series of the chart %r are kept to different records (%s, or all); the editor has "
+                           "one choice for a chart and keeps %r for all of them.",
+                           getattr(chart, "name", None), ", ".join(ends), ends[0])
+        _set_attribute(attrs, "context-end", ends[0] if ends else None)
 
 
 # Older or default-screen spellings of what _apply_button_attributes writes: the reader takes the first it finds.

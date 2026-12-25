@@ -35,6 +35,7 @@ from besser.spec_driven_agent.validation.invariant_rules import valid_values
 from besser.spec_driven_agent.validation.issues import (
     _classify_issue, finding_families, is_completion_issue, is_not_confirmed,
 )
+from besser.spec_driven_agent.validation.ui_probe import _payload_texts
 from besser.spec_driven_agent.validation.user_wording import user_sentence
 from tests.spec_driven_agent.prompt_budget import conference_model
 from tests.spec_driven_agent.shelf_app import generate_backend, shelf_model
@@ -347,3 +348,37 @@ def test_values_that_abide_by_the_rules_are_not_made_from_an_expression_that_cou
     model.constraints = {_invariant(room, "pattern", "self.code.matches('[A-Z][0-9]{3}')")}
     [values] = valid_values(model)["Room"]
     assert re.fullmatch("[A-Z][0-9]{3}", values["code"])
+
+
+def _stricter_schema(**fields: str):
+    """Seed: the app's Create schema asks more of a field than the model's rule does."""
+    def seed(backend: Path) -> None:
+        schemas = backend / "pydantic_classes.py"
+        text = "from pydantic import Field\n" + schemas.read_text(encoding="utf-8")
+        for field, limits in fields.items():
+            text, count = re.subn(rf"^    {field}: (\w+)$", rf"    {field}: \1 = Field({limits})", text, flags=re.M)
+            assert count == 1, f"{field} is not a plain required field of the scaffold"
+        schemas.write_text(text, encoding="utf-8")
+    return seed
+
+
+@pytest.mark.parametrize("rules, limits", [
+    (["self.capacity > 0"], {"capacity": "ge=10"}),
+    (["self.capacity > 0"], {"capacity": "multiple_of=5"}),
+    (["self.name <> ''"], {"name": "min_length=20"}),
+    (["self.capacity >= 18"], {"capacity": "ge=21"}),
+    (["self.capacity >= 18", "self.name <> ''"], {"name": "min_length=20"}),
+], ids=["minimum", "step", "length", "minimum-above-the-rules", "one-field-each"])
+def test_a_class_whose_schema_is_stricter_than_its_rule_is_created(tmp_path, rules, limits):
+    report = _probe(tmp_path, _room_model(*rules), _stricter_schema(**limits))
+    backend = report["backends"][0]
+    assert backend["entities"]["Room"]["verdict"] == "created"
+    assert {rule["verdict"] for rule in backend["rules"]} == {"refused"}
+    assert report["issues"] == []
+
+
+@pytest.mark.parametrize("rules", [("self.name <> ''",), ("self.name <> ''", "self.capacity >= 18")])
+def test_a_text_that_satisfies_its_rule_stays_one_the_screen_check_can_look_for(tmp_path, rules):
+    [entry] = _probe(tmp_path, _room_model(*rules))["backends"][0]["entities"].values()
+    assert [attempt["outcome"] for attempt in entry["attempts"]] == ["created"]
+    assert _payload_texts(entry["attempts"][0]) == ({"p1-room-name"}, {"p1-room-name"})

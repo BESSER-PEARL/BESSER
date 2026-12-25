@@ -9,8 +9,8 @@ accepted only in those values (``constructibility._probe_rules``). Every other i
 generator leaves to the handler, one the OCL converter rejected, one no candidate breaks - is a
 case with a ``reason`` and becomes ``rule unverified:``: no request tested it.
 
-``valid_values`` is the other half: values that satisfy the rules, without which the probe's own
-samples (a 1 for "pages > 10") are refused and neither the class nor its rules are tested.
+``valid_values`` is the other half: values that satisfy the rules where the probe's own samples (a 1
+for "pages > 10") do not, without which neither the class nor its rules are tested.
 """
 
 from __future__ import annotations
@@ -100,7 +100,8 @@ def rule_cases(domain_model) -> list[dict]:
 
 
 def valid_values(domain_model) -> dict:
-    """class name -> sets of attribute values that satisfy every rule its Create schema enforces.
+    """class name -> sets of attribute values that satisfy every rule its Create schema enforces, for the
+    attributes whose usual sample (``constructibility._sample``) does not.
 
     The backend generator's own values for the tests it writes (``api_tests.rule_abiding_values``). A
     class with a rule this process must not evaluate (``_bounded``) is left out, as is one no values are
@@ -116,10 +117,21 @@ def valid_values(domain_model) -> dict:
         bounded = {name for name, cls in classes.items() if all(
             _bounded(_rule_expression(rule), _attribute_types(cls), rule.get("property"))
             for owner in (cls, *cls.all_parents()) for rule in rules.get(owner.name, []))}
-        return rule_abiding_values(domain_model, sorted(bounded), _UNIQUE_SETS)
+        return rule_abiding_values(domain_model, sorted(bounded), _UNIQUE_SETS, _usual_sample)
     except Exception:
         logger.warning("rule check: no values could be derived from the model's invariants", exc_info=True)
         return {}
+
+
+def _usual_sample(cls, attribute, ordinal: int):
+    """The probe's own sample for ``attribute`` by its model type; None for a type a rule cannot be tried
+    on this way (a date, an enumeration)."""
+    from besser.spec_driven_agent.validation.constructibility import _sample
+
+    kind = {"str": "string", "int": "integer", "float": "number", "bool": "boolean"}.get(
+        getattr(attribute.type, "name", ""))
+    return kind and _sample(attribute.name, {"type": kind, "maxLength": attribute.max_length}, 1, entity=cls.name,
+                            ordinal=ordinal, unique=attribute.is_id or attribute.is_external_id)
 
 
 def _attribute_types(cls) -> dict:

@@ -1,7 +1,9 @@
+import asyncio
 import os
 import logging
 import re
-from fastapi import HTTPException
+import weakref
+from fastapi import Depends, HTTPException
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy import create_engine, event, inspect as sa_inspect
 from sqlalchemy.orm import sessionmaker
@@ -14,6 +16,9 @@ import sql_alchemy as _models
 {% endif %}
 
 logger = logging.getLogger(__name__)
+# The connections the pool lends at the same time. get_db lets as many requests in, see connection_slot.
+POOL_SIZE = 10
+MAX_OVERFLOW = 20
 
 ############################################
 #
@@ -75,8 +80,8 @@ def init_db():
     engine = create_engine(
         SQLALCHEMY_DATABASE_URL,
         connect_args=connect_args,
-        pool_size=10,
-        max_overflow=20,
+        pool_size=POOL_SIZE,
+        max_overflow=MAX_OVERFLOW,
         pool_pre_ping=True,
         echo=False
     )
@@ -102,8 +107,27 @@ def _related_records_of_new_records(session, flush_context, instances):
         session.enable_relationship_loading(record)
 
 
+_SLOTS = weakref.WeakKeyDictionary()  # per event loop: a semaphore belongs to the loop that waits on it
+
+
+async def connection_slot():
+    """Let in as many requests as the pool has connections; the others wait here, where waiting does
+    not stop the server.
+
+    A request keeps its connection until its answer is sent. One that found none free used to wait
+    for it inside its ``async def`` route, on the event loop: no other request ran, also not the
+    code that gives a connection back, so the server stood still until the pool gave up.
+    """
+    loop = asyncio.get_running_loop()
+    slots = _SLOTS.get(loop)
+    if slots is None:
+        slots = _SLOTS[loop] = asyncio.Semaphore(POOL_SIZE + MAX_OVERFLOW)
+    async with slots:
+        yield
+
+
 # Dependency to get DB session
-def get_db():
+def get_db(slot=Depends(connection_slot)):
     db = SessionLocal()
     try:
         yield db

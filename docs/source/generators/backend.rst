@@ -378,6 +378,20 @@ The line names the SQLite file, or for another database its name, never the host
 columns are detected: a column whose type changed is not, and neither is a renamed attribute's data (it
 shows as one column missing and, if it was required, one left over).
 
+Many Requests at the Same Time
+------------------------------
+
+``database.py`` opens at most 30 database connections (``POOL_SIZE`` plus ``MAX_OVERFLOW``), for SQLite and for
+any other database. A request holds one until its answer is sent. ``get_db`` therefore lets 30 requests in at a
+time; the others wait their turn without stopping the server, so a burst of several hundred requests is answered
+in full. To change the number, edit both values in ``database.py``: the pool and the waiting line read the same
+two.
+
+The routes that read one record, create, change or delete are ``async def`` and call the database directly, so
+they run one after another. A rule that one request checks still holds when it commits, and ``await`` works in a
+method and in ``extensions.py``. The price is that one slow query delays the requests behind it. Code that opens
+a session of its own (``SessionLocal()``) takes a connection outside the 30.
+
 Docker Image Generation
 -----------------------
 The Backend Generator offers the ``docker_image`` boolean parameter, designed to streamline the creation and uploading of Docker images for the generated backend. When 

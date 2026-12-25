@@ -433,7 +433,8 @@ def test_backend_sqlalchemy_and_main_api_share_one_database(simple_model, tmpdir
 
     url_pattern = r'os\.getenv\("DATABASE_URL",\s*"([^"]+)"\)'
     sqlalchemy_default = re.search(url_pattern, sqlalchemy_code)
-    database_default = re.search(url_pattern, database_code)
+    database_default = re.search(r'default_url = "([^"]+)"\n\s*SQLALCHEMY_DATABASE_URL = '
+                                 r'os\.getenv\("DATABASE_URL", default_url\)', database_code)
     assert sqlalchemy_default is not None, "sql_alchemy.py must read DATABASE_URL from the environment"
     assert database_default is not None, "database.py must read DATABASE_URL from the environment"
     assert sqlalchemy_default.group(1) == database_default.group(1) == "sqlite:///./data/Name.db"

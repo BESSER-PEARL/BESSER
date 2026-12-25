@@ -68,7 +68,9 @@ that gained an attribute:
 - a file that is still byte for byte what the generator wrote for the previous
   run is replaced with the new text, with no model call;
 - any other file was edited: it is kept as it is, and the agent's note lists
-  the generator's changed lines to apply by hand;
+  the generator's changed lines to apply by hand. In an edited ``App.tsx``
+  the import and route of a page the app does not have are left out: a new
+  page is routed as described above, and a deleted one stays deleted;
 - a file the generator no longer writes (the page of a removed screen, a
   component no screen uses any more) is deleted when nobody edited it and no
   frontend file that remains imports it, a stylesheet included; otherwise it

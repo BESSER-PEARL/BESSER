@@ -405,16 +405,30 @@ def generate_new_screens(
     return result, ""
 
 
+def _components(pages: list[str]) -> list[str]:
+    """The component of each page file, which is the file's name."""
+    return [posixpath.splitext(posixpath.basename(rel))[0] for rel in pages]
+
+
+def _imports_page(line: str, components: list[str]) -> bool:
+    """Whether ``line`` is the generator's App.tsx import of one of the pages' ``components``."""
+    return any(line.strip() == f'import {c} from "./pages/{c}";' for c in components)
+
+
+def _routes_page(line: str, components: list[str]) -> bool:
+    return any(f"element={{<{c} />}}" in line for c in components)
+
+
 def _route_new_pages(workspace: str, app_tsx: bytes | None, result: ScreenGeneration) -> None:
     """Add the new pages' import and route lines, as the generator writes them, to the app's
     App.tsx: each import after its last page import, each route after its last page route. The
     rest of the file, edited or not, is kept; the screens' order may differ from the GUI model's."""
-    components = [posixpath.splitext(posixpath.basename(rel))[0] for rel in result.pages]
+    components = _components(result.pages)
     imports, routes, after = [], [], ""
     for line in _lines(app_tsx):
-        if any(line.strip() == f'import {c} from "./pages/{c}";' for c in components):
+        if _imports_page(line, components):
             imports.append((line, after))
-        elif any(f"element={{<{c} />}}" in line for c in components):
+        elif _routes_page(line, components):
             routes.append((line, after))
         elif line.strip():
             after = line
@@ -858,7 +872,8 @@ class _ScreenFollower(_Regenerator):
     A file that is byte for byte what the generator wrote then is replaced (or deleted, when it is
     no longer generated). Any other was edited: it is kept, and the difference between the
     generator's lines in it and the new text is listed, as a regeneration without stored output
-    lists it. A page the app does not have is left to ``generate_new_screens``, which also routes it.
+    lists it. A page the app does not have is left to ``generate_new_screens``, which also routes
+    it, or was deleted on purpose: the lines of such a page in App.tsx are not listed either.
     """
 
     def __init__(self, workspace: str, state: AttributionState, previous: set[str], recorded: dict[str, str],
@@ -867,6 +882,8 @@ class _ScreenFollower(_Regenerator):
         self.recorded, self.changed = recorded, changed
 
     def _apply(self, new_files: dict[str, bytes]) -> None:
+        self.absent_pages = _components([rel for rel in new_files if rel.startswith(_PAGES)
+                                         and not os.path.lexists(os.path.join(self.workspace, rel))])
         for rel in sorted(self.changed):
             self._file(rel, new_files.get(rel))
 
@@ -889,6 +906,9 @@ class _ScreenFollower(_Regenerator):
         owned = [owner in self.owner for owner in self.state.owners_of(rel, current)]
         update = (FileUpdate(path=rel, no_longer_generated=True) if new is None
                   else _file_update(rel, current, owned, new))
+        if rel == _APP_TSX:
+            update.added = [(line, after) for line, after in update.added
+                            if not (_imports_page(line, self.absent_pages) or _routes_page(line, self.absent_pages))]
         if update.no_longer_generated or update.added or update.removed:
             self.result.to_update.append(update)
 

@@ -11,6 +11,7 @@ import re
 
 import pytest
 
+from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.pipeline.regeneration import (
     follow_screens,
@@ -300,14 +301,15 @@ def test_the_page_of_a_removed_screen_goes_with_its_route(tmp_path):
     assert "pages/Room" not in (tmp_path / APP).read_text(encoding="utf-8")
 
 
-def _edit_with_screens(workspace, titles, recorded):
-    domain, gui = _screens(titles)
+def _edit_with_screens(workspace, titles, recorded, classes=BASE, associations=(), deleted=()):
+    domain, gui = _screens(titles, classes, associations)
     orchestrator = LLMOrchestrator(llm_client=_Client(), domain_model=domain, gui_model=gui,
                                    output_dir=str(workspace), enable_checkpointing=False, enable_tracing=False)
     orchestrator.executor.app_name = "Front Desk"  # as the run that built the app named it
     orchestrator._modify_mode = True
     orchestrator._seed_generator_used = GENERATOR
     orchestrator._seed_output_files = _delivered(workspace)
+    orchestrator._seed_deleted_files = set(deleted)
     orchestrator._seed_screen_output = recorded
     orchestrator._generate_new_screens()
     return orchestrator
@@ -400,3 +402,43 @@ def test_what_a_kept_file_imports_is_not_deleted(delivered_app, edited):
     assert (app / TABLE).is_file() and TABLE_STYLE in followed.kept_in_use
     assert {"path": TABLE_STYLE, "reason": "still_in_use"} in followed.left_to_agent()
 
+
+DESK = "web_app/frontend/src/pages/Desk.tsx"
+THREE = {**CHANGED, "Desk": [("code", "str")]}
+
+
+@pytest.mark.parametrize("room_deleted", [False, True])
+def test_an_edited_app_tsx_is_not_listed_for_a_page_the_run_routes_or_the_app_deleted(tmp_path, room_deleted):
+    """A Desk screen is added to an app whose App.tsx was edited. Its import and route are merged
+    into App.tsx, so the note does not ask for them a second time; and the lines of the Room page,
+    deleted on request earlier, are not asked for at all."""
+    from besser.utilities.provenance import get_besser_version
+
+    before = {"Guest": "Guest", "Room": "Room"}
+    domain, gui = _screens(before, THREE, STAYS)
+    reply = json.loads(ToolExecutor(str(tmp_path), domain_model=domain, gui_model=gui, app_name="Front Desk")
+                       .execute(GENERATOR, {}))
+    assert not reply.get("error"), reply
+    recorded = {"besser_version": get_besser_version(), "files": screen_output(_generated(before, THREE, STAYS))}
+    app_tsx = tmp_path / APP
+    text = app_tsx.read_text(encoding="utf-8").replace(
+        'import Guest from "./pages/Guest";\n', NAV + 'import Guest from "./pages/Guest";\n')
+    if room_deleted:
+        (tmp_path / ROOM).unlink()
+        text = "".join(line for line in text.splitlines(keepends=True) if "Room" not in line)
+    app_tsx.write_text(text, encoding="utf-8")
+
+    orchestrator = _edit_with_screens(tmp_path, {**before, "Desk": "Desk"}, recorded, THREE, STAYS,
+                                      deleted=[ROOM] if room_deleted else [])
+
+    routed = app_tsx.read_text(encoding="utf-8")
+    assert orchestrator._screens.pages == [DESK] and orchestrator._screens.routed
+    assert routed.count('import Desk from "./pages/Desk";') == 1 and NAV in routed
+    assert routed.count('<Route path="/desk" element={<Desk />} />') == 1
+    assert orchestrator._left_to_agent == []  # what the recipe and the run card show
+    note = orchestrator._regeneration_note()
+    assert "could not be merged" not in note and "The screens BESSER generated" not in note
+    assert 'from "./pages/' not in note and "<Route" not in note
+    assert f"Their imports and routes were added to `{APP}`" in note
+    if room_deleted:
+        assert not (tmp_path / ROOM).exists() and "Room" not in routed and "Room" not in note

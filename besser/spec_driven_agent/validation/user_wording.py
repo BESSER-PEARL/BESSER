@@ -187,7 +187,7 @@ def plain_check(name: str) -> str:
     name = runtime.group(1) if runtime else name
     for internal, plain in _CHECK_NAMES:
         name = name.replace(internal, plain)
-    name = name.removesuffix(" [.]")  # the whole project
+    name = name.replace(" compiler [.]", " compiler")  # the whole project
     scenario = re.match(r"api scenario (.+)", name)
     return f"the test workflow '{scenario.group(1)}'" if scenario else name
 

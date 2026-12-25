@@ -53,6 +53,8 @@ _SKIP_DIRS = ("node_modules", "dist", "build", "__pycache__")
 # Page templates a server renders; a form in one that posts goes back to the server,
 # whose handler this check does not read.
 _TEMPLATE_EXTS = (".html", ".htm", ".jinja", ".jinja2", ".j2", ".ejs", ".hbs")
+# Markup in a script whose strings and comments are blanked: JSX.
+_MARKUP_RE = re.compile(r"</|/>")
 # Markup that opens a line: a page source, whatever language it is written in.
 _PAGE_MARKUP_RE = re.compile(
     r"^[ \t]*<(?:html|body|template|main|section|div|form|table|ul|h1|h2|button)\b", re.IGNORECASE | re.MULTILINE)
@@ -161,6 +163,22 @@ def holds_unread_pages(output_dir: str) -> bool:
             except OSError:
                 continue
     return False
+
+
+def draws_screens(folder: str) -> bool:
+    """Whether the project in ``folder`` has a user interface: a script with markup, or unread pages."""
+    for root, files in walk_app_tree(folder):
+        for name in files:
+            path = os.path.join(root, name)
+            try:
+                if not name.endswith(_FRONTEND_EXTS) or os.path.getsize(path) > 1_000_000:
+                    continue
+                with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+                    if _MARKUP_RE.search(_blank_literals(handle.read())):
+                        return True
+            except OSError:
+                continue
+    return holds_unread_pages(folder)
 
 
 def _blank_literals(text: str) -> str:
@@ -1151,7 +1169,7 @@ def build_acceptance_matrix(
                 grew = True
 
     # Only when no script source holds the pages: a backend's own sign-in form says nothing of them.
-    scripts_draw = any(re.search(r"</|/>", text) for text in code.values())
+    scripts_draw = any(map(_MARKUP_RE.search, code.values()))
     not_read = not scripts_draw and (bool(server_forms and not frontend_files) or holds_unread_pages(output_dir))
     matrix: dict[str, dict[str, bool | str | None]] = {}
     for cls in sorted(classes):
@@ -1176,7 +1194,7 @@ def build_acceptance_matrix(
                 continue
             page = True
             # A screen: a component named for the class, or a generic one its metadata drives.
-            screen = screen or configured or (named and re.search(r"</|/>", code[rel]) is not None)
+            screen = screen or configured or (named and _MARKUP_RE.search(code[rel]) is not None)
             # A create that names another resource literally is that resource's
             # create, not this entity's: `api.create('order', ...)` on a page
             # that merely lists clerks in a dropdown proves nothing about Clerk.

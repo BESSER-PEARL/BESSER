@@ -194,6 +194,7 @@ from besser.spec_driven_agent.validation.docker_context import (
     dockerfile_copy_issues,
     missing_copy_manifests,
 )
+from besser.spec_driven_agent.validation.acceptance import draws_screens
 from besser.spec_driven_agent.validation.frontend_build import install_markers, is_web_app_manifest
 from besser.spec_driven_agent.validation.model_conformance import model_drift, model_elements_not_in_code
 from besser.spec_driven_agent.validation.python_imports import (
@@ -4784,10 +4785,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         return self._has_frontend_files() or holds_unread_pages(self.output_dir)
 
     def _missing_pages_would_show(self) -> bool:
-        """Whether no pages found means none exist: the stack names a script frontend, or the backend
-        is one the checks read. Another stack may draw its pages in code or in an unknown format."""
+        """Whether no pages found means none exist: a new app's frontend is a script one unless its
+        stack says otherwise, and so is one over a backend the checks read. Another stack, or the
+        app a modify run got, may draw its pages in code or in an unknown format."""
         stack = self._unsupported_stack or ""
-        if routed_frontend_framework(stack) or "react" in stack.lower() or self._scaffold_family():
+        if (not stack and not self._modify_mode or routed_frontend_framework(stack)
+                or "react" in stack.lower() or self._scaffold_family()):
             return True
         try:
             return bool(build_endpoint_manifest(self.output_dir) or self._django_projects()
@@ -7453,10 +7456,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 gaps.append(("records", "every create the check tried was refused", False))
             elif not booted and self._django_started():
                 gaps.append(("records", RECORDS_NOT_CHECKABLE, True))
-        if (self._checks_that_ran()["frontend_build"] == "not_run"
-                and any(rel.rpartition("/")[2] == "package.json"
-                        and is_web_app_manifest(os.path.join(self.output_dir, rel))
-                        for rel in self._workspace_file_list())):
+        manifests = [os.path.join(self.output_dir, rel) for rel in self._workspace_file_list()
+                     if rel.rpartition("/")[2] == "package.json"]
+        # A Node program without screens (an Express server, a CLI) has no frontend to build.
+        if self._checks_that_ran()["frontend_build"] == "not_run" and any(
+                is_web_app_manifest(path) or draws_screens(os.path.dirname(path)) for path in manifests):
             if not (self.enable_toolchain_validation and self.allow_shell_tools):
                 gaps.append(("build", "the build check is off on this server", True))
             else:

@@ -64,7 +64,7 @@ What is Generated
   An abstract class becomes a ``@MappedSuperclass``
   instead, and generalizations are emitted as Java ``extends``. The subclasses of a class that is not
   abstract are stored in its table (the ``SINGLE_TABLE`` strategy), so they have no ``@Table``.
-- **Default values**: the default of an attribute initialises its field, written as Java: ``9.99f``,
+- **Default values**: the default of an attribute initialises its field, written as Java: ``9.99``,
   ``LocalDate.of(2024, 1, 31)``, ``Duration.ofSeconds(5400)``. Dates and times are read from their ISO text
   (``2024-01-31``, ``2024-01-31T08:30``, ``08:30``), a duration from ``1:30:00``, ``PT1H30M`` or a number of
   seconds. A default that is no value of the attribute's type stops the generation with a message.

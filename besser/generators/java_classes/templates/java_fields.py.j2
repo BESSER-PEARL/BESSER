@@ -4,7 +4,7 @@ String
     {%- elif attr_type == "int" -%}
 int
     {%- elif attr_type == "float" -%}
-float
+double
     {%- elif attr_type == "date" -%}
 {{ "java.time." if "LocalDate" in model_types }}LocalDate
     {%- elif attr_type == "datetime" -%}

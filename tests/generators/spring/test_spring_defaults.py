@@ -16,9 +16,9 @@ from besser.generators.spring import SpringBackendGenerator
 STATUS = Enumeration("Status", {EnumerationLiteral("OPEN"), EnumerationLiteral("DONE")})
 
 DEFAULTS = [
-    # A float without its suffix is a double: "incompatible types: double cannot be converted to Float".
-    (FloatType, "9.99", "9.99f"),
-    (FloatType, 3, "3.0f"),
+    # A Java float has 7 digits: it stored 199999.99 as 199999.984375.
+    (FloatType, "199999.99", "199999.99"),
+    (FloatType, 3, "3.0"),
     # Python's True is no Java, and 0 and False were left out as if there was no default.
     (BooleanType, True, "true"),
     (BooleanType, "false", "false"),
@@ -56,7 +56,7 @@ def test_default_is_written_as_java(tmp_path, attribute_type, value, expression)
 
 
 @pytest.mark.parametrize("attribute_type, value, elements", [
-    (FloatType, "1.5", "1.5f"), (IntegerType, "1, 2", "1, 2"), (IntegerType, [1, 2], "1, 2"),
+    (FloatType, "1.5", "1.5"), (IntegerType, "1, 2", "1, 2"), (IntegerType, [1, 2], "1, 2"),
     (StringType, "a, b", '"a, b"'), (StringType, ["a", "b"], '"a", "b"')])
 def test_default_of_a_list_is_its_elements(tmp_path, attribute_type, value, elements):
     source = _item(tmp_path, Property("field", attribute_type, multiplicity=Multiplicity(0, "*"),
@@ -71,7 +71,7 @@ def test_empty_text_is_no_default(tmp_path):
 
 @pytest.mark.parametrize("attribute_type, value", [
     (DateType, "31/01/2024"), (IntegerType, "1; int x = 2"), (IntegerType, 2**31), (FloatType, "nan"),
-    (FloatType, "1e39"), (BooleanType, "maybe"), (STATUS, "CLOSED")])
+    (FloatType, "1e309"), (BooleanType, "maybe"), (STATUS, "CLOSED")])
 def test_a_value_of_another_type_is_refused(tmp_path, attribute_type, value):
     """It was copied into the Java source as it was."""
     with pytest.raises(InvalidDefaultValueError, match="Item.field"):
@@ -79,7 +79,7 @@ def test_a_value_of_another_type_is_refused(tmp_path, attribute_type, value):
 
 
 def test_defaults_compile(tmp_path, javac):
-    java_types = {FloatType: "Float", BooleanType: "Boolean", IntegerType: "Integer", DateType: "LocalDate",
+    java_types = {FloatType: "Double", BooleanType: "Boolean", IntegerType: "Integer", DateType: "LocalDate",
                   DateTimeType: "LocalDateTime", TimeType: "LocalTime", TimeDeltaType: "Duration",
                   StringType: "String", AnyType: "Object", STATUS: "Status"}
     fields = "\n".join(f"  {java_types[attribute_type]} f{position} = {expression};"

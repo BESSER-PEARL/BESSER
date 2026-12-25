@@ -13,6 +13,7 @@ name, a Java type, a field or a SQL identifier is therefore funnelled through
 """
 
 import re
+import sys
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
@@ -43,7 +44,7 @@ JAVA_TYPES: dict[str, str] = {
     StringType.name: "String",
     BooleanType.name: "Boolean",
     IntegerType.name: "Integer",
-    FloatType.name: "Float",
+    FloatType.name: "Double",
     DateType.name: "LocalDate",
     DateTimeType.name: "LocalDateTime",
     TimeType.name: "LocalTime",
@@ -258,7 +259,7 @@ SAMPLE_JAVA_VALUES: dict[str, str] = {
     "String": '"sample"',
     "Boolean": "true",
     "Integer": "1",
-    "Float": "1.5f",
+    "Double": "1.5",
     "LocalDate": "LocalDate.of(2024, 1, 15)",
     "LocalDateTime": "LocalDateTime.of(2024, 1, 15, 9, 30)",
     "LocalTime": "LocalTime.of(9, 30)",
@@ -282,9 +283,8 @@ def java_string_literal(value: str) -> str:
     return f'"{escaped}"'
 
 
-#: The largest value of a Java ``int`` and ``float``; a literal beyond it does not compile.
+#: The largest value of a Java ``int``; a literal beyond it does not compile.
 _MAX_INTEGER = 2**31 - 1
-_MAX_FLOAT = 3.4028234e38
 
 
 def java_default(attribute: Property, model_type_names: set[str] | None = None) -> str:
@@ -320,10 +320,10 @@ def _java_value(attribute: Property, raw: Any, java_type: str) -> str:
     if type_name in (IntegerType.name, FloatType.name):
         literal = python_default(raw, type_name, owner=owner)
         # Written this way, "nan" is refused as well.
-        if not abs(float(literal)) <= (_MAX_INTEGER if type_name == IntegerType.name else _MAX_FLOAT):
+        if not abs(float(literal)) <= (_MAX_INTEGER if type_name == IntegerType.name else sys.float_info.max):
             raise InvalidDefaultValueError(f"default value {raw!r} for {owner} does not fit in a Java "
                                            f"{JAVA_TYPES[type_name]}")
-        return literal if type_name == IntegerType.name else f"{literal}f"
+        return literal
     raise InvalidDefaultValueError(f"default value {raw!r} for {owner}: an attribute of type {type_name} "
                                    "has no default in Java")
 

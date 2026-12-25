@@ -24,7 +24,7 @@ def test_an_operation_that_is_an_accessor_is_written_once(tmp_path):
     JavaGenerator(_account(), output_dir=str(tmp_path)).generate()
     code = (tmp_path / "Account.java").read_text(encoding="utf-8")
     assert code.count("getName(") == code.count("setName(") == 1
-    assert "public void setBalance(String text)" in code and "public void setBalance(float balance)" in code
+    assert "public void setBalance(String text)" in code and "public void setBalance(double balance)" in code
     assert "public void addTask(String title, int hours)" in code and "public void addTask(Task task)" in code
 
 

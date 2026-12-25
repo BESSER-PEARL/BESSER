@@ -635,6 +635,8 @@ def _model_sync_changes(recipe: dict) -> list[str]:
             + [f"association {name} added from the request" for name in added("added_associations")]
             + ["{} made {} from the request".format(*name.rsplit(": ", 1))
                for name in added("changed_optionality") if ": " in name]
+            + [f"{name} is optional, as the records you have hold no value for it: make it required in the class diagram "
+               "if every record must have one" for name in added("made_optional")]
             + [f"{name} is required: the app does not start on saved records without a value for it, until it has a "
                "default value or is optional" for name in added("without_value")])
 

@@ -574,6 +574,35 @@ def test_an_addition_to_a_class_that_exists_is_optional(tmp_path):
     assert not _attribute(model, "Branch", "city").is_optional
     assert _ends(model, "Branch")["visitors"] == ("Contact", 1, 3, True)
     assert not _left_out(orch) and "without_value" not in orch._model_sync
+    # The person is told: their diagram says optional where they may have meant required.
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import run_changes
+
+    names = ["Deal.dueDate", "Deal.note", "Deal.branch", "Contact.visits"]
+    assert orch._model_sync["made_optional"] == names
+    said = run_changes({"model_sync": orch._model_sync})["modelChanges"]
+    assert [line.partition(" is optional, as the records you have hold no value for it")[0] for line in said
+            if "make it required in the class diagram" in line] == names
+
+
+def test_what_the_answer_calls_optional_is_not_said_to_be_made_so(tmp_path):
+    orch = _sync(tmp_path, new_attributes=[{"class": "Deal", "name": "dueDate", "type": "date", "optional": True}])
+    assert "made_optional" not in orch._model_sync
+
+
+@pytest.mark.parametrize("wanted", ["true", "True"])
+def test_a_true_or_false_sent_as_text_counts(tmp_path, wanted):
+    """MiniMax sends booleans as text: what the user wanted in every record became optional, and nobody was told."""
+    orch = _sync(tmp_path, new_classes=[{"name": "Branch", "attributes": [
+                     {"name": "city", "type": "str", "optional": "false"}]}],
+                 new_attributes=[{"class": "Deal", "name": "dueDate", "type": "date", "required_by_user": wanted},
+                                 {"class": "Deal", "name": "note", "type": "str", "optional": wanted}],
+                 new_associations=[{"ends": [_end("Deal", "branch", "1", required_by_user=wanted),
+                                             _end("Branch", "branchDeals", "0..*", navigable=wanted)]}])
+    model = orch.domain_model
+    assert not _left_out(orch) and "made_optional" not in orch._model_sync
+    assert not _attribute(model, "Deal", "dueDate").is_optional and _attribute(model, "Deal", "note").is_optional
+    assert not _attribute(model, "Branch", "city").is_optional
+    assert _ends(model, "Deal")["branch"] == ("Branch", 1, 1, True)
 
 
 def test_what_the_user_wants_in_every_record_is_required_and_said(tmp_path):

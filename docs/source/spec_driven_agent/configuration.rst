@@ -444,6 +444,10 @@ changes: ``removals``, ``renames``, ``type_changes``,
 ``constraints``, ``derived_values``, ``gui`` and ``other_diagrams``) and, on
 ``llm_error``, the ``error_code`` above. When the answer proposed elements the run
 left out, ``left_out`` lists each as ``{"element", "reason"}``.
+``made_optional`` lists the attributes and association ends
+the answer added to a class that exists without calling them optional, which the run made
+optional because the records of the app have no value for them; the run's list of changes
+names each. ``without_value`` lists those the user wants in every record.
 
 A user who did not load an earlier run's synced model sends a diagram without what
 that sync added, while the generator output stored with the app came from the synced

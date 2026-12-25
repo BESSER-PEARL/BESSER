@@ -149,6 +149,7 @@ MODEL_SYNC_NOT_COVERED = ("removals", "renames", "type_changes", "changes_to_exi
 _MODEL_SYNC_DELTAS = {"new_enumerations": "added_enumerations", "new_classes": "added_classes",
                       "new_attributes": "added_attributes", "new_literals": "added_literals",
                       "new_associations": "added_associations", "optionality_changes": "changed_optionality"}
+_MODEL_SYNC_FLAGS = ("optional", "derived", "navigable", "required_by_user")
 # What ``model_sync.left_out`` keeps of an element's name (the LLM's text, unbounded) and of its type.
 _LEFT_OUT_CHARS = 120
 _LEFT_OUT_TYPE_CHARS = 80
@@ -156,6 +157,18 @@ _METAMODEL_REFUSED = "the metamodel refused it"
 _NAME_TAKEN = "the generated id, the class, a parent or a child already holds that name"
 # An association end's multiplicity as the answer writes it: ``1``, ``0..1``, ``0..*``, ``*``, ``2..5``.
 _MULTIPLICITY = re.compile(r"(\d+)(?:\.\.(\d+|\*))?|\*")
+
+
+def _with_booleans(answer):
+    """The model-sync answer with its true-or-false fields as booleans: MiniMax sends them as text, and "true" was read
+    as not set. Any other value stays, to be refused where it is read."""
+    if isinstance(answer, list):
+        return [_with_booleans(value) for value in answer]
+    if not isinstance(answer, dict):
+        return answer
+    words = {"true": True, "false": False}
+    return {key: words.get(value.strip().lower(), value) if key in _MODEL_SYNC_FLAGS and isinstance(value, str)
+            else _with_booleans(value) for key, value in answer.items()}
 
 
 def _type_not_held(type_name) -> str:
@@ -213,8 +226,9 @@ def model_sync_record(status: str, reason: str | None, added: dict[str, list[str
     ``Class.attribute: optional`` or ``Class.attribute: required``).
     Only when not empty, ``extra`` adds ``left_out`` (``{"element", "reason"}`` of each proposed
     element the run did not add), ``kept_from_earlier_runs`` (the names of the stored model the
-    request's model lacked and the run kept, see ``earlier_sync_elements``) and ``without_value``
-    (``Class.attribute`` or ``Class.end`` the user wants in every record, which the records that exist lack)."""
+    request's model lacked and the run kept, see ``earlier_sync_elements``), ``without_value``
+    (``Class.attribute`` or ``Class.end`` the user wants in every record, which the records that exist lack) and
+    ``made_optional`` (the additions the answer did not call optional, which the run made so for those records)."""
     return {"status": status, "reason": reason,
             **{key: list((added or {}).get(key) or []) for key in _MODEL_SYNC_DELTAS.values()},
             "not_covered": list(MODEL_SYNC_NOT_COVERED), **extra}
@@ -2157,9 +2171,11 @@ class ModifyRunMixin:
             self._model_sync = model_sync_record("failed", "no_answer")
             return
         existing = {c.name for c in self.domain_model.get_classes()}
-        self._make_additions_optional(deltas, existing)
+        weakened = self._make_additions_optional(deltas, existing)
         added_names = self._apply_model_deltas(deltas)
         left_out = {"left_out": self._model_sync_left_out} if self._model_sync_left_out else {}
+        if made_optional := self._made_optional(added_names, weakened):
+            left_out["made_optional"] = made_optional
         if without_value := self._required_of_existing_records(added_names, existing):
             left_out["without_value"] = without_value
         if not any(added_names.values()):
@@ -2180,24 +2196,38 @@ class ModifyRunMixin:
             self._model_sync = model_sync_record("failed", "serialise_failed", added_names, **left_out)
 
     @staticmethod
-    def _make_additions_optional(deltas: dict, existing: set[str]) -> None:
+    def _make_additions_optional(deltas: dict, existing: set[str]) -> set[tuple[str, str]]:
         """Make what the answer adds to a class the model holds optional, in place, unless it says the user
-        wants it in every record (``required_by_user``).
+        wants it in every record (``required_by_user``). Returns the (class, name) of each addition it changed.
 
         The records that exist have no value for it, so an app that requires it cannot start on their
         database. Two runs of "add a due date and a list of overdue loans" (25 December 2026) answered
         ``Loan.dueDate`` without ``optional``, and it became required. A derived attribute is left as it is: the
         generated column holds a zero or nothing until the server computes it."""
+        weakened = set()
         for spec in deltas.get("new_attributes") or []:
             if (isinstance(spec, dict) and spec.get("class") in existing and spec.get("derived") is not True
                     and spec.get("optional", False) is False and spec.get("required_by_user") is not True):
                 spec["optional"] = True
+                weakened.add((spec["class"], str(spec.get("name"))))
         for spec in deltas.get("new_associations") or []:
             ends = spec.get("ends") if isinstance(spec, dict) else None
             for end in ends if isinstance(ends, list) else []:
-                if (isinstance(end, dict) and end.get("class") in existing and end.get("required_by_user") is not True
+                if (isinstance(end, dict) and end.get("class") in existing
+                        and end.get("required_by_user") is not True
                         and (multiplicity := _multiplicity(end.get("multiplicity"))) and multiplicity.min >= 1):
                     end["multiplicity"] = "0.." + _multiplicity_label(multiplicity).rpartition("..")[2]
+                    weakened.add((end["class"], str(end.get("name"))))
+        return weakened
+
+    def _made_optional(self, added: dict[str, list[str]], weakened: set[tuple[str, str]]) -> list[str]:
+        """The names (``Class.attribute``, ``Class.end``) of the additions that ``_make_additions_optional`` changed and
+        model sync applied (``added``, its names)."""
+        associations = {a.name: a for a in self.domain_model.associations}
+        ends = [f"{holder}.{end.name}" for name in added["added_associations"]
+                for holder, end in _association_ends(associations[name])]
+        names = {f"{owner}.{name}" for owner, name in weakened}
+        return [name for name in [*added["added_attributes"], *ends] if name in names]
 
     def _required_of_existing_records(self, added: dict[str, list[str]], existing: set[str]) -> list[str]:
         """What model sync (``added``, its names) made every record of the ``existing`` classes need."""
@@ -2364,7 +2394,7 @@ class ModifyRunMixin:
             )
             payload = payload if isinstance(payload, dict) else {}
             if any(isinstance(payload.get(key), list) for key in _MODEL_SYNC_DELTAS):
-                return {key: payload[key] if isinstance(payload.get(key), list) else []
+                return {key: _with_booleans(payload[key]) if isinstance(payload.get(key), list) else []
                         for key in _MODEL_SYNC_DELTAS}
         return None
 

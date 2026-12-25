@@ -1876,6 +1876,24 @@ def _states_a_different_result(parsed: dict) -> bool:
     return bool(parsed.get("expected")) and result(parsed["expected"]) != result(parsed["outcome"])
 
 
+def with_claimed_expected(answer: dict, claimed: dict) -> dict:
+    """``answer`` to a judgment that was shown the gap ``claimed``: when its counterexample names the
+    same operation and leaves out the expected result, it takes the claimed one, which the
+    requirement demands of that operation whoever reports it."""
+    given, gap = _parse_counterexample(answer.get(COUNTEREXAMPLE)), _parse_counterexample(claimed.get(COUNTEREXAMPLE))
+    if (claimed.get("status") != "partial" or not given or given.get("expected") or not (gap or {}).get("expected")
+            or _operation(given) != _operation(gap)):
+        return answer
+    return {**answer, COUNTEREXAMPLE: {**given, "expected": gap["expected"]}}
+
+
+def _operation(counterexample: dict) -> set:
+    """What a counterexample's operation names: its routes, else its words."""
+    text = counterexample["operation"]
+    return ({(match.group(1), _path_segments(match.group(2))) for match in _METHOD_AND_PATH_RE.finditer(text)}
+            or set(text.casefold().split()))
+
+
 def render_counterexample(counterexample) -> str:
     """A counterexample as ``operation: outcome``; "" when there is none."""
     parsed = _parse_counterexample(counterexample)
@@ -3122,6 +3140,9 @@ def _python_import_stems(rel: str, tree: ast.AST) -> set[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             stems |= {posixpath.join(base, alias.name.replace(".", "/")) for alias in node.names for base in ancestors}
+        elif (isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", "")) == "import_module"
+                and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
+            stems |= {posixpath.join(base, node.args[0].value.replace(".", "/")) for base in ancestors}
         elif isinstance(node, ast.ImportFrom):
             bases = ancestors
             if node.level:
@@ -3212,11 +3233,14 @@ class ImportIndex:
     def dependencies(self, cited: set[str]) -> set[str]:
         """What a cited file's behaviour rests on beyond its own bytes: its direct
         local imports, and the entry files mounting it (a file importing a cited
-        file that no judged file imports). One level only. A stylesheet a page imports is
-        not one: a style edit does not change what the page does."""
+        file that no judged file imports) with what those load by name: the generated
+        backend's ``extensions.py``, whose listeners every route runs. One level only. A
+        stylesheet a page imports is not one: a style edit does not change what the page does."""
         imported = {rel for rel in set().union(*(self.imports(rel) for rel in cited)) if not _is_stylesheet(rel)}
         entries = {other for rel in cited for other in self.importers(rel) if not self.importers(other)}
-        return (imported | entries) - cited
+        loaded = {rel for entry in entries for rel in self.imports(entry)
+                  if f'import_module("{_module_name(rel)}")' in self._text(entry)}
+        return (imported | entries | loaded) - cited
 
 
 def _ancestors(folder: str) -> list[str]:
@@ -3564,14 +3588,37 @@ def with_life_cycle(verdicts: list[dict], previous: list[dict] | None, run_id: s
     return recorded
 
 
+def unmet_fingerprint(verdict: dict, files: dict[str, str], imports: ImportIndex) -> dict:
+    """The hashes (``VERDICT_FINGERPRINT_KEYS``) of the code an unmet verdict is about: the files it
+    names (inspection paths and citations) and those they rest on; {} when it names no file."""
+    named = resolved_focus_paths(files, [*(verdict.get("inspection_paths") or []),
+                                         *cited_paths(verdict.get("evidence"))])
+    if not named:
+        return {}
+    return {"cited_file_hashes": {rel: cited_file_hash(files[rel]) for rel in named},
+            "dependency_file_hashes": {rel: cited_file_hash(files[rel])
+                                       for rel in sorted(imports.dependencies(set(named)))}}
+
+
+def about_unchanged_code(unmet: list[dict], output_dir: str) -> dict[int, dict]:
+    """The ``unmet`` verdicts, by id, whose recorded :func:`unmet_fingerprint` is still that of the app:
+    the same files with the same bytes, so that a file added beside them counts as a change."""
+    recorded = [item for item in unmet if item.get("cited_file_hashes")]
+    if not recorded:
+        return {}
+    files = _source_files(output_dir)
+    imports = ImportIndex(output_dir, files)
+    return {item["id"]: item for item in recorded if unmet_fingerprint(item, files, imports)
+            == {key: item.get(key) for key in VERDICT_FINGERPRINT_KEYS}}
+
+
 def previous_run_verdicts(recorded: list, output_dir: str) -> list[dict]:
     """A previous run's recorded verdicts as of ``output_dir``, the tree it delivered (no call).
 
     An "implemented" citation is checked again (:func:`verify_evidence`), which records its
     file hashes; an "implemented" whose citation no longer matches stays implemented without
-    hashes, so it is judged again. An unmet verdict records the hashes of the files it names
-    (inspection paths and citations) and of the files they rest on, so a later pass can tell
-    they are unchanged; one that names no file records none.
+    hashes, so it is judged again. An unmet verdict records its :func:`unmet_fingerprint`, so a
+    later pass can tell that code is unchanged.
     """
     items = [verdict for verdict in map(_recorded_verdict, recorded) if verdict][:MAX_REQUIREMENTS]
     files = _source_files(output_dir)
@@ -3581,11 +3628,7 @@ def previous_run_verdicts(recorded: list, output_dir: str) -> list[dict]:
         if item["status"] == "implemented" and checked["status"] != "implemented":
             checked = item
         elif item["status"] != "implemented":
-            named = resolved_focus_paths(files, [*item["inspection_paths"], *cited_paths(item["evidence"])])
-            if named:
-                checked["cited_file_hashes"] = {rel: cited_file_hash(files[rel]) for rel in named}
-                checked["dependency_file_hashes"] = {rel: cited_file_hash(files[rel])
-                                                     for rel in sorted(imports.dependencies(set(named)))}
+            checked.update(unmet_fingerprint(item, files, imports))
         verdicts.append(checked)
     return verdicts
 
@@ -3621,9 +3664,10 @@ def mark_inherited(verdicts: list[dict], previous: list[dict], *, inherit: bool 
                 verdict = {**verdict, NEVER_JUDGED: True}  # still: the next run must not read it as open
             marked.append(verdict)
             continue
-        if status in UNMET_STATUSES and earlier == "implemented":
-            verdict = {**verdict, "note": " ".join(
-                f"{verdict.get('note') or ''} It was implemented when the previous run ended.".split())}
+        regressed = "It was implemented when the previous run ended."
+        if (status in UNMET_STATUSES and earlier == "implemented"
+                and regressed not in (verdict.get("note") or "")):  # a gap kept from the last pass says it already
+            verdict = {**verdict, "note": " ".join(f"{verdict.get('note') or ''} {regressed}".split())}
         if status in UNMET_STATUSES and verdict["id"] in changed:
             verdict = {**verdict, CHANGED_LATER: True}
         elif inherit and status in UNMET_STATUSES and earlier in UNMET_STATUSES:

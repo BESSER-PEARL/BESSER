@@ -5473,6 +5473,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         scope = self._requirement_scope(requirements)
         if self._previous_verdicts and not self._requirement_verdicts_scope:
             self._seed_previous_verdicts(requirements)  # first pass, also after a resume
+        # The gaps the last pass showed, of another revision, in code no edit has touched since. On the same
+        # revision the cached judgment already says so, or what an attempt observed has replaced it.
+        standing = _requirements_ledger.about_unchanged_code(
+            [item for item in self._requirement_verdicts if item.get("status") == "partial"], self.output_dir) if (
+                scope == self._requirement_verdicts_scope and cache_key != self._requirement_verdicts_key) else {}
         verdicts = self._requirement_judgments.get(cache_key)
         checked = None  # the check of a fresh judgment, reused below when nothing was kept
         # A judge outage is an unknown no code edit settles: a warning that
@@ -5564,6 +5569,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 verdicts = [replacements.get(item["id"], item) for item in verdicts]
                 self._requirement_judgments[cache_key] = verdicts
                 self._requirement_verdicts = _requirements_ledger.verify_evidence(verdicts, self.output_dir, imports)
+        # An answer that settles nothing does not take such a gap back; a verified "implemented" does.
+        standing = {item["id"]: standing[item["id"]] for item in self._requirement_verdicts
+                    if item["id"] in standing and item["status"] == "unverified"}
+        if standing:
+            verdicts = [standing.get(item["id"], item) for item in verdicts]
+            self._requirement_judgments[cache_key] = verdicts
+            self._requirement_verdicts = _requirements_ledger.verify_evidence(verdicts, self.output_dir, imports)
         self._requirement_verdicts = _requirements_ledger.scope_to_output(
             _requirements_ledger.settle_uncitable(self._requirement_verdicts, self.output_dir, imports,
                                                   self._seed_source_hashes),
@@ -5583,6 +5595,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     self.output_dir),
                 previous, inherit=not self._follow_up_continues, changed=frozenset(self._replaced_ids),
                 touched=touched)
+        if any(item["status"] == "partial" for item in self._requirement_verdicts):
+            files = _requirements_ledger._source_files(self.output_dir)
+            self._requirement_verdicts = [
+                {**item, **_requirements_ledger.unmet_fingerprint(item, files, imports)}
+                if item["status"] == "partial" else item for item in self._requirement_verdicts]
         self._requirement_verdicts_scope = scope
         self._requirement_verdicts_key = cache_key
         return _requirements_ledger.ledger_issues(self._requirement_verdicts)
@@ -5642,7 +5659,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         most of the app, so a missing/partial from it proves no absence, except about a
         refuted citation (``EVIDENCE_REFUTED``), whose file it shows whole, and a partial or
         missing about a first partial that showed no gap (``GAP_NOT_SHOWN``). A first partial does not
-        outlive an answer that is unverified or an uncited implemented. Otherwise the
+        outlive an answer that is unverified or an uncited implemented; a gap a round of this
+        call showed does (two judgments reported it), until a verified "implemented". Otherwise the
         CHECKED first verdict keeps its status and takes the re-judge's citation (when it
         gave one), note and inspection paths: the first judge's note ("risk_service.py was
         not provided") is stale (r12-p81), and a raw first "implemented" with the re-judge's
@@ -5662,6 +5680,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         focus = {rid: [*own[rid], *_requirements_ledger.structural_focus(checked[rid], structure)] for rid in own}
         judged_files = _requirements_ledger._source_files(self.output_dir, structural=True)
         replacements: dict[int, dict] = {}
+        shown_gaps: set[int] = set()  # an earlier round of this call confirmed each, counterexample checked
         for round_number in range(1, _REJUDGE_ROUNDS + 1):
             answers: dict[int, dict] = {}
             named: dict[int, list[str]] = {}
@@ -5689,17 +5708,21 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                         element_names=self._model_element_names(),
                     )
                     call.update(_judge_outcome(to_rejudge, repair), round=round_number)
-                    repaired = _requirements_ledger.verify_evidence(repair or [], self.output_dir, imports)
+                    repair = [_requirements_ledger.with_claimed_expected(item, checked[item["id"]])
+                              for item in repair or []]
+                    repaired = _requirements_ledger.verify_evidence(repair, self.output_dir, imports)
                     if repair:
                         call.update(_citation_outcome(repair, repaired))
                 valid_ids = {item["id"] for item in repaired if item["status"] == "implemented"}
                 where = f"Judged again with {', '.join(shown_files)} shown" if shown_files else "Judged again on the whole app"
-                for item, verified in zip(repair or [], repaired):
+                for item, verified in zip(repair, repaired):
                     rid = item["id"]
                     # An instruction to the builder the guard let through: recorded, never judged.
                     if rid in valid_ids or item.get("kind") == _requirements_ledger.INSTRUCTION_KIND:
                         replacements[rid] = item
                         continue
+                    if rid in shown_gaps and verified["status"] != "partial":
+                        continue  # says less than the round that showed the gap: that is no evidence against it
                     gap_not_shown = first[rid].get(_requirements_ledger.GAP_NOT_SHOWN)
                     base = {key: value for key, value in first[rid].items()
                             if key not in (*_requirements_ledger.VERDICT_FINGERPRINT_KEYS,
@@ -5751,6 +5774,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             named = {rid: paths for rid, paths in named.items() if paths}
             if not named or not self._verification_call_allowed():
                 break
+            shown_gaps = {item["id"] for item in _requirements_ledger.verify_evidence(
+                list(replacements.values()), self.output_dir, imports) if item["status"] == "partial"}
             # The files the answer relied on stay shown, also those this round showed for another requirement.
             own = {rid: [*paths, *_requirements_ledger.named_digest_gaps(answers[rid], frozenset(files)), *own[rid]]
                    for rid, paths in named.items()}
@@ -5784,9 +5809,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         None when the new messages ask to finish earlier work: then they are judged and repaired."""
         if self._follow_up_continues:
             return {}
-        return {item["id"]: item for item in self._previous_verdicts or []
-                if item["id"] in self._previous_ids and item["status"] != "implemented"
-                and self._fingerprint_unchanged(item)}
+        return _requirements_ledger.about_unchanged_code(
+            [item for item in self._previous_verdicts or []
+             if item["id"] in self._previous_ids and item["status"] != "implemented"], self.output_dir)
 
     def _fingerprint_unchanged(self, verdict: dict) -> bool:
         """The verdict records file hashes, and every one of them still matches."""

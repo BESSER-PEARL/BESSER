@@ -1548,13 +1548,23 @@ byte-identical to the version it was verified against (a verdict with no
 recorded file hashes is judged again). A cited file rests on its direct local
 imports (a stylesheet is not one) and on the files that import it and are
 imported by no judged file, such as the ``main.py`` that includes a cited
-router; one level only. An edit to any of these re-judges it, even when the
+router, with what those load by name (the generated backend's ``extensions.py``,
+through ``import_module``); one level only. An edit to any of these re-judges it, even when the
 cited line survives. An edit further away does not: when the cited router is
 included by a module that ``main.py`` imports, neither that module nor
 ``main.py`` is among them, so a change there that stops the cited code from
 running keeps the verdict. A single bounded citation-repair
 judgment per revision, right after the judgment or on a later pass, may revisit
-only unverified entries without a code change. Evidence must name a real application source file and quote an
+only unverified entries without a code change.
+
+A gap two judgments showed stays a blocker while the code it is about is
+unchanged, also after an answer that says less (unverified, no counterexample,
+an "implemented" whose citation does not verify): only a verified "implemented"
+takes it back. That code is the files the verdict names and those they rest on.
+After an edit to any of these, or a new file among them, the next judgment
+decides alone, so a repaired gap does not come back.
+
+Evidence must name a real application source file and quote an
 executable line; traces, recipes and unrelated files cannot validate a claim.
 Failure to extract requirements remains unknown and blocks verified completion.
 

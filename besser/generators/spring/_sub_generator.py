@@ -9,7 +9,7 @@ they are plain helpers composed by the public generator, in the same way
 ``WebAppGenerator`` composes its own writers.
 """
 
-from functools import lru_cache
+from functools import cached_property, lru_cache
 import logging
 import os
 from pathlib import Path
@@ -22,8 +22,11 @@ from besser.BUML.metamodel.structural import (
     DateType,
     DomainModel,
     Enumeration,
+    Property,
     TimeType,
 )
+from besser.generators.association_classes import LinkAssociation
+from besser.generators.structural_utils import get_deferred_fk_associations, get_foreign_keys
 from besser.utilities.generation_trace import (
     FileTrace, TraceSource, extract_trace_regions, traced_environment,
 )
@@ -79,6 +82,26 @@ class SpringSubGenerator:
     def concrete_classes(self) -> list[Class]:
         """list[Class]: The non-abstract classes, in a deterministic order."""
         return [cls for cls in self.classes if not cls.is_abstract]
+
+    @cached_property
+    def required_ends(self) -> frozenset[Property]:
+        """The ends a record cannot be saved without: the column of the foreign key is ``NOT NULL``.
+
+        One end of a circle of classes that require each other stays optional, as nobody could save a first record,
+        and so does an end of a subclass that shares the table of its parent, where other records have no value.
+        """
+        foreign_keys, deferred = get_foreign_keys(self.model), get_deferred_fk_associations(self.model)
+        required = set()
+        for association in self.model.associations:
+            if (association.name not in foreign_keys or association.name in deferred
+                    or isinstance(association, LinkAssociation)):
+                continue
+            role = foreign_keys[association.name][1]
+            end, holder = sorted(association.ends, key=lambda end: end.name != role)
+            if (end.is_navigable and end.multiplicity.min > 0
+                    and all(parent.is_abstract for parent in holder.type.all_parents())):
+                required.add(end)
+        return frozenset(required)
 
     def derived_finder_methods(self, cls: Class, entity_package_name: str,
                                imports: set[str]) -> list[dict]:

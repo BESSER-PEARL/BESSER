@@ -15,6 +15,7 @@ from besser.BUML.metamodel.structural import (
 )
 from besser.generators.association_classes import LinkAssociation, class_links, linked_rows
 from besser.generators.attribute_defaults import has_default
+from besser.generators.structural_utils import get_foreign_keys
 from besser.utilities.generation_trace import trace_source
 from besser.generators.spring._sub_generator import SpringSubGenerator, build_environment
 from besser.generators.spring.state_machine_method import prepare_state_machine
@@ -108,11 +109,14 @@ class SpringEntityGenerator(SpringSubGenerator):
 
         One-to-one and many-to-many bidirectional associations have no natural
         owner, so one has to be elected: without it both sides would emit a
-        ``@JoinTable``/``@JoinColumn`` and neither a ``mappedBy``. The end whose
-        role name sorts first wins, which keeps the choice stable across runs and
-        works for self-associations too (where both ends share a type name but
-        never a role name).
+        ``@JoinTable``/``@JoinColumn`` and neither a ``mappedBy``. A one-to-one that
+        requires an object belongs to the side that needs it, so that its column
+        can be mandatory: the side ``get_foreign_keys`` gives the SQL table. Else
+        the end whose role name sorts first wins, which keeps the choice stable
+        across runs and works for self-associations too (where both ends share a
+        type name but never a role name).
         """
+        foreign_keys = get_foreign_keys(model)
         owners: dict[BinaryAssociation, str] = {}
 
         for assoc in model.associations:
@@ -125,6 +129,9 @@ class SpringEntityGenerator(SpringSubGenerator):
             ambiguous = (first_many and second_many) or (not first_many and not second_many)
             if ambiguous and first.is_navigable and second.is_navigable:
                 owners[assoc] = first.name
+                if not first_many and (first.multiplicity.min > 0 or second.multiplicity.min > 0):
+                    target = foreign_keys[assoc.name][1]
+                    owners[assoc] = first.name if target == second.name else second.name
 
         return owners
 
@@ -235,9 +242,9 @@ class SpringEntityGenerator(SpringSubGenerator):
             target_type: str = to_java_class_name(target.type.name)
             join_table: str = to_snake_case(assoc.name)
 
-            annotations: List[str] = [
-                f"@{relation}" + (f'(mappedBy = "{mapped_by}")' if mapped_by else "")
-            ]
+            required: bool = target in self.required_ends
+            settings = f'(mappedBy = "{mapped_by}")' if mapped_by else "(optional = false)" if required else ""
+            annotations: List[str] = [f"@{relation}{settings}"]
             if isinstance(assoc, LinkAssociation):
                 if target is assoc.role:
                     annotations = ["@ManyToOne(optional = false)",
@@ -250,7 +257,7 @@ class SpringEntityGenerator(SpringSubGenerator):
                 # table, pointing back at the source.
                 join_column = (self._foreign_key_column(target.type, source) if relation == "OneToMany"
                                else self._foreign_key_column(source.type, target))
-                annotations.append(f'@JoinColumn(name = "{join_column}")')
+                annotations.append(f'@JoinColumn(name = "{join_column}"{", nullable = false" if required else ""})')
             elif relation == "ManyToMany" and owning:
                 annotations.append(
                     f'@JoinTable(name = "{join_table}",\n'

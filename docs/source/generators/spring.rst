@@ -78,7 +78,10 @@ What is Generated
   ``@JoinColumn`` on the owning side, ``@JoinTable`` for many-to-many, and
   ``mappedBy`` on the inverse side. A non-navigable end produces no field.
   A foreign key column is named after the role it stores, ``origin_id`` for the end
-  ``origin``, or ``origin_id_fk`` when the table already has that column.
+  ``origin``, or ``origin_id_fk`` when the table already has that column. An end with at least one object is
+  mandatory (``optional = false``, ``nullable = false``), and a one-to-one is stored by the side that needs the other.
+  Three cases stay optional: one end of a circle of classes that require each other, an end of a subclass stored in
+  the table of its parent, and the key of a one-way list, which its elements cannot set.
 - **Links in JSON**: ``GET /api/customer/1`` shows the purchases of the customer, each without the links that can lead
   back to a customer (``@JsonIgnoreProperties`` on the getter), so that the answer ends. Read ``GET /api/purchase/7``
   for all of a purchase. One-way links that never lead back are shown whole.
@@ -103,7 +106,7 @@ What is Generated
   under ``src/test/java/<package>/controller``, run by ``./mvnw test``. Each one is a
   create, read, update, delete round trip on ``/api/<class>``: it posts a sample entity
   (every single-valued attribute set to a fixed value, inherited ones included; lists stay
-  empty), reads it back, updates a ``String`` attribute and checks the stored value, deletes
+  empty; the objects it requires are saved first), reads it back, updates a ``String`` attribute and checks the stored value, deletes
   it and checks that it is gone. The model's OCL constraints are not tested: the generator
   does not enforce them in the generated project, so there is nothing to test yet.
 

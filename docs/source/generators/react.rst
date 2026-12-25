@@ -243,6 +243,10 @@ table first" when nothing is selected; the confirmation prompt comes only once
 the action can run. A CRUD button with no bound table is
 rendered as a plain button.
 
+A button of a web editor project that names a table which is not on its page (the table was deleted or
+replaced; for a create button: is on no page) is read as a button without an ``instance_source``, with a
+warning in the log.
+
 FormBlock
 ^^^^^^^^^
 

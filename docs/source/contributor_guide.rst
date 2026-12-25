@@ -330,7 +330,8 @@ Run the full suite before pushing, scoped to ``tests/``:
 
    python -m pytest tests/
 
-CI runs ``python -m pytest tests/ -n auto -q --tb=short``; ``-n auto`` is pytest-xdist (in the ``dev`` extra) with one worker per core.
+CI runs ``python -m pytest tests/ -n auto -q --tb=short``; ``-n auto`` is pytest-xdist (in the ``dev`` extra)
+with one worker per core, or fewer when less than 2 GB of memory is free for each.
 
 While iterating, target the area you are changing:
 

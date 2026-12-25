@@ -3,11 +3,19 @@ Method parsing utilities for converting JSON to BUML format.
 """
 
 import logging
+import re
 
-from besser.BUML.metamodel.structural import Enumeration, Class
-from besser.utilities.web_modeling_editor.backend.constants.constants import VISIBILITY_MAP, VALID_PRIMITIVE_TYPES
+from besser.utilities.web_modeling_editor.backend.constants.constants import VISIBILITY_MAP
+from besser.utilities.web_modeling_editor.backend.services.converters.parsers.attribute_parser import user_type_names
+from besser.utilities.web_modeling_editor.backend.services.converters.parsers.text_parser import (
+    resolve_type_name, split_top_level, unquote,
+)
 
 logger = logging.getLogger(__name__)
+
+_NOTATION = "'name(parameter: type): type', for example 'findBook(title: str, year: int = 2020): Book'"
+#: How a method without a return value is written.
+_NO_RETURN = {"void", "none", "nothing"}
 
 
 def parse_method(method_str, domain_model=None, type_lookup=None):
@@ -25,126 +33,66 @@ def parse_method(method_str, domain_model=None, type_lookup=None):
     "+ notify(sms: str = 'message')" -> ("public", "notify", [{"name": "sms", "type": "str", "default": "message"}], None)
     "- findBook(title: str): Book" -> ("private", "findBook", [{"name": "title", "type": "str"}], "Book")
     "validate()" -> ("public", "validate", [], None)
+
+    Raises:
+        ValueError: when a part of the signature cannot be read; the message names it and the notation.
     """
-
-    # Default values
+    user_types = user_type_names(domain_model, type_lookup)
     visibility = "public"
-    parameters = []
-    return_type = None
-
-    # Extract visibility if present
     method_str = method_str.strip()
-    if method_str.startswith(tuple(VISIBILITY_MAP.keys())):
-        visibility = VISIBILITY_MAP.get(method_str[0], "public")
+    if method_str[:1] in VISIBILITY_MAP and method_str:
+        visibility = VISIBILITY_MAP[method_str[0]]
         method_str = method_str[1:].lstrip()
 
     # No parentheses: a bare name, or "name: returnType" as the editor saves
     # a method renamed in its popup.
     if '(' not in method_str:
         name, _, declared = method_str.partition(':')
-        return visibility, name.strip(), parameters, declared.strip() or None
+        return visibility, name.strip(), [], declared.strip() or None
 
-    # Parse method by finding the first '(' and the last ')' to handle
-    # parenthesized default values like method(x: str = "a(b)")
-    first_paren = method_str.index('(')
-    last_paren = method_str.rindex(')')
-    method_name = method_str[:first_paren].strip()
-    params_str = method_str[first_paren + 1:last_paren].strip()
-    rest = method_str[last_paren + 1:].strip()
+    method_name, _, after_name = method_str.partition('(')
+    method_name = method_name.strip()
+    # The first ')' outside quotes and brackets closes the parameters.
+    params_str, *rest = split_top_level(after_name, ')', 1)
+    if not rest:
+        raise ValueError(f"The parameters of the method '{method_name}' have no closing ')': write {_NOTATION}")
+
+    parameters = []
+    for param in split_top_level(params_str, ','):
+        if param.strip():
+            parameters.append(_parse_parameter(param.strip(), method_name, user_types))
+
+    # ": type" as in UML, or "-> type" as in Python.
+    declared = re.fullmatch(r"(?:(?::|->)(?P<type>.*))?", rest[0].strip(), re.DOTALL)
+    if declared is None:
+        raise ValueError(f"Cannot read '{rest[0].strip()}' after the parameters of the method '{method_name}': "
+                         f"write {_NOTATION}")
+    return_text = (declared.group("type") or "").strip()
     return_type = None
-    if rest.startswith(':'):
-        return_type = rest[1:].strip() or None
+    if return_text and return_text.lower() not in _NO_RETURN:
+        try:
+            return_type = resolve_type_name(return_text, user_types)
+        except ValueError as e:
+            raise ValueError(f"Invalid return type '{return_text}' for the method '{method_name}': {e}") from e
+    return visibility, method_name, parameters, return_type
 
-    # Parse parameters if present
-    if params_str:
-        # Handle nested parentheses in default values
-        param_list = []
-        current_param = []
-        paren_count = 0
 
-        for char in params_str + ',':
-            if char == '(' and paren_count >= 0:
-                paren_count += 1
-                current_param.append(char)
-            elif char == ')' and paren_count > 0:
-                paren_count -= 1
-                current_param.append(char)
-            elif char == ',' and paren_count == 0:
-                param_list.append(''.join(current_param).strip())
-                current_param = []
-            else:
-                current_param.append(char)
-
-        for param in param_list:
-            if not param:
-                continue
-
-            param_dict = {'name': param, 'type': 'any'}
-            if ':' not in param and '=' not in param:
-                logger.warning("Parameter '%s' in method '%s' has no type annotation, defaulting to 'any'.", param.strip(), method_name)
-
-            # Handle parameter with default value
-            if '=' in param:
-                param_parts = param.split('=', 1)
-                param_name_type = param_parts[0].strip()
-                default_value = param_parts[1].strip().strip('"\'')
-
-                if ':' in param_name_type:
-                    param_name, param_type = [p.strip() for p in param_name_type.split(':')]
-                    param_dict.update({
-                        'name': param_name,
-                        'type': VALID_PRIMITIVE_TYPES.get(param_type.lower(), param_type),
-                        'default': default_value
-                    })
-                else:
-                    param_dict.update({
-                        'name': param_name_type,
-                        'default': default_value
-                    })
-
-            # Handle parameter with type annotation
-            elif ':' in param:
-                param_name, param_type = [p.strip() for p in param.split(':')]
-
-                # Handle the type — use O(1) lookup when available
-                is_user_type = False
-                if type_lookup is not None:
-                    is_user_type = param_type in type_lookup
-                elif domain_model:
-                    is_user_type = any(isinstance(t, (Enumeration, Class)) and t.name == param_type for t in domain_model.types)
-
-                if is_user_type:
-                    type_param = param_type
-                else:
-                    type_param = VALID_PRIMITIVE_TYPES.get(param_type.lower(), None)
-                    if type_param is None:
-                        raise ValueError(f"Invalid type '{param_type}' for the parameter '{param_name}'")
-
-                param_dict.update({
-                    'name': param_name,
-                    'type': type_param
-                })
-            else:
-                param_dict['name'] = param.strip()
-
-            parameters.append(param_dict)
-
-    # Clean up return type if present
-    type_return = None
-    if return_type:
-        return_type = return_type.strip()
-        # Keep the original return type if it's not a primitive type — use O(1) lookup when available
-        is_user_return = False
-        if type_lookup is not None:
-            is_user_return = return_type in type_lookup
-        elif domain_model:
-            is_user_return = any(isinstance(t, (Enumeration, Class)) and t.name == return_type for t in domain_model.types)
-
-        if is_user_return:
-            type_return = return_type
-        else:
-            type_return = VALID_PRIMITIVE_TYPES.get(return_type.lower(), None)
-            if type_return is None:
-                raise ValueError(f"Invalid return type '{return_type}' for the method '{method_name}'")
-
-    return visibility, method_name, parameters, type_return
+def _parse_parameter(param: str, method_name: str, user_types) -> dict:
+    """``name[: type][= default]`` as ``{"name", "type"}``, with ``"default"`` when there is one."""
+    declaration, *default = split_top_level(param, '=', 1)
+    name, colon, type_text = (part.strip() for part in declaration.partition(':'))
+    if colon:
+        try:
+            type_name = resolve_type_name(type_text, user_types)
+        except ValueError as e:
+            raise ValueError(f"Invalid type '{type_text}' for the parameter '{name}' of the method "
+                             f"'{method_name}': {e}") from e
+    else:
+        type_name = 'any'
+        if not default:
+            logger.warning("Parameter '%s' in method '%s' has no type annotation, defaulting to 'any'.",
+                           name, method_name)
+    parsed = {'name': name, 'type': type_name}
+    if default:
+        parsed['default'] = unquote(default[0])
+    return parsed

@@ -1,6 +1,7 @@
 import copy as _copy  # aliased: `from .structural import *` would re-export it
 from abc import ABC
 from collections import Counter as _Counter  # aliased: `from .structural import *` would re-export it
+from datetime import date as _date, time as _time  # aliased: `from .structural import *` would re-export it
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal as _Decimal  # aliased: `from .structural import *` would re-export it
 from enum import Enum
@@ -720,6 +721,30 @@ def _number_from_text(text: str) -> int | float | None:
         except ValueError:
             continue
     return None
+
+
+_ISO_READERS = {"date": _date.fromisoformat, "datetime": datetime.fromisoformat, "time": _time.fromisoformat}
+_BOOLEAN_TEXTS = {"true", "yes", "1", "on", "t", "y", "false", "no", "0", "off", "f", "n"}
+#: Primitive type -> what its default is written as.
+_DEFAULT_EXAMPLES = {
+    "int": "a whole number (for example 5)",
+    "float": "a number (for example 2.5)",
+    "bool": "true or false",
+    "date": "a date (for example 2026-01-31)",
+    "datetime": "a date and time (for example 2026-01-31T08:30)",
+    "time": "a time (for example 08:30)",
+}
+
+
+def _reads_as(text: str, type_name: str) -> bool:
+    """bool: True if ``text`` is a value of the primitive type ``type_name``, as the generators read it."""
+    if type_name == "bool":
+        return text.lower() in _BOOLEAN_TEXTS
+    try:
+        {"int": int, "float": float, **_ISO_READERS}[type_name](text)
+    except ValueError:
+        return False
+    return True
 
 
 def _describe_range(min_value: int | float | None, max_value: int | float | None) -> str:
@@ -2830,6 +2855,7 @@ class DomainModel(Model):
         self._validate_identifier_names(errors)
         self._validate_attribute_types(errors)
         self._validate_enumeration_defaults(errors)
+        self._validate_primitive_defaults(errors, warnings)
         self._validate_inherited_attribute_clashes(warnings, hierarchy)
         self._validate_mandatory_cycles(warnings, hierarchy)
         self._validate_duplicate_associations(warnings)
@@ -3189,6 +3215,25 @@ class DomainModel(Model):
                         f"Attribute '{attr.name}' of class '{cls.name}' has the default '{member}', which is not "
                         f"a literal of its enumeration '{attr.type.name}' ({', '.join(sorted(literals))})."
                     )
+
+    def _validate_primitive_defaults(self, errors: list[str], warnings: list[str]):
+        """Report a default given as text that is no value of its attribute's primitive type.
+
+        The generators refuse such a number or boolean (``InvalidDefaultValueError``), and write a date
+        or time that is not in ISO form as it stands, which no record can be created with.
+        """
+        for cls in sorted(self.get_classes(), key=lambda c: c.name):
+            for attr in sorted(cls.attributes, key=lambda a: a.name):
+                default, type_name = attr.default_value, attr.type.name if isinstance(attr.type, Type) else ""
+                if not isinstance(default, str) or not default or attr.multiplicity.max > 1 \
+                        or type_name not in _DEFAULT_EXAMPLES:
+                    continue
+                if not _reads_as(default.strip(), type_name):
+                    (warnings if type_name in _ISO_READERS else errors).append(ValidationIssue(
+                        f"Attribute '{attr.name}' of class '{cls.name}' has the default '{default}', which is not "
+                        f"{_DEFAULT_EXAMPLES[type_name]}.",
+                        attr, cls,
+                    ))
 
     def _validate_range_defaults(self, warnings: list[str]):
         """Warn about a numeric default that is outside the attribute's own value range.

@@ -156,7 +156,7 @@ def filter_variables(filters: list, used: Iterable[str]) -> Dict[str, str]:
     """The argument of a route for each of its ``filters`` (see ``lists`` in ``router.py.j2``), by the name the client
     uses: the filter's own name unless the route has it in ``used``. An attribute comes before the range of another."""
     taken, variables = set(used), {}
-    for name, shown, *_ in sorted(filters, key=lambda entry: entry[4] in (">=", "<=")):
+    for name, shown, *_ in sorted(filters, key=lambda entry: entry[4] in (">=", "<=", "refused")):
         if name not in taken:
             variables[shown] = name
             taken.add(name)
@@ -465,7 +465,8 @@ def generate_modular_api(
     # by any router whose class methods use them.
     bal_stdlib_template = env.get_template("bal_stdlib.py.j2")
     write("bal_stdlib.py", names.resolve(bal_stdlib_template.render(
-        link_routes=bool(assoc_classes), abstract_routes=bool(spread))))
+        link_routes=bool(assoc_classes), abstract_routes=bool(spread),
+        several=any(is_many_valued(attribute) for cls in classes for attribute in cls.attributes))))
 
     # One router module per class.
     router_template = env.get_template("router.py.j2")

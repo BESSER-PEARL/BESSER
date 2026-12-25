@@ -96,11 +96,12 @@ def _is_dated(attribute: Property) -> bool:
 
 def _filter_query(attribute: Property, cls: Class, list_search: bool) -> List[dict]:
     """The query parameters that filter the lists of ``cls`` by ``attribute``: its value, for a date also a range,
-    with ``list_search`` for a number too."""
+    with ``list_search`` for a number too. One of several values is asked for by itself, never as a range."""
     type_name = _SEARCH_TYPES.get(attribute.type.name, attribute.type.name)
     query = [{"name": attribute.name, "type": type_name, "default": None,
               "match": "contains" if type_name == "str" else "equals"}]
-    if _is_dated(attribute) or (list_search and type_name in ("int", "float")):
+    if not is_many_valued(attribute) and (
+            _is_dated(attribute) or (list_search and type_name in ("int", "float"))):
         names = {other.name for other in cls.all_attributes()}
         query += [{"name": f"{attribute.name}_{bound}", "type": type_name, "default": None, "match": bound}
                   for bound in ("from", "to") if f"{attribute.name}_{bound}" not in names]
@@ -511,7 +512,7 @@ class _ContractBuilder:
                      or isinstance(attribute.type, Enumeration))
                         and not is_secret_attribute(attribute)
                         and not is_password_field(attribute.name, attribute.type.name)
-                        and not attribute.is_derived and not is_many_valued(attribute)
+                        and not attribute.is_derived
                         and not is_shadowed_by_association_end(attribute)):
                     params.append(attribute)
         return params

@@ -259,6 +259,10 @@ inherited, else by its first own attribute.
 home page of the generated pages instead. For a home page of your own, add its path to the list in ``urls.py`` of the
 project.
 
+.. versionchanged:: 9.1.0
+   ``/`` was the welcome page of Django, and the admin did not save what a method changed. The whole of a composition may
+   be left out when the model says so; ``makemigrations`` makes its column nullable and needs no value.
+
 Attributes
 ----------
 

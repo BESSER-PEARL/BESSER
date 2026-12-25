@@ -26,8 +26,41 @@ from datetime import {{ signature_types(model) | join(", ") }}
 
 {% endif %}
 from django.db import models
-{% if constraints_map %}
+{% if constraints_map or lists %}
 from django.core.exceptions import ValidationError
+{% endif %}
+{% if lists %}
+from django.core.serializers.json import DjangoJSONEncoder
+from django.utils.deconstruct import deconstructible
+
+
+@deconstructible
+class _ListOf:
+    """Checks a JSON list: how many values it holds, and each value as ``field`` does."""
+
+    def __init__(self, field, least=0, most=None):
+        self.field, self.least, self.most = field, least, most
+
+    def __call__(self, values):
+        if not isinstance(values, list):
+            raise ValidationError("Enter a list, for example [1, 2] or [\"a\", \"b\"].")
+        if len(values) < self.least or (self.most is not None and len(values) > self.most):
+            raise ValidationError(f"Enter at least {self.least} values." if len(values) < self.least
+                                  else f"Enter at most {self.most} values.")
+        for value in values:
+            self.field.clean(value, None)
+
+
+class _ListField(models.JSONField):
+    """Several values, as a JSON list."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("encoder", DjangoJSONEncoder)
+        super().__init__(*args, **kwargs)
+
+    def save_form_data(self, instance, data):
+        super().save_form_data(instance, [] if data is None else data)  # an emptied input
+
 {% endif %}
 
 {# Enumeration definition -#}
@@ -55,10 +88,20 @@ class {{ enum.name }}(models.TextChoices):
     {%- set ext_key, ext_key_name = (external_id_keys or {}).get(class_obj.name, ([], none)) %}
     {%- set own_unique = (unique_fields or {}).get(class_obj.name, []) %}
 {% trace class_obj, "class" %}
+{% for attr in sort_by_timestamp(class_obj.attributes) if attr is many_valued and default_source(attr) %}
+def {{ list_default_name(attr) }}():
+    return {{ default_source(attr, prefix="_datetime.") }}
+
+
+{% endfor %}
 class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
     """
     Represents a {{ class_obj.name[0].lower() + class_obj.name[1:] }} in the system.
     """
+{% if needs_own_key(class_obj) %}
+    {# Without a key each, two parents of a class both give it a field called id, which Django refuses. #}
+    {{ unused_name(class_obj.name.lower() ~ "_id", class_obj.all_attributes() | map(attribute="name") | list) }} = models.BigAutoField(primary_key=True)
+{% endif %}
 {% for attr in sort_by_timestamp(class_obj.attributes) %}
 {% trace attr, "attribute" %}
     {{ attr.name }} = {{ django_fields.get_field(attr, class_obj.name ~ '.' ~ attr.name, ext_key == [attr.name] or attr.name in own_unique) }}
@@ -71,8 +114,10 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
                 {%- set ns.opposite_end = end_assoc %}
             {%- endif %}
         {%- endfor %}
+    {#- A self association lists both ends: one is the field, the other its related_name. #}
+    {%- set other_end_has_field = end.type is sameas class_obj and end.owner.ends | length == 2 and end.name > ns.opposite_end.name %}
     {# ManyToManyField in Django #}
-    {%- if class_obj.name == many_to_many.get(end.owner.name) %}
+    {%- if class_obj.name == many_to_many.get(end.owner.name) and not other_end_has_field %}
     {% trace end.owner, "many_to_many" %}
     {{ end.name.replace(' ', '_') }} = models.ManyToManyField(
         '{{ end.type.name }}', related_name='{{ ns.opposite_end.name }}'{%- if end.multiplicity.min == 0 %}, blank=True{%- endif %})
@@ -82,15 +127,15 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
     {%- if class_obj.name == fkeys.get(end.owner.name) and end.multiplicity.max <= 1 %}
     {% trace end.owner, "foreign_key" %}
     {{ end.name.replace(' ', '_') }} = models.ForeignKey(
-        '{{ end.type.name }}', related_name='{{ ns.opposite_end.name }}', on_delete=models.{% if end.is_composite %}CASCADE
+        '{{ end.type.name }}', related_name='{{ ns.opposite_end.name }}', on_delete=models.{% if end.is_composite %}CASCADE{% if end.multiplicity.min == 0 %}, blank=True, null=True{% endif %}
                 {%- elif end.multiplicity.min == 0%}SET_NULL, blank=True, null=True{% else %}PROTECT{% endif %})
     {% endtrace %}
     {% endif -%}
     {# OneToOneField in Django #}
-    {%- if class_obj.name == one_to_one.get(end.owner.name) %}
+    {%- if class_obj.name == one_to_one.get(end.owner.name) and not other_end_has_field %}
     {% trace end.owner, "one_to_one" %}
     {{ end.name.replace(' ', '_') }} = models.OneToOneField(
-        '{{ end.type.name }}', related_name='{{ ns.opposite_end.name }}', on_delete=models.{% if end.is_composite %}CASCADE
+        '{{ end.type.name }}', related_name='{{ ns.opposite_end.name }}', on_delete=models.{% if end.is_composite %}CASCADE{% if end.multiplicity.min == 0 %}, blank=True, null=True{% endif %}
                 {%- elif end.multiplicity.min == 0%}SET_NULL, blank=True, null=True{% else %}PROTECT{% endif %})
     {% endtrace %}
     {% endif -%}

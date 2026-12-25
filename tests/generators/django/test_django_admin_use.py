@@ -1,8 +1,29 @@
-"""What a person does in the admin of a generated project: correct a record, call a method of the class."""
+"""What a person does with a generated project: start it, correct a record in the admin, call a method of the class."""
 
+import pytest
+
+from besser.BUML.metamodel.gui import GUIModel, Module, Screen
 from besser.BUML.metamodel.structural import (
     Class, DomainModel, Generalization, IntegerType, Method, Parameter, Property, StringType,
 )
+from besser.generators.django import DjangoGenerator
+
+pytest.importorskip("django")
+
+_SIZES = {"description": "", "x_dpi": "", "y_dpi": "", "screen_size": "Small"}
+
+
+def _shop():
+    return DomainModel("Shop", types={Class("Item", attributes={Property("name", StringType)})})
+
+
+def test_screens_without_a_list_get_no_pages(tmp_path):
+    """The one page of the project had the name of the first screen and nothing else."""
+    home = Screen("Home", view_elements=set(), is_main_page=True, **_SIZES)
+    gui = GUIModel("app", package="", versionCode="1", versionName="1", description="", screenCompatibility=False,
+                   modules={Module("main", screens={home})})
+    DjangoGenerator(_shop(), project_name="site_", app_name="shop", output_dir=str(tmp_path), gui_model=gui).generate()
+    assert not (tmp_path / "site_" / "shop" / "templates").exists()
 
 
 def test_the_key_of_a_record_cannot_be_changed(run_site):

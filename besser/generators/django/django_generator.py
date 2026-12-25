@@ -907,6 +907,12 @@ class DjangoGenerator(GeneratorInterface):
         generated_code = template.render(app=self.app_name)
         self._write_rendered(file_path, generated_code)
 
+    def _has_pages(self) -> bool:
+        """Whether a screen of the GUI model lists records (``DataList``): the pages are made for nothing else."""
+        return self.gui_model is not None and any(
+            self.is_list(component) for module in self.gui_model.modules for screen in module.screens
+            for component in screen.view_elements)
+
     def create_file_from_template(self, template_name, output_name):
         """Create a file from a Jinja2 template."""
         template = self.env.get_template(template_name)
@@ -1122,7 +1128,7 @@ JAZZMIN_SETTINGS = {{
             self.generate_admin()
 
             # Step 6: Generate either admin panel or GUI-based components
-            if self.gui_model:
+            if self._has_pages():
                 self.generate_urls()
                 self.generate_forms(one_to_one=self.one_to_one,
                                     many_to_many=self.many_to_many,
@@ -1137,6 +1143,8 @@ JAZZMIN_SETTINGS = {{
                                               many_to_many=self.many_to_many,
                                               fkeys=self.fkeys)
                 self.generate_project_urls()
+            elif self.gui_model:
+                logger.warning("No screen of the GUI model has a DataList: the Django project gets its admin only.")
 
             logger.info("Django project generation completed successfully!")
 

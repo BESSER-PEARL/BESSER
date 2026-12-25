@@ -80,8 +80,6 @@ What it does not do
 - **Ask who is calling**, unless you turn ``accounts`` on (:ref:`backend-accounts`). Without it everyone who reaches the
   API can read and change everything. For other rules add authentication in ``extensions.py``
   (`Extending the Generated Backend`_), or ask the :doc:`Spec-Driven Agent <../spec_driven_agent/index>`.
-- **Change the tables of an existing database by itself**: see
-  `The Database After a Model Change`_.
 - **Create screens.** The :doc:`full_web_app` generator adds a frontend to this backend.
 
 The files
@@ -92,6 +90,7 @@ One module for each concern:
    + ``main_api.py``: The slim FastAPI application entry point (app setup, middleware, exception handlers, system endpoints, and one ``include_router`` per resource). It keeps its historical filename and module-level ``app`` object, so ``uvicorn main_api:app`` works unchanged. Its CORS setting allows any origin without credentials (cookies); to send cookies, list the frontend's origins in ``allow_origins`` and set ``allow_credentials=True``.
    + ``routers/<class>.py``: One router module per class in the model, containing all of that class's CRUD, relationship and method endpoints.
    + ``database.py``: The shared engine/session setup and the ``get_db`` dependency. The database defaults to ``sqlite:///./data/<model>.db`` and can be overridden with the ``DATABASE_URL`` environment variable (shared with ``sql_alchemy.py``, so the ORM and the API always point at the same database).
+   + ``database_update.py``: Changes the tables of an existing database to a changed model when the application starts, and keeps the records. See :ref:`backend-database-after-a-model-change`.
    + ``bal_stdlib.py``: The B-UML Action Language standard-library helpers plus the association-class link helpers, shared by the routers.
    + ``sql_alchemy.py``: Includes SQL Alchemy database models.
    + ``pydantic_classes.py``: Consists of Pydantic validation models.
@@ -451,31 +450,101 @@ the generated ``Dockerfile`` copies ``extensions.py`` into the image when it exi
   into code. The generated code already reads ``DATABASE_URL`` and ``PORT`` this way. With Docker, pass them at
   run time, for example ``docker run --env-file .env ...``.
 
+.. _backend-database-after-a-model-change:
+
 The Database After a Model Change
 ---------------------------------
 Without ``DATABASE_URL`` the application keeps its data in the SQLite file ``data/<model name>.db``, under the
-folder it is started from. The file keeps that name when the backend is generated again, so the data of an
-application survives a regeneration. Starting the application creates the tables that are missing and never
-alters or deletes an existing one.
-
-After the model changed, a database made from the earlier model no longer matches: a table lacks the column of
-a new attribute (every request on that class fails), or still requires the column of an attribute that was
-removed (every create fails). The application checks this at startup for every table it finds. It starts
-anyway, logs one error line, and repeats that line as the ``detail`` of the ``500`` answers to requests that
-fail in the database:
+folder it is started from. The file keeps that name when the backend is generated again. So change the model, generate
+the application over its old version (or pull it), install its packages again (``pip install -r requirements.txt``;
+``start.py`` and ``docker compose up --build`` do it) and start it: **it changes the tables of an SQLite or PostgreSQL
+database to the new model by itself, and the records stay.** When the model did not change, nothing happens.
 
 .. code-block:: text
 
-    The database ./data/Library.db was created from an earlier version of the model: table book
-    lacks column pages. Existing tables are never altered: run 'besser migrate' to keep the rows, or delete the
-    file ./data/Library.db to start with an empty database (its data is lost), or alter them to match
-    sql_alchemy.py, or set DATABASE_URL to another database, then start the app again.
+    The database ./data/Library.db was changed for this version of the app, and its records are kept: added
+    Book.pages (0 in 12 records); added Loan. As it was before: /home/ana/library/backend/data/Library.backup-1.db
 
-The line names the SQLite file, or for another database its name, never the host or the credentials of
-``DATABASE_URL``. Nothing is deleted for you. While developing, deleting the file is usually what you want; to keep the data,
-:doc:`besser migrate <../cli/migrate>` changes the tables of an SQLite file and prints the SQL for another database. Only missing and left-over required
-columns are detected: a column whose type changed is not, and neither is a renamed attribute's data (it
-shows as one column missing and, if it was required, one left over).
+``database_update.py`` does this when the application starts. It compares the database with ``sql_alchemy.py`` through
+`Alembic <https://alembic.sqlalchemy.org>`_, so it also sees a column you added there by hand.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 42 58
+
+   * - What changed in the model
+     - What happens to a database with records
+   * - A new class, or a new association between many and many
+     - Its table is added.
+   * - A new optional attribute or link
+     - It is added, and empty in the records that exist. With a default value, they get that value.
+   * - A new required attribute with a default value
+     - It is added, and the records that exist get that value.
+   * - A longer text, a new value of an enumeration, an attribute or link that is optional now
+     - The column is changed.
+   * - An attribute or link that is required now
+     - The column is changed when every record has a value. Else the application does not start.
+   * - A removed attribute, link or class
+     - **Nothing is deleted.** The database keeps the values, new records are saved without them, and the log names them
+       at each start. When the attribute comes back, so do its values. The records of a removed class still hold those
+       they refer to, which then cannot be deleted.
+   * - An attribute, or an external identifier, that is unique now
+     - The rule is added. While records share a value, it is not, and the log says so at each start.
+   * - A new required attribute without a default value, or a new required link
+     - The application does not start: nothing tells what the records should have.
+   * - A renamed attribute, link or class
+     - The application does not start: a database cannot tell a new name from a removal and an addition. The same goes
+       for an attribute that is removed while one of the same type is added.
+   * - Another type, or a shorter text that some records do not fit
+     - The application does not start.
+   * - A removed value of an enumeration, or a removed subclass, that records have
+     - The application does not start: it could not read these records.
+   * - Another identifier, parent class or target of a link
+     - The application does not start.
+
+A class without records takes any of these changes. All changes are made together or not at all, and several processes
+that start at the same time make them once.
+
+**When the application does not start**, nothing was changed, and the message says what to do:
+
+.. code-block:: text
+
+    The database ./data/Library.db was created from an earlier version of the model, and its records do not fit this
+    one. Nothing was changed, and the app did not start:
+      - Book.pages is new and required, and 12 records have no value for it: give it a default value, or make it optional.
+    Correct the model and generate the app again, or change the database: pip install "besser[migrate]", then in
+    /home/ana/library/backend run 'besser migrate .', which asks about each point and keeps a copy of the file.
+    The previous version of the app still works with this database. To start with an empty one, rename the file
+    ./data/Library.db.
+
+It stops because in these cases it would fail on your records or show them as if their values were gone, and records you
+add then would make it harder to go back. :doc:`besser migrate <../cli/migrate>` is the tool for them: it asks what was
+renamed and which value to use. With Docker Compose, the file is in a volume. Copy it out, migrate it, and copy it back,
+in the folder of ``docker-compose.yml``:
+
+.. code-block:: console
+
+    docker compose cp backend:/app/data/. backend/data
+    besser migrate backend --rename Book.title=name
+    docker compose cp backend/data/. backend:/app/data
+    docker compose up --build
+
+**Copies.** An SQLite file is copied beside itself before it is changed: ``Library.backup-1.db``, then ``-2``, and so on.
+They are never deleted, so delete those you do not need. To go back, stop the application and give the copy the name of the
+file. A PostgreSQL database is not copied: make a backup of your own before you start a new version.
+
+**Other databases** (MySQL, SQL Server, Oracle) are never altered. The application starts, logs one line that says which
+columns are missing or left over, and repeats it as the ``detail`` of the ``500`` answers to requests that fail in the
+database. ``besser migrate --dry-run`` prints the SQL for them.
+
+What to know besides:
+
+* The database user needs the right to alter tables, but only when the model changed.
+* On SQLite, a changed table is copied into a new one. Indexes, triggers and views that you added stay.
+* ``CHECK`` constraints are not compared. The backend writes none: the application checks the rules of the model itself.
+* When an attribute moves to a subclass that is new, or a link to one record becomes a link to many, the old values stay
+  in their old column and are not moved.
+* The messages name the database, never its host, user or password.
 
 Many Requests at the Same Time
 ------------------------------

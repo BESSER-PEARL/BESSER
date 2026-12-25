@@ -111,8 +111,10 @@ class RESTAPIGenerator(GeneratorInterface):
             "typing-extensions>=4.6.0",
             "sqlalchemy>=2.0.0",
             "python-multipart>=0.0.6",
-            *extra,
         ]
+        if self.backend:
+            requirements.append("alembic>=1.13.0")  # database_update.py
+        requirements.extend(extra)
 
         file_path = self.build_generation_path(file_name="requirements.txt")
         with open(file_path, "w") as f:

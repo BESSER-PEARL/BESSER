@@ -634,7 +634,9 @@ def _model_sync_changes(recipe: dict) -> list[str]:
                for enumeration, names in literals.items()]
             + [f"association {name} added from the request" for name in added("added_associations")]
             + ["{} made {} from the request".format(*name.rsplit(": ", 1))
-               for name in added("changed_optionality") if ": " in name])
+               for name in added("changed_optionality") if ": " in name]
+            + [f"{name} is required: the app does not start on saved records without a value for it, until it has a "
+               "default value or is optional" for name in added("without_value")])
 
 
 # Items listed per verification state; the counts give the totals.

@@ -342,6 +342,10 @@ if hasattr(extensions, "setup"):
 configure_mappers()
 {% endif %}
 
+# What the database holds from an earlier version of the model, and the app does not show.
+for _sentence in database_module.left_over(database_module.Base.metadata):
+    logger.info(_sentence)
+
 ############################################
 # Maintaining the server
 ############################################

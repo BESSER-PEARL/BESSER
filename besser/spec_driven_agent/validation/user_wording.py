@@ -20,6 +20,8 @@ from besser.spec_driven_agent.validation.issues import (
     JUDGMENT_DEFERRED,
     MODEL_CONTRACT_UNCONFIRMED,
     OPEN_SINCE_PREVIOUS,
+    RECORDS_DO_NOT_FIT,
+    RECORDS_NEED_THE_USER,
     SEED_REGRESSION,
     _TRUNCATION_NOTE_RE,
     _classify_issue,
@@ -320,6 +322,8 @@ def user_finding(message: str) -> Finding:
         return Finding(f"Open since the previous version: {user_sentence(text[len(OPEN_SINCE_PREVIOUS):])}")
     if replayed := _SEED_WORKFLOW.match(text):
         return Finding(f"The test workflow '{replayed.group('id')}' passed on the previous version and fails now.")
+    if text.startswith(SEED_REGRESSION + RECORDS_DO_NOT_FIT):
+        return Finding(f"{RECORDS_DO_NOT_FIT[0].upper()}{RECORDS_DO_NOT_FIT[1:]}.")
     lower = text.lower()
     if lower.startswith(("create unverified:", "create contract:")):
         return _create(text)
@@ -414,6 +418,10 @@ def user_finding(message: str) -> Finding:
     if lower.startswith("model contract:"):
         return Finding("The class diagram has a problem the generated code cannot resolve: "
                        + _cut(text[len("model contract:"):], _MAX_REQUIREMENT))
+    if text.startswith(RECORDS_NEED_THE_USER):
+        # Written for the user already.
+        said = text[len(RECORDS_NEED_THE_USER):]
+        return Finding(_cut(said[0].upper() + said[1:], _MAX_REQUIREMENT))
     if undelivered := _NOT_DELIVERED.match(text):
         return Finding(f"{undelivered.group('path')} is not in the download: {undelivered.group('detail')}.")
     if lower.startswith("agent left out:"):

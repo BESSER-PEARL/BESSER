@@ -1,4 +1,4 @@
-"""Renders the modular FastAPI layer (``main_api.py`` + ``database.py`` +
+"""Renders the modular FastAPI layer (``main_api.py`` + ``database.py`` + ``database_update.py`` +
 ``bal_stdlib.py`` + one ``routers/<class>.py`` per resource) for the
 :class:`~besser.generators.backend.backend_generator.BackendGenerator`.
 
@@ -338,7 +338,7 @@ def generate_modular_api(
     list_search: bool = False,
     accounts: bool = False,
 ) -> None:
-    """Render ``main_api.py``, ``database.py``, ``bal_stdlib.py`` and one
+    """Render ``main_api.py``, ``database.py``, ``database_update.py``, ``bal_stdlib.py`` and one
     ``routers/<class>.py`` per class into ``output_dir``; with ``accounts``, also ``accounts.py``
     (sign-in, sessions and the two roles), which ``main_api.py`` then requires on every route.
 
@@ -456,6 +456,8 @@ def generate_modular_api(
     ]
     write("database.py", database_template.render(
         name=model.name, invariants=invariants, more_ocl_helpers=needs_more_helpers(invariants)))
+    # database_update.py: brings a database of an earlier model to this one when the app starts.
+    write("database_update.py", _make_env().get_template("database_update.py.j2").render())
 
     if accounts:
         # The same file for every model: it has its own tables and reads no class.

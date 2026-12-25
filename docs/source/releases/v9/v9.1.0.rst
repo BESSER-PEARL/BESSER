@@ -39,8 +39,8 @@ An app you generated keeps its code until you generate it again. Only the first 
 **An application you generate again**
 
 #. Generated web apps need **Node.js 22**, and ``npm run dev`` listens on the network. See :ref:`v910-web-apps`.
-#. FastAPI backend: follow :ref:`the steps for models with inheritance <v910-upgrade-inheritance>`. New foreign key
-   indexes are not added to a database that exists. See :ref:`v910-backend`.
+#. FastAPI backend: follow :ref:`the steps for models with inheritance <v910-upgrade-inheritance>`. Install the packages of
+   ``requirements.txt`` again: the backend now changes the tables of its database itself. See :ref:`v910-backend`.
 #. Screens designed in the page editor look different once generated. See :ref:`v910-gui`.
 #. A Django project in a container needs two passwords set before it starts, and one ``--build``. See
    :ref:`v910-django`.
@@ -310,6 +310,9 @@ Spec-Driven Agent
   :ref:`web-editor-github-coming-back`.
 * **The agent tries the forms of the app it built.** It opens the screens, fills in each form that creates a record and
   tells you when a record cannot be saved or does not appear in its list. These are warnings: they never fail a run.
+* **An edit keeps the records of your app.** What a request adds to a class that exists ("add a due date") is optional,
+  unless you say that every record must have it. The run then starts the edited app on records of the version before,
+  and reports it when that fails. On your own server, install the backend's ``requirements.txt`` again for this check.
 * When the provider starts to refuse your API key in the middle of a run, you get the files written so far.
 
 Maximum length on str attributes
@@ -410,12 +413,9 @@ Backends of models with inheritance
 
    * Only a class with its own identifier below a class with a table changes its
      database: the primary key ``(id, <identifier>)`` becomes ``id``, and
-     ``<identifier>`` gets a unique constraint. ``create_all`` does not change a
-     table that exists, so recreate it or migrate it. On PostgreSQL:
-     ``ALTER TABLE employee DROP CONSTRAINT employee_pkey, ADD PRIMARY KEY (id),
-     ADD UNIQUE (badge);`` SQLite cannot change a primary key: create the table
-     anew and copy its rows. Until then the app works as before, and linking a
-     record to that class still answers HTTP 500.
+     ``<identifier>`` gets a unique constraint. The app changes an SQLite or
+     PostgreSQL database itself when it starts, see
+     :ref:`backend-database-after-a-model-change`.
    * A client that opens records of an abstract class by id should send the
      ``type`` it got with the record. Without it, an id that one subclass alone
      has works as before.
@@ -564,6 +564,12 @@ A required link to an object with the key 0 is accepted; it was refused as missi
 ``from`` and a class that is an item and contains items gave one that did not start. The routes, the JSON and the database keep the
 names of the model.
 
+**The records stay when the model changes.** Generate the backend or the web app over its old version and start it: an SQLite
+or PostgreSQL database gets the new classes, attributes and links, after a copy of the SQLite file. Nothing is deleted. When
+the records do not fit the model, for example because a new required attribute has no default value, the application does
+not start, changes nothing and says what to do. Before, requests on a changed class answered 500. See
+:ref:`backend-database-after-a-model-change`.
+
 **Lists can be filtered and sorted.** ``GET /member/paginated/?sort=-since&status=ACTIVE&limit=25`` answers the 25 newest
 active members. ``/paginated/`` takes the filters of ``/search/``, and both filter by enumerations and dates too, a date
 also as a range (``since_from``, ``since_to``). Without ``sort`` the order is that of the primary key. The React client's
@@ -588,9 +594,7 @@ infinite, a page of more than 1000 records, and more than 1000 items in one bulk
      ``sort`` or an enumeration to a list was ignored before, and is obeyed now.
    * In a chart, write a filter on an enumeration as in the model: ``ACTIVE``, not ``active``.
    * The backend needs FastAPI 0.110 or newer.
-   * Foreign key columns have an index in a new database. ``create_all`` adds none to a table that exists. Without them the
-     app works as before; to add one, on PostgreSQL or SQLite:
-     ``CREATE INDEX ix_book_author_id ON book (author_id);``
+   * Foreign key columns have an index. The backend adds them to an existing SQLite or PostgreSQL database when it starts.
    * An abstract class without associations that has a text attribute named ``id``: the ``id`` column of its subclasses is
      a text now, as the API expects. It was a number, so recreate or migrate these tables.
 

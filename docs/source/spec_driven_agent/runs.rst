@@ -1178,6 +1178,26 @@ workflows a run keeps. One the repair
 does not remove ends the run ``completed_with_blockers``. When Phase 3 did not
 check the delivered tree (it was skipped), the workflows are run on it after
 Phase 3, with the same result.
+
+**The records that exist.** An attribute or link that an edit request adds to a
+class of the model is optional, unless the user says that every record must have
+it: the records of the user have no value for it, and an app that requires one
+does not start on their database
+(:ref:`backend-database-after-a-model-change`). When the user does say so, the
+run lists it, for example ``Loan.dueDate is required: the app does not start on
+saved records without a value for it, until it has a default value or is
+optional``, and the agent says it in its last message.
+When the run changed the database models, its checks also start the edited app on
+a database that one of the workflows above filled with the previous version, and
+list the records it created. An app that does not start there, or answers with a
+server error, is a blocker: ``regression: the app does not work with the records
+that its previous version saved: ...``. A decision the app leaves to the user,
+such as a new name for an attribute, is a warning (``saved records: ...``), and
+so is an app that an earlier version of BESSER generated and that does not change
+its database. This needs a workflow that passed on the
+previous version and creates a record; it is left out for what the user wants in
+every record, and in a resumed run.
+
 One that passes on the delivered tree and created a record it read back settles a
 create the startup check could not try on that route, as a workflow of the run does.
 One whose first failing request is about what this run's request removed or

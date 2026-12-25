@@ -178,10 +178,10 @@ class BackendGenerator(GeneratorInterface):
 
         # requirements.txt is shared boilerplate with the standalone REST API
         # generator; reuse it instead of duplicating the dependency list here.
-        RESTAPIGenerator(model=self.model, output_dir=backend_folder_path).generate_requirements(
+        RESTAPIGenerator(model=self.model, backend=True, output_dir=backend_folder_path).generate_requirements(
             extra=ACCOUNTS_REQUIREMENTS if self.accounts else ())
 
-        # main_api.py (slim app + router includes) + database.py + bal_stdlib.py
+        # main_api.py (slim app + router includes) + database.py + database_update.py + bal_stdlib.py
         # + routers/<class>.py, one router per resource.
         generate_modular_api(
             model=model,
@@ -304,7 +304,7 @@ class BackendGenerator(GeneratorInterface):
         WORKDIR /app
 
         COPY main_api.py extensions.py* /app/
-        {accounts_copy}COPY database.py /app
+        {accounts_copy}COPY database.py database_update.py /app/
         COPY bal_stdlib.py /app
         COPY pydantic_classes.py /app
         COPY sql_alchemy.py /app
@@ -315,6 +315,7 @@ class BackendGenerator(GeneratorInterface):
         RUN pip install pydantic==2.6.3
         RUN pip install uvicorn==0.28.0
         RUN pip install SQLAlchemy==2.0.29
+        RUN pip install alembic==1.13.1
         RUN pip install httpx==0.27.0
         {accounts_install}{nn_lines}
 

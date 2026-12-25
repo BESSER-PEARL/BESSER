@@ -115,6 +115,10 @@ OPEN_SINCE_PREVIOUS = "open since the previous version: "
 # A modify run's replay of a workflow that passed on the previous version and fails now, where
 # this run's request did not remove what it tests (``modify_run.py``): a blocker, repaired in Phase 3.
 SEED_REGRESSION = "regression: "
+RECORDS_DO_NOT_FIT = "the app does not work with the records that its previous version saved"
+# What only the user can solve: a decision the edited app asks before it starts on them (a rename, another type),
+# or an app of an earlier BESSER, which does not change its database. A warning.
+RECORDS_NEED_THE_USER = "saved records: "
 
 # A built file the app's code opens that the delivery does not hold
 # (``state/built_results.py``). A warning the report lists as open, never a blocker.
@@ -539,6 +543,7 @@ _TRUNCATION_NOTE_RE = _re.compile(
 _WARNING_PREFIXES = (
     "acceptance:", "authorization coverage:", "authorization:", "data contract (advisory):",
     "endpoint coherence:", "entity coverage:", "frontend dependency:", NOT_DELIVERED.strip(), "open account writes:",
+    RECORDS_NEED_THE_USER.strip(),
     "possibly missing module:", "reported-failure:", "requirement not provable:",
     "requirement out of scope:", "screen warning:", "screens:", "tsc-advisory [", "validation:",
     # planning/requirements_ledger.py: a verdict a message retired, or the previous run left open.

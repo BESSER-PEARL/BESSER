@@ -20,7 +20,7 @@ def test_backend_mode_generates_only_the_api_layer(library_book_author_model, tm
         model=library_book_author_model, backend=True, output_dir=output_dir
     ).generate()
 
-    for expected in ("main_api.py", "database.py", "bal_stdlib.py", "requirements.txt"):
+    for expected in ("main_api.py", "database.py", "database_update.py", "bal_stdlib.py", "requirements.txt"):
         assert os.path.isfile(os.path.join(output_dir, expected)), f"Missing {expected}"
     for class_name in ("library", "book", "author"):
         assert os.path.isfile(os.path.join(output_dir, "routers", f"{class_name}.py"))

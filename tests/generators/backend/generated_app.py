@@ -7,13 +7,13 @@ import sys
 import warnings
 
 #: Modules a generated backend is made of; each app needs its own, so they leave ``sys.modules`` with it.
-_APP_MODULES = ("main_api", "database", "bal_stdlib", "pydantic_classes", "sql_alchemy", "extensions", "samples",
-                "routers", "nn_runtime", "accounts")
+_APP_MODULES = ("main_api", "database", "database_update", "bal_stdlib", "pydantic_classes", "sql_alchemy", "extensions",
+                "samples", "routers", "nn_runtime", "accounts")
 _VALUES = {"str": "a", "int": 1, "float": 1.5, "bool": True, "date": "2024-01-02", "datetime": "2024-01-02T03:04:05",
            "time": "10:00:00", "timedelta": 60, "any": "a"}
 
 
-def _forget_app_modules():
+def forget_app_modules():
     for name in [name for name in sys.modules if name.partition(".")[0] in _APP_MODULES]:
         del sys.modules[name]
 
@@ -28,7 +28,7 @@ def booted(folder):
     os.environ["DATABASE_URL"] = "sqlite:///" + os.path.join(folder, "boot_gate.db")
     os.chdir(folder)
     sys.path[:0] = [folder, os.path.join(folder, "tests")]
-    _forget_app_modules()
+    forget_app_modules()
     disabled = logging.root.manager.disable
     logging.disable(logging.CRITICAL)
     engines = []
@@ -44,7 +44,7 @@ def booted(folder):
         for engine in engines:
             engine.dispose()
         logging.disable(disabled)
-        _forget_app_modules()
+        forget_app_modules()
         sys.path[:] = path
         os.chdir(cwd)
         if database_url is None:

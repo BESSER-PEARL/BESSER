@@ -84,7 +84,7 @@ Use the Backend Generator to create the backend code for the ``library_model``.
     backend.generate()
 
 This will generate the backend code in the ``output_backend`` directory, including the ``main_api.py`` entry point with its ``routers/`` package,
-``database.py``, ``bal_stdlib.py``, ``sql_alchemy.py`` and ``pydantic_classes.py`` files and
+``database.py``, ``database_update.py``, ``bal_stdlib.py``, ``sql_alchemy.py`` and ``pydantic_classes.py`` files and
 the Dockerfile for building and uploading the Docker image.
 
 

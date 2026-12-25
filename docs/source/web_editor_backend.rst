@@ -965,6 +965,8 @@ Validation
 ^^^^^^^^^^
 
 - ``POST /validate-diagram`` -- Unified diagram validation (metamodel + OCL constraints).
+  A class diagram that cannot be converted answers with every problem at once, each with the ids
+  of its elements.
   OCL invariants are evaluated against an object or user diagram only when
   ``BESSER_ENABLE_OCL_EVALUATION`` is on; otherwise they are checked for syntax only.
   A value outside its attribute's value range is listed in ``invalid_constraints`` with

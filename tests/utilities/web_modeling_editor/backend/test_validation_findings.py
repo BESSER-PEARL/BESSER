@@ -234,3 +234,51 @@ def test_the_openapi_schema_declares_the_finding_shape():
     assert set(finding["required"]) == {"message", "severity", "elementIds"}
     assert schemas["ValidationResponse"]["properties"]["findings"]["items"] == {
         "$ref": "#/components/schemas/ValidationFinding"}
+
+
+# ---------------------------------------------------------------------------
+# Every problem of a class diagram in one answer
+# ---------------------------------------------------------------------------
+
+def _line(edge_id, source, target, kind="ClassBidirectional", **data):
+    return {"id": edge_id, "type": kind, "source": source, "target": target,
+            "data": {"sourceMultiplicity": "1", "targetMultiplicity": "0..*", **data}}
+
+
+def _errors(body):
+    return {tuple(f["elementIds"]): f["message"] for f in body["findings"] if f["severity"] == "error"}
+
+
+def test_all_problems_of_a_first_drawing_come_together_each_at_its_element(validate):
+    body = validate(_class_diagram(
+        _class("c1", "Member", [("a1", "email", "text"), ("a2", "level", "Levl"), ("a3", "name", "str")]),
+        _class("c2", "Team", [("a4", "name", "str"), ("a5", "name", "str")]),
+        _class("e1", "Level", [("l1", "18plus", ""), ("l2", "adult", ""), ("l3", "adult", "")], "enumeration"),
+        edges=[_line("r1", "c1", "c2", name="plays in"), _line("r2", "c2", "c1", sourceMultiplicity="many")],
+    ))
+    errors = _errors(body)
+    assert set(errors) == {("a1", "c1"), ("a2", "c1"), ("a5", "c2"), ("l1", "e1"), ("l3", "e1"), ("r1",), ("r2",)}
+    assert errors["a1", "c1"].startswith("Unknown type 'text' of attribute 'Member.email'")
+    assert "did you mean 'Level'?" in errors["a2", "c1"]
+    assert errors["r1",].startswith("Relationship between 'Member' and 'Team': 'plays in' is invalid.")
+    assert errors["r2",].startswith("Relationship between 'Team' and 'Member': ")
+    _assert_mirrors_lists(body)
+
+
+def test_what_refers_to_a_refused_class_is_no_second_problem(validate):
+    body = validate(_class_diagram(
+        _class("c1", "Mem ber", [("a1", "since", "dat")]),
+        _class("c2", "Team", [("a2", "captain", "Mem ber"), ("a3", "level", "Lev el")]),
+        _class("e1", "Lev el", [("l1", "low", "")], "enumeration"),
+        edges=[_line("r1", "c1", "c2"), _line("r2", "c1", "c2", "ClassInheritance")],
+    ))
+    assert set(_errors(body)) == {("c1",), ("a1", "c1"), ("e1",)}
+
+
+def test_generation_answers_with_the_same_list(client):
+    diagram = _class_diagram(_class("c1", "Member", [("a1", "email", "text"), ("a2", "photo", "image")]))
+    response = client.post("/besser_api/generate-output", json={**diagram, "generator": "python"})
+    assert response.status_code == 400
+    lines = response.json()["detail"].splitlines()
+    assert [line.split(":")[0] for line in lines] == [
+        "Unknown type 'text' of attribute 'Member.email'", "Unknown type 'image' of attribute 'Member.photo'"]

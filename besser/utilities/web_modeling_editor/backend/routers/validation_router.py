@@ -32,7 +32,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters import (
     process_component_diagram,
     process_deployment_diagram,
 )
-from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import is_valid_element_id
+from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import error_issues, is_valid_element_id
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     BPMN_DIAGRAM_TYPES,
     DEPLOYMENT_DIAGRAM_TYPE,
@@ -130,11 +130,6 @@ def _findings(result: dict, diagram_ids: set[str]) -> list[dict]:
             element_ids = [i for i in getattr(message, "element_ids", ()) if i in diagram_ids]
             findings.append({"message": str(message), "severity": severity, "elementIds": element_ids})
     return findings
-
-
-def _about(error: Exception) -> list[ValidationIssue]:
-    """The lines of a conversion error, each pointing at the elements the error is about."""
-    return [ValidationIssue(line, *getattr(error, "element_ids", ())) for line in str(error).splitlines()]
 
 
 @router.post("/validate-diagram", response_model=ValidationResponse)
@@ -337,11 +332,11 @@ async def _validation_result(input_data: DiagramInput, kg_slots, settings) -> di
         # Structured conversion errors (e.g. malformed multiplicity strings).
         # These are expected user-input problems, not server bugs.
         logger.warning("Conversion error during validation: %s", e)
-        validation_errors.extend(_about(e))
+        validation_errors.extend(error_issues(e))
     except ValueError as e:
         # Construction validation errors (from BUML creation setters)
         logger.warning("Construction validation error: %s", e)
-        validation_errors.extend(_about(e))
+        validation_errors.extend(error_issues(e))
     except Exception:
         # A bug, not a problem with the diagram: the message describes our
         # internals and helps nobody drawing a diagram. Traceback to the log, one

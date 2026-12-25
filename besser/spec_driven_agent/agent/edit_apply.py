@@ -854,7 +854,8 @@ _BARE_ELLIPSIS_RE = re.compile(r"^[ 	]*\.\.\.[ 	]*$", re.MULTILINE)
 
 
 # What an edit refused for an elision may do when the dots are meant.
-LITERAL_DOTS_HINT = "If the text really ends in dots, write the character '\u2026' instead of '...'."
+LITERAL_DOTS_HINT = ("If the dots belong to a text people read, write the character '\u2026' instead of '...'; "
+                     "never in code.")
 
 _PROSE_FILES = (".md", ".markdown", ".rst", ".txt")
 _COMMENT_LINE_RE = re.compile(r"^\s*(?:# |//|/\*)")
@@ -866,8 +867,27 @@ def _abbreviates(line: str) -> bool:
     return bool(_GLUED_ELLIPSIS_RE.search(line) or _BARE_ELLIPSIS_RE.match(line)) or _omits(line)
 
 
+# Dots and an omission phrase with nothing but words between them, not `Field(..., description="remaining")`.
+_WORDS = r"[\w\s'\u2019()/-]{0,80}"
+_PHRASE = "|".join(map(re.escape, _OMISSION_PHRASES))
+_DOTS_AND_PHRASE_RE = re.compile(rf"\.\.\.{_WORDS}(?:{_PHRASE})|(?:{_PHRASE}){_WORDS}\.\.\.", re.IGNORECASE)
+# The dots of a JS spread or rest of ONE expression: `...remaining,`, `...remaining.map(`, `...(remaining ?? [])`.
+# `...rest of the fields` and `...existing code` go on with another word.
+_SPREAD_RE = re.compile(r"\.\.\.(?=\(*(?:(?:new|await)\s+)?[\w$]+(?:\.[\w$]+)*"
+                        r"(?:\(|\s+as\s+(?:const\b|[A-Z])|\s*(?:(?!\.\.)[^\w\s(]|$)))")
+_COMMENT_START_RE = re.compile(r"(?:^|[\s{])(?://|#|/\*|<!--)")
+
+
 def _omits(line: str) -> bool:
-    return "..." in line and any(phrase in line.lower() for phrase in _OMISSION_PHRASES)
+    """Whether ``line`` says it leaves code out: "// ... rest of the code", "{ ...existing code }"."""
+    if "..." not in line:
+        return False
+    start = _COMMENT_START_RE.search(line)
+    code, comment = (line[:start.start()], line[start.start():]) if start else (line, "")
+    if any(phrase in comment.lower() for phrase in _OMISSION_PHRASES) and (
+            "..." in comment or _GLUED_ELLIPSIS_RE.search(code) or _BARE_ELLIPSIS_RE.match(code)):
+        return True
+    return bool(_DOTS_AND_PHRASE_RE.search(_SPREAD_RE.sub("", code)))
 
 
 def _is_prose(lines: list[str], index: int, path: str) -> bool:

@@ -129,7 +129,7 @@ def _run(text):
     pytest.importorskip("qiskit_aer")
     namespace = {"__name__": "__main__"}
     exec(compile(text, "qiskit_circuit.py", "exec"), namespace)
-    return namespace["qc"], namespace.get("counts")
+    return namespace["qc"], namespace["counts"]
 
 
 def test_every_operation_class_is_tried():
@@ -326,10 +326,12 @@ def test_an_unused_classical_register_is_no_group_in_the_counts(backend_type, cr
     {}, {"backend_type": "fake_backend"}, {"backend_type": "ibm_quantum"}, {"provider": "quobly"}], ids=str)
 def test_a_circuit_without_qubits_ends_with_a_sentence(options, cregs, tmp_path, capsys):
     """It ended in the traceback "No counts for experiment"."""
+    pytest.importorskip("qiskit_aer")
     text = _script(_circuit(ScalarGate("i"), qregs=[], cregs=cregs), tmp_path, **options)
     # The packages of the other backends are only imported
-    _, counts = _run("\n".join(line for line in text.split("\n") if not line.startswith(("from quobly", "from qiskit_ibm"))))
-    assert counts is None
+    namespace = {}
+    exec("\n".join(line for line in text.split("\n") if not line.startswith(("from quobly", "from qiskit_ibm"))), namespace)
+    assert "counts" not in namespace
     assert capsys.readouterr().out.endswith("The circuit has no gate on a qubit, so there is nothing to run.\n")
 
 

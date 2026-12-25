@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
@@ -27,6 +28,11 @@ _DIALECTS = {"postgres": "PostgreSQL", "mysql": "MySQL", "tsql": "SQL Server", "
 _COMPARED_STATEMENTS = 60
 #: How many words are taken off the end of a part that cannot be read, to read what is before them.
 _MAX_TRIES = 40
+#: The comment that starts a direction of a migration file of goose (``-- +goose Down``) or dbmate
+#: (``-- migrate:down``).
+_DIRECTION = re.compile(r"\s*--\s*(?:\+goose\s+|migrate:)(up|down)\b", re.IGNORECASE)
+#: A call of SQL Server's procedure that renames. The text is matched: after EXEC some dialects keep it as one word.
+_SP_RENAME = re.compile(r"(?:exec(?:ute)?\s+)?(?:\[?\w*\]?\.)*\[?sp_rename\b", re.IGNORECASE)
 _BRACKETS = {TokenType.R_PAREN: 1, TokenType.L_PAREN: -1}
 #: Far more tables than a diagram can show.
 MAX_TABLES = 500
@@ -132,6 +138,11 @@ def read_script(text: str) -> Script:
             script.left_out.add(_ROUTINES, f"line {line}")
         for statement in statements:
             _Reader(script, statement).read()
+    if not script.tables and script.dropped:  # the way back of a migration, with nothing that marks it
+        latest = {(key_of(table.schema), key_of(table.name)): table for table in script.dropped}
+        script.tables = list(latest.values())
+        for table in script.tables:
+            script.left_out.add("The script drops every table it creates, so they were kept", table.name)
     for table in script.dropped:
         if script.find(exp.table_(table.name, db=table.schema or None)) is None:
             script.left_out.add("Tables the script drops again were left out", table.name)
@@ -146,18 +157,23 @@ def _without_client_commands(text: str) -> tuple[str, list[int]]:
     """The script without the lines that are for the program that runs it, not for the database, and the lines where
     a group of triggers and procedures was taken out.
 
-    Line numbers stay. These are the commands of psql (``\\connect``, and the rows after ``COPY ... FROM stdin;``),
+    Line numbers stay. The part of a migration file that undoes it (``-- +goose Down``, ``-- migrate:down``) is not
+    read. The other lines taken out are the commands of psql (``\\connect``, and the rows after ``COPY ... FROM stdin;``),
     ``GO`` of SQL Server's tools, and the statements between ``DELIMITER //`` and ``DELIMITER ;`` of MySQL's, which
     are the bodies of triggers and procedures.
     """
     lines: list[str] = []
     routines: list[int] = []
-    in_rows = in_routines = is_named = False
+    in_rows = in_routines = is_named = undoes = False
     for number, line in enumerate(text.removeprefix("\ufeff").splitlines(), start=1):
         words = line.split()
         first = words[0].upper() if words else ""
         if in_rows:
             in_rows = line.strip() != "\\."
+            line = ""
+        elif direction := _DIRECTION.match(line):
+            undoes = direction[1].lower() == "down"
+        elif undoes:
             line = ""
         elif first == "DELIMITER":
             in_routines, is_named = words[1:] != [";"], False
@@ -243,7 +259,7 @@ def _statements(text: str, dialect: str) -> Iterator[_Statement]:
 
     def statement(end: int) -> Iterator[_Statement]:
         if end > start and (tokens[start].text.upper() in ("CREATE", "ALTER", "COMMENT", "DROP", "RENAME")
-                            or any(token.text.lower() == "sp_rename" for token in tokens[start:min(start + 4, end)])):
+                            or _SP_RENAME.match(text, tokens[start].start)):
             yield _Statement(text[tokens[start].start:tokens[end - 1].end + 1], tokens[start:end], dialect)
 
     for index, token in enumerate(tokens):
@@ -254,8 +270,11 @@ def _statements(text: str, dialect: str) -> Iterator[_Statement]:
         elif token.token_type == TokenType.SEMICOLON:
             yield from statement(index)
             start, depth = index + 1, 0
-        elif (depth == 0 and index > start and token.text.upper() in ("CREATE", "ALTER", "DROP")
-              and index + 1 < len(tokens) and tokens[index + 1].text.upper() == "TABLE"):
+        elif depth == 0 and index > start and (
+                token.text.upper() in ("CREATE", "ALTER", "DROP")
+                and index + 1 < len(tokens) and tokens[index + 1].text.upper() == "TABLE"
+                or token.text.upper() in ("EXEC", "EXECUTE")
+                and _SP_RENAME.match(text, token.start)):
             yield from statement(index)
             start = index
     yield from statement(len(tokens))
@@ -318,9 +337,12 @@ class _Reader:
         self.left_out = script.left_out
 
     def read(self) -> None:
+        if self.statement.words(1)[0] not in ("CREATE", "ALTER", "COMMENT", "DROP"):
+            self._unread(self.statement.text, self.statement.line)  # RENAME and sp_rename, which are not applied
+            return
         tree = self.statement.parse()
         if tree is None:
-            if self.statement.words(2) == ["DROP", "TABLE"] or self.statement.words(1)[0] in ("RENAME", "EXEC", "EXECUTE"):
+            if self.statement.words(2) == ["DROP", "TABLE"]:
                 self._unread(self.statement.text, self.statement.line)
             elif not self.statement.is_about_a_table:
                 self._name_other_statement()

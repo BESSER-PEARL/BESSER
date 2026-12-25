@@ -165,6 +165,12 @@ print(json.dumps([answers, Order.objects.count(), Loud.objects.get().name]))
 """) == [[302, 302, 302], 0, "B"]
 
 
+def test_a_text_method_without_code_is_still_written(run_site):
+    """Django has a ``__str__`` too, but BESSER knows what to write there."""
+    empty = Class("Empty", methods={Method("__str__", type=StringType)})
+    assert run_site(_model(empty), "print(json.dumps(str(Empty.objects.create())))") == "Empty(pk=1)"
+
+
 def test_attributes_and_ends_that_django_refuses(run_site):
     """The project did not start, or refused every record. The column keeps the name of the model."""
     names = ["check", "clean", "save", "pk", "objects", "x_", "a__b"]

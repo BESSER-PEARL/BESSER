@@ -191,8 +191,9 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
 
     {% endif %}
 
-    {#- Generate methods with code. A method without any that Django has as well, such as save(), is Django's. #}
-    {%- for method in sort_by_timestamp(class_obj.methods) if method.code or not is_model_member(method.name) %}
+    {#- Generate methods with code. One without code or inferred body that Django has too, such as save(), is Django's. #}
+    {%- for method in sort_by_timestamp(class_obj.methods) if method.code or not is_model_member(method.name)
+            or not method_body.infer_body(class_obj, method).startswith("raise ") %}
     {%- if method.code %}
     {#- If method has code, use it directly (it should contain the full function definition) #}
 {% trace method, "method" %}

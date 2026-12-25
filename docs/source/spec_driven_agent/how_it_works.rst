@@ -136,7 +136,9 @@ The three phases
    build that part in the named stack, to delete the old part once the new one
    works, and to leave every other part as it is. A run with no scaffold gets
    the same single call with its own instructions: the target, the stack the
-   user named, the model and the requirements, planned in build order. When
+   user named, the model and the requirements, planned as a few steps in build
+   order (six at most are asked for). Each step names the requirements it delivers,
+   and it counts as confirmed when the judge finds all of them in the source. When
    that call gives no usable list, the checklist is one general item that asks
    for the whole project. Only the
    planner's own empty list skips Phase 2: a list emptied by dropped tasks

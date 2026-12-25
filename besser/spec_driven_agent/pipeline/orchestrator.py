@@ -4994,8 +4994,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """A finding per checklist item no check closed."""
         conversion_requirements = [item for item in self._requirements_for_validation()
                                    if item.get("conversion_issue_id")]
-        verified_conversion_texts = set()
-        if self.enable_requirements_ledger and conversion_requirements:
+        verified_conversion_texts, verified_ids = set(), set()
+        steps = [task for task in self.executor.open_tasks() + self.executor.blocked_tasks()
+                 + self.executor.unverified_tasks() if task.get("requirements")]
+        if self.enable_requirements_ledger and (conversion_requirements or steps):
             # Phase 3 may implement a rule without closing its Phase 2 task.
             # Only the current source+requirements judgment can discharge it;
             # a stale verdict or a task_list claim cannot.
@@ -5007,6 +5009,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             ) if item["status"] == "implemented"}
             verified_conversion_texts = {item["text"] for item in conversion_requirements
                                          if item["id"] in verified_ids}
+        # A planned step is confirmed when the judge finds every requirement it delivers in the source.
+        for task in steps:
+            shown = verified_ids.issuperset(task["requirements"])
+            if shown or task["done"]:
+                task.update(done=True, blocked=False, verification="evidence_checked" if shown else "unverified")
+            if shown:
+                task.pop("blocked_reason", None)
         # A Phase 3 edit can satisfy a formerly open or blocked item: settle
         # every item from the current tree first, never from a claim. An item
         # with a check is judged on the tree the run ends with, not where it closed.

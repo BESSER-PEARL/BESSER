@@ -189,7 +189,7 @@ For each OCL constraint, the generator produces a Pydantic ``field_validator``:
         
         @field_validator('age')
         @classmethod
-        def validate_age_1(cls, v):
+        def validate_Player_age_1(cls, v):
             """OCL Constraint: min_age"""
             if v is not None:
                 if not (v > 10):
@@ -198,6 +198,14 @@ For each OCL constraint, the generator produces a Pydantic ``field_validator``:
 
 These validators automatically enforce constraints when creating or updating entities via the REST API, 
 and the error messages are displayed in the frontend web application.
+
+.. _pydantic-rule-messages:
+
+The message of a rule is its **description**, when the rule has one of its own: write it for the people who use
+the application. A description that several rules of a class share is not used. Without one, a comparison is said
+as such (*age must be > 10*), any other rule by the name you gave it, and a rule without a name by the attributes
+it reads (*ends and starts do not go together*). Django and the check a backend makes at each commit use the
+description as well.
 
 The value range of an ``int`` or ``float`` attribute (``min_value`` / ``max_value``, see
 :ref:`buml-property-value-range`) is enforced the same way, as if the model had the invariant

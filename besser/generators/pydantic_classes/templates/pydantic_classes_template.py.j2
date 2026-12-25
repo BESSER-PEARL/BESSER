@@ -174,7 +174,7 @@ class {{ enum.name }}({% if backend and enum.name in pk_types.values() %}str, {%
 
     @field_validator('{{ constraint.property }}')
     @classmethod
-    def validate_{{ constraint.property }}_{{ loop.index }}(cls, v):
+    def validate_{{ constraint.constraint.context.name }}_{{ constraint.property }}_{{ loop.index }}(cls, v):
         """OCL Constraint: {{ constraint.constraint_name }}"""
         {# An optional attribute left empty (None) has no value to check. #}
         if v is not None:

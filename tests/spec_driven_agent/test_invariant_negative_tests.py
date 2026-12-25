@@ -122,7 +122,7 @@ def _without_validator(field: str):
     def seed(backend: Path) -> None:
         schemas = backend / "pydantic_classes.py"
         text = schemas.read_text(encoding="utf-8")
-        pattern = rf"    @field_validator\('{field}'\)\n    @classmethod\n    def validate_{field}_\d+\(cls, v\):\n.*?        return v\n"
+        pattern = rf"    @field_validator\('{field}'\)\n    @classmethod\n    def validate_\w+_{field}_\d+\(cls, v\):\n.*?        return v\n"
         stripped, count = re.subn(pattern, "", text, flags=re.S)
         assert count == 1, f"the {field} validator is not in the scaffold"
         schemas.write_text(stripped, encoding="utf-8")

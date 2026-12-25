@@ -2872,6 +2872,7 @@ class DomainModel(Model):
         checks = (
             (self._validate_generalizations, errors),
             (self._validate_associations, errors),
+            (self._validate_relationships_outside_the_model, errors),
             (self._validate_multiplicities, errors),
             (self._validate_unique_names, errors),
             (self._validate_constraints, errors),
@@ -2903,7 +2904,6 @@ class DomainModel(Model):
             (self._validate_abstract_classes_without_concrete_subclass, warnings),
             (self._validate_shared_composite_parts, warnings),
             (self._validate_composite_whole_multiplicity, warnings),
-            (self._validate_relationships_outside_the_model, warnings),
             (self._validate_method_types, warnings),
         )
         for check, *arguments in checks:
@@ -3683,8 +3683,8 @@ class DomainModel(Model):
                         association,
                     ))
 
-    def _validate_relationships_outside_the_model(self, warnings: list[str]):
-        """Warn about a relationship that a class of the model takes part in while the model does not hold it.
+    def _validate_relationships_outside_the_model(self, errors: list[str]):
+        """Report a relationship that a class of the model takes part in while the model does not hold it.
 
         An association or a generalization is on its classes from the moment it is built; the model holds it
         once it is added. Generators that read the relationships of a class and those that read the model's
@@ -3698,7 +3698,7 @@ class DomainModel(Model):
                 outside.setdefault(association, []).append(cls)
         for association, linked in outside.items():
             listed = " and ".join(f"'{cls.name}'" for cls in linked)
-            warnings.append(ValidationIssue(
+            errors.append(ValidationIssue(
                 f"Association outside the model: association '{association.name}' links {listed} but is not "
                 f"in the domain model '{self.name}'. The Python, Java, Pydantic, JSON Schema and REST API "
                 f"generators generate it, the RDF and Supabase ones leave it out, and the SQLAlchemy and "
@@ -3711,7 +3711,7 @@ class DomainModel(Model):
                 if generalization in seen:
                     continue
                 seen.add(generalization)
-                warnings.append(ValidationIssue(
+                errors.append(ValidationIssue(
                     f"Generalization outside the model: '{generalization.specific.name}' specializes "
                     f"'{generalization.general.name}' but the generalization is not in the domain model "
                     f"'{self.name}'. The generators write the inheritance, while the Python export, the editor's "
@@ -3722,7 +3722,7 @@ class DomainModel(Model):
                 ))
         for cls in classes:
             if isinstance(cls, AssociationClass) and cls.association not in self.__associations:
-                warnings.append(ValidationIssue(
+                errors.append(ValidationIssue(
                     f"Association class without its association: '{cls.name}' is built on association "
                     f"'{cls.association.name}', which is not in the domain model '{self.name}'. The generators "
                     f"do not agree on it: the Python and Java classes keep the link, the Supabase tables "

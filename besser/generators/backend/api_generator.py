@@ -470,8 +470,8 @@ def generate_modular_api(
     # database.py: engine/session setup shared by main_api.py and every router.
     database_template = _make_env().get_template("database.py.j2")
     # The OCL rules the schemas cannot check are checked by database.py before each commit.
-    # A refusal quotes the rule as the model has it.
-    expressions = {inv["name"]: inv["expression"] for inv in collect_invariants(given_model)}
+    # A refusal gives the description of the rule, or quotes the rule as the model has it.
+    expressions = {inv["name"]: inv["description"] or inv["expression"] for inv in collect_invariants(given_model)}
     invariants = [
         {**inv, "name_repr": repr(inv["name"]), "expression_repr": repr(expressions[inv["name"]])}
         for inv in collect_invariants(model)

@@ -234,7 +234,7 @@ class TestMessageQuoting:
         path, source = generate(player_team_domain_model, tmpdir.mkdir("output"))
 
         py_compile.compile(path, doraise=True)
-        assert "raise ValueError(\"name must match '^[A-Za-z']+$'\")" in source
+        assert "raise ValueError(\"Constraint 'NameWithApostrophe' violated: name must match '^[A-Za-z']+$'\")" in source
 
         module = load_generated(path)
         player_create = module.PlayerCreate

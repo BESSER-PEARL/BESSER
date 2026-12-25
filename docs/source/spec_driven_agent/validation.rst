@@ -178,7 +178,7 @@ that was already broken is never refused, so it can be repaired.
 - Optionally ``tsc --noEmit``, ``cargo check``, ``kotlinc``, ``javac`` and ``go vet``, per
   project (one table, ``COMPILERS`` in ``validation/issues.py``).
   ``javac`` type-checks each Java module (the folder of a ``pom.xml`` or Gradle build
-  file, else the workspace) when it is on ``PATH``, with no annotation processing,
+  file, else the workspace) when the server or the run has one, with no annotation processing,
   an empty class path and a 120 s cap; it writes no class file into the workspace.
   A ``javac [<module>]:`` error is a blocker. A module that uses a package it does
   not declare (a Maven or Gradle dependency, which the build server does not have),
@@ -247,6 +247,11 @@ fetched* means ``cargo check`` needed a crate the run had not already
 downloaded through ``run_command``. Both are reported as checks that did not
 run, not as defects in the generated code.
 
+A compiler the server lacks (``go``, ``cargo``, ``kotlinc``, ``javac``) is also taken from
+the run's own ``$HOME``, where the agent may have installed one: from a ``bin`` folder at
+most four folders deep, and only if it starts. It is code the model fetched, so it runs in
+the sandbox or not at all.
+
 The runtime checks (the import smoke check, the boot-and-create probe and the
 replay of a retained ``test_api`` workflow) report a run that did not happen
 (no sandbox, a timeout, a dependency missing from the validation harness, such
@@ -292,9 +297,12 @@ instead actionable. The agent may use its existing authorized dependency tool,
 then request fresh validation. Before the final check (``validate_app``, the
 end-of-turn check, the findings Phase 2 opens with) it is a not-run note that
 names the ``npm install`` to run, never a blocker, and does not hold Phase 2
-open; the final check blocks on it. This is a verification-only obligation: Phase 3
+open. The final check first installs the packages itself where a frontend it builds or
+type-checks has none (an agent often deletes ``node_modules`` when it finishes): the
+same install as for a generated frontend, under the sandbox rules of ``run_command``,
+without package scripts and without writing a lockfile. It blocks only when that install fails. This is a verification-only obligation: Phase 3
 does not force application edits to satisfy it. Missing system tools or disabled
-permissions remain unverified; validation itself never installs anything.
+permissions remain unverified; ``validate_app`` never installs anything.
 Authorized TypeScript checks prefer the project's installed compiler over a
 potentially incompatible global version.
 
@@ -1747,7 +1755,16 @@ Each verdict keeps the requirement's trace id as ``ref``, and the recipe's
 ``requirements_source`` says where the ledger came from (``editor`` or
 ``extracted``, or ``extraction returned nothing`` when a request that says
 something came back with no requirement twice: the extraction is asked once more
-after an empty answer). A reply with no usable requirement list is asked once more
+after an empty answer). A request that only names the app ("an app for my library")
+states none: the extraction says so itself (``names_only_the_app``), its first answer
+is final and the source is ``the request states none``. In both cases the recipe's
+``class_operations`` says, for each class that is not abstract, whether create, list,
+change and delete ``ran`` against the delivered app (the startup check, a ``test_api``
+workflow), have a route in its Python code (``in_code``) or have none (``absent``), and
+the end-of-run report shows it as checked against the class diagram. It takes no model
+call, is never judged, planned or repaired, and is left out for a request with a
+requirement of its own ("only a list of books") and for an app with no route it can read.
+A reply with no usable requirement list is asked once more
 too, before Phase 2 plans; a list sent as a JSON string is read as the list. An
 extracted item whose text has no word character (``...``, ``…``) is not a
 requirement: it is dropped with a warning, and since it stands for items the reply
@@ -1940,7 +1957,8 @@ report counts a ``verified`` or ``api_verified`` requirement as confirmed and an
 ``business_rules_stated``: ``false`` only when the ledger ran and extracted no
 requirement at all and the model has no rule, ``null`` when the ledger did not
 run or extracted nothing from a request that says something (the end-of-run
-report then says the request's requirements could not be extracted). When it is ``false``, the repository recap and the end-of-run report say
+report then says that the result was checked against the class diagram, or, without
+``class_operations``, that the request's requirements could not be extracted). When it is ``false``, the repository recap and the end-of-run report say
 "Your request stated no business rules, so none were enforced or checked", and
 the ``AGENTS.md`` block carries it as a note outside its "Still open" list; the
 next run's prompt does not get that line, from the recap or from ``AGENTS.md``.

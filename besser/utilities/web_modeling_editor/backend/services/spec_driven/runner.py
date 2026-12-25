@@ -123,6 +123,7 @@ from besser.utilities.provenance import (
     remove_readme_block,
     write_generation_provenance,
 )
+from besser.spec_driven_agent.validation.model_operations import ABSENT, IN_CODE, RAN
 from besser.spec_driven_agent.validation.user_wording import (
     Finding, exposes_accounts, not_checked, plain_check, plain_reason, summary_lines, user_finding, user_sentence,
 )
@@ -452,6 +453,8 @@ _UNCONFIRMED = "the check could not confirm it in the delivered code"
 # The request's requirements came back empty twice: not a sign that it stated none.
 _NOT_EXTRACTED = ("The requirements of your request could not be extracted, so the result was not checked "
                   "against them")
+# The same with a class diagram: what the result was checked against instead (``_class_items``).
+_CHECKED_BY_MODEL = "No requirement was read in your request, so the result was checked against your class diagram"
 # The ``why`` of a requirement whose cited code the check found is not an implementation of it.
 _UNSUPPORTED = "the code the check was pointed at does not do this"
 # The ``why`` of a partial verdict that named no case a tester could run: not confirmed, not a defect.
@@ -515,6 +518,29 @@ def _item(kind: str, ident: Any, what: str, *, how: str = "", why: str = "") -> 
         how=_clip(how, _MAX_HOW) or None,
         why=_clip(why, _MAX_WHY) or None,
     )
+
+
+def _class_items(operations: Any) -> list[tuple[str, VerificationItem]]:
+    """One item per set of classes the app treats the same (``model_operations.class_operations``),
+    with its weakest state. A missing route is a fact to look at, not a defect: no one asked for it."""
+    alike: dict[tuple, list[str]] = {}
+    for name, states in (operations if isinstance(operations, dict) else {}).items():
+        if isinstance(states, dict) and states and set(states.values()) <= {RAN, IN_CODE, ABSENT}:
+            alike.setdefault(tuple(states.items()), []).append(name)
+    items = []
+    for states, names in alike.items():
+        by_state = {state: _listed([op for op, got in states if got == state]) for state in (RAN, IN_CODE, ABSENT)}
+        what = f"Records of your class diagram ({', '.join(sorted(names))}): {_listed([op for op, _ in states])}"
+        facts = [text.format(by_state[state]) for state, text in (
+            (RAN, "ran against the app's API: {}"), (IN_CODE, "has a route in the code, not run: {}"),
+            (ABSENT, "no route found: {}")) if by_state[state]]
+        weakest = next(state for state in (ABSENT, IN_CODE, RAN) if by_state[state])
+        items.append((weakest, _item("check", "", what, **{"why" if weakest == ABSENT else "how": "; ".join(facts)})))
+    return items
+
+
+def _listed(words: list[str]) -> str:
+    return " and ".join(filter(None, [", ".join(words[:-1]), *words[-1:]]))
 
 
 def _capped(items: list[VerificationItem]) -> list[VerificationItem]:
@@ -1015,7 +1041,11 @@ def verification_states(recipe: dict, run_id: Optional[str] = None,
     if recipe.get("business_rules_stated") is False:
         not_verified.append(_item("check", "", NO_RULES_STATED))
     elif recipe.get("requirements_source") == EXTRACTION_RETURNED_NOTHING:
-        not_verified.append(_item("check", "", _NOT_EXTRACTED))
+        not_verified.append(_item("check", "", _CHECKED_BY_MODEL if recipe.get("class_operations") else _NOT_EXTRACTED))
+
+    # 2c. The records of the class diagram, for a request that gave no requirement of its own.
+    for bucket, item in _class_items(recipe.get("class_operations")):
+        {RAN: verified, IN_CODE: found_in_code, ABSENT: not_verified}[bucket].append(item)
 
     # 3. API workflows — the only evidence in the recipe that something was
     #    actually RUN against the app rather than read.

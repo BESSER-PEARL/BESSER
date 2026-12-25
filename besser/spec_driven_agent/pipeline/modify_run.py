@@ -1108,9 +1108,10 @@ class ModifyRunMixin:
         carries it): what model sync put in the class model, whose code regeneration wrote, then the
         regeneration's own note of the files, then the pages it generated for new screens."""
         notes = [self._model_sync_note(), self._regeneration.note()] if self._regeneration else []
-        if self._screens_followed:
+        followed = self._screens_followed.note() if self._screens_followed else ""
+        if followed:
             notes.append("The screens BESSER generated, where the GUI model or the class model changes them:\n"
-                         + self._screens_followed.note())
+                         + followed)
         if self._screens:
             notes.append(self._screens.note())
         return "\n".join(note for note in notes if note)

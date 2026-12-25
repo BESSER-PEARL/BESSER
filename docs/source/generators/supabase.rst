@@ -3,31 +3,49 @@ Supabase Schema Generator
 
 .. warning::
 
-   **Experimental.** This generator is in preview. It targets the most common
-   Supabase patterns (UUID primary keys, ``auth.users`` mirroring, per-user
-   RLS) but has known gaps -- see :ref:`supabase-limitations` below.
+   **Experimental.** The generator covers the common Supabase patterns (UUID keys, a table of users, rows that belong to a
+   user) and has :ref:`known limitations <supabase-limitations>`.
 
-The Supabase generator produces a single migration-style
-``<YYYYMMDDHHMMSS>_<model>.sql`` file you can either paste into the Supabase
-SQL Editor or drop straight into ``supabase/migrations/`` for the CLI. It
-emits Postgres DDL plus the Supabase-specific pieces: ``auth.users``
-cascading, a ``handle_new_user`` trigger, denormalized ``user_id`` columns
-on per-user tables, explicit ``GRANT``\ s, and Row Level Security policies
-that follow Supabase's documented best practices.
+The database of a :doc:`class diagram <../buml_language/model_types/structural>` as a migration for `Supabase
+<https://supabase.com/>`_, closed by default: a user reaches only what a policy allows.
 
-Quick start
------------
+What you get
+------------
+
+One file, ``<YYYYMMDDHHMMSS>_<model>.sql``, that you can run again. Next to the tables it has a trigger that adds a new
+user to your table of users, a ``user_id`` on the tables that belong to a user, and row level security policies.
+
+.. code-block:: sql
+    :caption: output/\*_library.sql
+
+    CREATE TABLE IF NOT EXISTS public."book" (
+        "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        "title" TEXT NOT NULL,
+        "pages" INTEGER NOT NULL
+    );
+
+Smallest example
+----------------
 
 .. code-block:: python
 
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
     from besser.generators.supabase import SupabaseGenerator
 
-    generator = SupabaseGenerator(
-        model=my_model,
-        output_dir="output",
-        user_root="User",  # class name that maps to auth.users
-    )
-    generator.generate()
+    book = Class(name="Book", attributes={Property(name="title", type=StringType),
+                                          Property(name="pages", type=IntegerType)})
+    library_model = DomainModel(name="Library", types={book})
+
+    SupabaseGenerator(library_model).generate()
+
+This model has no class for the users, so every signed-in user can read the books and nobody can change them through the
+API. The generator says so in a warning. Name your user class ``User``, or set ``user_root``, and link the other classes to
+it: each user then owns their rows.
+
+In the editor: **Generate > Database > Supabase**. In a terminal: ``besser generate supabase model.py -o out``.
+
+Apply it
+~~~~~~~~
 
 The generator writes a migration-ready filename like
 ``20260511132351_supplementassistant.sql``. You have two ways to apply it:
@@ -60,15 +78,24 @@ The same SQL works in both places; only the apply mechanism differs. The
 generated file's header comment summarizes both paths so you don't need to
 keep this doc open.
 
-Parameters
-----------
+Options
+-------
 
-- ``model``: The input B-UML structural model.
-- ``output_dir``: Optional output directory (default: ``output/`` in the current directory).
-- ``user_root``: Name of the class that should mirror ``auth.users`` (default:
-  ``"User"``). Pass ``None`` for a schema without a user table and sign-up trigger.
-  With ``None``, or when the model has no class of this name, every table is a
-  shared table: the generator logs a warning and writes it at the top of the file.
+- ``model``: the class diagram.
+- ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
+- ``user_root``: the class of the users, tied to Supabase's ``auth.users``. Default: ``"User"``. With ``None``, or when the
+  model has no class of this name, every table is a shared table: the generator logs a warning and writes it at the top of
+  the file.
+
+What it does not do
+-------------------
+
+- **Decide who may write to shared data.** A table without an owner is read-only through the API until you
+  :ref:`add a policy <supabase-shared-tables>`.
+- **Store association classes with attributes.** Only the plain link is written, without a warning.
+- **Create the application.** It writes the database only.
+
+:ref:`supabase-limitations` has the full list.
 
 What gets generated
 -------------------

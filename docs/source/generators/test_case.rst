@@ -1,59 +1,65 @@
 Python Test Case Generator
 ==========================
 
-This code generator produces an automated **Python** test suite for the Python domain model
-of a :doc:`../buml_language/model_types/structural` (the classes of the :doc:`python` generator).
-It targets Python only, whatever stack the rest of the project uses: a :doc:`spring` project
-gets JUnit 5 tests of its own, generated with it. The generated suite combines
-plain `pytest <https://docs.pytest.org/>`_ structural checks with
-`Hypothesis <https://hypothesis.readthedocs.io/>`_ property-based tests.
+Tests for the classes of the :doc:`python` generator, written with `pytest <https://docs.pytest.org/>`_ and
+`Hypothesis <https://hypothesis.readthedocs.io/>`_.
 
-The generated ``test_hypothesis.py`` contains three sections:
+What you get
+------------
 
-- **Structural tests** — assert that each class is concrete unless the model makes it abstract, exposes the expected
-  constructor parameters, and declares each attribute as a property; enumerations
-  are checked for their literals.
-- **Property-based tests** — build instances with ``hypothesis.strategies.builds``
-  and assert instantiation, attribute setter round-trips, and association
-  multiplicity contracts. An object of an association class gets the two objects it links, and an abstract class is
-  tested with objects of its subclasses. Only navigable association ends are tested: the others are not in the class.
-- **OCL post-condition tests** — for each method post-condition, a test calls the
-  operation with sample arguments and asserts the post-condition, translated from
-  OCL to Python (``@pre`` capture, collection operations such as ``->size()`` /
-  ``->includes()``, and ``=`` to ``==``).
+One file, ``test_hypothesis.py``, with:
 
-You should create a ``TestCaseGenerator`` object, provide the
-:doc:`../buml_language/model_types/structural`, and use the ``generate`` method as
-follows:
+- **structural tests**: each class can be created, unless the model makes it abstract, and has its attributes, each
+  enumeration its literals;
+- **property-based tests**: Hypothesis builds many objects and checks that attributes keep their values and that links
+  respect their multiplicity. An object of an association class gets the two objects it links, and an abstract class is
+  tested with objects of its subclasses. Only navigable association ends are tested: the others are not in the class;
+- **tests of OCL post-conditions**: a method with a post-condition is called with sample arguments, and the condition,
+  translated to Python, must hold.
+
+.. code-block:: python
+    :caption: output/test_hypothesis.py
+
+    def test_book_constructor_args():
+        sig = inspect.signature(Book.__init__)
+        params = list(sig.parameters.keys())
+        assert "title" in params, "Missing parameter 'title'"
+        assert "pages" in params, "Missing parameter 'pages'"
+
+Smallest example
+----------------
 
 .. code-block:: python
 
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
+    from besser.generators.python_classes import PythonGenerator
     from besser.generators.testgen import TestCaseGenerator
 
-    generator: TestCaseGenerator = TestCaseGenerator(model=library_model)
-    generator.generate()
+    book = Class(name="Book", attributes={Property(name="title", type=StringType),
+                                          Property(name="pages", type=IntegerType)})
+    library_model = DomainModel(name="Library", types={book})
 
-The ``test_hypothesis.py`` file will be generated in the
-``<<current_directory>>/output`` folder (or in ``output_dir`` if you provide one).
+    PythonGenerator(library_model).generate()       # the classes to test: classes.py
+    TestCaseGenerator(library_model).generate()     # the tests, beside them
 
-The generated suite imports the domain classes with ``from classes import ...``,
-matching the default output module of the :doc:`python` generator. If your
-domain model lives in a different module, set the ``module_name`` argument:
+Then, with ``pip install pytest hypothesis``, run ``python -m pytest`` in the ``output`` folder.
 
-.. code-block:: python
+In the editor: **Generate > Testing > Python Test Cases**. In a terminal: ``besser generate test_case model.py -o out``.
 
-    from besser.generators.testgen import TestCaseGenerator
+Options
+-------
 
-    generator = TestCaseGenerator(model=library_model, module_name="my_domain")
-    generator.generate()
+- ``model``: the class diagram.
+- ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
+- ``module_name``: the module the tests import the classes from. Default: ``classes``.
 
-This changes the import line of the generated file to ``from my_domain import ...``.
+What it does not do
+-------------------
 
-.. note::
-   Running the generated suite requires ``pytest`` and ``hypothesis`` to be
-   installed, and the domain model classes to be importable from the configured
-   ``module_name`` module (e.g. the ``classes.py`` produced by the
-   :doc:`python` generator).
+- **Test other languages or an API.** A :doc:`spring` project comes with JUnit tests of its own, and the :doc:`backend`
+  generator writes API tests with ``tests=True``.
+- **Test what a method should do**, unless the model says it as a post-condition.
+- **Test the invariants** of the model: the Python classes do not enforce them.
 
 Trace Links
 -----------

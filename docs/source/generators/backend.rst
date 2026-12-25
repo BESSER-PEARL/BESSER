@@ -1,61 +1,93 @@
 Backend Generator
-=====================
+=================
 
-BESSER provides a code generator for backend services, utilizing the FastAPI framework, SQL Alchemy for database interactions,
-and Pydantic for data validation. This tool enables developers to seamlessly transform classes and relationships defined in a B-UML model 
-into a fully functional backend service.
+An API with a database for a :doc:`class diagram <../buml_language/model_types/structural>`, written with
+`FastAPI <https://fastapi.tiangolo.com/>`_, SQLAlchemy and Pydantic.
 
-The BESSER backend generator streamlines the development process by leveraging multiple specialized generators within the BESSER suite to automatically produce:
+What you get
+------------
 
-- **A RESTful API Service**: Utilizes the BESSER REST API Generator to create dynamic, scalable API endpoints.
-- **Database Models**: Integrates BESSER's SQL Alchemy Generator to construct efficient ORM-based models for database interactions.
-- **Data Validation Models**: Employs BESSER's Pydantic Generator to ensure that data conforms to the defined schemas, enhancing the integrity and security of the backend.
-
-.. seealso::
-   This generator emits a fixed scaffold. If you need more than the template
-   provides — JWT authentication, a Dockerfile, migrations, tests — the
-   :doc:`Spec-Driven Agent <../spec_driven_agent/index>` runs *this* generator
-   first and then lets an LLM customise its output to a natural-language
-   request, validating and repairing the result before handing it back.
-
-To generate the complete backend for a B-UML model, follow the steps below. The example uses the ``library`` example B-UML model as a reference.
+A project you can start: routes to list, search, read, create, change and delete the records of each class and to link
+them, a database that is created at the first start, and checks that refuse data the model forbids.
 
 .. code-block:: python
-    
+    :caption: output_backend/routers/book.py
+
+    @router.get("/book/", response_model=None, tags=["Book"])
+    ...
+    @router.post("/book/", response_model=None, tags=["Book"])
+    ...
+    @router.delete("/book/{book_id}/", response_model=None, tags=["Book"])
+
+`The files`_ explains each file, `Generated API Endpoints`_ each route.
+
+Smallest example
+----------------
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
     from besser.generators.backend import BackendGenerator
-    
-    backend = BackendGenerator(model=library_model, http_methods=['GET', 'POST', 'PUT', 'DELETE'], nested_creations = True, docker_image = True)
-    backend.generate()
 
-You can customize the code generation patterns by selecting specific HTTP methods: ``GET``, ``POST``, ``PUT``, and ``DELETE``, in upper or lower case.
-Another value (the backend has no ``PATCH`` routes) is ignored with a warning in the log, and an error is raised when none is left.
-This selection allows for targeted code generation tailored to only the necessary components of the API.
-Only the routes that read, add and remove the links of a record (``/x/{x_id}/<end>/``) are there with any selection.
-If specified in the B-UML model with read_only attributes, the generator will automatically exclude the ``PUT`` and ``DELETE`` methods.
-Additionally, the ``nested_creations`` parameter configures how the API manages entity relationships in requests. If set to True, the API allows both 
-the linking of existing entities via identifiers and, for many-to-many ends and within the known limits listed below, the nested
-creation of new entities. If set to False, the API only permits linking existing 
-entities using their identifiers. The default setting is False, which restricts the functionality to linking by identifiers. Finally, the 
-``docker_image`` parameter is there to assist you in `creating a Docker image <#docker-image-generation>`_ for your application.
+    book = Class(name="Book", attributes={Property(name="title", type=StringType),
+                                          Property(name="pages", type=IntegerType)})
+    library_model = DomainModel(name="Library", types={book})
 
-The ``api_title``, ``api_description`` and ``api_version`` parameters set the metadata of the generated FastAPI
-application, shown in the OpenAPI docs (``/docs``) and returned by the ``/`` endpoint. The title is also the heading
-of ``README.md`` and ``API.md``. They default to ``"<model name> API"``, with the underscores of the name as spaces
-(``"My Shop API"`` for a model called ``My_Shop``; ``"Generated app API"`` for one that still has the editor's default
-name, such as ``Class_Diagram``), a generic description and ``"1.0.0"``.
+    BackendGenerator(library_model).generate()
 
-.. code-block:: python
+Install what it needs in an environment of its own, and start it:
 
-    backend = BackendGenerator(
-        model=library_model,
-        api_title="Library Service",
-        api_description="Manage libraries, books and authors.",
-        api_version="2.1.0",
-    )
+.. code-block:: console
 
+    cd output_backend
+    python3 -m venv .venv
+    source .venv/bin/activate
+    pip install -r requirements.txt
+    python main_api.py
 
-Invoke the generate method to produce the backend code.The generated files will be placed in the ``<<current_directory>>/output_backend``.
-This method will generate a modular project (rather than one large file) so each concern lives in its own module:
+Open ``http://localhost:8000/docs`` to try every route. A book posted as ``{"title": "Dune", "pages": 412}`` is stored and gets
+an ``id``; one with ``"pages": "many"`` is refused with ``422`` and the reason. The database is the SQLite file
+``data/Library.db`` until you set ``DATABASE_URL``.
+
+In the editor: **Generate > Web > Full Backend**. In a terminal: ``besser generate backend model.py -o out``.
+
+Options
+-------
+
+- ``model``: the class diagram.
+- ``output_dir``: the folder to write to. Default: ``output_backend`` in the current folder.
+- ``http_methods``: the methods to write routes for: ``GET``, ``POST``, ``PUT`` and ``DELETE``, in upper or lower case. Default:
+  all four. Another value (there are no ``PATCH`` routes) is ignored with a warning in the log, and an error is raised when
+  none is left. A class that is read-only in the model (``is_read_only=True``) has no ``PUT`` and ``DELETE`` routes in any case.
+  Only the routes that read, add and remove the links of a record (``/x/{x_id}/<end>/``) are there with any selection.
+- ``nested_creations``: accept a new object on a many-to-many end, not only the id of an existing one. Default: ``False``. It
+  has `known limits <#crud-operations>`_.
+- ``uniform_responses``: let create, update and the pages of a list answer in the shape of a single record. Default:
+  ``False``. See :ref:`backend-response-shapes`.
+- ``tests``: also write API tests. Default: ``False``. See :ref:`backend-api-tests`.
+- ``list_search``: the lists also take one text to look for in every text attribute, and for each number its range.
+  Default: ``False``. See `Generated API Endpoints`_.
+- ``accounts``: people sign in, and every route needs a signed-in account. Default: ``False``. See :ref:`backend-accounts`.
+- ``port``: the port the application starts on. Default: 8000.
+- ``api_title``, ``api_description`` and ``api_version``: what ``/docs`` and the ``/`` route show. See `The name of the API`_.
+- ``readme``: write a ``README.md``. Default: ``True``.
+- ``docker_image`` and ``docker_config_path``: also write a ``Dockerfile``, or build and publish the image. Default: no
+  Docker files. See `Docker Image Generation`_.
+
+What it does not do
+-------------------
+
+- **Ask who is calling**, unless you turn ``accounts`` on (:ref:`backend-accounts`). Without it everyone who reaches the
+  API can read and change everything. For other rules add authentication in ``extensions.py``
+  (`Extending the Generated Backend`_), or ask the :doc:`Spec-Driven Agent <../spec_driven_agent/index>`.
+- **Change the tables of an existing database by itself**: see
+  `The Database After a Model Change`_.
+- **Create screens.** The :doc:`full_web_app` generator adds a frontend to this backend.
+
+The files
+---------
+
+One module for each concern:
 
    + ``main_api.py``: The slim FastAPI application entry point (app setup, middleware, exception handlers, system endpoints, and one ``include_router`` per resource). It keeps its historical filename and module-level ``app`` object, so ``uvicorn main_api:app`` works unchanged. Its CORS setting allows any origin without credentials (cookies); to send cookies, list the frontend's origins in ``allow_origins`` and set ``allow_credentials=True``.
    + ``routers/<class>.py``: One router module per class in the model, containing all of that class's CRUD, relationship and method endpoints.
@@ -76,19 +108,6 @@ This method will generate a modular project (rather than one large file) so each
      one (``README.bak``, ``.old``, ``.orig``, ``.tmp``, ``.swp``, ``README.md~``) does not count. ``readme=False``
      leaves it out, as :doc:`full_web_app` and the Spec-Driven Agent do: their README is at the root of the app.
 
-Install the dependencies in the application's own environment, then start it from the output folder:
-
-.. code-block:: console
-
-    cd output_backend
-    python3 -m venv .venv
-    source .venv/bin/activate
-    pip install -r requirements.txt
-    python main_api.py
-
-It serves the API on ``http://localhost:8000``, with interactive documentation under ``/docs``.
-Running the application creates the SQLite database file under ``data/`` (unless ``DATABASE_URL`` points elsewhere).
-
 After ``generate()``, ``backend.traced_files`` records what each file was rendered from, by path in the output
 folder, for the elements that have an ``id`` (as every element drawn in the web editor does): the lines of each
 class, enumeration, association, attribute and method in ``sql_alchemy.py`` (see :doc:`alchemy`), of each class,
@@ -97,6 +116,20 @@ enumeration and attribute and each OCL constraint's validator in ``pydantic_clas
 ``routers/<class>.py`` is recorded as generated as a whole from its class.
 Recording them does not change the generated files. The web editor turns them into a :doc:`trace
 <../buml_language/model_types/traceability>` of the run.
+
+The name of the API
+-------------------
+
+The ``api_title``, ``api_description`` and ``api_version`` parameters set the metadata of the generated FastAPI
+application, shown in the OpenAPI docs (``/docs``) and returned by the ``/`` endpoint. The title is also the heading
+of ``README.md`` and ``API.md``. They default to ``"<model name> API"``, with the underscores of the name as spaces
+(``"My Shop API"`` for a model called ``My_Shop``; ``"Generated app API"`` for one that still has the editor's default
+name, such as ``Class_Diagram``), a generic description and ``"1.0.0"``.
+
+.. code-block:: python
+
+    BackendGenerator(library_model, api_title="Library Service",
+                     api_description="Manage libraries, books and authors.", api_version="2.1.0")
 
 Names in the generated code
 ---------------------------

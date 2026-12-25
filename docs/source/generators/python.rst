@@ -1,26 +1,63 @@
 Python Classes Generator
 ========================
 
-This code generator produces the Python domain model, i.e. the set of Python classes that represent the entities and 
-relationships of a :doc:`../buml_language/model_types/structural`.
+Plain Python classes for the classes, enumerations and associations of a :doc:`class diagram
+<../buml_language/model_types/structural>`.
 
-Let's generate the code for the Python domain model of our :doc:`../examples/library_example` structural model example. 
-You should create a ``PythonGenerator`` object, provide the :doc:`../buml_language/model_types/structural`, and use 
-the ``generate`` method as follows:
+What you get
+------------
+
+One file, ``classes.py``, that needs nothing but Python. Each class has a constructor, a property for each attribute, and a
+property for each class it is linked to. Both sides of a link are kept in step.
 
 .. code-block:: python
-    
+    :caption: output/classes.py
+
+    class Book:
+
+        def __init__(self, title: str, pages: int):
+            self.title = title
+            self.pages = pages
+        ...
+        @property
+        def title(self) -> str:
+            return self.__title
+
+        @title.setter
+        def title(self, title: str):
+            self.__title = title
+
+Smallest example
+----------------
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
     from besser.generators.python_classes import PythonGenerator
-    
-    generator: PythonGenerator = PythonGenerator(model=library_model)
-    generator.generate()
 
-The ``classes.py`` file with the Python domain model (i.e., the set of classes) will be generated in the ``<<current_directory>>/output`` 
-folder and it will look as follows.
+    book = Class(name="Book", attributes={Property(name="title", type=StringType),
+                                          Property(name="pages", type=IntegerType)})
+    library_model = DomainModel(name="Library", types={book})
 
-.. literalinclude:: ../../../tests/BUML/metamodel/structural/library/output/classes.py
-   :language: python
-   :linenos:
+    PythonGenerator(library_model).generate()
+
+In the editor: **Generate > OOP > Python Classes**. In a terminal: ``besser generate python model.py -o out``.
+
+Options
+-------
+
+- ``model``: the class diagram.
+- ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
+
+What it does not do
+-------------------
+
+- **Check values.** Types are hints: ``Book(title=5, pages=-3)`` is accepted, and so is a missing required link. Value ranges
+  and OCL constraints are not in the code. Use the :doc:`pydantic` generator for classes that refuse wrong data.
+- **Store objects.** Use :doc:`alchemy` for classes with a database, or :doc:`backend` for a whole API.
+
+Names
+-----
 
 An attribute or association end named like a Python keyword, or ``self``, gets a trailing underscore: ``from`` is
 written ``from_``, also as a parameter of the constructor. When the model has a ``from_`` as well, it is ``from__``;

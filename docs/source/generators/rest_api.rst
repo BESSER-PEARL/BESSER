@@ -1,39 +1,61 @@
 REST API Generator
 ==================
 
-BESSER offers a code generator for `REST API <https://www.redhat.com/en/topics/api/what-is-a-rest-api>`_ utilizing the `FastAPI framework <https://fastapi.tiangolo.com/>`_. 
-This tool automatically transforms classes and relationships defined in a :doc:`../buml_language/model_types/structural` into a RESTful service.
+The routes of a `FastAPI <https://fastapi.tiangolo.com/>`_ application for a :doc:`class diagram
+<../buml_language/model_types/structural>`, with the records kept in memory. For an API with a database, use the
+:doc:`backend` generator, which builds on this one.
 
-Let's generate the code for the REST model of our :doc:`../examples/library_example` structural model example. 
-You should create a ``RESTAPIGenerator`` object, provide the :doc:`../buml_language/model_types/structural`, and use the ``generate`` method as follows:
+What you get
+------------
+
+An API you can start and try at once: create, read, change and delete for each class.
 
 .. code-block:: python
-    
+    :caption: output/rest_api.py
+
+    @app.get("/book/", response_model=List[Book], tags=["book"])
+    ...
+    @app.post("/book/", response_model=Book, tags=["book"])
+    ...
+    @app.delete("/book/{id}/", tags=["book"])
+
+Smallest example
+----------------
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
     from besser.generators.rest_api import RESTAPIGenerator
-    
-    rest_api = RESTAPIGenerator(model=library_model, http_methods=["GET", "POST", "PUT", "PATCH", "DELETE"], backend=False)
-    rest_api.generate()
 
-Parameters
-----------
+    book = Class(name="Book", attributes={Property(name="title", type=StringType),
+                                          Property(name="pages", type=IntegerType)})
+    library_model = DomainModel(name="Library", types={book})
 
-- ``model``: The input B-UML structural model (required).
-- ``http_methods``: List of HTTP methods to generate, in upper or lower case (default: ``["GET", "POST", "PUT", "PATCH", "DELETE"]``, without ``PATCH`` when ``backend=True``). Another value is ignored with a warning in the log, and an error is raised when none is left.
-- ``backend``: When ``True``, generates the modular FastAPI application layer used by the :doc:`BackendGenerator <backend>` instead of the standalone ``rest_api.py`` (default: ``False``).
-- ``port``: Port number embedded in the generated FastAPI app's ``uvicorn.run`` call (optional, default 8000).
-- ``output_dir``: Output directory (default: ``output/`` in the current directory).
+    RESTAPIGenerator(library_model).generate()
 
-.. note::
-   **REST API vs. Backend Generator**: The REST API generator produces the API layer only. The
-   :doc:`Backend generator <backend>` builds on top of this by also generating the SQLAlchemy ORM
-   models and Pydantic validation models the API imports. Use the REST API generator when you only
-   need API scaffolding; use the Backend generator when you need a complete backend with database.
+Start it in the ``output`` folder with ``pip install -r requirements.txt`` and ``python rest_api.py``, and open
+``http://localhost:8000/docs``.
 
-.. seealso::
-   Need endpoints the model does not describe, or auth on top of them? The
-   :doc:`Spec-Driven Agent <../spec_driven_agent/index>` runs this generator (or
-   the Backend generator) first, then lets an LLM customise the result to a
-   natural-language request.
+This generator is not in the editor. In a terminal: ``besser generate rest_api model.py -o out``.
+
+Options
+-------
+
+- ``model``: the class diagram.
+- ``http_methods``: the methods to write routes for, in upper or lower case. Default: ``GET``, ``POST``, ``PUT``, ``PATCH`` and
+  ``DELETE``, without ``PATCH`` when ``backend=True``. Another value is ignored with a warning in the log, and an error is
+  raised when none is left.
+- ``nested_creations``: accept a new linked object in a request, not only the id of an existing one. Default: ``False``.
+- ``port``: the port the application starts on. Default: 8000.
+- ``backend``: write the application layer that the :doc:`backend` generator uses instead of ``rest_api.py``. Default:
+  ``False``.
+- ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
+
+What it does not do
+-------------------
+
+- **Keep data.** The records are gone when the application stops.
+- **Ask who is calling.** Everyone who reaches the API can read and change everything.
 
 Output Files
 ------------
@@ -65,78 +87,3 @@ In ``rest_api.py``:
   ``400`` for an attribute it does not have;
 - ``POST`` and ``PUT`` refuse a many-to-many id (``404``) or a many-to-one record (``400``) that does not exist yet,
   unless the generator runs with ``nested_creations=True``.
-
-The generated output for the library example is shown below.
-
-.. literalinclude:: ../../../tests/BUML/metamodel/structural/library/output/rest_api.py
-   :language: python
-   :linenos:
-
-
-When you run the code generated, the OpenAPI specifications will be generated:
-
-.. code-block:: json
-
-   {
-   "openapi": "3.1.0",
-   "info": {
-       "title": "FastAPI",
-       "version": "0.1.0"
-   },
-   "paths": {
-       "/author/": {
-           "get": {
-               "tags": [
-                   "author"
-               ],
-               "summary": "Get All Author",
-               "operationId": "get_all_author_author__get",
-               "responses": {
-                   "200": {
-                       "description": "Successful Response",
-                       "content": {
-                           "application/json": {
-                               "schema": {
-                                   "items": {
-                                       "$ref": "#/components/schemas/Author"
-                                   },
-                                   "type": "array",
-                                   "title": "Response Get All Author Author Get"
-                               }}}}}}}}}
-
-.. note::
-   The full OpenAPI specification is available at ``http://localhost:8000/docs``
-   when you run the generated FastAPI application with ``uvicorn rest_api:app``.
-
-        
-Association classes
--------------------
-
-In the standalone ``rest_api.py`` an association class is posted with the two objects it links
-(``{"id": 1, "grade": 5, "student": {...}, "course": {...}}``), as the :doc:`Pydantic classes <pydantic>` require; a
-linked object that does not exist is answered ``400``. The rest of this section is about ``backend=True``.
-
-When a binary association carries an **association class** (e.g. ``Booking`` — ``Room``
-through ``ReservedRoom`` with attributes ``agreed_price`` and ``additional_charges``),
-the generated API manages the link through the association class instead of a plain
-join table:
-
-- The Create/Update payload of each navigable end carries **link objects** instead of
-  bare ids: ``"rooms": [{"target": 101, "agreed_price": 95.0, "additional_charges": 5.0}]``
-  (``target`` is the primary key of the linked entity). A plain id is accepted too: it
-  keeps a link that exists, and creates one with the association attributes left unset.
-  When the association class has an attribute that is required and has no default, a
-  plain id cannot create a link: the request is answered ``422`` naming the missing
-  attributes. To-one ends through an
-  association class are optional at creation time — the link can be established later
-  from the other side or via the association class's own endpoint.
-- ``PUT`` reconciles links: removed targets delete the association row, new targets
-  create one, and kept targets have their association attributes updated.
-- ``GET ...?detailed=true`` additionally returns ``<end>_links`` with the full
-  association rows. On the association class itself it returns the two linked
-  records under the names of the ends.
-- The association class gets its own endpoints; its Create model carries one id field
-  per association end plus the association attributes, and single-item routes are
-  keyed by both foreign keys.
-- Primary keys are respected everywhere: a class whose id attribute is not named
-  ``id`` (e.g. ``Room.number``) is queried by its actual primary key.

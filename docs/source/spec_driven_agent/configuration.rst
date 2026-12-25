@@ -335,14 +335,10 @@ Context and token budgets
   Replace stale file bodies and old check results in older messages by stubs
   that say how to get them again, so they are not sent again on every turn.
   Each batch of stubs makes the provider re-read the rest of the prompt
-  uncached, so it pays only on runs long enough to earn that back. Replaying
-  138 traced runs (December 2026) through this module, with batches from loop
-  call 20: free-tier runs sent 10% fewer tokens for 2.5% less cost, OpenAI
-  runs 14% fewer tokens for 6% less cost, and runs of 60 calls or more 16%
-  fewer tokens for 5.5% less cost. On Anthropic a rewrite costs 1.25 times
-  the input price and also drops every thinking block of the history; no
-  replayed Claude run (all under 41 calls) reached a batch, and without the
-  call gate they paid 0.6% more, so the default leaves it off there.
+  uncached, so it pays only on runs long enough to earn that back, and the
+  batches start at loop call 20. On Anthropic a rewrite costs 1.25 times the
+  input price and also drops every thinking block of the history, so the
+  default leaves it off there.
   Stale is a ``read_file`` result whose lines a later read shows again or
   whose file a later ``write_file`` or ``delete_file`` replaced; a read of a
   file edited since, once eight turns old; an applied edit's body once eight

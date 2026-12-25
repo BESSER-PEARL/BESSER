@@ -22,6 +22,11 @@ METHODS = {
     "switch": (Parameter(name="on", type=BooleanType), "def switch(self, on):\n    return 'on' if on else 'off'\n"),
     "label": (Parameter(name="text", type=StringType), "def label(self, text):\n    return f'<{text}>'\n"),
     "step": (Parameter(name="n", type=IntegerType, default_value=4), "def step(self, n):\n    return n + 1\n"),
+    # A parameter named like the type the route converts to.
+    "after": (Parameter(name="int", type=IntegerType), "def after(self, int):\n    return int + 1\n"),
+    "add_one": (Parameter(name="float", type=FloatType), "def add_one(self, float):\n    return float + 1\n"),
+    "answer": (Parameter(name="bool", type=BooleanType),
+               "def answer(self, bool):\n    return 'yes' if bool else 'no'\n"),
 }
 
 
@@ -32,6 +37,11 @@ def desk(tmp_path_factory):
     for name, (parameter, code) in METHODS.items():
         ticket.add_method(Method(name, parameters=[parameter], code=code,
                                  implementation_type=MethodImplementationType.CODE))
+    # The name of a type on a text, beside a number that is converted to that type.
+    ticket.add_method(Method("tag", parameters=[Parameter(name="int", type=StringType),
+                                                Parameter(name="n", type=IntegerType)],
+                             code="def tag(self, int, n):\n    return f'{int}{n + 1}'\n",
+                             implementation_type=MethodImplementationType.CODE))
     BackendGenerator(DomainModel(name="Desk", types={ticket}), output_dir=str(folder), tests=True).generate()
     return folder
 
@@ -40,6 +50,8 @@ def desk(tmp_path_factory):
     ("double", {"n": "3"}, "6"), ("double", {"n": 3}, "6"), ("raise_by", {"rate": "1.5"}, "2.0"),
     ("switch", {"on": "false"}, "off"), ("switch", {"on": True}, "on"), ("label", {"text": "a"}, "<a>"),
     ("step", {}, "5"), ("step", {"n": "1"}, "2"),
+    ("after", {"int": "2"}, "3"), ("add_one", {"float": 2.5}, "3.5"), ("answer", {"bool": "false"}, "no"),
+    ("tag", {"int": "a", "n": "1"}, "a2"),
 ])
 def test_a_value_is_converted_to_the_type_of_its_parameter(desk, method, params, result):
     with booted(desk) as (client, _):
@@ -49,7 +61,7 @@ def test_a_value_is_converted_to_the_type_of_its_parameter(desk, method, params,
 
 @pytest.mark.parametrize("method, params, name", [
     ("double", {"n": "three"}, "n"), ("double", {"n": 3.5}, "n"), ("raise_by", {"rate": "fast"}, "rate"),
-    ("switch", {"on": "maybe"}, "on"),
+    ("switch", {"on": "maybe"}, "on"), ("add_one", {"float": "fast"}, "float"),
 ])
 def test_a_value_of_another_type_is_refused_with_the_name_of_the_parameter(desk, method, params, name):
     with booted(desk) as (client, _):

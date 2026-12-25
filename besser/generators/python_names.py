@@ -437,9 +437,9 @@ def register_table_names(env: Environment, model: DomainModel) -> None:
 
 
 #: What a method's route uses between reading the parameters and returning the result.
-_METHOD_ROUTE_NAMES = frozenset({"database", "params", "io", "sys", "wrapper", "str", "hasattr", "isinstance",
+_METHOD_ROUTE_NAMES = frozenset({"database", "params", "io", "sys", "wrapper", "hasattr", "isinstance",
                                  "HTTPException", "method_record_param", "method_enum_param",
-                                 "method_timedelta_param"})
+                                 "method_timedelta_param", "method_value_param"}) | _BUILTIN_TYPES
 
 
 def parameter_variables(method: Method, types: Iterable[str]) -> dict[str, str]:

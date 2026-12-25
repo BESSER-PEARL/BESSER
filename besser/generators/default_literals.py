@@ -117,14 +117,24 @@ def temporal_default(raw: Any, type_name: str) -> date | datetime | time | None:
     """The moment an ISO text (``2024-01-31``, ``10:30``) names, for a ``date``, ``datetime`` or ``time``
     attribute; ``None`` for another type or text.
 
-    A database column takes the object, not its text.
+    A database column takes the object, not its text. A ``date`` is also the day of a moment at midnight
+    (``2024-01-31T00:00:00``), as Pydantic reads one.
     """
     if type_name not in _TEMPORAL:
         return None
+    text = str(raw).strip()
     try:
-        return _TEMPORAL[type_name].fromisoformat(str(raw).strip())
+        return _TEMPORAL[type_name].fromisoformat(text)
     except ValueError:
-        return None
+        pass
+    if type_name == "date":
+        try:
+            moment = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+        if moment.time() == time():
+            return moment.date()
+    return None
 
 
 def enum_member(raw: Any, enum_name: str, *, members: Any = None, owner: str = "") -> str:

@@ -4,6 +4,7 @@ The text was written as the default of the column and of the Pydantic field, whe
 with ``createdAt = now`` answered 500 on every create.
 """
 import logging
+from datetime import datetime
 
 import pytest
 
@@ -49,3 +50,40 @@ def test_the_generated_classes_hold_no_text_as_a_date(tmp_path):
         encoding="utf-8")
     assert "'now'" not in written and "31/01/2026" not in written
     assert "2026-01-31" in written
+
+
+def test_a_day_given_as_a_moment_at_midnight_is_that_day(tmp_path):
+    """Pydantic reads such a default for a date; a moment with a time of day names no day."""
+    visit = Class(name="Visit", attributes={
+        Property(name="title", type=StringType),
+        Property(name="due", type=DateType, default_value="2026-01-31T00:00:00"),
+        Property(name="booked", type=DateType, default_value=datetime(2026, 2, 1)),
+        Property(name="seen", type=DateType, default_value="2026-03-01T10:30:00", is_optional=True),
+    })
+    BackendGenerator(DomainModel(name="Clinic", types={visit}), output_dir=str(tmp_path), tests=True).generate()
+
+    with booted(tmp_path) as (client, _):
+        answer = client.post("/visit/", json={"title": "x"})
+        assert answer.status_code == 200, answer.text
+        visit = answer.json()
+
+    visit = visit.get("visit", visit)
+    assert (visit["due"], visit["booked"], visit["seen"]) == ("2026-01-31", "2026-02-01", None)
+    assert "10:30" not in (tmp_path / "sql_alchemy.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("server_sets", [{"is_read_only": True}, {"is_derived": True}])
+def test_a_date_only_the_server_sets_is_empty_until_it_does(tmp_path, server_sets):
+    """The client cannot send it, so without a readable default the column must take no value."""
+    ticket = Class(name="Ticket", attributes={
+        Property(name="title", type=StringType),
+        Property(name="openedAt", type=DateTimeType, default_value="now", **server_sets),
+    })
+    BackendGenerator(DomainModel(name="Desk", types={ticket}), output_dir=str(tmp_path), tests=True).generate()
+
+    with booted(tmp_path) as (client, _):
+        answer = client.post("/ticket/", json={"title": "x"})
+        assert answer.status_code == 200, answer.text
+        ticket = answer.json()
+
+    assert ticket.get("ticket", ticket)["openedAt"] is None

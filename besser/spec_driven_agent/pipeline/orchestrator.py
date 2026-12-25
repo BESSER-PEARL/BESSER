@@ -155,6 +155,7 @@ from besser.spec_driven_agent.planning.target import (
     WEB_APP,
     Routing,
     Target,
+    gains_first_ui,
 )
 from besser.spec_driven_agent.planning.stack_metadata import (
     effective_rivals,
@@ -4538,10 +4539,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     def _scaffold_family(self) -> str | None:
         return self._SCAFFOLD_FAMILIES.get(self._generator_used or "")
 
+    #: Generators of one part of that stack, which belong to no scaffold family.
+    _STACK_PART_GENERATORS = ("generate_react", "generate_sqlalchemy", "generate_pydantic")
+
     def _on_generated_stack(self) -> bool:
         """The app is on the stack BESSER generates (FastAPI, React): a generator wrote it, or
         this run writes it and the user named no other. The prompts name its tools only then."""
-        if self._scaffold_family() or find_backend(self.output_dir):
+        if (self._scaffold_family() or self._generator_used in self._STACK_PART_GENERATORS
+                or find_backend(self.output_dir)):
             return True
         if self._modify_mode or self._generator_used or self._unsupported_stack:
             return False
@@ -4774,12 +4779,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "urls for a home page and, per entity, a list page with a table plus working "
                 f"Create/Edit/Delete forms. {self._FRONTEND_TASK_FILES_CLAUSE}")
         framework = routed_frontend_framework(self._unsupported_stack)
-        if framework == "React" or not self._unsupported_stack:
+        if framework == "React" or (not self._unsupported_stack and (
+                not self._modify_mode or self._on_generated_stack()
+                or gains_first_ui(self._previous_target, self.target))):
             return self._FRONTEND_CHECKLIST_TASK
         if not framework:
+            stack = (f"the stack the user asked for ({self._unsupported_stack})" if self._unsupported_stack
+                     else "the framework this project already uses")
             return (
-                f"Create the web frontend (none exists yet) with the stack the user asked for "
-                f"({self._unsupported_stack}) — write its files with write_file: the pages or "
+                f"Create the web frontend (none was found) with {stack} — write its files with write_file: the pages or "
                 "templates that stack uses, a home page with a nav, and per entity a list page with "
                 "a table plus working Create/Edit/Delete that save through the backend. "
                 f"{self._FRONTEND_TASK_FILES_CLAUSE}")
@@ -4809,9 +4817,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         file closes it."""
         routed = list(self._routed_entity_pages()) if self.gui_model is None and self.domain_model else []
         if not routed:
-            # Only a routed stack naming a script framework rules out server templates as its pages.
+            # Only a routed stack naming a script framework other than React rules out server templates as its pages.
             return {"text": self._frontend_task_text(), "verify": self._has_script_frontend_files
-                    if routed_frontend_framework(self._unsupported_stack) else self._has_frontend_files}
+                    if routed_frontend_framework(self._unsupported_stack) not in ("", "React")
+                    else self._has_frontend_files}
         text = self._frontend_task_text().replace(self._FRONTEND_TASK_FILES_CLAUSE, (
             f"Build a screen for each class with backend routes ({', '.join(routed)}) unless the request "
             "scopes the UI to fewer screens, in which case the request wins."))

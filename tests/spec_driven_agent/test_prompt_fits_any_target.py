@@ -97,6 +97,16 @@ def test_besser_own_stack_keeps_its_concrete_rules(tmp_path):
         assert kept in prompt
 
 
+@pytest.mark.parametrize("generator, own", [
+    ("generate_react", True), ("generate_sqlalchemy", True), ("generate_pydantic", True),
+    ("generate_java_classes", False), ("generate_sql", False),
+])
+def test_a_generator_of_part_of_the_stack_keeps_its_rules(tmp_path, generator, own):
+    orch = _orch(tmp_path, WEB)
+    orch._generator_used = generator
+    assert orch._on_generated_stack() is own
+
+
 def test_a_generated_backend_with_no_screens_reads_no_styling_or_form_rules(tmp_path):
     prompt = _system(_create(tmp_path, {**API, "target_description": "REST API",
                                         "generator": "generate_fastapi_backend"}))
@@ -150,8 +160,12 @@ def test_a_named_stack_with_no_known_frontend_is_named_as_it_is(tmp_path, stack)
 
 
 def test_an_imported_repository_keeps_its_own_frontend(tmp_path):
-    prompt = _system(_modify(tmp_path, RAILS, {**WEB, **KEEP}))
-    assert "React" not in prompt and "In the frontend's own framework, build:" in prompt
+    laravel = {"composer.json": "{}", "resources/views/books.blade.php": "<h1>Books</h1>"}
+    for name, files in (("rails", RAILS), ("laravel", laravel)):
+        orch = _modify(tmp_path / name, files, {**WEB, **KEEP})
+        prompt = _system(orch)
+        assert "React" not in prompt and "In the frontend's own framework, build:" in prompt
+        assert not any("React" in task["text"] for task in orch._deterministic_gap_tasks())
 
 
 def test_an_api_that_gets_its_first_screens_gets_react(tmp_path):
@@ -159,6 +173,8 @@ def test_an_api_that_gets_its_first_screens_gets_react(tmp_path):
         tmp_path, {"package.json": '{"dependencies": {"express": "^4.19.0"}}', "server.js": ""}, {**WEB, **CHANGE},
         {"target": {"kind": "backend", "description": "Express API", "has_user_interface": False}}))
     assert "For the React frontend, build:" in prompt
+    # Screens added to an API replace nothing: its files stay protected.
+    assert "Never delete or wholesale-rewrite" in prompt and STACK_LOCK not in prompt
 
 
 # -- 9: the project's own commands ---------------------------------------------

@@ -33,7 +33,7 @@ from besser.spec_driven_agent.planning.stack_metadata import idiom_guidance_sect
 from besser.spec_driven_agent.providers.llm_client import SYSTEM_CACHE_SPLIT
 from besser.spec_driven_agent.repair.scaffold_repair import writes_run_instructions
 from besser.utilities.workspace_fs import walk_plain
-from besser.spec_driven_agent.planning.target import BACKEND, OTHER, Target
+from besser.spec_driven_agent.planning.target import BACKEND, OTHER, Target, gains_first_ui
 
 logger = logging.getLogger(__name__)
 
@@ -511,8 +511,8 @@ def build_system_prompt(
         inventory and "produced 0 files" not in inventory
     )
     # What the app is turned into may be a shape packaging has no README for.
-    changed = previous_target is not None
-    if has_scaffold and output_dir and (changed or not writes_run_instructions(output_dir)):
+    changed, first_ui = previous_target is not None, gains_first_ui(previous_target, target)
+    if has_scaffold and output_dir and (changed and not first_ui or not writes_run_instructions(output_dir)):
         hygiene_rule = (
             "7. **Standard hygiene.** Never recreate or rewrite a project file that exists\n"
             "   (`package.json`, `pyproject.toml`, ...) - add a dependency with\n"
@@ -597,13 +597,11 @@ def build_system_prompt(
         )
     # React only for BESSER's own frontend or a first one with no stack named; "" when
     # the frontend is the existing project's, or the user's stack names no framework.
-    has_frontend = (has_scaffold and not (changed and not previous_target.has_user_interface)
-                    and bool(_FRONTEND_FILE_RE.search(f"{inventory}\n{scaffold_snapshot}")))
     if scaffold_family == "django" and not changed:
         frontend = "Django"
     else:
         frontend = routed_frontend_framework(routed_stack) or (
-            "React" if not routed_stack and (generated_stack and not changed or not has_frontend) else "")
+            "React" if not routed_stack and (not modify_mode or generated_stack and not changed or first_ui) else "")
     react_bullet = """\
     - With Vite and JSX files that do not import React: `vite.config` without
       `plugins: [react()]` from `@vitejs/plugin-react`. Every page then dies
@@ -684,7 +682,7 @@ def build_system_prompt(
       Declare that pattern or put the form on the list page."""
     if frontend:
         frontend_scope = f"For the {frontend} frontend"
-    elif has_frontend:
+    elif modify_mode and not first_ui:
         frontend_scope = ("In the frontend's own framework" + (", unless the request replaces it" if changed else ""))
     else:
         frontend_scope = "For the frontend, in the stack the user named"
@@ -732,7 +730,9 @@ def build_system_prompt(
   the existing {previous_target.description or previous_target.kind}.** Build the parts the request
   replaces or adds in the stack the user named{f" ({routed_stack})" if routed_stack else ""}. Every part it does not
   replace keeps its framework, its data and its working code."""
-            keep_files = """\
+            # Screens added to an API replace nothing.
+            if not first_ui or routed_stack:
+                keep_files = """\
 - **Delete only what the request replaces or drops**, once its replacement
   works, with everything that referred to it. Edit the files you keep in place."""
         else:

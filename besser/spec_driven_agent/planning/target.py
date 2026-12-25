@@ -142,6 +142,12 @@ class Target:
         return cls(kind=kind, description=description[:120], has_user_interface=has_ui)
 
 
+def gains_first_ui(previous: Target | None, target: Target | None) -> bool:
+    """A modify run gives software without screens a web app's ones."""
+    return (previous is not None and not previous.has_user_interface
+            and target is not None and target.is_web_app)
+
+
 ENTITY_CRUD_KIND = "entity_crud"
 
 

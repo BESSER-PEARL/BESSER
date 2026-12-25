@@ -228,8 +228,8 @@ The three phases
    at ``## Variable context`` (``llm_client.SYSTEM_CACHE_SPLIT``). The first
    holds the role, the plan and the rules and depends only on the run
    configuration, so web-app runs of one configuration read it from each
-   other's cache (a non-web target is named in the rules, so that block is
-   shared only between runs for the same target); everything per project or per request (models, data contract,
+   other's cache (a target or stack no generator builds is named in the rules, so
+   that block is shared only between runs for the same one); everything per project or per request (models, data contract,
    design system, idioms, inventory, routes, requirements, the request) comes
    after the marker. A Phase 2 request then uses all four cache breakpoints
    the API allows (tools, the stable block, the end of the system prompt, the

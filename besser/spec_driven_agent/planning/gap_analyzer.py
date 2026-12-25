@@ -1521,9 +1521,9 @@ _SCRATCH_SYSTEM_PROMPT = (
     "  * Propose nothing the request does not mention: no authentication, "
     "payments, tests, Docker or CI unless it does.\n"
     f"  * Hard cap: {_MAX_TASKS} tasks; merge related work rather than leave any out.\n\n"
-    "Call the submit_tasks tool with your final list, each task's kind being "
-    "change. If tool calling is unavailable, return ONLY a JSON array of "
-    "{\"task\": ..., \"kind\": ...} objects — no prose, no markdown."
+    "Call the submit_tasks tool with your final list. If tool calling is "
+    "unavailable, return ONLY a JSON array of {\"task\": ..., \"kind\": ...} "
+    "objects (kind: change or switches_framework) — no prose, no markdown."
 )
 
 

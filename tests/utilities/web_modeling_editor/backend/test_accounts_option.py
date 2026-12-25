@@ -38,7 +38,7 @@ def _of_accounts(files):
 def test_the_backend_of_one_diagram_has_accounts_when_asked(client):
     files = _files(client.post(PLAIN, json={**CLASS_DIAGRAM, "generator": "backend", "config": {"accounts": True}}))
     assert _of_accounts(files) == ["accounts.py"]
-    assert b"dependencies=[Depends(accounts.signed_in)]" in files["main_api.py"]
+    assert b"accounts.install(app)" in files["main_api.py"]
     assert "accounts" in files["BESSER_GENERATION.md"].decode()
 
 

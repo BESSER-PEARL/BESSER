@@ -74,7 +74,13 @@ window.addEventListener("storage", (event) => {
 
 /** The path of a request below the API's address; null for a request to anywhere else, which must not get the token. */
 const apiPath = (config: AxiosRequestConfig): string | null => {
-  const { origin, pathname } = new URL(axios.getUri(config), window.location.href);
+  let address: URL;
+  try {
+    address = new URL(axios.getUri(config), window.location.href);
+  } catch {
+    return null; // not an address: the request fails by itself, without the token
+  }
+  const { origin, pathname } = address;
   return origin === API.origin && `${pathname}/`.startsWith(API.pathname) ? pathname.slice(API.pathname.length - 1) : null;
 };
 

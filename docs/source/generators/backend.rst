@@ -856,6 +856,30 @@ update routes read links: a date or time arrives as ISO text, an attribute left 
 a value that does not parse, or that breaks a rule or value range of the association class, is refused
 with ``422`` naming the attribute.
 
+.. _backend-association-classes:
+
+Association Classes
+^^^^^^^^^^^^^^^^^^^
+
+When a binary association carries an **association class**, for example ``ReservedRoom`` with ``agreed_price`` and
+``additional_charges`` between ``Booking`` and ``Room``, the API manages the link through that class instead of a
+plain join table:
+
+- The create and update bodies of each navigable end carry **link objects** instead of bare ids:
+  ``"rooms": [{"target": 101, "agreed_price": 95.0, "additional_charges": 5.0}]``, where ``target`` is the primary key
+  of the linked record. A plain id is accepted too: it keeps a link that exists, and creates one with the association
+  attributes left unset. When the association class has a required attribute without a default, a plain id cannot
+  create a link: the request is answered ``422`` naming the missing attributes. A ``target`` that does not exist is
+  answered ``404``. A to-one end through an association class is optional at creation: the link can be made later from
+  the other side or through the association class's own endpoints.
+- ``PUT`` reconciles the links of an end that the body sends: a target that is no longer listed loses its link, a new
+  one gets a link, and a kept one has its association attributes updated. An end left out of the body keeps its links.
+- ``GET /booking/?detailed=true`` returns the linked records and, as ``<end>_links`` (``rooms_links``), the rows of the
+  association class. On the association class itself it returns the two linked records under the names of the ends.
+- The association class has its own endpoints. Its create body holds one field per end plus its attributes, and a
+  single link is addressed by both keys (``/reservedroom/{bookings_id}/{rooms_id}/``).
+- The id attribute of a linked class need not be called ``id``: ``Room.number`` is the key of its records.
+
 
 Model Rules Across Associations
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

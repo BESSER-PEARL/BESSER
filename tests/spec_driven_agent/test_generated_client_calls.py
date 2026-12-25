@@ -108,6 +108,21 @@ def test_a_typed_client_call_hidden_from_tsc_by_a_cast_is_reported(library_app, 
     assert any("required library" in finding["message"] for finding in written)
 
 
+OWN_CLIENT_PAGE = PLANTED["typed"].replace("../api/generated/client", "../api.js")
+
+
+@pytest.mark.parametrize("has_client", [True, False])
+def test_an_apps_own_client_is_not_the_generated_one(library_app, tmp_path, has_client):
+    """An app's own ``src/api.js`` exports a ``bookApi`` too, with the functions it chose."""
+    page = OWN_CLIENT_PAGE if not has_client else (
+        'import { apiRequest } from "../api/generated/client";\n' + OWN_CLIENT_PAGE)
+    work = _with_page(library_app, tmp_path, page)
+    if not has_client:
+        shutil.rmtree(pathlib.Path(work) / "frontend/src/api/generated")
+    assert not [issue for issue in collect_endpoint_coherence_issues(work) if "bookApi" in issue]
+    assert not [issue for issue in collect_api_call_issues(work) if PAGE in issue]
+
+
 def _tracker():
     """Project 1 - * Task, and a class named like the client module the blocks import."""
     def plain(name):

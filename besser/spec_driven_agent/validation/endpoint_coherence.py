@@ -76,6 +76,8 @@ _TYPED_CALL_RE = re.compile(
     r"(?P<chain>(?:\s*\.\s*(?:relations\s*\.\s*[\w$]+|methods)(?![\w$]))?)\s*\.\s*(?P<function>[\w$]+)\s*\(")
 # The typed client the React generator writes (src/api/generated/client.ts).
 _GENERATED_CLIENT_RE = re.compile(r"(?:^|/)api/generated/client\.[jt]sx?$")
+_CLIENT_IMPORT_RE = re.compile(
+    r"\bimport\s*\{(?P<names>[^}]*)\}\s*from\s*[\"'][^\"']*\bgenerated/client(?:\.[jt]sx?)?[\"']")
 # Calls that bypass the generated client.
 _RAW_CALLS = frozenset({"fetch", "axios", "axios-config", "fetch-helper"})
 # Warnings about such calls: at most this many, each naming this many lines.
@@ -180,21 +182,29 @@ def _fetch_method(content: str, blanked: str, index: int) -> str | None:
 
 def typed_client_functions(output_dir: str) -> dict:
     """The generated typed client's functions and their routes, from the workspace's
-    ``api_contract.json``; empty without one."""
+    ``api_contract.json``; empty without one, or without the client itself."""
+    contract, has_client = None, False
     for root, dirs, files in walk_plain(output_dir):
         dirs[:] = sorted(directory for directory in dirs if directory not in _SKIP_DIRS)
-        if "api_contract.json" in files:
-            try:
-                with open(os.path.join(root, "api_contract.json"), encoding="utf-8") as handle:
-                    return client_functions(json.load(handle))
-            except (OSError, ValueError, KeyError, TypeError):
-                return {}
-    return {}
+        if contract is None and "api_contract.json" in files:
+            contract = os.path.join(root, "api_contract.json")
+        has_client = has_client or any(
+            _GENERATED_CLIENT_RE.search(os.path.join(root, name).replace("\\", "/")) for name in files)
+    if contract is None or not has_client:
+        return {}
+    try:
+        with open(contract, encoding="utf-8") as handle:
+            return client_functions(json.load(handle))
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
 
 
 def _typed_calls(rel_path: str, content: str, typed: dict) -> list[FrontendCall]:
-    """Calls of the typed client; a function the client does not have has no method or path."""
-    apis = {key.split(".", 1)[0] for key in typed}
+    """Calls of the typed client, by the names the file imports from it (an app's own ``bookApi`` is
+    not the client's); a function the client does not have has no method or path."""
+    imported = {name.strip() for clause in _CLIENT_IMPORT_RE.finditer(content)
+                for name in clause.group("names").split(",")}
+    apis = {key.split(".", 1)[0] for key in typed} & imported
     calls = []
     for match in _TYPED_CALL_RE.finditer(content):
         if match.group("api") not in apis:

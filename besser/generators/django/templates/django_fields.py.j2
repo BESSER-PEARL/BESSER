@@ -1,6 +1,6 @@
 {%- macro _default(attribute, owner) -%}
 {%- if attribute.type is is_enumeration -%}
-    {{ enum_default(attribute.default_value, attribute.type.name, members=attribute.type.literals, owner=owner) }}
+    {{ field_enum_default(attribute, owner=owner) }}
 {%- elif attribute.type.name in TEMPORAL_TYPES -%}
     {{ temporal_literal(attribute.default_value, attribute.type.name, owner=owner) }}
 {%- else -%}

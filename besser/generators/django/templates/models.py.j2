@@ -75,7 +75,7 @@ class _ListField(models.JSONField):
 class {{ enum.name }}(models.TextChoices):
     {% for literal in sort_by_timestamp(enum.literals) %}
     {% trace literal, "literal" %}
-    {{ literal.name }} = '{{ literal.name }}', '{{ literal.name }}'
+    {{ literal_member(literal.name, enum) }} = '{{ literal.name }}', '{{ literal.name }}'
     {% endtrace %}
     {% endfor %}
 {% endtrace %}
@@ -104,10 +104,12 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
     """
     Represents a {{ class_obj.name[0].lower() + class_obj.name[1:] }} in the system.
     """
-{% if needs_own_key(class_obj) %}
-    {# Without a key each, two parents of a class both give it a field called id, which Django refuses. #}
-    {{ unused_name(class_obj.name.lower() ~ "_id", class_obj.all_attributes() | map(attribute="name") | list) }} = models.BigAutoField(primary_key=True)
+{% if own_key(class_obj) %}
+    {{ own_key(class_obj) }} = models.BigAutoField(primary_key=True)
 {% endif %}
+{% for name, parent, has_reverse in parent_links(class_obj) %}
+    {{ name }} = models.OneToOneField({{ parent.name }}, on_delete=models.CASCADE, parent_link=True{{ ", related_name='+'" if not has_reverse }})
+{% endfor %}
 {% for attr in sort_by_timestamp(class_obj.attributes) %}
 {% trace attr, "attribute" %}
     {{ attr.name }} = {{ django_fields.get_field(attr, class_obj.name ~ '.' ~ attr.name, ext_key == [attr.name] or attr.name in own_unique) }}
@@ -120,10 +122,8 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
                 {%- set ns.opposite_end = end_assoc %}
             {%- endif %}
         {%- endfor %}
-    {#- A self association lists both ends: one is the field, the other its related_name. #}
-    {%- set other_end_has_field = end.type is sameas class_obj and end.owner.ends | length == 2 and end.name > ns.opposite_end.name %}
     {# ManyToManyField in Django #}
-    {%- if class_obj.name == many_to_many.get(end.owner.name) and not other_end_has_field %}
+    {%- if class_obj.name == many_to_many.get(end.owner.name) and end is not only_reverse %}
     {% trace end.owner, "many_to_many" %}
     {{ end.name.replace(' ', '_') }} = models.ManyToManyField(
         '{{ end.type.name }}', related_name='{{ ns.opposite_end.name }}'{%- if end.multiplicity.min == 0 %}, blank=True{%- endif %})
@@ -138,7 +138,7 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
     {% endtrace %}
     {% endif -%}
     {# OneToOneField in Django #}
-    {%- if class_obj.name == one_to_one.get(end.owner.name) and not other_end_has_field %}
+    {%- if class_obj.name == one_to_one.get(end.owner.name) and end is not only_reverse %}
     {% trace end.owner, "one_to_one" %}
     {{ end.name.replace(' ', '_') }} = models.OneToOneField(
         '{{ end.type.name }}', related_name='{{ ns.opposite_end.name }}', on_delete=models.{% if end.is_composite %}CASCADE{% if end.multiplicity.min == 0 %}, blank=True, null=True{% endif %}
@@ -152,8 +152,8 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
         {%- if class_obj.name == (through or {}).get(link.link_class.association.name)
                and (other.end.type is not sameas class_obj or link.role.name < other.role.name) %}
     {% trace link.link_class.association, "many_to_many" %}
-    {{ unused_name(other.end.name, ['objects']) }} = models.ManyToManyField(
-        '{{ other.end.type.name }}', related_name='{{ unused_name(link.end.name, ['objects']) }}', through='{{ link.link_class.name }}',
+    {{ other.end.name }} = models.ManyToManyField(
+        '{{ other.end.type.name }}', related_name='{{ link.end.name }}', through='{{ link.link_class.name }}',
         through_fields=('{{ link.role.name }}', '{{ other.role.name }}'), blank=True)
     {% endtrace %}
     {% endif -%}
@@ -253,8 +253,8 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
 
     {% endif %}
 
-    {#- Generate methods with code #}
-    {%- for method in sort_by_timestamp(class_obj.methods) %}
+    {#- Generate methods with code. A method without any that Django has as well, such as save(), is Django's. #}
+    {%- for method in sort_by_timestamp(class_obj.methods) if method.code or not is_model_member(method.name) %}
     {%- if method.code %}
     {#- If method has code, use it directly (it should contain the full function definition) #}
 {% trace method, "method" %}

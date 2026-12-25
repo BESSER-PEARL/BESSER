@@ -1,27 +1,38 @@
 from django.contrib import admin
+{% if actions %}
+from django.db import transaction
+{% endif %}
 from {{app_name}}.models import *
 {# Parents first: a class offers the actions of its abstract parents. #}
 {% for class in model.classes_sorted_by_inheritance() %}
 {% set options = admin_options.get(class.name) %}
-{% if options or class.methods %}
+{% set methods = sort(class.methods) | reject("needing_arguments") | list %}
+{% if options or methods %}
 
 {% trace class, "class" %}
-{% if class.methods %}
+{% if methods %}
 # Admin actions for {{class.name}} methods
-{% for method in sort(class.methods) %}
+{% for method in methods %}
 {% trace method, "method" %}
 @admin.action(description='Execute {{method.name}}() on selected {{class.name|lower}}s')
 def {{class.name|lower}}_{{method.name}}_action(modeladmin, request, queryset):
     """Execute {{method.name}} on selected objects"""
     count = 0
+    results = []
     for obj in queryset:
         try:
-            obj.{{method.name}}()
+            with transaction.atomic():
+                result = obj.{{method.name}}()
+                if obj.pk is not None:  # the method may have deleted it
+                    obj.save()
             count += 1
+            if result is not None:
+                results.append(f"{obj}: {result}")
         except Exception as e:
             modeladmin.message_user(request, f"Error executing {{method.name}} on {obj}: {str(e)}", level='ERROR')
     if count > 0:
-        modeladmin.message_user(request, f"Successfully executed {{method.name}}() on {count} {{class.name|lower}}(s)")
+        message = f"Successfully executed {{method.name}}() on {count} {{class.name|lower}}(s)"
+        modeladmin.message_user(request, ". ".join([message, *results]))
 
 {% endtrace %}
 {% endfor %}
@@ -48,6 +59,12 @@ class {{ options.name }}(admin.ModelAdmin):
     actions = [{{ options.actions | join(", ") }}]
 {% endif %}
     list_per_page = 50
+{% if options["keys"] %}
+
+    def get_readonly_fields(self, request, obj=None):
+        # The key of a record that exists stays: with another one, Django would save a second record.
+        return (*super().get_readonly_fields(request, obj), *({{ options["keys"] }} if obj else ()))
+{% endif %}
 
 admin.site.register({{class.name}}, {{ options.name }})
 {% endif %}

@@ -133,6 +133,40 @@ def test_a_related_record_must_exist(company):
     assert seen == [404, 400, 200, 200, 404, [5]]
 
 
+def _one_way(far, own=()):
+    """Orders know their lines; a line has no way back to its order (the ``order`` end is not navigable)."""
+    order = Class("Order", attributes={Property("number", IntegerType, is_id=True)})
+    line = Class("Line", attributes={Property("text", StringType), *own})
+    rush = Class("RushLine", attributes={Property("fee", IntegerType, is_optional=True)})
+    return DomainModel("Shop", types={order, line, rush}, generalizations={Generalization(line, rush)}, associations={
+        BinaryAssociation("lines", {Property("order", order, multiplicity=far, is_navigable=False),
+                                    Property("lines", line, multiplicity=MANY)})})
+
+
+@pytest.mark.parametrize("far, own", [
+    (OPTIONAL, ()), (MANY, ()), (OPTIONAL, (Property("order", StringType, is_optional=True),)),
+], ids=["one to many", "many to many", "an attribute named like the hidden end"])
+def test_a_record_is_saved_when_it_cannot_reach_the_other_side_of_a_link(tmp_path, far, own):
+    """The checks of related records read a field for every end; a class has one only for the ends it can reach."""
+    RESTAPIGenerator(_one_way(far, own), output_dir=str(tmp_path)).generate()
+    seen = _run(tmp_path, """
+        answers = [client.post("/line/", json={"id": 1, "text": "a"}), client.put("/line/1/", json={"id": 1, "text": "b"}),
+                   client.post("/rushline/", json={"id": 2, "text": "c"})]
+        print(json.dumps([answer.status_code for answer in answers]))
+    """)
+    assert seen == [200, 200, 200]
+
+
+def test_the_side_that_can_reach_the_other_still_has_its_records_checked(tmp_path):
+    RESTAPIGenerator(_one_way(MANY), output_dir=str(tmp_path)).generate()
+    seen = _run(tmp_path, """
+        client.post("/line/", json={"id": 1, "text": "a"})
+        print(json.dumps([client.post("/order/", json={"number": number, "lines": lines}).status_code
+                          for number, lines in ((7, [1]), (8, [99]))]))
+    """)
+    assert seen == [200, 404]
+
+
 def test_a_new_related_record_is_allowed_with_nested_creations(tmp_path):
     RESTAPIGenerator(_company(), nested_creations=True, output_dir=str(tmp_path)).generate()
     assert _run(tmp_path, """

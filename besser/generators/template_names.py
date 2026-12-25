@@ -35,6 +35,7 @@ _VARIABLES_NAMED_LIKE_A_BUILTIN = frozenset({"id"})
 _MARK = "\x04"
 # Not the prefix of a string: r"...".
 _IDENTIFIER = re.compile(r"""(?<!\w)[^\W\d]\w*(?![\w"'])""")
+_WORD = re.compile(r"\w+")
 _MARKED = re.compile(rf"(?P<dot>\.)?{_MARK}(?P<name>\w+){_MARK}(?P<keyword>=(?!=))?")
 _PYTHON = re.compile(
     r"""(?P<import>^[ \t]*(?:from[ \t]+\S+[ \t]+)?import[ \t][^\n]*)
@@ -118,6 +119,10 @@ class _MarkTemplateNames(Extension):
 
     The text next to an expression is left alone: ``{{ class.name }}_list`` is one name.
     """
+
+    def compile_key(self, source: str) -> frozenset[str]:
+        """The names this extension can mark in ``source``: the rest of the model's change nothing in it."""
+        return self.environment.template_names.intersection(_WORD.findall(source))
 
     def filter_stream(self, stream: TokenStream) -> Iterator[Token]:
         names = self.environment.template_names

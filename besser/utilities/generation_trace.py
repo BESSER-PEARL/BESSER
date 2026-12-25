@@ -54,6 +54,7 @@ from besser.BUML.metamodel.traceability import (
 )
 from besser.BUML.metamodel.traceability.traceability import model_elements_by_depth
 from besser.utilities.secret_redaction import redact_shared_file
+from besser.utilities.template_cache import CachedEnvironment
 
 logger = logging.getLogger(__name__)
 
@@ -309,7 +310,7 @@ def traced_environment(templates: Union[str, BaseLoader], **options) -> Environm
     """
     loader = FileSystemLoader(templates) if isinstance(templates, str) else templates
     extensions = [*options.pop("extensions", ()), TraceExtension]
-    return Environment(loader=loader, extensions=extensions, **options)
+    return CachedEnvironment(loader=loader, extensions=extensions, **options)
 
 
 def extract_trace_regions(rendered: str) -> Tuple[str, List[TraceRegion]]:

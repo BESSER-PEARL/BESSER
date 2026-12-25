@@ -6,7 +6,7 @@ import os
 import re
 from urllib.parse import quote
 
-from jinja2 import Environment, FileSystemLoader
+from jinja2 import FileSystemLoader
 
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators import GeneratorInterface
@@ -31,6 +31,7 @@ from besser.generators.python_names import (
     join_table_names, require_usable_model, with_own_members_in_links, with_required_ends_navigable,
     without_repetitions,
 )
+from besser.utilities.template_cache import CachedEnvironment
 
 logger = logging.getLogger(__name__)
 
@@ -240,8 +241,8 @@ class BackendGenerator(GeneratorInterface):
         if is_users:
             logger.warning("%s was not written by BESSER and is kept as it is.", os.path.join(backend_folder_path, name))
             return
-        env = Environment(loader=FileSystemLoader(os.path.join(os.path.dirname(__file__), "templates")),
-                          trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
+        env = CachedEnvironment(loader=FileSystemLoader(os.path.join(os.path.dirname(__file__), "templates")),
+                                trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
         self._write_file(name, env.get_template("backend_readme.md.j2").render(
             title=title,
             url=f"http://localhost:{port}",

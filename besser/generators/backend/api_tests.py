@@ -62,6 +62,7 @@ from besser.generators.structural_utils import (
     is_server_owned_attribute,
     is_shadowed_by_association_end,
 )
+from besser.utilities.template_cache import CachedEnvironment
 
 logger = logging.getLogger(__name__)
 
@@ -851,8 +852,8 @@ def class_samples(model: DomainModel, http_methods: list[str]) -> tuple[list[_Sa
 
 
 def _env() -> Environment:
-    return Environment(loader=FileSystemLoader(_TEMPLATES_DIR), trim_blocks=True, lstrip_blocks=True,
-                       keep_trailing_newline=True)
+    return CachedEnvironment(loader=FileSystemLoader(_TEMPLATES_DIR), trim_blocks=True, lstrip_blocks=True,
+                             keep_trailing_newline=True)
 
 
 def class_tests(model: DomainModel, http_methods: list[str]) -> list[_ClassTest]:

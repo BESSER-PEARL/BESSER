@@ -3,7 +3,7 @@ import logging
 import os
 from typing import Optional
 
-from jinja2 import Environment, FileSystemLoader
+from jinja2 import FileSystemLoader
 from besser.BUML.metamodel.structural import Class, DomainModel
 from besser.BUML.notations.action_language.ActionLanguageASTBuilder import parse_bal
 from besser.generators import GeneratorInterface
@@ -12,6 +12,7 @@ from besser.generators.python_names import python_safe_model
 from besser.generators.structural_utils import get_pk_py_types, normalize_method_code
 from besser.generators.action_language.RESTGenerator import bal_to_rest
 from besser.generators.pydantic_classes import PydanticGenerator
+from besser.utilities.template_cache import CachedEnvironment
 
 logger = logging.getLogger(__name__)
 
@@ -171,8 +172,8 @@ class RESTAPIGenerator(GeneratorInterface):
             file_path = self.build_generation_path(file_name="rest_api.py")
             templates_path = os.path.join(os.path.dirname(
             os.path.abspath(__file__)), "templates")
-            env = Environment(loader=FileSystemLoader(templates_path),
-                          trim_blocks=True, lstrip_blocks=True, extensions=['jinja2.ext.do'])
+            env = CachedEnvironment(loader=FileSystemLoader(templates_path),
+                                    trim_blocks=True, lstrip_blocks=True, extensions=['jinja2.ext.do'])
             env.globals.update(parse_bal=parse_bal, bal_to_rest=bal_to_rest,
                                normalize_code=normalize_method_code)
             # The names pydantic_classes.py uses.

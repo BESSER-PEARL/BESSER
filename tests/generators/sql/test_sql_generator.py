@@ -1,5 +1,6 @@
 import re
 import os
+import sqlite3
 import pytest
 from besser.generators.sql import SQLGenerator
 from besser.BUML.metamodel.structural import (
@@ -975,6 +976,21 @@ def test_an_editor_default_with_a_value_range_is_written_as_a_default_clause(tmp
     ddl = _read_sql(tmpdir, dialect)
     assert f"DEFAULT {default}" in _column_line(ddl, "attr")
     assert "CHECK (attr >= 0 AND attr <= 7)" in ddl
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "postgresql", "mysql", "mariadb", "mssql", "oracle"])
+def test_a_foreign_key_has_its_index(domain_model_with_enums, tmp_path, dialect):
+    """The script left out each ``index=True`` of the columns: SQLAlchemy keeps an index apart from its table."""
+    SQLGenerator(model=domain_model_with_enums, output_dir=str(tmp_path), sql_dialect=dialect).generate()
+    sql = (tmp_path / f"tables_{dialect}.sql").read_text(encoding="utf-8")
+    indexes = re.findall(r"^CREATE INDEX (\S+) ON (\S+) \((.*)\);$", sql, re.M)
+    assert [tuple(name.strip('"`[]') for name in index) for index in indexes] == [
+        ("ix_book_locatedIn_id", "book", "locatedIn_id")]
+    if dialect == "sqlite":
+        connection = sqlite3.connect(":memory:")
+        connection.executescript(sql)
+        plan = connection.execute("EXPLAIN QUERY PLAN SELECT * FROM book WHERE locatedIn_id = 1").fetchall()
+        assert "USING INDEX" in plan[0][-1]
 
 
 def _order_with_lines(is_composite):

@@ -624,7 +624,23 @@ Other generators
 ----------------
 
 **SQL.** The default value of an attribute is written into the script as a ``DEFAULT`` clause, so a row inserted by plain SQL
-gets it too. See :doc:`../../generators/sql`.
+gets it too, and so is an index for each foreign key. See :doc:`../../generators/sql`.
+
+**MySQL and MariaDB.** A ``float`` attribute is a ``DOUBLE`` column: ``FLOAT`` rounded ``199999.99`` to ``200000``.
+
+**Supabase.** The tables have the defaults, value ranges, external ids and one-to-one associations of the class diagram.
+Deleting a record deletes the parts of a composition only: an optional reference to it becomes empty, and a required one
+refuses the deletion. Before, every record that referred to it was deleted as well. See :doc:`../../generators/supabase`.
+
+**Java and Spring.** A class called like a library type (``Table``, ``Service``, ``List``), or with an operation called like
+a getter, gives code that compiles. A ``float`` attribute is a 64-bit ``double``.
+
+**Spring.** Reading a record with links in both directions answers with it and its direct links; it failed before. A record
+without a required link is refused.
+
+**Smart Data models.** The schema of a class has the attributes and links of its parents, and its examples are valid.
+
+**Test cases.** The generated tests pass for association classes, abstract classes and associations read from one side.
 
 **Python and Java classes.** An attribute or association end named like a keyword (``from``, ``new``) gives code that
 compiles. The Python name gets an underscore (``from_``), and so does the Java field, while its accessors stay
@@ -642,7 +658,11 @@ sentence which packages to install when one is missing. The script of the CIFAR-
      the rows that exist, and the container stops until it has one: see :ref:`django_required_columns`.
    * **Spring:** a foreign key column is named after the role, not after the class: ``origin_id``, not ``airport_id``. The
      join table of a many-to-many association changes in the same way. In a database you keep, rename the columns before
-     you start the new version, for example ``ALTER TABLE flights RENAME COLUMN airport_id TO origin_id;``.
+     you start the new version, for example ``ALTER TABLE flights RENAME COLUMN airport_id TO origin_id;``. The column
+     of a required link is ``NOT NULL`` in new tables: give each record its link first. Java code of your own that reads a
+     decimal number as ``Float`` needs ``Double``.
+   * **MySQL and MariaDB:** a column that exists stays ``FLOAT``. Change it with
+     ``ALTER TABLE bill MODIFY total DOUBLE NOT NULL;``, without ``NOT NULL`` for an optional attribute.
    * **Standalone REST API:** ``POST`` and ``PUT`` refuse related records that do not exist, unless the generator runs with
      ``nested_creations=True``. The function that lists a class is named ``get_all_<class>``, so a client generated from
      the OpenAPI file has to be generated again. The paths do not change.

@@ -64,7 +64,7 @@ What is Generated
   An abstract class becomes a ``@MappedSuperclass``
   instead, and generalizations are emitted as Java ``extends``. The subclasses of a class that is not
   abstract are stored in its table (the ``SINGLE_TABLE`` strategy), so they have no ``@Table``.
-- **Default values**: the default of an attribute initialises its field, written as Java: ``9.99f``,
+- **Default values**: the default of an attribute initialises its field, written as Java: ``9.99``,
   ``LocalDate.of(2024, 1, 31)``, ``Duration.ofSeconds(5400)``. Dates and times are read from their ISO text
   (``2024-01-31``, ``2024-01-31T08:30``, ``08:30``), a duration from ``1:30:00``, ``PT1H30M`` or a number of
   seconds. A default that is no value of the attribute's type stops the generation with a message.
@@ -78,7 +78,13 @@ What is Generated
   ``@JoinColumn`` on the owning side, ``@JoinTable`` for many-to-many, and
   ``mappedBy`` on the inverse side. A non-navigable end produces no field.
   A foreign key column is named after the role it stores, ``origin_id`` for the end
-  ``origin``, or ``origin_id_fk`` when the table already has that column.
+  ``origin``, or ``origin_id_fk`` when the table already has that column. An end with at least one object is
+  mandatory (``optional = false``, ``nullable = false``), and a one-to-one is stored by the side that needs the other.
+  Three cases stay optional: one end of a circle of classes that require each other, an end of a subclass stored in
+  the table of its parent, and the key of a one-way list, which its elements cannot set.
+- **Links in JSON**: ``GET /api/customer/1`` shows the purchases of the customer, each without the links that can lead
+  back to a customer (``@JsonIgnoreProperties`` on the getter), so that the answer ends. Read ``GET /api/purchase/7``
+  for all of a purchase. One-way links that never lead back are shown whole.
 - **Association classes**: ``Enrollment`` on the association between ``Student`` and ``Course`` has a required
   ``@ManyToOne`` to each of the two, named after the ends, and a ``@UniqueConstraint`` on the pair (on the one foreign key
   when the opposite end holds one object). ``Student.enrollments`` is the ``@OneToMany`` side, deleted with the student,
@@ -100,7 +106,7 @@ What is Generated
   under ``src/test/java/<package>/controller``, run by ``./mvnw test``. Each one is a
   create, read, update, delete round trip on ``/api/<class>``: it posts a sample entity
   (every single-valued attribute set to a fixed value, inherited ones included; lists stay
-  empty), reads it back, updates a ``String`` attribute and checks the stored value, deletes
+  empty; the objects it requires are saved first), reads it back, updates a ``String`` attribute and checks the stored value, deletes
   it and checks that it is gone. The model's OCL constraints are not tested: the generator
   does not enforce them in the generated project, so there is nothing to test yet.
 
@@ -128,6 +134,10 @@ depends on how the method is implemented in the model:
   a guarded transition throws ``UnsupportedOperationException`` and a state body is left as a
   ``// TODO`` where the transition enters the state. A method that returns a value returns
   ``null`` after the transition.
+
+An operation with the name and the parameter types of a getter or setter of the entity is left out, with a warning when
+it has a body: the accessor keeps the value and its JSON name. A class with several parents extends the first by name,
+with a warning that names the others.
 
 A method that throws or fires a transition is marked ``@JsonIgnore``, so that serializing the
 entity in a REST response never calls it, whatever its name.

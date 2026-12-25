@@ -2,14 +2,16 @@ import logging
 import os
 import re
 from collections import deque
-from datetime import datetime
+from datetime import datetime, time, timedelta, timezone
 
 from besser.BUML.metamodel.structural import (
     DomainModel, Class, Enumeration, AssociationClass,
 )
 from besser.BUML.metamodel.traceability.traceability import model_elements
 from besser.generators import GeneratorInterface
-from besser.generators.structural_utils import get_foreign_keys
+from besser.generators.attribute_defaults import TEMPORAL_TYPES, has_default, temporal_default
+from besser.generators.default_literals import InvalidDefaultValueError, enum_member, python_default
+from besser.generators.structural_utils import external_id_key, get_foreign_keys
 from besser.utilities.generation_trace import traced_environment
 from besser.utilities.utils import sort_by_timestamp
 
@@ -115,8 +117,9 @@ class SupabaseGenerator(GeneratorInterface):
         return cls._reject_control_chars(value, "string literal").replace("'", "''")
 
     def _dollar_quote(self):
-        """The mark around the blocks of the file: none of the names in the model contains it, so none can end one."""
-        names = " ".join(getattr(element, "name", None) or "" for element in model_elements(self.model))
+        """The mark around the blocks of the file: no name or default in the model contains it, so none can end one."""
+        names = " ".join(f"{getattr(element, 'name', None)} {getattr(element, 'default_value', None)}"
+                         for element in model_elements(self.model))
         return next(quote for quote in map("$BESSER{}$".format, ["", *range(len(names))]) if quote not in names)
 
     # ---------------- Model introspection ----------------
@@ -154,6 +157,76 @@ class SupabaseGenerator(GeneratorInterface):
         if attr.type.name == "str" and attr.max_length is not None:
             return f"VARCHAR({attr.max_length})"
         return self.POSTGRES_TYPES.get(attr.type.name, "TEXT")
+
+    def _default_clause(self, attr):
+        """The ``DEFAULT`` of the column of ``attr``. No text, after a warning, when the default has no value in SQL:
+        that of ``any``, of a custom type, of several values, or a text such as "now" for a date.
+
+        Raises:
+            InvalidDefaultValueError: The default is no value of the type of the attribute.
+        """
+        if not has_default(attr):
+            return ""
+        raw, name, owner = attr.default_value, attr.type.name, f"{attr.owner.name}.{attr.name}"
+        is_enum = isinstance(attr.type, Enumeration)
+        if attr.multiplicity.max > 1 or not is_enum and name not in {"str", "int", "float", "bool", *TEMPORAL_TYPES}:
+            logger.warning("Supabase: the default %r of %s cannot be written in SQL, so the column gets none.", raw, owner)
+            return ""
+        if is_enum:
+            text = enum_member(getattr(raw, "name", raw), name, members=attr.type.literals, owner=owner)
+        elif name in TEMPORAL_TYPES:
+            try:
+                text = self._temporal_text(temporal_default(raw, name, owner=owner))
+            except InvalidDefaultValueError as error:
+                logger.warning("Supabase: %s. The column gets no default.", error)
+                return ""
+        elif name == "str":
+            text = str(raw)
+        else:
+            literal = python_default(raw, name, owner=owner).lower()
+            if literal in ("nan", "inf", "-inf"):
+                raise InvalidDefaultValueError(f"default value {raw!r} for {owner} is not a finite number")
+            return f" DEFAULT {literal}"
+        if "\0" in text:
+            raise InvalidDefaultValueError(f"default value {raw!r} for {owner} contains a NUL character")
+        return " DEFAULT '{}'".format(text.replace("'", "''"))
+
+    @staticmethod
+    def _temporal_text(value):
+        """A date, time or duration as PostgreSQL reads it. A moment without a time zone is in UTC."""
+        if isinstance(value, timedelta):
+            return f"{value.days} days {value.seconds}.{value.microseconds:06} seconds"
+        if isinstance(value, datetime):
+            return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).isoformat(" ")
+        return value.replace(tzinfo=None).isoformat() if isinstance(value, time) else value.isoformat()
+
+    def _range_check(self, attr):
+        """The ``CHECK`` of the value range of ``attr``, or no text."""
+        if attr.multiplicity.max > 1 or attr.is_derived:
+            return ""
+        name = f'"{self._safe_ident(attr.name)}"'
+        bounds = [f"{name} {operator} {bound!r}" for operator, bound in ((">=", attr.min_value), ("<=", attr.max_value))
+                  if bound is not None]
+        return f" CHECK ({' AND '.join(bounds)})" if bounds else ""
+
+    def _unique_keys(self, cls, is_per_user):
+        """The ``UNIQUE`` constraints of the external ids in the table of ``cls``, its own and those it inherits.
+
+        A table of users holds the records of all of them: there an external id is unique among the records of one
+        user, who could otherwise neither use nor see why they cannot use a value another user has."""
+        for owner in [*sorted(cls.all_parents(), key=lambda parent: parent.name), cls]:
+            attributes = external_id_key(owner)
+            if not attributes or self._key_attribute(cls) in attributes:
+                continue  # a key that holds the primary key is unique already
+            columns = [attr.name for attr in attributes if not (is_per_user and attr.name == "user_id")]
+            yield 'UNIQUE ("{}")'.format('", "'.join(map(self._safe_ident, ["user_id"] * is_per_user + columns)))
+
+    def _one_for_each_user(self, cls, user_root, fkeys):
+        """Whether a user has one record of ``cls`` at most: all its foreign keys to the user are one-to-one."""
+        held = [association for owner in (cls, *cls.all_parents()) for association in owner.associations
+                if (entry := fkeys.get(association.name)) and entry[0] == owner.name
+                and next(end for end in association.ends if end.name == entry[1]).type is user_root]
+        return bool(held) and all(end.multiplicity.max == 1 for association in held for end in association.ends)
 
     def _classes_for_emit(self, user_root):
         """
@@ -208,9 +281,9 @@ class SupabaseGenerator(GeneratorInterface):
             "owner": owner and self._safe_ident(owner), "owner_literal": owner and self._safe_string(owner),
         }
 
-    def _references(self, cls):
+    def _references(self, cls, on_delete=" ON DELETE CASCADE"):
         """The ``REFERENCES`` clause of a foreign key to the table of ``cls``."""
-        return f'REFERENCES public."{self._table_name(cls)}"("{self._key_column(cls)}") ON DELETE CASCADE'
+        return f'REFERENCES public."{self._table_name(cls)}"("{self._key_column(cls)}"){on_delete}'
 
     def _end_column(self, end, user_root, is_per_user):
         """Pre-escaped name of the column that references the class at ``end``. In a table of the user's records
@@ -222,7 +295,7 @@ class SupabaseGenerator(GeneratorInterface):
 
     # ---------------- Column / table builders ----------------
 
-    def _build_table_columns(self, cls, user_root, per_user):
+    def _build_table_columns(self, cls, user_root, per_user, fkeys):
         """Return the column-definition strings of a class and, for each, ``(element, trace label)``: the
         attribute it is generated from, or ``(None, ...)`` for a column the generator adds."""
         is_user_root = (user_root is not None and cls is user_root)
@@ -239,6 +312,7 @@ class SupabaseGenerator(GeneratorInterface):
                 f"Attribute 'user_id' of class '{owner.owner.name}' takes the name of the column that holds the owner "
                 f"of each record in the table of '{cls.name}'. Rename the attribute."
             )
+        one_for_each_user = " UNIQUE" if cls in per_user and self._one_for_each_user(cls, user_root, fkeys) else ""
         if key is not None and not key.is_id:
             logger.warning(
                 "Supabase: class %s has no is_id attribute; using its 'id' "
@@ -260,14 +334,15 @@ class SupabaseGenerator(GeneratorInterface):
                         f'"{attr_name}" UUID PRIMARY KEY DEFAULT gen_random_uuid()'
                     )
             elif attr is owner:
-                unique = " UNIQUE" if attr.is_id else ""
+                unique = " UNIQUE" if attr.is_id else one_for_each_user
                 cols.append(f'"user_id" UUID NOT NULL{unique} {self._references(user_root)}')
             elif attr.is_id and attr not in cls.attributes:
                 cols.append(f'"{attr_name}" UUID NOT NULL UNIQUE DEFAULT gen_random_uuid()')
             else:
                 # handle_new_user inserts the key alone: a mandatory column would refuse every sign-up.
                 null_clause = "" if attr.is_optional or is_user_root else " NOT NULL"
-                cols.append(f'"{attr_name}" {self._pg_type(attr)}{null_clause}')
+                cols.append(f'"{attr_name}" {self._pg_type(attr)}{self._default_clause(attr)}{null_clause}'
+                            f'{self._range_check(attr)}')
             elements.append((attr, "attribute"))
 
         # The user-root MUST have an id column referencing auth.users. If the
@@ -287,7 +362,11 @@ class SupabaseGenerator(GeneratorInterface):
 
         # Denormalized user_id for per-user classes (skip the user-root itself)
         if cls in per_user and owner is None:
-            cols.append(f'"user_id" UUID NOT NULL {self._references(user_root)}')
+            cols.append(f'"user_id" UUID NOT NULL{one_for_each_user} {self._references(user_root)}')
+            elements.append((None, "column"))
+
+        for unique_key in self._unique_keys(cls, cls in per_user):  # last so constraints follow columns
+            cols.append(unique_key)
             elements.append((None, "column"))
 
         return cols, elements
@@ -357,8 +436,10 @@ class SupabaseGenerator(GeneratorInterface):
 
     def _association_fks(self, user_root, per_user, fkeys):
         """
-        Yield ``(table, column, references, nullable, association)`` for each association
+        Yield ``(table, column, references, nullable, association, unique)`` for each association
         FK to emit via ALTER TABLE, on the table of the class and of its subclasses.
+        Deleting the whole of a composition deletes its parts. A record that is only referred to
+        leaves an optional reference empty, and cannot be deleted while a required one is there.
         Suppresses FKs pointing AT the user-root because the denormalized
         ``user_id`` already covers that relationship.
         An FK the user-root holds is nullable, like its other columns.
@@ -379,15 +460,20 @@ class SupabaseGenerator(GeneratorInterface):
             if user_root is not None and target_cls is user_root:
                 continue
             holder = self.model.get_class_by_name(fk_class_name)
+            unique = all(end.multiplicity.max == 1 for end in assoc.ends)
             for cls in [holder, *sorted(holder.all_specializations(), key=lambda subclass: subclass.name)]:
                 if isinstance(cls, AssociationClass):
                     continue  # no table (see _classes_for_emit)
+                nullable = target_end.multiplicity.min == 0 or cls is user_root
+                on_delete = (" ON DELETE CASCADE" if target_end.is_composite
+                             else " ON DELETE SET NULL" if nullable else "")
                 yield (
                     self._table_name(cls),
                     self._end_column(target_end, user_root, cls in per_user),
-                    self._references(target_cls),
-                    target_end.multiplicity.min == 0 or cls is user_root,
+                    self._references(target_cls, on_delete),
+                    nullable,
                     assoc,
+                    unique,
                 )
 
     def _build_safe_enums(self):
@@ -429,7 +515,7 @@ class SupabaseGenerator(GeneratorInterface):
         classes = self._classes_for_emit(user_root)
         tables = []
         for cls in classes:
-            columns, column_elements = self._build_table_columns(cls, user_root, per_user)
+            columns, column_elements = self._build_table_columns(cls, user_root, per_user, fkeys)
             owner = "user_id" if cls in per_user else None
             if user_root is not None and cls is user_root:
                 key = self._key_attribute(cls)

@@ -19,7 +19,7 @@ from besser.generators.association_classes import (
     _member_names, class_links, linked_rows, unused_name, with_association_class_links,
 )
 from besser.generators.attribute_defaults import TEMPORAL_TYPES, has_default, temporal_default
-from besser.generators.default_literals import _enum_member, register_default_literals
+from besser.generators.default_literals import enum_member, register_default_literals
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.pydantic_classes.ocl_utils import build_constraints_map, rule_attributes
@@ -105,7 +105,7 @@ def _literal_member(literal: str, enumeration: Enumeration) -> str:
 
 def _enum_default(attribute: Property, *, owner: str = "") -> str:
     enumeration = attribute.type
-    member = _enum_member(attribute.default_value, enumeration.name, members=enumeration.literals, owner=owner)
+    member = enum_member(attribute.default_value, enumeration.name, members=enumeration.literals, owner=owner)
     return f"{enumeration.name}.{_literal_member(member, enumeration)}"
 
 

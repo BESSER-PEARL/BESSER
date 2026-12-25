@@ -10,12 +10,13 @@ plain `pytest <https://docs.pytest.org/>`_ structural checks with
 
 The generated ``test_hypothesis.py`` contains three sections:
 
-- **Structural tests** — assert that each class is concrete, exposes the expected
+- **Structural tests** — assert that each class is concrete unless the model makes it abstract, exposes the expected
   constructor parameters, and declares each attribute as a property; enumerations
   are checked for their literals.
 - **Property-based tests** — build instances with ``hypothesis.strategies.builds``
   and assert instantiation, attribute setter round-trips, and association
-  multiplicity contracts.
+  multiplicity contracts. An object of an association class gets the two objects it links, and an abstract class is
+  tested with objects of its subclasses. Only navigable association ends are tested: the others are not in the class.
 - **OCL post-condition tests** — for each method post-condition, a test calls the
   operation with sample arguments and asserts the post-condition, translated from
   OCL to Python (``@pre`` capture, collection operations such as ``->size()`` /

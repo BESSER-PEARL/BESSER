@@ -1,7 +1,7 @@
 {% if package_name %}
 package {{ package_name }};
 {% endif %}
-{% import "java_fields.py.j2" as java_fields %}
+{% import "java_fields.py.j2" as java_fields with context %}
 {% import "java_association_class.py.j2" as association_class with context %}
 {% set attribs = [] %}
 {% set attr_objs = [] %}
@@ -28,7 +28,8 @@ package {{ package_name }};
     {% endfor %}
 {% endfor %}
 {% for package, type_name in [("time", "LocalDate"), ("time", "LocalDateTime"), ("time", "LocalTime"),
-                              ("time", "Duration"), ("util", "UUID")] if type_name in used_types %}
+                              ("time", "Duration"), ("util", "UUID")]
+   if type_name in used_types and type_name not in model_types %}
 import java.{{ package }}.{{ type_name }};
 {% endfor %}
 import java.util.List;
@@ -154,7 +155,7 @@ public {% if class_obj.is_abstract %}abstract {% endif %}class {{ class_obj.name
     {% do params.append(java_fields.get_field(attr.type.name) + ' ' + attr.name) %}
 {% endfor %}
 {{ constructor(params) }}
-{%- for i in range(1, assocs|length, 2) if assocs[i-1][:4] == "List" %}
+{%- for i in range(1, assocs|length, 2) if assoc_ends[i // 2].multiplicity.max > 1 %}
         this.{{ assocs[i] }} = new ArrayList<>();
 {% endfor %}
     }
@@ -164,14 +165,17 @@ public {% if class_obj.is_abstract %}abstract {% endif %}class {{ class_obj.name
     {% do params.append('List<' + assocs_card_over_1[i] + '> ' + assocs_card_over_1[i+1]) %}
 {% endfor %}
 {{ constructor(params) }}
-{%- for i in range(1, assocs|length, 2) if assocs[i-1][:4] == "List" %}
+{%- for i in range(1, assocs|length, 2) if assoc_ends[i // 2].multiplicity.max > 1 %}
         this.{{ assocs[i] }} = {{ assocs[i] }};
 {% endfor %}
     }
 {%- endif %}
 
+{# The methods written so far: name and parameter types, by which Java tells two methods apart. #}
+{% set signatures = [] %}
 {% for i in range(0, attribs|length, 2) %}
 {% set fname = association_class.accessor(attribs[i+1]) %}
+{% do signatures.extend(["get" ~ fname ~ "()", "set" ~ fname ~ "(" ~ attribs[i] ~ ")"]) %}
 
 {% trace attr_objs[i // 2], "accessors" %}
     public {{ attribs[i] }} get{{ fname }}() {
@@ -188,24 +192,27 @@ public {% if class_obj.is_abstract %}abstract {% endif %}class {{ class_obj.name
    the role (addTo + the collection name, e.g. addToObservations_as_partner), or the class would declare addObservation twice. #}
 {% set list_types = [] %}
 {% for i in range(0, assocs|length, 2) %}
-    {% if assocs[i][:4] == "List" %}{% do list_types.append(assocs[i][5:-1]) %}{% endif %}
+    {% if assoc_ends[i // 2].multiplicity.max > 1 %}{% do list_types.append(assoc_ends[i // 2].type.name) %}{% endif %}
 {% endfor %}
 {% for i in range(0, assocs|length, 2) %}
 {% set aname = association_class.accessor(assocs[i+1]) %}
+{% do signatures.append("get" ~ aname ~ "()") %}
 
 {% trace assoc_ends[i // 2].owner, "association" %}{% trace assoc_ends[i // 2], "association_accessors" %}
-    {% if assocs[i][:4] == "List" %}
-    {% set element_type = assocs[i][5:-1] %}
+    {% if assoc_ends[i // 2].multiplicity.max > 1 %}
+    {% set element_type = assoc_ends[i // 2].type.name %}
     {% set element = element_type|lower ~ ("_" if element_type|lower is reserved_word) %}
     public {{ assocs[i] }} get{{ aname }}() {
         return this.{{ assocs[i+1] }};
     }
 
     {% if assocs[i+1] in self_assoc_names or list_types.count(element_type) > 1 %}
+    {% do signatures.append("addTo" ~ aname ~ "(" ~ element_type ~ ")") %}
     public void addTo{{ aname }}({{ element_type }} {{ element }}) {
         this.{{ assocs[i+1] }}.add({{ element }});
     }
     {% else %}
+    {% do signatures.append("add" ~ element_type ~ "(" ~ element_type ~ ")") %}
     public void add{{ element_type }}({{ element_type }} {{ element }}) {
         this.{{ assocs[i+1] }}.add({{ element }});
     }
@@ -215,6 +222,7 @@ public {% if class_obj.is_abstract %}abstract {% endif %}class {{ class_obj.name
         return this.{{ assocs[i+1] }};
     }
 
+    {% do signatures.append("set" ~ aname ~ "(" ~ assocs[i] ~ ")") %}
     public void set{{ aname }}({{ assocs[i] }} {{ assocs[i+1] }}) {
         this.{{ assocs[i+1] }} = {{ assocs[i+1] }};
     }
@@ -222,23 +230,17 @@ public {% if class_obj.is_abstract %}abstract {% endif %}class {{ class_obj.name
 {% endtrace %}{% endtrace %}
 {% endfor %}
 {{ association_class.accessors(class_obj) }}
-{%- set generated_assoc_methods = [] %}
-{% for i in range(0, assocs|length, 2) %}
-    {% if assocs[i][:4] == "List" %}
-        {% set element_type = assocs[i][5:-1] %}
-        {% if assocs[i+1] in self_assoc_names or list_types.count(element_type) > 1 %}
-            {% do generated_assoc_methods.append('addTo' ~ association_class.accessor(assocs[i+1])) %}
-        {% else %}
-            {% do generated_assoc_methods.append('add' + element_type) %}
-        {% endif %}
-    {% endif %}
-{% endfor %}
+{#- An operation that is one of these accessors is already there. #}
 {# A stub has to compile whatever it returns. An empty body is only valid for
    void, so anything else fails the whole file with "missing return statement";
    throwing also keeps a missing implementation from passing for a real answer,
    the way `return null` would. #}
 {% for method in sort_by_timestamp(class_obj.methods) %}
-    {% if method.name not in generated_assoc_methods %}
+    {% set types = [] %}
+    {% for param in sort_by_timestamp(method.parameters) %}
+        {% do types.append(java_fields.get_field(param.type.name) | trim) %}
+    {% endfor %}
+    {% if method.name ~ "(" ~ types | join(",") ~ ")" not in signatures %}
         {% set ns = namespace(return_type="void") %}
         {% if method.type %}
             {% set ns.return_type = java_fields.get_field(method.type.name) | trim %}

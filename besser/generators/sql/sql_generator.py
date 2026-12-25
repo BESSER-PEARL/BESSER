@@ -124,7 +124,7 @@ from sqlalchemy import (
     CheckConstraint as _CheckConstraint, String as _String, column as _column,
     create_mock_engine as _create_mock_engine, literal as _literal,
 )
-from sqlalchemy.schema import CreateTable
+from sqlalchemy.schema import CreateIndex, CreateTable
 import os
 import re
 
@@ -174,8 +174,9 @@ for table in Base.metadata.sorted_tables:
             if enum_class:
                 table.append_constraint(_CheckConstraint(
                     _column(col.name).in_([_literal(e.value, _String) for e in enum_class])))
-    ddl = str(CreateTable(table).compile(dialect=_ddl_dialect))
-    ddl_statements.append(ddl)
+    ddl_statements.append(str(CreateTable(table).compile(dialect=_ddl_dialect)))
+    for index in sorted(table.indexes, key=lambda index: index.name):
+        ddl_statements.append(str(CreateIndex(index).compile(dialect=_ddl_dialect)))
 
 # CreateTable pads a statement with blank lines and leaves a space after each comma. A quoted text (a default)
 # keeps its own spaces and line breaks.

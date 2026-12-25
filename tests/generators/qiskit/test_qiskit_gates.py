@@ -20,6 +20,7 @@ from besser.BUML.metamodel.quantum.quantum import (
     QFTGate, QuantumCircuit, QuantumOperation, QuantumRegister, RXGate, RXXGate, RYGate, RYYGate, RZGate, RZXGate,
     RZZGate, ScalarGate, SGate, SingleBitGate, SpacerGate, SqrtSwapGate, SwapGate, TGate, TimeDependentGate, iSwapGate,
 )
+from besser.BUML.metamodel.structural import Metadata
 from besser.generators.qiskit import QiskitGenerator
 
 ANTI = ControlState.ANTI_CONTROL
@@ -241,6 +242,17 @@ def test_two_displays_are_two_results(tmp_path):
     assert _run(text)[1]
 
 
+def test_the_description_of_an_operation_is_a_comment_above_it(tmp_path):
+    """The editor's converter describes what a gate has lost."""
+    operations = [RXGate(0, 0.0), DisplayOperation("Bloch", [0]), DisplayOperation("Bloch", [1]), Measurement(0, 0)]
+    for operation in operations[:3]:
+        operation.metadata = Metadata(description="the angle\nqc.x(0)")
+    text = _script(_circuit(*operations), tmp_path)
+    assert text.count("\n# the angle qc.x(0)\nqc.") == 3
+    assert "qc.save_statevector()" in text and "qc.save_statevector(label='display_2')" in text
+    assert set(_run(text)[1]) == {"0000"}
+
+
 def test_a_function_gate_has_the_same_script_every_time(tmp_path):
     texts = [_script(_circuit(FunctionGate("fn", [0, 1], gates=_nested().operations)), tmp_path / str(n)) for n in range(2)]
     assert texts[0] == texts[1]
@@ -271,6 +283,56 @@ def test_a_circuit_without_a_measurement_runs_to_its_end(backend_type, tmp_path,
     drawing, said = capsys.readouterr().out.split("The circuit has no measurement: all its qubits are measured")
     assert "┤ H ├" in drawing and "┤M├" not in drawing
     assert "Counts:" in said
+
+
+@pytest.mark.parametrize("measured", [True, False])
+@pytest.mark.parametrize("display", ["Bloch", "State", "Density", "Probability"])
+@pytest.mark.parametrize("backend_type", ["aer_simulator", "fake_backend"])
+def test_a_circuit_with_a_display_runs_to_its_counts(backend_type, display, measured, tmp_path):
+    """The fake backend stopped with a TranspilerError: it has no save_statevector and the like."""
+    if backend_type == "fake_backend":
+        pytest.importorskip("qiskit_ibm_runtime")
+    operations = [HadamardGate(0), DisplayOperation(display, [0]), DisplayOperation(display, [1])]
+    circuit = _circuit(*operations, *([Measurement(0, 0)] if measured else []), qregs=[("q", 2)], cregs=[])
+    _, counts = _run(_script(circuit, tmp_path, backend_type=backend_type))
+    assert sum(counts.values()) == 1024
+
+
+@pytest.mark.parametrize("options", [
+    {"backend_type": "fake_backend"}, {"backend_type": "ibm_quantum"}, {"provider": "quobly"},
+    {"provider": "quobly", "backend_type": "fake_backend"},
+], ids=str)
+def test_a_display_is_left_out_where_no_state_can_be_saved(options, tmp_path, caplog):
+    circuit = _circuit(HadamardGate(0), DisplayOperation("Bloch", [0]), DisplayOperation("Bloch", [1]))
+    text = _script(circuit, tmp_path, **options)
+    assert "qc.save_" not in text and text.count("\n# Not saved on this backend: Bloch\n") == 2
+    assert "DisplayOperation 'Bloch' does nothing in the script: only aer_simulator saves" in caplog.text
+
+
+@pytest.mark.parametrize("cregs", [[("c", 2)], [("c", 1)], [("c", 3), ("meas", 2)]], ids=str)
+@pytest.mark.parametrize("backend_type", ["aer_simulator", "fake_backend"])
+def test_an_unused_classical_register_is_no_group_in_the_counts(backend_type, cregs, tmp_path, capsys):
+    """The counts were {'11 00': 512, '00 00': 512}: the second group is the register nothing was measured into."""
+    if backend_type == "fake_backend":
+        pytest.importorskip("qiskit_ibm_runtime")
+    circuit = _circuit(HadamardGate(0), CNOT(0, 1), qregs=[("q", 1), ("r", 1)], cregs=cregs)
+    _, counts = _run(_script(circuit, tmp_path, backend_type=backend_type))
+    assert {"00", "11"} <= set(counts) <= {"00", "01", "10", "11"}
+    assert "c: " in capsys.readouterr().out.split("The circuit has no measurement")[0]  # it is still drawn
+
+
+@pytest.mark.parametrize("cregs", [[], [("c", 2)]], ids=str)
+@pytest.mark.parametrize("options", [
+    {}, {"backend_type": "fake_backend"}, {"backend_type": "ibm_quantum"}, {"provider": "quobly"}], ids=str)
+def test_a_circuit_without_qubits_ends_with_a_sentence(options, cregs, tmp_path, capsys):
+    """It ended in the traceback "No counts for experiment"."""
+    pytest.importorskip("qiskit_aer")
+    text = _script(_circuit(ScalarGate("i"), qregs=[], cregs=cregs), tmp_path, **options)
+    # The packages of the other backends are only imported
+    namespace = {}
+    exec("\n".join(line for line in text.split("\n") if not line.startswith(("from quobly", "from qiskit_ibm"))), namespace)
+    assert "counts" not in namespace
+    assert capsys.readouterr().out.endswith("The circuit has no gate on a qubit, so there is nothing to run.\n")
 
 
 def test_a_circuit_with_a_measurement_is_measured_only_there(tmp_path):

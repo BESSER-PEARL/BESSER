@@ -968,6 +968,8 @@ Validation
   ``BESSER_ENABLE_OCL_EVALUATION`` is on; otherwise they are checked for syntax only.
   A value outside its attribute's value range is listed in ``invalid_constraints`` with
   the setting on or off.
+  For a ``QuantumCircuitDiagram`` the ``warnings`` name what a gate loses when the circuit is read, such as the
+  angle of ``Rx(theta)``; a circuit that code generation refuses is not valid.
   For a ``KnowledgeGraphDiagram`` this runs the same preflight and OWL/SHACL
   consistency checks as the editor's Refine KG dialog, reporting findings only.
   ``contract_warnings`` repeats, as ``{code, message}``, the ``warnings`` the

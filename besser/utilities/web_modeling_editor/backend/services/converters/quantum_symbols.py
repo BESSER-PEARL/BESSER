@@ -5,7 +5,9 @@ A column cell holds the gate's symbol; a gate over several wires is one cell at 
 ``tests/.../fixtures/quantum_editor_circuits.json`` is that code's output.
 """
 
+import math
 import re
+from fractions import Fraction
 
 # Gate type: (symbol in a column cell, wires it covers when it is dropped on the canvas).
 EDITOR_GATES = {
@@ -106,18 +108,50 @@ def editor_symbol(gate_type: str) -> str:
     return EDITOR_GATES[gate_type][0] if gate_type in EDITOR_GATES else gate_type
 
 
-# A rotation and its angle in radians: ``Rx(0.5)``. The editor has no field for the angle, and keeps a symbol it
-# does not know as it is. Without an angle, ``Rx``, it is 0.
-_ROTATION = re.compile(r"(Rx|Ry|Rz|Phase|RXX|RYY|RZZ|RZX|PHASE|rxx|ryy|rzz|rzx)"
-                       r"\((-?\d+(?:\.\d+)?(?:e[-+]?\d+)?)\)")
+# A rotation and its angle in radians, as numbers and pi, multiplied and divided: ``Rx(0.5)``, ``Rx(-3*pi/4)``. The
+# editor has no field for the angle, and keeps a symbol it does not know as it is. Without an angle, ``Rx``, it is 0.
+_FACTOR = r"(?:([-+])\s*)?((?i:pi|\u03c0|(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?))"
+_NAMES = "Rx|Ry|Rz|Phase|RXX|RYY|RZZ|RZX|PHASE|rxx|ryy|rzz|rzx"
+_ROTATION = re.compile(rf"({_NAMES})\(\s*({_FACTOR}(?:\s*[*/]\s*{_FACTOR})*)\s*\)")
+_UNREAD_ANGLE = re.compile(rf"R[xyz].|(?:{_NAMES})\(")
+
+
+def _read_angle(text: str) -> float:
+    """The value of the angle of a symbol; infinite or no number when it has none, as for ``pi/0``."""
+    angle = 1.0
+    for operator, sign, factor in re.findall(rf"([*/]?)\s*{_FACTOR}", text):
+        value = math.pi if factor.lower() in ("pi", "\u03c0") else float(factor)
+        if sign == "-":
+            value = -value
+        if operator == "/":
+            angle = angle / value if value else math.nan
+        else:
+            angle *= value
+    return angle
 
 
 def rotation_symbol(symbol: str, angle: float) -> str:
-    """The symbol of a rotation with its angle."""
-    return f"{symbol}({float(angle)})" if angle else symbol
+    """The symbol of a rotation with its angle. A fraction of pi is written as one, because the editor shows a symbol
+    of more than 20 characters, such as ``Rx(1.5707963267948966)``, as an unknown gate."""
+    if not angle:
+        return symbol
+    text = str(float(angle))
+    fraction = Fraction(angle / math.pi).limit_denominator(64)
+    times, over = fraction.numerator, fraction.denominator
+    pi_text = {1: "pi", -1: "-pi"}.get(times, f"{times}*pi") + (f"/{over}" if over > 1 else "")
+    if len(pi_text) < len(text) and _read_angle(pi_text) == angle:
+        text = pi_text
+    return f"{symbol}({text})"
 
 
 def split_rotation(symbol: str) -> tuple[str, float]:
-    """A gate symbol without its angle, and the angle (0.0 when it has none)."""
+    """A gate symbol without its angle, and the angle (0.0 when it has none). A symbol whose angle cannot be read
+    stays whole."""
     match = _ROTATION.fullmatch(symbol)
-    return (match.group(1), float(match.group(2))) if match else (symbol, 0.0)
+    angle = _read_angle(match.group(2)) if match else 0.0
+    return (match.group(1), angle) if match and math.isfinite(angle) else (symbol, 0.0)
+
+
+def has_unread_angle(symbol: str) -> bool:
+    """Whether ``split_rotation`` left something after the name of a rotation, as in ``Rx(theta)``."""
+    return _UNREAD_ANGLE.match(symbol) is not None

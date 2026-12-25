@@ -31,7 +31,9 @@ from besser.utilities.web_modeling_editor.backend.services.converters import (
     process_nn_diagram,
     process_component_diagram,
     process_deployment_diagram,
+    process_quantum_diagram,
 )
+from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml import circuit_losses
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import is_valid_element_id
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     BPMN_DIAGRAM_TYPES,
@@ -310,11 +312,12 @@ async def _validation_result(input_data: DiagramInput, kg_slots, settings) -> di
                 validation_warnings.extend(bpmn_validation.get("warnings", []))
 
         elif diagram_type == "QuantumCircuitDiagram":
+            circuit = process_quantum_diagram(input_data.model_dump())
             return {
                 "isValid": True,
                 "message": "\u2705 Quantum Circuit diagram is valid",
                 "errors": [],
-                "warnings": []
+                "warnings": circuit_losses(circuit.operations)
             }
 
         elif diagram_type in ("ComponentDiagram", DEPLOYMENT_DIAGRAM_TYPE):

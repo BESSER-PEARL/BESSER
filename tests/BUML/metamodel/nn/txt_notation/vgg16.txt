@@ -168,7 +168,6 @@ vgg16:
                 rate=0.5
             - c5:
                 type=Linear
-                actv_func=relu
                 in_features=4096
                 out_features=1000
 
@@ -179,3 +178,25 @@ vgg16:
         - p1
         - f1
         - classifier
+
+    config:
+        batch_size=32
+        epochs=10
+        learning_rate=0.001
+        optimiser="adam"
+        metrics=["accuracy"]
+        loss_function=crossentropy
+        weight_decay=0.0
+        momentum=0.0
+
+TrainingDataset:
+    name=train_data
+    path_data="path_to_data"
+    task_type=multi_class
+    input_format=images
+    image=[224, 224, 3]
+    labels={(col="label", label="cat"), (col="label", label="dog")}
+
+TestDataset:
+    name=test_data
+    path_data="path_to_data"

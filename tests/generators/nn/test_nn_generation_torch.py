@@ -1,4 +1,6 @@
 import os
+import subprocess
+import sys
 
 import pytest
 from besser.BUML.metamodel.nn import (
@@ -123,6 +125,82 @@ def test_nn_sequential(tmpdir):
 
     # Check for expected lines in the file
     assert f"{nn_model.name} = nn.Sequential(" in content, "Missing NN sequential module in the generated file."
+
+
+# What stands in for the packages, so that a script gets past its imports in an empty Python environment
+STAND_INS = {
+    "torch/__init__.py": "", "torch/nn/__init__.py": "Module = object", "torch/nn/functional.py": "",
+    "torchvision/__init__.py": "datasets = transforms = None", "pandas/__init__.py": "",
+    "sklearn/__init__.py": "", "sklearn/metrics.py": "classification_report = mean_absolute_error = None",
+    "besser/__init__.py": "", "besser/generators/nn/utils_nn.py": "compute_mean_std = SamePadding = None",
+}
+
+
+def run_without_packages(model, generation_type, folder, missing=None, damaged=None, args=None):
+    """Run the script of ``model`` without the packages of this environment (``-S``): with stand-ins for all but
+    the ``missing`` package, and with a ``damaged`` one, which does not find a module of its own."""
+    PytorchGenerator(model=model, output_dir=str(folder), generation_type=generation_type).generate()
+    for path, content in STAND_INS.items():
+        package = path.split("/")[0]
+        if package != missing:
+            (folder / path).parent.mkdir(parents=True, exist_ok=True)
+            damage = f"import {package}.gone" if path == f"{damaged}/__init__.py" else ""
+            (folder / path).write_text(f"{damage}\n{content}\n", encoding="utf-8")
+    run = subprocess.run([sys.executable, "-S", *(args or [f"pytorch_nn_{generation_type}.py"])], cwd=folder,
+                         env={**os.environ, "PYTHONPATH": str(folder)}, capture_output=True, text=True, check=False)
+    assert run.returncode == 1
+    return run.stderr
+
+
+def network_with(input_format, normalize=False):
+    model = nn_buml()
+    if input_format is None:
+        model.train_data = model.test_data = None
+    else:
+        model.train_data.input_format = input_format
+        model.train_data.image.normalize = normalize
+    return model
+
+
+@pytest.mark.parametrize("input_format, normalize, missing, packages", [
+    (None, False, "torch", "torch"),
+    ("images", False, "torch", "torch torchvision scikit-learn"),
+    ("images", False, "torchvision", "torch torchvision scikit-learn"),
+    ("images", False, "sklearn", "torch torchvision scikit-learn"),
+    ("images", True, "besser", "torch torchvision scikit-learn besser"),
+    ("csv", False, "sklearn", "torch scikit-learn pandas"),
+    ("csv", False, "pandas", "torch scikit-learn pandas"),
+])
+@pytest.mark.parametrize("generation_type", ["subclassing", "sequential"])
+def test_missing_package_says_what_to_install(input_format, normalize, missing, packages, generation_type, tmp_path):
+    error = run_without_packages(network_with(input_format, normalize), generation_type, tmp_path, missing)
+    assert error == f"This script needs more packages (No module named '{missing}'): pip install {packages}\n"
+
+
+@pytest.mark.parametrize("generation_type", ["subclassing", "sequential"])
+def test_same_padding_needs_besser_without_training_data(generation_type, tmp_path):
+    model = NN(name="my_model")
+    model.add_layer(PoolingLayer(name="l1", pooling_type="max", dimension="2D", kernel_dim=[2, 2],
+                                 padding_type="same"))
+    error = run_without_packages(model, generation_type, tmp_path, "besser")
+    assert error == "This script needs more packages (No module named 'besser'): pip install torch besser\n"
+
+
+@pytest.mark.parametrize("input_format, damaged", [
+    ("images", "torch"), ("images", "torchvision"), ("images", "sklearn"), ("images", "besser"), ("csv", "pandas")])
+@pytest.mark.parametrize("generation_type", ["subclassing", "sequential"])
+def test_damaged_package_shows_its_own_error(input_format, damaged, generation_type, tmp_path):
+    """The package is installed, so pip would answer that there is nothing to do."""
+    error = run_without_packages(network_with(input_format, True), generation_type, tmp_path, damaged=damaged)
+    assert error.startswith("Traceback") and "pip install" not in error
+    assert error.endswith(f"ModuleNotFoundError: No module named '{damaged}.gone'\n")
+
+
+def test_program_that_imports_the_network_gets_the_error(tmp_path):
+    """A generated backend imports the script: SystemExit would stop the whole server."""
+    error = run_without_packages(network_with("images", True), "subclassing", tmp_path, "besser",
+                                 args=["-c", "import pytorch_nn_subclassing"])
+    assert error.endswith("ModuleNotFoundError: No module named 'besser'\n") and "pip install" not in error
 
 
 if __name__ == "__main__":

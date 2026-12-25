@@ -516,14 +516,22 @@ Quantum circuits
 
 The rotation gates (``RXGate``, ``RYGate``, ``RZGate``, ``PhaseGate``, their controlled forms, ``RXXGate``,
 ``RYYGate``, ``RZZGate`` and ``RZXGate``) keep their angle when a circuit is opened in the editor and exported again. It
-became 0. The editor shows the angle in the gate, ``Rx(0.5)``. An angle that is no number is left out with a
-warning.
+became 0. The editor shows the angle in the gate, ``Rx(0.5)``. It cannot open an angle that B-UML gives as a name: that
+one is left out, with a warning in the log.
+
+An angle can be written with ``pi`` in the circuit's file: ``Rx(pi/2)``, ``RZZ(-3*pi/4)``. It was left out. For an angle
+that cannot be read, such as ``Rx(theta)``, a comment in the generated script and in the exported B-UML names the gate,
+and so does a warning of ``/validate-diagram``.
 
 The Qiskit generator refuses a function gate whose own gates use a qubit the function does not have. It wrote a script
 that Qiskit refused.
 
 The script of a circuit without a measurement runs: it says so, measures all qubits at the end and prints the counts. It
-stopped with an error.
+stopped with an error. The counts have one digit for each qubit, ``11``, also when the circuit has classical bits.
+
+A Bloch or density display stopped the script on ``fake_backend`` and on Quobly's emulator. Only ``aer_simulator`` can save
+the state of the qubits that it shows; in a script for another backend it is a comment. The script of an empty circuit says
+that there is nothing to run. It stopped with an error.
 
 PlantUML
 --------
@@ -611,8 +619,13 @@ compiles. The Python name gets an underscore (``from_``), and so does the Java f
 ``getNew()`` and ``setNew()``. In Python, linking the two sides of a one-to-one association no longer ends in a
 ``RecursionError``.
 
-**TensorFlow and PyTorch.** Generated classifiers train, evaluate and save on CSV data. A TensorFlow script says in one
-sentence which packages to install when one is missing. The script of the CIFAR-10 example no longer needs ``besser``.
+**TensorFlow and PyTorch.** Generated classifiers train, evaluate and save on CSV data. The scripts say in one sentence
+which packages to install when one is missing. The script of the CIFAR-10 example no longer needs ``besser``. Images with a
+color channel that has the same value everywhere can be normalized: they made the loss ``nan`` or stopped the script.
+
+A network in its text form keeps all its layers when some share a name, such as ``f1`` in two sub-networks. One replaced the
+other. Its ``TrainingDataset`` and ``TestDataset`` are read; they stopped with an error. What cannot be read is named in a
+warning. See :doc:`../../buml_language/model_building/nn_grammar`.
 
 .. admonition:: Generating an existing Django, Spring, REST API or JSON Schema project again
    :collapsible:

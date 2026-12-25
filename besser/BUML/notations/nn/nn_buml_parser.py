@@ -1,10 +1,22 @@
 import os
 import importlib.util
-from antlr4 import CommonTokenStream, FileStream, ParseTreeWalker
+import logging
+from antlr4 import CommonTokenStream, FileStream, ParseTreeWalker, Token
+from antlr4.error.ErrorListener import ErrorListener
 from besser.BUML.metamodel.nn import NN
 from .NNLexer import NNLexer
 from .NNParser import NNParser
 from .nn_buml_listener import NeuralNetworkASTListener
+
+logger = logging.getLogger(__name__)
+
+
+class _SyntaxWarnings(ErrorListener):
+    """Logs what the grammar cannot read; ANTLR goes on with the rest of the text."""
+
+    def syntaxError(self, recognizer, offendingSymbol, line, column, msg, e):
+        logger.warning("Neural network text, line %d: %s", line, msg)
+
 
 def buml_neural_network(nn_path: str, output_dir: str = "buml", buml_model_file_name: str = "nn_model"):
     """Transforms a neural network textual model into a B-UML model.
@@ -19,7 +31,13 @@ def buml_neural_network(nn_path: str, output_dir: str = "buml", buml_model_file_
     """
     lexer = NNLexer(FileStream(nn_path))
     parser = NNParser(CommonTokenStream(lexer))
+    for recognizer in (lexer, parser):
+        recognizer.removeErrorListeners()
+        recognizer.addErrorListener(_SyntaxWarnings())
     parse_tree = parser.neuralNetwork()
+    rest = parser.getCurrentToken()
+    if rest.type != Token.EOF:
+        logger.warning("Neural network text, line %d: nothing is read from '%s' on.", rest.line, rest.text)
 
     # Ensure the output directory exists
     os.makedirs(output_dir, exist_ok=True)

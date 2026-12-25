@@ -62,6 +62,11 @@ leaves out a phase, which only matters there.
 | Exp Y | e^(-iYt) | ✅ | `RYGate(2*t)` |
 | Exp Z | e^(-iZt) | ✅ | `RZGate(2*t)` |
 
+A circuit file can also hold a rotation with its angle in radians, which the palette does not have: `Rx`, `Ry`, `Rz`,
+`Phase` on one wire, `RXX`, `RYY`, `RZZ`, `RZX` in the cells of its two wires. The angle is made of numbers and `pi`,
+multiplied and divided: `Rx(0.5)`, `Rx(pi/2)`, `Rx(-3*pi/4)`. One that cannot be read is left out, and a comment in the
+script names the gate.
+
 ---
 
 ## Frequency Gates
@@ -220,8 +225,13 @@ The generated script defines the time `t` (0.5) once, above the circuit; change 
 |-------------|--------|---------------|----------------|
 | Bloch Sphere | 🔮 | 📝 | `qc.save_statevector()` |
 | Density Matrix | ρ | 📝 | `qc.save_density_matrix()` |
-| Amplitude | Amp | 📝 | `qc.save_statevector()` |
-| Chance | % | 📝 | `qc.save_probabilities()` |
+| State (B-UML only) | | 📝 | `qc.save_statevector()` |
+| Probability (B-UML only) | | 📝 | `qc.save_probabilities()` |
+| Amplitude | Amp | 📝 | Comment only |
+| Chance | % | 📝 | Comment only |
+
+Only IBM's `aer_simulator` can save the state of the qubits. In a script for another backend the first four displays
+are a comment too, with a warning, and the circuit runs to its counts.
 
 ---
 

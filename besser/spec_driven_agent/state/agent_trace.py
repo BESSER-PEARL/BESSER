@@ -51,6 +51,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
+from besser.spec_driven_agent.state.project_files import walk_project
 from besser.spec_driven_agent.state.record_seal import (
     CHANGED_OUTSIDE,
     matches_seal,
@@ -62,7 +63,6 @@ from besser.utilities.workspace_fs import (
     is_text,
     is_plain_entry,
     open_plain,
-    walk_plain,
     write_atomic_plain,
 )
 from besser.utilities.provenance import ATTRIBUTION_FILENAME, PROVENANCE_FILENAME, get_besser_version
@@ -590,7 +590,7 @@ def iter_attributable_files(
     """
     excluded_set = set(excluded or ()) | _ALWAYS_SKIPPED_DIRS
     file_globs = [p for p in excluded_set if "*" in p or "?" in p]
-    for root, dirs, names in walk_plain(workspace):
+    for root, dirs, names in walk_project(workspace, excluded_set):
         dirs[:] = sorted(
             d for d in dirs
             if d not in excluded_set

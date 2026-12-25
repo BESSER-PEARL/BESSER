@@ -755,9 +755,6 @@ class SmartPreviewResponse(ResponseModel):
     execution_mode: Literal["generate", "modify"]
     primary_kind: str
     auxiliary_kinds: list[str]
-    # None when the run writes the code from scratch.
-    target_generator: Optional[str]
-    target_generator_confidence: float
     summary: str
     estimated_turns: int
     estimated_cost_usd: float

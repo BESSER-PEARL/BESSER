@@ -994,7 +994,8 @@ keys, always in this order:
   ``.mypy_cache``, ``.coverage``, databases, logs, archives), as
   ``{"paths", "count"}``: folders end in ``/``, at most 50 paths are listed and
   ``count`` has them all. A build folder is
-  listed although a file the app opens there is delivered. The recipe's ``built_left_out`` lists the
+  listed although a file the app opens there is delivered, but not when it holds the
+  project's own source alone. The recipe's ``built_left_out`` lists the
   built files there that a README names and no delivered file is a copy of (absent when there is none). Files the app wrote while it was test-run are listed
   apart, in the recipe's ``runtime_files_removed``.
 

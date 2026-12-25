@@ -34,6 +34,7 @@ from besser.spec_driven_agent.providers.llm_client import SYSTEM_CACHE_SPLIT
 from besser.spec_driven_agent.repair.scaffold_repair import writes_run_instructions
 from besser.utilities.workspace_fs import walk_plain
 from besser.spec_driven_agent.planning.target import BACKEND, OTHER, Target, gains_first_ui
+from besser.spec_driven_agent.state.project_files import walk_project
 
 logger = logging.getLogger(__name__)
 
@@ -1778,8 +1779,7 @@ def build_inventory(output_dir: str, domain_model, generator_name: str | None) -
     # top-level names: a few hundred tokens). Code files first, so a cap
     # can only ever drop assets and notes.
     files: list[tuple[int, str, str]] = []
-    for root, dirs, filenames in walk_plain(output_dir):
-        dirs[:] = [d for d in dirs if d not in _SNAPSHOT_SKIP_DIRS]
+    for root, _dirs, filenames in walk_project(output_dir, _SNAPSHOT_SKIP_DIRS):
         for f in filenames:
             ext = os.path.splitext(f)[1].lower()
             if f.startswith(".besser_") or f in _SNAPSHOT_SKIP_NAMES:

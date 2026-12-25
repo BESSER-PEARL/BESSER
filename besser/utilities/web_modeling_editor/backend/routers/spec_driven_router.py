@@ -829,18 +829,15 @@ async def smart_preview(
     """Return the plan spec-driven generate would run, without executing it.
 
     The response lets the UI show a confirmation screen before the user
-    commits their API key and budget. Preview never calls an LLM — the
-    classifier is pure heuristics plus the project's model presence —
-    so no api_key is required and the response is instant.
+    commits their API key and budget. Preview never calls an LLM, so no
+    api_key is required and the response is instant.
 
     Returns (simplified)::
 
         {
           "primary_kind": "class",
           "auxiliary_kinds": ["gui", "agent"],
-          "target_generator": "generate_web_app",
-          "target_generator_confidence": 0.8,
-          "summary": "Generate full-stack web app from Class Diagram; "
+          "summary": "Generate code from Class Diagram; "
                      "also using GUI Model, Agent Model",
           "estimated_turns": 18,
           "estimated_cost_usd": 0.59,

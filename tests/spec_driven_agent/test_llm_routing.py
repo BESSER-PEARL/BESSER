@@ -33,13 +33,11 @@ from besser.BUML.metamodel.structural import (
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.planning.fix_target import parse_reported_target
 from besser.spec_driven_agent.planning.gap_analyzer import analyze_gaps_via_llm
+from besser.spec_driven_agent.planning.generator_keywords import keyword_generator
 from besser.spec_driven_agent.planning.target import Target
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import (
     AssembledModels,
-)
-from besser.utilities.web_modeling_editor.backend.services.spec_driven.preview import (
-    _predict_target_generator,
 )
 
 STACK_LOCK = "If the user's wording seems to imply a different"
@@ -135,11 +133,10 @@ def test_the_selector_is_asked_for_the_unsupported_stack(tmp_path):
     "backend with guardrails on order totals",
     "FastAPI API with a triangular pricing grid",
 ])
-def test_preview_routes_domain_words_like_the_orchestrator(instructions):
+def test_the_keyword_fallback_reads_whole_words(instructions):
     # Substrings: "express" in "expression", "rails" in "guardrails", "angular" in "triangular".
     assembled = AssembledModels(primary_kind="class", domain_model=_model())
-    generator, _confidence = _predict_target_generator(assembled, instructions)
-    assert generator == "generate_fastapi_backend"
+    assert keyword_generator(assembled, instructions) == "generate_fastapi_backend"
 
 
 # -- H2: a decided NONE for a named stack stands ---------------------------
@@ -487,17 +484,6 @@ def test_a_stack_without_generator_overrules_the_answers_generator(tmp_path, cap
     with caplog.at_level(logging.WARNING):
         assert orch._select_generator(RUST) is None
     assert any("no generator builds" in r.getMessage() for r in caplog.records)
-
-
-@pytest.mark.parametrize("instructions, expected", [
-    (RUST, None),
-    ("A Kotlin Ktor backend API for the library", None),
-    ("A Flutter mobile app with a REST API for the library", None),
-    (EXPRESS, "generate_web_app"),
-])
-def test_the_preview_estimate_reads_stacks_narrowly(instructions, expected):
-    assembled = AssembledModels(primary_kind="class", domain_model=_model(), gui_model=object())
-    assert _predict_target_generator(assembled, instructions)[0] == expected
 
 
 def test_a_gateway_that_ignores_tool_choice_still_routes_a_create_run(tmp_path):

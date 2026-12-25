@@ -61,9 +61,7 @@ The three phases
    target alone (a failed selection is logged as a warning). An approved
    ``generate_web_app`` settles it as a web app and costs no call. Only when no
    answer comes back at all (the provider is failing) do keywords pick the
-   generator (``planning/generator_keywords.py``). The ``/preview`` endpoint
-   makes no LLM call and needs no key, so its generator is a keyword estimate:
-   the same keywords, plus a short list of stacks no generator builds.
+   generator (``planning/generator_keywords.py``).
 
    The target is recorded in the trace, the checkpoint and
    ``.besser_recipe.json``, and the routed stack in the checkpoint and the
@@ -603,7 +601,21 @@ reading a trace and wondering why a run did what it did.
        ``*.sqlite3``, ``*.zip`` and ``*.pyc`` files, plus dependency and build
        directories such as ``node_modules`` and ``target``, and the run's own
        ``.besser_*`` bookkeeping except the files a later run carries forward
-       (the recipe, the attribution and generator-output records).
+       (the recipe, the attribution and generator-output records). ``bin`` and
+       ``obj`` beside a ``.csproj``, ``.fsproj`` or ``.vbproj`` are build output too.
+   * - Source in a build folder
+     - ``dist``, ``build``, ``target`` and MSBuild's ``bin`` and ``obj`` are left out
+       for what a build writes there, not for their name: ``internal/build/version.go``
+       is source. Such a file is kept when a write tool or a heredoc (``cat > file <<EOF``)
+       wrote it, or when it came with the imported repository or the previous app;
+       ``.besser_project_files.json`` in the workspace records which ones. So is a file
+       with the suffix of a recorded one that is gone, in the same folder, for a
+       repository that tracks its ``dist`` and whose build renames the bundles. The
+       download, the push, the seed of an edit, the recipe's ``output_files``, the line
+       attribution and the agent's file list agree on it, and secrets, databases and dependencies in such a folder
+       stay out as anywhere else. Source that gets there another way (a command moves
+       or prints it, a script writes it) is not told from a build's output and is left
+       out.
    * - Files built for the user
      - The agent is told to copy a finished file the user asked for into
        ``deliverables/``, an ordinary folder, delivered with its archives (a

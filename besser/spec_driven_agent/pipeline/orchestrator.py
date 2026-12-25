@@ -273,6 +273,12 @@ from besser.spec_driven_agent.state.agent_trace import (
     harness_writes, load_start_state, record_generated_files, split_installed,
 )
 from besser.spec_driven_agent.state.api_workflows import save_workflows as save_api_workflows
+from besser.spec_driven_agent.state.project_files import (
+    kept_files,
+    record_project_files,
+    shell_written_paths,
+    walk_project,
+)
 from besser.spec_driven_agent.state.recipe_size import bounded_recipe
 from besser.spec_driven_agent.state.tracing import (
     EVENT_CHECKPOINT,
@@ -3442,6 +3448,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             raise
         publish("done" if execution.succeeded else "error")
         seconds = round(time.monotonic() - started, 3)
+        # The project's own file in a folder a build writes to: the delivery keeps it by this record.
+        if tool_name in _WRITE_TOOLS_ON_RECORD and execution.succeeded or tool_name in _SHELL_TOOLS:
+            self._record_project_files(tool_name, block.input)
         # A landed edit may have satisfied a checkable item. Close it here
         # rather than making the model spend turns arguing for it.
         if execution.succeeded and tool_name in _WRITE_TOOLS_ON_RECORD:
@@ -6060,8 +6069,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         workspace = os.path.realpath(self.output_dir)
         rels = sorted(self._workspace_file_list())
         # What packaging deletes as the app's own writes (a generated key) is no source.
-        runtime = set(app_runtime_files(workspace, self._written_paths() | self._files_at_start,
+        written = self._written_paths()
+        runtime = set(app_runtime_files(workspace, written | self._files_at_start,
                                         self.executor.command_app_files)[0])
+        # A build rewrites a ``dist`` the repository tracks: only what a tool wrote there is an edit.
+        runtime.update(set(kept_files(workspace)) - written)
         names_by_dir: dict[str, set[str]] = {}
         for rel in rels:
             folder, _, name = rel.rpartition("/")
@@ -7072,8 +7084,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """
         files: list[str] = []
         try:
-            for root, dirs, fnames in walk_plain(self.output_dir):
-                dirs[:] = [d for d in dirs if d not in _RECIPE_EXCLUDED_DIRS]
+            for root, _dirs, fnames in walk_project(self.output_dir, _RECIPE_EXCLUDED_DIRS):
                 for f in fnames:
                     if f.startswith(".besser_"):
                         continue
@@ -7543,6 +7554,20 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 written.add(rel)
         return written
 
+    def _record_project_files(self, tool_name: str, arguments: object) -> None:
+        """Record what a write tool or a command's heredoc wrote in a build's output folder. Best-effort."""
+        if not isinstance(arguments, dict):
+            return
+        if tool_name in _SHELL_TOOLS:
+            paths = shell_written_paths(str(arguments.get("command") or ""), str(arguments.get("working_dir") or ""))
+        else:
+            paths = {posixpath.normpath(str(arguments.get("path") or "").strip().replace("\\", "/"))}
+        try:
+            record_project_files(self.output_dir, paths)
+        except OSError:
+            logger.warning("Could not record %s; a build folder's source there may be left out of the delivery",
+                           ", ".join(sorted(paths)), exc_info=True)
+
     def _find_inherited_folders(self) -> tuple[str, ...]:
         """The large folders of the seed that an earlier run's commands filled, by its line attribution
         (``split_installed``). None in a seed without one, such as a repository BESSER did not write."""
@@ -7683,7 +7708,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             built = find_built_results(self.output_dir)
             delivered = [os.path.join(self.output_dir, *rel.split("/")) for rel in built.delivered]
             for root, dirs, fnames in walk_plain(self.output_dir):
-                dirs[:] = [d for d in dirs if d not in _RECIPE_EXCLUDED_DIRS]
+                dirs[:] = [d for d in dirs if d not in _RECIPE_EXCLUDED_DIRS]  # ``built.delivered`` has the rest
                 delivered += [os.path.join(root, f) for f in fnames
                               if not f.startswith(".besser_") and not is_excluded_output_file(f)]
             for full in delivered:

@@ -235,6 +235,7 @@ class QiskitGenerator(GeneratorInterface):
 
             # Add nested gates
             for nested_gate in self._nested_operations(gate):
+                func_lines += [f"    {line}" for line in self._description(nested_gate)]
                 if as_gate and self._has_no_effect(nested_gate):
                     self._warn_left_out(nested_gate, self._get_nested_gate_code(nested_gate))
                     func_lines.append(f"    # No operation: {_comment_safe(nested_gate.name)}")
@@ -285,7 +286,14 @@ class QiskitGenerator(GeneratorInterface):
                 line = f"{line[:-1]}label='display_{len(lines)}')"  # Aer refuses two results of one name
             self._warn_left_out(op, line)
             lines.append(line)
-        return lines
+        return ["\n".join([*self._description(op), line]) for op, line in zip(self.model.operations, lines)]
+
+    @staticmethod
+    def _description(op) -> list[str]:
+        """The description of an operation as a comment line, none without one. The editor's converter describes a gate
+        that has lost something, such as an angle it cannot read."""
+        description = op.metadata.description if op.metadata else None
+        return [f"# {_comment_safe(description)}"] if description else []
 
     @staticmethod
     def _warn_left_out(op, line: str) -> None:

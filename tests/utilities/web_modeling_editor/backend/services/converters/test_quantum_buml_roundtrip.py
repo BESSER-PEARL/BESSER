@@ -209,6 +209,57 @@ def test_an_angle_that_cannot_be_read_is_said_with_its_gate(symbol, kind, caplog
     assert record.levelname == "WARNING" and f"the gate {symbol!r} on wire 2 cannot be read" in record.getMessage()
 
 
+def _function(nested, *below):
+    """A circuit of one function gate over two wires, with ``below`` on the next ones."""
+    metadata = {"type": "FUNCTION", "isFunctionGate": True, "label": "Oracle", "height": 2, "nestedCircuit": nested}
+    return {"cols": [["__FUNC__Oracle", 1, *below]], "gateMetadata": {"0_0": metadata}}
+
+
+_CELLS = {"cols": [["Rx(theta)", "H"]]}
+_GATES = {"columns": [{"gates": [{"type": "Rx(theta)"}, {"type": "H"}]}]}
+
+
+@pytest.mark.parametrize("model, symbols", [
+    ({"cols": [["Rx(theta)", "H"], ["Ry(2pi)", "\u2022"], ["Rz(a\nprint(1))", 1]]},
+     ["Rx(theta)", "Ry(2pi)", "Rz(a\nprint(1))"]),
+    ({"cols": [["Phase(theta)", "RXX(theta)"]]}, ["Phase(theta)", "RXX(theta)"]),
+    (_function(_CELLS), ["Rx(theta)"]), (_function(_CELLS, "\u2022"), ["Rx(theta)"]),
+    (_function(_GATES), ["Rx(theta)"]), (_function(_GATES, "\u2022"), ["Rx(theta)"]),
+    (_function({"cols": [["Phase(theta)", "H"]]}, "\u2022"), ["Phase(theta)"]),
+    ({"cols": [["RXX(pi/2)", 1]]}, []), ({"cols": [["Rx(pi/2)", "Rx"]]}, []), ({"cols": []}, []),
+])
+def test_the_editor_is_told_which_angle_is_lost(model, symbols, client, tmp_path):
+    """Only the log of the server named it: the diagram was valid without a warning, and the script held
+    ``RXGate(0.0)`` with nothing beside it."""
+    body = {"title": "rot", "model": {"type": "QuantumCircuitDiagram", **model}}
+    answer = client.post("/besser_api/validate-diagram", json=body).json()
+    assert answer["isValid"] and answer["message"] == "\u2705 Quantum Circuit diagram is valid"
+    unread = [warning for warning in answer["warnings"] if "cannot be read" in warning]
+    assert [warning.split(" on wire")[0] for warning in unread] == [
+        f"The angle of the gate {symbol!r}" for symbol in symbols]
+
+    script = client.post("/besser_api/generate-output", json={**body, "generator": "qiskit"}).text
+    for text in (script, _export(process_quantum_diagram(body))):
+        compile(text, "circuit.py", "exec")
+        assert [line.strip()[2:] for line in text.split("\n") if "cannot be read" in line] == unread
+
+
+def test_the_editor_is_told_of_a_gate_without_a_second_wire(client):
+    body = {"title": "rot", "model": {"type": "QuantumCircuitDiagram", "cols": [["RXX(pi/2)", "H"]]}}
+    warning = "The gate 'RXX(pi/2)' on wire 1 has no second wire and does nothing."
+    assert client.post("/besser_api/validate-diagram", json=body).json()["warnings"] == [warning]
+    assert f"# {warning}\nqc.append(" in client.post(
+        "/besser_api/generate-output", json={**body, "generator": "qiskit"}).text
+
+
+def test_a_circuit_that_generation_refuses_is_not_valid(client):
+    body = {"title": "swap", "model": {"type": "QuantumCircuitDiagram", "cols": [["RXX", "H"]]}}
+    refused = client.post("/besser_api/generate-output", json={**body, "generator": "qiskit"})
+    answer = client.post("/besser_api/validate-diagram", json=body).json()
+    assert refused.status_code == 400 and not answer["isValid"]
+    assert answer["errors"] == [refused.json()["detail"]]
+
+
 @pytest.mark.parametrize("col, metadata, wires", [
     (["RXX(pi/2)", 1], {}, [0]),
     (["RXX(pi/2)", "RXX(pi/4)"], {}, [0, 1]),

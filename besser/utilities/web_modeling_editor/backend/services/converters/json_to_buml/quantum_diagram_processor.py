@@ -12,6 +12,7 @@ from besser.BUML.metamodel.quantum.quantum import (
     ParametricGate, OrderGate, ScalarGate, FunctionGate,
     RXXGate, RZZGate, RZXGate, RYYGate, BellGate, iSwapGate, SqrtSwapGate, PhaseGate
 )
+from besser.BUML.metamodel.structural import Metadata
 import logging
 import math
 import re
@@ -470,6 +471,26 @@ def _parse_nested_columns(nested_data):
     return gates_list
 
 
+def _with_loss(gate, loss):
+    """The gate with what its cell says and the gate cannot hold, None for nothing: as its description, which the
+    generated script repeats above the gate, and in the log."""
+    if loss:
+        logger.warning(loss)
+        gate.metadata = Metadata(description=loss)
+    return gate
+
+
+def circuit_losses(operations):
+    """What ``process_quantum_diagram`` could not keep of the gates of a circuit, those in its function gates included."""
+    losses = []
+    for gate in operations:
+        if gate.metadata and gate.metadata.description:
+            losses.append(gate.metadata.description)
+        definition = getattr(gate, "definition", None)
+        losses += circuit_losses(definition.circuit.operations if definition else getattr(gate, "gates", []))
+    return losses
+
+
 def _create_gate(symbol, wires, controls):
     """The gate a symbol stands for, over ``wires``; a symbol that is no gate's is the name of a custom gate."""
     if re.fullmatch(r"<<\d+", symbol):
@@ -530,17 +551,21 @@ def _create_gate(symbol, wires, controls):
     if symbol in ('X_FUNC_T', 'RX_FUNC_T', 'X(f(t))', 'Rx(f(t))'):
         return TimeDependentGate('X_FUNC', wires, 'f(t)', control_qubits, control_states)
 
+    loss = None
     if has_unread_angle(symbol):
-        logger.warning("The angle of the gate %r on wire %d cannot be read and is left out: write it with numbers and "
-                       "pi, as in Rx(3*pi/4).", symbol, target_qubit + 1)
+        loss = (f"The angle of the gate {symbol!r} on wire {target_qubit + 1} cannot be read and is left out: write it "
+                "with numbers and pi, as in Rx(3*pi/4).")
 
     # === Parametric Rotations ===
     if symbol.startswith('Rx') or symbol == 'X_POW':
-        return RXGate(target_qubit, angle, control_qubits=control_qubits, control_states=control_states)
+        gate = RXGate(target_qubit, angle, control_qubits=control_qubits, control_states=control_states)
+        return _with_loss(gate, loss)
     if symbol.startswith('Ry') or symbol == 'Y_POW':
-        return RYGate(target_qubit, angle, control_qubits=control_qubits, control_states=control_states)
+        gate = RYGate(target_qubit, angle, control_qubits=control_qubits, control_states=control_states)
+        return _with_loss(gate, loss)
     if symbol.startswith('Rz') or symbol == 'Z_POW':
-        return RZGate(target_qubit, angle, control_qubits=control_qubits, control_states=control_states)
+        gate = RZGate(target_qubit, angle, control_qubits=control_qubits, control_states=control_states)
+        return _with_loss(gate, loss)
     if symbol in ('EXP_X', 'exp(iXt)'):
         return TimeDependentGate('EXP_X', wires, 't', control_qubits, control_states)
     if symbol in ('EXP_Y', 'exp(iYt)'):
@@ -724,5 +749,6 @@ def _create_gate(symbol, wires, controls):
 
     # === Custom/Unknown - fallback ===
     if symbol in _TWO_WIRE_GATES:
-        logger.warning("The gate %r on wire %d has no second wire and does nothing.", whole_symbol, target_qubit + 1)
-    return CustomGate(sanitize_name(whole_symbol), wires, control_qubits=control_qubits, control_states=control_states)
+        loss = f"The gate {whole_symbol!r} on wire {target_qubit + 1} has no second wire and does nothing."
+    gate = CustomGate(sanitize_name(whole_symbol), wires, control_qubits=control_qubits, control_states=control_states)
+    return _with_loss(gate, loss)

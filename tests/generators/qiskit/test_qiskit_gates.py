@@ -20,6 +20,7 @@ from besser.BUML.metamodel.quantum.quantum import (
     QFTGate, QuantumCircuit, QuantumOperation, QuantumRegister, RXGate, RXXGate, RYGate, RYYGate, RZGate, RZXGate,
     RZZGate, ScalarGate, SGate, SingleBitGate, SpacerGate, SqrtSwapGate, SwapGate, TGate, TimeDependentGate, iSwapGate,
 )
+from besser.BUML.metamodel.structural import Metadata
 from besser.generators.qiskit import QiskitGenerator
 
 ANTI = ControlState.ANTI_CONTROL
@@ -239,6 +240,17 @@ def test_two_displays_are_two_results(tmp_path):
     text = _script(_circuit(DisplayOperation("Bloch", [0]), DisplayOperation("Bloch", [1]), Measurement(0, 0)), tmp_path)
     assert "qc.save_statevector()" in text and "qc.save_statevector(label='display_1')" in text
     assert _run(text)[1]
+
+
+def test_the_description_of_an_operation_is_a_comment_above_it(tmp_path):
+    """The editor's converter describes what a gate has lost."""
+    operations = [RXGate(0, 0.0), DisplayOperation("Bloch", [0]), DisplayOperation("Bloch", [1]), Measurement(0, 0)]
+    for operation in operations[:3]:
+        operation.metadata = Metadata(description="the angle\nqc.x(0)")
+    text = _script(_circuit(*operations), tmp_path)
+    assert text.count("\n# the angle qc.x(0)\nqc.") == 3
+    assert "qc.save_statevector()" in text and "qc.save_statevector(label='display_2')" in text
+    assert set(_run(text)[1]) == {"0000"}
 
 
 def test_a_function_gate_has_the_same_script_every_time(tmp_path):

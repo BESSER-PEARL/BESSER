@@ -86,6 +86,8 @@ def _write_operation(f, op, numbers, qc_var="qc", target_list=None):
     # Generate a unique variable name for this gate instance
     number = next(numbers)
     gate_var = f"gate_{type(op).__name__}_{number}"
+    if op.metadata and op.metadata.description:
+        f.write(f"# {_comment_safe(op.metadata.description)}\n")
 
     # === Specific Gate Classes (check these first as they're subclasses) ===
     if isinstance(op, HadamardGate):

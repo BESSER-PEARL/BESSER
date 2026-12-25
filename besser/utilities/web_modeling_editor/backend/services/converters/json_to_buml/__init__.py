@@ -11,7 +11,7 @@ from .state_machine_processor import process_state_machine
 from .agent_diagram_processor import process_agent_diagram
 from .a2a_tags import annotate_agent_with_a2a
 from .gui_diagram_processor import process_gui_diagram
-from .quantum_diagram_processor import process_quantum_diagram
+from .quantum_diagram_processor import circuit_losses, process_quantum_diagram
 from .nn_diagram_processor import process_nn_diagram
 from .kg_diagram_processor import process_kg_diagram
 from .component_diagram_processor import process_component_diagram
@@ -33,6 +33,7 @@ __all__ = [
     'json_to_buml_project',
     'process_gui_diagram',
     'process_quantum_diagram',
+    'circuit_losses',
     'process_nn_diagram',
     'process_kg_diagram',
     'link_method_neural_networks',

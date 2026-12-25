@@ -161,6 +161,7 @@ from besser.spec_driven_agent.planning.stack_metadata import (
     routed_frontend_framework,
 )
 from besser.spec_driven_agent.agent.runbook import (
+    find_backend,
     LARGE_FOLDER_FILES,
     RuntimeFileRemoval,
     app_runtime_files,
@@ -4535,6 +4536,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     def _scaffold_family(self) -> str | None:
         return self._SCAFFOLD_FAMILIES.get(self._generator_used or "")
 
+    def _on_generated_stack(self) -> bool:
+        """The app is on the stack BESSER generates (FastAPI, React): a generator wrote it, or
+        this run writes it and the user named no other. The prompts name its tools only then."""
+        if self._scaffold_family() or find_backend(self.output_dir):
+            return True
+        if self._modify_mode or self._generator_used or self._unsupported_stack:
+            return False
+        return self.target is None or self.target.kind != OTHER
+
     def _restore_scaffold_requirements(self, build_contexts: dict[str, str], write: bool = True) -> set[str]:
         """Put back a requirements.txt a Phase 2 edit deleted from a FastAPI scaffold.
 
@@ -4753,8 +4763,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
     def _frontend_task_text(self) -> str:
         """The item's text: React and Vite unless the routing answer names another
-        frontend framework (an unknown or missing one keeps React). A Django
-        scaffold without a GUI model has no templates: the item asks for them."""
+        stack, then its frontend framework or, when it names none, the stack itself.
+        A Django scaffold without a GUI model has no templates: the item asks for them."""
         if self._scaffold_family() == "django":
             return (
                 "Create the Django pages (none exist yet) — write with write_file the "
@@ -4762,8 +4772,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "urls for a home page and, per entity, a list page with a table plus working "
                 f"Create/Edit/Delete forms. {self._FRONTEND_TASK_FILES_CLAUSE}")
         framework = routed_frontend_framework(self._unsupported_stack)
-        if not framework:
+        if framework == "React" or not self._unsupported_stack:
             return self._FRONTEND_CHECKLIST_TASK
+        if not framework:
+            return (
+                f"Create the web frontend (none exists yet) with the stack the user asked for "
+                f"({self._unsupported_stack}) — write its files with write_file: the pages or "
+                "templates that stack uses, a home page with a nav, and per entity a list page with "
+                "a table plus working Create/Edit/Delete that save through the backend. "
+                f"{self._FRONTEND_TASK_FILES_CLAUSE}")
         return (
             f"Create the {framework} frontend (none exists yet) — write its files with "
             f"write_file: the project manifest and entry point {framework} uses, an app "
@@ -6441,6 +6458,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 mutation_coverage=mutation_coverage_applies(self.domain_model, known_requirements),
                 use_client=True,
                 recap=recap_sections,
+                generated=self._on_generated_stack(),
             )
         except Exception:
             logger.debug("Endpoint manifest build failed", exc_info=True)
@@ -6479,6 +6497,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             previous_target=self._previous_target,
             routed_stack=self._unsupported_stack if self._routed else None,
             scaffold_family=self._scaffold_family(),
+            generated_stack=self._on_generated_stack(),
             # Without both, the runtime-verification runbook never renders.
             allow_shell=self.allow_shell_tools,
             output_dir=self.output_dir,
@@ -6502,12 +6521,17 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         pre-send check stops Phase 2 with ``context_window`` as before. Unknown windows,
         and windows with the room, get the prompt unchanged.
         """
+        generated = self._on_generated_stack()
         rules = (
-            "\nAfter each coherent backend change call validate_app. It returns actual "
-            "startup and data-entry failures, even when shell tools are disabled. Ending "
+            ("\nAfter each coherent backend change call validate_app. It returns actual "
+             "startup and data-entry failures, even when shell tools are disabled. "
+             if generated else
+             "\nAfter each coherent change call validate_app. It returns the failures the harness can observe. ")
+            + "Ending "
             "your turn runs it by itself: call it after code changes, never just before you finish. "
-            "Fix import/DDL errors first, then schema-router contracts and business "
-            "behavior. Schema edits require updating all consumers and forms. "
+            + ("Fix import/DDL errors first, then schema-router contracts and business "
+               "behavior. Schema edits require updating all consumers and forms. " if generated else
+               "Fix what stops the build or the start first, then behavior. ")
             + ("Use test_api to exercise complete workflows with persisted values and negative "
                "cases from the original specification, not just health endpoints. Read routes "
                "and request schemas first. " if self._test_api_offered else "")

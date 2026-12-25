@@ -694,7 +694,10 @@ goes without them only when every checklist item is known to be frontend
 work: it names files only under the frontend folder (or, naming no file, the
 frontend folder itself) and never the backend folder, and the run is not a
 fix run, has no model change and opens with no blocker. Its prompt then has
-one line pointing to ``validate_app`` instead. The probe's
+one line pointing to ``validate_app`` instead. A project on any other stack
+(Go, Rails, Django, a library, a command-line tool) has no such runbook: its
+prompt asks the agent to build the project, start it and run its tests with
+the project's own commands, and to say which of these it could not run. The probe's
 subcommands (``up``, ``routes``, ``req``, ``log``, ``down``) boot the server
 detached, list its routes and send requests, so the agent can run the app
 rather than only read it. The runbook has the agent create every entity and

@@ -148,9 +148,11 @@ The three phases
    A ``web_app`` target (an app, web app, UI, website, dashboard or portal
    with no other platform named) gets a frontend even without a GUI model:
    the FastAPI scaffold, plus a frontend the LLM writes in Phase 2: React and
-   Vite, unless the routing answer's stack names another frontend framework
-   (Vue, Angular, Svelte, Next.js ...), which the checklist item and the CRUD
-   rule then name instead; a missing or unknown stack keeps React. A
+   Vite when the user names no stack and the project has no frontend. A named
+   stack is named in the checklist item instead, by its frontend framework
+   (Vue, Angular, Svelte, Next.js ...) or, when it has none (Laravel, plain
+   HTML), as the user named it; a repository no BESSER generator wrote keeps
+   the frontend it has. A
    ``backend`` target (API or backend only) stays backend-only. When no target
    was decided, the models decide, never the request's wording: a GUI model
    (or a frontend in the scaffold) means a frontend. A Django scaffold has
@@ -180,7 +182,12 @@ The three phases
    that scopes the UI to the screens it names wins over its per-entity pages;
    the state-machine, object-model and OCL rules appear only when the run has
    those models (an OCL invariant or a method pre/postcondition; the rule
-   numbers stay the same); an idiom block
+   numbers stay the same); SQLAlchemy, Pydantic, React and the like are named
+   only for a project on BESSER's own stack, and the same rules are worded for
+   any language otherwise; the styling rule is left out of a target with no
+   screens; a backend no generator built gets the rule that names its target,
+   like a command-line tool or a mobile app; the rule against adding a
+   ``README.md`` applies only when packaging writes one; an idiom block
    appears only for a routed stack no generator builds (a generated scaffold
    is the convention); and when shell
    tools are on and a FastAPI backend is present it gains a runtime

@@ -1526,6 +1526,17 @@ def besser_readmes(output_dir: str) -> set[str]:
     return {_readme_body(text)} if README_MARKER in text else set()
 
 
+def _run_instructions(output_dir: str, app_name: str):
+    """README text for the first shape the output fits, or None."""
+    return (_two_service_readme(output_dir, app_name) or _compose_readme(output_dir, app_name)
+            or _backend_readme(output_dir, app_name))
+
+
+def writes_run_instructions(output_dir: str) -> bool:
+    """Whether packaging gives this output its README: none is asked of the agent then."""
+    return _run_instructions(output_dir, "") is not None
+
+
 def ensure_run_instructions(output_dir: str, app_name: str = "", previous_app_name: str = "",
                             own_readmes: set[str] | None = None) -> list:
     """A README at the output root saying how to run what was generated.
@@ -1554,8 +1565,7 @@ def ensure_run_instructions(output_dir: str, app_name: str = "", previous_app_na
     written_by_besser = (NEUTRAL_APP_NAME, readable_name(previous_app_name)[:_MAX_TITLE_CHARS].rstrip())
     if heading and heading.group(1).strip() not in written_by_besser:
         app_name = heading.group(1).strip()
-    text = (_two_service_readme(output_dir, app_name) or _compose_readme(output_dir, app_name)
-            or _backend_readme(output_dir, app_name))
+    text = _run_instructions(output_dir, app_name)
     if text is None:
         if path is not None:
             try:

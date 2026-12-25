@@ -23,7 +23,7 @@ from collections import Counter
 
 from besser.llm.retry import is_quota_exhausted, is_rate_limit, status_code
 from besser.spec_driven_agent.agent.prompt_builder import build_inventory
-from besser.spec_driven_agent.agent.runbook import _find_backend
+from besser.spec_driven_agent.agent.runbook import find_backend
 from besser.spec_driven_agent.agent.tool_executor import ends_shell_session
 from besser.spec_driven_agent.errors import EmptyInstructionsError
 from besser.spec_driven_agent.execution.deadline import under_deadline
@@ -500,7 +500,7 @@ class ModifyRunMixin:
         self._inventory = build_inventory(
             self.output_dir,
             self.domain_model,
-            self._seed_generator_used or "existing project",
+            self._seed_generator_used,
         )
         # Session memory: open the run knowing what was asked and changed
         # in every previous run on this app (recipe history), instead of
@@ -1035,7 +1035,7 @@ class ModifyRunMixin:
                 or self._seed_unresolved_issues
                 or any(_classify_issue(issue).severity == "blocker" for issue in scoped_issues)):
             return True
-        backend = _find_backend(self.output_dir)
+        backend = find_backend(self.output_dir)
         frontends = [os.path.relpath(folder, self.output_dir).replace("\\", "/")
                      for folder, _ in _find_vite_react_frontends(self.output_dir)]
         frontends = [rel for rel in frontends if rel != "."]
@@ -1429,12 +1429,13 @@ class ModifyRunMixin:
                 seed.description if seed else "none recorded")
             return
         self._modify_routing = routing
-        if seed is None:
-            self._record_target(routing.target)
-        elif routing.changes_target:
-            self._previous_target = seed
-            # The new target's stack replaces the seed's.
+        if routing.changes_target:
+            # An imported project has no recorded target; the request still replaces its stack.
+            self._previous_target = seed or dataclasses.replace(routing.target, description="project")
+        if routing.changes_target or (seed is None and not self._routed):
             self._record_routing(routing)
+        elif seed is None:
+            self._record_target(routing.target)
 
     def _modify_routing_prompt(self, seed: Target | None) -> str:
         instructions = self._instructions

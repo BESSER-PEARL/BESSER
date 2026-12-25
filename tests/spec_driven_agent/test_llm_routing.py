@@ -296,7 +296,7 @@ def test_a_modify_without_a_seed_target_is_decided_by_the_call(tmp_path):
     orch._modify_mode = True
     orch._seed_generator_files_from_recipe()
     orch._route_modify_request()
-    assert orch.target.kind == "other" and orch._previous_target is None
+    assert orch.target.kind == "other" and orch._previous_target.description == "project"
 
 
 def test_a_failed_modify_call_keeps_the_seed_and_is_no_fix_run(tmp_path, caplog):

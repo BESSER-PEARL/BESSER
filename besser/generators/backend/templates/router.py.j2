@@ -1249,7 +1249,7 @@ async def bulk_delete_{{ class.name | lower}}(ids: list[{{ bounded(pk_types.get(
         else:
             not_found.append(item_id)
 
-    # Records deleted together do not block each other. One that cannot be deleted keeps them all.
+    # Records deleted in one request do not block each other. One that cannot be deleted keeps them all.
     deleting = taken_along(found.values())
     for item_id, db_{{ class.name | lower}} in found.items():
         conflict = {{ class.name | lower}}_delete_conflict(database, db_{{ class.name | lower}}, deleting)

@@ -130,7 +130,7 @@ def rows_by_key(query, key, keys):
 
 
 def taken_along(records):
-    """``records`` and all that a delete of them takes along: their parts and their links."""
+    """``records`` and all that is deleted with them: their parts and their links."""
     return {*records, *(item[0] for record in records
                         for item in _inspect(record).mapper.cascade_iterator("delete", _inspect(record)))}
 
@@ -141,31 +141,35 @@ def _both_ways(link):
 
 
 def open_circles(database, records):
-    """Empties a link wherever ``records``, all deleted together, wait for each other to go first: a record linked to
-    itself, two linked to each other.
+    """Set a link to null when ``records``, all deleted in one request, would each have to be deleted before the
+    other: a record that links to itself, or records that link to each other.
 
     Written to the table itself, since a ``before_update`` rule is for the records that are not deleted.
     """
     record_types = {type(record) for record in records}
     links = [(record, link) for record in records for link in _inspect(record).mapper.relationships
-             # Only a link whose key is in the row of the record. SQLAlchemy empties a post_update link itself
+             # Only a link whose key is in the row of the record. SQLAlchemy does this itself for a post_update link
              if not link.post_update and all(column.references(other) for column, other in link.local_remote_pairs)
              and any(issubclass(cls, link.mapper.class_) for cls in record_types)
              and getattr(record, link.key) in records]
     while True:
-        waits_for = {}
+        named_by = {}
         for record, link in links:
-            waits_for.setdefault(record, set()).add(getattr(record, link.key))
+            named_by.setdefault(record, set()).add(getattr(record, link.key))
         try:
-            return _TopologicalSorter(waits_for).prepare()
+            return _TopologicalSorter(named_by).prepare()
         except _CycleError as error:
-            stuck = error.args[1]  # each waits for the one before it
-        waiting = {(stuck[at], stuck[at - 1]) for at in range(1, len(stuck))}
-        # Not a link that deletes a part with its whole, and one with an optional column if there is one. Without one,
-        # the rows are in the tables of a class and the class it inherits from, which are emptied one after the other.
+            path = error.args[1]  # each has to be deleted after the one before it
+        between = {(path[at], path[at - 1]) for at in range(1, len(path))}
+        # A link with a nullable column if there is one. Without one, the rows are in the tables of a class and of its
+        # super class, and are deleted from one after the other.
         record, link = min(
-            (found for found in links if (found[0], getattr(found[0], found[1].key)) in waiting
-             and not any(way.cascade.delete for way in _both_ways(found[1]))),
+            (found for found in links if (found[0], getattr(found[0], found[1].key)) in between
+{% if deletes_parts %}
+             # Not a link that deletes the parts of a record with it
+             and not any(way.cascade.delete for way in _both_ways(found[1]))
+{% endif %}
+             ),
             key=lambda found: not all(column.nullable for column in found[1].local_columns))
         links.remove((record, link))
         for column in link.local_columns:
@@ -181,17 +185,17 @@ def open_circles(database, records):
 
 
 def other_holders(database, key, value, without):
-    """How many records have ``value`` in the foreign key ``key``, those in ``without`` aside.
+    """How many records that are not in ``without`` have ``value`` in the foreign key ``key``.
 
-    Not read from the record they are linked to: an attribute of it can have the name of the list."""
+    Not read from the record they link to: an attribute of it can have the name of the list."""
     return database.query(key.class_).filter(key == value).count() - sum(
         isinstance(record, key.class_) and getattr(record, key.key) == value for record in set(without))
 
 
-def left_short(database, key, records, least):
-    """The first value that ``records`` have in the foreign key ``key`` and fewer than ``least`` others have too."""
+def left_short(database, key, records, number):
+    """The first value of ``records`` in the foreign key ``key`` that ``number`` other records do not have too."""
     for value in dict.fromkeys(getattr(record, key.key) for record in records):
-        if value is not None and other_holders(database, key, value, records) < least:
+        if value is not None and other_holders(database, key, value, records) < number:
             return value
     return None
 

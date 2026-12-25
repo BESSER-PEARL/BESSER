@@ -266,19 +266,27 @@ def test_the_router_of_a_removed_class_is_deleted(app):
     assert "backend/routers/library.py" in regeneration.removed
 
 
-@pytest.mark.parametrize("library, word", [(None, "Statement"), ("Library", "Short")])
-def test_the_router_of_a_removed_class_is_deleted_whatever_it_was_called(tmp_path, library, word):
-    """A dropped file whose name another file still says is kept, so the generated code uses none of these ordinary
-    names of a class for something else: in an app without links, and in one whose links are all required.
+@pytest.mark.parametrize("library, least, words", [
+    (None, 0, ["Least", "Optional", "Statement", "Whole"]),
+    ("Library", 0, ["Least"]),
+    ("Library", 1, ["Short"]),
+], ids=["no links", "optional links", "required links"])
+def test_the_router_of_a_removed_class_is_deleted_when_its_name_is_no_word_of_the_code(
+        tmp_path, library, least, words):
+    """A dropped file whose name another file still says is kept. That is so for a class called Order, Table or Owner,
+    whose name is a word of the generated code. The code that keeps required links adds none of these ordinary names.
 
-    ``word`` is one the code of only that app had."""
-    names = ["Trip", "Parent", "Circle", "Direction", "Stay", "Union", "Zip", word]
+    ``words`` are those that only the code of that app would have."""
+    names = ["Cascade", "Circle", "Direction", "Parent", "Stay", "Stuck", "Trip", "Two", "Union", "Wait", "Zip", *words]
 
     def model(*more):
         shelf = shelf_model(library=library)
         for association in shelf.associations:
             for end in association.ends:
-                end.multiplicity = Multiplicity(1, end.multiplicity.max)
+                end.multiplicity = Multiplicity(least, end.multiplicity.max)
+        if not library:  # the check of a number says "a whole number"
+            for book in shelf.get_classes():
+                book.attributes = {attribute for attribute in book.attributes if attribute.type is StringType}
         shelf.types = shelf.types | {Class(name, attributes={Property(name="label", type=StringType)}) for name in more}
         return shelf
 

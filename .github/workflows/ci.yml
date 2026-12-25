@@ -27,8 +27,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.11', '3.12']
+        # Pull requests into development run the whole suite on 3.12 only, and the quick part on both. The push
+        # that merges them, and every pull request into master, runs it on 3.11 too.
+        python-version: ${{ fromJSON(github.event_name == 'pull_request' && github.base_ref != 'master' && '["3.12"]' || '["3.11", "3.12"]') }}
         part: [quick, cli, agent-1, agent-2, agent-3, backend, other]
+        include:
+          - python-version: '3.11'
+            part: quick
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-python
@@ -89,7 +94,8 @@ jobs:
 
   tests:
     # The check branch protection knows, one per Python version as before the
-    # suite was split. Each passes only when every `test` job did.
+    # suite was split. Each passes only when every `test` job did; on a pull
+    # request into development only the quick part of those ran on 3.11.
     name: tests (${{ matrix.python-version }})
     needs: test
     if: always()

@@ -317,7 +317,8 @@ python -m pytest tests/generators -m integration
 python -m pytest tests/workflows -m e2e
 ```
 
-CI runs every group on Python 3.11 and 3.12. To reproduce a job, replace
+CI runs every group on Python 3.12, and on 3.11 too for pushes and pull requests
+into `master`. To reproduce a job, replace
 `quick` with `cli`, `agent-1`, `agent-2`, `agent-3` or `other` and install that
 group's dependencies from `.github/workflows/ci.yml`. The cli group holds the
 tests of the `besser` command (`tests/cli`). Agent groups distribute

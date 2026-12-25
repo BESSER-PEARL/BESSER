@@ -7,6 +7,10 @@ needs a record of and that have none, each as a link to the page that lists them
 import json
 import re
 
+from besser.generators.react import ReactGenerator
+from besser.utilities.web_modeling_editor.backend.services.converters import process_class_diagram, process_gui_diagram
+from tests.generators.react.conftest import class_diagram, gui_json
+
 CLASSES = {"Customer": [("name", "str")], "Order": [("number", "str")], "Coupon": [("code", "str")]}
 ASSOCIATIONS = [
     ("placed_by", ("Order", "orders", "0..*"), ("Customer", "customer", "1")),
@@ -52,6 +56,23 @@ def test_a_page_of_one_record_is_not_the_list_of_its_class(build_app):
     }, ASSOCIATIONS)
 
     assert "listPath" not in _form_columns(app.page("Orders"), "t-order")["customer"]
+
+
+def test_a_class_without_a_list_of_its_own_names_the_list_of_a_subclass(tmp_path):
+    """A badge needs a person. Person is abstract and has no page: the hint said "add: person", which names nothing
+    the app has. An employee is a person, so the list of employees is where to go."""
+    classes = class_diagram({"Person": [("name", "str")], "Employee": [("salary", "float")], "Badge": [("code", "str")]},
+                            [("held_by", ("Badge", "badges", "0..*"), ("Person", "holder", "1"))])
+    classes["nodes"][0]["data"]["stereotype"] = "Abstract"
+    classes["edges"].append({"id": "is-a", "type": "ClassInheritance", "source": "cls-Employee", "target": "cls-Person",
+                             "data": {"points": []}})
+    pages = gui_json({"Badges": [_table("Badge")], "Employees": [_table("Employee")]})
+    domain = process_class_diagram({"title": "Domain", "model": classes})
+    ReactGenerator(model=domain, gui_model=process_gui_diagram(pages, classes, domain), output_dir=str(tmp_path)).generate()
+
+    holder = _form_columns((tmp_path / "src" / "pages" / "Badges.tsx").read_text(encoding="utf-8"), "t-badge")["holder"]
+
+    assert (holder["entity"], holder["listPath"], holder["listName"]) == ("Person", "/employees", "Employees")
 
 
 def test_the_empty_table_asks_only_for_classes_without_records(build_app):

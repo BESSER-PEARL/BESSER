@@ -557,7 +557,7 @@ class BOCLVisitorImpl(BOCLVisitor):
     def visitComparisonExpr(self, ctx: BOCLParser.ComparisonExprContext):
         left = self.visit(ctx.expression(0))
         right = self.visit(ctx.expression(1))
-        op = ctx.compOp().getText()
+        op = ctx.getChild(1).getText()
         infix = InfixOperator(op)
         oce = OperationCallExpression(name="Operation", operation=op, arguments=[left, infix, right])
         return oce

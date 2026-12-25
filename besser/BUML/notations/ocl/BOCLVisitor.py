@@ -99,11 +99,6 @@ class BOCLVisitor(ParseTreeVisitor):
         return self.visitChildren(ctx)
 
 
-    # Visit a parse tree produced by BOCLParser#compOp.
-    def visitCompOp(self, ctx:BOCLParser.CompOpContext):
-        return self.visitChildren(ctx)
-
-
     # Visit a parse tree produced by BOCLParser#argList.
     def visitArgList(self, ctx:BOCLParser.ArgListContext):
         return self.visitChildren(ctx)

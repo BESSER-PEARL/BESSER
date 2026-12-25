@@ -96,10 +96,6 @@ iteratorOp
     : FORALL | EXISTS | SELECT | REJECT | COLLECT | CLOSURE
     ;
 
-compOp
-    : EQUAL | NOTEQUAL | LT | LE | GT | GE
-    ;
-
 argList
     : expression (COMMA expression)*
     ;
@@ -154,7 +150,9 @@ expression
     | expression (PLUS | MINUS) expression                                          #addSubExpr
 
     // --- Binary: comparison ---
-    | expression compOp expression                                                  #comparisonExpr
+    // `<` binds tighter than `=`, as in the OCL standard: `self.big = self.a > 4` compares a truth value.
+    | expression (LT | LE | GT | GE) expression                                     #comparisonExpr
+    | expression (EQUAL | NOTEQUAL) expression                                      #comparisonExpr
 
     // --- Binary: logical (lowest precedence) ---
     | expression AND expression                                                     #andExpr

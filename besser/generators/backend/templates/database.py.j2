@@ -374,12 +374,37 @@ def _remember_changes(session, flush_context, instances):
         changed.extend(_neighbours(record))
 
 
+def _link_keys(table):
+    """``(class, column)`` of each side of the many-to-many ``table`` whose records a rule may be about."""
+    return {
+        (mapper.class_, column)
+        for relationship in (r for mapper in Base.registry.mappers for r in mapper.relationships)
+        if relationship.secondary is table and _related(relationship)
+        for mapper, pairs in ((relationship.parent, relationship.synchronize_pairs),
+                              (relationship.mapper, relationship.secondary_synchronize_pairs))
+        for _, column in pairs
+    }
+
+
 @event.listens_for(SessionLocal, "do_orm_execute")
 def _remember_link_writes(state):
-    """Links written with SQL statements (many-to-many) are not on any changed record: note the table."""
+    """Links written with SQL statements (many-to-many) are not on any changed record: note the table, and
+    the records on both sides of each link a statement takes away."""
     table = getattr(state.statement, "table", None)
-    if (state.is_insert or state.is_delete or state.is_update) and table is not None:
-        state.session.info.setdefault("ocl_link_tables", set()).add(table.name)
+    if not (state.is_insert or state.is_delete or state.is_update) or table is None:
+        return
+    state.session.info.setdefault("ocl_link_tables", set()).add(table.name)
+    keys = _link_keys(table)
+    if state.is_insert or not keys:
+        return
+    former = state.session.info.setdefault("ocl_former_links", set())
+    links = select(table)
+    if state.statement.whereclause is not None:
+        links = links.where(state.statement.whereclause)
+    many = isinstance(state.parameters, (list, tuple))
+    for parameters in state.parameters if many else [state.parameters or {}]:
+        for link in state.session.connection().execute(links, parameters):
+            former.update((cls, link._mapping[column]) for cls, column in keys)
 
 
 @event.listens_for(SessionLocal, "before_commit")

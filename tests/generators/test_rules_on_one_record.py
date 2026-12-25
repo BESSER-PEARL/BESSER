@@ -28,6 +28,7 @@ RULES = [
     ("self.active xor self.a > 100", [{}], [{"a": 101}]),
     ("if self.active then self.a > 4 else self.b > 4 endif", [{}, {"active": False, "b": 5}], [{"a": 1}, {"active": False}]),
     ("let t : int = self.a + self.b in t < 10", [{}], [{"a": 8}]),
+    ("self.active or self.a > 100 xor self.b > 2", [{"b": 1}], [{}]),
     # Text
     ("self.name.size() > 2", [{}], [{"name": "Bo"}]),
     ("self.name.toUpper() = 'BOB'", [{}], [{"name": "Al"}]),
@@ -56,6 +57,8 @@ RULES = [
     ("self.a.div(self.b) = -2 and self.a.mod(self.b) = 1", [{"a": 7, "b": -3}, {"b": 0}], [{}, {"a": -7}]),
     ("self.a.max(self.b) < 7", [{}], [{"b": 9}]),
     ("self.f * 2 = 3", [{}], [{"f": 1.4}]),
+    ("self.f * 100 = 110", [{"f": 1.1}], [{}]),  # 110.00000000000001 in Python
+    ("self.f * 100 <= 110 and self.a > 0", [{"f": 1.1}], [{}, {"f": 1.1, "a": 0}]),
     # Days
     ("self.d1 < self.d2", [{}], [{"d1": "2025-01-01"}]),
     ("self.d1 >= Date::today()", [{"d1": "2099-01-01"}], [{}]),

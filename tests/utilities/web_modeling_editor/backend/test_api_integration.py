@@ -950,17 +950,16 @@ class TestValidateDiagram:
         }
 
     def test_validate_datetime_overlap_invariant(self, client):
-        """The issue's invariant is accepted once the role names it navigates exist."""
+        """The issue's invariant is read once the role names it navigates exist; no generator can check it."""
         response = client.post(
             "/besser_api/validate-diagram", json=self._conference_payload("scheduleSlot")
         )
         assert response.status_code == 200
         data = response.json()
         assert data["isValid"] is True
-        assert data["warnings"] == []
-        assert data["invalid_constraints"] == []
-        assert len(data["valid_constraints"]) == 1
-        assert "NoRoomTimeOverlap" in data["valid_constraints"][0]
+        assert data["valid_constraints"] == data["invalid_constraints"] == []
+        [warning] = data["warnings"]
+        assert "NoRoomTimeOverlap] is not checked by a FastAPI backend" in warning
 
     def test_validate_datetime_overlap_invariant_unnamed_role_hint(self, client):
         """An unnamed end defaults to the lower-cased class name ('scheduleslot'),
@@ -976,7 +975,7 @@ class TestValidateDiagram:
         """Constraints the checker could not evaluate surface as diagram warnings."""
         from besser.utilities.web_modeling_editor.backend.routers import validation_router as vr
 
-        def _fake_check_ocl_constraint(_domain_model, object_model=None):
+        def _fake_check_ocl_constraint(_domain_model, object_model=None, left_out=None):
             return {
                 "success": True,
                 "message": "",

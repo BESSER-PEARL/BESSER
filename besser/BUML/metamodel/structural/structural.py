@@ -767,12 +767,12 @@ def _is_iso_default(type_: type):
 
 #: Primitive type -> (whether a default is a value of it, how a message names such a value).
 _DEFAULT_CHECKS = {
-    "bool": (_is_bool_default, "a bool"),
-    "int": (_is_int_default, "an int"),
-    "float": (_is_float_default, "a float"),
-    "date": (_is_iso_default(_date), "a date in ISO form (2026-01-31)"),
-    "datetime": (_is_iso_default(datetime), "a datetime in ISO form (2026-01-31T08:30)"),
-    "time": (_is_iso_default(_time), "a time in ISO form (08:30)"),
+    "bool": (_is_bool_default, "true or false"),
+    "int": (_is_int_default, "a whole number (for example 5)"),
+    "float": (_is_float_default, "a number (for example 2.5)"),
+    "date": (_is_iso_default(_date), "a date (for example 2026-01-31)"),
+    "datetime": (_is_iso_default(datetime), "a date and time (for example 2026-01-31T08:30)"),
+    "time": (_is_iso_default(_time), "a time (for example 08:30)"),
 }
 _DEFAULT_REFUSED = ("The FastAPI backend, Django, SQLAlchemy, SQL, Pydantic, REST API, JSON Schema and Spring "
                     "generators refuse the model.")

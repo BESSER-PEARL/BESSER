@@ -22,7 +22,8 @@ tokenizer that finds them (punkt, of NLTK). Later starts do not download it agai
 {% if intents_known_by_name %}
 
 These intents have no training phrase, so the classical intent classifier
-recognizes each only by its name. Add phrases to them, or choose the LLM-based
+recognizes each only by its name, also with spaces for the underscores unless that
+could be a phrase of another intent. Add phrases to them, or choose the LLM-based
 intent classifier:
 
 {% for intent in intents_known_by_name %}

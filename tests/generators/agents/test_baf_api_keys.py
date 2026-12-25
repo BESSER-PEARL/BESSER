@@ -22,9 +22,10 @@ import pytest
 import yaml
 
 from besser.BUML.metamodel.state_machine.agent import (
-    Agent, AgentReply, LLMReply, RAGReply, RAGTextSplitter, RAGVectorStore, ReceiveTextEvent,
+    Agent, AgentReply, DBReply, LLMChatReply, LLMReply, RAGReply, RAGTextSplitter, RAGVectorStore, ReceiveTextEvent,
+    WebCrawlLLMReply,
 )
-from besser.BUML.metamodel.state_machine.state_machine import Body
+from besser.BUML.metamodel.state_machine.state_machine import Body, CustomCodeAction
 from besser.generators.agents.baf_generator import BAFGenerator, GenerationMode
 
 MISSING = "The OpenAI API key is missing: set api_key under openai in config.yaml and restart the agent."
@@ -215,6 +216,62 @@ def test_a_message_that_no_llm_read_gets_no_fallback(helper, key, said):
     run.session.event = "a message that was read"
     fallback(run.session)
     assert run.said == [*said, "I did not get that"]
+
+
+@pytest.mark.parametrize("asks, answers", [
+    ([True], True), ([False, True], True), ([False], False), (["the one without a key"], False), ([], False),
+])
+def test_a_fallback_that_asks_an_llm_that_can_answer_runs(helper, asks, answers):
+    run = helper("YOUR-API-KEY", _raises(ProviderError(401)))
+
+    def answer(session):
+        session.reply("An answer")
+    answer._llms = [SimpleNamespace(_can_answer=lambda able=able: able) if able in (True, False) else run.model
+                    for able in asks]
+    with pytest.raises(run.problem):
+        run.model.intent_classification("Hello")
+    run.unless_unread(answer)(run.session)
+    assert run.said == [MISSING, *["An answer"] * answers]
+
+
+@pytest.mark.parametrize("key, parameters, able", [
+    ("YOUR-API-KEY", {}, False), ("", {}, False), (KEY, {}, True), ("YOUR-API-KEY", {"api_key": KEY}, True),
+    ("YOUR-API-KEY", {"base_url": "http://localhost:1234/v1"}, True),
+])
+def test_an_llm_knows_whether_it_can_answer(helper, key, parameters, able):
+    assert bool(helper(key, _raises(ProviderError(401)), parameters).model._can_answer()) is able
+
+
+def _with_a_second_llm(*actions, **parameters):
+    """The first of its two LLMs reads the intents; ``actions`` are its fallback."""
+    agent = _greeter()
+    agent.new_llm("second", provider="openai", parameters=parameters)
+    agent.new_rag("docs", RAGVectorStore("ollama"), RAGTextSplitter("recursive_character", 10, 1), "second")
+    agent.states[0].set_fallback_body(Body("lost", actions=list(actions)))
+    return agent
+
+
+OWN_CODE = """def own(session: AgentSession):
+    session.reply(ask(session))
+
+def ask(session):
+    return second.predict(session.event.message)
+"""
+
+
+@pytest.mark.parametrize("actions, asked", [
+    ([LLMReply(llm_name="second")], "second"), ([AgentReply("One moment"), LLMChatReply(llm_name="second")], "second"),
+    ([LLMReply()], "default_llm"), ([RAGReply("docs")], "second"), ([DBReply(llm_name="second")], "second"),
+    ([WebCrawlLLMReply("https://example.org", llm_name="second")], "second"),
+    ([LLMReply(), LLMReply(llm_name="second")], "default_llm, second"),
+    ([CustomCodeAction(source=OWN_CODE)], "second"),
+    ([AgentReply("I asked second")], None), ([DBReply(db_query_mode="sql", llm_name="second")], None),
+])
+def test_a_fallback_knows_the_llms_it_asks(tmp_path, actions, asked):
+    variant = {"personalizationMapping": [
+        {"name": "Teen", "agent_model": _with_a_second_llm(*actions), "configuration": {}}]}
+    code = _generate(_with_a_second_llm(*actions), tmp_path, config=variant)
+    assert re.findall(r"^\w+\._llms = \[(.*)\]", code, re.MULTILINE) == ([asked] * 2 if asked else [])
 
 
 def test_every_state_of_an_agent_with_a_key_has_such_a_fallback(tmp_path):
@@ -703,6 +760,23 @@ def test_without_a_key_the_chat_of_an_agent_that_reads_intents_names_only_the_ke
 
 def test_with_a_refused_key_the_fallback_stays(chat):
     assert chat(_greeter(), 2, KEY) == [REFUSED, "I did not get that"]
+
+
+@pytest.mark.parametrize("fallback", [LLMReply(llm_name="second"), CustomCodeAction(source=OWN_CODE)])
+@pytest.mark.parametrize("parameters, answers", [({"api_key": KEY}, [MISSING, "An answer"]), ({}, [MISSING])])
+def test_the_fallback_answers_with_a_second_llm_that_has_a_key(chat, monkeypatch, fallback, parameters, answers):
+    from openai.resources.chat.completions import Completions
+    refuse = Completions.create
+
+    def create(self, **given):
+        if self._client.api_key != KEY:
+            return refuse(self, **given)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="An answer"))])
+
+    monkeypatch.setattr(Completions, "create", create)
+    agent = _with_a_second_llm(fallback, **parameters)
+    agent.rags.clear()
+    assert chat(agent, len(answers)) == answers
 
 
 @pytest.mark.parametrize("score, answer", [(1.0, "Good day"), (0.0, "I did not get that")])

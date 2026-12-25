@@ -541,6 +541,7 @@ from baf.library.entity.base_entities import {{ entity.name }}
 ##############################
 # INTENTS
 ##############################
+{% set named = namespace(words=[]) %}
 {% macro render_intents(agent_model, suffix=None) %}
 {% if agent_model and agent_model.intents %}
 {% set suffix_part = '_' ~ suffix if suffix else '' %}
@@ -550,11 +551,14 @@ from baf.library.entity.base_entities import {{ entity.name }}
 {{ intent_name }} = agent.new_intent('{{ intent_name }}', [
     {% for training_sentence in intent.training_sentences %}
     '{{ training_sentence | py_str }}',
-    {% else %}
-    {% if intent.name in intents_known_by_name %}
-    '{{ intent.name | py_str }}',  # the intent has no training phrase, and the classical classifier needs one
-    {% endif %}
     {% endfor %}
+    {% if intent.name in intents_known_by_name and not has_phrase(intent) %}
+    '{{ intent.name | py_str }}',  # the intent has no training phrase, and the classical classifier needs one
+    {% set words = readable_name(intent.name) | lower %}
+    {% if words and words != intent.name | lower %}
+    {% set named.words = named.words + [(intent_name, words)] %}
+    {% endif %}
+    {% endif %}
     ]{% if intent.description %},
     description='{{ intent.description | py_str }}'
     {% endif %})
@@ -1115,7 +1119,11 @@ def {{ fallback_name }}(session: Session):
 {% endif %}
 {% set ns.bodies = ns.bodies + [fallback_name] %}
 {% endif %}
-{{ state_name }}.set_fallback_body({{ fallback_has_custom_ns.func_name if fallback_has_custom_ns.value and fallback_has_custom_ns.func_name else fallback_name }})
+{% set fallback_function = fallback_has_custom_ns.func_name if fallback_has_custom_ns.value and fallback_has_custom_ns.func_name else fallback_name %}
+{% if api_key_places and agent.llms | length > 1 and llms_asked(state.fallback_body) %}
+{{ fallback_function }}._llms = [{{ llms_asked(state.fallback_body) | join(', ') }}]  # the LLMs it asks: see _unless_unread
+{% endif %}
+{{ state_name }}.set_fallback_body({{ fallback_function }})
 {% endtrace %}
 {% endif %}
 {% set auto_ns = namespace(found=False) %}
@@ -1217,6 +1225,65 @@ for _state in agent.states:
 {% if a2a %}
 {% include 'baf_a2a_runtime.py.j2' %}
 {% include 'baf_a2a_bindings.py.j2' %}
+{% endif %}
+{% if named.words %}
+def _know_by_words(names):
+    """Makes the classical classifier recognize each intent in ``names``, which has no training phrase, also by the
+    words of its name, not only by the name. Words that could be a phrase of another intent of the state are left out:
+    with another ending or sign, or with anything in place of a parameter. The classifier is not trained with the
+    words, so it reads all other messages as if they were not there."""
+    import re
+    from builtins import any, float, isinstance
+    from fnmatch import fnmatchcase
+    from baf.nlp.preprocessing.text_preprocessing import process_text
+    from baf.nlp.utils import replace_value_in_sentence
+
+    engine, initialize = agent.nlp_engine, agent.nlp_engine.initialize
+
+    def words(text, sign):  # each sign is left out or a space: "what's new" is "whats new", "check-in" is "check in"
+        return ' '.join(re.sub(r'[^\w\s]', sign, text.lower().replace('_', ' ')).split())
+
+    def phrases(intent):  # as BAF compares them: without the endings of the words
+        for phrase in intent.training_sentences:
+            for sign in ('', ' '):
+                text = process_text(words(phrase, sign), engine)
+                yield text
+                for parameter in intent.parameters:
+                    fragment = process_text(words(parameter.fragment, sign), engine)
+                    if fragment:
+                        text = replace_value_in_sentence(text, fragment, '?*')
+                if re.search(r'\w', text):  # with nothing but parameters, every message would be this phrase
+                    yield text
+
+    def also_by_words(classifier, intents):
+        predict, known = classifier.predict, {}
+        taken = {phrase for intent in intents if intent.name not in names for phrase in phrases(intent)}
+        for intent in intents:
+            if intent.name in names:
+                text = process_text(names[intent.name], engine)
+                if not any(fnmatchcase(text, phrase) for phrase in taken):
+                    known.setdefault(names[intent.name], intent.name)
+
+        def predict_by_words(message):
+            predictions = predict(message)
+            name = known.get(words(message, '')) or known.get(words(message, ' '))
+            if name:
+                for prediction in predictions:
+                    prediction.score = float(prediction.intent.name == name)
+            return predictions
+        return predict_by_words
+
+    def initialize_with_words():  # BAF makes the classifiers here, when the states have all their intents
+        initialize()
+        for state, classifier in engine._intent_classifiers.items():
+            if isinstance(state.ic_config, SimpleIntentClassifierConfiguration):
+                classifier.predict = also_by_words(classifier, state.intents)
+
+    engine.initialize = initialize_with_words
+
+
+_know_by_words({{ dict(named.words) | python_repr }})
+
 {% endif %}
 # RUN APPLICATION
 

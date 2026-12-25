@@ -2494,9 +2494,9 @@ def _only_lists_cited_enumeration(text: str, statement: ast.stmt | None, tree: a
 
     The cited Python statement defines, belongs to or types a field with one
     enumeration of the same file. A field of a class of that file is of that
-    enumeration and is the one the requirement names (the cited field, when one
-    is cited), or the requirement names the enumeration itself. The requirement
-    names every value of the enumeration and lists no other value beside them. The
+    enumeration, without which the type refuses nothing. The requirement names that
+    field (the cited one, when a field is cited) or the enumeration itself, and
+    every value of the enumeration with no other value listed beside them. The
     type then refuses any other value, which is the enforcement of an item a type
     meets (:func:`_met_by`)."""
     if statement is None or tree is None:
@@ -2516,7 +2516,7 @@ def _only_lists_cited_enumeration(text: str, statement: ast.stmt | None, tree: a
               and any(isinstance(n, ast.Name) and n.id == enumeration.name for n in ast.walk(field))]
     if statement in fields:
         fields = [statement]
-    if not named and not any(
+    if not fields or not named and not any(
             isinstance(target, ast.Name) and _field_named(text, target.id)
             for field in fields for target in getattr(field, "targets", None) or [field.target]):
         return False

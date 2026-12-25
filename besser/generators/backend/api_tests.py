@@ -44,7 +44,7 @@ import re
 import types
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
-from typing import Any
+from typing import Any, Callable
 
 from jinja2 import Environment, FileSystemLoader
 
@@ -569,22 +569,34 @@ class _Planner:
         raise _Unbuildable(reason)
 
 
-def rule_abiding_values(model: DomainModel, classes: list[str], count: int) -> dict[str, list[dict[str, Any]]]:
-    """For each of ``classes`` that has OCL constraints the Create schema enforces: up to ``count`` sets of JSON
-    values that satisfy all of them together, each naming the attributes those constraints read. The sets differ
-    in a unique attribute; one set is enough for a class without one. A class no values are found for is left out."""
+def _read_together(constraints: list[_Constraint], names: set[str]) -> set[str]:
+    """``names`` and every attribute a chain of ``constraints`` ties to them."""
+    while more := {name for c in constraints if names & set(c.attributes) for name in c.attributes} - names:
+        names = names | more
+    return names
+
+
+def rule_abiding_values(model: DomainModel, classes: list[str], count: int,
+                        usual: Callable[[Class, Property, int], Any]) -> dict[str, list[dict[str, Any]]]:
+    """For each of ``classes`` whose OCL constraints refuse a caller's ``usual`` values (of an attribute, for an
+    object by its number): up to ``count`` sets of JSON values that satisfy all of them together, each naming only
+    the attributes the refusing constraints depend on. The sets differ in a unique attribute; one set is enough for
+    a class without one. A class no values are found for is left out."""
     shape = _ApiShape(model, ["POST"])
     found: dict[str, list[dict[str, Any]]] = {}
     for name in sorted(classes):
         cls = shape.classes.get(name)
         if cls is None or not shape.is_creatable(cls):
             continue
-        read = {attribute for constraint in _class_constraints(cls, shape.constraints_map)
-                for attribute in constraint.attributes}
+        attributes = shape.attributes(cls)
+        constraints = _class_constraints(cls, shape.constraints_map)
+        # The first and the last object: a usual value may grow with the number.
+        samples = [{a.name: usual(cls, a, ordinal) for a in attributes} for ordinal in (1, count)]
+        read = _read_together(constraints, {name for c in constraints for name in c.attributes
+                                            if not all(_holds(c, values) for values in samples)})
         if not read:
             continue
-        unique = any(attribute.is_id or attribute.is_external_id
-                     for attribute in shape.attributes(cls) if attribute.name in read)
+        unique = any(a.is_id or a.is_external_id for a in attributes if a.name in read)
         planner = _Planner(shape)
         for ordinal in range(1, (count if unique else 1) + 1):
             try:

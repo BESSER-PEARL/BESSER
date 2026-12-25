@@ -105,8 +105,9 @@ _ACTIONS_ENV = "BESSER_PROBE_MODEL_ACTIONS"
 # use up the probe's own timeout. Rules past it are ``rule unverified:``.
 _RULES_ENV = "BESSER_PROBE_MODEL_RULES"
 _RULE_CHECK_SECONDS = 20
-# Values that satisfy the model's invariants (``invariant_rules.valid_values``), and the key the child
-# keeps them under in the create schema of their class, where ``_build_payload`` reads them.
+# Values that satisfy the model's invariants where a sample does not (``invariant_rules.valid_values``), and the
+# key the child keeps them under in the create schema of their class, where ``_build_payload`` reads them. An app
+# may ask more than its model: when it refuses them the samples of its own schema are tried (``off``).
 _VALUES_ENV = "BESSER_PROBE_VALID_VALUES"
 _VALID_KEY = "x-besser-valid-values"
 # Set for the screen check, which looks for the records on the app's screens. Nothing is updated or deleted
@@ -856,7 +857,7 @@ def _leaf_reference(entity: str, schema: dict, schemas: dict, orm: dict,
 def _valid_values(schema: dict, ordinal: int) -> dict:
     """The next set of rule-abiding values of ``schema``'s class; the same ``ordinal`` gets the same set."""
     given = schema.get(_VALID_KEY)
-    if not given:
+    if not given or given["off"]:
         return {}
     taken = given["taken"].setdefault(ordinal, len(given["taken"]))
     return given["sets"][taken % len(given["sets"])]
@@ -865,8 +866,8 @@ def _valid_values(schema: dict, ordinal: int) -> dict:
 def _build_payload(schema: dict, schemas: dict, relationships: dict, ids: dict,
                    subclasses: dict, variant: tuple, *, entity: str = "entity",
                    ordinal: int = 1, unique_fields: frozenset = frozenset()) -> tuple[dict, list]:
-    """Minimal payload: required fields only, relationships from created ids, and for a field the
-    model's rules read a value that satisfies them."""
+    """Minimal payload: required fields only, relationships from created ids, and for a field whose
+    sample the model's rules refuse a value that satisfies them."""
     props = schema.get("properties", {})
     required = [f for f in props if f in set(schema.get("required", []))]
     date_fields = [f for f in required if _resolve(props[f], schemas).get("format") in _DATE_FORMATS]
@@ -2233,7 +2234,7 @@ def _probe_cwd() -> dict:
     valid_values = _load_from_parent(_VALUES_ENV)
     for entity, (_, schema_name) in creates.items():
         if valid_values.get(entity):
-            schemas[schema_name][_VALID_KEY] = {"sets": valid_values[entity], "taken": {}}
+            schemas[schema_name][_VALID_KEY] = {"sets": valid_values[entity], "taken": {}, "off": False}
 
     import asyncio
 
@@ -2306,7 +2307,12 @@ def _probe_cwd() -> dict:
                         continue
                     attempts: list = []
                     leaf_retry_used = False
-                    for variant in itertools.islice(_variants(schema, schemas), _MAX_VARIANTS):
+                    given = schema.get(_VALID_KEY)
+                    for variant, off in itertools.product(
+                            itertools.islice(_variants(schema, schemas), _MAX_VARIANTS),
+                            (False, True) if given else (None,)):
+                        if given:
+                            given["off"] = off  # stays as the accepted create had it
                         ordinal += 1
                         payload, _ = _build_payload(
                             schema, schemas, orm[entity], ids, subclasses, variant,
@@ -2353,6 +2359,9 @@ def _probe_cwd() -> dict:
                                 ids[entity] = None
                             created_variants[entity] = variant
                             break
+                    else:
+                        if given:
+                            given["off"] = False
                     verdict = next(
                         (v for v in _VERDICT_ORDER if any(a["outcome"] == v for a in attempts)),
                         "invalid",

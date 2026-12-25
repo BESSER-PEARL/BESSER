@@ -561,6 +561,10 @@ How the model shapes these endpoints:
   whose key the record holds: left out or sent as ``null``, it is refused with
   ``422``. One that :ref:`can wait <links-that-can-wait>` is kept when it is left
   out, and ``null`` is refused with ``409`` once it is set.
+  ``null`` for a list that needs a record counts as an empty list (``400`` or
+  ``409``, see below; accepted while the list still misses a record), except for
+  an end of a many-to-many that ``POST`` demands: there it is refused with ``422``, or with ``400`` in a backend
+  generated with ``nested_creations=True``.
 * ``POST`` requires a password attribute like any other, but ``PUT`` never
   changes it: it takes ``<Class>Update``, where the password may be left out
   and whatever it holds is ignored, so a form that reads a record and sends it

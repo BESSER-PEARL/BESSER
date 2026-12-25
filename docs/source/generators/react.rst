@@ -259,6 +259,10 @@ Submitting a form bound to a class (``Form.data_binding``) POSTs ``/<class>/`` w
 value of every input bound to an attribute (typed from the attribute; an empty field is
 left out so the backend applies its default; a group of checkboxes or a multi-select
 sends every choice; a file input sends the name of the file, because the app stores no files).
+A number is sent as it was typed; a text that is no number (``1,5``, ``12 000``) is sent as it is, so that
+the backend names the field instead of a cut number being saved. In a web editor project, a plain
+``<input>`` without a ``type`` gets the control of its attribute: a number field, a date, time or date and
+time picker, a tick box, or the values of its enumeration; an input that names a ``type`` keeps it.
 Only the submit button and Enter in an input save the form, not a method button, a table or a chat
 inside it. An error names the fields by their labels. After a success the
 form opens its ``success_screen``, or shows its ``success_message`` (else "Book saved.")

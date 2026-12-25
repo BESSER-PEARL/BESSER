@@ -1034,6 +1034,25 @@ def _infer_form_class(inputs, domain_model, form_name: str):
     return None
 
 
+# The control of an input that names none, by the type of the attribute it edits
+_CONTROL_BY_TYPE = {
+    "int": InputFieldType.Number, "float": InputFieldType.Number, "bool": InputFieldType.Checkbox,
+    "date": InputFieldType.Date, "time": InputFieldType.Time, "datetime": InputFieldType.DateTime,
+}
+
+
+def _fit_to_attribute(input_field, attribute) -> None:
+    """Give a plain ``<input>`` without a ``type`` the control of its attribute: a number field, a date, a tick
+    box, the values of an enumeration. An input that names its control (``type="text"`` too) keeps it."""
+    attrs = input_field.custom_attributes or {}
+    if input_field.field_type != InputFieldType.Text or "type" in attrs or "data-gui-type" in attrs \
+            or attribute.multiplicity.max > 1:
+        return
+    attribute_type = getattr(attribute, "type", None)
+    input_field.field_type = InputFieldType.Dropdown if isinstance(attribute_type, Enumeration) \
+        else _CONTROL_BY_TYPE.get(getattr(attribute_type, "name", None), InputFieldType.Text)
+
+
 def _bind_form(form: Form, inputs, class_ref: Optional[str], class_model, domain_model, in_labels=frozenset()) -> None:
     """Bind the form and its inputs to a domain class (see ``parse_form``). An
     inferred class is chosen from every input, else from the inputs not inside
@@ -1070,6 +1089,7 @@ def _bind_form(form: Form, inputs, class_ref: Optional[str], class_model, domain
             input_field.data_binding = DataBinding(
                 domain_concept=domain_class, data_field=attribute, name=f"{input_field.name}_binding"
             )
+            _fit_to_attribute(input_field, attribute)
             continue
         named = (input_field.custom_attributes or {}).get("data-field-name")
         if named or class_ref:

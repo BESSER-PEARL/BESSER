@@ -116,10 +116,10 @@ _SLOTS = weakref.WeakKeyDictionary()  # per event loop: a semaphore belongs to t
 
 
 async def connection_slot():
-    """Let in as many requests as the pool has connections; the others wait here, where waiting does
+    """Let in as many requests as the pool has connections; the others queue here, where waiting does
     not stop the server.
 
-    A request keeps its connection until its answer is sent. One that found none free used to wait
+    A request keeps its connection until its answer is sent. One that found none free used to block
     for it inside its ``async def`` route, on the event loop: no other request ran, also not the
     code that gives a connection back, so the server stood still until the pool gave up.
     """

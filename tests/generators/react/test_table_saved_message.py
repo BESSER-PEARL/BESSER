@@ -59,6 +59,8 @@ save({{ customer: {{ id: 7, name: "Ada" }} }}, {{ name: "Ada" }});
 for (const orders of [[], [{{ id: 3 }}], undefined]) {{
   editRowData = {{ id: 7, name: "Ada", orders }}; save({{ id: 7, name: "Ada L." }}, {{ name: "Ada L." }});
 }}
+editRowData = null; resolvedOptions = {{ linksToAdd: [{{ field: "referred_by", entity: "Customer" }}] }};
+save({{ id: 7, name: "Ada" }}, {{ name: "Ada" }});
 console.log(JSON.stringify(shown));
 """)
 
@@ -73,6 +75,7 @@ console.log(JSON.stringify(shown));
         ['Customer "Ada L." saved. Still to add: purchase order.', "[7]", "[7]"],
         ['Customer "Ada L." saved.', "[7]", "[7]"],
         ['Customer "Ada L." saved.', "[7]", "[7]"],
+        ['Customer "Ada" saved. Still to add: referred by.', "[7]", "[7]"],  # not "customer"
     ]
 
 

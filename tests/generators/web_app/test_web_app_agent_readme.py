@@ -1,8 +1,10 @@
 """The readme.txt of an agent in a web app: the web app looks for it on another port than its config.yaml has, and may
-show its chat."""
+show its chat. One on Telegram has no port, and needs a token."""
+import json
 import re
 
 import pytest
+import yaml
 
 from besser.BUML.metamodel.gui import GUIModel, Module, Screen, Text, ViewContainer
 from besser.BUML.metamodel.gui.dashboard import AgentComponent
@@ -79,6 +81,43 @@ def test_an_agent_on_telegram_has_no_command_for_a_websocket(tmp_path, on_telegr
     assert ("One that is not on Telegram listens on the network" in readme_of_the_app) == bool(others)
 
 
+@pytest.mark.parametrize("on_telegram", [[], NAMES, NAMES[:1], NAMES[1:]],
+                         ids=["none", "both", "the first", "the second"])
+def test_the_readmes_say_where_the_bot_token_goes_before_each_start(tmp_path, on_telegram):
+    """Whoever followed them got a traceback: "The token `YOUR-BOT-TOKEN` was rejected by the server"."""
+    readmes = _generate(tmp_path, NAMES, on_telegram=on_telegram)
+    readme_of_the_app = (tmp_path / "README.md").read_text(encoding="utf-8")
+    with_docker, without_docker = re.split("\n## Run it with(?:out)? Docker\n", readme_of_the_app)[1:]
+    for name, readme in zip(NAMES, readmes):
+        folder = f"agents/{name.lower()}"
+        config = yaml.safe_load((tmp_path / folder / "config.yaml").read_text(encoding="utf-8"))
+        assert config["platforms"]["telegram"]["token"] == "YOUR-BOT-TOKEN"
+        where = f"`{folder}/config.yaml`, under `platforms`, `telegram`, as `token`.\n"
+        starts = [(with_docker, "\ndocker compose up"), (without_docker, f"\ncd {folder}\n")]
+        if name in on_telegram:
+            assert "in config.yaml, under platforms, telegram, as token.\n" in readme.split("To start the agent")[0]
+            assert all(f"{name} is on Telegram: before you start it" in part.split(start)[0]
+                       and where in part.split(start)[0] for part, start in starts)
+        else:
+            assert "token" not in readme and where not in readme_of_the_app
+
+
+@pytest.mark.parametrize("on_telegram", [[], NAMES, NAMES[:1], NAMES[1:]],
+                         ids=["none", "both", "the first", "the second"])
+def test_docker_compose_has_no_port_and_no_address_for_an_agent_on_telegram(tmp_path, on_telegram):
+    _generate(tmp_path, [name for name in NAMES if name not in on_telegram], on_telegram=on_telegram)
+    text = (tmp_path / "docker-compose.yml").read_text(encoding="utf-8")
+    services = yaml.safe_load(text)["services"]
+    published = {name: services[f"{name.lower()}_agent"].get("ports") for name in NAMES}
+    assert published == {name: None if name in on_telegram else [f"{8765 + place}:8765", f"{5000 + place}:5000"]
+                         for place, name in enumerate(NAMES)}
+    addresses = dict(argument.partition("=")[::2] for argument in services["frontend"]["build"]["args"])
+    others = {name: 8765 + place for place, name in enumerate(NAMES) if name not in on_telegram}
+    assert json.loads(addresses.get("VITE_AGENT_URLS", "{}")) == others
+    assert ("VITE_AGENT_URLS" in text) == bool(others)  # an app whose agents are all on Telegram looks for none
+    assert ("each agent below that is not on Telegram" in text) == (len(others) == 1)
+
+
 def test_the_port_of_the_users_config_yaml_is_not_the_web_apps(tmp_path):
     config_yaml = "platforms:\n  websocket:\n    host: 192.0.2.7\n    port: 9001\n"
     first, _ = _generate(tmp_path, NAMES, agent_config_yamls={NAMES[0]: config_yaml})
@@ -89,7 +128,8 @@ def test_the_port_of_the_users_config_yaml_is_not_the_web_apps(tmp_path):
 @pytest.mark.parametrize("chats, shown", [
     (["Help Desk", "Sales"], [True, True]),  # the title of the diagram, and the name of the agent
     (["Sales"], [False, True]), (["Help-Desk"], [True, False]),
-    ([""], [True, False]), (["Gone"], [True, False]),  # such a chat talks to the first agent
+    ([""], [True, False]),  # such a chat talks to the first agent
+    (["Gone"], [False, False]),  # and one that names no agent of the app to none
     ([], [False, False]),
 ])
 def test_a_readme_says_there_is_no_chat_page_only_when_the_web_app_shows_no_chat(tmp_path, chats, shown):

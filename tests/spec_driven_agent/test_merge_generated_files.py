@@ -20,7 +20,7 @@ import pytest
 
 pygit2 = pytest.importorskip("pygit2")
 
-from besser.BUML.metamodel.structural import IntegerType, StringType  # noqa: E402
+from besser.BUML.metamodel.structural import Class, IntegerType, Multiplicity, Property, StringType  # noqa: E402
 import besser.spec_driven_agent.pipeline.regeneration as regeneration_module  # noqa: E402
 import besser.spec_driven_agent.state.generator_output as generator_output_module  # noqa: E402
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator  # noqa: E402
@@ -264,6 +264,40 @@ def test_the_router_of_a_removed_class_is_deleted(app):
     regeneration = _regenerate(app, shelf_model(library=None))
 
     assert "backend/routers/library.py" in regeneration.removed
+
+
+@pytest.mark.parametrize("library, least, words", [
+    (None, 0, ["Least", "Optional", "Statement"]),  # every backend says "a whole number" now (bal_stdlib.py)
+    ("Library", 0, ["Least"]),
+    ("Library", 1, ["Short"]),
+], ids=["no links", "optional links", "required links"])
+def test_the_router_of_a_removed_class_is_deleted_when_its_name_is_no_word_of_the_code(
+        tmp_path, library, least, words):
+    """A dropped file whose name another file still says is kept. That is so for a class called Order, Table or Owner,
+    whose name is a word of the generated code. The code that keeps required links adds none of these ordinary names.
+
+    ``words`` are those that only the code of that app would have."""
+    names = ["Cascade", "Circle", "Direction", "Parent", "Stay", "Stuck", "Trip", "Two", "Union", "Wait", "Zip", *words]
+
+    def model(*more):
+        shelf = shelf_model(library=library)
+        for association in shelf.associations:
+            for end in association.ends:
+                end.multiplicity = Multiplicity(least, end.multiplicity.max)
+        if not library:  # the check of a number says "a whole number"
+            for book in shelf.get_classes():
+                book.attributes = {attribute for attribute in book.attributes if attribute.type is StringType}
+        shelf.types = shelf.types | {Class(name, attributes={Property(name="label", type=StringType)}) for name in more}
+        return shelf
+
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    generate_backend(workspace, model(*names))
+
+    regeneration = _regenerate(workspace, model())
+
+    assert regeneration.kept_in_use == []
+    assert sorted(regeneration.removed) == sorted(f"backend/routers/{name.lower()}.py" for name in names)
 
 
 def test_a_refused_delete_is_reported_and_the_rest_still_lands(app):

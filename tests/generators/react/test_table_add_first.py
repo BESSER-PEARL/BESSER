@@ -44,7 +44,7 @@ def test_a_required_link_names_the_page_that_lists_its_class(build_app):
 
     columns = _form_columns(app.page("Orders"), "t-order")
 
-    assert (columns["customer"]["listPath"], columns["customer"]["listName"]) == ("/clients", "Customers")
+    assert (columns["customer"]["listPath"], columns["customer"]["listEntity"]) == ("/clients", "Customer")
     # A link that may be missing is no reason to go anywhere first
     assert "listPath" not in columns["coupon"] and "listPath" not in columns["number"]
 
@@ -56,6 +56,26 @@ def test_a_page_of_one_record_is_not_the_list_of_its_class(build_app):
     }, ASSOCIATIONS)
 
     assert "listPath" not in _form_columns(app.page("Orders"), "t-order")["customer"]
+
+
+def test_the_hint_leads_to_a_page_where_the_records_can_be_added(build_app):
+    """With customers and orders on "Home", the hint of the orders linked to the page it was on; with a "Dashboard"
+    before the customers, to a table without an Add button."""
+    app = build_app(CLASSES, {
+        "Dashboard": [_table("Customer", id="t-read", **{"action-buttons": False})],
+        "Home": [_table("Customer"), _table("Order")],
+    }, ASSOCIATIONS)
+
+    assert "listPath" not in _form_columns(app.page("Home"), "t-order")["customer"]
+
+    app = build_app(CLASSES, {
+        "Dashboard": [_table("Customer", id="t-read", **{"action-buttons": False})],
+        "Home": [_table("Customer", id="t-here"), _table("Order")],
+        "Clients": [_table("Customer")],
+    }, ASSOCIATIONS)
+
+    customer = _form_columns(app.page("Home"), "t-order")["customer"]
+    assert (customer["listPath"], customer["listEntity"]) == ("/clients", "Customer")
 
 
 def test_a_class_without_a_list_of_its_own_names_the_list_of_a_subclass(tmp_path):
@@ -72,7 +92,7 @@ def test_a_class_without_a_list_of_its_own_names_the_list_of_a_subclass(tmp_path
 
     holder = _form_columns((tmp_path / "src" / "pages" / "Badges.tsx").read_text(encoding="utf-8"), "t-badge")["holder"]
 
-    assert (holder["entity"], holder["listPath"], holder["listName"]) == ("Person", "/employees", "Employees")
+    assert (holder["entity"], holder["listPath"], holder["listEntity"]) == ("Person", "/employees", "Employee")
 
 
 def test_the_empty_table_asks_only_for_classes_without_records(build_app):

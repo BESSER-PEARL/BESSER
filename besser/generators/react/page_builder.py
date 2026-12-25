@@ -1015,10 +1015,7 @@ class PageBuilderMixin:
                 return inner_jsx
             lbl_style = self._format_prop("style", {"fontSize": "0.875em", "fontWeight": 500, "color": "var(--ds-text, var(--bsr-text, #374151))"})
             wrap_style = self._format_prop("style", {"display": "flex", "flexDirection": "column", "gap": "4px"})
-            req_span = ""
-            if required:
-                req_sty = self._format_prop("style", {"color": "#ef4444", "marginLeft": 2})
-                req_span = f'<span {req_sty}>*</span>'
+            req_span = self._required_star() if required else ""
             return (
                 f'{indent_str}<div {wrap_style}>\n'
                 f'{indent_str}  <label {self._format_prop("htmlFor", component_id)} {lbl_style}>'
@@ -1170,10 +1167,7 @@ class PageBuilderMixin:
         # Checkbox — inline [box] label layout
         if input_type == "Checkbox":
             lbl_style = self._format_prop("style", {"display": "inline-flex", "alignItems": "center", "gap": "6px", "cursor": "pointer", "userSelect": "none", "fontSize": "0.875em", "fontWeight": 500, "color": "var(--ds-text, var(--bsr-text, #374151))"})
-            req_span = ""
-            if required:
-                req_sty = self._format_prop("style", {"color": "#ef4444", "marginLeft": 2})
-                req_span = f'<span {req_sty}>*</span>'
+            req_span = self._required_star() if required else ""
             lbl_text = f"{{{json.dumps(label)}}}{req_span}" if label else ""
             # One `name` only: a second one from the attributes spread is TS2783
             checkbox_attrs = {k: v for k, v in base_attrs.items() if k != "name"}
@@ -1301,6 +1295,7 @@ class PageBuilderMixin:
                 "fields": fields if bound else None,
                 "mode": "edit" if is_edit else None,
                 "kept": node.get("kept") if is_edit else None,
+                "linksToAdd": node.get("links_to_add") if bound else None,
                 "successPath": node.get("success_path"),
                 "successRecord": node.get("success_record"),
                 "keyFields": node.get("success_key_fields"),
@@ -1331,8 +1326,8 @@ class PageBuilderMixin:
             "multiple": field.get("many"),
             "target": lookup.get("targetField") if is_edit or field.get("many") else None,
             "nullable": field.get("nullable") if is_edit else None,
-            # A new record can be saved without this link; the form then says that it is still to add
-            "later": field.get("later") if not is_edit else None,
+            # A record can be saved without this link; the form then says that it is still to add
+            "later": field.get("later"),
         }
         return {key: value for key, value in entry.items() if value is not None}
 
@@ -1344,18 +1339,22 @@ class PageBuilderMixin:
         props = self._build_element_props(
             label_id, field.get("label_class") or default_look, selector_style_map.get(f"#{label_id}") or {}, {}, None)
         text = f"{{{json.dumps(field['label'], ensure_ascii=False)}}}"
+        later_style = self._format_prop("style", {"fontWeight": "normal", "opacity": 0.75})
+        later = f"<span {later_style}> (can be added later)</span>"
         if field.get("required"):
-            required_style = self._format_prop("style", {"color": "#ef4444", "marginLeft": "2px"})
-            text += f"<span {required_style}>*</span>"
+            text += self._required_star()
         elif field.get("later") and edit:
             # A record that has the link keeps one
-            required_style = self._format_prop("style", {"color": "#ef4444", "marginLeft": "2px"})
-            text += f"{{{self._has_link(field)} && <span {required_style}>*</span>}}"
+            text += f"{{{self._has_link(field)} ? {self._required_star()} : {later}}}"
         elif field.get("later"):
-            later_style = self._format_prop("style", {"fontWeight": "normal", "opacity": 0.75})
-            text += f"<span {later_style}> (can be added later)</span>"
+            text += later
         html_for = self._format_prop("htmlFor", self._control_id(field))
         return f"{indent_str}<label {html_for}{props}>{text}</label>"
+
+    def _required_star(self) -> str:
+        """The mark of a field that must be filled in: a red that reads on white and on the grey of a page."""
+        style = self._format_prop("style", {"color": "var(--bsr-danger, #d42424)", "marginLeft": "2px"})
+        return f"<span {style}>*</span>"
 
     @staticmethod
     def _has_link(field: Dict[str, Any]) -> str:

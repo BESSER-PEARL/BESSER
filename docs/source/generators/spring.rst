@@ -43,7 +43,7 @@ In the editor: **Generate > Web > Spring Project**. In a terminal: ``besser gene
 Options
 -------
 
-All but ``model`` are given by name.
+``model`` and ``output_dir`` can be given by position; all others are given by name.
 
 - ``model``: the class diagram.
 - ``output_dir``: the folder to write to. Default: ``output`` in the current folder.

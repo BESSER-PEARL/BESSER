@@ -67,9 +67,9 @@ interface TableColumn {
   fixed?: boolean;
   // The backend accepts null for it (an optional attribute)
   nullable?: boolean;
-  // The page that lists the records of a link's class, and what that page is called
+  // Another page where records of a link's class are added, and the class of these records: it can be a subclass
   listPath?: string;
-  listName?: string;
+  listEntity?: string;
   // The attribute's value range (an int or float attribute); either bound can be missing
   minValue?: number;
   maxValue?: number;
@@ -376,7 +376,7 @@ export const TableComponent: React.FC<Props> = ({
           fixed: Boolean((col as any).fixed),
           nullable: Boolean((col as any).nullable),
           listPath: (col as any).listPath,
-          listName: (col as any).listName,
+          listEntity: (col as any).listEntity,
           minValue: toBound((col as any).minValue ?? (col as any).min_value),
           maxValue: toBound((col as any).maxValue ?? (col as any).max_value),
         };
@@ -418,20 +418,19 @@ export const TableComponent: React.FC<Props> = ({
 
     // Relationship payloads of the detailed response (related objects, `<end>_links`
     // rows) are for the edit form, not for display as raw JSON columns
-    const isRelationshipPayload = (key: string, value: any) =>
-      key.endsWith("_links") ||
-      (Array.isArray(value) && (value.length === 0 || value.some((item) => item && typeof item === "object"))) ||
-      (value !== null && typeof value === "object" && !Array.isArray(value));
-    const columnOrder: string[] = [];
+    const isRelated = (value: any) => value !== null && typeof value === "object";
+    const relations = new Set<string>();
+    const keys = new Set<string>();
     normalizedRows.forEach((row) => {
-      Object.keys(row || {}).forEach((key) => {
-        if (!columnOrder.includes(key) && !isRelationshipPayload(key, (row as any)[key])) {
-          columnOrder.push(key);
-        }
+      Object.entries(row || {}).forEach(([key, value]) => {
+        // An empty list tells nothing, and a link is null in a row without one: the other rows tell
+        if (Array.isArray(value) && value.length === 0) return;
+        const relation = key.endsWith("_links") || (Array.isArray(value) ? value.some(isRelated) : isRelated(value));
+        (relation ? relations : keys).add(key);
       });
     });
 
-    return columnOrder.map((field) => ({
+    return Array.from(keys).filter((key) => !relations.has(key)).map((field) => ({
       field,
       label: humanize(field),
       type: "string",
@@ -985,12 +984,13 @@ export const TableComponent: React.FC<Props> = ({
   };
 
   // The mandatory links the record of the form is saved without. One the form does not offer is known to miss on a new
-  // record, and on a saved one whose row carries it.
+  // record, and on a saved one whose row carries it. Named by class, but a link to the own class by its field.
   const linksLeft = (): string[] => {
     const left = formColumns.filter((col) => col.deferred && !unknownRelationshipFields.includes(col.field)
       && [formValues[col.field] ?? ""].flat().every((value) => value === ""));
     const elsewhere = resolvedOptions.linksToAdd.filter(({ field }) => !editRowData || editRowData[field]?.length === 0);
-    return Array.from(new Set([...left, ...elsewhere].map(({ entity = "" }) => humanize(entity).toLowerCase())));
+    return Array.from(new Set([...left, ...elsewhere].map(({ field, entity = "" }) =>
+      humanize(entity === dataBinding?.entity ? field : entity).toLowerCase())));
   };
 
   // After a save: say so, and find the record among the rows. `body` is the API's answer.
@@ -1928,7 +1928,7 @@ export const TableComponent: React.FC<Props> = ({
                       onClick={(event) => { event.preventDefault(); navigate(col.listPath!); }}
                       style={{ color: "var(--bsr-accent, var(--ds-primary, #2563eb))" }}
                     >
-                      {col.listName || humanize(col.entity!)}
+                      {humanize(col.listEntity || col.entity!).toLowerCase()}
                     </a>
                   ) : humanize(col.entity!).toLowerCase()}
                 </React.Fragment>

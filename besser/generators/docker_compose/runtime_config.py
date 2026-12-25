@@ -4,7 +4,7 @@ from typing import Optional
 
 import yaml
 
-from besser.generators.agents.agent_personalization import flatten_agent_config_structure
+from besser.generators.agents.agent_personalization import flatten_agent_config_structure, is_on_telegram
 
 # Servers inside a container must listen on every interface: a server bound to
 # localhost is unreachable through the ports Compose publishes.
@@ -59,21 +59,11 @@ def resolve_runtime_yaml(source: Optional[str]) -> tuple:
 
 
 def human_listener_ports(agent, config, ports: dict) -> list:
-    """Mirror the existing BAF template's platform selection for publishing."""
+    """The host and container ports people reach the agent on; none for an agent on Telegram."""
     flat = flatten_agent_config_structure(config) if isinstance(config, dict) else {}
-    selected = flat.get('agentPlatform')
-    if selected == 'telegram':
+    if is_on_telegram(agent, flat):
         return []
-    if selected == 'websocket':
+    if flat.get('agentPlatform') == 'websocket':
         return [(8765, ports['websocket'])]
-    if selected != 'streamlit':
-        for platform in agent.platforms:
-            kind = type(platform).__name__
-            if kind == 'TelegramPlatform':
-                return []
-            if kind in ('WebSocketPlatform', 'StreamlitPlatform'):
-                break
-        else:
-            # The no-platform fallback in the BAF template is WebSocket + UI.
-            pass
+    # Also without any platform: the BAF template then falls back to WebSocket + UI.
     return [(5001, ports['streamlit']), (8765, ports['websocket'])]

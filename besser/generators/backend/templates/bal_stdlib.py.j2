@@ -67,6 +67,10 @@ async def BAL_reduce(sequence:list, reduce_fn, aggregator) -> any:
 # association class (Trip.seats -> Reservation rows, etc.). Non-underscore
 # names so `from bal_stdlib import *` re-exports them.
 from enum import Enum as _Enum
+from graphlib import CycleError as _CycleError, TopologicalSorter as _TopologicalSorter
+
+from sqlalchemy import inspect as _inspect
+from sqlalchemy.orm.attributes import set_committed_value as _set_committed_value
 
 _UNSET = object()
 
@@ -123,6 +127,77 @@ def rows_by_key(query, key, keys):
         for owner, value in query.filter(key.in_(keys[start:start + 500])).all():
             rows.setdefault(owner, []).append(value)
     return rows
+
+
+def taken_along(records):
+    """``records`` and all that is deleted with them: their parts and their links."""
+    return {*records, *(item[0] for record in records
+                        for item in _inspect(record).mapper.cascade_iterator("delete", _inspect(record)))}
+
+
+def _both_ways(link):
+    """The relationship ``link`` and, if the class it names has one, the relationship back."""
+    return [link] + ([link.mapper.relationships[link.back_populates]] if link.back_populates else [])
+
+
+def open_circles(database, records):
+    """Set a link to null when ``records``, all deleted in one request, would each have to be deleted before the
+    other: a record that links to itself, or records that link to each other.
+
+    Written to the table itself, since a ``before_update`` rule is for the records that are not deleted.
+    """
+    record_types = {type(record) for record in records}
+    links = [(record, link) for record in records for link in _inspect(record).mapper.relationships
+             # Only a link whose key is in the row of the record. SQLAlchemy does this itself for a post_update link
+             if not link.post_update and all(column.references(other) for column, other in link.local_remote_pairs)
+             and any(issubclass(cls, link.mapper.class_) for cls in record_types)
+             and getattr(record, link.key) in records]
+    while True:
+        named_by = {}
+        for record, link in links:
+            named_by.setdefault(record, set()).add(getattr(record, link.key))
+        try:
+            return _TopologicalSorter(named_by).prepare()
+        except _CycleError as error:
+            path = error.args[1]  # each has to be deleted after the one before it
+        between = {(path[at], path[at - 1]) for at in range(1, len(path))}
+        # A link with a nullable column if there is one. Without one, the rows are in the tables of a class and of its
+        # super class, and are deleted from one after the other.
+        record, link = min(
+            (found for found in links if (found[0], getattr(found[0], found[1].key)) in between
+{% if deletes_parts %}
+             # Not a link that deletes the parts of a record with it
+             and not any(way.cascade.delete for way in _both_ways(found[1]))
+{% endif %}
+             ),
+            key=lambda found: not all(column.nullable for column in found[1].local_columns))
+        links.remove((record, link))
+        for column in link.local_columns:
+            if column.nullable:
+                database.execute(column.table.update().values({column: None}).where(*(
+                    key == getattr(record, _inspect(record).mapper.get_property_by_column(key).key)
+                    for key in column.table.primary_key)))
+        named = getattr(record, link.key)
+        for back in _both_ways(link)[1:]:
+            _set_committed_value(named, back.key, [other for other in getattr(named, back.key) if other is not record]
+                                 if back.uselist else None)
+        _set_committed_value(record, link.key, None)
+
+
+def other_holders(database, key, value, without):
+    """How many records that are not in ``without`` have ``value`` in the foreign key ``key``.
+
+    Not read from the record they link to: an attribute of it can have the name of the list."""
+    return database.query(key.class_).filter(key == value).count() - sum(
+        isinstance(record, key.class_) and getattr(record, key.key) == value for record in set(without))
+
+
+def left_short(database, key, records, number):
+    """The first value of ``records`` in the foreign key ``key`` that ``number`` other records do not have too."""
+    for value in dict.fromkeys(getattr(record, key.key) for record in records):
+        if value is not None and other_holders(database, key, value, records) < number:
+            return value
+    return None
 
 
 ############################################
@@ -199,7 +274,6 @@ def method_record_param(database, model, key, value):
 #
 ############################################
 # Each direct subclass has its own table and numbers its records itself, so one id can belong to several of them.
-from sqlalchemy import inspect as _inspect
 
 
 def record_type(record, name):

@@ -1560,11 +1560,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             if self.on_progress:
                 self.on_progress(0, "__skipped__", "no_generator")
             self._drop_unused_generator_tools()
-            if self.target is not None and not self.target.is_web_app and self.on_phase_details:
+            unbuilt = self._unsupported_stack and f"{self._unsupported_stack} project" or (
+                self.target.description if self.target is not None and not self.target.is_web_app else "")
+            if unbuilt and self.on_phase_details:
                 self.on_phase_details(
-                    "generate",
-                    f"No BESSER generator builds a {self.target.description}: "
-                    "it is written from scratch")
+                    "generate", f"No BESSER generator builds a {unbuilt}: it is written from scratch")
 
     def _select_generator(self, instructions: str = "") -> str | None:
         """
@@ -1604,6 +1604,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "deciding it with a separate call")
             self._decide_target(instructions)
 
+        if (llm_result == "generate_baf" and self.target is not None and self.target.is_web_app
+                and default_generator(self, instructions) in ("generate_web_app", "generate_fastapi_backend")):
+            logger.info("Phase 1: generate_baf answered for a web app; the agent is one part of it")
+            llm_result = ""
         # A web app with designed screens is generated from them, whatever backend words the request has.
         if (llm_result in ("", "generate_fastapi_backend") and self.target is not None and self.target.is_web_app
                 and self.domain_model is not None and self.gui_model is not None
@@ -1737,7 +1741,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "- BPMN/workflow/process requests with a BPMN model: generate_bpmn\n"
                 "- PyTorch/torch requests with an NN model: generate_pytorch\n"
                 "- TensorFlow/Keras requests with an NN model: generate_tensorflow\n"
-                "- Agent/chatbot/BAF requests with an Agent model: generate_baf\n"
+                "- An Agent model and a request for the agent or chatbot itself → generate_baf; for a web_app "
+                "target the agent is one part of it, and the web_app rules above decide\n"
                 "- JSON fixture/seed requests with an Object model: generate_json_object\n"
                 "- Supabase requests with a Domain model: generate_supabase\n"
                 "- Pick a generator only when its output IS what the user wants built. Answer NONE "

@@ -2,10 +2,15 @@
 
 The routing answer is stubbed: these pin what the run does with it.
 """
+import logging
+from types import SimpleNamespace
+
 import pytest
 
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
-from tests.spec_driven_agent.test_llm_routing import API, WEB, _Client
+from besser.spec_driven_agent.planning.generator_keywords import keyword_generator
+from besser.spec_driven_agent.planning.target import Routing
+from tests.spec_driven_agent.test_llm_routing import API, NATIVE, WEB, _Client
 from tests.spec_driven_agent.test_web_app_tool_app_name import _models
 
 FASTAPI, WEB_APP, DJANGO = "generate_fastapi_backend", "generate_web_app", "generate_django"
@@ -64,3 +69,78 @@ def test_the_routing_prompt_says_the_same(tmp_path):
     prompt = orch.client.calls[0]["prompt"]
     assert "For a web_app or backend target: 'backend', 'API'" not in prompt
     assert "A web_app target with a domain and a GUI model → generate_web_app" in prompt
+
+
+# -- An empty value sent as text names no stack ------------------------------
+
+@pytest.mark.parametrize("empty", ['""', "''", ' "" ', "-", "null", "None", "N/A", "``"])
+def test_an_empty_value_sent_as_text_is_empty(empty):
+    routing = Routing.from_payload({
+        **WEB, "target_description": empty, "generator": FASTAPI, "unsupported_stack": empty,
+        "architecture": empty, "reported_entity": empty})
+    assert (routing.unsupported_stack, routing.architecture, routing.reported_entity,
+            routing.target.description) == ("", "", "", "")
+
+
+@pytest.mark.parametrize("sent, read", [('"Rust + Axum"', "Rust + Axum"), ("C#", "C#"), (".NET", ".NET"), ("Go", "Go")])
+def test_a_named_stack_is_kept(sent, read):
+    assert Routing.from_payload({**WEB, "generator": '"NONE"', "unsupported_stack": sent}).unsupported_stack == read
+    assert Routing.from_payload({**WEB, "generator": '"NONE"'}).generator == "NONE"
+
+
+def test_a_quoted_empty_stack_keeps_the_scaffold(tmp_path):
+    # As recorded: generate_fastapi_backend with unsupported_stack '""'.
+    orch, chosen = _choose(tmp_path, {**WEB, "generator": FASTAPI, "unsupported_stack": '""'}, gui=False)
+    assert chosen == FASTAPI and orch._unsupported_stack == ""
+
+
+def test_a_named_stack_wins_over_a_generator_and_the_run_says_so(tmp_path, caplog):
+    said = []
+    domain, _ = _models()
+    orch = LLMOrchestrator(
+        llm_client=_Client({**WEB, "generator": FASTAPI, "unsupported_stack": "Go", "architecture": ""}),
+        domain_model=domain, output_dir=str(tmp_path), on_phase_details=lambda phase, text: said.append(text))
+    with caplog.at_level(logging.WARNING):
+        orch._run_phase1(REQUEST)
+    assert orch._generator_used is None
+    assert "generate_fastapi_backend picked for a Go request" in caplog.text
+    assert said == ["No BESSER generator builds a Go project: it is written from scratch"]
+
+
+# -- An agent is one part of a web app ----------------------------------------
+
+BAF = "generate_baf"
+
+
+def _agent():
+    return SimpleNamespace(name="Helper", intents=[])
+
+
+def _choose_with_agent(tmp_path, answer, **options):
+    return _choose(tmp_path, answer, agent_model=_agent(), **options)[1]
+
+
+@pytest.mark.parametrize("gui, expected", [(True, WEB_APP), (False, FASTAPI)])
+def test_a_web_app_with_a_chatbot_is_not_only_the_chatbot(tmp_path, gui, expected):
+    assert _choose_with_agent(tmp_path, {**WEB, "generator": BAF}, gui=gui) == expected
+
+
+def test_a_requested_chatbot_stays_one(tmp_path):
+    bot = {**NATIVE, "target_description": "chatbot", "generator": BAF}
+    assert _choose_with_agent(tmp_path, bot) == BAF
+    # The user built the project around the agent.
+    assert _choose_with_agent(tmp_path, {**WEB, "generator": BAF}, primary_kind="agent") == BAF
+
+
+@pytest.mark.parametrize("gui, request_text, expected", [
+    (True, "a web shop with a chatbot", None), (True, "generate the BAF agent", BAF), (False, "a chatbot", BAF)])
+def test_the_keywords_follow_the_same_rule(tmp_path, gui, request_text, expected):
+    orch, _ = _choose(tmp_path, {**WEB, "generator": WEB_APP}, gui=gui, agent_model=_agent())
+    assert keyword_generator(orch, request_text) == expected
+
+
+def test_with_the_provider_down_a_shop_with_a_chatbot_is_a_web_app(tmp_path):
+    domain, screens = _models()
+    orch = LLMOrchestrator(llm_client=_Client({}, fail_first=99), domain_model=domain, gui_model=screens,
+                           agent_model=_agent(), output_dir=str(tmp_path))
+    assert orch._select_generator("a web shop with a chatbot") == WEB_APP

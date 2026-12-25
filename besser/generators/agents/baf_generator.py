@@ -3,6 +3,7 @@ import copy
 import logging
 import os
 import textwrap
+from collections import defaultdict
 from enum import Enum
 from typing import Optional
 
@@ -13,10 +14,11 @@ import re
 import tempfile
 
 from besser.BUML.metamodel.state_machine.agent import (
-    RAG, Agent, AgentState, Auto, GUIReplyAction, Intent, IntentMatcher, LLMWrapper, SimpleIntentClassifierConfiguration,
-    llm_provider_key,
+    RAG, Agent, AgentState, Auto, GUIReplyAction, Intent, IntentMatcher, LLMWrapper, RAGReply,
+    SimpleIntentClassifierConfiguration, llm_provider_key,
 )
-from besser.BUML.metamodel.state_machine.state_machine import Body, CustomCodeAction
+from besser.BUML.metamodel.state_machine.state_machine import Body, Condition, CustomCodeAction, Transition
+from besser.utilities.app_name import readable_name
 from besser.utilities.template_escaping import register_escaping_filters, shell_word
 from besser.BUML.metamodel.structural import Method
 from besser.BUML.metamodel.traceability import LLM
@@ -30,8 +32,8 @@ from besser.generators.agents.agent_personalization import (
 from besser.generators.agents.coding_agent_guide import CODING_AGENT_GUIDE
 from besser.generators.agents.deployment_components import materialize_deployment_components
 from besser.generators.agents.module_names import (
-    any_condition, condition_argument, defined_function, equals_a_value, module_problems, needs_set_variable,
-    resource_variables,
+    any_condition, condition_argument, defined_function, equals_a_value, module_problems, names_read,
+    needs_set_variable, resource_variables,
     takes_params,  # noqa: F401 (imported from here by others)
 )
 
@@ -494,6 +496,34 @@ def _received_intents(inbound_edges: list[dict]) -> set[tuple]:
     return {(edge.get('source_state'), edge.get('target_state'), edge.get('intent')) for edge in inbound_edges}
 
 
+def _has_phrase(intent: Intent) -> bool:
+    """Whether ``intent`` has a training phrase; an empty one says nothing."""
+    return any(str(sentence).strip() for sentence in intent.training_sentences)
+
+
+def _phrases_from_names(awaited: list[list[Intent]]) -> dict[str, list[str]]:
+    """The phrases for each intent without one, by its name: the name and the words in it, ``Say_goodbye`` and
+    ``Say goodbye``. ``awaited`` has the intents that each state waits for: words that are a phrase of another intent
+    there stay with that one."""
+    def words(text) -> tuple[str, ...]:  # what the classifier compares
+        return tuple(re.findall(r'\w+', str(text).lower()))
+
+    taken = set()
+    for intents in awaited:
+        said = defaultdict(set)
+        for intent in intents:
+            for sentence in intent.training_sentences:
+                said[words(sentence)].add(intent.name)
+        taken |= {intent.name for intent in intents if said[words(readable_name(intent.name))] - {intent.name}}
+    names = sorted({intent.name for intents in awaited for intent in intents if not _has_phrase(intent)})
+    return {name: [name] if name in taken else list(dict.fromkeys([name, readable_name(name) or name]))
+            for name in names}
+
+
+def _conditions(transition: Transition) -> list[Condition]:
+    return transition.conditions if isinstance(transition.conditions, list) else [transition.conditions]
+
+
 def _only_peers_of(agent: Agent) -> list[str]:
     """The other agents, when the model lets ``agent`` talk to nobody else: every message it waits for, and every
     one it sends, has the editor's tag of an agent (``Agent._a2a``). A peer without a ``ref`` may be a person."""
@@ -504,9 +534,7 @@ def _only_peers_of(agent: Agent) -> list[str]:
     received = _received_intents(inbound)
     for state in agent.states:
         for transition in state.transitions:
-            conditions = transition.conditions
-            intents = [condition.intent.name for condition in
-                       (conditions if isinstance(conditions, list) else [conditions])
+            intents = [condition.intent.name for condition in _conditions(transition)
                        if isinstance(condition, IntentMatcher)]
             if not transition.is_auto() and not any(
                     (state.name, transition.dest.name, intent) in received for intent in intents):
@@ -710,33 +738,53 @@ class BAFGenerator(GeneratorInterface):
         variants = (mapping.get('agent_model', mapping.get('model')) for mapping in mappings or [])
         return [self.model, *(variant for variant in variants if variant)]
 
-    def _intents_of_classical_ic(self, ic_llm_name: str) -> list[Intent]:
-        """The intents that a state with the classical classifier, which learns from their training phrases, waits for.
+    def _intents_of_classical_ic(self, ic_llm_name: str) -> list[list[Intent]]:
+        """The intents that each state with the classical classifier, which learns from their training phrases, waits for.
 
         An intent that another agent sends (A2A) is left out: BAF never classifies it.
         """
         received = _received_intents((self.a2a_descriptor or {}).get('inbound_edges', []))
-        agents = self._agent_and_variants()
-        global_states = [state for state, _ in self.model.global_initial_states]
-        awaited = []
-        # BAF adds the global intents to every other state that waits for something, also to the one that routes to
-        # the variants, which has the default classifier.
-        reads_global_intents = len(agents) > 1 and self._uses_classical_ic(ic_llm_name)
-        for state in (state for agent in agents for state in agent.states):
-            if not self._uses_classical_ic(ic_llm_name, state):
-                continue
-            for transition in state.transitions:
-                conditions = transition.conditions if isinstance(transition.conditions, list) else [transition.conditions]
-                awaited += [
-                    condition.intent for condition in conditions if isinstance(condition, IntentMatcher)
+        with_global_intents = self._states_with_global_intents()
+        global_intents = [intent for _, intent in self.model.global_initial_states]
+        awaited = [global_intents] if None in with_global_intents and self._uses_classical_ic(ic_llm_name) else []
+        for state in (state for agent in self._agent_and_variants() for state in agent.states):
+            if self._uses_classical_ic(ic_llm_name, state):
+                awaited.append([
+                    condition.intent for transition in state.transitions for condition in _conditions(transition)
+                    if isinstance(condition, IntentMatcher) and condition.intent.name != 'fallback_intent'
                     and (state.name, transition.dest.name, condition.intent.name) not in received
-                ]
-                auto = transition.is_auto() or any(isinstance(condition, Auto) for condition in conditions)
-                if not auto and state not in global_states:
-                    reads_global_intents = True
-        if reads_global_intents:
-            awaited += [intent for _, intent in self.model.global_initial_states]
-        return [intent for intent in awaited if intent.name != 'fallback_intent']
+                ] + (global_intents if any(state is other for other in with_global_intents) else []))
+        return [intents for intents in awaited if intents]
+
+    def _states_with_global_intents(self) -> list[Optional[AgentState]]:
+        """The states to which BAF adds the global intents when the agent starts, None for the one that routes to the
+        variants: all that wait for something, except the global states and those they lead to.
+
+        In a personalized agent, a state also waits for the other profiles. With A2A, one that goes on by itself waits
+        too: it holds for the decision of a person. BAF notes where a global state leads while the module adds the
+        transitions, so their order counts."""
+        def goes_on(state: AgentState) -> bool:
+            return any(transition.is_auto() or any(isinstance(condition, Auto) for condition in _conditions(transition))
+                       for transition in state.transitions)
+
+        def waits(state: AgentState, switches: bool) -> bool:
+            return bool(self.a2a_descriptor) or not goes_on(state) and (switches or bool(state.transitions))
+
+        mappings = (self.config.get('personalizationMapping') if isinstance(self.config, dict) else None) or []
+        profiles = {mapping.get('name', index) for index, mapping in enumerate(mappings)}
+        base, *variants = self._agent_and_variants()
+        reached = {state.name for state, _ in base.global_initial_states}
+        routes = bool(variants)
+        for state in base.states:
+            if state.name in reached:
+                reached.update(transition.dest.name for transition in state.transitions)
+                routes = routes and goes_on(state)  # any other state switches to the profiles through the router
+        return [
+            *(state for state in base.states if state.name not in reached and waits(state, bool(profiles))),
+            # The copy of a global state in a variant is no global state, and no state switches to its own profile.
+            *(state for variant in variants for state in variant.states if waits(state, len(profiles) > 1)),
+            *([None] if routes else []),
+        ]
 
     def generate(self):
         """
@@ -809,6 +857,20 @@ class BAFGenerator(GeneratorInterface):
                     f"The agent refers to LLM {name!r}, which is not registered on agent '{self.model.name}'.")
             return variable
 
+        def llms_asked(body: Body) -> list[str]:
+            """The variables of the LLMs that ``body`` asks: by its actions, and in the code of the user."""
+            variables = env.globals['llm_variables']
+            asked = []
+            for action in body.actions:
+                if isinstance(action, CustomCodeAction):
+                    asked += [name for name in names_read(action.code) if name in {*variables.values(), 'default_llm'}]
+                elif isinstance(action, RAGReply):
+                    asked += [variables.get(rag.llm_name, 'default_llm') for rag in self.model.rags
+                              if rag.name == action.rag_db_name]
+                elif hasattr(action, 'llm_name') and getattr(action, 'db_query_mode', None) != 'sql':
+                    asked.append(llm_var(action.llm_name) if action.llm_name else 'default_llm')
+            return sorted(set(asked))
+
         generate_personalized_assets = self.generation_mode in (
             GenerationMode.FULL,
             GenerationMode.PERSONALIZED_ONLY,
@@ -834,11 +896,13 @@ class BAFGenerator(GeneratorInterface):
         # always valid Python (handles leading digits, dashes, dots, spaces, …).
         env.globals['safe_var_name'] = safe_var_name
         env.globals['llm_var'] = llm_var
+        env.globals['llms_asked'] = llms_asked
         env.globals['api_key_of'] = api_key_of
         env.globals['embeds_with_openai'] = embeds_with_openai
         env.globals['condition_argument'] = condition_argument
         env.globals['resolve_rag_var_name'] = resolve_rag_var_name
         env.globals['extract_braced_vars'] = extract_braced_vars
+        env.globals['has_phrase'] = _has_phrase
         env.filters['python_repr'] = repr
         env.filters['json_literal'] = json_literal
         env.filters['yaml_scalar'] = yaml_scalar
@@ -937,8 +1001,8 @@ class BAFGenerator(GeneratorInterface):
                 self.model.name,
             )
         classical_intents = self._intents_of_classical_ic(ic_llm_name)
-        # BAF does not start when no intent of a state has a phrase: the template gives these their name as the only one.
-        intents_known_by_name = sorted({intent.name for intent in classical_intents if not intent.training_sentences})
+        # BAF does not start when no intent of a state has a phrase: the template gives these their name as one.
+        intents_known_by_name = _phrases_from_names(classical_intents)
         if intents_known_by_name:
             logger.warning(
                 "The classical intent classifier of agent '%s' recognizes these intents only by their name, because "

@@ -39,6 +39,12 @@ def _tell_key_problems(service, provider, section, field):
 
     own = {**(getattr(service, 'parameters', None) or {})}  # a copy: BAF takes the key and the server out of them
 
+    def current_key():
+        return own.get('api_key') or agent.config.get(f'nlp.{section}.{field}')
+
+    # A server of its own may need no key.
+    service._can_answer = lambda: own.get('base_url') or not str(current_key()).startswith('YOUR-')
+
     def telling(method):
         @wraps(method)
         def call(*args, **kwargs):
@@ -47,7 +53,7 @@ def _tell_key_problems(service, provider, section, field):
             except _KeyProblem:
                 raise
             except Exception as error:
-                key = own.get('api_key') or agent.config.get(f'nlp.{section}.{field}')
+                key = current_key()
                 missing = str(key).startswith('YOUR-')
 {% if rag_needs_openai %}
                 offline = False
@@ -101,7 +107,7 @@ def _tell_key_problems(service, provider, section, field):
                 told = getattr(session, '_told_key_problem', None) == (session.event, notice)
                 session._told_key_problem = (session.event, notice)
                 if missing:
-                    session._unread_event = session.event
+                    session._unread_event, session._unread_by = session.event, service
             if method.__name__ == 'predict_with_tools':
                 # A reasoning state would show an error as it is: it gets the sentence as the answer, or, when the
                 # chat has it already, no answer, and sends its own fallback message.
@@ -138,13 +144,16 @@ def _index_at_question(rag, folder):
 {% endif %}
 def _unless_unread(fallback):
     """``fallback``, the fallback body of a state, but not for a message that no LLM read because the API key is
-    missing. The chat says so already, and "I did not understand" after it would blame the question."""
-    from builtins import getattr
+    missing. The chat says so already, and "I did not understand" after it would blame the question. A fallback that
+    asks another LLM (``_llms``), one that can answer, reads the message."""
+    from builtins import any, getattr
     from functools import wraps
 
     @wraps(fallback)  # BAF checks its signature
     def body(session):
         unread = getattr(session, '_unread_event', None)
-        if unread is None or unread is not session.event:
+        if unread is None or unread is not session.event or any(
+                llm is not session._unread_by and getattr(llm, '_can_answer', lambda: True)()
+                for llm in getattr(fallback, '_llms', ())):
             fallback(session)
     return body

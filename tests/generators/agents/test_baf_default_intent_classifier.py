@@ -11,11 +11,13 @@ editor's "Library (Full Stack)" template
 (``packages/webapp/src/main/templates/pattern/project/library_full_stack.json``
 in BESSER-Web-Modeling-Editor): intents with training sentences, no LLM.
 """
+import ast
 import copy
 import importlib.util
 import json
 import logging
 import pathlib
+import runpy
 import subprocess
 import sys
 import textwrap
@@ -190,17 +192,125 @@ def test_a_state_with_the_llm_classifier_gets_no_invented_phrase(default, config
     assert "training phrase" not in code + caplog.text + (tmp_path / "readme.txt").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("personalized", [False, True])
-def test_a_global_intent_is_known_by_its_name_where_the_classical_classifier_reads_it(personalized, tmp_path):
-    """In a state that waits for the user, and in the one that routes to the variants, which has the default one."""
-    agent = _agent_without_phrases(default=CLASSICAL, start=LLM_BASED if personalized else None)
-    agent.new_state("helping").set_global(agent.new_intent("Help"))
-    variants = {"personalizationMapping": [{"name": "Young", "agent_model": copy.deepcopy(agent), "configuration": {}}]}
+def _phrases(code):
+    """The training phrases of each intent in the generated agent."""
+    return {call.args[0].value: [phrase.value for phrase in call.args[1].elts] for call in ast.walk(ast.parse(code))
+            if isinstance(call, ast.Call) and getattr(call.func, "attr", "") == "new_intent"}
 
-    code = _generate(agent, tmp_path, config=variants if personalized else None)
 
-    assert "Help = agent.new_intent('Help', [\n    'Help'," in code
-    assert ("Greeting = agent.new_intent('Greeting', [\n    'Greeting'," in code) is not personalized
+@pytest.mark.parametrize("name, phrases, known", [
+    ("Say_goodbye", [], ["Say_goodbye", "Say goodbye"]),
+    ("Say_goodbye", [""], ["", "Say_goodbye", "Say goodbye"]),
+    ("Say_goodbye", ["bye"], ["bye"]),
+    ("_show__orders_", [], ["_show__orders_", "show orders"]),
+    ("Greeting", [], ["Greeting"]),
+    ("_", [], ["_"]),
+    ("Place_order", [], ["Place_order"]),  # the words are a phrase of the other intent, which they are meant for
+])
+def test_the_words_of_a_name_are_a_phrase(name, phrases, known, tmp_path):
+    agent = Agent("Quiet")
+    start, elsewhere = agent.new_state("start", initial=True), agent.new_state("elsewhere")
+    start.when_intent_matched(agent.new_intent(name, phrases)).go_to(elsewhere)
+    start.when_intent_matched(agent.new_intent("Order", ["a pizza", "Place order!"])).go_to(start)
+    elsewhere.when_intent_matched(agent.new_intent("Bye", ["say goodbye"])).go_to(start)
+
+    assert _phrases(_generate(agent, tmp_path)) == {
+        name: known, "Order": ["a pizza", "Place order!"], "Bye": ["say goodbye"]}
+
+
+def _agent_with_help(default, connect, profiles=(), **classifiers):
+    """An agent with a global state ``helping``, whose intent ``Get_help`` has no phrase, and the options to generate it
+    with. The states other than ``start`` wait for something only when ``connect`` says so."""
+    agent = Agent("Quiet")
+    agent.default_ic_config = default
+    LLMOpenAI(agent=agent, name="gpt-4o-mini", parameters={})
+    states = [agent.new_state(name, initial=name == "start", ic_config=classifiers.get(name))
+              for name in ("start", "hello", "helping", "more")]
+    states[0].when_intent_matched(agent.new_intent("Greeting", ["hi"])).go_to(states[1])
+    states[2].set_global(agent.new_intent("Get_help"))
+    connect(*states)
+    config = {"personalizationMapping": [
+        {"name": profile, "agent_model": copy.deepcopy(agent), "configuration": {}} for profile in profiles]}
+    return agent, {"config": config if profiles else None}
+
+
+def _agent_that_sends():
+    """A state that sends to another agent waits too, although it goes on by itself."""
+    agent, options = _agent_with_help(
+        LLM_BASED, lambda start, hello, helping, more: hello.go_to(start), hello=CLASSICAL)
+    agent._a2a = {"inbound": [], "outbound": [{"peer": "Peer", "flow": "order", "state": "hello"}]}
+    return agent, {**options, "a2a_descriptor": _a2a_descriptor_from_tags(agent, {"quiet", "peer"})}
+
+
+def _unconnected(*states):
+    pass
+
+
+def _back_to_start(start, hello, helping, more):
+    hello.go_to(start)
+    more.go_to(start)
+
+
+def _help_waits_for_a_file(start, hello, helping, more):
+    helping.when_file_received("application/pdf").go_to(start)
+
+
+def _help_leads_on(start, hello, helping, more):
+    helping.when_no_intent_matched().go_to(more)
+    more.when_no_intent_matched().go_to(start)
+
+
+def _help_goes_on(start, hello, helping, more):
+    _back_to_start(start, hello, helping, more)
+    helping.go_to(more)
+
+
+# Whether a state with the classical classifier reads the intent of a global state, for each agent.
+GLOBAL_INTENTS = {
+    "a state that waits": (lambda: _agent_with_help(CLASSICAL, _unconnected), True),
+    "only an LLM state": (lambda: _agent_with_help(CLASSICAL, _unconnected, start=LLM_BASED), False),
+    "only LLM states of a variant": (
+        lambda: _agent_with_help(CLASSICAL, _back_to_start, ["Young"], start=LLM_BASED), False),
+    "a state that only switches the profile": (
+        lambda: _agent_with_help(LLM_BASED, _unconnected, ["Young"], hello=CLASSICAL), True),
+    "the global state itself": (
+        lambda: _agent_with_help(LLM_BASED, _help_waits_for_a_file, helping=CLASSICAL), False),
+    "its copy in a variant": (
+        lambda: _agent_with_help(LLM_BASED, _help_waits_for_a_file, ["Young"], helping=CLASSICAL), True),
+    "its copy that waits for nothing": (
+        lambda: _agent_with_help(LLM_BASED, _unconnected, ["Young"], helping=CLASSICAL), False),
+    "its copy that switches the profile": (
+        lambda: _agent_with_help(LLM_BASED, _unconnected, ["Young", "Old"], helping=CLASSICAL), True),
+    "a state the global one leads to": (lambda: _agent_with_help(CLASSICAL, _help_leads_on, start=LLM_BASED), False),
+    "the router to the variants": (
+        lambda: _agent_with_help(CLASSICAL, _help_goes_on, ["Young"], start=LLM_BASED), True),
+    "a state that sends to an agent": (_agent_that_sends, True),
+}
+
+
+@pytest.mark.parametrize("make, read", GLOBAL_INTENTS.values(), ids=GLOBAL_INTENTS)
+def test_a_global_intent_gets_a_phrase_when_the_classical_classifier_reads_it(make, read, tmp_path, caplog):
+    agent, options = make()
+    with caplog.at_level(logging.WARNING, logger="besser.generators.agents.baf_generator"):
+        BAFGenerator(agent, output_dir=str(tmp_path), generation_mode=GenerationMode.CODE_ONLY, **options).generate()
+
+    known = ["Get_help", "Get help"] if read else []
+    assert _phrases((tmp_path / "Quiet.py").read_text(encoding="utf-8"))["Get_help"] == known
+    assert ("no training phrase: Get_help." in caplog.text) is read
+    assert ("\n- Get_help\n" in (tmp_path / "readme.txt").read_text(encoding="utf-8")) is read
+
+
+@pytest.mark.parametrize("make, read", GLOBAL_INTENTS.values(), ids=GLOBAL_INTENTS)
+def test_baf_gives_the_global_intents_to_the_same_states(make, read, tmp_path, monkeypatch):
+    pytest.importorskip("baf.core.agent")
+    agent, options = make()
+    BAFGenerator(agent, output_dir=str(tmp_path), generation_mode=GenerationMode.CODE_ONLY, **options).generate()
+    monkeypatch.chdir(tmp_path)
+    generated = runpy.run_path("Quiet.py")["agent"]
+    generated._init_global_states()  # what its start does before the training
+
+    assert read is any(intent.name == "Get_help" for state in generated.states for intent in state.intents
+                       if type(state.ic_config).__name__ == "SimpleIntentClassifierConfiguration")
 
 
 def test_the_llm_classifier_gets_no_invented_phrase(tmp_path, caplog):
@@ -245,3 +355,20 @@ def test_an_agent_without_phrases_trains(classifiers, tmp_path):
 
     assert completed.returncode == 0, completed.stderr
     assert 'RESULTS [["Greeting", "Greeting", "Greeting"]]' in completed.stdout
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("baf") is None or importlib.util.find_spec("torch") is None,
+    reason="running a generated agent needs besser-agentic-framework and torch",
+)
+@pytest.mark.parametrize("case", ["a state that only switches the profile", "its copy in a variant"])
+def test_a_personalized_agent_understands_the_words_of_a_global_intent(case, tmp_path):
+    """BAF ended with ``num_samples=0``."""
+    agent, options = GLOBAL_INTENTS[case][0]()
+    _generate(agent, tmp_path, **options)
+
+    completed = subprocess.run([sys.executable, "-c", HEADLESS_SCRIPT, str(tmp_path), "Quiet"],
+                               capture_output=True, text=True, timeout=600, check=False)
+
+    assert completed.returncode == 0, completed.stderr
+    assert '["Get help", "Get_help", "Get_help"]' in completed.stdout

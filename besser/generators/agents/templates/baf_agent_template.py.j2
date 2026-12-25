@@ -550,10 +550,9 @@ from baf.library.entity.base_entities import {{ entity.name }}
 {{ intent_name }} = agent.new_intent('{{ intent_name }}', [
     {% for training_sentence in intent.training_sentences %}
     '{{ training_sentence | py_str }}',
-    {% else %}
-    {% if intent.name in intents_known_by_name %}
-    '{{ intent.name | py_str }}',  # the intent has no training phrase, and the classical classifier needs one
-    {% endif %}
+    {% endfor %}
+    {% for phrase in intents_known_by_name.get(intent.name, []) if not has_phrase(intent) %}
+    '{{ phrase | py_str }}',  # the intent has no training phrase, and the classical classifier needs one
     {% endfor %}
     ]{% if intent.description %},
     description='{{ intent.description | py_str }}'
@@ -1115,7 +1114,11 @@ def {{ fallback_name }}(session: Session):
 {% endif %}
 {% set ns.bodies = ns.bodies + [fallback_name] %}
 {% endif %}
-{{ state_name }}.set_fallback_body({{ fallback_has_custom_ns.func_name if fallback_has_custom_ns.value and fallback_has_custom_ns.func_name else fallback_name }})
+{% set fallback_function = fallback_has_custom_ns.func_name if fallback_has_custom_ns.value and fallback_has_custom_ns.func_name else fallback_name %}
+{% if api_key_places and agent.llms | length > 1 and llms_asked(state.fallback_body) %}
+{{ fallback_function }}._llms = [{{ llms_asked(state.fallback_body) | join(', ') }}]  # it answers when one of them can: see _unless_unread
+{% endif %}
+{{ state_name }}.set_fallback_body({{ fallback_function }})
 {% endtrace %}
 {% endif %}
 {% set auto_ns = namespace(found=False) %}

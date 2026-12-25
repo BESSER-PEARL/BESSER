@@ -52,16 +52,19 @@ def parse_iso_timestamp(value: _Any) -> _Optional[_datetime.datetime]:
 
 def display_order_key(element: _Any) -> tuple:
     """Sort key part for GUI elements: those with a ``display_order`` first, in that order, then the
-    others. Comparing ``None`` with a number raises, so a screen may mix both only through this key."""
+    others as they were created (a screen written in Python gives none, and its elements are in a set).
+    Comparing ``None`` with a number raises, so a screen may mix both only through this key."""
     order = getattr(element, "display_order", None)
-    return (order is None, order if order is not None else 0)
+    created = getattr(element, "timestamp", None)
+    return (order is None, order if order is not None else 0,
+            created if isinstance(created, _datetime.datetime) else _datetime.datetime.min)
 
 
 def sort_screens(screens: _Any) -> list:
     """The screens of a module in page order. Without one (a hand-written or older file), the main page
     comes first, then the others as they were created."""
     return sorted(screens or (), key=lambda screen: (
-        *display_order_key(screen), not screen.is_main_page, screen.timestamp, screen.name))
+        *display_order_key(screen)[:2], not screen.is_main_page, screen.timestamp, screen.name))
 
 
 def sort_by_timestamp(obj_set: set) -> list:

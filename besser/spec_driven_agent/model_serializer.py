@@ -206,18 +206,6 @@ def _method_entry(method) -> dict[str, Any]:
     return entry
 
 
-def _find_attribute_owner(attr, cls) -> str:
-    """Walk the class's ancestors to find which one declares ``attr``."""
-    try:
-        ancestors = cls.all_parents()
-    except Exception:
-        return ""
-    for parent in ancestors:
-        if attr in getattr(parent, "attributes", set()):
-            return parent.name
-    return ""
-
-
 def _collect_inherited_methods(cls) -> list:
     """Return ``[(method, owner_name), …]`` for methods from ancestors.
 
@@ -225,24 +213,23 @@ def _collect_inherited_methods(cls) -> list:
     class itself does not declare a same-named method (i.e. not
     overridden). Overridden methods are still present in ``cls.methods``
     and will appear under the class's own ``methods`` entry, so we skip
-    them here to avoid duplication.
+    them here to avoid duplication. Of two ancestors that declare a
+    method, the nearer one gives it: a parent's override before the
+    grandparent's original.
     """
+    found = {m.name: None for m in getattr(cls, "methods", [])}
     try:
-        ancestors = cls.all_parents()
+        level, walked = cls.parents(), set()
+        while level:
+            walked |= level
+            for parent in sorted(level, key=lambda p: p.name):
+                for m in sorted(getattr(parent, "methods", set()), key=lambda x: x.name):
+                    found.setdefault(m.name, (m, parent.name))
+            level = {grandparent for parent in level for grandparent in parent.parents()} - walked
     except Exception:
         return []
-    own_names = {m.name for m in getattr(cls, "methods", [])}
-    # Sort ancestors so the output is deterministic.
-    sorted_ancestors = sorted(ancestors, key=lambda p: p.name)
-    seen: set[str] = set()
-    out = []
-    for parent in sorted_ancestors:
-        for m in sorted(getattr(parent, "methods", set()), key=lambda x: x.name):
-            if m.name in own_names or m.name in seen:
-                continue
-            seen.add(m.name)
-            out.append((m, parent.name))
-    return out
+    # Sorted by owner, then name, so the output is deterministic.
+    return sorted((entry for entry in found.values() if entry), key=lambda entry: (entry[1], entry[0].name))
 
 
 def serialize_domain_model(model: DomainModel) -> dict[str, Any]:
@@ -291,7 +278,7 @@ def serialize_domain_model(model: DomainModel) -> dict[str, Any]:
             inherited_attrs = set()
         if inherited_attrs:
             cls_data["inherited_attributes"] = [
-                {**_attribute_entry(a), "from": _find_attribute_owner(a, cls)}
+                {**_attribute_entry(a), "from": getattr(a.owner, "name", "")}
                 for a in sorted(inherited_attrs, key=lambda a: a.name)
             ]
 

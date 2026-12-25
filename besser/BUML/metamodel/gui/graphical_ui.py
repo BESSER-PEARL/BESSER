@@ -2,7 +2,7 @@ import re
 from enum import Enum
 from typing import Dict, List, Optional
 
-from besser.BUML.metamodel.structural import NamedElement, Class, Property, Model, Element
+from besser.BUML.metamodel.structural import NamedElement, Class, DomainModel, Property, Model, Element
 from besser.BUML.metamodel.gui.style import Styling, Layout
 from besser.BUML.metamodel.gui.binding import DataBinding
 
@@ -775,7 +775,7 @@ class Module(NamedElement):
     """
 
     def __init__(self, name: str, screens: set[Screen], visibility: str = "public", timestamp: int = None):
-        super().__init__(name, visibility, timestamp)
+        super().__init__(name, visibility=visibility, timestamp=timestamp)
         self.screens: set[Screen] = screens
 
     @property
@@ -2064,6 +2064,29 @@ class GUIModel(Model):
             if len(names) != len(set(names)):
                 raise ValueError("An app cannot have two modules with the same name")
         self.__modules = modules
+
+    def validate(self, domain_model: DomainModel = None, raise_exception: bool = True) -> dict:
+        """Check the GUI model against the domain model its screens show.
+
+        A screen keeps the classes, attributes, association ends and methods it shows as objects. Once one of
+        them is removed from the domain model, or the screens are used with another copy of it, the reference
+        leads nowhere. Generation still succeeds, so each such reference is a warning; it names the screen,
+        the component and the element.
+
+        Args:
+            domain_model (DomainModel): The domain model the screens are generated with. Without it nothing
+                is compared and the result has no finding.
+            raise_exception (bool): As for the other models: raise ValueError when there are errors. This
+                check gives warnings only.
+
+        Returns:
+            dict: ``success``, ``errors`` and ``warnings``, as ``DomainModel.validate`` returns them.
+        """
+        # Imported here: that module imports the elements this one defines.
+        from besser.BUML.metamodel.gui._validation import references_outside
+
+        warnings = references_outside(self, domain_model) if domain_model is not None else []
+        return {"success": True, "errors": [], "warnings": warnings}
 
     def __repr__(self):
         return f'GUIModel({self.name}, {self.package}, {self.versionCode}, {self.versionName},{self.description},{self.timestamp}, {self.screenCompatibility}, {self.modules})'

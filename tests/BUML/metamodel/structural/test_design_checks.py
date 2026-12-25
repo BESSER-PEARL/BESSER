@@ -171,6 +171,16 @@ def test_python_keyword_warning_names_the_generators_it_stops():
                      "Literal 'None'": "The Django and Python class generators"}
 
 
+def test_the_name_suggested_for_a_field_is_one_django_accepts():
+    """Django refuses a field whose name ends with an underscore (fields.E001), so ``from_`` is no way out."""
+    kind = Enumeration(name="Kind", literals={EnumerationLiteral(name="None")})
+    item, tag = Class(name="Item", attributes={_attr("from"), _attr("kind", kind)}), Class(name="Tag")
+    link = _assoc("with", item, "items", (0, "*"), tag, "import", (0, "*"))
+    found = _with("Python keyword name:", _warnings(DomainModel("Shop", types={item, tag, kind}, associations={link})))
+    suggested = {warning.split("e.g. '")[1].split("'")[0] for warning in found}
+    assert suggested == {"from_value", "import_value", "None_"}
+
+
 def test_soft_keywords_and_builtins_are_not_warned():
     item = Class(name="List", attributes={_attr("type"), _attr("match"), _attr("from_")})
     assert _with("Python keyword name:", _warnings(DomainModel(name="Shop", types={item}))) == []

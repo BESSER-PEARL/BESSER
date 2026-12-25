@@ -1453,7 +1453,7 @@ class GuiSerializationMixin:
         """The elements of a kind in a screen or container, in page order."""
         found: List[Any] = []
         for element in sorted(container.view_elements or [],
-                              key=lambda e: (e.display_order is None, e.display_order or 0, e.name)):
+                              key=lambda e: (*display_order_key(e), e.name)):
             if isinstance(element, kind):
                 found.append(element)
             if isinstance(element, ViewContainer):
@@ -2172,7 +2172,7 @@ class GuiSerializationMixin:
         if not items:
             return []
         # Sort by display_order if available (preserves JSON order), otherwise by name
-        return sorted(items, key=lambda item: (*display_order_key(item), getattr(item, "name", "").lower()))
+        return sorted(items, key=lambda item: (*display_order_key(item)[:2], getattr(item, "name", "").lower()))
 
     @staticmethod
     def _sorted_menu_items(items: Iterable[MenuItem]) -> List[MenuItem]:

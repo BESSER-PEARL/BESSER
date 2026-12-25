@@ -1,6 +1,7 @@
 import copy as _copy  # aliased: `from .structural import *` would re-export it
 from abc import ABC
 from collections import Counter as _Counter  # aliased: `from .structural import *` would re-export it
+from datetime import date as _date, time as _time  # aliased: `from .structural import *` would re-export it
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal as _Decimal  # aliased: `from .structural import *` would re-export it
 from enum import Enum
@@ -729,6 +730,54 @@ def _describe_range(min_value: int | float | None, max_value: int | float | None
     if min_value is not None:
         return f"at least {_format_range_bound(min_value)}"
     return f"at most {_format_range_bound(max_value)}"
+
+
+def _is_bool_default(value: Any) -> bool:
+    return isinstance(value, bool) or str(value).strip().lower() in (
+        "true", "yes", "1", "on", "t", "y", "false", "no", "0", "off", "f", "n")
+
+
+def _is_int_default(value: Any) -> bool:
+    try:
+        int(str(value).strip())
+    except ValueError:
+        return False
+    return True
+
+
+def _is_float_default(value: Any) -> bool:
+    try:
+        return _math.isfinite(float(str(value).strip()))
+    except ValueError:
+        return False
+
+
+def _is_iso_default(type_: type):
+    """A check for a date or time: any value that is not text, or text in ISO form."""
+    def check(value: Any) -> bool:
+        if not isinstance(value, str):
+            return True
+        try:
+            type_.fromisoformat(value.strip())
+        except ValueError:
+            return False
+        return True
+    return check
+
+
+#: Primitive type -> (whether a default is a value of it, how a message names such a value).
+_DEFAULT_CHECKS = {
+    "bool": (_is_bool_default, "true or false"),
+    "int": (_is_int_default, "a whole number (for example 5)"),
+    "float": (_is_float_default, "a number (for example 2.5)"),
+    "date": (_is_iso_default(_date), "a date (for example 2026-01-31)"),
+    "datetime": (_is_iso_default(datetime), "a date and time (for example 2026-01-31T08:30)"),
+    "time": (_is_iso_default(_time), "a time (for example 08:30)"),
+}
+_DEFAULT_REFUSED = ("The FastAPI backend, Django, SQLAlchemy, SQL, Pydantic, REST API, JSON Schema and Spring "
+                    "generators refuse the model.")
+_DEFAULT_KEPT = ("The JSON Schema and Spring generators refuse the model, and the generated Pydantic and "
+                 "SQLAlchemy code keeps the text as the default.")
 
 
 def _check_max_length(attr_name: str, type_: Any, max_length: Any) -> int:
@@ -2818,37 +2867,48 @@ class DomainModel(Model):
         warnings: list[str] = []
 
         hierarchy = _ValidationHierarchy()
-        self._validate_generalizations(errors)
-        self._validate_associations(errors)
-        self._validate_multiplicities(errors)
-        self._validate_unique_names(errors)
-        self._validate_constraints(errors)
-        self._validate_circular_inheritance(errors)
-        self._validate_attribute_shadowing(errors, hierarchy)
-        self._validate_member_name_collisions(errors, warnings, hierarchy)
-        self._validate_unique_end_names(errors, hierarchy)
-        self._validate_identifier_names(errors)
-        self._validate_attribute_types(errors)
-        self._validate_enumeration_defaults(errors)
-        self._validate_inherited_attribute_clashes(warnings, hierarchy)
-        self._validate_mandatory_cycles(warnings, hierarchy)
-        self._validate_duplicate_associations(warnings)
-        self._validate_attribute_end_collisions(warnings, hierarchy)
-        self._validate_python_keyword_names(warnings)
-        self._validate_case_only_class_names(warnings)
-        self._validate_case_only_attribute_names(warnings)
-        self._validate_join_table_names(warnings)
-        self._validate_foreign_key_column_clashes(warnings)
-        self._validate_id_attributes(warnings)
-        self._validate_empty_enumerations(warnings)
-        self._validate_class_typed_attributes(warnings)
-        self._validate_multi_valued_attributes(warnings)
-        self._validate_range_defaults(warnings)
-        self._validate_length_defaults(warnings)
-        self._validate_isolated_classes(warnings)
-        self._validate_abstract_classes_without_concrete_subclass(warnings)
-        self._validate_shared_composite_parts(warnings)
-        self._validate_composite_whole_multiplicity(warnings)
+        checks = (
+            (self._validate_generalizations, errors),
+            (self._validate_associations, errors),
+            (self._validate_multiplicities, errors),
+            (self._validate_unique_names, errors),
+            (self._validate_constraints, errors),
+            (self._validate_circular_inheritance, errors),
+            (self._validate_attribute_shadowing, errors, hierarchy),
+            (self._validate_member_name_collisions, errors, warnings, hierarchy),
+            (self._validate_unique_end_names, errors, hierarchy),
+            (self._validate_identifier_names, errors),
+            (self._validate_attribute_types, errors),
+            (self._validate_enumeration_defaults, errors),
+            (self._validate_inherited_attribute_clashes, warnings, hierarchy),
+            (self._validate_mandatory_cycles, warnings, hierarchy),
+            (self._validate_duplicate_associations, warnings),
+            (self._validate_attribute_end_collisions, warnings, hierarchy),
+            (self._validate_python_keyword_names, warnings),
+            (self._validate_case_only_class_names, warnings),
+            (self._validate_case_only_attribute_names, warnings),
+            (self._validate_join_table_names, warnings),
+            (self._validate_foreign_key_column_clashes, warnings),
+            (self._validate_id_attributes, warnings),
+            (self._validate_empty_enumerations, warnings),
+            (self._validate_class_typed_attributes, warnings),
+            (self._validate_multi_valued_attributes, warnings),
+            (self._validate_default_types, warnings),
+            (self._validate_range_defaults, warnings),
+            (self._validate_length_defaults, warnings),
+            (self._validate_isolated_classes, warnings),
+            (self._validate_abstract_classes_without_concrete_subclass, warnings),
+            (self._validate_shared_composite_parts, warnings),
+            (self._validate_composite_whole_multiplicity, warnings),
+            (self._validate_relationships_outside_the_model, warnings),
+            (self._validate_method_types, warnings),
+        )
+        for check, *arguments in checks:
+            # The elements are in sets: sorted, the findings of a check come in the same order on every run.
+            found = len(errors), len(warnings)
+            check(*arguments)
+            errors[found[0]:] = sorted(errors[found[0]:])
+            warnings[found[1]:] = sorted(warnings[found[1]:])
 
         result = {"success": len(errors) == 0, "errors": errors, "warnings": warnings}
         if errors and raise_exception:
@@ -2862,13 +2922,15 @@ class DomainModel(Model):
             if generalization.general not in classes:
                 errors.append(ValidationIssue(
                     f"Generalization references general class '{generalization.general.name}' "
-                    f"which is not in the domain model '{self.name}'.",
+                    f"which is not in the domain model '{self.name}'. Add the class with add_type(), or "
+                    f"remove the generalization.",
                     generalization, generalization.specific,
                 ))
             if generalization.specific not in classes:
                 errors.append(ValidationIssue(
                     f"Generalization references specific class '{generalization.specific.name}' "
-                    f"which is not in the domain model '{self.name}'.",
+                    f"which is not in the domain model '{self.name}'. Add the class with add_type(), or "
+                    f"remove the generalization.",
                     generalization, generalization.general,
                 ))
 
@@ -2880,7 +2942,8 @@ class DomainModel(Model):
                 if end.type not in self.__types:
                     errors.append(ValidationIssue(
                         f"Association '{association.name}' has end '{end.name}' "
-                        f"referencing type '{end.type.name}' which is not in the domain model '{self.name}'.",
+                        f"referencing type '{end.type.name}' which is not in the domain model '{self.name}'. "
+                        f"Add the class with add_type(), or remove the association.",
                         association,
                     ))
             if isinstance(association, BinaryAssociation):
@@ -2930,13 +2993,15 @@ class DomainModel(Model):
                 by_name.setdefault(element.name, []).append(element)
             for name, same in sorted(by_name.items()):
                 if len(same) > 1:
-                    errors.append(ValidationIssue(f"{scope} has more than one {kind} named '{name}'.", *same, *owner))
+                    errors.append(ValidationIssue(
+                        f"{scope} has more than one {kind} named '{name}'. Rename all but one.", *same, *owner))
         for cls in classes:
             identifiers = sorted((attr for attr in cls.attributes if attr.is_id), key=lambda a: a.name)
             if len(identifiers) > 1:
                 listed = ", ".join(f"'{attr.name}'" for attr in identifiers)
                 errors.append(ValidationIssue(
-                    f"Class '{cls.name}' has more than one attribute marked as 'id': {listed}.", *identifiers, cls,
+                    f"Class '{cls.name}' has more than one attribute marked as 'id': {listed}. Keep one.",
+                    *identifiers, cls,
                 ))
 
     def _mandatory_dependencies(self, hierarchy: _ValidationHierarchy | None = None) -> dict[str, set[str]]:
@@ -3146,8 +3211,9 @@ class DomainModel(Model):
         # The model's own name is written inside strings (a database file name, a docstring): it need
         # not be an identifier, but it must not end the string it is in.
         if any(character in (self.name or "") for character in ("\"", "'", "\\", "\r", "\n")):
-            errors.append(f"The model's name {self.name!r} holds a quote, a backslash or a line break: generated "
-                          f"code writes it inside strings, which it would end. Remove those characters.")
+            errors.append(ValidationIssue(
+                f"The model's name {self.name!r} holds a quote, a backslash or a line break: generated "
+                f"code writes it inside strings, which it would end. Remove those characters.", self))
         return errors
 
     def _validate_attribute_types(self, errors: list[str]):
@@ -3185,10 +3251,41 @@ class DomainModel(Model):
                 member = str(getattr(default, "name", default)).strip().removeprefix(f"{attr.type.name}.")
                 literals = {literal.name for literal in attr.type.literals}
                 if literals and member not in literals:  # an empty enumeration has its own warning
-                    errors.append(
+                    errors.append(ValidationIssue(
                         f"Attribute '{attr.name}' of class '{cls.name}' has the default '{member}', which is not "
-                        f"a literal of its enumeration '{attr.type.name}' ({', '.join(sorted(literals))})."
-                    )
+                        f"a literal of its enumeration '{attr.type.name}' ({', '.join(sorted(literals))}). "
+                        f"Use one of them, or add the literal.",
+                        attr, cls,
+                    ))
+
+    def _validate_default_types(self, warnings: list[str]):
+        """Warn about a default that is no value of its ``bool``, ``int``, ``float``, ``date``, ``datetime``
+        or ``time`` attribute.
+
+        The generators that write a default as a literal of its type refuse a number or a boolean that is
+        none (``generators/default_literals.python_default``): the values read as a boolean are the ones
+        they accept, and a float that is not finite has no literal either. Text that is no ISO date or
+        time is written as it stands.
+        """
+        for cls in sorted(self.get_classes(), key=lambda c: c.name):
+            for attr in sorted(cls.attributes, key=lambda a: a.name):
+                check, named = _DEFAULT_CHECKS.get(
+                    attr.type.name if isinstance(attr.type, PrimitiveDataType) else None, (None, None))
+                default = attr.default_value
+                if check is None or default is None or default == "":
+                    continue
+                values = [default]
+                if attr.multiplicity.max > 1:  # several values: a list, or "1, 2" text
+                    values = list(default) if isinstance(default, (list, tuple)) else str(default).split(",")
+                wrong = [value for value in values if not check(value)]
+                if wrong:
+                    effect = _DEFAULT_REFUSED if attr.type.name in ("bool", "int", "float") else _DEFAULT_KEPT
+                    warnings.append(ValidationIssue(
+                        f"Default that is no value of its type: attribute '{attr.name}' of class '{cls.name}' "
+                        f"has the default {wrong[0]!r}, which is not {named}. {effect} Set a value of that "
+                        f"type, or remove the default.",
+                        attr, cls,
+                    ))
 
     def _validate_range_defaults(self, warnings: list[str]):
         """Warn about a numeric default that is outside the attribute's own value range.
@@ -3278,15 +3375,17 @@ class DomainModel(Model):
         for label, name, elements in self._code_names():
             if keyword.iskeyword(name) and not label.startswith("Many-to-many association") \
                     and elements[0] not in linked:
+                suggestion = f"{name}_"
                 if isinstance(elements[0], (Class, Enumeration)):
                     generators = "The Python generators (SQLAlchemy, FastAPI backend, Django, Pydantic)"
                 elif isinstance(elements[0], (Property, Association)):
                     generators = "The Django generator"
+                    suggestion = f"{name}_value"  # Django refuses a field name that ends with an underscore
                 else:
                     generators = "The Django and Python class generators"
                 warnings.append(ValidationIssue(
                     f"Python keyword name: {label} is the Python keyword '{name}'. {generators} "
-                    f"cannot use it: the generated code would not run. Rename it, e.g. '{name}_' or a more "
+                    f"cannot use it: the generated code would not run. Rename it, e.g. '{suggestion}' or a more "
                     f"specific name.",
                     *elements,
                 ))
@@ -3571,6 +3670,74 @@ class DomainModel(Model):
                         association,
                     ))
 
+    def _validate_relationships_outside_the_model(self, warnings: list[str]):
+        """Warn about a relationship that a class of the model takes part in while the model does not hold it.
+
+        An association or a generalization is on its classes from the moment it is built; the model holds it
+        once it is added. Generators that read the relationships of a class and those that read the model's
+        then describe different applications. It happens when the relationship is never added, when it is
+        removed while an association class is built on it, and when one class is copied into a model.
+        """
+        classes = sorted(self.get_classes(), key=lambda c: c.name)
+        outside: dict[Association, list[Class]] = {}
+        for cls in classes:
+            for association in cls.associations - self.__associations:
+                outside.setdefault(association, []).append(cls)
+        for association, linked in outside.items():
+            listed = " and ".join(f"'{cls.name}'" for cls in linked)
+            warnings.append(ValidationIssue(
+                f"Association outside the model: association '{association.name}' links {listed} but is not "
+                f"in the domain model '{self.name}'. The Python, Java, Pydantic, JSON Schema and REST API "
+                f"generators generate it, the RDF and Supabase ones leave it out, and the SQLAlchemy and "
+                f"backend generators stop on it. Add it with add_association(), or build the class again without it.",
+                association, *linked,
+            ))
+        seen = set()
+        for cls in classes:
+            for generalization in cls.generalizations - self.__generalizations:
+                if generalization in seen:
+                    continue
+                seen.add(generalization)
+                warnings.append(ValidationIssue(
+                    f"Generalization outside the model: '{generalization.specific.name}' specializes "
+                    f"'{generalization.general.name}' but the generalization is not in the domain model "
+                    f"'{self.name}'. The Python, Java, Pydantic and SQLAlchemy generators make the class "
+                    f"inherit, the JSON Schema, RDF and Supabase ones do not. Add it with add_generalization().",
+                    generalization, generalization.specific, generalization.general,
+                ))
+        for cls in classes:
+            if isinstance(cls, AssociationClass) and cls.association not in self.__associations:
+                warnings.append(ValidationIssue(
+                    f"Association class without its association: '{cls.name}' is built on association "
+                    f"'{cls.association.name}', which is not in the domain model '{self.name}'. It is generated "
+                    f"as an ordinary class that links nothing. Add the association back with add_association(), "
+                    f"or remove '{cls.name}'.",
+                    cls, cls.association,
+                ))
+
+    def _validate_method_types(self, warnings: list[str]):
+        """Warn about a method whose parameter or result is typed by a class or enumeration outside the model.
+
+        The twin of ``_validate_attribute_types``, a type name that was not resolved (kept as a plain
+        string) included. A warning: only the generators that write method signatures (the Python and
+        Java classes, the backend) refer to the missing type.
+        """
+        for cls in sorted(self.get_classes(), key=lambda c: c.name):
+            for method in sorted(cls.methods, key=lambda m: m.name):
+                typed = [(f"parameter '{parameter.name}'", parameter.type) for parameter in method.parameters]
+                typed.append(("result", method.type))
+                for what, type_ in typed:
+                    if type_ is None or isinstance(type_, PrimitiveDataType) or type_ in self.__types:
+                        continue
+                    type_name = type_.name if isinstance(type_, Type) else str(type_)
+                    warnings.append(ValidationIssue(
+                        f"Method type outside the model: the {what} of method '{method.name}' of class "
+                        f"'{cls.name}' has type '{type_name}', which is not in the domain model '{self.name}'. "
+                        f"The generated Python and Java classes refer to a type they never define. Add "
+                        f"'{type_name}' to the model or use a primitive type.",
+                        method, cls,
+                    ))
+
     def _validate_constraints(self, errors: list[str]):
         """Validate that constraint contexts reference classes in the model.
 
@@ -3585,7 +3752,7 @@ class DomainModel(Model):
                 errors.append(ValidationIssue(
                     f"{label} '{constraint.name}' references context class "
                     f"'{constraint.context.name}' which is not in the domain "
-                    f"model '{self.name}'.",
+                    f"model '{self.name}'. Add the class with add_type(), or remove the constraint.",
                     constraint,
                 ))
 
@@ -3629,7 +3796,8 @@ class DomainModel(Model):
         for cls in sorted(self.get_classes(), key=lambda c: c.name):
             if cls not in visited and has_cycle(cls):
                 errors.append(ValidationIssue(
-                    f"Circular inheritance detected involving class '{cls.name}'.",
+                    f"Circular inheritance detected involving class '{cls.name}'. "
+                    f"Remove one generalization of the cycle.",
                     cls,
                 ))
 
@@ -3643,7 +3811,7 @@ class DomainModel(Model):
                 if attr.name in inherited_names:
                     errors.append(ValidationIssue(
                         f"Class '{cls.name}' defines attribute '{attr.name}' "
-                        f"which already exists in a parent class.",
+                        f"which already exists in a parent class. Rename it or remove it from '{cls.name}'.",
                         attr, cls,
                     ))
 
@@ -3709,7 +3877,7 @@ class DomainModel(Model):
                             if feature_class is cls or feature in feature_class.attributes:
                                 errors.append(ValidationIssue(
                                     f"Class '{cls.name}' {clash}. A generated object can only carry one of them "
-                                    f"under that name.",
+                                    f"under that name. Rename one of them.",
                                     method, cls,
                                 ))
                                 continue
@@ -3735,7 +3903,7 @@ class DomainModel(Model):
         for cls in sorted(self.get_classes(), key=lambda c: c.name):
             for name in sorted(cls._duplicate_end_names(ancestors=hierarchy.ancestors(cls))):
                 errors.append(ValidationIssue(
-                    f"Class '{cls.name}' has more than one association end named '{name}'.",
+                    f"Class '{cls.name}' has more than one association end named '{name}'. Rename all but one.",
                     cls,
                 ))
 

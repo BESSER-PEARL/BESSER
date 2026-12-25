@@ -562,6 +562,7 @@ Generated Structure
    │   │   │   ├── FieldValue.tsx
    │   │   │   ├── MetricCardBlock.tsx
    │   │   │   ├── CrudButton.tsx
+   │   │   │   ├── crudQuestion.ts
    │   │   │   ├── FormBlock.tsx
    │   │   │   ├── formData.ts
    │   │   │   ├── recordContext.tsx

@@ -27,7 +27,7 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven import gi
 from besser.utilities.web_modeling_editor.backend.routers import github_deploy_api
 from besser.utilities.web_modeling_editor.backend.models.spec_driven import PushSmartToGitHubRequest
 from besser.utilities.web_modeling_editor.backend.services.deployment import github_service, repo_model
-from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import GitHubService
+from besser.utilities.web_modeling_editor.backend.services.deployment.github_service import GitHubService, content_hash
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import runner as runner_module
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
     SmartRunEntry,
@@ -1861,6 +1861,28 @@ def test_a_push_stores_a_text_file_with_the_line_endings_the_repo_holds(github, 
 
     assert result["uploaded_files"] == (["new.bat"] if stored is None else ["new.bat", "run.bat"])
     assert github.files(repo)["run.bat"][1] == (held if stored is None else stored).encode()
+
+
+@pytest.mark.parametrize("received, pushed, stored", [
+    # The run got the file with LF and converted it: the new line endings are its change.
+    (b"echo 1\necho 2\n", b"echo 1\r\necho 2\r\n", b"echo 1\r\necho 2\r\n"),
+    (b"echo 1\necho 2\n", b"echo 1\r\necho two\r\n", b"echo 1\r\necho two\r\n"),
+    # `*.bat text eol=crlf`: the archive converted it, not the run.
+    (b"echo 1\r\necho 2\r\n", b"echo 1\r\necho two\r\n", b"echo 1\necho two\n"),
+])
+def test_a_push_keeps_the_line_endings_a_run_converted_a_file_to(github, tmp_path, received, pushed, stored):
+    repo, _ = _model_repo(github)
+    base = github.commit_files(repo, {"run.bat": "echo 1\necho 2\n"}, "Add run.bat", author="ana")
+    folder = tmp_path / "app"
+    folder.mkdir()
+    (folder / "run.bat").write_bytes(pushed)
+
+    result = asyncio.run(GitHubService(github.token).push_directory_to_repo(
+        owner=repo.owner, repo_name=repo.name, directory_path=str(folder), commit_message="edit",
+        preserve_existing_files=True, base_commit_sha=base, base_hashes={"run.bat": content_hash(received)}))
+
+    assert result["uploaded_files"] == ["run.bat"]
+    assert github.files(repo)["run.bat"][1] == stored
 
 
 # ---------------------------------------------------------------------

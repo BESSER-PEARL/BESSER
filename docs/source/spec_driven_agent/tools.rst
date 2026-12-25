@@ -75,7 +75,8 @@ and ``replace_file_lines`` write a temp file and rename it over the target,
 with ``\n`` line endings on every host: a failure part-way leaves the old file
 whole, an existing file keeps its permissions and its line endings, and nothing reading the
 workspace sees a half-written file. A push to GitHub stores a text file with ``\n`` where the
-repository holds it so (``eol=crlf`` in ``.gitattributes``). Only the
+repository holds it so and the run received it with ``\r\n`` (``eol=crlf`` in ``.gitattributes``);
+a file that the run itself converted to ``\r\n`` is pushed with ``\r\n``. Only the
 ``N| `` line numbering that ``read_file`` displays (``7| code``, or the padded
 ``   7| code`` of the post-edit echo) is stripped from edit text, and only
 when it is uniform; a single copied numbered line is refused

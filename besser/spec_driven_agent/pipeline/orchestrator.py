@@ -144,6 +144,7 @@ from besser.spec_driven_agent.planning.generator_keywords import (
 )
 from besser.spec_driven_agent.planning.target import (
     BACKEND,
+    CREATE_TOOL_PROPERTIES,
     MODIFY_TOOL_PROPERTIES,
     OTHER,
     entity_requirements,
@@ -785,6 +786,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # whether that call answered at all on this create run.
         self._unsupported_stack = ""
         self._routed = False
+        # The architecture pattern the routing answer names; only the generator choice reads it.
+        self._requested_architecture = ""
         self._inventory: str = ""
         # True once the client's per-call output-token limit was raised
         # above its default: by ``_apply_adaptive_budget`` for a pure
@@ -1619,6 +1622,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "deciding it with a separate call")
             self._decide_target(instructions)
 
+        # A web app with designed screens is generated from them, whatever backend words the request has.
+        if (llm_result in ("", "generate_fastapi_backend") and self.target is not None and self.target.is_web_app
+                and self.domain_model is not None and self.gui_model is not None
+                and not self._unsupported_stack and not self._requested_architecture):
+            logger.info("Phase 1: %s answered for a web app with a GUI model; using generate_web_app",
+                        llm_result or "NONE")
+            return "generate_web_app"
         if llm_result:
             return llm_result
         # A non-web target never falls back to a web scaffold: keywords would
@@ -1736,6 +1746,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "- generate_web_app includes React + FastAPI + Docker — most complete if GUI available\n"
                 "- A web_app target with no GUI model (and no named framework) → "
                 "generate_fastapi_backend; its React frontend is written in the customization phase\n"
+                "- A web_app target with a domain and a GUI model → generate_web_app, also when the request "
+                "mentions a backend, an API, FastAPI or REST; choose freely only when the user asks for an "
+                "architecture pattern\n"
                 "- If a Quantum circuit is present and the user asks for quantum/Qiskit code → generate_qiskit\n"
                 "- If state machines are present, pick the generator that fits the rest of the request — "
                 "the LLM in Phase 2 will wire state transitions on top of the generator output\n"
@@ -1751,8 +1764,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "library), and for a framework BESSER does not support (NestJS, Next.js, Express, "
                 "Spring Boot, Go, Rust). A Python / FastAPI / Django web app or backend always gets a "
                 "generator\n"
-                "- For a web_app or backend target: 'backend', 'API', 'FastAPI' or 'REST' → "
-                "generate_fastapi_backend; 'Django' → generate_django\n"
+                "- A backend target ('backend', 'API', 'FastAPI' or 'REST') → generate_fastapi_backend; "
+                "'Django' → generate_django for a web_app or a backend\n"
             )
 
             # Use the main client with a short response.
@@ -1847,7 +1860,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         no forced tools, is asked for the same answer as JSON text. Returns
         ``None`` when no usable answer came back; the caller decides what to record.
         """
-        modify_properties = MODIFY_TOOL_PROPERTIES if modify else {}
+        run_properties = MODIFY_TOOL_PROPERTIES if modify else CREATE_TOOL_PROPERTIES
         choose_tool = {
             "name": "choose_generator",
             "description": (
@@ -1858,7 +1871,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "type": "object",
                 # A modify run decides the change first, then the target it implies.
                 "properties": {
-                    **modify_properties,
+                    **run_properties,
                     **TARGET_TOOL_PROPERTIES,
                     **STACK_TOOL_PROPERTIES,
                     "generator": {
@@ -1867,7 +1880,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     },
                 },
                 "required": [
-                    *modify_properties, *TARGET_TOOL_PROPERTIES, *STACK_TOOL_PROPERTIES, "generator",
+                    *run_properties, *TARGET_TOOL_PROPERTIES, *STACK_TOOL_PROPERTIES, "generator",
                 ],
             },
         }
@@ -1959,6 +1972,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         if routing.target is not None:
             self._routed = True
             self._unsupported_stack = routing.unsupported_stack
+            self._requested_architecture = routing.architecture
 
     def _record_target(self, target: Target | None) -> None:
         if target is None:

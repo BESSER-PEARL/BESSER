@@ -44,7 +44,11 @@ The three phases
    names a generator. A NONE for a web app or a backend with no unsupported
    stack contradicts the rules, so it gets the generator the loaded models
    call for (the FastAPI scaffold for a class diagram); for an ``other``
-   target, NONE stands. A gateway that ignores the forced tool call, or a
+   target, NONE stands. A web app whose project holds a class model and a GUI
+   model gets ``generate_web_app`` when the answer is the FastAPI scaffold or
+   NONE, so a request that mentions a REST API keeps its designed screens; the
+   answer stands when the user asked for an architecture pattern, which the
+   call names in ``architecture``. A gateway that ignores the forced tool call, or a
    client without one, is asked for the same answer as a JSON object in plain
    text. When no selection call runs (an approved generator, a run with no
    class diagram), or the selection call fails, one small call decides the

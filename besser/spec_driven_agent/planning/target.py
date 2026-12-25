@@ -72,6 +72,15 @@ those is ''. Words of the domain are not stacks, even when they spell one: "an e
 checkout", "a Java coffee shop", "rust-proof paint", "Go-karts", "the key of F#"."""
 
 
+# Asked only on a create run, which picks a generator: a requested pattern leaves that choice to the answer.
+CREATE_TOOL_PROPERTIES = {
+    "architecture": {
+        "type": "string",
+        "description": ("The architecture pattern the user asks for by name, e.g. 'hexagonal', 'MVC', "
+                        "'microservices'; '' when they name none."),
+    },
+}
+
 # Asked only on a modify run, which changes an app that already exists.
 MODIFY_TOOL_PROPERTIES = {
     "changes_target": {"type": "boolean"},
@@ -163,6 +172,7 @@ class Routing:
     target: Target | None
     generator: str  # a generator name, "NONE", or "" when the answer has none
     unsupported_stack: str = ""
+    architecture: str = ""
     changes_target: bool = False
     is_failure_report: bool = False
     reported_entity: str = ""
@@ -182,6 +192,7 @@ class Routing:
             target=Target.from_payload(payload),
             generator=_text("generator"),
             unsupported_stack=_text("unsupported_stack"),
+            architecture=_text("architecture"),
             changes_target=_flag("changes_target"),
             is_failure_report=_flag("is_failure_report"),
             reported_entity=_text("reported_entity"),

@@ -9,7 +9,7 @@ import zipfile
 import pytest
 
 from besser.BUML.metamodel.state_machine.agent import (
-    Agent, AgentReply, ReceiveTextEvent, TelegramPlatform, WebSocketPlatform,
+    Agent, AgentReply, ReceiveTextEvent, SimpleIntentClassifierConfiguration, TelegramPlatform, WebSocketPlatform,
 )
 from besser.BUML.metamodel.state_machine.state_machine import Body
 from besser.generators.agents.baf_generator import BAFGenerator, GenerationMode
@@ -55,6 +55,57 @@ def test_an_agent_without_a_chat_page_says_how_to_reach_it(tmp_path, config_yaml
     assert "change use_ui=False to use_ui=True in Coder.py" in readme
     assert (tmp_path / "Coder.py").read_text(encoding="utf-8").count("use_ui=False") == 1
     assert "Docker" not in readme
+
+
+@pytest.mark.parametrize("port, options, may_change", [
+    (8765, {}, True), (9001, {}, False),  # a port of the user stays
+    (8765, {"web_app_port": 8766}, True), (8765, {"web_app_port": 8765}, False),  # where the web app looks for it
+])
+def test_the_readme_says_when_the_address_can_be_another_one(tmp_path, port, options, may_change):
+    config_yaml = f"platforms:\n  websocket:\n    port: {port}\n"
+    readme = _readme(_agent(), tmp_path, WITHOUT_PAGE, config_yaml=config_yaml, **options)
+    note = ("\n\nWhen another program has this port already, the agent takes a free one for that run, and\n"
+            "the terminal shows its address.\n\n")
+    assert (f"ws://localhost:{port}{note}" in readme) == ("another program" in readme) == may_change
+
+
+FIRST_START = "The first start on a computer needs internet: the classical intent classifier"
+
+
+def _with_classical_ic(of_a_state):
+    agent = _agent()
+    if of_a_state:
+        agent.states[0].ic_config = SimpleIntentClassifierConfiguration()
+    else:
+        agent.default_ic_config = SimpleIntentClassifierConfiguration()
+    return agent
+
+
+def _without_llm(intents=True):
+    agent = Agent("Coder")
+    waiting = agent.new_state("waiting", initial=True)
+    if intents:
+        waiting.when_intent_matched(agent.new_intent("hello", ["hi"])).go_to(waiting)
+    else:
+        waiting.when_no_intent_matched().go_to(waiting)
+    return agent
+
+
+@pytest.mark.parametrize("make, config, classical", [
+    (_without_llm, None, True),
+    (_agent, {"intentRecognitionTechnology": "classical"}, True),
+    (lambda: _with_classical_ic(of_a_state=False), None, True),
+    (lambda: _with_classical_ic(of_a_state=True), None, True),
+    (_agent, None, False),  # its LLM reads the intents
+    (lambda: _without_llm(intents=False), None, False),  # the classifier has nothing to learn, and nothing is downloaded
+])
+def test_an_agent_with_the_classical_classifier_says_that_its_first_start_needs_internet(
+        tmp_path, make, config, classical):
+    """It stops there without the tokenizer of NLTK."""
+    readme = _readme(make(), tmp_path, config)
+    assert (FIRST_START in readme) == ("internet" in readme) == classical
+    if classical:
+        assert readme.index(FIRST_START) < readme.index("To start the agent, run:")
 
 
 @pytest.mark.parametrize("host, address", [("::1", "ws://[::1]:9003"), ("fe80::1", "ws://[fe80::1]:9003"),

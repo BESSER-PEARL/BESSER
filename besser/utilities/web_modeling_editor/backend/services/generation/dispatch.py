@@ -405,6 +405,7 @@ async def _handle_web_app_project_generation(input_data: ProjectInput, generator
     read_aloud_audio = not (isinstance(config, dict) and config.get("readAloudAudio") is False)
     audio_api_key = _resolve_openai_api_key(config=config) if isinstance(config, dict) else None
     tests = _tests_option(config)
+    accounts = _accounts_option(config)
     # One audio cap for the whole request: every page of every version.
     read_aloud_budget = ReadAloudBudget()
     if web_app_versions:
@@ -480,12 +481,14 @@ async def _handle_web_app_project_generation(input_data: ProjectInput, generator
                 agent_models=agent_models, agent_configs=agent_configs,
                 agent_config_yamls=agent_config_yamls, app_name=input_data.name,
                 read_aloud_audio=read_aloud_audio, openai_api_key=audio_api_key,
-                read_aloud_budget=read_aloud_budget, tests=tests,
+                read_aloud_budget=read_aloud_budget, tests=tests, accounts=accounts,
             ))
 
         options = {"versions": ", ".join(slug for slug, _ in version_specs)} if multi else {}
         if tests:
             options["tests"] = True
+        if accounts:
+            options["accounts"] = True
         output = await zip_output(temp_dir, "web_app", options or None, generators=generators)
         return Generation(output, tuple(reads.values()))
 
@@ -708,17 +711,27 @@ async def _run_generator(
     return await asyncio.to_thread(build_and_generate)
 
 
+def _switch(config: Optional[dict], name: str) -> bool:
+    """A true-or-false option of the request config; off when the request does not name it."""
+    value = config.get(name, False) if isinstance(config, dict) else False
+    if not isinstance(value, bool):
+        raise ValidationError(f"{name} must be true or false")
+    return value
+
+
 def _tests_option(config: Optional[dict]) -> bool:
     """The request config's ``tests``: also write the backend's API tests."""
-    tests = config.get("tests", False) if isinstance(config, dict) else False
-    if not isinstance(tests, bool):
-        raise ValidationError("tests must be true or false")
-    return tests
+    return _switch(config, "tests")
+
+
+def _accounts_option(config: Optional[dict]) -> bool:
+    """The request config's ``accounts``: people sign in (the editor's project setting of that name)."""
+    return _switch(config, "accounts")
 
 
 async def _generate_backend(buml_model, config: dict, temp_dir: str) -> GeneratedOutput:
     """Generate the FastAPI backend."""
-    options = {"tests": True} if _tests_option(config) else None
+    options = {name: True for name in ("tests", "accounts") if _switch(config, name)} or None
     generator_instance = await _run_generator("backend", {"domain": buml_model}, temp_dir, options)
     return await zip_output(temp_dir, "backend", options, generators=[generator_instance])
 
@@ -988,7 +1001,7 @@ async def _generate_qiskit(json_data: dict, config: dict, temp_dir: str) -> Gene
 async def _run_web_app_generator(buml_model, gui_model, generator_class, out_dir: str,
                                  agent_models=None, agent_configs=None, agent_config_yamls=None,
                                  app_name=None, read_aloud_audio=True, openai_api_key=None,
-                                 read_aloud_budget=None, tests=False):
+                                 read_aloud_budget=None, tests=False, accounts=False):
     """Run the web app generator into ``out_dir`` WITHOUT zipping, and return it (its traces).
 
     Each personalization version is generated into its own subdirectory
@@ -1000,7 +1013,7 @@ async def _run_web_app_generator(buml_model, gui_model, generator_class, out_dir
         agent_models=agent_models, agent_configs=agent_configs,
         agent_config_yamls=agent_config_yamls, app_name=app_name,
         read_aloud_audio=read_aloud_audio, openai_api_key=openai_api_key,
-        read_aloud_budget=read_aloud_budget, tests=tests,
+        read_aloud_budget=read_aloud_budget, tests=tests, accounts=accounts,
     )
     try:
         await asyncio.to_thread(generator_instance.generate)

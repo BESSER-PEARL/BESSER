@@ -125,7 +125,7 @@ _API_TESTS = {
     "description": "Also generate the backend's tests/: a pytest 'client' fixture and a CRUD test of each class",
     "default": False,
 }
-# Off by default: the generated app then answers anyone who reaches it, as before.
+# Off by default: the generated app then answers anyone who reaches it, as before. Shared by ``backend`` and ``web_app``.
 _ACCOUNTS = {
     "type": "boolean",
     "description": (
@@ -297,7 +297,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
         id="web_app",
         class_path="besser.generators.web_app:WebAppGenerator",
         models=("domain", "gui"),
-        extra_options={"uniform_responses": _UNIFORM_RESPONSES, "tests": _API_TESTS},
+        extra_options={"uniform_responses": _UNIFORM_RESPONSES, "tests": _API_TESTS, "accounts": _ACCOUNTS},
         category="web_framework",
         output_type="zip",
         file_extension=".zip",

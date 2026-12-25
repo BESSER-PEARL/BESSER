@@ -57,13 +57,15 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
     def __init__(self, model: DomainModel, gui_model: GUIModel, output_dir: str = None, app_name: str = None,
                  built_with_besser: bool = True,
                  read_aloud_audio: bool = False, openai_api_key: str = None,
-                 read_aloud_budget: ReadAloudBudget = None):
+                 read_aloud_budget: ReadAloudBudget = None, accounts: bool = False):
         """
         ``read_aloud_audio``: synthesize the audio of read-aloud texts while generating (the one
         step that calls an external service); off by default. When on and no TTS key is
         available this raises ``ReadAloudAudioError``.
         ``openai_api_key``: key for that call; falls back to ``OPENAI_API_KEY``.
         ``read_aloud_budget``: the request's audio cap, shared by every app one request generates.
+        ``accounts``: people sign in before they see the app (``src/accounts``), for a backend generated with
+        ``accounts``, which answers only them.
         """
         super().__init__(model, output_dir)
         self.read_aloud_audio = read_aloud_audio
@@ -74,6 +76,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         self.app_name = app_name
         # A small "Built with BESSER" link at the foot of the app
         self.built_with_besser = built_with_besser
+        self.accounts = accounts
         templates_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
         self.env = traced_environment(
             templates_path,
@@ -172,6 +175,9 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
 
     def _should_generate_file(self, rel_path: str, used_component_types: set) -> bool:
         """Determine if a file should be generated based on component usage."""
+        if os.path.join("src", "accounts") + os.sep in rel_path:
+            return self.accounts
+
         # MapBlock (and its leaflet deps in package.json.j2) only ship when the
         # GUI model actually contains a Map component.
         if os.path.basename(rel_path) == "MapBlock.tsx":

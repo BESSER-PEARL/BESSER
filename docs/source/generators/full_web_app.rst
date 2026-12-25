@@ -382,6 +382,24 @@ The generated backend includes comprehensive REST endpoints:
 See :doc:`backend` for complete endpoint documentation.
 
 
+Accounts: people sign in
+------------------------
+With ``accounts=True`` (off by default; "People sign in" in the web editor) the app is for signed-in people only:
+
+.. code-block:: python
+
+    WebAppGenerator(model=domain_model, gui_model=gui_model, output_dir="app", accounts=True).generate()
+
+The backend is generated with its ``accounts`` option (see :ref:`backend-accounts`), and the React app gets
+``src/accounts``: the first time the app is opened it asks for the first account, which is the administrator;
+afterwards it asks people to sign in. A bar above the pages shows who is signed in, with **Change password**,
+**Manage accounts** (administrator only) and **Sign out**. When a session ends, the sign-in screen appears at the
+same address, and after signing in the person is where they were. The screens follow the colours of the app, in light
+and dark, and work on a phone and with the keyboard.
+
+The app's ``README.md`` says what to check before putting it online. One limit to know: an agent of the app answers
+anyone who reaches its port, signed in or not.
+
 Running Your App
 ----------------
 

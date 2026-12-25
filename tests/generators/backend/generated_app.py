@@ -8,7 +8,7 @@ import warnings
 
 #: Modules a generated backend is made of; each app needs its own, so they leave ``sys.modules`` with it.
 _APP_MODULES = ("main_api", "database", "bal_stdlib", "pydantic_classes", "sql_alchemy", "extensions", "samples",
-                "routers", "nn_runtime")
+                "routers", "nn_runtime", "accounts")
 _VALUES = {"str": "a", "int": 1, "float": 1.5, "bool": True, "date": "2024-01-02", "datetime": "2024-01-02T03:04:05",
            "time": "10:00:00", "timedelta": 60, "any": "a"}
 

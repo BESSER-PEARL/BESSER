@@ -26,6 +26,7 @@ from besser.BUML.metamodel.structural import (
     TimeType,
 )
 from besser.generators.association_classes import LinkAssociation
+from besser.generators.java_names import qualify_library_types
 from besser.generators.structural_utils import get_deferred_fk_associations, get_foreign_keys
 from besser.utilities.generation_trace import (
     FileTrace, TraceSource, extract_trace_regions, traced_environment,
@@ -154,6 +155,8 @@ class SpringSubGenerator:
         ``content`` is a template render: its trace markers are removed and the regions they delimit
         are recorded in ``traced_files`` (with ``sources``, the elements the whole file is generated from).
         """
+        content = qualify_library_types(content, set(map(to_java_class_name, self.model_type_names)),
+                                        getattr(self, "entity_package_name", None))
         code, regions = extract_trace_regions(content)
         file_path = self.output_dir / relative_path
         file_path.parent.mkdir(parents=True, exist_ok=True)

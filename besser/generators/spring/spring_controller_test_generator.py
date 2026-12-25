@@ -160,8 +160,8 @@ class SpringControllerTestGenerator(SpringSubGenerator):
                 literal = sorted(to_java_field_name(literal.name) for literal in attr.type.literals)[0]
                 sample = f"{java_type}.{literal}"
                 imports.add(f"{self.entity_package_name}.{java_type}")
-            elif java_type in SAMPLE_JAVA_VALUES:
-                sample = SAMPLE_JAVA_VALUES[java_type]
+            elif (short_name := java_type.rsplit(".", 1)[-1]) in SAMPLE_JAVA_VALUES:
+                sample = SAMPLE_JAVA_VALUES[short_name].replace(f"{short_name}.", f"{java_type}.")
                 type_import = java_type_import(java_type)
                 if type_import:
                     imports.add(type_import)

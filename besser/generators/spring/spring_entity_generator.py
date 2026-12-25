@@ -380,7 +380,7 @@ class SpringEntityGenerator(SpringSubGenerator):
                 "type": attr_type,
                 "name": to_java_field_name(attr.name),
                 "accessor": to_java_accessor_suffix(attr.name),
-                "default_value": java_default(attr) if has_default(attr) else "",
+                "default_value": java_default(attr, self.model_type_names) if has_default(attr) else "",
             })
 
         return attributes

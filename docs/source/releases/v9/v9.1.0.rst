@@ -516,8 +516,8 @@ Quantum circuits
 
 The rotation gates (``RXGate``, ``RYGate``, ``RZGate``, ``PhaseGate``, their controlled forms, ``RXXGate``,
 ``RYYGate``, ``RZZGate`` and ``RZXGate``) keep their angle when a circuit is opened in the editor and exported again. It
-became 0. The editor shows the angle in the gate, ``Rx(0.5)``. An angle that is no number is left out with a
-warning.
+became 0. The editor shows the angle in the gate, ``Rx(0.5)``. It cannot open an angle that B-UML gives as a name: that
+one is left out, with a warning in the log.
 
 An angle can be written with ``pi`` in the circuit's file: ``Rx(pi/2)``, ``RZZ(-3*pi/4)``. It was left out. For an angle
 that cannot be read, such as ``Rx(theta)``, a comment in the generated script and in the exported B-UML names the gate,

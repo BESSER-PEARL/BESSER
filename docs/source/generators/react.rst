@@ -102,7 +102,8 @@ Dynamic data tables with:
 - An empty table says what to add first: when a new record needs a record of another class (a required end
   that cannot wait) and that class has no records yet, the table names it, as a link to the first page that
   lists its records in a table (``"listPath"`` and ``"listName"`` of the form column). The record a page is
-  open for does not count, and a class that cannot be read is taken as one that has records
+  open for does not count, and a class that cannot be read is taken as one that has records. On the page of a
+  record, an empty table of related records is called by its title ("No led teams yet.")
 - Pagination
 - Colours from the theme's ``--ds-*`` variables of the design's stylesheet, also in the
   dialogs and the column filters

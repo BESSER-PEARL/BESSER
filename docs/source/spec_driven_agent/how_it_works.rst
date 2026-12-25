@@ -51,9 +51,7 @@ The three phases
    target alone (a failed selection is logged as a warning). An approved
    ``generate_web_app`` settles it as a web app and costs no call. Only when no
    answer comes back at all (the provider is failing) do keywords pick the
-   generator (``planning/generator_keywords.py``). The ``/preview`` endpoint
-   makes no LLM call and needs no key, so its generator is a keyword estimate:
-   the same keywords, plus a short list of stacks no generator builds.
+   generator (``planning/generator_keywords.py``).
 
    The target is recorded in the trace, the checkpoint and
    ``.besser_recipe.json``, and the routed stack in the checkpoint and the

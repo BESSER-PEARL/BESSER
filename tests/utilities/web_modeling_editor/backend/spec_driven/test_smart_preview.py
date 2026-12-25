@@ -15,14 +15,6 @@ import pytest
 from httpx._transports.asgi import ASGITransport
 
 from besser.utilities.web_modeling_editor.backend.backend import app
-from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_assembly import (
-    AssembledModels,
-)
-from besser.generators.registry import agent_tools
-from besser.utilities.web_modeling_editor.backend.services.spec_driven.preview import (
-    _build_summary,
-    _predict_target_generator,
-)
 from tests.utilities.web_modeling_editor.backend.spec_driven.test_model_assembly import (
     BPMN_DIAGRAM_MODEL,
     CLASS_DIAGRAM_MODEL,
@@ -56,7 +48,7 @@ def _preview(body: dict) -> httpx.Response:
     return asyncio.run(_preview_async(body))
 
 
-def test_preview_class_diagram_only_picks_fastapi_backend():
+def test_preview_of_a_class_diagram_only():
     body = {
         "project": _project({
             "ClassDiagram": [
@@ -70,9 +62,6 @@ def test_preview_class_diagram_only_picks_fastapi_backend():
     assert resp.status_code == 200, resp.text
     payload = resp.json()
     assert payload["primary_kind"] == "class"
-    assert payload["target_generator"] == "generate_fastapi_backend"
-    # Explicit framework mention should push confidence high
-    assert payload["target_generator_confidence"] >= 0.8
     # Turn and cost estimates must be positive integers / floats
     assert payload["estimated_turns"] > 0
     assert payload["estimated_cost_usd"] > 0
@@ -111,7 +100,6 @@ def test_preview_accepts_real_wme_bpmn_bucket():
     assert resp.status_code == 200, resp.text
     payload = resp.json()
     assert payload["primary_kind"] == "bpmn"
-    assert payload["target_generator"] == "generate_bpmn"
 
 
 def test_preview_respects_max_cost_cap():
@@ -138,22 +126,16 @@ def test_preview_respects_max_cost_cap():
     assert any("runtime limit" in note for note in payload["notes"])
 
 
-def test_preview_nestjs_drops_generator():
+def test_preview_names_no_generator_for_a_request_the_run_has_not_planned():
+    """English keywords guessed one, a web application for a command line tool too."""
     body = {
-        "project": _project({
-            "ClassDiagram": [
-                {"id": "cd1", "title": "Library", "model": CLASS_DIAGRAM_MODEL}
-            ]
-        }),
-        "instructions": "Generate a NestJS backend from the model",
+        "project": _project({"ClassDiagram": [{"id": "cd1", "title": "Library", "model": CLASS_DIAGRAM_MODEL}]}),
+        "instructions": "Build a Go command line tool that lists the books",
     }
-    resp = _preview(body)
+    payload = _preview(body).json()
 
-    assert resp.status_code == 200
-    payload = resp.json()
-    # NestJS isn't in BESSER, so Phase 1 should be skipped — the LLM
-    # writes from scratch. That's a valid, expected outcome.
-    assert payload["target_generator"] is None
+    assert payload["summary"] == "Generate code from Class Diagram"
+    assert not [key for key in payload if "generator" in key]
 
 
 def test_preview_modify_mode_matches_incremental_execution():
@@ -172,7 +154,6 @@ def test_preview_modify_mode_matches_incremental_execution():
     assert resp.status_code == 200, resp.text
     payload = resp.json()
     assert payload["execution_mode"] == "modify"
-    assert payload["target_generator"] is None
     assert "Modify the previous generated app" in payload["summary"]
     assert any("Incremental mode" in note for note in payload["notes"])
 
@@ -205,84 +186,6 @@ def test_preview_whitespace_instructions_rejected():
 
     # Pydantic validator rejects whitespace-only instructions with 422
     assert resp.status_code == 422
-
-
-@pytest.mark.parametrize(
-    ("assembled", "instructions", "expected"),
-    [
-        (
-            AssembledModels(primary_kind="class", domain_model=object()),
-            "Generate a Supabase project",
-            "generate_supabase",
-        ),
-        (
-            AssembledModels(primary_kind="object", object_model=object()),
-            "Export JSON fixtures",
-            "generate_json_object",
-        ),
-        (
-            AssembledModels(primary_kind="agent", agent_model=object()),
-            "Generate a BAF chatbot",
-            "generate_baf",
-        ),
-        (
-            AssembledModels(primary_kind="bpmn", bpmn_model=object()),
-            "Generate BPMN process XML",
-            "generate_bpmn",
-        ),
-        (
-            AssembledModels(primary_kind="nn", nn_model=object()),
-            "Generate a PyTorch model",
-            "generate_pytorch",
-        ),
-        (
-            AssembledModels(primary_kind="nn", nn_model=object()),
-            "Generate a TensorFlow Keras model",
-            "generate_tensorflow",
-        ),
-    ],
-)
-def test_preview_supports_new_registered_generators(
-    assembled, instructions, expected,
-):
-    generator, confidence = _predict_target_generator(assembled, instructions)
-    assert generator == expected
-    assert confidence >= 0.8
-
-
-# The summary wording per generator tool, as preview.py spelled it before the
-# labels moved onto the registry's AgentTool entries.
-SUMMARY_LABELS = {
-    "generate_fastapi_backend": "FastAPI backend (CRUD + ORM + schemas)",
-    "generate_django": "Django project (models + views + admin)",
-    "generate_web_app": "full-stack web app (FastAPI + React + Docker)",
-    "generate_react": "React frontend",
-    "generate_pydantic": "Pydantic models",
-    "generate_sqlalchemy": "SQLAlchemy ORM models",
-    "generate_sql": "SQL CREATE TABLE statements",
-    "generate_python_classes": "plain Python classes",
-    "generate_java_classes": "Java classes",
-    "generate_json_schema": "JSON Schema",
-    "generate_qiskit": "Qiskit circuit code",
-    "generate_supabase": "Supabase schema and client configuration",
-    "generate_json_object": "JSON object seed data",
-    "generate_baf": "BESSER Agent Framework chatbot",
-    "generate_bpmn": "BPMN process XML",
-    "generate_pytorch": "PyTorch neural network",
-    "generate_tensorflow": "TensorFlow neural network",
-    "generate_rest_api": "FastAPI REST endpoints",
-    "generate_rdf": "RDF / OWL vocabulary",
-}
-
-
-def test_summary_names_every_generator_tool_by_its_label():
-    assert {tool.name for tool in agent_tools()} == set(SUMMARY_LABELS)
-    assembled = AssembledModels(primary_kind="class", domain_model=object())
-    for name, label in SUMMARY_LABELS.items():
-        assert _build_summary(assembled, name, []) == f"Generate {label} from Class Diagram"
-    assert _build_summary(assembled, "generate_unknown", []) == (
-        "Generate generate_unknown from Class Diagram"
-    )
 
 
 @pytest.mark.parametrize("value", ["deployment", 7])

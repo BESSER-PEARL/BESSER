@@ -35,7 +35,7 @@ Endpoints
        :doc:`configuration`). A resume counts against both caps the same way.
    * - ``/spec-driven/preview``
      - POST
-     - Pre-flight plan (primary model + target generator). No API key, no
+     - Pre-flight plan (primary model, estimated turns and cost). No API key, no
        LLM call. For ``mode: "modify"`` it also returns ``model_change``
        (see :ref:`spec-driven-preview-model-change`).
    * - ``/spec-driven/config``

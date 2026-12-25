@@ -277,10 +277,18 @@ the full picture.
 
 ## ✅ Testing Your Changes
 
-Run the full suite before pushing:
+Run the tests of the area you changed before pushing. They mirror the source
+tree:
 
 ```bash
-python -m pytest
+python -m pytest tests/generators/sqlalchemy
+```
+
+CI runs the full suite for every pull request, on several runners at once. On
+one machine it takes about an hour with four workers:
+
+```bash
+python -m pytest tests -n auto --dist loadfile
 ```
 
 For quick feedback, run the same checks as the CI quick group. They cover

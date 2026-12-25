@@ -8,6 +8,7 @@ import pytest
 from besser.BUML.metamodel.structural import Class, DomainModel
 from besser.spec_driven_agent.agent.design_system import design_system_section
 from besser.spec_driven_agent.agent.prompt_builder import build_endpoint_manifest
+from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
 from besser.spec_driven_agent.repair.scaffold_repair import _dockerignore_for
@@ -54,6 +55,31 @@ def test_the_whole_check_of_a_project(tmp_path, assert_scales_linearly, name, he
         return orchestrator._collect_validation_issues
 
     assert_scales_linearly(check, 12_000, repeats=1)
+
+
+@pytest.mark.parametrize("edit", [
+    lambda blank: ("modify_file", {"old_text": "key: 1", "new_text": "key: 2"}),
+    # The first and the last line change, and a line is added among equal ones.
+    lambda blank: ("write_file", {"content": "top: 2\n" + blank + "\nkey: 2\n"}),
+], ids=["one line", "both ends"])
+def test_an_edit_of_a_file_with_mixed_line_endings(tmp_path, assert_scales_linearly, edit):
+    made = iter(range(10_000))
+
+    def make(size):
+        workspace = tmp_path / str(next(made))
+        workspace.mkdir()
+        blank = "\n" * size
+        (workspace / "a.yml").write_bytes(b"top: 1\n" + blank.encode() + b"key: 1\r\n")
+        executor = ToolExecutor(workspace=str(workspace))
+        executor.execute_typed("read_file", {"path": "a.yml"})
+        tool, arguments = edit(blank)
+
+        def work():
+            result = executor.execute_typed(tool, {"path": "a.yml", **arguments}).payload
+            assert "error" not in result, result
+        return work
+
+    assert_scales_linearly(make, 500, repeats=1)
 
 
 def _stylesheet(tmp_path, tail):

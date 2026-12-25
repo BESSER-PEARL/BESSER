@@ -76,3 +76,34 @@ answers = [post("car/add/", name="free"), post("car/add/", name="owned", company
 acme.delete()
 print(json.dumps([answers, [car.name for car in Car.objects.all()]]))
 """) == [[302, 302, {"car": ["This field is required."]}], ["free"]]
+
+
+# ── a class linked to itself ──────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("most", [1, "*"])
+@pytest.mark.parametrize("field, reverse", [("left", "right"), ("right", "left")])
+def test_a_class_linked_to_itself(run_site, most, field, reverse):
+    """Both ends were a field, each with the name of the other as its reverse. ``field`` demands an object."""
+    person = _class("Person")
+    model = _model(person, links=[(_end(field, person, 0 if most == 1 else 1, most, is_composite=most == 1),
+                                   _end(reverse, person, 0, most))])
+    values = f"{field}=ann.pk" if most == 1 else f"{field}=[ann.pk]"
+    assert run_site(model, f"""
+ann = Person.objects.create(name="Ann")
+print(json.dumps([post("person/add/", name="Bob", {values}), post(f"person/{{ann.pk}}/delete/", post="yes"),
+                  Person.objects.filter(name="Bob").count(),
+                  [field.name for field in (*Person._meta.fields, *Person._meta.many_to_many)][2:]]))
+""") == [302, 302, 0 if most == 1 else 1, [field]]
+
+
+def test_the_two_ends_of_a_link_to_itself_are_each_others_reverse(run_site):
+    person = _class("Person")
+    model = _model(person, links=[(_end("partner", person, 0, 1), _end("partner_of", person, 0, 1)),
+                                  (_end("follows", person, 0, "*"), _end("followers", person, 0, "*"))])
+    assert run_site(model, """
+ann = Person.objects.create(name="Ann")
+bob = Person.objects.create(name="Bob", partner=ann)
+bob.follows.add(ann)
+print(json.dumps([ann.partner_of.name, ann.partner, ann.followers.get().name, ann.follows.count()]))
+""") == ["Bob", None, "Bob", 0]

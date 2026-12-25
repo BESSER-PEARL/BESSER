@@ -76,7 +76,7 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
             {%- endif %}
         {%- endfor %}
     {# ManyToManyField in Django #}
-    {%- if class_obj.name == many_to_many.get(end.owner.name) %}
+    {%- if class_obj.name == many_to_many.get(end.owner.name) and end is not only_reverse %}
     {% trace end.owner, "many_to_many" %}
     {{ end.name.replace(' ', '_') }} = models.ManyToManyField(
         '{{ end.type.name }}', related_name='{{ ns.opposite_end.name }}'{%- if end.multiplicity.min == 0 %}, blank=True{%- endif %})
@@ -91,7 +91,7 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
     {% endtrace %}
     {% endif -%}
     {# OneToOneField in Django #}
-    {%- if class_obj.name == one_to_one.get(end.owner.name) %}
+    {%- if class_obj.name == one_to_one.get(end.owner.name) and end is not only_reverse %}
     {% trace end.owner, "one_to_one" %}
     {{ end.name.replace(' ', '_') }} = models.OneToOneField(
         '{{ end.type.name }}', related_name='{{ ns.opposite_end.name }}', on_delete=models.{% if end.is_composite %}CASCADE{% if end.multiplicity.min == 0 %}, blank=True, null=True{% endif %}

@@ -39,8 +39,8 @@ class {{source.dataSourceClass.name[0].upper() + source.dataSourceClass.name[1:]
                        {%- set ns = namespace(end1=None, end2=None) %}
                             {%- set ends_list = association.ends | sort(attribute='name') | list %}
                             {%- if ends_list[0].type.name == ends_list[1].type.name %}
-                                {%- set ns.end1 = ends_list[1] %}
-                                {%- set ns.end2 = ends_list[0] %}
+                                {%- set ns.end1 = ends_list | select('only_reverse') | first %}
+                                {%- set ns.end2 = ends_list | reject('only_reverse') | first %}
                             {%- else %}
                             {%- for end in association.ends %}
                                {%- set ns.end1=end if end.type.name == class_obj.name else ns.end1 %}
@@ -185,8 +185,8 @@ class {{source.dataSourceClass.name[0].upper() + source.dataSourceClass.name[1:]
                       {%- set ns = namespace(end1=None, end2=None) %}
                         {%- set ends_list = association.ends | sort(attribute='name') | list %}
                         {%- if ends_list[0].type.name == ends_list[1].type.name %}
-                            {%- set ns.end1 = ends_list[1] %}
-                            {%- set ns.end2 = ends_list[0] %}
+                            {%- set ns.end1 = ends_list | select('only_reverse') | first %}
+                            {%- set ns.end2 = ends_list | reject('only_reverse') | first %}
                         {%- else %}
                         {%- for end in association.ends %}
                            {%- set ns.end1=end if end.type.name == class_obj.name else ns.end1 %}

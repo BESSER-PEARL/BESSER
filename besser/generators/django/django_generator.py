@@ -65,6 +65,17 @@ def _field_renames(model: DomainModel) -> dict[str, str]:
     return renames
 
 
+def _is_only_reverse(end: Property) -> bool:
+    """Whether ``end`` belongs to an association of a class with itself and gets no field: the class has both ends, so
+    the other one is the field and this one its ``related_name``. The field is the end with one object, else the end of
+    the whole, whose parts are deleted with it, else the one that demands more, else the first by name."""
+    ends = end.owner.ends
+    if any(other.type is not end.type for other in ends):
+        return False
+    return end is not min(ends, key=lambda other: (other.multiplicity.max > 1, not other.is_composite,
+                                                   -other.multiplicity.min, other.name))
+
+
 def _parent_links(cls: Class) -> list[tuple[str, Class]]:
     """The name of each link to a parent that the model of ``cls`` writes itself, and that parent.
 
@@ -177,6 +188,7 @@ class DjangoGenerator(GeneratorInterface):
         self.env.tests['is_primitive_data_type'] = self.is_primitive_data_type
         self.env.tests['is_enumeration'] = self.is_enumeration
         self.env.tests['has_field_default'] = _has_field_default
+        self.env.tests['only_reverse'] = _is_only_reverse
 
     def _linked_model(self) -> DomainModel:
         """The model with the foreign keys of its association classes and the field names of ``_field_renames``. The GUI
@@ -318,7 +330,7 @@ class DjangoGenerator(GeneratorInterface):
         """The association ends for which the model of ``cls`` has a foreign key or one-to-one field."""
         return [end for end in cls.association_ends()
                 if (fkeys.get(end.owner.name) == cls.name and end.multiplicity.max <= 1)
-                or one_to_one.get(end.owner.name) == cls.name]
+                or (one_to_one.get(end.owner.name) == cls.name and not _is_only_reverse(end))]
 
     @staticmethod
     def get_external_id_keys(model: DomainModel, fkeys: dict, one_to_one: dict) -> dict:

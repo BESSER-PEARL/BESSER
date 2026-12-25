@@ -86,7 +86,7 @@ def _crash_a_modify_run(tmp_path, monkeypatch) -> None:
 
 
 # What a run reads from its seed only before Phase 2, where a checkpoint is first saved.
-_READ_BEFORE_THE_CHECKPOINT = {"_seed_output_files", "_seed_recorded_issues"}
+_READ_BEFORE_THE_CHECKPOINT = {"_seed_output_files", "_seed_recorded_issues", "_seed_screen_output"}
 
 
 def _from_the_seed(orch) -> dict:

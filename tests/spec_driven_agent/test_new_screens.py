@@ -11,12 +11,17 @@ import json
 import pytest
 
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
-from besser.spec_driven_agent.pipeline.regeneration import generate_new_screens
+from besser.spec_driven_agent.pipeline.regeneration import (
+    follow_screens,
+    generate_new_screens,
+    generate_web_app_frontend,
+    screen_output,
+)
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
 from besser.spec_driven_agent.state.agent_trace import AttributionState
 from besser.utilities.web_modeling_editor.backend.services.converters import process_class_diagram, process_gui_diagram
 from tests.generators.react.conftest import class_diagram, gui_json
-from tests.spec_driven_agent.test_regenerate_web_app import BASE, CHANGED, GENERATOR, STAYS, _build
+from tests.spec_driven_agent.test_regenerate_web_app import BASE, CHANGED, GENERATOR, STAYS, _build, _files
 
 pytest.importorskip("pygit2")
 
@@ -209,3 +214,144 @@ def test_a_new_screen_is_still_generated_next_to_a_deleted_page(tmp_path):
     desk = "web_app/frontend/src/pages/Desk.tsx"
     assert orchestrator._screens.pages == [desk]
     assert (tmp_path / desk).is_file() and not (tmp_path / ROOM).exists()
+
+
+# A change to a screen that exists. Before, an edit run generated pages only for new screens: a
+# retitled table, another column or a changed text never reached the app, and nothing told the agent.
+GUEST = "web_app/frontend/src/pages/Guest.tsx"
+
+
+def _screens(titles: dict[str, str], classes=BASE, associations=()):
+    """The models with one table screen per class in ``titles``, titled so."""
+    class_json = class_diagram(classes, associations)
+    domain = process_class_diagram({"title": "Domain", "model": class_json})
+    pages = {name: [{"type": "table", "attributes": {"id": f"{name.lower()}-table", "chart-title": title,
+                                                     "data-source": f"cls-{name}"}}]
+             for name, title in titles.items()}
+    return domain, process_gui_diagram(gui_json(pages), class_json, domain)
+
+
+def _generated(titles, classes=BASE, associations=()):
+    files, error = generate_web_app_frontend(*_screens(titles, classes, associations), "Front Desk")
+    assert files is not None, error
+    return files
+
+
+@pytest.fixture
+def delivered_app(tmp_path):
+    """A web app of one screen as the generator wrote it, and what the run recorded of its screens."""
+    _build(tmp_path, BASE)
+    return tmp_path, screen_output(_generated({"Guest": "Guest"}))
+
+
+def test_an_untouched_page_follows_the_changed_screen(delivered_app):
+    app, recorded = delivered_app
+    generated = _generated({"Guest": "People staying"})
+    assert generated[GUEST] != (app / GUEST).read_bytes()  # the generator does write the title
+    before = _files(app)
+
+    followed, reason = follow_screens(str(app), generated, recorded, _delivered(app))
+
+    assert followed is not None, reason
+    assert GUEST in followed.replaced and not followed.left_to_agent()
+    assert (app / GUEST).read_bytes() == generated[GUEST]
+    # Only files whose generated text changed were written, and they hold that text.
+    after = _files(app)
+    assert {rel for rel in after if after[rel] != before.get(rel)} == set(followed.replaced)
+    assert all(after[rel] == generated[rel] for rel in followed.replaced)
+    assert "web_app/frontend/src/pages/Guest.tsx" in followed.note() and "(its screens) do not" not in followed.note()
+
+
+def test_the_same_screens_change_no_file(delivered_app):
+    app, recorded = delivered_app
+    (app / GUEST).write_text((app / GUEST).read_text(encoding="utf-8") + "// restyled by hand\n", encoding="utf-8")
+    before = _files(app)
+
+    followed, reason = follow_screens(str(app), _generated({"Guest": "Guest"}), recorded, _delivered(app))
+
+    assert followed is None and "same screens" in reason
+    assert _files(app) == before
+
+
+def test_an_edited_page_is_kept_and_the_change_is_named(delivered_app):
+    app, recorded = delivered_app
+    edited = (app / GUEST).read_text(encoding="utf-8") + "// restyled by hand\n"
+    (app / GUEST).write_text(edited, encoding="utf-8")
+
+    followed, reason = follow_screens(str(app), _generated({"Guest": "People staying"}), recorded, _delivered(app))
+
+    assert followed is not None, reason
+    assert (app / GUEST).read_text(encoding="utf-8") == edited
+    assert followed.replaced == [] and followed.left_to_agent() == [
+        {"path": GUEST, "reason": "edited_without_stored_output"}]
+    assert "People staying" in followed.note()
+
+
+def test_the_page_of_a_removed_screen_goes_with_its_route(tmp_path):
+    _build(tmp_path, CHANGED, STAYS)
+    recorded = screen_output(_generated({"Guest": "Guest", "Room": "Room"}, CHANGED, STAYS))
+
+    followed, reason = follow_screens(str(tmp_path), _generated({"Guest": "Guest"}, CHANGED, STAYS), recorded,
+                                      _delivered(tmp_path))
+
+    assert followed is not None, reason
+    assert ROOM in followed.removed and not (tmp_path / ROOM).exists()
+    assert "pages/Room" not in (tmp_path / APP).read_text(encoding="utf-8")
+
+
+def _edit_with_screens(workspace, titles, recorded):
+    domain, gui = _screens(titles)
+    orchestrator = LLMOrchestrator(llm_client=_Client(), domain_model=domain, gui_model=gui,
+                                   output_dir=str(workspace), enable_checkpointing=False, enable_tracing=False)
+    orchestrator.executor.app_name = "Front Desk"  # as the run that built the app named it
+    orchestrator._modify_mode = True
+    orchestrator._seed_generator_used = GENERATOR
+    orchestrator._seed_output_files = _delivered(workspace)
+    orchestrator._seed_screen_output = recorded
+    orchestrator._generate_new_screens()
+    return orchestrator
+
+
+def test_a_modify_run_brings_an_existing_screen_up_to_the_gui_model(delivered_app):
+    from besser.utilities.provenance import get_besser_version
+
+    app, recorded = delivered_app
+
+    orchestrator = _edit_with_screens(app, {"Guest": "People staying"},
+                                      {"besser_version": get_besser_version(), "files": recorded})
+
+    assert "People staying" in (app / GUEST).read_text(encoding="utf-8")
+    assert orchestrator._regenerated_files == [GUEST] and GUEST in orchestrator._regeneration_note()
+    # The next run compares with what this one generated.
+    orchestrator._save_recipe("show the people staying", 1.0)
+    saved = json.loads((app / ".besser_recipe.json").read_text(encoding="utf-8"))["screen_output"]
+    assert saved["files"] == screen_output(_generated({"Guest": "People staying"}))
+    again = _edit_run(app, BASE)
+    assert again._seed_screen_output == saved
+
+
+@pytest.mark.parametrize("recorded_by", [None, "0.0.1"])
+def test_screens_are_not_replaced_without_a_record_of_this_besser(delivered_app, recorded_by):
+    """An app delivered before the record, or by another BESSER: what differs could be the
+    generator's own template. Nothing is replaced, and this run's output is recorded."""
+    app, recorded = delivered_app
+    before = _files(app)
+
+    orchestrator = _edit_with_screens(app, {"Guest": "People staying"},
+                                      recorded_by and {"besser_version": recorded_by, "files": recorded})
+
+    assert _files(app) == before and orchestrator._regenerated_files == []
+    assert orchestrator._screen_output["files"] == screen_output(_generated({"Guest": "People staying"}))
+
+
+def test_a_new_web_app_records_its_screens_for_the_next_run(tmp_path):
+    domain, gui = _screens({"Guest": "Guest"})
+    orchestrator = LLMOrchestrator(llm_client=_Client(), domain_model=domain, gui_model=gui,
+                                   output_dir=str(tmp_path), enable_checkpointing=False, enable_tracing=False)
+
+    reply = json.loads(orchestrator.executor.execute(GENERATOR, {}))
+
+    assert not reply.get("error"), reply
+    files, error = generate_web_app_frontend(domain, gui, orchestrator.executor.app_name)
+    assert files is not None, error
+    assert orchestrator._screen_output["files"] == screen_output(files) and GUEST in files

@@ -168,20 +168,36 @@ def _extract_inline_description(block: str) -> tuple[str, str]:
     return '\n'.join(cleaned_lines), ' '.join(description_parts).strip()
 
 
+#: What OCL can define and B-UML does not take from it, with what to do instead.
+_UNSUPPORTED_KINDS = {
+    "def": "add a method to the class",
+    "init": "give the attribute a default value",
+    "derive": "mark the attribute as derived and compute it in a method",
+    "body": "add a method to the class",
+}
+
+
+def _is_word(token: str) -> bool:
+    return re.match(r"\w", token) is not None
+
+
 def _header_error(text: str) -> str:
     """What to write instead of ``text``, which has no header this module reads."""
-    if (kind := re.search(r"\b(def|init|derive|body)\b\s*\w*\s*:", text)):
-        instead = {
-            "init": "give the attribute a default value",
-            "derive": "mark the attribute as derived and compute it in a method",
-        }.get(kind.group(1), "add a method to the class")
-        return f"'{kind.group(1)}' is not supported: {instead}"
-    if (variable := re.match(r"\s*context\s+(\w+)\s*:\s*(\w+)", text)):
-        return (f"A context has no variable: write 'context {variable.group(2)} inv: ...' and use 'self' "
-                f"instead of '{variable.group(1)}'")
-    if (package := re.match(r"\s*context\s+(?:\w+\s*::\s*)+(\w+)\s+inv\b", text)):
-        return f"Write the class without its package: 'context {package.group(1)} inv: ...'"
-    if re.search(r"\binv\s*[\"']", text):
+    # Read by its words and signs: a pattern over the text with several optional spaces is slow on a long one.
+    tokens = [*re.findall(r"\w+|::|[^\w\s]", text), "", "", "", ""]
+    for index, token in enumerate(tokens[:-4]):
+        if token in _UNSUPPORTED_KINDS and ":" in tokens[index + 1:index + (3 if _is_word(tokens[index + 1]) else 2)]:
+            return f"'{token}' is not supported: {_UNSUPPORTED_KINDS[token]}"
+    if tokens[0] == "context" and _is_word(tokens[1]):
+        if tokens[2] == ":" and _is_word(tokens[3]):
+            return (f"A context has no variable: write 'context {tokens[3]} inv: ...' and use 'self' "
+                    f"instead of '{tokens[1]}'")
+        name = 1
+        while _is_word(tokens[name]) and tokens[name + 1] == "::":
+            name += 2
+        if name > 1 and _is_word(tokens[name]) and tokens[name + 1] == "inv":
+            return f"Write the class without its package: 'context {tokens[name]} inv: ...'"
+    if any(token == "inv" and after in ("'", '"') for token, after in zip(tokens, tokens[1:])):
         return "The name of a rule is one word, without quotes: 'context Book inv pages_positive: self.pages > 0'"
     return ("OCL text does not contain a recognisable 'context <Class> inv|pre|post' header; write for example "
             "'context Book inv pages_positive: self.pages > 0' or "

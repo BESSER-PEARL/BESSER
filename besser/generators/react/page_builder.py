@@ -1367,6 +1367,7 @@ class PageBuilderMixin:
                     "label": attributes.get("button-label") or node.get("label") or node.get("name"),
                     "action": crud.get("action"),
                     "tableId": crud.get("tableId"),
+                    "onOpenRecord": crud.get("onOpenRecord"),
                     "entity": crud.get("entity"),
                     "targetPath": crud.get("targetPath"),
                     "confirmMessage": crud.get("confirmMessage"),

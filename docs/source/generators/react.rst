@@ -240,8 +240,9 @@ bound to the button's ``entity_class`` on the same screen. A create button
 with no such table on its screen navigates to the first screen that has one
 (a record page is left out: it opens only for a record) and opens its dialog there. Update and delete report "Select a row in the
 table first" when nothing is selected; the confirmation prompt comes only once
-the action can run. A CRUD button with no bound table is
-rendered as a plain button.
+the action can run. A delete button with no bound table, on the page of one record of its
+class (or of a subclass), deletes that record after the question and goes back to the page before. Any other
+CRUD button with no bound table is rendered as a plain button, which the log names.
 
 A button of a web editor project that names a table which is not on its page (the table was deleted or
 replaced; for a create button: is on no page) is read as a button without an ``instance_source``, with a

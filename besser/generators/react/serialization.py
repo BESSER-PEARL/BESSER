@@ -1407,6 +1407,8 @@ class GuiSerializationMixin:
         The button's ``instance_source`` names it; otherwise it is the table
         bound to the button's entity on the same screen, else on another
         screen (create only: the app navigates there and opens its dialog).
+        A delete button without a table, on the page of one record of its
+        entity, acts on that record (``onOpenRecord``).
         """
         action = self._enum_value(getattr(button, "actionType", None))
         if action not in ("create", "update", "delete"):
@@ -1442,7 +1444,14 @@ class GuiSerializationMixin:
             if candidates:
                 table_screen, table = candidates[0]
                 table_id = table.component_id or table.name
+        confirm_message = (button.confirmation_message or "Are you sure?") \
+            if getattr(button, "confirmation_required", False) else None
         if not table_id:
+            # Without a table of the class, a delete on the page of one record works on that record
+            if action == "delete" and entity is not None \
+                    and self._is_kind_of(getattr(current, "record_class", None), entity):
+                return self._clean_dict({"action": action, "onOpenRecord": True, "entity": entity.name,
+                                         "confirmMessage": confirm_message})
             return None
         target_path = None
         if table_screen is not None and table_screen is not current:
@@ -1455,10 +1464,7 @@ class GuiSerializationMixin:
                 "tableId": table_id,
                 "entity": getattr(entity, "name", None),
                 "targetPath": target_path,
-                "confirmMessage": (
-                    (button.confirmation_message or "Are you sure?")
-                    if getattr(button, "confirmation_required", False) else None
-                ),
+                "confirmMessage": confirm_message,
             }
         )
 
@@ -1489,7 +1495,7 @@ class GuiSerializationMixin:
         for button in self._elements_of(self._current_screen, Button):
             crud = self._crud_button_target(button)
             if crud:
-                if crud["action"] != "create" and crud["tableId"] in (table.component_id, table.name):
+                if crud["action"] != "create" and crud.get("tableId") in (table.component_id, table.name):
                     return True
             elif button.method_btn and button.instance_source and button.instance_source in (table, table.component_id):
                 _, class_level = self._method_route(button.method_btn.owner.name, button.method_btn.name.split("(")[0])

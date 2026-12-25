@@ -131,6 +131,7 @@ def _clicks(app, run_ts, ts_function, confirm_message, calls):
         "function click(tableId: string, row: any, reply: boolean) {\n"
         f"  const action = 'delete', confirmMessage: string | undefined = {json.dumps(confirm_message)};\n"
         "  const targetPath: string | undefined = undefined, entity: string | undefined = undefined;\n"
+        "  const onOpenRecord = false, deleteOpenRecord = () => {};\n"
         "  log.length = 0; message = null; answer = reply; selectedRows = row ? { [tableId]: row } : {};\n"
         + handle_click
         + "\n  handleClick();\n  return { log: [...log], message };\n}\n"

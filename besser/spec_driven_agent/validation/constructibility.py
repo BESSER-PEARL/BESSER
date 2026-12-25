@@ -109,6 +109,11 @@ _RULE_CHECK_SECONDS = 20
 # keeps them under in the create schema of their class, where ``_build_payload`` reads them.
 _VALUES_ENV = "BESSER_PROBE_VALID_VALUES"
 _VALID_KEY = "x-besser-valid-values"
+# Set for the screen check, which shows the records on the app's screens. Nothing is updated or deleted then, and
+# a record whose required fields hold no text gets its optional ones, where the app
+# accepts that, so that there is a text to look for. The constructibility check itself sends the smallest request a client may send.
+_SCREEN_DATA_ENV = "BESSER_PROBE_SCREEN_DATA"
+_OPTIONAL_TEXT = ("optional text",)
 # Entities the MODEL marks abstract. A generated router is right to refuse to
 # instantiate one ("Person is abstract; create a Patron or Librarian
 # instead"), so POSTing to it manufactures a blocker no repair can clear.
@@ -270,12 +275,13 @@ def _run_probe(folder: str, env: dict, model_actions: dict | None = None,
                abstract_entities: list[str] | None = None, *,
                workspace: str | None = None, database: str | None = None,
                timeout: float = _PROBE_TIMEOUT_SECONDS, rules: list | None = None,
-               values: dict | None = None) -> dict:
+               values: dict | None = None, screen_data: bool = False) -> dict:
     """Execute the child, sandboxed with no network, on a scratch copy of
     ``folder`` (inside the run ``workspace``); never raises. ``database``, a
     SQLite file path, keeps what the probe created for the caller. ``rules``
     are the model's invariants to test (``invariant_rules.rule_cases``), ``values``
-    what satisfies them (``invariant_rules.valid_values``)."""
+    what satisfies them (``invariant_rules.valid_values``); ``screen_data``: see
+    ``_SCREEN_DATA_ENV``."""
     from besser.spec_driven_agent.execution.process import timeout_cause
     from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
     from besser.utilities.workspace_fs import copytree_plain
@@ -299,6 +305,8 @@ def _run_probe(folder: str, env: dict, model_actions: dict | None = None,
                 env[variable] = data_path
             except (OSError, TypeError, ValueError):
                 logger.debug("constructibility probe: %s not passed", file_name, exc_info=True)
+        if screen_data:
+            env[_SCREEN_DATA_ENV] = "1"
         if abstract_entities:
             env[_ABSTRACT_ENV] = ",".join(abstract_entities)
         try:
@@ -912,10 +920,20 @@ def _variants(schema: dict, schemas: dict):
            for f in schema.get("required", [])) > 1:
         yield ("dates",)
     for field in schema.get("required", []):
+    own_text = (f"p{ordinal}-", f"probe-{ordinal}-")
+    if variant == _OPTIONAL_TEXT and not any(str(value).startswith(own_text) for value in payload.values()):
+        for field in props:
+            resolved = _resolve(props[field], schemas)
+            if (field not in payload and resolved.get("type") == "string" and not {"enum", "format"} & set(resolved)
+                    and _relationship_for(field, relationships) is None):
+                payload[field] = valid.get(field) or _sample(field, resolved, 1, entity=entity, ordinal=ordinal,
+                                                             unique=field in unique_fields)
         resolved = _resolve(props.get(field, {}), schemas)
         for literal in resolved.get("enum", [])[1:]:
             yield ("enum", field, literal)
         if resolved.get("type") == "boolean":
+    if os.environ.get(_SCREEN_DATA_ENV):
+        yield _OPTIONAL_TEXT
             yield ("bool", field, False)
 
 
@@ -2295,6 +2313,9 @@ def _probe_cwd() -> dict:
                                 ids[entity] = None
                             created_variants[entity] = variant
                             break
+                        optional = sorted(set(payload) - set(schema.get("required", [])))
+                        if optional:
+                            attempt["optional"] = optional
                     verdict = next(
                         (v for v in _VERDICT_ORDER if any(a["outcome"] == v for a in attempts)),
                         "invalid",

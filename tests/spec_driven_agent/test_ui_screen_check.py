@@ -264,10 +264,50 @@ def test_a_created_record_whose_text_no_opened_screen_shows_is_reported(shop, mo
 
 
 def test_a_record_the_api_does_not_list_is_not_checked():
-    created = {"Order": {"path": "/order/", "texts": ["p1-order-title"]}}
+    created = {"Order": {"path": "/order/", "texts": ["p1-order-title"], "expected": ["p1-order-title"]}}
     screens = [{"route": "/", "found": [], "calls": []}]
     assert ui_probe._data_findings("[web]", created, {}, {"Order": {"status": 401, "listed": False}}, screens) == [
         "screen warning: [web] not checked: records on the screens: Order (GET /order/ answered 401)"]
+
+
+def test_a_record_whose_only_text_is_optional_is_looked_for_but_not_missed(tmp_path):
+    """Its row may be on a screen without its notes: not found means not checked, never a warning."""
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
+    from besser.generators.backend import BackendGenerator
+
+    pytest.importorskip("fastapi")
+    model = DomainModel(name="Clinic", types={
+        Class(name="Visit", attributes={Property(name="minutes", type=IntegerType),
+                                        Property(name="notes", type=StringType, is_optional=True)}),
+        Class(name="Site", attributes={Property(name="url", type=StringType)}),
+        Class(name="Doctor", attributes={Property(name="name", type=StringType),
+                                         Property(name="photo", type=StringType, is_optional=True)}),
+        Class(name="Weight", attributes={Property(name="grams", type=IntegerType)})})
+    BackendGenerator(model=model, output_dir=str(tmp_path / "backend")).generate()
+    created, skipped = ui_probe._seed(str(tmp_path / "backend"), str(tmp_path / "seed.db"), str(tmp_path), model, 60)
+
+    assert skipped == {"Weight": "it has no text field to look for"}
+    assert re.fullmatch(r"p\d-visit-notes", created["Visit"]["texts"][0]) and created["Visit"]["expected"] == []
+    assert re.fullmatch(r"https://example.com/probe/\d", created["Site"]["texts"][0]) and not created["Site"]["expected"]
+    # A required text is enough to look for: the optional one is left out, as a user may.
+    assert created["Doctor"]["texts"] == created["Doctor"]["expected"] and len(created["Doctor"]["texts"]) == 1
+
+    listed = {name: {"status": 200, "listed": True} for name in created}
+    shown = [{"route": "/", "calls": [], "found": [created["Visit"]["texts"][0], created["Doctor"]["texts"][0]]}]
+    assert ui_probe._data_findings("[web]", created, {}, listed, shown) == [
+        "screen warning: [web] not checked: records on the screens: "
+        "Site (its only text is optional or a link, and no opened screen shows it)"]
+    missing, unchecked = ui_probe._data_findings("[web]", created, {}, listed, [{"route": "/", "found": []}])
+    assert "created a Doctor" in missing and "Site (" in unchecked and "Visit (" in unchecked
+
+
+def test_an_image_at_a_sample_text_is_no_broken_image():
+    def parts(path):
+        return ui_probe._screen_findings({"rendered": True, "idle": True, "requests": [
+            {"type": "Image", "method": "GET", "url": f"http://127.0.0.1:1/{path}", "status": 404}]}, True)[0]
+
+    assert parts("p3-doctor-photo") == []
+    assert parts("logo.png") == ["GET /logo.png answered 404"]
 
 
 def test_a_record_the_check_could_not_create_blames_the_sample_not_the_app():

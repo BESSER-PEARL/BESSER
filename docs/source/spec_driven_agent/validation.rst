@@ -603,8 +603,8 @@ backend's log for that screen shows a connection or name-resolution error, a
 screen the check could not finish, a backend that did not start for the check,
 the time limit stopping it, and records it could not check (its sample was
 refused or needs a record it could not create first, the record has no text
-field, its list route needs a parent record, or the API lists it only to a
-signed-in user).
+field, its only text is optional or a link and no opened screen shows it, its list
+route needs a parent record, or the API lists it only to a signed-in user).
 
 A screen that threw and showed nothing, for a reason of the app's own, is also
 written to the trace, under the ``screen_blocker_candidates`` key of the

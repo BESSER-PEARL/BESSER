@@ -322,7 +322,7 @@ def _automatic_jsx_runtime(project_dir: str, manifest: dict) -> bool:
     """True when JSX compiles without React in lexical scope."""
     declared = _declared_packages(manifest)
     if declared & {"react-scripts", "next", "@babel/preset-react", "@rsbuild/plugin-react",
-                   "expo", "@astrojs/react"}:
+                   "expo", "@astrojs/react", "@astrojs/preact", "@astrojs/solid-js", "@solidjs/start"}:
         return True
     for name in ("tsconfig.json", "jsconfig.json"):
         text = _read(os.path.join(project_dir, name))

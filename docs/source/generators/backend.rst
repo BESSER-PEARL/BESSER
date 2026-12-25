@@ -252,6 +252,51 @@ When you run the code generated, a SqlLite database and the OpenAPI specificatio
 We have an example demonstrating how this generator works, which you can find here: :doc:`../examples/backend_example`.
 This example showcases the usage of the Backend Generator with our :doc:`../examples/library_example` Example, illustrating its application in generating a fully functional backend from a B-UML model.
 
+.. _backend-accounts:
+
+Accounts: people sign in
+------------------------
+Without this option, the generated API answers anyone who reaches its address. With ``accounts=True`` (off by
+default) only a signed-in account may call it:
+
+.. code-block:: python
+
+    BackendGenerator(model=library_model, output_dir="backend", accounts=True).generate()
+
+The generator then also writes ``accounts.py``, the same file for every model, and ``main_api.py`` requires a
+signed-in account on every route:
+
+- **One mechanism.** ``main_api.py`` calls ``accounts.install(app)``, which puts one layer in front of the whole
+  app: a request without a session is refused before any route sees it. The routes of every class, ``/statistics``
+  and what you add in ``extensions.py`` (routes, mounted apps, static files, WebSockets) are closed. Only the
+  requests listed in ``accounts.PUBLIC_ROUTES`` are let through without a session: ``GET /``, ``GET /health``,
+  ``GET /auth/status``, ``POST /auth/sign-up``, ``POST /auth/sign-in`` and FastAPI's docs. To open a path of your
+  own, add it: ``accounts.PUBLIC_ROUTES.add(("GET", "/catalog/"))``. In your own route,
+  ``Depends(accounts.signed_in)`` is the account that calls it and ``Depends(accounts.administrator)`` refuses a
+  member. The OpenAPI document declares the bearer scheme on every closed route.
+- **The first account is the administrator.** ``POST /auth/sign-up`` with ``{"username", "password"}`` works while no
+  account exists, then closes. The administrator adds the others (``GET``, ``POST /auth/accounts``,
+  ``PUT``, ``DELETE /auth/accounts/{id}``) as ``member`` or ``administrator``. A member uses every route of the model;
+  only an administrator manages accounts, and the last administrator can be neither removed nor made a member.
+- **Sessions.** ``POST /auth/sign-in`` answers an ``access_token``, sent as ``Authorization: Bearer <token>``. It is a
+  random value of which the database keeps only the SHA-256, so the app holds no secret key. It ends after 12 hours,
+  at ``POST /auth/sign-out``, and when the account's password changes (``POST /auth/password``) or the account is
+  removed. A header was chosen over a cookie because the generated React app and the API run on different origins:
+  CORS stays as it is, and a browser never sends the header by itself.
+- **Passwords** are stored as argon2 hashes (`argon2-cffi <https://argon2-cffi.readthedocs.io>`_) and have 8 to 128
+  characters. An unknown user name and a wrong password get the same answer. Sign-in attempts are limited to 5 per
+  user name (a right password starts the count again) and 60 per address in 15 minutes, then the answer is 429
+  (`limits <https://limits.readthedocs.io>`_, counted in the memory of the process). Two hashes are computed at a
+  time.
+- **The model is untouched.** The accounts are in the tables ``besser_account`` and ``besser_session``, beside those
+  of the model. No class of the model is an account: a class called ``User``, ``Account`` or ``Session`` is a class
+  like any other.
+- With ``tests=True``, the ``client`` fixture is signed in as the first account, a second fixture ``anonymous`` has
+  no session, and ``tests/test_accounts.py`` checks who is let in.
+
+The generated ``README.md`` tells how the first account is made and what to check before the API is put online. There
+are two roles and no rights per class or per record yet; ``besser migrate`` does not look at the two tables.
+
 Extending the Generated Backend
 -------------------------------
 Regenerating rewrites every generated file; one written by ``regenerate()`` starts with a line that says it

@@ -85,6 +85,11 @@ DEFAULT_API_DESCRIPTION = (
     "Auto-generated REST API with full CRUD operations, relationship management, and advanced features"
 )
 DEFAULT_API_VERSION = "1.0.0"
+#: Written with the option ``accounts``: sign-in, sessions and the two roles.
+ACCOUNTS_FILE = "accounts.py"
+#: Its tables, beside those of the model, and what it needs installed.
+ACCOUNTS_TABLES = ("besser_account", "besser_session")
+ACCOUNTS_REQUIREMENTS = ("argon2-cffi>=23.1.0", "limits>=3.13")
 
 # Endpoint-name suffixes/prefixes that identify a function as belonging to a
 # given class's router. Used by ``cross_router_calls`` to detect when a
@@ -329,9 +334,11 @@ def generate_modular_api(
     api_description: Optional[str] = None,
     api_version: Optional[str] = None,
     uniform_responses: bool = False,
+    accounts: bool = False,
 ) -> None:
     """Render ``main_api.py``, ``database.py``, ``bal_stdlib.py`` and one
-    ``routers/<class>.py`` per class into ``output_dir``.
+    ``routers/<class>.py`` per class into ``output_dir``; with ``accounts``, also ``accounts.py``
+    (sign-in, sessions and the two roles), which ``main_api.py`` then requires on every route.
 
     With ``uniform_responses``, ``POST /x/``, ``PUT /x/{x_id}/`` and the items of
     ``GET /x/paginated/?detailed=true`` answer what ``GET /x/{x_id}/`` answers for
@@ -445,6 +452,10 @@ def generate_modular_api(
     ]
     write("database.py", database_template.render(name=model.name, invariants=invariants))
 
+    if accounts:
+        # The same file for every model: it has its own tables and reads no class.
+        write(ACCOUNTS_FILE, _make_env().get_template("accounts.py.j2").render())
+
     # bal_stdlib.py: BESSER Action Language standard-library helpers, shared
     # by any router whose class methods use them.
     bal_stdlib_template = env.get_template("bal_stdlib.py.j2")
@@ -514,6 +525,7 @@ def generate_modular_api(
                                                  *(end.name for association in given_model.associations
                                                    for end in association.ends)) if is_password_name(name)}),
         model_names={**{mapped: name for name, mapped in orm_names.items()}, **renamed},
+        accounts=accounts,
     )
     write("main_api.py", names.resolve(main_api_code))
 

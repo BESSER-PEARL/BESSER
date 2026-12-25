@@ -125,6 +125,15 @@ _API_TESTS = {
     "description": "Also generate the backend's tests/: a pytest 'client' fixture and a CRUD test of each class",
     "default": False,
 }
+# Off by default: the generated app then answers anyone who reaches it, as before.
+_ACCOUNTS = {
+    "type": "boolean",
+    "description": (
+        "People sign in: every route needs a signed-in account (the first one made is the administrator, who adds "
+        "the others), and a web app shows sign-in, the account menu and the accounts"
+    ),
+    "default": False,
+}
 _DBMS = ["sqlite", "postgresql", "mysql", "mssql", "mariadb", "oracle"]
 
 
@@ -256,7 +265,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
     GeneratorSpec(
         id="backend",
         class_path="besser.generators.backend:BackendGenerator",
-        extra_options={"uniform_responses": _UNIFORM_RESPONSES, "tests": _API_TESTS},
+        extra_options={"uniform_responses": _UNIFORM_RESPONSES, "tests": _API_TESTS, "accounts": _ACCOUNTS},
         category="web_framework",
         output_type="zip",
         file_extension=".zip",

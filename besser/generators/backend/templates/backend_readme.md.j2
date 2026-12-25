@@ -24,6 +24,37 @@ py -m venv .venv
 There, also write `.venv\Scripts\python` for `python` in the commands below.
 
 The API runs on {{ url }}. Open {{ url }}/docs to see and try every route.
+{% if accounts %}
+
+## Accounts
+
+Every route needs a signed-in account. The first account is the administrator. Make it now, before anyone else can
+reach the address, with a user name and a password of your own (8 characters or more):
+
+```bash
+curl -X POST {{ url }}/auth/sign-up -H "Content-Type: application/json" -d "{\"username\": \"<name>\", \"password\": \"<password>\"}"
+```
+
+The answer holds an `access_token`. Send it with each request as `-H "Authorization: Bearer <token>"`; in the docs,
+click **Authorize** and paste it. It ends after 12 hours or at `POST /auth/sign-out`; `POST /auth/sign-in` gives a
+new one. Sign-up closes with the first account: the administrator adds the other accounts (`POST /auth/accounts`), as
+`member` or `administrator`. A member uses every other route; only an administrator manages accounts.
+`POST /auth/password` changes your own password.
+
+Before you put it online:
+
+- Make the first account first. Until it exists, whoever reaches the address can make it.
+- Serve it over HTTPS only: passwords and tokens travel in the requests.
+- Sign-in attempts are limited: 5 per user name (a right password starts the count again) and 60 per address in 15
+  minutes, counted per process. Behind a reverse proxy, set the environment variable `FORWARDED_ALLOW_IPS` to the
+  proxy's address, or every visitor counts as the proxy and 60 attempts lock everybody out.
+- The docs at `/docs` and `/openapi.json` stay open. To close them, set `docs_url`, `redoc_url` and `openapi_url`
+  to `None` in `main_api.py`.
+- What you add in `extensions.py` is closed too: routes, mounted apps, static files. To open a path, add it to
+  `accounts.PUBLIC_ROUTES`. A route with a parameter that you add in `before_routers` also answers the open paths
+  it matches (`/{name}` answers `/health`).
+- Passwords are stored as argon2 hashes in the table `besser_account` of the database: keep the database private.
+{% endif %}
 {% if record %}
 
 ## Create a record
@@ -31,22 +62,24 @@ The API runs on {{ url }}. Open {{ url }}/docs to see and try every route.
 Leave the API running and open a second terminal:
 
 ```bash
-curl -X POST {{ url }}{{ record.path }} -H "Content-Type: application/json" -d "{{ record.body | replace('"', '\\"') }}"
+curl -X POST {{ url }}{{ record.path }} -H "Content-Type: application/json"{% if accounts %} -H "Authorization: Bearer <token>"{% endif %} -d "{{ record.body | replace('"', '\\"') }}"
 {% if record.can_be_read %}
-curl {{ url }}{{ record.path }}
+curl {{ url }}{{ record.path }}{% if accounts %} -H "Authorization: Bearer <token>"{% endif %}
+
 {% endif %}
 ```
 
 These lines also work in a Windows command prompt. In PowerShell:
 
 ```powershell
-Invoke-RestMethod -Method Post -Uri {{ url }}{{ record.path }} -ContentType "application/json" -Body '{{ record.body }}'
+Invoke-RestMethod -Method Post -Uri {{ url }}{{ record.path }} -ContentType "application/json"{% if accounts %} -Headers @{Authorization = "Bearer <token>"}{% endif %} -Body '{{ record.body }}'
 {% if record.can_be_read %}
-Invoke-RestMethod -Uri {{ url }}{{ record.path }}
+Invoke-RestMethod -Uri {{ url }}{{ record.path }}{% if accounts %} -Headers @{Authorization = "Bearer <token>"}{% endif %}
+
 {% endif %}
 ```
 
-Or in the browser: open `POST {{ record.route }}` in the docs, click **Try it out**, paste this and click **Execute**:
+Or in the browser: open `POST {{ record.route }}` in the docs, {% if accounts %}click **Authorize** first, then {% endif %}click **Try it out**, paste this and click **Execute**:
 
 ```json
 {{ record.json }}

@@ -1854,23 +1854,32 @@ def build_inventory(output_dir: str, domain_model, generator_name: str | None) -
 _OCL_VALIDATOR_RE = re.compile(r'^[ \t]+"""OCL Constraint: (\w+)"""[ \t]*$', re.MULTILINE)
 
 
+def enforced_invariants(output_dir: str, paths) -> dict[str, list[str]]:
+    """{schema file: names} of the model's invariants that a generated request schema validates:
+    the validators the schema template wrote in each ``pydantic_classes.py`` of ``paths``."""
+    found: dict[str, list[str]] = {}
+    for rel in paths:
+        if rel.rsplit("/", 1)[-1] != "pydantic_classes.py":
+            continue
+        try:
+            with open(os.path.join(output_dir, rel), encoding="utf-8") as handle:
+                names = sorted(set(_OCL_VALIDATOR_RE.findall(handle.read())))
+        except (OSError, UnicodeError):
+            continue
+        if names:
+            found[rel] = names
+    return found
+
+
 def _provided_by_generated_code(paths: list[str], output_dir: str) -> list[str]:
     """What the generated code already does that a planner or an agent otherwise sets out to add
     or to check, read from the generated files themselves. Empty when none of it is there."""
-    provided = []
-    for rel in paths:
-        if rel.rsplit("/", 1)[-1] == "pydantic_classes.py":
-            try:
-                with open(os.path.join(output_dir, rel), encoding="utf-8") as handle:
-                    names = sorted(set(_OCL_VALIDATOR_RE.findall(handle.read())))
-            except (OSError, UnicodeError):
-                names = []
-            if names:
-                provided.append(f"  - The model's invariants are enforced by the generated request schemas ({rel}), "
-                                f"on every route that reads them: {', '.join(names)}.")
-        elif rel.endswith("src/components/runtime/errorText.ts"):
-            provided.append("  - A request the backend refuses (a 4xx answer with a `detail`) is shown to the user "
-                            f"as that message by the generated forms, tables and method buttons ({rel}).")
+    provided = [f"  - The model's invariants are enforced by the generated request schemas ({rel}), "
+                f"on every route that reads them: {', '.join(names)}."
+                for rel, names in enforced_invariants(output_dir, paths).items()]
+    provided += ["  - A request the backend refuses (a 4xx answer with a `detail`) is shown to the user "
+                 f"as that message by the generated forms, tables and method buttons ({rel})."
+                 for rel in paths if rel.endswith("src/components/runtime/errorText.ts")]
     if not provided:
         return []
     return ["Already provided by the generated code (a task that adds, shows or re-checks one of these "

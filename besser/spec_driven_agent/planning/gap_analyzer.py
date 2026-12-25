@@ -150,6 +150,7 @@ def analyze_gaps_via_llm(
     modify_mode: bool = False,
     workspace_files: list[str] | None = None,
     action_endpoints: list[ActionEndpoint] | None = None,
+    enforced_invariants: dict[str, list[str]] | None = None,
     target: Target | None = None,
     assistant_notes: str = "",
     can_call: Callable[[], bool] | None = None,
@@ -293,6 +294,7 @@ def analyze_gaps_via_llm(
     cleaned = _drop_present_enumerations(cleaned, domain_model)
     cleaned = _drop_present_attributes(cleaned, domain_model)
     cleaned = _note_present_regex_validations(cleaned, domain_model)
+    cleaned = _note_enforced_invariants(cleaned, enforced_invariants or {}, domain_model)
     cleaned = _resolve_task_paths(cleaned, workspace_files or [])
     cleaned = _note_dependent_rule_placement(cleaned, domain_model)
     cleaned = _note_model_only_tasks(cleaned, workspace_files or [])
@@ -773,6 +775,51 @@ def _note_present_regex_validations(tasks: list, domain_model) -> list:
             "Gap sanitizer annotated already-validated attribute task (%s.%s): %r",
             cls_name, attr_name, task[:100],
         )
+    return noted
+
+
+_ENFORCED_INVARIANT_NOTE = "the generated request schemas already enforce the model invariant"
+
+
+def _note_enforced_invariants(tasks: list, enforced: dict, domain_model) -> list:
+    """Annotate (never drop) a task that names an invariant of the model for which the generated
+    request schemas hold a validator (``enforced``: {schema file: names}, read from the generated
+    files by ``prompt_builder.enforced_invariants``).
+
+    Real plans of 25 December 2026 (bench case 2): "Enforce model constraint endAfterStart ... in
+    pydantic_classes.py BookingCreate and in the update path; add it only if missing" and the same
+    for positiveRate, in two of four runs, while ``validate_endAfterStart`` was in the generated
+    schema that create, bulk create and update all read. The match is the invariant's own name, a
+    word of the model, never the task's wording. A task may hold other work, so it is kept; a name
+    the generator rejected is not in ``enforced``, and a task that names one is left alone, as in
+    the other families. A task the regular-expression family annotated is not annotated twice.
+    """
+    names = {name: rel for rel, listed in enforced.items() for name in listed}
+    if not names:
+        return tasks
+    try:
+        rejected = _rejected_constraint_names(domain_model) if domain_model is not None else set()
+    except Exception:
+        rejected = set()
+    noted: list = []
+    for task in tasks:
+        if (not isinstance(task, str) or _mentions_rejected_constraint(task, rejected)
+                or "already carries the OCL invariant" in task or _ENFORCED_INVARIANT_NOTE in task):
+            noted.append(task)
+            continue
+        hits = [name for name in sorted(names) if re.search(rf"\b{re.escape(name)}\b", task)]
+        if not hits:
+            noted.append(task)
+            continue
+        listed = ", ".join(f"'{name}'" for name in hits)
+        files = ", ".join(sorted({names[name] for name in hits}))
+        noted.append(
+            f"{task.rstrip()} (NOTE: {_ENFORCED_INVARIANT_NOTE}{'s' if len(hits) > 1 else ''} {listed} "
+            f"with a validator in {files}, on every route that reads them; add nothing for it there, "
+            "and drop this task as already done if nothing else remains.)"
+        )
+        logger.info("Gap sanitizer annotated a task for an invariant the schemas enforce (%s): %r",
+                    listed, task[:100])
     return noted
 
 

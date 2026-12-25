@@ -79,7 +79,7 @@ CREATE_TOOL_PROPERTIES = {
     "architecture": {
         "type": "string",
         "enum": ["none", *ARCHITECTURE_PATTERNS],
-        "description": "The architecture pattern the user asks for by name (or the closest one), else none.",
+        "description": "The architecture pattern the user asks for by name, else none. REST and client-server are none.",
     },
 }
 

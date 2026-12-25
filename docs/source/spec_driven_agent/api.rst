@@ -643,8 +643,8 @@ SSE event types
        resumed run keeps ``INVALID_KEY`` and its workspace). A run the server process stopped ends with
        ``INTERNAL``, ``resumeAvailable`` and ``cause``: ``"shutdown"`` when a
        SIGTERM ended it (new starts then answer ``503`` with ``Retry-After``),
-       ``"worker_lost"`` when the next start found it without a terminal
-       frame (see :doc:`runs`); the ``CANCELLED`` event of a run
+       ``"worker_lost"`` when the next start, or the next read after a store
+       failure, found it without a terminal frame (see :doc:`runs`); the ``CANCELLED`` event of a run
        stopped because no subscriber came back adds ``reason: "abandoned"``
        and ``resumeAvailable``.
 

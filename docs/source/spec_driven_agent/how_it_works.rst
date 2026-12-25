@@ -197,7 +197,13 @@ The three phases
    TypeScript file's exported functions, constants, classes, interfaces, types
    and enumerations (up to ten, interfaces and types last), and the fields of
    its ``...Props`` and ``...Options`` interfaces, so a generated component is
-   configured rather than read whole.
+   configured rather than read whole. It opens with what the generated code
+   already does, read from the generated files, so that neither the planner
+   nor the agent sets out to add or to check it: the model's invariants that
+   the generated request schemas enforce (one validator each in
+   ``pydantic_classes.py``), and that the generated forms, tables and method
+   buttons show the message of a request the backend refuses
+   (``errorText.ts``). A scaffold with neither says nothing.
    The relationship
    mutation coverage block is left out only when the requirements ledger is
    known to be empty and the model has no constraint. The shell is

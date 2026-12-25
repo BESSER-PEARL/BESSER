@@ -618,6 +618,10 @@ _EXTRACT_SYSTEM_PROMPT = (
     "user did not state."
 )
 
+# Whether an empty list is the answer. Without it an empty reply is asked once more, since the same
+# request gave requirements on another run.
+STATES_NOTHING_FIELD = "names_only_the_app"
+
 _SUBMIT_REQUIREMENTS_TOOL = {
     "name": "submit_requirements",
     "description": "Submit the atomic requirements extracted from the request.",
@@ -643,8 +647,14 @@ _SUBMIT_REQUIREMENTS_TOOL = {
                     "required": ["text", SUBJECT_FIELD, MET_BY_FIELD],
                 },
             },
+            STATES_NOTHING_FIELD: {
+                "type": "boolean",
+                "description": "true only when the request does no more than name the app or its subject "
+                               "('I want a todo app') and the list is therefore empty. false when it states "
+                               "any behaviour, rule, screen or test, or limits what the app has or does.",
+            },
         },
-        "required": ["requirements"],
+        "required": ["requirements", STATES_NOTHING_FIELD],
     },
 }
 _EXTRACTED_KINDS = frozenset(
@@ -939,6 +949,13 @@ def _tool_input(response: dict, tool_name: str) -> dict | None:
 # ``requirements_source`` of a run whose request extracted to no requirement twice: not
 # evidence that the request stated none (the same request gives requirements on other runs).
 EXTRACTION_RETURNED_NOTHING = "extraction returned nothing"
+# ``requirements_source`` of a run whose request only names the app ("an app for my library"), which
+# the extraction said itself (``STATES_NOTHING_FIELD``): the empty list is its answer, not a failure.
+REQUEST_STATES_NOTHING = "the request states none"
+
+
+class NoRequirementStated(list):
+    """The empty ledger of a request that states no requirement, as the extraction confirmed."""
 
 
 def _is_placeholder(text: str) -> bool:
@@ -965,7 +982,8 @@ def extract_requirements(instructions: str, llm_client, *, can_call: Callable[[]
     """``[{"id": 1, "text": ..., "kind": ...}, ...]`` from the user's request,
     or None when no real provider is available or the call failed.
     ``can_call`` as in :func:`_call_with_tool`; ``element_names`` as in :func:`instruction_refused`.
-    A reply with an item that has no content is None unless ``last_attempt``: it left items out."""
+    A reply with an item that has no content is None unless ``last_attempt``: it left items out.
+    An empty list the reply confirms is a :class:`NoRequirementStated`."""
     validate_specification(instructions)
     if not _is_real_provider(llm_client):
         return None
@@ -986,6 +1004,9 @@ def extract_requirements(instructions: str, llm_client, *, can_call: Callable[[]
         return None
     if _ask_again_for_placeholders(extracted, last_attempt, can_call):
         return None
+    # Some providers send a forced tool's boolean as a string.
+    if not extracted and str(payload.get(STATES_NOTHING_FIELD)).lower() == "true":
+        return NoRequirementStated()
     return _requirement_items(extracted, element_names)
 
 

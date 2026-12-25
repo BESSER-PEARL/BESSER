@@ -1,0 +1,318 @@
+{
+ "note": "Three recorded runs of one request, December 2026: the extraction's two answers, and the calls the agent's workflow made.",
+ "instructions": "## The user's original request, verbatim\n\nThis is the authority. Where the summary above is shorter or differs, this text wins.\n\nan app for my library",
+ "runs": [
+  {
+   "answers": [
+    {
+     "requirements": []
+    },
+    {
+     "requirements": []
+    }
+   ],
+   "responses": [
+    {
+     "method": "POST",
+     "path": "/author/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "POST",
+     "path": "/book/",
+     "status": 400,
+     "failures": []
+    },
+    {
+     "method": "POST",
+     "path": "/book/",
+     "status": 404,
+     "failures": []
+    },
+    {
+     "method": "POST",
+     "path": "/book/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "POST",
+     "path": "/member/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "POST",
+     "path": "/loan/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "PUT",
+     "path": "/loan/1/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "GET",
+     "path": "/loan/1/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "PUT",
+     "path": "/book/1/",
+     "status": 400,
+     "failures": []
+    },
+    {
+     "method": "PUT",
+     "path": "/book/1/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "GET",
+     "path": "/book/1/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "DELETE",
+     "path": "/book/1/",
+     "status": 409,
+     "failures": []
+    },
+    {
+     "method": "DELETE",
+     "path": "/loan/1/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "DELETE",
+     "path": "/book/1/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "GET",
+     "path": "/book/count/",
+     "status": 200,
+     "failures": []
+    }
+   ]
+  },
+  {
+   "answers": [
+    {
+     "requirements": []
+    },
+    {
+     "requirements": []
+    }
+   ],
+   "responses": [
+    {
+     "method": "POST",
+     "path": "/author/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "POST",
+     "path": "/book/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "POST",
+     "path": "/book/",
+     "status": 422,
+     "failures": []
+    },
+    {
+     "method": "POST",
+     "path": "/book/",
+     "status": 422,
+     "failures": []
+    },
+    {
+     "method": "POST",
+     "path": "/member/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "POST",
+     "path": "/loan/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "POST",
+     "path": "/loan/",
+     "status": 422,
+     "failures": []
+    },
+    {
+     "method": "POST",
+     "path": "/loan/",
+     "status": 422,
+     "failures": []
+    },
+    {
+     "method": "POST",
+     "path": "/loan/",
+     "status": 422,
+     "failures": []
+    },
+    {
+     "method": "PUT",
+     "path": "/loan/1/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "GET",
+     "path": "/loan/1/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "PUT",
+     "path": "/book/1/",
+     "status": 422,
+     "failures": []
+    },
+    {
+     "method": "GET",
+     "path": "/book/1/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "DELETE",
+     "path": "/book/1/authors/1/",
+     "status": 409,
+     "failures": []
+    },
+    {
+     "method": "GET",
+     "path": "/book/1/",
+     "status": 200,
+     "failures": []
+    }
+   ]
+  },
+  {
+   "answers": [
+    {
+     "requirements": []
+    },
+    {
+     "requirements": []
+    }
+   ],
+   "responses": [
+    {
+     "method": "POST",
+     "path": "/author/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "POST",
+     "path": "/book/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "POST",
+     "path": "/book/",
+     "status": 400,
+     "failures": []
+    },
+    {
+     "method": "POST",
+     "path": "/book/",
+     "status": 422,
+     "failures": []
+    },
+    {
+     "method": "POST",
+     "path": "/member/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "POST",
+     "path": "/loan/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "PUT",
+     "path": "/loan/1/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "GET",
+     "path": "/loan/1/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "PUT",
+     "path": "/book/1/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "PUT",
+     "path": "/book/1/",
+     "status": 400,
+     "failures": []
+    },
+    {
+     "method": "DELETE",
+     "path": "/author/1/",
+     "status": 409,
+     "failures": []
+    },
+    {
+     "method": "DELETE",
+     "path": "/book/1/",
+     "status": 409,
+     "failures": []
+    },
+    {
+     "method": "DELETE",
+     "path": "/loan/1/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "DELETE",
+     "path": "/book/1/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "DELETE",
+     "path": "/author/1/",
+     "status": 200,
+     "failures": []
+    },
+    {
+     "method": "DELETE",
+     "path": "/member/1/",
+     "status": 200,
+     "failures": []
+    }
+   ]
+  }
+ ]
+}

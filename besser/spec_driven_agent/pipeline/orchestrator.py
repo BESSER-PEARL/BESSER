@@ -682,7 +682,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # The assistant's verdict that the request's newest message states nothing new.
         self._followup_states_nothing_new = followup_states_nothing_new
         # Where the ledger came from, for the recipe: "editor", "extracted",
-        # EXTRACTION_RETURNED_NOTHING or None.
+        # EXTRACTION_RETURNED_NOTHING, REQUEST_STATES_NOTHING or None.
         self._requirements_source: str | None = None
         self._requirement_verdicts: list[dict] = []
         self._requirement_verdicts_scope = ""  # the requirements and request they answered
@@ -5904,8 +5904,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         if follow_up is not None:
             self._continue_previous_ledger(previous, follow_up)
         # A request that says something and extracted to nothing, or a reply with no usable
-        # list, is asked once more now: Phase 2 plans against the ledger.
-        found_nothing = (self._requirements == [] and follow_up is None
+        # list, is asked once more now: Phase 2 plans against the ledger. An empty list the
+        # extraction confirmed (the request only names the app) is the answer.
+        names_only_the_app = isinstance(self._requirements, _requirements_ledger.NoRequirementStated)
+        found_nothing = (self._requirements == [] and follow_up is None and not names_only_the_app
                          and bool(_requirements_ledger.original_request(instructions).strip()))
         if ((found_nothing or self._requirements is None) and self._requirement_extraction_attempts < 2
                 and self._verification_call_allowed()):
@@ -5917,6 +5919,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             if found_nothing:
                 logger.warning("Requirements ledger: the extraction found no requirement in the request twice")
             self._requirements_source = (_requirements_ledger.EXTRACTION_RETURNED_NOTHING if found_nothing
+                                         else _requirements_ledger.REQUEST_STATES_NOTHING if names_only_the_app
                                          else "extracted")
             after = self._safe_usage_counters()
             # The extraction's own tokens, so the run trace can give the
@@ -7550,6 +7553,19 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         return None if not stated and self._requirements_source == _requirements_ledger.EXTRACTION_RETURNED_NOTHING \
             else stated
 
+    def _class_operations(self) -> dict | None:
+        """Create, list, change and delete per class (``model_operations.class_operations``) of a run
+        whose request gave no requirement; a request with its own is held to those alone."""
+        if self._requirements_source not in (_requirements_ledger.REQUEST_STATES_NOTHING,
+                                             _requirements_ledger.EXTRACTION_RETURNED_NOTHING):
+            return None
+        try:
+            from besser.spec_driven_agent.validation.model_operations import class_operations
+            return class_operations(self.output_dir, self.domain_model, *self._runtime_evidence())
+        except Exception:
+            logger.warning("Could not read what the app does with each class", exc_info=True)
+            return None
+
     # Paths of runtime files the recipe names; it travels in the done event.
     _MAX_RECIPE_RUNTIME_FILES = 50
 
@@ -7862,6 +7878,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # (verdicts carry its trace id as "ref"), "extracted" when the run
             # extracted it, None when no ledger was built.
             "requirements_source": self._requirements_source,
+            # What the class diagram asks for and the delivered app does, when the request itself
+            # gave no requirement to check; None otherwise.
+            "class_operations": self._class_operations(),
             "api_scenarios": api_scenario_snapshot(self._api_scenarios.values(), include_reports=True),
             "api_scenarios_retired": list(self._retired_api_scenarios),
             "model_conversion_issues": getattr(self.domain_model, "conversion_issues", []) or [],

@@ -1711,7 +1711,16 @@ Each verdict keeps the requirement's trace id as ``ref``, and the recipe's
 ``requirements_source`` says where the ledger came from (``editor`` or
 ``extracted``, or ``extraction returned nothing`` when a request that says
 something came back with no requirement twice: the extraction is asked once more
-after an empty answer). A reply with no usable requirement list is asked once more
+after an empty answer). A request that only names the app ("an app for my library")
+states none: the extraction says so itself (``names_only_the_app``), its first answer
+is final and the source is ``the request states none``. In both cases the recipe's
+``class_operations`` says, for each class that is not abstract, whether create, list,
+change and delete ``ran`` against the delivered app (the startup check, a ``test_api``
+workflow), have a route in its Python code (``in_code``) or have none (``absent``), and
+the end-of-run report shows it as checked against the class diagram. It takes no model
+call, is never judged, planned or repaired, and is left out for a request with a
+requirement of its own ("only a list of books") and for an app with no route it can read.
+A reply with no usable requirement list is asked once more
 too, before Phase 2 plans; a list sent as a JSON string is read as the list. An
 extracted item whose text has no word character (``...``, ``…``) is not a
 requirement: it is dropped with a warning, and since it stands for items the reply
@@ -1904,7 +1913,8 @@ report counts a ``verified`` or ``api_verified`` requirement as confirmed and an
 ``business_rules_stated``: ``false`` only when the ledger ran and extracted no
 requirement at all and the model has no rule, ``null`` when the ledger did not
 run or extracted nothing from a request that says something (the end-of-run
-report then says the request's requirements could not be extracted). When it is ``false``, the repository recap and the end-of-run report say
+report then says that the result was checked against the class diagram, or, without
+``class_operations``, that the request's requirements could not be extracted). When it is ``false``, the repository recap and the end-of-run report say
 "Your request stated no business rules, so none were enforced or checked", and
 the ``AGENTS.md`` block carries it as a note outside its "Still open" list; the
 next run's prompt does not get that line, from the recap or from ``AGENTS.md``.

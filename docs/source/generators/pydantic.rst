@@ -189,7 +189,7 @@ For each OCL constraint, the generator produces a Pydantic ``field_validator``:
         
         @field_validator('age')
         @classmethod
-        def validate_age_1(cls, v):
+        def validate_Player_age_1(cls, v):
             """OCL Constraint: min_age"""
             if v is not None:
                 if not (v > 10):

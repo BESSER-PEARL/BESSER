@@ -109,9 +109,9 @@ _RULE_CHECK_SECONDS = 20
 # keeps them under in the create schema of their class, where ``_build_payload`` reads them.
 _VALUES_ENV = "BESSER_PROBE_VALID_VALUES"
 _VALID_KEY = "x-besser-valid-values"
-# Set for the screen check, which shows the records on the app's screens. Nothing is updated or deleted then, and
-# a record whose required fields hold no text gets its optional ones, where the app
-# accepts that, so that there is a text to look for. The constructibility check itself sends the smallest request a client may send.
+# Set for the screen check, which looks for the records on the app's screens. Nothing is updated or deleted
+# then, and a record whose required fields hold no text gets its optional ones, where the app accepts that,
+# so that there is a text to look for. The constructibility check sends the smallest request a client may.
 _SCREEN_DATA_ENV = "BESSER_PROBE_SCREEN_DATA"
 _OPTIONAL_TEXT = ("optional text",)
 # Entities the MODEL marks abstract. A generated router is right to refuse to

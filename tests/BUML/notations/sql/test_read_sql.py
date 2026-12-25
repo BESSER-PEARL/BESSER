@@ -182,3 +182,53 @@ def test_quoted_names_do_not_make_a_script_mysql():
     assert _lines(script) == [
         "class Tag", "  name: str", "class User", "  role: Role default_value='USER'", "enum Role: USER, ADMIN",
         "link _TagToUser: Tag.tags 0..* -- User.users 0..*"]
+
+
+def test_a_script_of_sql_server_is_not_read_as_sqlite():
+    """No dialect reads this ending of a table whole, so both were as good, and SQLite does not know the types."""
+    script = """CREATE TABLE [dbo].[P] ([Id] [int] NOT NULL, [Price] [money] NOT NULL, [S] [smallmoney], PRIMARY KEY ([Id])
+    ) ON [PRIMARY] TEXTIMAGE_ON [PRIMARY]
+    GO"""
+    assert read_script(script).dialect == "tsql"
+    model, left_out = read_sql(script, "shop")
+    assert {attribute.name: attribute.type.name for attribute in model.get_class_by_name("P").attributes} == {
+        "Price": "float", "S": "float"}
+    assert left_out == []
+
+
+TEAMS = """CREATE TABLE old (id int PRIMARY KEY);
+CREATE TABLE team (id int PRIMARY KEY, name text NOT NULL, junk text, kind text CHECK (kind IN ('a', 'b')));
+CREATE TABLE player (id int PRIMARY KEY, team_ref int NOT NULL REFERENCES team (id), age int);
+"""
+
+
+def test_what_a_script_drops_or_renames_later_is_dropped_or_renamed():
+    model, left_out = read_sql(TEAMS + """DROP TABLE IF EXISTS old, never_there;
+    ALTER TABLE team DROP COLUMN junk;
+    ALTER TABLE team RENAME COLUMN kind TO sort;
+    ALTER TABLE player RENAME COLUMN team_ref TO club_id;
+    ALTER TABLE team RENAME TO club;
+    ALTER TABLE player ALTER COLUMN age TYPE text;""", "teams")
+    assert outline(model).splitlines() == [
+        "class Club", "  name: str", "  sort: ClubSort?", "class Player", "  age: str?", "enum ClubSort: a, b",
+        "link Player_club: Club.club 1..1 -- Player.players 0..*"]
+    assert left_out == ["Tables the script drops again were left out: old"]
+
+
+def test_a_column_mysql_changes_has_its_last_name_and_type():
+    model, _ = read_sql("CREATE TABLE `a` (`id` int NOT NULL, `b` varchar(3), PRIMARY KEY (`id`)) ENGINE=InnoDB;"
+                        "ALTER TABLE a CHANGE b title varchar(80) NOT NULL;", "a")
+    (title,) = model.get_class_by_name("A").attributes
+    assert (title.name, title.max_length, title.is_optional) == ("title", 80, False)
+
+
+@pytest.mark.parametrize("statement, message", [
+    ("ALTER TABLE team DROP CONSTRAINT k;", "Changes of a table were not applied: team (DROP CONSTRAINT k)"),
+    ("RENAME TABLE team TO club;", "Not understood: line 4 (RENAME TABLE team TO club)"),
+    ("CREATE UNIQUE INDEX u ON team (name) WHERE junk IS NULL;",
+     "Conditions the model has no place for were left out: team (unique name, for some rows)"),
+    ("DELIMITER //\nCREATE TRIGGER t BEFORE INSERT ON team FOR EACH ROW BEGIN SET x = 1; END//\nDELIMITER ;",
+     "The database's functions, procedures and triggers were left out: line 5"),
+])
+def test_a_later_statement_that_is_not_applied_is_named(statement, message):
+    assert message in read_sql(TEAMS + statement, "teams")[1]

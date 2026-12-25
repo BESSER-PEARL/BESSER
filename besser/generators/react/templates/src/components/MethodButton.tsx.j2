@@ -467,7 +467,13 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
 
     if (isEnumParameter(param)) {
       return (
-        <select id={fieldId} value={value} onChange={(e) => handleParamChange(param.name, e.target.value || undefined)} required={param.required} style={FIELD_STYLE}>
+        <select
+          id={fieldId}
+          value={value}
+          onChange={(e) => handleParamChange(param.name, e.target.value || undefined)}
+          required={param.required}
+          style={FIELD_STYLE}
+        >
           <option value="">— Select —</option>
           {(param.options || []).map((option) => (
             <option key={option} value={option}>

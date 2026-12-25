@@ -5,6 +5,7 @@ import { apiRequest } from "../../api/generated/client";
 import { extractRows } from "./bindingData";
 import { useDataVersion } from "./dataVersion";
 import { KeptValue, keptPayload } from "./formData";
+import { loadCount } from "./loadRows";
 import { OpenRecord, useRecord } from "./recordContext";
 
 /** How the records relate to the open record (`data_binding.context`). */
@@ -99,9 +100,7 @@ const loadPart = async (endpoint: string, detailed: boolean, size: number): Prom
     await apiRequest<unknown>("GET", endpoint, { query: { ...(detailed && { detailed: true }), ...(limit && { limit }) } }));
   const [first, count] = await Promise.all([
     load(size < Infinity ? size : undefined),
-    size < Infinity
-      ? apiRequest<{ count?: number }>("GET", `${endpoint}count/`).then((answer) => answer?.count, () => undefined)
-      : 0,
+    size < Infinity ? loadCount(endpoint) : 0,
   ]);
   const rows = count === undefined && first.length >= size ? await load() : first;
   return { rows, total: Math.max(count ?? 0, rows.length) };
@@ -110,6 +109,8 @@ const loadPart = async (endpoint: string, detailed: boolean, size: number): Prom
 /** What a table has when `rows` are only the first of `total` records, with what loads the others. */
 export interface Part {
   total: number;
+  // The last request for more of them got no answer
+  failed?: boolean;
   more: () => void;
   all: () => void;
 }
@@ -163,6 +164,7 @@ export const useRecords = (dataBinding: Record<string, any> | undefined, detaile
   const part: Part | undefined = own?.rows && own.rows.length < (own.total ?? 0)
     ? {
         total: own.total!,
+        failed: own.failed,
         more: () => setStep(PARTS.findIndex((size) => size > own.rows!.length)),
         all: () => setStep(PARTS.length - 1),
       }

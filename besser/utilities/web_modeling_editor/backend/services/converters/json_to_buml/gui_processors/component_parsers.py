@@ -1055,6 +1055,10 @@ def _fit_to_attribute(input_field, attribute) -> None:
     attrs = input_field.custom_attributes or {}
     if input_field.field_type == InputFieldType.Text and "type" not in attrs and "data-gui-type" not in attrs:
         input_field.field_type = control_for(attribute)
+        if input_field.field_type == InputFieldType.Checkbox and input_field.required:
+            # A box that is not ticked is a value, "no": a browser lets a required one be saved as "yes" only
+            input_field.required = False
+            input_field.validationRules = re.sub(r"^required(,|$)", "", input_field.validationRules or "") or None
 
 
 def _bind_form(form: Form, inputs, class_ref: Optional[str], class_model, domain_model, in_labels=frozenset()) -> None:

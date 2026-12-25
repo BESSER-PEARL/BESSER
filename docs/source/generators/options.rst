@@ -127,6 +127,10 @@ FastAPI backend (CRUD + ORM + schemas) (``backend``)
      - Creating, updating and listing a record answer in the shape of reading it ({"x": record, ...}) for every class; off, only a class linked to several records does and the others answer the bare record.
      - on, off
      - off
+   * - ``list_search``
+     - Lists of the API can also be searched by one text in all text attributes (search=) and filtered by the lowest and highest value of a number (price_from=, price_to=).
+     - on, off
+     - off
    * - ``tests``
      - Also write tests that create, read, update and delete a record of each class (pytest, in tests/).
      - on, off
@@ -145,6 +149,10 @@ full-stack web app (FastAPI + React + Docker) (``web_app``)
      - Default
    * - ``uniform_responses``
      - Creating, updating and listing a record answer in the shape of reading it ({"x": record, ...}) for every class; off, only a class linked to several records does and the others answer the bare record.
+     - on, off
+     - off
+   * - ``list_search``
+     - Lists of the API can also be searched by one text in all text attributes (search=) and filtered by the lowest and highest value of a number (price_from=, price_to=).
      - on, off
      - off
    * - ``tests``

@@ -475,6 +475,9 @@ Lists filter and sort on the server. This request answers the first 25 active me
   exact value. A date or datetime also takes a range, ``memberSince_from`` and ``memberSince_to``, both included; a
   datetime given as a day alone means its midnight. A record has to match every filter sent. ``total`` in the answer
   counts the records the filters leave.
+* With ``BackendGenerator(model, list_search=True)`` the same two lists also take **one text for all text
+  attributes** (``search=anna``; not on a class that has an attribute of that name) and the **range of a number**
+  (``price_from=10&price_to=50``, both included).
 * **Sorting**, on ``/{entity}/paginated/``: ``sort`` takes attribute names separated by commas, with ``-`` before one
   for descending. Next to the filters, a time, a duration and the key can be sorted by. A name that is not allowed
   answers ``422`` and lists those that are. The database decides where empty values go, how upper and lower case

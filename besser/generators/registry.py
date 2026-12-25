@@ -184,6 +184,15 @@ _UNIFORM_RESPONSES = GeneratorOption(
     ),
     default=False,
 )
+_LIST_SEARCH = GeneratorOption(
+    name="list_search",
+    label="Search and number ranges in lists",
+    description=(
+        "Lists of the API can also be searched by one text in all text attributes (search=) and filtered by the "
+        "lowest and highest value of a number (price_from=, price_to=)"
+    ),
+    default=False,
+)
 _API_TESTS = GeneratorOption(
     name="tests",
     label="API tests",
@@ -372,6 +381,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
             _http_methods("Which operations the API offers: read, create, update, delete",
                           "GET", "POST", "PUT", "DELETE", also_accepted=("PATCH",)),
             _UNIFORM_RESPONSES,
+            _LIST_SEARCH,
             _API_TESTS,
         ),
         category="web_framework",
@@ -396,7 +406,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
         id="web_app",
         class_path="besser.generators.web_app:WebAppGenerator",
         models=("domain", "gui"),
-        declared=(_UNIFORM_RESPONSES, _API_TESTS),
+        declared=(_UNIFORM_RESPONSES, _LIST_SEARCH, _API_TESTS),
         category="web_framework",
         output_type="zip",
         file_extension=".zip",

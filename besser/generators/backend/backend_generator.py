@@ -67,6 +67,9 @@ class BackendGenerator(GeneratorInterface):
                                 for your own tests; run as a script, it fills a running backend). Defaults to False.
         readme (bool, optional): Also write ``README.md``: how to run the backend and create a first record.
                                 Defaults to True. Off for a backend inside an app that has its own README.
+        list_search (bool, optional): ``GET /x/paginated/`` and ``GET /x/search/`` also take ``search``, a text
+                                looked for in every text attribute, and for each number its range
+                                (``price_from``, ``price_to``). Defaults to False.
 
     Attributes:
         traced_files (dict[str, FileTrace]): After ``generate()``, what each traced file was rendered from,
@@ -80,7 +83,8 @@ class BackendGenerator(GeneratorInterface):
 
     def __init__(self, model: DomainModel, http_methods: list = None, nested_creations: bool = False, output_dir: str = None, docker_image: bool = False, docker_config_path: str = None, port: int = None,
                  api_title: str = None, api_description: str = None, api_version: str = None,
-                 uniform_responses: bool = False, tests: bool = False, readme: bool = True):
+                 uniform_responses: bool = False, tests: bool = False, readme: bool = True,
+                 list_search: bool = False):
         super().__init__(model, output_dir)
         self.http_methods = supported_http_methods(http_methods, BACKEND_HTTP_METHODS)
         self.nested_creations = nested_creations
@@ -93,6 +97,7 @@ class BackendGenerator(GeneratorInterface):
         self.uniform_responses = uniform_responses
         self.tests = tests
         self.readme = readme
+        self.list_search = list_search
         self.config = self.load_config()
         self.has_nn_methods = False
 
@@ -172,11 +177,12 @@ class BackendGenerator(GeneratorInterface):
             api_description=self.api_description,
             api_version=self.api_version,
             uniform_responses=self.uniform_responses,
+            list_search=self.list_search,
         )
 
         # The routes above as data, and as a reference for people and coding agents.
         served_model = without_repetitions(model)
-        contract = build_api_contract(served_model, self.http_methods)
+        contract = build_api_contract(served_model, self.http_methods, self.list_search)
         # A name is text, not markup: "_draft_" and "C#" stay as they are.
         title = re.sub(r"([\\`*_\[\]<>#])", r"\\\1", " ".join((self.api_title or default_api_title(self.model)).split()))
         self._write_file(API_CONTRACT_FILE, json.dumps(contract, indent=2) + "\n", output_dir=backend_folder_path)

@@ -1646,8 +1646,7 @@ def _links_block(domain_model) -> str:
     return ("LINKS THE USER DREW (`A.b [0..*]`: each A has any number of b):\n"
             + _clip("\n".join(f"- {line}" for line in lines), _MAX_LINKS_CHARS, "links")
             + "\nThey stand as drawn: no task gives one another number, unless the user's own words ask for that "
-              "number. A requirement such as 'topics belong to a course' asks for no change: the link as drawn "
-              "meets it.\n\n")
+              "number. A requirement that only names two linked classes together asks for no change.\n\n")
 
 
 def _build_user_prompt(

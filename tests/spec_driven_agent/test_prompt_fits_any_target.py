@@ -98,7 +98,7 @@ def test_besser_own_stack_keeps_its_concrete_rules(tmp_path):
 
 
 @pytest.mark.parametrize("generator, own", [
-    ("generate_react", True), ("generate_sqlalchemy", True), ("generate_pydantic", True),
+    ("generate_react", True), ("generate_rest_api", True), ("generate_sqlalchemy", True), ("generate_pydantic", True),
     ("generate_java_classes", False), ("generate_sql", False),
 ])
 def test_a_generator_of_part_of_the_stack_keeps_its_rules(tmp_path, generator, own):

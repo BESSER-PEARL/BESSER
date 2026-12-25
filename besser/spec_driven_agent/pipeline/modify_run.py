@@ -61,6 +61,7 @@ from besser.spec_driven_agent.planning.target import (
     STACK_RULES,
     TARGET_RULES,
     Target,
+    answer_text,
 )
 from besser.spec_driven_agent.providers.llm_client import MODIFY_MAX_TOKENS
 from besser.spec_driven_agent.repair.scaffold_repair import _find_vite_react_frontends
@@ -1354,7 +1355,7 @@ class ModifyRunMixin:
         self._seed_target = self.target = Target.from_payload(recipe.get("target"))
         self._seed_architecture = recorded_plan(recipe.get("architecture"))
         if isinstance(recipe.get("routed_stack"), str):
-            self._routed, self._unsupported_stack = True, recipe["routed_stack"]
+            self._routed, self._unsupported_stack = True, answer_text(recipe["routed_stack"])
         converted = (recipe.get("model") or {}).get("converted_rules")
         if isinstance(converted, list):
             self._seed_converted_rules = set(converted)

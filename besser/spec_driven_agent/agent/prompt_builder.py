@@ -729,7 +729,7 @@ def build_system_prompt(
             stack_rule = f"""\
 - **The user now wants a {target.description or target.kind}, not
   the existing {previous_target.description or previous_target.kind}.** Build the parts the request
-  replaces or adds in the stack the user named{f" ({routed_stack})" if routed_stack else ""}. Every part it does not
+  replaces or adds in the stack the user named{f" ({routed_stack})" if routed_stack else ", if any"}. Every part it does not
   replace keeps its framework, its data and its working code."""
             # Screens added to an API replace nothing.
             if not first_ui or routed_stack:

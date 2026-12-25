@@ -587,6 +587,12 @@ and, when the router names it, the page's source file:
   screen, naming the screens that load its list route, or saying that none
   does. The create probe's own text samples (``p3-order-title``) are the markers
   looked for; a value drawn on a canvas or shown only as an image is not seen;
+- controls outside the screen of a phone. Once a page was read, its tab is made 390 px
+  wide, without loading the page again, and the links, buttons and fields whose larger
+  part lies beyond the right edge are named with their pages, in one finding for the
+  whole app. A control inside a box that fits the window and scrolls sideways, or cuts
+  off what sticks out of it, does not count (a wide table in its own box, a closed
+  drawer), nor does a wide page whose controls can all be reached;
 - a create form whose save was refused for a reason the values the check used cannot
   be (see above), with the status and, for a FastAPI 422, the required fields the
   request does not have. It does not block and starts no repair. A form that works

@@ -22,6 +22,10 @@ const QUIET_MS = 500;
 const RECHECK_MS = 250;
 // How long a page that is still empty once idle is looked at again: a late first render.
 const LATE_RENDER_MS = 3000;
+// A phone's window, and how long a page gets to settle in it: a script can redraw it for the new width.
+const PHONE = { width: 390, height: 844, deviceScaleFactor: 1, mobile: false };
+const PHONE_SETTLE_MS = 100;
+const PHONE_RECHECK_MS = 400;
 // The browser's start is given at least this long, and then whatever the check has left that still
 // leaves one screen its time: on a loaded machine a start has taken more than 30 seconds.
 const BROWSER_START_MS = 30000;
@@ -62,6 +66,33 @@ const RENDERED_JS = (markers) => `(() => {
     links: Array.from(document.querySelectorAll("a[href]"), (a) => a.href).slice(0, 200),
     found: ${JSON.stringify(markers)}.filter((marker) => lower.includes(marker)),
   };
+})()`;
+
+// The controls whose larger part lies right of the window's edge. One inside a box that scrolls sideways or
+// cuts off what sticks out of it (a wide table's wrapper) is not meant, nor one in a fixed element that is
+// itself outside, a closed drawer.
+const OFF_SCREEN_JS = `(() => {
+  const width = document.documentElement.clientWidth;
+  const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
+  const contained = (el) => {
+    for (let box = el; box && box !== document.body; box = box.parentElement) {
+      const style = getComputedStyle(box);
+      const { left, right } = box.getBoundingClientRect();
+      if (style.position === "fixed") return left >= width - 1;
+      if (box !== el && style.overflowX !== "visible" && right <= width + 1) return true;
+    }
+    return false;
+  };
+  const name = (el) => [el.getAttribute("aria-label"), el.labels?.[0]?.innerText, el.innerText, el.title,
+    el.placeholder, el.name, el.type === "submit" && el.value, el.tagName.toLowerCase()]
+    .map((text) => (text || "").trim().replace(/\\s+/g, " ")).find(Boolean).slice(0, 40);
+  const off = Array.from(document.querySelectorAll("a[href], button, input, select, textarea, [role=button]"))
+    .filter((el) => {
+      const box = el.getBoundingClientRect();
+      return box.width > 1 && box.height > 1 && (box.left + box.right) / 2 > width && shown(el) && !contained(el);
+    });
+  return { controls: [...new Set(off.map(name))].slice(0, 20),
+    wider: Math.max(0, document.documentElement.scrollWidth - width) };
 })()`;
 
 const cfg = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
@@ -453,6 +484,8 @@ async function visit(cdp, url, ownPorts) {
     found: [], idle: false, loaded: false, ms: 0, links: [], error: null, request_count: 0, backend_log: "",
     // Data requests the delivered server answered with index.html; requests that reached the backend.
     fallbacks: [], routed: 0, dev_proxied: [],
+    // The page in a phone's window: how many pixels wider than it, and the controls beyond its edge.
+    phone: null, phone_ms: 0,
   };
   const started = Date.now();
   const logFrom = backendLog.length;
@@ -559,6 +592,18 @@ async function visit(cdp, url, ownPorts) {
     screen.links = value.links || [];
     screen.found = value.found || [];
   };
+  const lookAtPhoneWidth = async () => {
+    const from = Date.now();
+    await cdp.send("Emulation.setDeviceMetricsOverride", PHONE, sessionId);
+    for (const wait of [PHONE_SETTLE_MS, PHONE_RECHECK_MS]) {
+      if (Date.now() + wait >= end) break;
+      await sleep(wait);
+      const evaluated = await cdp.send("Runtime.evaluate", { expression: OFF_SCREEN_JS, returnByValue: true }, sessionId);
+      screen.phone = evaluated.result?.value ?? null;
+      if (!screen.phone?.controls.length) break; // only a page with something to report is looked at twice
+    }
+    screen.phone_ms = Date.now() - from;
+  };
   try {
     ({ targetId } = await cdp.send("Target.createTarget", { url: "about:blank" }));
     ({ sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true }));
@@ -580,6 +625,9 @@ async function visit(cdp, url, ownPorts) {
       await sleep(RECHECK_MS);
       await look();
     }
+    // Last, and no longer listening: what the other width makes the page do is not what loading it did.
+    cdp.listeners.delete(listener);
+    if (screen.rendered && screen.error_page === null) await lookAtPhoneWidth().catch(() => {});
   } catch (error) {
     screen.error = cut(error.message);
   } finally {

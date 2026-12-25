@@ -161,6 +161,21 @@ def test_a_run_with_no_workflow_gets_no_credit_from_the_replay(orchestrator):
     assert len(_word_only(orchestrator)) == 1
 
 
+def test_the_previous_versions_workflows_are_not_the_agents_own(orchestrator):
+    """An edit run inherits the workflows of the version it edits. They are kept apart from the
+    ones this run's agent ran (a replay of one as it is does not make it the agent's), so an edit
+    run whose agent ran none gets no credit from them."""
+    orchestrator._seed_workflows = [{"scenario_id": "orders", "scenario": dict(SCENARIO), "status": "passed"}]
+    orchestrator._seed_replay_reports = {(orchestrator._workspace_revision(), "orders"): {"status": "passed"}}
+    _edit(orchestrator)
+
+    assert orchestrator._collect_api_scenario_issues() == []
+
+    assert orchestrator.replays == []
+    assert "check_needed" in _close(orchestrator)
+    assert len(_word_only(orchestrator)) == 1
+
+
 def test_an_edit_after_the_replay_takes_the_credit_back(orchestrator):
     """As for the agent's own check: the source that ships was edited after its last check."""
     _retain(orchestrator)

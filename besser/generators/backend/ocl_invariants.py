@@ -34,6 +34,7 @@ from besser.BUML.metamodel.structural import Class, DomainModel, Enumeration, Pr
 from besser.BUML.notations.ocl.api import blank_comments, parse_ocl
 from besser.BUML.notations.ocl.visitor import linked_ends
 from besser.generators.pydantic_classes.ocl_utils import parse_ocl_constraint, rule_attributes, unescape_ocl_string
+from besser.generators.pydantic_classes.rule_messages import own_description
 from besser.generators.structural_utils import is_shadowed_by_association_end
 from besser.generators.sql_alchemy.sql_alchemy_generator import orm_attribute_names
 
@@ -110,7 +111,7 @@ class _Unsupported(Exception):
 def collect_invariants(model: DomainModel) -> List[Dict[str, str]]:
     """The invariants of ``model`` the backend enforces at commit, ordered by name.
 
-    Each is ``{"class_name", "name", "expression", "python"}``: ``python`` is an expression over
+    Each is ``{"class_name", "name", "expression", "description", "python"}``: ``python`` is an expression over
     ``obj``, a record of ``class_name`` (or of a subclass), true when the rule holds. The rules are
     those the Pydantic schemas skip, and those that read an inherited attribute or end: the endpoints
     of the parent class change it too, with a schema that does not know the rule.
@@ -130,6 +131,7 @@ def collect_invariants(model: DomainModel) -> List[Dict[str, str]]:
                 "class_name": constraint.context.name,
                 "name": constraint.name,
                 "expression": " ".join(constraint.expression.split()),
+                "description": own_description(constraint, model.constraints),
                 "python": python,
             })
     return invariants

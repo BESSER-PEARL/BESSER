@@ -35,6 +35,7 @@ from typing import Optional, Dict, Any, List
 from besser.BUML.metamodel.structural import Enumeration
 from besser.BUML.notations.ocl.api import blank_comments
 from besser.BUML.notations.ocl.visitor import linked_ends
+from besser.generators.pydantic_classes.rule_messages import rule_message
 
 logger = logging.getLogger(__name__)
 
@@ -298,6 +299,8 @@ def get_constraints_for_class(
             continue
         result['constraint_name'] = constraint.name
         result['constraint'] = constraint  # what the generated validator traces back to
+        if not result.get('skipped'):
+            result['message_repr'] = repr(rule_message(constraint, result, relevant))
         if result.get('skipped'):
             result['comment_lines'] = _format_unenforced_comment(
                 constraint.name, constraint.expression, result.get('reason', _NOT_TRANSPILABLE_REASON)

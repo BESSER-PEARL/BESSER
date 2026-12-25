@@ -732,6 +732,30 @@ def test_what_someone_added_to_a_table_stays(sqlite_app):
     assert "my_titles" in [row[0] for row in app.sql("SELECT name FROM sqlite_master WHERE type = 'index'")]
 
 
+@pytest.mark.skipif(not POSTGRESQL_URL, reason="BESSER_TEST_POSTGRESQL_URL is not set")
+def test_a_table_of_another_owner_holds_nothing_up(tmp_path):
+    """PostgreSQL lets only its owner mark a table."""
+    server = sa.create_engine(POSTGRESQL_URL, isolation_level="AUTOCOMMIT", poolclass=sa.NullPool)
+    name = f"besser_test_{uuid.uuid4().hex}"
+    url = sa.make_url(POSTGRESQL_URL).set(database=name)
+    with server.connect() as connection:
+        connection.exec_driver_sql(f"CREATE ROLE {name} LOGIN PASSWORD '{name}'")
+        connection.exec_driver_sql(f"CREATE DATABASE {name} OWNER {name}")
+    try:
+        app = App(tmp_path, url.set(username=name, password=name).render_as_string(hide_password=False))
+        app.generate(cls("Book", text("title"))).first(BOOK)
+        with sa.create_engine(url, poolclass=sa.NullPool).begin() as connection:
+            connection.exec_driver_sql("CREATE TABLE log AS SELECT 1 AS id")
+            connection.exec_driver_sql(f"GRANT SELECT ON log TO {name}")
+        app.generate(cls("Book", text("title"), number("pages", default_value=1)))
+        assert app.start(BOOKS) == [[{"id": 1, "title": "Dune", "pages": 1}]]
+        assert UPDATED in app.log and "log could not be marked" in app.log
+    finally:
+        with server.connect() as connection:
+            connection.exec_driver_sql(f"DROP DATABASE {name} WITH (FORCE)")
+            connection.exec_driver_sql(f"DROP ROLE {name}")
+
+
 def test_the_tables_of_the_accounts_are_not_said_to_be_unused(sqlite_app):
     pytest.importorskip("argon2")
     pytest.importorskip("limits")

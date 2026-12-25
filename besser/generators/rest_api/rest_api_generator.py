@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 #: What database_update.py of a generated backend needs installed: every file of an app that names Alembic takes it from
-#: here. A range, as the images differ in their Python: Alembic 1.17 and newer need 3.10, 1.13 runs on 3.9.
+#: here. A range, as the images differ in their Python: Alembic 1.20 needs 3.10, and one image has 3.9.
 ALEMBIC_REQUIREMENT = "alembic>=1.13.1,<2"
 #: The routers of the full backend have no PATCH route.
 BACKEND_HTTP_METHODS = ("GET", "POST", "PUT", "DELETE")

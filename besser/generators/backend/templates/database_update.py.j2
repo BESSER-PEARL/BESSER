@@ -31,7 +31,7 @@ EXACT_IN_A_FLOAT = 2 ** 53
 # of a new one, from one removed before. PostgreSQL has comments for it. In SQLite it is a comment in the default of the
 # column, and for a table a view named after both, which reads no table and so is in nobody's way.
 LEFT_OVER = "Not in the model any more: database_update.py keeps its values"
-SQLITE_MARK = f" /* {LEFT_OVER} */"
+MARK_IN_SQLITE = f" /* {LEFT_OVER} */"
 # The start of the name of the tables that accounts.py has for itself.
 OWN_TABLES = "besser_"
 # What to do about records that only a person can place.
@@ -117,7 +117,7 @@ def _fit(engine, opened, file, base):
             _tell(comparison)
             return None
         what = ("was created from an earlier version of the model, and could not be changed" if comparison else
-                "could not be opened")
+                "could not be made ready")
         raise SystemExit(
             f"The {name} {what}: {_reason(exc)}\n"
             "Nothing was changed, and the app did not start. If another program uses the database, stop it and start "
@@ -266,7 +266,7 @@ def _is_text(type_):
 
 def _is_marked(column):
     """Whether a column of the database, as the inspector describes it, is left over from an earlier model."""
-    return (column["default"] or "").endswith(SQLITE_MARK.strip()) or column.get("comment") == LEFT_OVER
+    return (column["default"] or "").endswith(MARK_IN_SQLITE.strip()) or column.get("comment") == LEFT_OVER
 
 
 def _target(column):
@@ -727,17 +727,22 @@ class Comparison:
                                + "; ".join([*again.changes, *again.problems] or ["records refer to missing ones"]))
 
     def mark_tables(self):
-        """Note which tables the model does not have any more, so that a later new one is not taken for their new name."""
+        """Note which tables the model does not have any more, so that a later new one is not taken for their new name.
+        One that cannot be marked, such as a table of another owner, holds nothing up."""
         quote = self.connection.dialect.identifier_preparer.quote
         for name, is_left_over in self.marks.items():
-            if self.sqlite:
-                view = quote(f"{name}: {LEFT_OVER}")
-                self.connection.exec_driver_sql(
-                    f"CREATE VIEW {view} AS SELECT NULL" if is_left_over else f"DROP VIEW {view}")
-            elif is_left_over:
-                self.op.create_table_comment(name, LEFT_OVER)
-            else:
-                self.op.drop_table_comment(name)
+            try:
+                with self.connection.begin_nested():
+                    if self.sqlite:
+                        view = quote(f"{name}: {LEFT_OVER}")
+                        self.connection.exec_driver_sql(
+                            f"CREATE VIEW {view} AS SELECT NULL" if is_left_over else f"DROP VIEW {view}")
+                    elif is_left_over:
+                        self.op.create_table_comment(name, LEFT_OVER)
+                    else:
+                        self.op.drop_table_comment(name)
+            except SQLAlchemyError as exc:
+                logger.info("The table %s could not be marked as left over or not: %s", name, _reason(exc))
 
     def _broken_references(self):
         return len(self.connection.exec_driver_sql("PRAGMA foreign_key_check").all()) if self.sqlite else 0
@@ -795,7 +800,7 @@ class Comparison:
                 if column["name"] not in in_model:
                     default = column["default"] or "NULL"
                     if not _is_marked(column):
-                        default += SQLITE_MARK
+                        default += MARK_IN_SQLITE
                     table.append_column(sa.Column(
                         column["name"], column["type"], nullable=column["nullable"] or default.startswith("NULL"),
                         server_default=sa.text(f"({default})".replace(":", "\\:"))))

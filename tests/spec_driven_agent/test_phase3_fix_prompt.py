@@ -218,3 +218,46 @@ def test_validate_app_cuts_each_finding_as_the_fix_prompt_does(tmp_path, monkeyp
     assert all(len(m) < _FIX_PROMPT_BLOCKER_CHARS + 40 for m in result["issues"])
     assert "chars cut ...]" in result["issues"][0]
     assert result["issues"][0].endswith("resubmit with correction_reason.")
+
+
+def test_a_requirement_blocker_shows_the_files_its_verdict_holds_and_leaves_the_edits_open(tmp_path):
+    """The judge cited one file and asked to read another: the attempt gets both sources instead
+    of searching for them. They are where the judge looked, not always where the repair goes,
+    so they do not narrow the files the attempt may edit."""
+    from besser.spec_driven_agent.planning import requirements_ledger
+    from besser.spec_driven_agent.validation.issues import _classify_issue
+
+    orch, client = _build(tmp_path)
+    for rel, text in {"backend/schemas.py": "class BookingCreate:\n    MARK_SCHEMA = 1\n",
+                      "backend/routers/booking.py": "def create():\n    MARK_ROUTE = 1\n",
+                      "backend/other.py": "MARK_OTHER = 1\n"}.items():
+        os.makedirs(os.path.dirname(tmp_path / rel), exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    orch._requirements = [{"id": 2, "kind": "rule", "text": "Guests can book."}]
+    orch._requirement_verdicts = [
+        {"id": 2, "text": "Guests can book.", "kind": "rule", "status": "partial", "note": "",
+         "evidence": [{"path": "backend/schemas.py", "line": "class BookingCreate:"}],
+         "inspection_paths": ["routers/booking.py", "backend/gone.py"], **BOOKING_CASE}]
+    blockers = [_classify_issue(m) for m in requirements_ledger.ledger_issues(orch._requirement_verdicts)]
+    assert [b.severity for b in blockers] == ["blocker"]
+    scopes = []
+
+    with patch.object(orch.executor, "set_edit_scope", side_effect=scopes.append):
+        orch._invoke_phase3_fix_loop(blockers, is_first_attempt=True)
+
+    message = _first_message(client.calls[0])
+    assert "MARK_SCHEMA" in message and "MARK_ROUTE" in message
+    assert "MARK_OTHER" not in message
+    assert scopes[0] is None
+
+
+def test_a_blocker_that_names_its_file_is_not_given_the_files_of_other_verdicts(tmp_path):
+    """Only a requirement blocker brings its verdict's files."""
+    orch, client = _build(tmp_path)
+    (tmp_path / "app" / "other.py").write_text("MARK_OTHER = 1\n", encoding="utf-8")
+    orch._requirement_verdicts = [{"id": 2, "text": "Guests can book.", "kind": "rule", "status": "done",
+                                   "evidence": [{"path": "app/other.py", "line": "MARK_OTHER = 1"}]}]
+
+    orch._invoke_phase3_fix_loop([SYNTAX], is_first_attempt=True)
+
+    assert "MARK_OTHER" not in _first_message(client.calls[0])

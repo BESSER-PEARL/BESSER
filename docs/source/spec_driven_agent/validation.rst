@@ -1505,7 +1505,10 @@ the files its blockers name, in repair order, as ``read_file`` returns it (with
 a ``read_id`` for ``replace_file_lines``), up to 24,000 characters in all; a
 file that does not fit gets the excerpt around its line instead, and an
 identical ``read_file`` of a shown file in that attempt returns a short
-"unchanged" note. An attempt whose blockers are all unverified evidence gets no
+"unchanged" note. A requirement blocker names no file in its text: the files
+its verdict cites or asked to read are shown in the same way, and they do not
+limit what the attempt may edit, because a missing behaviour is often repaired
+in a file the judge did not look at. An attempt whose blockers are all unverified evidence gets no
 file text. The parts that are fixed for the
 run (the original specification, the inspection handoff, the domain model and the
 requirements ledger) form the system prompt, identical in every repair round so

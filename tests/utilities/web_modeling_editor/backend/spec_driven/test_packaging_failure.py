@@ -108,3 +108,20 @@ def test_a_failure_before_the_secret_scrub_ends_offers_nothing_but_deletes_nothi
     assert os.path.isfile(os.path.join(runner.temp_dir, "app", "main.py"))
     assert asyncio.run(SmartRunRegistry().get(runner.run_id)) is None
     assert asyncio.run(current_runtime().registry.get(runner.run_id)) is None
+
+
+def test_a_recipe_that_cannot_be_redacted_is_not_kept(monkeypatch):
+    """A push and an edit carry the file: the text from before the redaction must not stay in it."""
+    real_write = runner_module.write_atomic_plain
+
+    def full_disk(path, *args, **kwargs):
+        if os.path.basename(path) == runner_module.RECIPE_FILENAME:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_write(path, *args, **kwargs)
+
+    monkeypatch.setattr(runner_module, "write_atomic_plain", full_disk)
+    runner, events = _run(monkeypatch, _blocked(_MultiFileOrchestrator))
+
+    assert events[-1]["event"] == "done"
+    assert not os.path.exists(os.path.join(runner.temp_dir, runner_module.RECIPE_FILENAME))
+    assert os.path.isfile(os.path.join(runner.temp_dir, "app", "main.py"))

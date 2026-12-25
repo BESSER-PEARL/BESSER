@@ -3663,9 +3663,13 @@ class SmartGenerationRunner:
         recipe_path = os.path.join(result_path, ".besser_recipe.json")
         if rewritable and is_plain_file(recipe_path, root=result_path):
             try:
-                write_atomic_plain(recipe_path, json.dumps(recipe, indent=2), root=result_path)
+                self._with_room(
+                    lambda: write_atomic_plain(recipe_path, json.dumps(recipe, indent=2), root=result_path))
             except OSError:
-                logger.debug("Could not persist secret finding count", exc_info=True)
+                # The file still holds the text before the redaction, and a push or an edit would carry it.
+                logger.warning("Run %s: its redacted recipe could not be written; the run goes without one",
+                               self.run_id, exc_info=True)
+                os.remove(recipe_path)
 
         # Nothing written from here on needs the scrub, so a failure no longer costs the run its files.
         event = DoneEvent(

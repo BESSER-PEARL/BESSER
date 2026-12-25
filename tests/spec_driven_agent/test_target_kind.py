@@ -216,14 +216,6 @@ def test_a_native_target_keeps_its_ui_requirements_in_scope(tmp_path):
     assert not orch._ui_in_scope()
 
 
-def test_phase0_5_writes_no_server_template_for_a_kotlin_android_app(tmp_path):
-    orch = _orch(tmp_path, "Build a Kotlin Android app for workouts")
-    orch.target = Target("other", "Kotlin Android app", True)
-    orch._run_phase0_5_metadata(orch._instructions)
-    assert not os.path.exists(tmp_path / "build.gradle.kts")
-    assert orch._phase0_5_stack is None
-
-
 # -- Phase 3 reports what it could not compile ------------------------------
 
 def test_uncompiled_languages_are_reported_as_skipped(tmp_path):

@@ -4,7 +4,7 @@
 180s compile timed out byte-identical, in the report, to one that compiled with
 zero errors. The run then declared "0 blockers" having compiled nothing -- what
 this module's own docstring forbids. ruff, tsc and cargo all report their
-timeout through ``_check_did_not_run``; kotlinc was the sole collector that
+timeout as a check that did not run; kotlinc was the sole collector that
 swallowed it.
 
 It stays a WARNING, not a blocker: a check that did not run is unknown, not
@@ -60,7 +60,7 @@ def test_a_compile_that_never_ran_is_reported(
     issues = tc._collect_kotlinc_issues(kotlin_module)
 
     assert len(issues) == 1, issues
-    assert "kotlinc [svc/src/main/kotlin]" in issues[0]
+    assert "the Kotlin compiler [svc/src/main/kotlin]" in issues[0]
     assert fragment in issues[0]
     assert "SKIPPED" in issues[0]
 
@@ -108,7 +108,7 @@ def test_kotlinc_absent_is_reported_as_not_run(monkeypatch, kotlin_module):
     """A Kotlin module nothing compiled is unverified, not clean."""
     monkeypatch.setattr(shutil, "which", lambda *_a, **_k: None)
     issues = tc._collect_kotlinc_issues(kotlin_module)
-    assert len(issues) == 1 and "kotlinc did not run" in issues[0]
+    assert len(issues) == 1 and "the Kotlin compiler did not run" in issues[0]
     assert _classify_issue(issues[0]).severity == "warning"
 
 

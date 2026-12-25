@@ -127,6 +127,7 @@ def _frontend(tmp_path):
     frontend = tmp_path / "frontend"
     frontend.mkdir()
     (frontend / "package.json").write_text('{"scripts": {"build": "vite build"}}', encoding="utf-8")
+    (frontend / "index.html").write_text('<div id="root"></div>', encoding="utf-8")
     return frontend
 
 

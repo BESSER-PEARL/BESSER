@@ -1997,8 +1997,8 @@ async def go_live(
     The files are written for the repo's real layout (see
     ``render_blueprint.detect_layout``), so what goes live is exactly the code
     in the repo. Once the repo is connected to Render, every code save
-    redeploys; saves that only change the model do not. Answers 422 with the
-    reason when the repo holds no app BESSER can deploy.
+    redeploys; saves that only change the model do not. Answers 422 with a
+    ``code`` and a ``message`` when the repo holds no app BESSER can deploy.
     """
     if not settings.deploy_from_repo:
         raise HTTPException(status_code=404, detail="go_live_disabled")
@@ -2018,7 +2018,9 @@ async def go_live(
             try:
                 layout = render_blueprint.detect_layout(checkout)
             except render_blueprint.LayoutRefused as refused:
-                raise HTTPException(status_code=422, detail=str(refused)) from refused
+                raise HTTPException(
+                    status_code=422, detail={"code": refused.reason, "message": str(refused)},
+                ) from refused
             files, names = render_blueprint.deploy_files(
                 layout, request.repo, render_blueprint.existing_suffix(current)
             )

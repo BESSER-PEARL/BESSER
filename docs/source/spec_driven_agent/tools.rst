@@ -226,7 +226,8 @@ outline under an ``[outline of all N lines]`` line when there is one, and
 a ``[hint: ...]`` line when there is a hint. Inside a JSON string every quote,
 backslash and line break of the file was escaped, about 12% more tokens on
 generated code. Errors and the ``unchanged`` stub stay JSON. ``list_files`` returns one ``<path> <size>`` line per
-file, skipping installed dependencies, build output and any directory holding
+file, skipping installed dependencies, build output (not the source a run wrote
+in a folder named ``build``, ``dist`` or ``target``) and any directory holding
 a ``pyvenv.cfg`` (a virtualenv, whatever its name; it is named under
 ``not_listed``). Past 300 files it lists source files first and ends with a
 ``... N more files not listed`` line counting the rest per directory.
@@ -694,7 +695,10 @@ goes without them only when every checklist item is known to be frontend
 work: it names files only under the frontend folder (or, naming no file, the
 frontend folder itself) and never the backend folder, and the run is not a
 fix run, has no model change and opens with no blocker. Its prompt then has
-one line pointing to ``validate_app`` instead. The probe's
+one line pointing to ``validate_app`` instead. A project on any other stack
+(Go, Rails, Django, a library, a command-line tool) has no such runbook: its
+prompt asks the agent to build the project, start it and run its tests with
+the project's own commands, and to say which of these it could not run. The probe's
 subcommands (``up``, ``routes``, ``req``, ``log``, ``down``) boot the server
 detached, list its routes and send requests, so the agent can run the app
 rather than only read it. The runbook has the agent create every entity and

@@ -113,6 +113,7 @@ from besser.spec_driven_agent.run_report import RECIPE_FILENAME
 from besser.spec_driven_agent.state.agent_trace import TRACE_DIRNAME, record_generated_files
 from besser.spec_driven_agent.state.checkpoint import CHECKPOINT_FILENAME
 from besser.spec_driven_agent.state.generator_output import store_written_files
+from besser.spec_driven_agent.state.project_files import walk_project
 from besser.spec_driven_agent.state.trace_model import generator_output_record
 from besser.spec_driven_agent.validation import frontend_source
 from besser.spec_driven_agent.validation.frontend_resolution import _strip_comments
@@ -1469,6 +1470,8 @@ class ToolExecutor:
                      **({"planning_notes": planning_notes} if planning_notes else {}),
                      **({"_action_contract": list(action)} if action else {}),
                      **({"unchecked": True} if isinstance(t, dict) and t.get("unchecked") is True else {}),
+                     # What a planned step delivers: the judge confirms the step through them.
+                     **({"requirements": list(t["requirements"])} if isinstance(t, dict) and t.get("requirements") else {}),
                      "blocked": False}
                 )
 
@@ -1602,7 +1605,7 @@ class ToolExecutor:
              **({"has_verifier": True} if t.get("verify") else {}),
              "blocked": bool(t.get("blocked")),
              "verification": t.get("verification", "unverified"),
-             **{key: t[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "check_credit", "added") if key in t}}
+             **{key: t[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "check_credit", "added", "requirements") if key in t}}
             for t in self._tasks
         ]
 
@@ -1639,7 +1642,7 @@ class ToolExecutor:
                 "blocked": item.get("blocked") is True,
                 "verification": item.get("verification", "unverified"),
                 "files": task_paths(text),
-                **{key: item[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "check_credit", "added") if key in item},
+                **{key: item[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "check_credit", "added", "requirements") if key in item},
             })
         self._tasks = restored
 
@@ -2474,8 +2477,7 @@ class ToolExecutor:
         from besser.spec_driven_agent.agent.prompt_builder import _SNAPSHOT_SKIP_DIRS
 
         files = []
-        for root, dirs, filenames in walk_plain(directory):
-            dirs[:] = [d for d in dirs if d not in _SNAPSHOT_SKIP_DIRS]
+        for root, dirs, filenames in walk_project(directory, _SNAPSHOT_SKIP_DIRS, self.workspace, written_only=True):
             venvs = [d for d in dirs if os.path.isfile(os.path.join(root, d, "pyvenv.cfg"))]
             if venvs:
                 dirs[:] = [d for d in dirs if d not in venvs]
@@ -4348,8 +4350,7 @@ class ToolExecutor:
                 yield single_file, rel_path
                 return
 
-            for root, dirs, filenames in walk_plain(walk_root):
-                dirs[:] = [name for name in dirs if name not in _UNSEARCHED_DIRS]
+            for root, dirs, filenames in walk_project(walk_root, _UNSEARCHED_DIRS, self.workspace, written_only=True):
                 dirs.sort(key=lambda name: name == COMMAND_OUTPUT_DIR)
                 for fname in filenames:
                     if not fnmatch.fnmatch(fname, file_glob):

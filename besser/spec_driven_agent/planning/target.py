@@ -3,9 +3,8 @@
 Users name what they want ("a mobile app", "a Windows 11 app", "a CLI"),
 not a framework. Every web-specific gate (the React CRUD rule, the
 frontend checklist task, the missing-frontend blocker, the HTTP-write
-contract, the server manifests of Phase 0.5) applies only to a
-``web_app`` target. ``None`` means the decision failed; callers then keep
-the pre-target behaviour. A modify run asks the same call whether the
+contract) applies only to a ``web_app`` target. ``None`` means the decision
+failed; callers then keep the pre-target behaviour. A modify run asks the same call whether the
 request changes the existing app's target (``pipeline/modify_run.py``).
 """
 from __future__ import annotations
@@ -72,6 +71,18 @@ those is ''. Words of the domain are not stacks, even when they spell one: "an e
 checkout", "a Java coffee shop", "rust-proof paint", "Go-karts", "the key of F#"."""
 
 
+# The patterns that leave the generator choice to the answer; any other value names none.
+ARCHITECTURE_PATTERNS = ("mvc", "mvvm", "layered", "hexagonal", "microservices")
+
+# Asked only on a create run, which picks a generator.
+CREATE_TOOL_PROPERTIES = {
+    "architecture": {
+        "type": "string",
+        "enum": ["none", *ARCHITECTURE_PATTERNS],
+        "description": "The architecture pattern the user asks for by name, else none. REST and client-server are none.",
+    },
+}
+
 # Asked only on a modify run, which changes an app that already exists.
 MODIFY_TOOL_PROPERTIES = {
     "changes_target": {"type": "boolean"},
@@ -102,6 +113,15 @@ EXISTING APP: this request changes an app that already exists (described below).
   model classes below), else a short noun for the feature; '' otherwise."""
 
 
+def answer_text(value) -> str:
+    """A free-text field of a model's answer, or ``""`` when it names nothing: some models
+    send an empty value as ``'""'``, ``"-"`` or ``"null"``, and quote a real one."""
+    text = str(value or "").strip("\"'` \t\r\n")
+    if text.lower() in ("null", "none", "n/a") or not any(char.isalnum() for char in text):
+        return ""
+    return text[:120]
+
+
 # Caps the judge prompt on a large model; the classes past it stay unlisted.
 _MAX_ENTITY_REQUIREMENTS = 20
 
@@ -127,11 +147,17 @@ class Target:
         kind = payload.get("kind", payload.get("target_kind"))
         if kind not in TARGET_KINDS:
             return None
-        description = str(payload.get("description", payload.get("target_description")) or "").strip()
+        description = answer_text(payload.get("description", payload.get("target_description")))
         has_ui = payload.get("has_user_interface")
         if not isinstance(has_ui, bool):
             has_ui = kind == WEB_APP
-        return cls(kind=kind, description=description[:120], has_user_interface=has_ui)
+        return cls(kind=kind, description=description, has_user_interface=has_ui)
+
+
+def gains_first_ui(previous: Target | None, target: Target | None) -> bool:
+    """A modify run gives software without screens a web app's ones."""
+    return (previous is not None and not previous.has_user_interface
+            and target is not None and target.is_web_app)
 
 
 ENTITY_CRUD_KIND = "entity_crud"
@@ -163,6 +189,7 @@ class Routing:
     target: Target | None
     generator: str  # a generator name, "NONE", or "" when the answer has none
     unsupported_stack: str = ""
+    architecture: str = ""
     changes_target: bool = False
     is_failure_report: bool = False
     reported_entity: str = ""
@@ -171,8 +198,7 @@ class Routing:
     def from_payload(cls, payload) -> Routing:
         payload = payload if isinstance(payload, dict) else {}
 
-        def _text(key: str) -> str:
-            return str(payload.get(key) or "").strip()[:120]
+        pattern = answer_text(payload.get("architecture")).lower()
 
         def _flag(key: str) -> bool:
             # Some providers send a forced tool's boolean as a string.
@@ -180,11 +206,12 @@ class Routing:
 
         return cls(
             target=Target.from_payload(payload),
-            generator=_text("generator"),
-            unsupported_stack=_text("unsupported_stack"),
+            generator=str(payload.get("generator") or "").strip("\"'` \t\r\n")[:120],
+            unsupported_stack=answer_text(payload.get("unsupported_stack")),
+            architecture=pattern if pattern in ARCHITECTURE_PATTERNS else "",
             changes_target=_flag("changes_target"),
             is_failure_report=_flag("is_failure_report"),
-            reported_entity=_text("reported_entity"),
+            reported_entity=answer_text(payload.get("reported_entity")),
         )
 
     @classmethod

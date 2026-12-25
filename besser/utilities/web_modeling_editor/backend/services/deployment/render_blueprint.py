@@ -133,12 +133,19 @@ def detect_layout(root: str) -> AppLayout:
         if markers:
             kind = "Django" if "manage.py" in markers else "Flutter"
             raise LayoutRefused(
-                f"Go live supports apps with a FastAPI backend for now; this repository holds a {kind} app.",
+                f"Go live supports apps with a FastAPI backend for now; this repository holds a {kind} app. "
+                "Its code stays in the repository, to run or host another way.",
                 "not_fastapi", kind,
             )
+        if not _holds_app_code(root):
+            raise LayoutRefused(
+                "This repository holds the saved project and no app code yet, so there is nothing to put live. "
+                "Build the app first.",
+                "no_app",
+            )
         raise LayoutRefused(
-            "No FastAPI backend found (a main_api.py next to a requirements.txt). "
-            "Build the app with the Spec-Driven Agent first, then save it to GitHub.",
+            "Go live supports apps with a FastAPI backend for now (a main_api.py next to a requirements.txt), "
+            "and this repository has none. What you saved stays in the repository, to run or host another way.",
             "no_backend",
         )
     if len(backends) > 1:
@@ -193,6 +200,13 @@ def detect_layout(root: str) -> AppLayout:
         frontend_out=frontend_out,
         warnings=tuple(warnings),
     )
+
+
+def _holds_app_code(root: str) -> bool:
+    from besser.utilities.web_modeling_editor.backend.services.deployment import repo_model  # imports this package
+
+    saved = repo_model.find_saved_project(root)
+    return repo_model.has_app_code(root, saved[0] if saved else None)
 
 
 def _frontend_reads_api_url(frontend: str) -> bool:

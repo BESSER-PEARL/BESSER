@@ -44,6 +44,7 @@ from besser.spec_driven_agent.errors import (
     CheckpointMismatchError,
     EmptyInstructionsError,
     InvalidApiKeyError,
+    UnreadableDiagramError,
     UpstreamLLMError,
 )
 from besser.spec_driven_agent.execution.sandbox import sandbox_home
@@ -137,6 +138,9 @@ from besser.spec_driven_agent.validation.issues import (
     unresolved_defects,
 )
 from besser.spec_driven_agent.state.built_results import copy_results, find_built_results
+from besser.spec_driven_agent.state.project_files import (
+    kept_files, msbuild_files, msbuild_output, record_project_files,
+)
 from besser.utilities.web_modeling_editor.backend.constants.constants import (
     LLM_TEMP_DIR_PREFIX,
     TRACE_MAX_STORED_CONTENT_BYTES,
@@ -304,13 +308,16 @@ def drop_installed_dependencies(workspace: str) -> None:
     """Remove what a finished run installed and built: those folders and its sandbox ``$HOME``.
 
     Hundreds of MB that nothing reads once the run is packaged: the download, a
-    push and a modify run's seed leave them out, but for the files there the app
-    opens (``built_results``), which stay.
+    push and a modify run's seed leave them out, but for the files there that they
+    deliver (``built_results``), which stay.
     """
     close_sessions_for(workspace)
     shutil.rmtree(sandbox_home(workspace), ignore_errors=True)
     workspace = os.path.realpath(workspace)
     results = {os.path.join(workspace, *rel.split("/")) for rel in find_built_results(workspace).delivered}
+    for rel in msbuild_files(workspace):
+        with contextlib.suppress(OSError):
+            os.unlink(os.path.join(workspace, *rel.split("/")))
     for root, dirs, _files in walk_plain(workspace):
         for name in [d for d in dirs if d in INSTALLED_AND_BUILT_DIRS]:
             dirs.remove(name)
@@ -398,7 +405,7 @@ def _dir_has_user_output(path: Optional[str]) -> bool:
         for fn in files:
             if not fn.startswith(".besser_") and not _is_excluded_output_file(fn):
                 return True
-    return False
+    return bool(kept_files(path))
 
 
 # ----------------------------------------------------------------------
@@ -621,14 +628,25 @@ _MAX_EXCLUDED_PATHS = 50
 
 def _excluded_from_delivery(result_path: str) -> dict:
     """What the download and the GitHub push leave out by name: folders as ``<path>/``, then files.
-    A build folder is listed although a file the app opens there is delivered."""
+    A build folder is listed although a file the app opens there is delivered, but not when it
+    holds the project's own files alone."""
     results = set(find_built_results(result_path).delivered)
+    own = set(kept_files(result_path))
+
+    def left_out(folder: str) -> bool:
+        return any(os.path.relpath(os.path.join(root, name), result_path).replace(os.sep, "/") not in own
+                   for root, _dirs, names in walk_plain(folder) for name in names)
+
     paths: list[str] = []
     for root, dirs, files in walk_plain(result_path):
         rel = os.path.relpath(root, result_path).replace(os.sep, "/")
         prefix = "" if rel == "." else rel + "/"
-        excluded = [d for d in dirs if not d.startswith(".besser_") and _is_excluded_output_file(d)]
-        dirs[:] = [d for d in dirs if not _is_excluded_output_file(d) and d != agent_trace.TRACE_DIRNAME]
+        msbuild = msbuild_output(dirs, files)
+        excluded = [d for d in dirs if not d.startswith(".besser_") and (
+            d in BUILD_OUTPUT_DIRS | msbuild and left_out(os.path.join(root, d))
+            or d not in BUILD_OUTPUT_DIRS and _is_excluded_output_file(d))]
+        dirs[:] = [d for d in dirs if not _is_excluded_output_file(d) and d not in msbuild
+                   and d != agent_trace.TRACE_DIRNAME]
         paths += [f"{prefix}{d}/" for d in sorted(excluded)]
         paths += [prefix + f for f in sorted(files) if not f.startswith(".besser_") and _is_excluded_output_file(f)
                   and prefix + f not in results]
@@ -2050,6 +2068,8 @@ class SmartGenerationRunner:
                         else:
                             await self._runtime.run_blocking(
                                 _seed_workspace_from_archive, base_archive, self.temp_dir, base_entry.packaged)
+                        # Before anything is built here.
+                        await self._runtime.run_blocking(record_project_files, self.temp_dir)
                         self._seeded = True
                         self._seed_dir = base_dir
                         self._facts.mode_reason = run_record.EDIT
@@ -2876,7 +2896,7 @@ class SmartGenerationRunner:
             # classes subclass ValueError/RuntimeError.
             try:
                 result_path = await worker_task
-            except (CheckpointMismatchError, EmptyInstructionsError) as exc:
+            except (CheckpointMismatchError, EmptyInstructionsError, UnreadableDiagramError) as exc:
                 worker_exception = exc
                 yield self._sse(ErrorEvent(code="BAD_REQUEST", message=str(exc)))
             except FileNotFoundError as exc:
@@ -3458,6 +3478,7 @@ class SmartGenerationRunner:
             result_path,
             excluded_names=_EXCLUDED_OUTPUT_DIRS,
             secrets=(self.request.resolved_api_key(),),
+            also=kept_files(result_path),
         )
         if scrub.findings:
             logger.warning(
@@ -3587,6 +3608,7 @@ class SmartGenerationRunner:
         # read through (os.walk does not descend into linked dirs).
         user_files: list[str] = []
         trace_files: list[str] = []
+        withheld = set(built.withheld)
         for root, dirs, files in os.walk(result_path):
             dirs[:] = [d for d in dirs if d not in _EXCLUDED_OUTPUT_DIRS]
             if os.path.relpath(root, result_path) == ".":
@@ -3606,10 +3628,10 @@ class SmartGenerationRunner:
                 if name.startswith(".besser_") or _is_excluded_output_file(name):
                     continue
                 path = os.path.join(root, name)
-                withheld = os.path.relpath(path, result_path).replace(os.sep, "/") in built.withheld
-                if path != provenance_path and is_plain_entry(path) and not withheld:
+                rel = os.path.relpath(path, result_path).replace(os.sep, "/")
+                if path != provenance_path and is_plain_entry(path) and rel not in withheld:
                     user_files.append(path)
-        # What the app opens in a folder left out above.
+        # What the app opens, and the project's own source, in a folder left out above.
         user_files += [path for rel in built.delivered
                        if is_plain_file(path := os.path.join(result_path, *rel.split("/")), root=result_path)]
 

@@ -90,7 +90,8 @@ that was already broken is never refused, so it can be repaired.
 - Frontend/backend endpoint coherence — literal ``fetch`` and Axios URLs, and
   the generated client's ``apiRequest(<METHOD>, <path>)`` calls, that match no
   generated backend route, and calls of a typed client function
-  (``bookApi.create``) the generated client does not have. The typed functions
+  (``bookApi.create``, imported from the generated client, also
+  through modules that re-export it) it does not have. The typed functions
   are resolved to their routes through the app's ``api_contract.json``. In an
   app that has the generated client, a literal ``fetch`` or Axios call to a
   route the client covers is reported too, naming the client function to call
@@ -172,7 +173,8 @@ that was already broken is never refused, so it can be repaired.
   not UTF-8) is not a lint finding: it is reported as ``validation: ruff did not
   run (it could not read N file(s), first: …)``, so the result does not claim the
   file was linted.
-- Optionally ``tsc --noEmit``, ``cargo check``, ``kotlinc`` and ``javac``, per project.
+- Optionally ``tsc --noEmit``, ``cargo check``, ``kotlinc``, ``javac`` and ``go vet``, per
+  project (one table, ``COMPILERS`` in ``validation/issues.py``).
   ``javac`` type-checks each Java module (the folder of a ``pom.xml`` or Gradle build
   file, else the workspace) when it is on ``PATH``, with no annotation processing,
   an empty class path and a 120 s cap; it writes no class file into the workspace.
@@ -180,7 +182,9 @@ that was already broken is never refused, so it can be repaired.
   not declare (a Maven or Gradle dependency, which the build server does not have),
   or whose ``module-info.java`` requires a module the JDK does not ship (JavaFX, for
   example), is not compiled, never a blocker: it is reported like a language with no compiler
-  (below), and so is a ``javac`` that times out or cannot start.
+  (below), and so is any of these compilers but ``tsc`` that times out, cannot start or
+  cannot fetch the project's dependencies. ``kotlinc`` compiles ``src/main/kotlin`` of a
+  Gradle or Maven module; Kotlin in another layout is reported the same way.
 
 Every import a generated frontend makes is resolved against the files it
 actually ships, with no install, no bundler and no shell, so this runs in every
@@ -188,7 +192,8 @@ configuration. A relative import that resolves to no file, and a ``.jsx`` /
 ``.tsx`` file containing JSX in a project that imports no React and configures
 no automatic JSX runtime, are blockers: both leave a blank page in the browser.
 The JSX rule reports one finding per project, naming the files, since one
-config line fixes them all. Import specifiers are read from code tokens, so
+config line fixes them all. Another framework's JSX plugin (Solid, Preact, Qwik,
+Vue), registered in the bundler's config, counts as such a runtime. Import specifiers are read from code tokens, so
 the word ``import`` or ``from`` inside a string literal or JSX text is not
 an import.
 An undeclared package is reported as a warning, because a bundler can still
@@ -1045,11 +1050,11 @@ Findings are classified into three severities:
        ``requirement partial:``, ``requirement unsupported:``,
        ``action contract:``, ``task incomplete:``, ``verification setup:``
        (dependencies a permitted install would provide), ``tsc [``,
-       ``cargo [``, ``kotlinc [``, ``javac [`` and ``frontend build [``. These drive the
+       ``cargo [``, ``kotlinc [``, ``javac [``, ``go [`` and ``frontend build [``. These drive the
        auto-fix loop.
    * - ``style``
      - The ``(+N more ... truncated)`` notes of ``ruff``, ``tsc``, ``cargo``,
-       ``kotlinc`` and ``javac``, which are counts, not defects. The lint selects no
+       ``kotlinc``, ``javac`` and ``go``, which are counts, not defects. The lint selects no
        cosmetic rule, so no ``ruff`` finding is ``style``.
    * - ``warning``
      - Every other prefix the classifier knows (``KNOWN_FINDING_PREFIXES`` in
@@ -1092,8 +1097,9 @@ Findings are classified into three severities:
        a GUI model whose screens bind at least one class, a class no screen
        offers to create, through a table with action buttons, a form or a
        create button, is not asked for a create path; it reads script source
-       only, so an app with no script source whose page templates hold a form that
-       posts to its server gets one "did not run" note instead of per-class findings, and a class
+       only, so an app whose pages are in other files (templates with a form that posts to its
+       server, naming the class when the app also has scripts, Vue or Svelte components, ERB, Blade, Razor or JSP) gets one
+       "did not run" note instead of per-class findings, and a class
        whose page renders a shared component, handing it a value, that posts to a
        path held in a variable it cannot trace is listed as not resolved, not as
        missing; a page named for a class creates that class only), ``entity coverage:`` (for an ``other`` target used through screens, the
@@ -1417,7 +1423,8 @@ that edited the tree is kept only if all of these hold:
    stopped hides its verdicts, and so does a requirement extraction that failed
    (it is retried once, on a later round), missing
    dependencies or a check that did not run hide ``tsc`` and the frontend build
-   of that project, ``tsc`` errors hide its build, and a syntax error hides the
+   of that project, and each other compiler the same way (one that read the code and
+   lacked only the project's packages hides nothing: a new syntax error is new), ``tsc`` errors hide its build, and a syntax error hides the
    lint of its file. The families are one table in ``validation/issues.py``; a
    finding of no family always counts.
 3. The blocker count, leaving out the added findings of those hidden families,
@@ -1979,22 +1986,22 @@ broken artifact as a green success is worse than spending a few more turns.
    Every compiled language that nothing here compiles is a finding that is not
    confirmed, for example ``validation unverified: the Dart compiler did not run
    completely (the build server has no Dart toolchain; 12 file(s) were not
-   compiled)``: Dart, C#, Swift, Go, C/C++, Objective-C, GDScript and Scala
-   always, and Rust, Kotlin and Java when toolchain validation is off (Java too
-   when ``javac`` could not compile it, above). It counts in ``notConfirmedCount``,
+   compiled)``: Dart, C#, Swift, C/C++, Objective-C, GDScript and Scala
+   always, and Rust, Kotlin, Java and Go when toolchain validation is off or their
+   compiler could not compile them (above; the note then names the projects:
+   ``the Rust compiler [api] did not run``). It counts in ``notConfirmedCount``,
    and the run gets one ``build`` gap the server sets (``nothing on this server
    compiled its Dart code``, in ``checksOff``), so a run with nothing else open
    still ends ``completed``. It keeps no checkpoint: a resume cannot install a
    compiler. An Android Kotlin module is never compiled with bare ``kotlinc``,
-   which has no Android SDK; it reports as ``validation: kotlinc [...] did not
-   run``.
+   which has no Android SDK; every Kotlin module left out is in one such note.
 
    For the same reason the acceptance matrix's ``route`` cell is *unmeasured*,
    not *missing*, on stacks its route parser does not read. That parser
    understands FastAPI decorators in ``.py`` files, so an Express, Django,
    Spring or axum backend reports no route finding at all rather than one per
-   entity. The ``page`` and ``create`` cells are stack-independent and still
-   apply. The ``create`` cell of an abstract class is *not expected*: its
+   entity. The ``page`` and ``create`` cells do not depend on the backend; they are
+   *not read* when the pages are in files other than scripts (above). The ``create`` cell of an abstract class is *not expected*: its
    records are created through its subclasses.
    A create whose path is read off a metadata entry the page hands down
    through components (``<EntityPage entity={ENTITIES.order} />`` passing its

@@ -62,7 +62,7 @@ from besser.spec_driven_agent.planning.model_rules import (
     is_dropped_by_model_change,
 )
 from besser.spec_driven_agent.planning.user_request import user_request
-from besser.spec_driven_agent.run_recap import load_recipe, request_text
+from besser.spec_driven_agent.run_recap import request_text
 from besser.spec_driven_agent.outcome import RunOutcome, StopReason
 from besser.spec_driven_agent.planning.specification import validate_specification
 from besser.spec_driven_agent.agent.history_eviction import (
@@ -280,6 +280,7 @@ from besser.spec_driven_agent.state.project_files import (
     record_project_files,
     shell_written_paths,
     walk_project,
+    written_by_earlier_runs,
 )
 from besser.spec_driven_agent.state.recipe_size import bounded_recipe
 from besser.spec_driven_agent.state.tracing import (
@@ -1921,13 +1922,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # A client without forced tools, or a gateway that ignored them: the same
         # answer as a JSON object in plain text.
         schema = choose_tool["input_schema"]
+        choices = "; ".join(f"{name} is one of {', '.join(field['enum'])}"
+                            for name, field in schema["properties"].items() if "enum" in field)
         try:
             response = self.client.chat(
                 system="You select the best code generator. Reply with a JSON object holding your selection.",
                 messages=[{"role": "user", "content": (
                     f"{prompt}\n\nReply with ONLY a JSON object with the keys "
-                    f"{', '.join(schema['required'])}; generator is one of "
-                    f"{', '.join(schema['properties']['generator']['enum'])}.")}],
+                    f"{', '.join(schema['required'])}; {choices}.")}],
                 tools=[],
             )
         except Exception as exc:
@@ -5053,13 +5055,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             ) if item["status"] == "implemented"}
             verified_conversion_texts = {item["text"] for item in conversion_requirements
                                          if item["id"] in verified_ids}
-        # A planned step is confirmed when the judge finds every requirement it delivers in the source.
+        # A step the agent closed is confirmed when the judge finds every requirement it delivers in the
+        # source. An open or blocked one is not: it may hold work no requirement names.
         for task in steps:
-            shown = verified_ids.issuperset(task["requirements"])
-            if shown or task["done"]:
-                task.update(done=True, blocked=False, verification="evidence_checked" if shown else "unverified")
-            if shown:
-                task.pop("blocked_reason", None)
+            if task["done"] and not task.get("blocked") and not task.get("blocked_reason"):
+                shown = verified_ids.issuperset(task["requirements"])
+                task["verification"] = "evidence_checked" if shown else "unverified"
         # A Phase 3 edit can satisfy a formerly open or blocked item: settle
         # every item from the current tree first, never from a claim. An item
         # with a check is judged on the tree the run ends with, not where it closed.
@@ -7590,11 +7591,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         installed, app, certain = split_installed(load_start_state(self.output_dir))
         if not installed:
             return ()
-        recipe = load_recipe(self.output_dir)
-        files = recipe.get("output_files") if isinstance(recipe, dict) else None
-        # Written by a write tool, so the app's own, when the seed's recipe still says so.
-        app |= {entry["path"] for entry in (files if isinstance(files, list) else ())
-                if isinstance(entry, dict) and entry.get("llm_modified") and isinstance(entry.get("path"), str)}
+        app |= written_by_earlier_runs(self.output_dir)  # the app's own, when the seed's recipe still says so
         # Uncertain, only their number tells: the write tools do not write that many files, and a
         # folder can be large by a person's images or the app's media beside a few files of the agent.
         enough = 1 if certain else LARGE_FOLDER_FILES + 1

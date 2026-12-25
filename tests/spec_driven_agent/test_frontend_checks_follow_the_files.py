@@ -167,6 +167,9 @@ def test_a_stack_whose_pages_no_check_reads_is_not_measured(tmp_path, stack, mod
     ("", {}),
     ("", {**API, "backend/mail.py": 'BODY = """\n<html>\n<h1>Welcome</h1>\n"""\n', "README.md": "<h1>Shop</h1>\n"}),
     ("", {"backend/main.py": "x = 1\n"}),  # a default run, over a backend no check reads
+    ("", {**API, "openapi.yaml": "info:\n  description: |\n    <div>Shop</div>\n",
+          "mail/welcome.mjml": "<mjml>\n  <button>Hi</button>\n</mjml>\n",
+          "fix.patch": "--- a\n+++ b\n <div>old</div>\n"}),
     ("FastAPI + MongoDB", API),
     ("Go + React", {"main.go": "package main\n"}),
     ("Go + React", {"main.go": "package main\nconst mail = `\n<html>\n</html>`\n"}),
@@ -199,6 +202,23 @@ def test_solid_jsx_needs_no_react(tmp_path):
 def test_a_framework_that_brings_the_automatic_runtime_is_no_blocker(tmp_path, framework):
     assert _jsx_blockers(tmp_path, {"dependencies": {framework: "^3.0.0", "react": "^18.0.0"}},
                          {"src/App.jsx": APP_JSX}) == []
+
+
+@pytest.mark.parametrize("dependencies, plugin, config", [
+    ({"solid-js": "^1.8.0"}, "vite-plugin-solid", "export default {};\n"),
+    ({"solid-js": "^1.8.0"}, "vite-plugin-solid",  # imported, never registered
+     'import solid from "vite-plugin-solid";\nexport default { plugins: [] };\n'),
+    ({"preact": "^10.0.0"}, "@preact/preset-vite", "export default {};\n"),
+])
+def test_jsx_of_another_framework_with_no_compiler_configured_blocks(tmp_path, dependencies, plugin, config):
+    assert _jsx_blockers(tmp_path, {"dependencies": dependencies, "devDependencies": {
+        "vite": "^5.0.0", plugin: "^2.0.0"}}, {"vite.config.js": config, "src/App.jsx": APP_JSX})
+
+
+def test_a_plugin_imported_by_name_compiles_jsx(tmp_path):
+    assert _jsx_blockers(tmp_path, {"dependencies": {"@builder.io/qwik": "^1.0.0"}}, {
+        "vite.config.ts": 'import { qwikVite } from "@builder.io/qwik/optimizer";\n'
+                          "export default { plugins: [qwikVite()] };\n", "src/root.tsx": APP_JSX}) == []
 
 
 @pytest.mark.parametrize("dependencies, main", [

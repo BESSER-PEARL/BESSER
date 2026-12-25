@@ -2477,7 +2477,7 @@ class ToolExecutor:
         from besser.spec_driven_agent.agent.prompt_builder import _SNAPSHOT_SKIP_DIRS
 
         files = []
-        for root, dirs, filenames in walk_project(directory, _SNAPSHOT_SKIP_DIRS, self.workspace):
+        for root, dirs, filenames in walk_project(directory, _SNAPSHOT_SKIP_DIRS, self.workspace, written_only=True):
             venvs = [d for d in dirs if os.path.isfile(os.path.join(root, d, "pyvenv.cfg"))]
             if venvs:
                 dirs[:] = [d for d in dirs if d not in venvs]
@@ -4350,7 +4350,7 @@ class ToolExecutor:
                 yield single_file, rel_path
                 return
 
-            for root, dirs, filenames in walk_project(walk_root, _UNSEARCHED_DIRS, self.workspace):
+            for root, dirs, filenames in walk_project(walk_root, _UNSEARCHED_DIRS, self.workspace, written_only=True):
                 dirs.sort(key=lambda name: name == COMMAND_OUTPUT_DIR)
                 for fname in filenames:
                     if not fnmatch.fnmatch(fname, file_glob):

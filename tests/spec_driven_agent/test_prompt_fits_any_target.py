@@ -148,6 +148,30 @@ def test_a_feature_keeps_the_stack(tmp_path, files, seed):
     assert STACK_LOCK in prompt and "Never delete or wholesale-rewrite" in prompt
 
 
+@pytest.mark.parametrize("files, seed, stack", [
+    (BESSER_APP, BESSER_SEED, ""),
+    (BESSER_APP, {**BESSER_SEED, "generator_used": None, "routed_stack": "Vue + Go"}, "vue + go"),
+    (RAILS, None, ""),
+])
+def test_a_feature_answered_as_a_change_keeps_the_stack(tmp_path, files, seed, stack):
+    orch = _modify(tmp_path, files, {**WEB, **CHANGE, "target_description": "web app with due dates",
+                                     "unsupported_stack": stack}, seed, instructions="Add a due date to loans")
+    prompt = _system(orch)
+    assert STACK_LOCK in prompt and "Never delete or wholesale-rewrite" in prompt and "**Only ADD what" in prompt
+    assert "The user now wants" not in prompt and orch._previous_target is None
+    assert orch._unsupported_stack == (seed or {}).get("routed_stack", "")
+    assert seed is None or orch.target.description == "shelf web app"
+
+
+def test_other_software_can_change_into_other_software(tmp_path):
+    """Both are "other": the kind does not tell a phone app from a command line tool."""
+    seed = {"target": {"kind": "other", "description": "Flutter app", "has_user_interface": True},
+            "routed_stack": "Flutter"}
+    prompt = _system(_modify(tmp_path, {"pubspec.yaml": "name: shelf\n"}, {
+        **CLI, **CHANGE, "target_description": "command line tool"}, seed))
+    assert "The user now wants a command line tool" in prompt and STACK_LOCK not in prompt
+
+
 # -- 4: React only when nothing else is named or there --------------------------
 
 @pytest.mark.parametrize("stack", ["Laravel (PHP)", "plain HTML, CSS and JavaScript", "Go"])

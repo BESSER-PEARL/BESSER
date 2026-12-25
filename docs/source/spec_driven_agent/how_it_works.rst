@@ -49,8 +49,9 @@ The three phases
    target, NONE stands. A web app whose project holds a class model and a GUI
    model gets ``generate_web_app`` when the answer is the FastAPI scaffold or
    NONE, so a request that mentions a REST API keeps its designed screens; the
-   answer stands when the user asked for an architecture pattern, which the
-   call names in ``architecture``. ``generate_baf`` for a web app with a class
+   answer stands when the user asked for an architecture pattern (MVC, MVVM,
+   layered, hexagonal or microservices), which the call picks from that list in
+   ``architecture``. ``generate_baf`` for a web app with a class
    model counts as NONE: the agent is one part of that app. When the project's
    GUI diagram could not be converted and the target is a web app, the run stops
    after this call with a message naming the pages, before anything is generated.
@@ -76,7 +77,10 @@ The three phases
    Flutter app", "I only need the REST API now"; new features and a reworded
    description of the same target do not), whether the newest message reports
    a failure of the existing app (``is_failure_report``), and which entity it
-   is about (``reported_entity``). A changed target is built next to the
+   is about (``reported_entity``). For a web app or a backend, a changed target
+   counts only when its kind differs from the recorded one, or when the answer
+   names a stack other than the recorded one; otherwise the existing stack is kept.
+   A changed target is built next to the
    existing project; a failure report makes the run a fix run, gated on that
    failure: a blocker that names the reported entity, from a check of the app
    (a runtime probe, the data contract, the acceptance matrix), leaves it
@@ -136,7 +140,9 @@ The three phases
    the same single call with its own instructions: the target, the stack the
    user named, the model and the requirements, planned as a few steps in build
    order (six at most are asked for). Each step names the requirements it delivers,
-   and it counts as confirmed when the judge finds all of them in the source. When
+   and once the agent has closed it, it counts as confirmed when the judge finds all
+   of them in the source. A step the agent left open or recorded as blocked is
+   reported as such, and steps that name the same requirement are not confirmed by it. When
    that call gives no usable list, the checklist is one general item that asks
    for the whole project. Only the
    planner's own empty list skips Phase 2: a list emptied by dropped tasks
@@ -613,9 +619,11 @@ reading a trace and wondering why a run did what it did.
        ``.besser_project_files.json`` in the workspace records which ones. So is a file
        with the suffix of a recorded one that is gone, in the same folder, for a
        repository that tracks its ``dist`` and whose build renames the bundles. The
-       download, the push, the seed of an edit, the recipe's ``output_files``, the line
-       attribution and the agent's file list agree on it, and secrets, databases and dependencies in such a folder
-       stay out as anywhere else. Source that gets there another way (a command moves
+       download, the push, the seed of an edit, the recipe's ``output_files`` and the line
+       attribution agree on it, and secrets, databases and dependencies in such a folder
+       stay out as anywhere else. The agent's file list, search and inventory show there
+       only what a run wrote: a repository can track a whole build (``target/classes``),
+       which would fill the prompt. It can still list or read such a folder by name. Source that gets there another way (a command moves
        or prints it, a script writes it) is not told from a build's output and is left
        out.
    * - Files built for the user

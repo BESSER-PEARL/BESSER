@@ -123,6 +123,48 @@ def test_an_apps_own_client_is_not_the_generated_one(library_app, tmp_path, has_
     assert not [issue for issue in collect_api_call_issues(work) if PAGE in issue]
 
 
+# {file under src/: its text}, and what the page imports ``bookApi`` from.
+RE_EXPORTS = {
+    "star": ({"api/index.ts": 'export * from "./generated/client";\n'}, "../api"),
+    "named": ({"api/index.ts": 'export { bookApi, authorApi } from "./generated/client";\n'}, "../api"),
+    "import then export": ({"api/index.ts": 'import { bookApi } from "./generated/client";\nexport { bookApi };\n'},
+                           "../api"),
+    "two steps": ({"api/index.ts": 'export * from "./generated/client";\n',
+                   "services/api.ts": 'export { bookApi } from "../api";\n'}, "../services/api"),
+    "alias": ({"api/index.ts": 'export * from "./generated/client";\n'}, "@/api"),
+}
+OWN = 'export const bookApi = { create: (b: any) => b, patch: (id: number, b: any) => b };\n'
+OWN_MODULES = {
+    "defined": ({"services/api.ts": OWN}, "../services/api"),
+    "re-exported": ({"services/book.ts": OWN, "services/api.ts": 'export * from "./book";\n'}, "../services/api"),
+    "defined beside a star": ({"api/index.ts": 'export * from "./generated/client";\n' + OWN}, "../api"),
+    "in a cycle": ({"services/a.ts": 'export * from "./b";\n', "services/b.ts": 'export * from "./a";\n'},
+                   "../services/a"),
+}
+
+
+def _findings(app, tmp_path, modules, spec):
+    work = _with_page(app, tmp_path, PLANTED["typed"].replace("../api/generated/client", spec))
+    for name, text in modules.items():
+        path = pathlib.Path(work) / "frontend/src" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return "\n".join(collect_endpoint_coherence_issues(work)), "\n".join(collect_api_call_issues(work))
+
+
+@pytest.mark.parametrize("case", RE_EXPORTS)
+def test_a_wrong_call_through_a_re_export_of_the_client_is_reported(library_app, tmp_path, case):
+    coherence, shapes = _findings(library_app, tmp_path, *RE_EXPORTS[case])
+    assert "calls bookApi.patch(...), which the generated API client does not have" in coherence
+    assert "POST /book/ reads its JSON body as BookCreate" in shapes and "required library" in shapes
+
+
+@pytest.mark.parametrize("case", OWN_MODULES)
+def test_an_apps_own_module_behind_a_re_export_is_not_the_client(library_app, tmp_path, case):
+    coherence, shapes = _findings(library_app, tmp_path, *OWN_MODULES[case])
+    assert "bookApi" not in coherence and PAGE not in shapes
+
+
 def _tracker():
     """Project 1 - * Task, and a class named like the client module the blocks import."""
     def plain(name):

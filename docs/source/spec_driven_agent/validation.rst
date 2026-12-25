@@ -90,7 +90,8 @@ that was already broken is never refused, so it can be repaired.
 - Frontend/backend endpoint coherence — literal ``fetch`` and Axios URLs, and
   the generated client's ``apiRequest(<METHOD>, <path>)`` calls, that match no
   generated backend route, and calls of a typed client function
-  (``bookApi.create``, imported from the generated client) it does not have. The typed functions
+  (``bookApi.create``, imported from the generated client, also
+  through modules that re-export it) it does not have. The typed functions
   are resolved to their routes through the app's ``api_contract.json``. In an
   app that has the generated client, a literal ``fetch`` or Axios call to a
   route the client covers is reported too, naming the client function to call
@@ -191,8 +192,8 @@ configuration. A relative import that resolves to no file, and a ``.jsx`` /
 ``.tsx`` file containing JSX in a project that imports no React and configures
 no automatic JSX runtime, are blockers: both leave a blank page in the browser.
 The JSX rule reports one finding per project, naming the files, since one
-config line fixes them all. It applies only to a project that declares or
-imports React: Solid and others compile JSX without it. Import specifiers are read from code tokens, so
+config line fixes them all. Another framework's JSX plugin (Solid, Preact, Qwik,
+Vue), registered in the bundler's config, counts as such a runtime. Import specifiers are read from code tokens, so
 the word ``import`` or ``from`` inside a string literal or JSX text is not
 an import.
 An undeclared package is reported as a warning, because a bundler can still

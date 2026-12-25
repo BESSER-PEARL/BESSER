@@ -55,8 +55,30 @@ def test_an_explicit_choice_of_the_caller_stands(tmp_path, bound):
     assert chosen == bound
 
 
-def test_a_requested_architecture_leaves_the_choice_to_the_answer(tmp_path):
-    assert _choose(tmp_path, {**WEB, "generator": FASTAPI, "architecture": "hexagonal"})[1] == FASTAPI
+@pytest.mark.parametrize("pattern", ["hexagonal", "MVC"])
+def test_a_requested_architecture_leaves_the_choice_to_the_answer(tmp_path, pattern):
+    assert _choose(tmp_path, {**WEB, "generator": FASTAPI, "architecture": pattern})[1] == FASTAPI
+
+
+@pytest.mark.parametrize("filler", ["none", "REST", "client-server", "standard", "no", True])
+def test_a_filler_architecture_keeps_the_designed_screens(tmp_path, filler):
+    assert _choose(tmp_path, {**WEB, "generator": FASTAPI, "architecture": filler})[1] == WEB_APP
+
+
+def test_the_architecture_is_chosen_from_a_list(tmp_path):
+    orch, _ = _choose(tmp_path, {**WEB, "generator": WEB_APP})
+    offered = orch.client.calls[0]["tools"][0]["input_schema"]["properties"]["architecture"]["enum"]
+    assert "none" in offered and {"mvc", "hexagonal", "microservices"} <= set(offered)
+
+
+def test_a_gateway_without_forced_tools_is_told_the_same_choices(tmp_path):
+    orch, _ = _choose(tmp_path, {**WEB, "generator": WEB_APP})
+    client = orch.client
+    client.calls.clear()
+    client.chat = lambda system, messages, tools, **_: (
+        client.calls.append(messages[0]["content"]) or {"content": [{"type": "text", "text": "no idea"}]})
+    orch._select_generator(REQUEST)
+    assert "architecture is one of none, mvc" in client.calls[1] and "generator is one of" in client.calls[1]
 
 
 def test_only_a_create_run_is_asked_for_the_architecture(tmp_path):

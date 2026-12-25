@@ -76,8 +76,10 @@ _TYPED_CALL_RE = re.compile(
     r"(?P<chain>(?:\s*\.\s*(?:relations\s*\.\s*[\w$]+|methods)(?![\w$]))?)\s*\.\s*(?P<function>[\w$]+)\s*\(")
 # The typed client the React generator writes (src/api/generated/client.ts).
 _GENERATED_CLIENT_RE = re.compile(r"(?:^|/)api/generated/client\.[jt]sx?$")
-_CLIENT_IMPORT_RE = re.compile(
-    r"\bimport\s*\{(?P<names>[^}]*)\}\s*from\s*[\"'][^\"']*\bgenerated/client(?:\.[jt]sx?)?[\"']")
+# ``import { a as b } from "x"``, ``export { a as b } from "x"``, ``export { a as b }``, ``export * from "x"``.
+_MODULE_NAMES_RE = re.compile(
+    r"\b(?P<kind>import|export)\s+(?:type\s+)?(?:(?P<default>[A-Za-z_$][\w$]*)\s*,?\s*)?"
+    r"(?:\{(?P<names>[^}]*)\}|(?P<star>\*)(?:\s*as\s+[\w$]+)?)?\s*(?:from\s*[\"'](?P<spec>[^\"']+)[\"'])?")
 # Calls that bypass the generated client.
 _RAW_CALLS = frozenset({"fetch", "axios", "axios-config", "fetch-helper"})
 # Warnings about such calls: at most this many, each naming this many lines.
@@ -199,12 +201,65 @@ def typed_client_functions(output_dir: str) -> dict:
         return {}
 
 
+def _is_clients(name: str, rel: str, files: dict[str, str], *, exported: bool = False, seen=()) -> bool:
+    """Whether ``name``, used in file ``rel`` or ``exported`` by it, is the generated client's: not one the
+    file defines, or takes from a module that is not the client and does not pass the client's on."""
+    if _GENERATED_CLIENT_RE.search(rel):
+        return True
+    if (rel, name, exported) in seen:
+        return False
+    seen, text = (*seen, (rel, name, exported)), files[rel]
+    if re.search(rf"^\s*(?:export\s+)?(?:const|let|var|function|class)\s+{re.escape(name)}(?![\w$])", text, re.M):
+        return False
+
+    def provides(spec: str, original: str) -> bool:
+        from besser.spec_driven_agent.validation.acceptance import _resolve_import
+
+        if not spec.startswith((".", "@/", "~/")):
+            return False  # a package
+        if spec.startswith("."):
+            target = next((path for path in _resolve_import(rel, spec) if path in files), None)
+        else:  # the usual alias of the source folder
+            root = rel[:rel.rfind("src/") + 4] if "src/" in rel else ""
+            target = next((path for path in _resolve_import(root, spec[2:]) if path in files), None)
+        if target is None:
+            return not spec.startswith(".")  # only an alias may still lead to the client
+        return _is_clients(original, target, files, exported=True, seen=seen)
+
+    stars = []
+    for match in _MODULE_NAMES_RE.finditer(text):
+        kind, spec = match["kind"], match["spec"]
+        if kind == "export" and match["star"] and spec:
+            stars.append(spec)
+        # ``export const { a } =`` and ``export default { a }`` are no re-exports.
+        names = "" if kind == "export" and match["default"] else match["names"] or ""
+        for item in names.split(","):
+            original, _, local = item.strip().removeprefix("type ").partition(" as ")
+            if (local or original).strip() != name or kind != ("export" if exported else "import"):
+                continue
+            original = original.strip()
+            return provides(spec, original) if spec else _is_clients(original, rel, files, seen=seen)
+        if kind == "import" and spec and match["default"] == name and not exported:
+            return provides(spec, "default")
+        if exported and name == "default" and kind == "export" and match["default"] == "default":
+            value = re.match(r"\s*([A-Za-z_$][\w$]*)\s*(?:;|$)", text[match.end("default"):], re.M)
+            return value is not None and _is_clients(value[1], rel, files, seen=seen)
+    if exported:
+        return any(provides(spec, name) for spec in stars)
+    return True  # used, but where it comes from is not read
+
+
+def client_names_in(rel: str, files: dict[str, str], typed: dict) -> dict:
+    """The ``typed`` functions whose client name in file ``rel`` is the generated client's (an app's own
+    ``bookApi`` is not); ``files`` holds the frontend's sources, the client included."""
+    apis = {api for api in {key.split(".", 1)[0] for key in typed}
+            if api in files[rel] and _is_clients(api, rel, files)}
+    return {key: route for key, route in typed.items() if key.split(".", 1)[0] in apis}
+
+
 def _typed_calls(rel_path: str, content: str, typed: dict) -> list[FrontendCall]:
-    """Calls of the typed client, by the names the file imports from it (an app's own ``bookApi`` is
-    not the client's); a function the client does not have has no method or path."""
-    imported = {name.strip() for clause in _CLIENT_IMPORT_RE.finditer(content)
-                for name in clause.group("names").split(",")}
-    apis = {key.split(".", 1)[0] for key in typed} & imported
+    """Calls of the typed client; a function the client does not have has no method or path."""
+    apis = {key.split(".", 1)[0] for key in typed}
     calls = []
     for match in _TYPED_CALL_RE.finditer(content):
         if match.group("api") not in apis:
@@ -221,7 +276,7 @@ def _typed_calls(rel_path: str, content: str, typed: dict) -> list[FrontendCall]
 def _calls_in_file(rel_path: str, content: str, clients=("axios",), helpers=(), typed=None) -> list[FrontendCall]:
     """Literal-URL calls; ``clients`` names the axios instances besides ``axios``, ``helpers``
     the functions that call ``fetch(BASE + path, options)`` for their caller, and ``typed`` the
-    generated typed client's functions (``typed_client_functions``)."""
+    generated typed client's functions the file can call (``client_names_in``)."""
     calls: list[FrontendCall] = list(_typed_calls(rel_path, content, typed) if typed else ())
     for match in _API_REQUEST_RE.finditer(content):
         path = _normalize_frontend_url(match.group("url"))
@@ -325,7 +380,7 @@ def collect_endpoint_coherence_issues(
     if not routes:
         return []
 
-    calls: list[FrontendCall] = []
+    sources: dict[str, str] = {}
     typed = typed_client_functions(output_dir)
     has_client = False
     for root, dirs, files in walk_plain(output_dir):
@@ -342,16 +397,18 @@ def collect_endpoint_coherence_issues(
                 or "/src/" in rel_lower
             ) or _GENERATED_CLIENT_RE.search(rel_lower):
                 # Regeneration rewrites the generated client; its functions are checked where code calls them.
-                has_client = has_client or bool(_GENERATED_CLIENT_RE.search(rel_lower))
+                if _GENERATED_CLIENT_RE.search(rel_lower):
+                    has_client, sources[rel_path] = True, ""
                 continue
             try:
                 if os.path.getsize(full_path) > 1_000_000:
                     continue
                 with open(full_path, "r", encoding="utf-8", errors="ignore") as handle:
-                    content = handle.read()
+                    sources[rel_path] = handle.read()
             except OSError:
                 continue
-            calls.extend(_calls_in_file(rel_path, content, typed=typed))
+    calls = [call for rel, content in sources.items()
+             for call in _calls_in_file(rel, content, typed=client_names_in(rel, sources, typed))]
 
     # The generated client's function for each route it calls, when the app has the client.
     by_route = {}

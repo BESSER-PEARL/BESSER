@@ -20,8 +20,9 @@ from sqlglot.tokens import Token, TokenType
 
 from besser.BUML.notations.left_out import LeftOut
 
-#: The dialects a script is tried in, by their names in sqlglot. The first that reads it best is taken.
-_DIALECTS = {"postgres": "PostgreSQL", "mysql": "MySQL", "sqlite": "SQLite", "tsql": "SQL Server", "oracle": "Oracle"}
+#: The dialects a script is tried in, by their names in sqlglot. The first that reads it best is taken: SQLite is the
+#: last, because it takes any word as a type and most ways to quote a name.
+_DIALECTS = {"postgres": "PostgreSQL", "mysql": "MySQL", "tsql": "SQL Server", "oracle": "Oracle", "sqlite": "SQLite"}
 #: The statements the dialects are compared on; reading a large dump five times takes long.
 _COMPARED_STATEMENTS = 60
 #: How many words are taken off the end of a part that cannot be read, to read what is before them.
@@ -32,10 +33,11 @@ MAX_TABLES = 500
 
 #: The message for a condition of the script the model does not hold.
 CHECKS = "Conditions the model has no place for were left out"
+_ROUTINES = "The database's functions, procedures and triggers were left out"
 
 # Statements about data, sessions and permissions: a class diagram has nothing of them, and nobody misses it there.
-_KINDS_NAMED = {"VIEW": "views", "FUNCTION": "functions, procedures and triggers",
-                "PROCEDURE": "functions, procedures and triggers", "TRIGGER": "functions, procedures and triggers"}
+_KINDS_NAMED = {"VIEW": "The database's views were left out", "FUNCTION": _ROUTINES, "PROCEDURE": _ROUTINES,
+                "TRIGGER": _ROUTINES}
 
 
 class SQLImportError(ValueError):
@@ -87,6 +89,8 @@ class Script:
     #: The values of each enumeration type, by its name in lower case.
     enumerations: dict[str, tuple[str, list[str]]] = field(default_factory=dict)
     left_out: LeftOut = field(default_factory=LeftOut)
+    #: The tables a later statement drops.
+    dropped: list[Table] = field(default_factory=list)
 
     def find(self, reference: exp.Table, near: str = "") -> Table | None:
         """The table a statement names; ``near`` is the schema a name without one is looked up in first."""
@@ -107,22 +111,30 @@ def read_script(text: str) -> Script:
     Raises:
         SQLImportError: No statement of it creates a table, or it creates too many.
     """
-    text = _without_client_commands(text)
-    readings = []
+    text, routines = _without_client_commands(text)
+    best: tuple[float, str, list[_Statement]] = (float("inf"), "", [])
+    problem = ""
     with _quiet_parser():
         for dialect in _DIALECTS:
             try:
                 statements = list(_statements(text, dialect))
             except SqlglotError as exc:
-                readings.append((float("inf"), dialect, [], str(exc).split("\n", maxsplit=1)[0]))
+                problem = problem or str(exc).split("\n", maxsplit=1)[0]
                 continue
-            readings.append((_misfit(statements, dialect), dialect, statements, ""))
-        misfit, dialect, statements, problem = min(readings, key=lambda reading: reading[0])
+            misfit = _misfit(statements, dialect)
+            if misfit < best[0]:  # only the best is kept: the words of a large script take hundreds of megabytes
+                best = (misfit, dialect, statements)
+        misfit, dialect, statements = best
         if misfit == float("inf"):
             raise SQLImportError(f"The text cannot be read as SQL: {problem}")
         script = Script(dialect)
+        for line in routines:
+            script.left_out.add(_ROUTINES, f"line {line}")
         for statement in statements:
             _Reader(script, statement).read()
+    for table in script.dropped:
+        if script.find(exp.table_(table.name, db=table.schema or None)) is None:
+            script.left_out.add("Tables the script drops again were left out", table.name)
     if not script.tables:
         unread = "; ".join(script.left_out.messages())
         raise SQLImportError("No table was found: the script needs CREATE TABLE statements."
@@ -130,25 +142,32 @@ def read_script(text: str) -> Script:
     return script
 
 
-def _without_client_commands(text: str) -> str:
-    """The script without the lines that are for the program that runs it, not for the database.
+def _without_client_commands(text: str) -> tuple[str, list[int]]:
+    """The script without the lines that are for the program that runs it, not for the database, and the lines where
+    a group of triggers and procedures was taken out.
 
     Line numbers stay. These are the commands of psql (``\\connect``, and the rows after ``COPY ... FROM stdin;``),
     ``GO`` of SQL Server's tools, and the statements between ``DELIMITER //`` and ``DELIMITER ;`` of MySQL's, which
     are the bodies of triggers and procedures.
     """
-    lines = []
-    in_rows = in_routines = False
-    for line in text.removeprefix("\ufeff").splitlines():
+    lines: list[str] = []
+    routines: list[int] = []
+    in_rows = in_routines = is_named = False
+    for number, line in enumerate(text.removeprefix("\ufeff").splitlines(), start=1):
         words = line.split()
         first = words[0].upper() if words else ""
         if in_rows:
             in_rows = line.strip() != "\\."
             line = ""
         elif first == "DELIMITER":
-            in_routines = words[1:] != [";"]
+            in_routines, is_named = words[1:] != [";"], False
             line = ""
-        elif in_routines or line.startswith("\\"):
+        elif in_routines:
+            if first == "CREATE" and not is_named:
+                routines.append(number)
+                is_named = True
+            line = ""
+        elif line.startswith("\\"):
             line = ""
         elif first in ("GO", "/") and len(words) == 1:
             line = ";"
@@ -156,7 +175,7 @@ def _without_client_commands(text: str) -> str:
             in_rows = True
             line = ""
         lines.append(line)
-    return "\n".join(lines)
+    return "\n".join(lines), routines
 
 
 @dataclass
@@ -190,6 +209,27 @@ class _Statement:
         offset = self.tokens[0].start
         return self.text[self.tokens[start].start - offset:self.tokens[end].end + 1 - offset]
 
+    def table_parts(self) -> tuple[str, list[tuple[int, int]], int]:
+        """A CREATE TABLE as the text before its brackets, the first and last token of each column and constraint, and
+        the token where a list that never closes breaks off (0 when it closes)."""
+        depth = opening = first = 0
+        items: list[tuple[int, int]] = []
+        for index, token in enumerate(self.tokens):
+            if token.token_type == TokenType.L_PAREN:
+                depth += 1
+                if depth == 1 and not opening:
+                    opening = index
+                    first = index + 1
+            elif opening and depth == 1 and token.token_type in (TokenType.COMMA, TokenType.R_PAREN):
+                if index > first:
+                    items.append((first, index - 1))
+                first = index + 1
+            if token.token_type == TokenType.R_PAREN:
+                depth -= 1
+                if depth == 0:
+                    break
+        return self.part(0, opening - 1) if opening else "", items, first if depth and first < len(self.tokens) else 0
+
     def parse(self) -> exp.Expression | None:
         """The syntax tree; None when sqlglot cannot read the statement."""
         return _parse(self.text, self.dialect)
@@ -202,7 +242,8 @@ def _statements(text: str, dialect: str) -> Iterator[_Statement]:
     start = depth = 0
 
     def statement(end: int) -> Iterator[_Statement]:
-        if end > start and tokens[start].text.upper() in ("CREATE", "ALTER", "COMMENT"):
+        if end > start and (tokens[start].text.upper() in ("CREATE", "ALTER", "COMMENT", "DROP", "RENAME")
+                            or any(token.text.lower() == "sp_rename" for token in tokens[start:min(start + 4, end)])):
             yield _Statement(text[tokens[start].start:tokens[end - 1].end + 1], tokens[start:end], dialect)
 
     for index, token in enumerate(tokens):
@@ -213,7 +254,7 @@ def _statements(text: str, dialect: str) -> Iterator[_Statement]:
         elif token.token_type == TokenType.SEMICOLON:
             yield from statement(index)
             start, depth = index + 1, 0
-        elif (depth == 0 and index > start and token.text.upper() in ("CREATE", "ALTER")
+        elif (depth == 0 and index > start and token.text.upper() in ("CREATE", "ALTER", "DROP")
               and index + 1 < len(tokens) and tokens[index + 1].text.upper() == "TABLE"):
             yield from statement(index)
             start = index
@@ -230,16 +271,22 @@ def _parse(sql: str, dialect: str) -> exp.Expression | None:
 
 
 def _misfit(statements: list[_Statement], dialect: str) -> float:
-    """How badly ``dialect`` reads the tables of a script: the statements it does not read, the columns it sees no
-    name in, and the types neither it nor the script knows."""
+    """How badly ``dialect`` reads the tables of a script: the statements it does not read, the columns and
+    constraints of a table it does not read or sees no name in, and the types neither it nor the script knows."""
     about_tables = [statement for statement in statements if statement.is_about_a_table]
     declared = {statement.declared_type for statement in statements}
     unread = unknown = 0
     for statement in about_tables[:_COMPARED_STATEMENTS]:
-        tree = statement.parse()
-        if tree is None:
+        trees = [statement.parse()]
+        if trees[0] is None:
             unread += 1
-        elif isinstance(tree, exp.Create) and isinstance(tree.this, exp.Schema):
+            if statement.words(1) == ["CREATE"]:  # often no dialect reads it whole: then its parts tell them apart
+                head, items, _ = statement.table_parts()
+                trees = [_parse(f"{head} ({statement.part(*item)})", dialect) for item in items]
+                unknown += trees.count(None)
+        for tree in trees:
+            if not (isinstance(tree, exp.Create) and isinstance(tree.this, exp.Schema)):
+                continue
             columns = [item for item in tree.this.expressions if isinstance(item, exp.ColumnDef)]
             unknown += len(tree.this.expressions) == 0
             unknown += sum(not column.name for column in columns)
@@ -273,7 +320,9 @@ class _Reader:
     def read(self) -> None:
         tree = self.statement.parse()
         if tree is None:
-            if not self.statement.is_about_a_table:
+            if self.statement.words(2) == ["DROP", "TABLE"] or self.statement.words(1)[0] in ("RENAME", "EXEC", "EXECUTE"):
+                self._unread(self.statement.text, self.statement.line)
+            elif not self.statement.is_about_a_table:
                 self._name_other_statement()
             elif self.statement.words(1) == ["CREATE"]:
                 self._create_without_unread_parts()
@@ -288,6 +337,10 @@ class _Reader:
                     self._alter(table, action)
         elif isinstance(tree, exp.Comment):
             self._comment(tree)
+        elif isinstance(tree, exp.Drop) and tree.args.get("kind") == "TABLE":
+            tables = [self.script.find(name) for name in tree.args.get("tables") or []]
+            self.script.dropped += [table for table in tables if table is not None]
+            self.script.tables = [table for table in self.script.tables if table not in tables]
 
     # -- statements sqlglot does not read whole ----------------------------------------------------------------
 
@@ -296,8 +349,8 @@ class _Reader:
 
     def _name_other_statement(self) -> None:
         kind = next((word for word in self.statement.words(8) if word in _KINDS_NAMED), None)
-        if kind:
-            self.left_out.add(f"The database's {_KINDS_NAMED[kind]} were left out", f"line {self.statement.line}")
+        if kind and self.statement.words(1) != ["DROP"]:
+            self.left_out.add(_KINDS_NAMED[kind], f"line {self.statement.line}")
 
     def _readable(self, before: str, start: int, end: int, after: str, kind: type[exp.Expression]) -> int:
         """Where the longest beginning of the tokens ``start`` to ``end`` ends that is a ``kind`` between ``before``
@@ -318,30 +371,13 @@ class _Reader:
     def _create_without_unread_parts(self) -> None:
         """Read a CREATE TABLE without the parts of its columns and constraints, and the storage options, that cannot
         be read."""
-        tokens, parts = self.statement.tokens, self.statement.part
-        depth = opening = first = 0
-        items: list[tuple[int, int]] = []
-        for index, token in enumerate(tokens):
-            if token.token_type == TokenType.L_PAREN:
-                depth += 1
-                if depth == 1 and not opening:
-                    opening = index
-                    first = index + 1
-            elif opening and depth == 1 and token.token_type in (TokenType.COMMA, TokenType.R_PAREN):
-                if index > first:
-                    items.append((first, index - 1))
-                first = index + 1
-            if token.token_type == TokenType.R_PAREN:
-                depth -= 1
-                if depth == 0:
-                    break
-        if depth and first < len(tokens):  # a bracket that never closes: the rest is no list of columns
-            self._unread(parts(first, len(tokens) - 1), tokens[first].line)
-        head = parts(0, opening - 1) if opening else ""
+        head, items, rest = self.statement.table_parts()
+        if rest:
+            self._unread(self.statement.part(rest, len(self.statement.tokens) - 1), self.statement.tokens[rest].line)
         read = []
         for start, end in items:
             if (last := self._readable(f"{head} (", start, end, ")", exp.Create)) >= start:
-                read.append(parts(start, last))
+                read.append(self.statement.part(start, last))
         tree = _parse(f"{head} ({', '.join(read)})", self.statement.dialect) if read else None
         if isinstance(tree, exp.Create):
             self._create(tree)
@@ -355,13 +391,15 @@ class _Reader:
         last = len(words) - 1
         end = next((index for index in range(2, len(words)) if words[index] in ("ADD", "ALTER", "WITH", "CHECK")), 0)
         begin = next((index for index in range(2, end) if words[index] not in ("ONLY", "IF", "EXISTS")), 0)
-        if not begin:
-            return
+        if not begin or "ADD" not in words[end:]:
+            if _CHANGES.intersection(words[3:]):
+                self._unread(self.statement.text, self.statement.line)
+            return  # or it is nothing a model holds (OWNER TO, ENABLE)
         named = _parse(f"SELECT 1 FROM {part(begin, end - 1)}", self.statement.dialect)
         reference = named.find(exp.Table) if named is not None else None
         table = self.script.find(reference) if reference is not None else None
-        if table is None or "ADD" not in words[end:]:
-            return  # what is altered is no table of the script, or nothing a model holds (OWNER TO, ENABLE)
+        if table is None:
+            return  # what is altered is no table of the script
         add = words.index("ADD", end)
         if words[add + 1:add + 2] == ["GENERATED"] and key_of(self.statement.tokens[add - 1].text) in table.columns:
             table.columns[key_of(self.statement.tokens[add - 1].text)].numbered = True
@@ -387,12 +425,14 @@ class _Reader:
             table = self.script.find(tree.this.args["table"])
             params = tree.this.args.get("params")
             columns = _column_names(params.args.get("columns") if params else None)
-            if table is not None and columns and not params.args.get("where"):
-                table.uniques.append(columns)
+            if table is not None and columns:
+                if params.args.get("where"):
+                    self.left_out.add(CHECKS, f"{table.name} (unique {', '.join(columns)}, for some rows)")
+                else:
+                    table.uniques.append(columns)
         elif kind in _KINDS_NAMED:
             name = tree.this.find(exp.Table)
-            self.left_out.add(f"The database's {_KINDS_NAMED[kind]} were left out",
-                              name.name if name else f"line {self.statement.line}")
+            self.left_out.add(_KINDS_NAMED[kind], name.name if name else f"line {self.statement.line}")
         elif kind == "TABLE":
             self._create_table(tree)
 
@@ -444,8 +484,57 @@ class _Reader:
                 column.default = action.args["default"]
             elif column is not None and action.args.get("allow_null") is not None:
                 column.required = not action.args["allow_null"] and not action.args.get("drop")
+            elif column is not None and action.args.get("drop"):
+                column.default = None
+            if column is not None and action.args.get("dtype") is not None:
+                column.type = action.args["dtype"]
+        elif isinstance(action, exp.Drop) and action.args.get("kind") == "COLUMN":
+            for dropped in action.args.get("tables") or []:
+                self._drop_column(table, key_of(dropped.name))
+        elif isinstance(action, exp.RenameColumn):
+            self._rename_column(table, key_of(action.this.name), action.args["to"].name)
+        elif isinstance(action, exp.ModifyColumn):
+            if action.args.get("rename_from") is not None:
+                self._rename_column(table, key_of(action.args["rename_from"].name), action.this.name)
+            self._item(table, action.this)
+        elif isinstance(action, exp.AlterRename):
+            for other, reference in self._references_to(table):
+                reference.target = exp.table_(action.this.name, db=table.schema or other.schema or None)
+            table.name = action.this.name
         elif isinstance(action, (exp.ColumnDef, exp.Constraint, exp.ForeignKey, exp.PrimaryKey)):
             self._item(table, action)
+        else:
+            self.left_out.add("Changes of a table were not applied",
+                              f"{table.name} ({_shortened(action.sql(self.statement.dialect))})")
+
+    def _references_to(self, table: Table) -> list[tuple[Table, ForeignKey]]:
+        """The foreign keys to a table, each with the table it is in."""
+        return [(other, reference) for other in self.script.tables for reference in other.foreign_keys
+                if self.script.find(reference.target, other.schema) is table]
+
+    def _drop_column(self, table: Table, name: str) -> None:
+        """Take a column out, with the keys and checks it is a part of, as the database does."""
+        table.columns.pop(name, None)
+        table.primary = [] if name in table.primary else table.primary
+        table.uniques = [columns for columns in table.uniques if name not in columns]
+        table.foreign_keys = [reference for reference in table.foreign_keys if name not in reference.columns]
+        table.checks = [check for check in table.checks
+                        if all(key_of(column.name) != name for column in check.find_all(exp.Column))]
+
+    def _rename_column(self, table: Table, old: str, name: str) -> None:
+        """Give a column another name, also in the keys and checks that name it."""
+        if old not in table.columns:
+            return
+        new = key_of(name)
+        table.columns[old].name = name
+        table.columns = {new if key == old else key: column for key, column in table.columns.items()}
+        for columns in (table.primary, *table.uniques, *(reference.columns for reference in table.foreign_keys),
+                        *(reference.target_columns for _, reference in self._references_to(table))):
+            columns[:] = [new if column == old else column for column in columns]
+        for check in table.checks:
+            for column in check.find_all(exp.Column):
+                if key_of(column.name) == old:
+                    column.set("this", exp.to_identifier(name))
 
     # -- what a table is made of -------------------------------------------------------------------------------
 
@@ -513,6 +602,8 @@ class _Reader:
             table.foreign_keys.append(ForeignKey(columns, target, target_columns, "ON DELETE CASCADE" in options))
 
 
+#: The words of an ALTER TABLE that change what is there.
+_CHANGES = {"DROP", "RENAME", "MODIFY", "CHANGE"}
 _NUMBERED_TYPES = {exp.DataType.Type.SERIAL, exp.DataType.Type.BIGSERIAL, exp.DataType.Type.SMALLSERIAL}
 _CLUSTERED = (exp.ClusteredColumnConstraint, exp.NonClusteredColumnConstraint)
 _CONSTRAINTS = (exp.PrimaryKey, exp.PrimaryKeyColumnConstraint, exp.UniqueColumnConstraint, exp.ForeignKey,

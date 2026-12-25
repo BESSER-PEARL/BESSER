@@ -68,6 +68,105 @@ def test_an_attempt_that_leaves_the_same_blockers_is_not_kept(orchestrator):
     assert _not_kept(orchestrator, _blockers(11), _blockers(11)).startswith("it retired none")
 
 
+def _workflow(name):
+    return ValidationIssue("blocker", f"api scenario: {name} failed: expected HTTP 201, got 400. Inspect its "
+                                      f"exact requests with test_api(action='get', scenario_id={name!r}).")
+
+
+CRASH = ValidationIssue("blocker", "create contract: backend: POST /order/ - 500 IntegrityError")
+
+
+@pytest.mark.parametrize("known, failing, kept", [
+    ([], ["returns", "refunds"], True),               # both written by the attempt: they tested nothing before
+    (["returns", "refunds"], ["returns", "refunds"], False),   # both passed before and fail now
+    (["create"], ["create order", "create user"], True),       # a known name that only starts the new ones
+    (["create", ""], ["create", "workflow 2"], False),         # an unnamed one is known by its position
+])
+def test_a_repair_is_not_undone_for_the_failing_workflows_it_wrote(orchestrator, known, failing, kept):
+    """The repair prompt asks for workflows. Ones that did not exist before the attempt cannot
+    count against it; ones that existed and now fail still do."""
+    orchestrator._api_scenarios = {f"key{i}": {"scenario_id": name or None, "scenario": {}, "report": {}}
+                                   for i, name in enumerate(known)}
+    orchestrator._keep_workflows()
+
+    reason = _not_kept(orchestrator, [CRASH], [_workflow(name) for name in failing])
+
+    assert (reason is None) is kept, reason
+
+
+def test_a_workflow_that_failed_before_the_attempt_is_not_new(orchestrator):
+    """Whatever was kept for the rollback: a workflow among the blockers the attempt faced existed."""
+    before = [CRASH, _workflow("returns")]
+
+    assert _not_kept(orchestrator, before, [_workflow("returns"), _workflow("refunds"), _workflow("credit")]) is None
+    assert _not_kept(orchestrator, [_workflow("returns")], [_workflow("returns"), _workflow("refunds")]).startswith(
+        "it retired none")
+
+
+def test_a_repair_of_warnings_alone_does_not_end_with_a_failing_workflow(orchestrator):
+    """With no blocker before the attempt, a workflow it wrote that fails would turn a run
+    without blockers into one with a blocker."""
+    from besser.spec_driven_agent.validation.issues import _classify_issue
+    from tests.spec_driven_agent.test_authorization_repair import SENT
+
+    before = [_classify_issue(SENT[3]), _classify_issue(SENT[4])]
+    after = [_classify_issue(SENT[3]), _workflow("returns")]
+    orchestrator._keep_workflows()
+    score = (0, 0, 0, 0, 2)
+
+    assert orchestrator._attempt_not_kept(before, after, set(), True, True, True, score, score,
+                                          after_issues=after) == "it left more blockers (0 -> 1)"
+
+
+def test_new_failing_workflows_do_not_keep_an_attempt_that_repaired_nothing(orchestrator):
+    orchestrator._keep_workflows()
+
+    assert _not_kept(orchestrator, [CRASH], [CRASH, _workflow("returns")]).startswith("it retired none")
+
+
+def _compiled(orchestrator, before, after):
+    """Why an attempt is not kept, from what the compiler printed before and after it."""
+    from besser.spec_driven_agent.validation.issues import _classify_issue
+
+    before, after = [*map(_classify_issue, before)], [*map(_classify_issue, after)]
+    blockers = [i for i in before if i.severity == "blocker"], [i for i in after if i.severity == "blocker"]
+    return orchestrator._attempt_not_kept(*blockers, orchestrator._hidden_before(before, None, ""), True, True, True,
+                                          orchestrator._phase3_tree_score(blockers[0], before),
+                                          orchestrator._phase3_tree_score(blockers[1], after), after_issues=after)
+
+
+def _tsc(files, code=2322, cap=10):
+    """tsc's findings for one error in each of ``files``, cut as the collector cuts them."""
+    lines = [f"tsc [web]: src/{name}.ts(1,1): error TS{code}: Type 'x' is not assignable to type 'y'." for name in files]
+    return lines[:cap] + ([f"tsc [web]: (+{len(lines) - cap} more errors truncated)"] if len(lines) > cap else [])
+
+
+FILES = [f"p{i:02}" for i in range(20)]
+
+
+@pytest.mark.parametrize("before, after, kept", [
+    # The collector shows ten errors: the ones behind them are not new when they come into view.
+    (_tsc(FILES), _tsc(FILES[10:]), True),            # repaired the ten it was shown
+    (_tsc(FILES[:11]), _tsc(FILES[1:11]), True),      # repaired one of eleven
+    (_tsc(FILES), _tsc(FILES[5:]), True),             # repaired five, the list is still cut
+    (_tsc(FILES[:9]), _tsc(FILES[5:9]), True),        # a complete list, as before
+    (_tsc(FILES[:9]), _tsc(FILES[5:9] + ["clean"]), False),   # a complete list: a broken file is new
+    (_tsc(FILES), _tsc(FILES), False),                # repaired nothing
+    # Another project's cut list excuses nothing here.
+    (_tsc(FILES[:9]) + ["tsc [admin]: (+3 more errors truncated)"], _tsc(FILES[5:9] + ["clean"]), False),
+    # tsc reports type errors only once every file parses.
+    (_tsc(["a"], 1005), _tsc(["b"]), True),                                    # syntax repaired, an old type error shows
+    (_tsc(["a", "b"], 1005), _tsc(["b"], 1005), True),                         # one of two syntax errors repaired
+    (_tsc(["a"], 1484) + _tsc(["b"]), _tsc(["a"], 1484), True),                # a 1xxx error beside a type error: all shown
+    (_tsc(["a"], 1484) + _tsc(["b"]), _tsc(["b"]) + _tsc(["clean"]), False),   # so a broken file is new
+    (_tsc(["a"], 1005), _tsc(["a"], 1005) + _tsc(["b"]), False),               # repaired nothing
+])
+def test_an_error_the_compiler_had_not_shown_is_not_an_added_failure(orchestrator, before, after, kept):
+    reason = _compiled(orchestrator, before, after)
+
+    assert (reason is None) is kept, reason
+
+
 def _startup(message="mapper config: sql_alchemy.py line 107: Mapper has no property 'bill'"):
     return ValidationIssue("blocker", message)
 

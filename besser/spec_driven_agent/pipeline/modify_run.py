@@ -29,7 +29,15 @@ from besser.spec_driven_agent.errors import EmptyInstructionsError
 from besser.spec_driven_agent.execution.deadline import under_deadline
 from besser.spec_driven_agent.pipeline.model_names import model_name_refusal
 from besser.spec_driven_agent.pipeline.phase3_repair import _RUNTIME_TARGET_RE, _finding_text
-from besser.spec_driven_agent.pipeline.regeneration import MAX_REASON_CHARS, generate_new_screens, regenerate
+from besser.spec_driven_agent.pipeline.regeneration import (
+    MAX_REASON_CHARS,
+    SAME_SCREENS,
+    follow_screens,
+    generate_new_screens,
+    generate_web_app_frontend,
+    regenerate,
+    screen_output,
+)
 from besser.spec_driven_agent.planning.architecture import recorded_plan
 from besser.spec_driven_agent.planning.gap_analyzer import task_paths
 from besser.spec_driven_agent.planning.model_change import (
@@ -104,6 +112,7 @@ from besser.spec_driven_agent.validation.issues import (
 )
 from besser.spec_driven_agent.validation.model_conformance import model_conformance_issues
 from besser.spec_driven_agent.validation.user_wording import user_sentence
+from besser.utilities.provenance import get_besser_version
 from besser.utilities.utils import sort_by_timestamp
 from besser.utilities.workspace_fs import is_plain_relpath, open_plain
 
@@ -458,6 +467,12 @@ class ModifyRunMixin:
         # generator name for its framing line).
         self._seed_generator_files_from_recipe()
         self._seed_workflows = load_workflows(self.output_dir)
+        # The previous version is replayed with its packages, as the changed tree will be: a
+        # backend that cannot import one is no control, and every later failure reads as a regression.
+        installed = None
+        if self.enable_import_smoke_check and any(w["status"] == "passed" for w in self._seed_workflows):
+            installed = self._backend_requirements()
+            self._install_backend_requirements()
         # Before the model sync and regeneration change the tree.
         self._seed_control_failures = self._replay_on_previous_version()
         # One routing call: does the request change the target, does it report a failure.
@@ -496,7 +511,9 @@ class ModifyRunMixin:
         # Before the inventory, so Phase 2 sees the regenerated files.
         self._regenerate_generated_files()
         self._generate_new_screens()
-        self._install_backend_requirements()
+        if installed != self._backend_requirements():  # not twice for the same files
+            self._requirements_not_installed = None
+            self._install_backend_requirements()
         self._install_scaffold_frontend_dependencies(require_sandbox=True)
 
         self._inventory = build_inventory(
@@ -769,6 +786,21 @@ class ModifyRunMixin:
             self._seed_replay_reports[key] = report
             replays.append((outcome, workflow, report, why))
         return replays
+
+    def _backend_requirements(self) -> dict[str, str]:
+        """``{backend folder: its requirements.txt}`` of the backends ``_install_backend_requirements`` installs."""
+        try:
+            backends = self._probeable_backends()
+        except Exception:
+            return {}
+        found = {}
+        for folder in backends:
+            try:
+                with open(os.path.join(folder, "requirements.txt"), encoding="utf-8") as handle:
+                    found[folder] = handle.read()
+            except (OSError, UnicodeDecodeError):
+                continue
+        return found
 
     def _replay_on_previous_version(self) -> dict[str, dict]:
         """Each workflow that passed on the previous version, run on that version's tree as this run
@@ -1076,6 +1108,9 @@ class ModifyRunMixin:
         carries it): what model sync put in the class model, whose code regeneration wrote, then the
         regeneration's own note of the files, then the pages it generated for new screens."""
         notes = [self._model_sync_note(), self._regeneration.note()] if self._regeneration else []
+        if self._screens_followed:
+            notes.append("The screens BESSER generated, where the GUI model or the class model changes them:\n"
+                         + self._screens_followed.note())
         if self._screens:
             notes.append(self._screens.note())
         return "\n".join(note for note in notes if note)
@@ -1209,11 +1244,19 @@ class ModifyRunMixin:
         if self._seed_generator_used != "generate_web_app" or self.gui_model is None or self.domain_model is None:
             return
         started = time.time()
+        delivered = (None if self._seed_output_files is None
+                     else self._seed_output_files | self._seed_deleted_files)
+        generated = None
         try:
-            delivered = (None if self._seed_output_files is None
-                         else self._seed_output_files | self._seed_deleted_files)
-            screens, reason = generate_new_screens(self.output_dir, self.domain_model, self.gui_model,
-                                                   delivered, self.executor.app_name)
+            if delivered is not None:
+                generated, reason = generate_web_app_frontend(self.domain_model, self.gui_model,
+                                                              self.executor.app_name)
+            if generated is not None:
+                # First: an untouched App.tsx then already holds the routes of the new pages.
+                self._follow_screens(generated, delivered, started)
+            screens, reason = (None, reason) if delivered is not None and generated is None else (
+                generate_new_screens(self.output_dir, self.domain_model, self.gui_model, delivered,
+                                     self.executor.app_name, generated))
         except Exception as exc:
             logger.warning("Generating the pages of new screens failed", exc_info=True)
             screens, reason = None, f"it failed: {type(exc).__name__}: {exc}"[:MAX_REASON_CHARS]
@@ -1231,6 +1274,56 @@ class ModifyRunMixin:
                           left_to_agent=screens.left_to_agent())
         self._record_generator_output(generator_output_record(
             self.output_dir, self.output_dir, screens.written + routed, {}, "generate_web_app", started))
+
+    def _follow_screens(self, generated: dict[str, bytes], delivered: set[str], started: float) -> None:
+        """Bring the screens the generator wrote up to the GUI and class model, where its output for
+        them changed since the previous run recorded it (``follow_screens``), and record this run's.
+
+        Not after a BESSER upgrade, nor for an app whose recipe has no such record: there a newer
+        template, not the user's change, would be what differs, and the next run compares with this
+        one. Where the screens could not be brought up, the previous record is kept instead, so a
+        later run still sees the difference."""
+        recorded = self._seed_screen_output
+        now = {"besser_version": get_besser_version(), "files": screen_output(generated)}
+        change = getattr(self, "_model_change", None)
+        followed, reason = None, ""
+        if recorded is None or recorded["besser_version"] != now["besser_version"]:
+            self._screen_output = now
+            reason = ("the previous run recorded no screens to compare with" if recorded is None
+                      else "BESSER was upgraded since the previous run recorded the screens")
+        elif ((change is not None and change.changes) or self._model_sync_deltas) and self._regeneration is None:
+            # The new pages are written for the new backend and typed client.
+            self._screen_output = recorded
+            reason = "the class model changed and its generated files were not regenerated"
+        else:
+            try:
+                followed, reason = follow_screens(self.output_dir, generated, recorded["files"], delivered)
+                self._screen_output = now if followed is not None or reason == SAME_SCREENS else recorded
+            except Exception as exc:
+                logger.warning("Bringing the screens up to the models failed", exc_info=True)
+                self._screen_output = recorded
+                reason = f"it failed: {type(exc).__name__}: {exc}"[:MAX_REASON_CHARS]
+        if self._regeneration is not None:
+            self._regeneration.screens_followed = followed is not None
+        if followed is None:
+            logger.info("Screens not regenerated: %s", reason)
+            self._trace.write(EVENT_REGENERATION, generator="generate_web_app", followed_screens=[], skipped=reason)
+            return
+        self._screens_followed = followed
+        changed = [*followed.written, *followed.removed]
+        self._regenerated_files = sorted({*self._regenerated_files, *changed})
+        self._left_to_agent = self._left_to_agent + followed.left_to_agent()
+        self.executor.update_generator_files(followed.written, followed.removed)
+        # A replaced file holds the generator's text again.
+        self._seed_llm_modified.difference_update(followed.written)
+        self._trace.write(
+            EVENT_REGENERATION, generator="generate_web_app", followed_screens=followed.replaced,
+            added=followed.added, removed=followed.removed, kept_in_use=followed.kept_in_use,
+            to_update=[u.path for u in followed.to_update], left_to_agent=followed.left_to_agent(),
+            not_restored=followed.not_restored, not_checked=followed.not_checked)
+        if followed.written:
+            self._record_generator_output(generator_output_record(
+                self.output_dir, self.output_dir, followed.written, {}, "generate_web_app", started))
 
     def _deleted_files(self) -> list[str]:
         """The recipe's ``deleted_files``: what this run and earlier ones deleted and the app does not
@@ -1349,6 +1442,12 @@ class ModifyRunMixin:
         if not isinstance(recipe, dict):
             return
         self._seed_generator_used = recipe.get("generator_used")
+        recorded = recipe.get("screen_output")
+        if (isinstance(recorded, dict) and isinstance(recorded.get("besser_version"), str)
+                and isinstance(recorded.get("files"), dict)):
+            self._seed_screen_output = {"besser_version": recorded["besser_version"], "files": {
+                rel: digest for rel, digest in recorded["files"].items()
+                if is_plain_relpath(rel) and isinstance(digest, str)}}
         run = recipe.get("run")
         app_name = run.get("app_name") if isinstance(run, dict) else None
         name = app_name.get("name") if isinstance(app_name, dict) else None
@@ -1513,7 +1612,15 @@ class ModifyRunMixin:
         converted = getattr(self, "_seed_converted_rules", None)
         return {
             "seed_generator_used": self._seed_generator_used,
+            "seed_app_name": self._seed_app_name,
+            "screen_output": self._screen_output,
+            "seed_target": self._seed_target.to_dict() if self._seed_target else None,
+            "seed_architecture": self._seed_architecture,
             "seed_llm_modified": sorted(self._seed_llm_modified),
+            # What the seed's recipe says was deleted on request: the run's own recipe repeats it.
+            "seed_deleted_files": sorted(self._seed_deleted_files),
+            # A workflow the request made obsolete stays retired: replayed again, it would be a regression.
+            "retired_api_scenarios": self._retired_api_scenarios,
             # The agent may have moved one out before the resume looks for them.
             "inherited_folders": list(self._inherited_folders),
             # The seed recipe's findings. The run's own recipe may replace it before a resume.
@@ -1551,8 +1658,18 @@ class ModifyRunMixin:
         self._modify_mode = True
         self.executor.enable_modify_guard()
         self._seed_generator_used = state.get("seed_generator_used")
+        name = state.get("seed_app_name")
+        self._seed_app_name = name if isinstance(name, str) else ""
+        recorded = state.get("screen_output")
+        self._screen_output = recorded if isinstance(recorded, dict) else None
+        self._seed_target = Target.from_payload(state.get("seed_target"))
+        self._seed_architecture = recorded_plan(state.get("seed_architecture"))
         self._seed_llm_modified.update(
             p for p in state.get("seed_llm_modified") or [] if isinstance(p, str))
+        self._seed_deleted_files = {p for p in state.get("seed_deleted_files") or [] if is_plain_relpath(p)}
+        self._retired_api_scenarios = [
+            entry for entry in state.get("retired_api_scenarios") or []
+            if isinstance(entry, dict) and isinstance(entry.get("scenario_id"), str)]
         if isinstance(inherited := state.get("inherited_folders"), list):
             self._set_inherited_folders(tuple(folder for folder in inherited if is_plain_relpath(folder)))
         fix_target = state.get("fix_target")

@@ -103,6 +103,7 @@ from besser.spec_driven_agent.validation.issues import (
     _hard_blockers,
     could_not_run,
     hidden_families,
+    partly_reported,
     is_completion_issue,
     judge_ran,
     required_check_unverified,
@@ -187,6 +188,17 @@ def clip_finding(text: str) -> str:
     head = _FIX_PROMPT_BLOCKER_CHARS - _FIX_PROMPT_BLOCKER_TAIL_CHARS
     cut = len(text) - _FIX_PROMPT_BLOCKER_CHARS
     return f"{text[:head]} [... {cut} chars cut ...] {text[-_FIX_PROMPT_BLOCKER_TAIL_CHARS:]}"
+
+
+# How a failing ``test_api`` workflow is reported: the prefix, its name, `` failed:``.
+_API_SCENARIO_PREFIX = "api scenario: "
+
+
+def _failed_workflow(message: str) -> str | None:
+    """The name of the ``test_api`` workflow a finding reports as failing, else None."""
+    if not message.startswith(_API_SCENARIO_PREFIX):
+        return None
+    return message[len(_API_SCENARIO_PREFIX):].partition(" failed:")[0]
 
 
 def _finding_key(message: str):
@@ -897,8 +909,8 @@ class Phase3RepairMixin:
         if ruff_unrun and message.startswith("ruff:"):
             return True
         if unrun_scenarios:
-            if message.startswith("api scenario: "):
-                scenario_id = message[len("api scenario: "):].partition(" failed:")[0]
+            if message.startswith(_API_SCENARIO_PREFIX):
+                scenario_id = message[len(_API_SCENARIO_PREFIX):].partition(" failed:")[0]
                 if scenario_id in unrun_scenarios:
                     return True
             elif message.startswith("regression: api scenario "):
@@ -945,11 +957,12 @@ class Phase3RepairMixin:
 
     def _hidden_before(self, issues: list[ValidationIssue], facts, revision: str) -> set:
         """The check families that could not run on the tree before an attempt: from its
-        findings (``hidden_families``) and the probe's facts for it. Where the probe
+        findings (``hidden_families``, and ``partly_reported`` for a compiler that showed
+        only part of a project's errors) and the probe's facts for it. Where the probe
         measured that tree, its boot verdict alone says whether runtime checks ran.
         Creates and actions that needed a record are excused per entity instead
         (``_newly_reachable``)."""
-        hidden = hidden_families(issues)
+        hidden = hidden_families(issues) | partly_reported(issues)
         if facts and facts[0] == revision and facts[1]:
             hidden.discard(("runtime", ""))
             if any(backend.get("boot") != "ok" for backend in facts[1]):
@@ -1051,9 +1064,10 @@ class Phase3RepairMixin:
         blocker now fails with another error (``_still_failing``); (2) every
         observed failure it added (``unresolved_defects``, compared by what it
         tests) belongs to a check
-        family that could not run before (``hidden``): fixing the front failure
-        of a layer shows what it hid; (3) the blocker count, leaving out the
-        added findings of those families, is no higher, a requirement whose
+        family that could not run before (``hidden``) or is a failing ``test_api`` workflow the
+        attempt itself wrote while it faced a blocker: fixing the front failure
+        of a layer shows what it hid, and a new workflow tested nothing before; (3) the blocker
+        count, leaving out the added findings of those families and workflows, is no higher, a requirement whose
         status fell counting as one more; at an equal blocker count, the same
         holds for the authorization warnings sent to repair counted with them; (4) a tree that started still starts;
         (5) where runtime checks ran before, no more entities fail to be created,
@@ -1061,8 +1075,19 @@ class Phase3RepairMixin:
         not create before (``_newly_reachable``).
         """
         reachable_finding, reachable_entity = self._newly_reachable(before_facts, after_facts)
+        # The workflows that existed before the attempt, under the names their findings use: those
+        # kept for a rollback, and any that already failed.
+        known_workflows = {record.get("scenario_id") or f"workflow {index}"
+                           for index, record in enumerate(self._snapshot_workflows[0].values(), 1)}
+        known_workflows |= {_failed_workflow(issue.message) for issue in before}
+        # Only where the attempt faced a blocker: a repair of warnings alone must not end with one.
+        faced_a_blocker = any(issue.severity == "blocker" for issue in before)
 
         def excused(message: str) -> bool:
+            # A workflow the attempt wrote tested nothing on the tree before it.
+            workflow = _failed_workflow(message)
+            if faced_a_blocker and workflow is not None and workflow not in known_workflows:
+                return True
             return could_not_run(message, hidden) or reachable_finding(message)
 
         removed = self._removed_entities(before_facts, after_facts)
@@ -1626,7 +1651,8 @@ class Phase3RepairMixin:
         # A fresh conversation: nothing read in an earlier round is in it.
         self.executor.forget_shown_results()
         seeded = {} if verification_only else self._seed_named_files(
-            [rel for issue in sorted(blockers, key=self._repair_priority) for rel, _ in named.get(issue.message, [])])
+            [rel for issue in sorted(blockers, key=self._repair_priority)
+             for rel in [*(rel for rel, _ in named.get(issue.message, [])), *self._judged_files(issue)]])
         files_at = len(prompt_parts)
         if seeded:
             prompt_parts.extend(["", "The files these blockers name, as read_file returns them now (each read_id "
@@ -1977,6 +2003,20 @@ class Phase3RepairMixin:
         details = model_recap(serialized, focus).get("details")
         return ["## Domain model detail of the classes these blockers name (read_model shows any other)",
                 to_prompt_json(details), ""] if details else []
+
+    def _judged_files(self, issue: ValidationIssue) -> list[str]:
+        """The files the judge cited or asked to read for a requirement blocker, where they exist.
+
+        Shown to the attempt, never added to its edit scope: for a missing screen they are
+        where the judge found nothing."""
+        status = requirement_status(issue.message)
+        if not status:
+            return []
+        return _requirements_ledger.resolved_focus_paths(
+            dict.fromkeys(self._workspace_file_list()),
+            [path for verdict in self._requirement_verdicts if verdict.get("id") == status[0]
+             for path in [*_requirements_ledger.cited_paths(verdict.get("evidence")),
+                          *verdict.get("inspection_paths", [])]])
 
     def _seed_named_files(self, paths: list[str]) -> dict[str, str]:
         """``{path: prompt block}``: the files the blockers name, in order, read through

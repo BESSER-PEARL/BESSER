@@ -1425,10 +1425,25 @@ that edited the tree is kept only if all of these hold:
    dependencies or a check that did not run hide ``tsc`` and the frontend build
    of that project, and each other compiler the same way (one that read the code and
    lacked only the project's packages hides nothing: a new syntax error is new), ``tsc`` errors hide its build, and a syntax error hides the
-   lint of its file. The families are one table in ``validation/issues.py``; a
-   finding of no family always counts.
-3. The blocker count, leaving out the added findings of those hidden families,
-   is no higher than before; a requirement whose status fell counts as one more.
+   lint of its file. A compiler that showed only part of a project's errors
+   before the attempt hides the rest in the same way: a list cut at the
+   collector's limit ("+N more errors truncated"), or, for ``tsc``, a list of
+   syntax errors only (it reports type errors once every file parses). This is
+   read from the tree before the attempt only, so an attempt that repairs some
+   of twenty errors is kept although other errors come into view; while a list
+   is cut, a file the attempt broke in that project cannot be told from them and
+   is left to the next attempt. The families are one table in ``validation/issues.py``; a
+   finding of no family always counts. A failing ``test_api`` workflow that the
+   attempt itself wrote is in the same position: it tested nothing on the tree
+   before, so it is not an added failure. It is compared by its exact name; a
+   workflow that existed before the attempt and fails now does count. So does
+   a new one when the attempt faced no blocker (it repaired authorization
+   warnings only): such a repair must not end with a blocker.
+3. The blocker count, leaving out the added findings of those hidden families
+   and those new workflows, is no higher than before; a requirement whose status
+   fell counts as one more. A kept attempt can therefore leave more blockers
+   than it faced, when the extra ones are workflows it wrote: they are the next
+   attempt's blockers, and the repair they came with is not thrown away.
 4. An app that started still starts.
 5. Where runtime checks ran on the tree before, no more entities fail to be
    created, and no more actions fail, leaving out those of entities the probe
@@ -1506,7 +1521,10 @@ the files its blockers name, in repair order, as ``read_file`` returns it (with
 a ``read_id`` for ``replace_file_lines``), up to 24,000 characters in all; a
 file that does not fit gets the excerpt around its line instead, and an
 identical ``read_file`` of a shown file in that attempt returns a short
-"unchanged" note. An attempt whose blockers are all unverified evidence gets no
+"unchanged" note. A requirement blocker names no file in its text: the files
+its verdict cites or asked to read are shown in the same way, and they do not
+limit what the attempt may edit, because a missing behaviour is often repaired
+in a file the judge did not look at. An attempt whose blockers are all unverified evidence gets no
 file text. The parts that are fixed for the
 run (the original specification, the inspection handoff, the domain model and the
 requirements ledger) form the system prompt, identical in every repair round so

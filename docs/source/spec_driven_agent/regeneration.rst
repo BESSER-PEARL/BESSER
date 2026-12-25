@@ -41,8 +41,8 @@ Before Phase 2 of a modify run, when all of these hold:
   web app only the part derived from the domain model alone is regenerated:
   ``web_app/backend/`` (with ``api_contract.json`` and ``API.md``) and the typed
   client ``web_app/frontend/src/api/generated/``, with the app's name the run
-  gave the generator. Its existing pages and components are left as they are,
-  and the agent's note says so. The other generators are not regenerated yet.
+  gave the generator. Its screens follow by the rule below. The other
+  generators are not regenerated yet.
 
 A web app also gets the page of each screen the GUI model gained since the
 previous run, whether or not the class model changed: a page the GUI model
@@ -54,7 +54,35 @@ page route, so an App.tsx the agent edited keeps its edits. Without those lines
 the agent gets them to add. A hand-written navigation is the agent's: the note
 asks it to list the new screen there.
 
-A new app and a modify run whose model did not change behave exactly as
+The screens the app already has follow the GUI model and the class model too,
+when the project has a GUI model. Each run records, in its recipe
+(``screen_output``), a SHA-256 of every text file the generator writes for the
+screens (pages, components, ``App.tsx``, ``design.css``), with the BESSER
+version. The record comes from a generation without the project's agent, the
+one a modify run repeats, so a file the agent's presence changes never counts
+as unchanged. A modify run generates the frontend for the current models and looks
+only at the files whose generated text differs from that record, for example
+the page of a retitled table, of a table with another column, or of a class
+that gained an attribute:
+
+- a file that is still byte for byte what the generator wrote for the previous
+  run is replaced with the new text, with no model call;
+- any other file was edited: it is kept as it is, and the agent's note lists
+  the generator's changed lines to apply by hand;
+- the page of a screen the GUI model no longer has is deleted when nobody
+  edited it and no frontend file imports it any more; otherwise it is kept and
+  the note names it;
+- a page deleted on purpose stays deleted.
+
+The same models give the same generated text, so nothing is touched, and an
+edited page is not reported again on every run. Nothing is replaced when the
+recipe holds no such record or the record was made by another BESSER version
+(a newer template would differ, not the user's change); the run then only
+records its own output, for the next one. When the class model changed and its
+generated files could not be regenerated, the screens are left too and the
+earlier record is kept: the pages are written for the new backend and client.
+
+A new app and a modify run whose models did not change behave exactly as
 before.
 
 The records an app carries
@@ -524,9 +552,14 @@ booted and created every record.
 Limits
 ------
 
-- Only the FastAPI backend generator and the model-derived part of the web app
-  generator. The web app's screens and the other generators are not
-  regenerated yet.
+- Only the FastAPI backend generator and the web app generator; the other
+  generators are not regenerated yet. The web app's screens follow by the
+  simpler rule described under "When it runs": a screen file nobody changed is
+  replaced, an edited one is kept and listed with the generator's changed
+  lines, never merged. An app delivered before BESSER recorded the screens'
+  generated text, or by another BESSER version, gets that record on its next
+  modify run and follows from the run after; a screen changed for that first
+  run is still left to the agent without a note, as before.
 - Measured on one domain with scripted changes.
 - A class rename still needs the agent where its edits sit on the renamed
   lines. When a class takes the old name of another renamed class (``Book`` to

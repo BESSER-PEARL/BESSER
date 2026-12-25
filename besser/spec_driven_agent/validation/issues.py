@@ -17,6 +17,9 @@ class Compiler:
     language: str  # named by ``uncompiled_sources`` when it did not run
     rerun: str  # the command that repeats the check in the project's folder
     found: str = "The code does not compile."  # its errors, said for the user
+    # What marks an error it reports before it checks types; while it reports only such errors,
+    # the others of the project are not shown (``partly_reported``).
+    syntax: str = ""
 
     @property
     def prefix(self) -> str:
@@ -30,7 +33,8 @@ class Compiler:
 
 # Every place that knows a compiler reads this table.
 COMPILERS = (
-    Compiler("tsc", "TypeScript", "npx tsc --noEmit", "The user interface does not compile."),
+    Compiler("tsc", "TypeScript", "npx tsc --noEmit", "The user interface does not compile.",
+             syntax=r"\berror TS1\d{3}:"),
     Compiler("cargo", "Rust", "cargo check"),
     Compiler("kotlinc", "Kotlin", 'kotlinc -nowarn -d /tmp/out $(find . -name "*.kt")'),
     Compiler("javac", "Java", 'javac -proc:none -nowarn -d /tmp/out $(find . -name "*.java")'),
@@ -292,6 +296,30 @@ def hidden_families(issues: list) -> set[tuple[str, str]]:
         if _SCREENS_WITHOUT_BACKEND.match(message):
             hidden.add(("screens data", ""))
     return hidden
+
+
+def partly_reported(issues: list) -> set[tuple[str, str]]:
+    """The compiler families whose report of a project is not all it would say about the tree
+    ``issues`` (every severity) describe: cut at the collector's cap, or only errors the compiler
+    reports before it checks anything else. An error of that project that shows on a later tree
+    was there already.
+
+    For the tree before an edit only. On the tree after it, an earlier error that is no longer
+    reported is repaired: compilers report in a stable order."""
+    partial = set()
+    for compiler in COMPILERS:
+        errors: dict[str, list[str]] = {}
+        for issue in issues:
+            message = str(getattr(issue, "message", issue)).removeprefix(OPEN_SINCE_PREVIOUS)
+            project = _PROJECT_RE.match(message, len(compiler.tool) + 1) if message.startswith(compiler.prefix) else None
+            if project and _TRUNCATION_NOTE_RE.match(message):
+                partial.add((compiler.family, project.group(1)))
+            elif project:
+                errors.setdefault(project.group(1), []).append(message)
+        if compiler.syntax:
+            partial.update((compiler.family, project) for project, messages in errors.items()
+                           if all(_re.search(compiler.syntax, message) for message in messages))
+    return partial
 
 
 def judge_ran(issues: list) -> bool:

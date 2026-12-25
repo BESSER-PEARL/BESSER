@@ -387,7 +387,12 @@ from besser.spec_driven_agent.pipeline.constants import (  # noqa: F401
 from besser.spec_driven_agent.pipeline.edit_loop_guards import EditLoopGuardsMixin
 from besser.spec_driven_agent.pipeline.modify_run import MODEL_SYNC_ERRORS, ModifyRunMixin, model_sync_record
 from besser.spec_driven_agent.pipeline.phase3_repair import Phase3RepairMixin, clip_finding, counted
-from besser.spec_driven_agent.pipeline.regeneration import Regeneration, ScreenGeneration
+from besser.spec_driven_agent.pipeline.regeneration import (
+    Regeneration,
+    ScreenGeneration,
+    generate_web_app_frontend,
+    screen_output,
+)
 from besser.spec_driven_agent.pipeline.run_progress import (
     PLANNING_STEP,
     STARTING_STEP,
@@ -992,6 +997,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._regeneration: Regeneration | None = None
         # Modify runs: the pages of the GUI model's new screens, generated (web app only).
         self._screens: ScreenGeneration | None = None
+        # The existing screens a modify run brought up to the models (``_follow_screens``).
+        self._screens_followed: Regeneration | None = None
+        # What the web app generator writes for the screens of this run's models
+        # (``regeneration.screen_output``, with the BESSER version), for the recipe; the seed's.
+        self._screen_output: dict | None = None
+        self._seed_screen_output: dict | None = None
         # The files the regeneration wrote, merged, moved (new path) or removed; kept across a resume.
         self._regenerated_files: list[str] = []
         # Modify runs: the generated files the model change was left to the agent for, and why.
@@ -1494,6 +1505,25 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     def _record_generator_output(self, record: dict) -> None:
         """Log one generator call's files (see ``ToolExecutor.on_generated``)."""
         self._trace.write(EVENT_GENERATOR_OUTPUT, **record)
+        if (record.get("tool") == "generate_web_app" and not self._modify_mode and self.gui_model is not None
+                and self._screen_output is None):
+            self._screen_output = self._first_screen_output()
+
+    def _first_screen_output(self) -> dict | None:
+        """``screen_output`` of the models a new web app is generated from, for the recipe.
+
+        From the generation a later modify run repeats and compares with (without the project's
+        agent), not from the files just written: a file the agent's presence changes then never
+        counts as untouched, so it is never replaced with a version that lacks it."""
+        try:
+            generated, reason = generate_web_app_frontend(self.domain_model, self.gui_model, self.executor.app_name)
+        except Exception as exc:
+            generated, reason = None, f"{type(exc).__name__}: {exc}"
+        if generated is None:
+            logger.warning("The screens were not recorded, so the next modify run does not bring them "
+                           "up to the models: %s", reason)
+            return None
+        return {"besser_version": get_besser_version(), "files": screen_output(generated)}
 
     def _run_phase1(self, instructions: str) -> None:
         """Select and run the best generator, then inventory the output."""
@@ -7862,6 +7892,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "requirements_source": self._requirements_source,
             "api_scenarios": api_scenario_snapshot(self._api_scenarios.values(), include_reports=True),
             "api_scenarios_retired": list(self._retired_api_scenarios),
+            # What the web app generator wrote for the screens: the next modify run compares with it.
+            **({"screen_output": self._screen_output} if self._screen_output else {}),
             "model_conversion_issues": getattr(self.domain_model, "conversion_issues", []) or [],
             "model_assembly_issues": self._assembly_issues,
             "usage": self.client.usage.summary(),

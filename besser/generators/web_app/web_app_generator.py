@@ -1,7 +1,7 @@
 import logging
 import os
 import re
-from jinja2 import Environment, FileSystemLoader
+from jinja2 import FileSystemLoader
 from besser.BUML.metamodel.gui import GUIModel, ViewContainer
 from besser.BUML.metamodel.gui.dashboard import AgentComponent
 from besser.BUML.metamodel.structural import DomainModel
@@ -16,6 +16,7 @@ from besser.generators.web_app import start_file
 from besser.generators.web_app.streamlit_ports import DEFAULT_PORT, assign_ports, configured_port, with_port
 from besser.utilities.app_name import is_default_name, resolve_app_name
 from besser.utilities.buml_code_builder.common import safe_var_name
+from besser.utilities.template_cache import CachedEnvironment
 
 logger = logging.getLogger(__name__)
 
@@ -152,8 +153,8 @@ class WebAppGenerator(GeneratorInterface):
         self._agent_ports: "list[int | None]" = []
         # Jinja environment configuration
         templates_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
-        self.env = Environment(loader=FileSystemLoader(templates_path), trim_blocks=True,
-                               lstrip_blocks=True, extensions=['jinja2.ext.do'])
+        self.env = CachedEnvironment(loader=FileSystemLoader(templates_path), trim_blocks=True,
+                                     lstrip_blocks=True, extensions=['jinja2.ext.do'])
         self.env.filters['agent_slug'] = agent_slug
         self.env.globals['start_command'] = start_command
 

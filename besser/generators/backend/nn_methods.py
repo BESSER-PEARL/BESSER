@@ -22,9 +22,10 @@ import shutil
 import tempfile
 from typing import Dict, List, Tuple
 
-from jinja2 import Environment, FileSystemLoader
+from jinja2 import FileSystemLoader
 
 from besser.BUML.metamodel.structural import DomainModel, Method, MethodImplementationType
+from besser.utilities.template_cache import CachedEnvironment
 
 _TEMPLATES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
 
@@ -114,7 +115,7 @@ def generate_nn_methods(model: DomainModel, output_dir: str) -> bool:
             generated = os.path.join(tmp_dir, "pytorch_nn_subclassing.py")
             shutil.copyfile(generated, os.path.join(package_dir, f"{module_name}.py"))
 
-    env = Environment(loader=FileSystemLoader(_TEMPLATES_DIR), trim_blocks=True, lstrip_blocks=True)
+    env = CachedEnvironment(loader=FileSystemLoader(_TEMPLATES_DIR), trim_blocks=True, lstrip_blocks=True)
     module_names = sorted(name for name, _ in modules.values())
     with open(os.path.join(output_dir, "nn_runtime.py"), mode="w", encoding="utf-8") as f:
         f.write(env.get_template("nn_runtime.py.j2").render(package=NN_PACKAGE))

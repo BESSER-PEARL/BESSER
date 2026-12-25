@@ -175,7 +175,7 @@ that was already broken is never refused, so it can be repaired.
 - Optionally ``tsc --noEmit``, ``cargo check``, ``kotlinc``, ``javac`` and ``go vet``, per
   project (one table, ``COMPILERS`` in ``validation/issues.py``).
   ``javac`` type-checks each Java module (the folder of a ``pom.xml`` or Gradle build
-  file, else the workspace) when it is on ``PATH``, with no annotation processing,
+  file, else the workspace) when the server or the run has one, with no annotation processing,
   an empty class path and a 120 s cap; it writes no class file into the workspace.
   A ``javac [<module>]:`` error is a blocker. A module that uses a package it does
   not declare (a Maven or Gradle dependency, which the build server does not have),
@@ -242,6 +242,11 @@ is skipped rather than run unconfined. *Its dependencies could not be
 fetched* means ``cargo check`` needed a crate the run had not already
 downloaded through ``run_command``. Both are reported as checks that did not
 run, not as defects in the generated code.
+
+A compiler the server lacks (``go``, ``cargo``, ``kotlinc``, ``javac``) is also taken from
+the run's own ``$HOME``, where the agent may have installed one: from a ``bin`` folder at
+most four folders deep, and only if it starts. It is code the model fetched, so it runs in
+the sandbox or not at all.
 
 The runtime checks (the import smoke check, the boot-and-create probe and the
 replay of a retained ``test_api`` workflow) report a run that did not happen

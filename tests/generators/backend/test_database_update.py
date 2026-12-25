@@ -620,6 +620,57 @@ def test_a_link_that_becomes_a_class(app):
     app.updated()
 
 
+def test_a_link_that_is_in_the_model_again(app):
+    """'besser migrate' takes the links back. The message named only the way that shows the books without them."""
+    library(app, ("writes", "author", 1)).first(HERBERT, HERBERT, ["POST", "/book/", {"title": "Dune", "author": 1}],
+                                                ["POST", "/book/", {"title": "Emma", "author": 2}])
+    library(app).updated()
+    [problem] = library(app, ("writes", "author", 1)).refused()
+    assert problem.startswith("Book.author is in the model again, and 2 records still have the link from before. If it "
+                              "is the same link, the database has to be told. Check these links then")
+    assert "a new one can have its id. Else give the link a new name" in problem and "besser migrate ." in app.log
+    # It cannot take back a link to a deleted record.
+    library(app).start(["DELETE", "/author/2/", None])
+    [problem] = library(app, ("writes", "author", 1)).refused()
+    assert "1 of them to a record of Author that was deleted since: give the link a new name" in problem
+    assert "besser migrate" not in app.log
+    library(app, ("writes", "writer", 1)).updated()
+
+
+def test_both_ends_of_a_link_table_renamed(app):
+    def model(book_end, other_end, other="Tag", name="tagged"):
+        classes = {name: cls(name, text("name")) for name in ("Book", "Tag", "Label")}
+        app.generate(*classes.values(), associations=[
+            link(name, (other_end, classes[other]), (book_end, classes["Book"]), to_one=(0, "*"))])
+
+    model("items", "tags")
+    app.first(["POST", "/tag/", {"name": "sf"}], ["POST", "/book/", {"name": "Dune", "tags": [1]}])
+    model("things", "labels")
+    assert app.refused() == ["The link in the table tagged (1 record) has the end labels and things now, and items and "
+                             "tags before. If that was renamed, the database has to be told, or give it its old name "
+                             "back."]
+    assert "besser migrate ." in app.log
+    model("things", "labels", other="Label")
+    assert app.refused() == ["The link in the table tagged (1 record) joins other classes now: give it a new name."]
+    assert "besser migrate" not in app.log
+    model("things", "labels", other="Label", name="marked")
+    app.updated()
+
+
+def test_a_parent_class_that_becomes_abstract(app):
+    def model(is_abstract):
+        person, student = Class("Person", attributes={text("name")}, is_abstract=is_abstract), cls("Student", text("school"))
+        return app.generate(person, student, generalizations=[Generalization(person, student)])
+
+    model(False).first(["POST", "/student/", {"name": "Ana", "school": "Uni"}])
+    # In a process of its own: in this one, SQLAlchemy would map the abstract class with those of the next test.
+    message = stopped(model(True))
+    assert ("  - Person is abstract in the model now, and 1 record of Student has a part in its table, which nothing can "
+            "move yet: make Person a class that is not abstract.\n") in message
+    assert "besser migrate" not in message
+    model(False).start()
+
+
 def test_an_identifier_that_got_shorter(app):
     """Up to 9.0 a class with its own identifier, below a class with a table, had the primary key (id, identifier)."""
     person, employee = cls("Person", text("name")), cls("Employee", text("badge", is_id=True))
@@ -863,3 +914,92 @@ def test_without_alembic_the_app_says_what_to_install(sqlite_app):
     assert status == 500 and answer["detail"] == said[0]
     (app.folder / "alembic.py").unlink()
     assert app.updated(BOOKS) == [[{"id": 1, "title": "Dune", "pages": 1}]]
+
+
+def stopped(app):
+    """Start the app in a process of its own. It has to stop: its message. The database is as it was."""
+    before = app.dump()
+    with app.process() as process:
+        _, message = process.communicate("[]", timeout=120)
+    assert process.returncode == 1 and "Traceback" not in message, message
+    assert app.dump() == before
+    return message
+
+
+def stopped_without_alembic(app):
+    (app.folder / "alembic.py").write_text("raise ImportError('not installed')", encoding="utf-8")
+    message = stopped(app)
+    (app.folder / "alembic.py").unlink()
+    assert "install -r requirements.txt" in message
+    return message
+
+
+def test_without_alembic_a_renamed_class_does_not_start_empty(app):
+    """/volume/ answered 200 [], and the first new volume took the place of the first book."""
+    app.generate(cls("Book", text("title"))).first(BOOK)
+    app.generate(cls("Volume", text("title")))
+    message = stopped_without_alembic(app)
+    assert "it has no table volume; its table book has records and is not in the model" in message
+    assert app.refused()[0].startswith("The table book (1 record) is not in the model any more, and Volume is new")
+
+
+def test_without_alembic_links_are_not_hidden(app):
+    """The start made the new link table, so with Alembic installed nothing said later that the links were gone."""
+    library(app, ("writes", "author", 1)).first(HERBERT, ["POST", "/book/", {"title": "Dune", "author": 1}])
+    library(app, ("writes", "author", "*"))
+    assert "the link author_id of its table book has values and is not in the model" in stopped_without_alembic(app)
+    assert KEEP_BOTH in app.refused()[0]
+    library(app)
+    assert "the link author_id of its table book" in stopped_without_alembic(app)
+
+
+def test_without_alembic_a_new_database_and_a_known_one_start(app):
+    (app.folder / "alembic.py").write_text("raise ImportError('not installed')", encoding="utf-8")
+
+    def answers(*requests):
+        with app.process() as process:
+            out, log = process.communicate(json.dumps(requests), timeout=120)
+        assert process.returncode == 0, log
+        return [json.loads(line)[1] for line in out.splitlines()]
+
+    library(app, ("writes", "author", 1))
+    assert answers(HERBERT, ["POST", "/book/", {"title": "Dune", "author": 1}], BOOKS)[-1][0]["author_id"] == 1
+    (app.folder / "alembic.py").unlink()
+    app.generate(cls("Book", text("title"))).start()  # says that the class and the link are left over
+    (app.folder / "alembic.py").write_text("raise ImportError('not installed')", encoding="utf-8")
+    assert answers(BOOKS) == [[{"id": 1, "title": "Dune"}]]
+
+
+def test_a_model_with_another_name(sqlite_app):
+    """The file has the name of the model: the app made a new one, and answered []."""
+    app = sqlite_app
+    app.generate(cls("Book", text("title"))).first(BOOK)
+    app.generate(cls("Book", text("title"), number("pages", is_optional=True))).updated()
+    data = app.folder / "data"
+
+    def named(name):
+        BackendGenerator(DomainModel(name, types={cls("Book", text("title"), number("pages", is_optional=True))}),
+                         output_dir=str(app.folder)).generate()
+
+    named("Bookshop")
+    with pytest.raises(SystemExit) as stopped:
+        app.start()
+    message = stopped.value.code
+    assert "There is no database Bookshop.db in the folder data, which has Shop.db, with records." in message
+    assert "rename its file to Bookshop.db" in message and "set DATABASE_URL" in message
+    assert sorted(file.name for file in data.iterdir()) == ["Shop.backup-1.db", "Shop.db"]
+    # Another app in the same folder: an empty file, or a file of its own choice.
+    (data / "Bookshop.db").touch()
+    assert app.start(BOOKS) == [[]]
+    (data / "Bookshop.db").unlink()
+    app.is_sqlite, app.url = False, "sqlite:///./data/mine.db"
+    assert app.start(BOOKS) == [[]]
+    (data / "mine.db").unlink()
+    app.is_sqlite, app.url = True, None
+    # The same app.
+    (data / "Shop.db").rename(data / "Bookshop.db")
+    assert [book["title"] for [book] in app.start(BOOKS)] == ["Dune"]
+    # What a refusal says about starting with an empty database holds: a copy or a file put aside is no other database.
+    (data / "Bookshop.db").rename(data / "Bookshop.db.old")
+    (data / "notes.db").write_text("no database", encoding="utf-8")
+    assert app.start(BOOKS) == [[]]

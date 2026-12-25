@@ -582,7 +582,8 @@ names of the model.
 **The records stay when the model changes.** Generate the backend or the web app over its old version and start it: an SQLite
 or PostgreSQL database gets the new classes, attributes and links, after a copy of the SQLite file. Nothing is deleted. When
 the records do not fit the model, for example because a new required attribute has no default value, or because a link to one
-record became a link to many, the application does not start, changes nothing and says what to do. Before, requests on a changed class answered 500. See
+record became a link to many, the application does not start, changes nothing and says what to do. The same goes for a
+model with another name, whose SQLite file would be a new one. Before, requests on a changed class answered 500. See
 :ref:`backend-database-after-a-model-change`.
 
 **Lists can be filtered and sorted.** ``GET /member/paginated/?sort=-since&status=ACTIVE&limit=25`` answers the 25 newest

@@ -456,7 +456,7 @@ the generated ``Dockerfile`` copies ``extensions.py`` into the image when it exi
 The Database After a Model Change
 ---------------------------------
 Without ``DATABASE_URL`` the application keeps its data in the SQLite file ``data/<model name>.db``, under the
-folder it is started from. The file keeps that name when the backend is generated again. So change the model, generate
+folder it is started from. The file keeps that name while the model does. So change the model, generate
 the application over its old version (or pull it), install its packages again (``pip install -r requirements.txt``;
 ``start.py`` and ``docker compose up --build`` do it) and start it: **it changes the tables of an SQLite or PostgreSQL
 database to the new model by itself, and the records stay.** When neither the model nor the version of BESSER changed,
@@ -512,6 +512,15 @@ nothing happens. A newer version can add an index or a rule to the same model; t
    * - Another identifier, parent class or target of a link
      - The application does not start, and ``besser migrate`` does not do this either. For an identifier or a parent, add
        the changed class under another name beside the old one, enter the records there, and remove the old class later.
+       A parent class with such records cannot become abstract.
+   * - A link that was removed, and is in the model again
+     - The application does not start while records still have the old link. ``besser migrate`` takes the links back. Check
+       them then: where a record was deleted meanwhile, a new one can have its number. With another name, the link starts
+       empty.
+   * - The model has another name
+     - The application would look for a new SQLite file. It does not start while the folder ``data`` has another one with
+       records. Stop it and rename that file. When it belongs to another application that shares the folder, make an empty
+       file with the new name, or set ``DATABASE_URL``.
 
 A class without records takes any of these changes. All changes are made together or not at all, and several processes
 that start at the same time make them once.
@@ -526,7 +535,7 @@ that start at the same time make them once.
     Correct the model and generate the app again, or change the database: pip install "besser[migrate]", then in
     /home/ana/library/backend run 'besser migrate .', which asks what to do with these records and keeps a copy of the file.
     The previous version of the app still works with this database. To start with an empty one, rename the file
-    ./data/Library.db.
+    ./data/Library.db to Library.db.old.
 
 It stops because in these cases it would fail on your records or show them as if their values were gone, and records you
 add then would make it harder to go back. The message names :doc:`besser migrate <../cli/migrate>` where it can help: it
@@ -550,6 +559,9 @@ application does not read any more. To keep them in the application, have both l
 #. Remove the old link, and generate again.
 
 To go on without the old links, generate and start the application once with neither of the two, then add the new one.
+
+**Without the packages.** When Alembic is not installed yet, the application does not start if it would hide records: when
+a class is new, or a class or link with records is gone. It says so, and to run ``pip install -r requirements.txt``.
 
 **Copies.** An SQLite file is copied beside itself before it is changed: ``Library.backup-1.db``, then ``-2``, and so on.
 A start that was cut off and is tried again uses the copy it made. Copies are never deleted, so delete those you do not

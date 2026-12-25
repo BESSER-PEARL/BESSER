@@ -371,12 +371,12 @@ Behaviour
      - yes
      - yes
      - yes
-     - gap
+     - yes
      - gap
 
 - Method without code. Pydantic, SQLAlchemy, JSON Schema: the method is left out.
 - OCL invariant. Python, JSON Schema: the rule is not checked.
-- OCL invariant that compares two attributes. Python, Django, JSON Schema: the rule is not checked.
+- OCL invariant that compares two attributes. Python, JSON Schema: the rule is not checked.
 
 Description
 -----------
@@ -424,6 +424,11 @@ Description
 Not in the Table
 ----------------
 
+- Two parents are tested with abstract ones. SQL refuses a class with two parents that both have a table, as
+  SQLAlchemy and FastAPI do.
+- SQLAlchemy checks OCL invariants and value ranges with the option ``ocl_check_constraints=True``. It is off by
+  default.
+- An OCL invariant or a value range on an attribute with several values is not checked as if it held one value.
 - An association with three or more ends is left out by every generator. ``validate()`` and the web editor warn
   about it.
 - Whether the subclasses of a class are disjoint and complete (``GeneralizationSet``) is kept in the model, and no

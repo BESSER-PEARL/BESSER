@@ -1677,7 +1677,8 @@ class GuiSerializationMixin:
         if binding.domain_concept is None or binding.endpoint or not (binding.filter_expression or binding.data_filter):
             return None
         return {attribute.name: attribute.type.name
-                for attribute in sort_by_timestamp(searchable_attributes(binding.domain_concept))} or None
+                for attribute in sort_by_timestamp(searchable_attributes(binding.domain_concept))
+                if not is_many_valued(attribute)} or None
 
     @staticmethod
     def _field_type(attribute: Property) -> str:

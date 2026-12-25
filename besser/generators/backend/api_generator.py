@@ -41,14 +41,14 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 from jinja2 import Environment
 from besser.utilities.generation_trace import trace_source, traced_environment
 
-from besser.BUML.metamodel.structural import AssociationClass, DomainModel
+from besser.BUML.metamodel.structural import UNLIMITED_MAX_MULTIPLICITY, AssociationClass, DomainModel
 from besser.BUML.notations.action_language.ActionLanguageASTBuilder import parse_bal
 from besser.generators.default_literals import register_default_literals
 from besser.generators.action_language.RESTGenerator import bal_to_rest
 from besser.generators.backend.nn_methods import collect_nn_modules, nn_method_code
 from besser.generators.backend.ocl_invariants import collect_invariants, needs_more_helpers
 from besser.generators.python_names import (
-    discriminator_name, free_name, generated_names, is_reserved_word, parameter_variables, python_safe_model,
+    discriminator_name, free_name, generated_names, is_reserved_word, join_table_names, parameter_variables, python_safe_model,
     register_table_names, router_modules, with_own_members_in_links,
 )
 from besser.generators.sql_alchemy.sql_alchemy_generator import orm_attribute_names
@@ -156,7 +156,7 @@ def filter_variables(filters: list, used: Iterable[str]) -> Dict[str, str]:
     """The argument of a route for each of its ``filters`` (see ``lists`` in ``router.py.j2``), by the name the client
     uses: the filter's own name unless the route has it in ``used``. An attribute comes before the range of another."""
     taken, variables = set(used), {}
-    for name, shown, *_ in sorted(filters, key=lambda entry: entry[4] in (">=", "<=")):
+    for name, shown, *_ in sorted(filters, key=lambda entry: entry[4] in (">=", "<=", "refused")):
         if name not in taken:
             variables[shown] = name
             taken.add(name)
@@ -166,6 +166,28 @@ def filter_variables(filters: list, used: Iterable[str]) -> Dict[str, str]:
             variables[shown] = free_name(variable, taken) if variable in taken else variable
             taken.add(variables[shown])
     return variables
+
+
+def _link_limits(model: DomainModel, renamed: Dict[str, str], assoc_by_association: Dict[str, str]) -> List[dict]:
+    """The association ends with a most of 2 or more: ``key`` is the column of a link that holds the record the end
+    belongs to, a member of ``sql_alchemy.py``. An end of one record is a unique column."""
+    limits, foreign_keys, tables = [], get_foreign_keys(model), join_table_names(model)
+    for association in sorted(model.associations, key=lambda association: association.name):
+        if len(association.ends) != 2:
+            continue
+        for end in sorted(association.ends, key=lambda end: end.name):
+            if not 1 < end.multiplicity.max < UNLIMITED_MAX_MULTIPLICITY:
+                continue
+            near = end.opposite_end()
+            if association.name in assoc_by_association:
+                key = f"{assoc_by_association[association.name]}.{near.name}_id"
+            elif association.name in foreign_keys:
+                key = f"{foreign_keys[association.name][0]}.{near.name}_id"
+            else:
+                key = f'{tables[association.name][0]}.c["{near.name}"]'
+            limits.append({"key": key, "class_name": near.type.name, "end": renamed.get(end.name, end.name),
+                           "most": end.multiplicity.max})
+    return limits
 
 
 def method_body(code: str) -> str:
@@ -455,7 +477,8 @@ def generate_modular_api(
         for inv in collect_invariants(model)
     ]
     write("database.py", database_template.render(
-        name=model.name, invariants=invariants, more_ocl_helpers=needs_more_helpers(invariants)))
+        name=model.name, invariants=invariants, more_ocl_helpers=needs_more_helpers(invariants),
+        link_limits=_link_limits(model, renamed, assoc_by_association)))
 
     if accounts:
         # The same file for every model: it has its own tables and reads no class.
@@ -468,7 +491,8 @@ def generate_modular_api(
     deletes_parts = bool(assoc_classes) or any(
         end.is_composite and end.multiplicity.max <= 1 for association in model.associations for end in association.ends)
     write("bal_stdlib.py", names.resolve(bal_stdlib_template.render(
-        link_routes=bool(assoc_classes), abstract_routes=bool(spread), deletes_parts=deletes_parts)))
+        link_routes=bool(assoc_classes), abstract_routes=bool(spread), deletes_parts=deletes_parts,
+        several=any(is_many_valued(attribute) for cls in classes for attribute in cls.attributes))))
 
     # One router module per class.
     router_template = env.get_template("router.py.j2")

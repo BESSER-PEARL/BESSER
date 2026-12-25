@@ -232,3 +232,42 @@ def test_a_column_mysql_changes_has_its_last_name_and_type():
 ])
 def test_a_later_statement_that_is_not_applied_is_named(statement, message):
     assert message in read_sql(TEAMS + statement, "teams")[1]
+
+
+UP = "CREATE TABLE users (id int PRIMARY KEY);\nCREATE TABLE posts (id int PRIMARY KEY, author int REFERENCES users);\n"
+
+
+@pytest.mark.parametrize("up, down", [("-- +goose Up", "-- +goose Down"), ("-- migrate:up", "-- migrate:down"),
+                                      ("-- +migrate Up", "-- +migrate Down")])
+@pytest.mark.parametrize("undo", ["DROP TABLE posts; DROP TABLE users;", "DROP TABLE posts;",
+                                  "ALTER TABLE posts DROP COLUMN author;"])
+def test_the_part_of_a_migration_that_undoes_it_is_not_read(up, down, undo):
+    model, left_out = read_sql(f"{up}\n{UP}{down}\n{undo}\n", "blog")
+    assert sorted(cls.name for cls in model.get_classes()) == ["Posts", "Users"]
+    assert len(model.associations) == 1
+    assert left_out == []
+
+
+def test_a_later_migration_after_a_down_part_is_read():
+    model, _ = read_sql(f"-- +goose Up\n{UP}-- +goose Down\nDROP TABLE users;\n"
+                        "-- +goose Up\nCREATE TABLE tags (id int PRIMARY KEY);\n-- +goose Down\nDROP TABLE tags;", "b")
+    assert sorted(cls.name for cls in model.get_classes()) == ["Posts", "Tags", "Users"]
+
+
+def test_a_script_that_drops_every_table_keeps_them_and_says_so():
+    model, left_out = read_sql(UP + "DROP TABLE posts;\nDROP TABLE users;", "blog")
+    assert sorted(cls.name for cls in model.get_classes()) == ["Posts", "Users"]
+    assert left_out == ["The script drops every table it creates, so they were kept: posts, users"]
+
+
+@pytest.mark.parametrize("statement", [
+    ";\nEXEC sp_rename 'team.name', 'title', 'COLUMN';",
+    "\nGO\nEXEC sys.sp_rename 'team.name', 'title', 'COLUMN'\nGO",
+    "\nEXEC sp_rename 'team.name', 'title', 'COLUMN'",
+    ";\nsp_rename 'team.name', 'title', 'COLUMN';",
+])
+@pytest.mark.parametrize("head", ["CREATE TABLE team (id int PRIMARY KEY, name text)",
+                                  "CREATE TABLE [dbo].[team] ([id] int IDENTITY(1,1) PRIMARY KEY, [name] nvarchar(9))"])
+def test_sp_rename_is_named(head, statement):
+    _, left_out = read_sql(head + statement, "teams")
+    assert any(message.startswith("Not understood") and "sp_rename 'team.name'" in message for message in left_out)

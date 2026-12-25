@@ -121,6 +121,16 @@ print(json.dumps({field.name: field.get_default() for field in Item._meta.fields
                       "states": ["OPEN"], "stock": 3}
 
 
+def test_an_attribute_may_be_called_list(tmp_path):
+    """The default of the other list was the field, not the type."""
+    many = Multiplicity(0, "*")
+    model = _model(Property("list", StringType, multiplicity=many), Property("tags", StringType, multiplicity=many))
+    assert _run(tmp_path, model, """
+item = Item()
+print(json.dumps([item.list, item.tags]))
+""") == [[], []]
+
+
 def test_every_primitive_type_is_stored(tmp_path):
     """``time``, ``timedelta`` and ``any`` were written as ``name = None``: the table had no column for them."""
     primitives = [StringType, IntegerType, FloatType, BooleanType, DateType, DateTimeType, TimeType, TimeDeltaType,

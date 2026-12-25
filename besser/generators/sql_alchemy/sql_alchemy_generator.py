@@ -3,7 +3,7 @@ import os
 from functools import partial
 from besser.generators.default_literals import register_default_literals, server_default
 from besser.generators.structural_utils import is_server_stamped
-from besser.BUML.metamodel.structural import AssociationClass, DomainModel, Property
+from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Property
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_database_file_name, require_valid_identifiers
 from besser.generators.sql_alchemy.ocl_check_constraints import (
@@ -444,6 +444,15 @@ class SQLAlchemyGenerator(GeneratorInterface):
             SQL Server refuses a table that two such keys can reach."""
             return ', ondelete="CASCADE"' if end.is_composite and not methods and dbms != "mssql" else ""
 
+        foreign_keys = get_foreign_keys(self.model)
+
+        def on_delete_of_parent(parent: Class) -> str:
+            """What the key of a subclass to the table of ``parent`` adds: the row of a part that is deleted with its
+            whole takes the rows of its subclasses with it."""
+            return next(filter(None, (
+                on_delete(end) for cls in (parent, *parent.all_parents()) for end in cls.association_ends()
+                if foreign_keys.get(end.owner.name) == [cls.name, end.name])), "")
+
         index_names = set()
 
         def has_free_index_name(table: str, column_name: str) -> bool:
@@ -456,7 +465,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
         classes, asso_classes = self.separate_classes()
         concrete_parents = self.get_concrete_table_inheritance()
         external_id_keys, composite_keys = self.get_external_id_keys(
-            classes + asso_classes, concrete_parents, get_foreign_keys(self.model), self.get_ids())
+            classes + asso_classes, concrete_parents, foreign_keys, self.get_ids())
         unique_attributes = {}
         for _, attribute in self.get_unique_invariants():
             unique_attributes.setdefault(attribute.owner.name, set()).add(attribute.name)
@@ -470,7 +479,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
                            is_alternate_key=is_alternate_key,
                            end_hidden_by_attribute=end_hidden_by_attribute,
                            has_free_index_name=has_free_index_name,
-                           on_delete=on_delete, tables_only=not methods,
+                           on_delete=on_delete, on_delete_of_parent=on_delete_of_parent, tables_only=not methods,
                            string_type=partial(self.get_string_type, dbms=dbms),
                            orm_names=orm_names,
                            share_objects=share_objects)

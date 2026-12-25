@@ -328,3 +328,43 @@ def link_body_attrs(link, names, schema, target):
         raise _HTTPException(status_code=422, detail=": ".join([*map(str, first["loc"]), first["msg"]])) from None
     return link_attrs(link, names)
 {%- endif %}
+
+{%- if several %}
+
+
+############################################
+#
+#   Filters on an attribute with several values
+#
+############################################
+# sql_alchemy.py keeps the values as the text of a JSON list. One saved while the attribute held a
+# single value is that value, without brackets.
+import json as _json
+
+from sqlalchemy import Text as _Text, func as _func, literal as _literal, or_ as _or, type_coerce as _type_coerce
+
+
+def holds_text(column, text):
+    """Whether one of the texts of ``column`` contains ``text``, in upper or lower case."""
+    # The brackets and the commas between the values are no part of a value.
+    values = _literal("\n", _Text) + _type_coerce(column, _Text) + "\n"
+    for structure, instead in (("\n[", ""), ("]\n", ""), ('", "', '""')):
+        values = _func.replace(values, structure, instead, type_=_Text)
+    return values.icontains(_json.dumps(text, ensure_ascii=False)[1:-1], autoescape=True)
+
+
+def holds_value(column, value):
+    """Whether ``value``, which is no text, is one of the values of ``column``."""
+    value = getattr(value, "name", value)
+    written = {str(value), value.isoformat() if hasattr(value, "isoformat") else _json.dumps(value).strip('"')}
+    # How a database wrote a single truth value, whole number or moment.
+    if isinstance(value, (bool, float)) and value == int(value):
+        written.add(str(int(value)))
+    if hasattr(value, "hour"):
+        written.add(f"{value}.000000")
+    values = _type_coerce(column, _Text)
+    for structure, instead in (('"', ""), ("[", ", "), ("]", ", ")):
+        values = _func.replace(values, structure, instead, type_=_Text)
+    values = _literal(", ", _Text) + values + ", "
+    return _or(*(values.contains(f", {one}, ", autoescape=True) for one in sorted(written)))
+{%- endif %}

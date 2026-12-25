@@ -59,6 +59,8 @@ What a script becomes
 text), values the database computes (``now()``), rules over several columns, and links to tables that are not in the
 script. Of a column or a constraint, only the words that cannot be read are left out, and named with their line. Data in the
 script is ignored. The model is what the script leaves at its end: a table or column it drops is not there, and a renamed one
-has its last name. A change of a table that is not applied, such as ``DROP CONSTRAINT``, is named.
+has its last name. A change of a table that is not applied, such as ``DROP CONSTRAINT``, is named. Of a migration file
+with both directions (``-- +goose Down``, ``-- migrate:down``), the part that undoes it is not read; a script without
+such a mark that drops every table keeps them and says so.
 
 A text without a table is an ``SQLImportError``, which is a ``ValueError``. So is a script with more than 500 tables.

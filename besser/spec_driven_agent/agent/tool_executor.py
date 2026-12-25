@@ -576,7 +576,7 @@ _RUNTIME_NOT_INSTALLED_PATTERNS: tuple[str, ...] = (
 # missing data file, requirements.txt or package.json produces. Only the
 # exec-failure form names an absent binary.
 _EXEC_ENOENT_RE = re.compile(
-    r"^\s*exec(?:ve)?:.*no such file or directory", re.IGNORECASE | re.MULTILINE,
+    r"^[^\S\n]*exec(?:ve)?:.*no such file or directory", re.IGNORECASE | re.MULTILINE,
 )
 # dash (the worker image's /bin/sh) says "/bin/sh: 1: ruby: not found".
 _DASH_NOT_FOUND_RE = re.compile(r"^(?:/bin/)?sh: \d+: [^:\n]+: not found\s*$", re.MULTILINE)
@@ -647,7 +647,7 @@ def ends_shell_session(method):
 
 
 
-_DEF_HEADER_RE = re.compile(r"^\s*(?:async\s+)?(def|class)\s+(\w+)", re.MULTILINE)
+_DEF_HEADER_RE = re.compile(r"^[^\S\n]*(?:async\s+)?(def|class)\s+(\w+)", re.MULTILINE)
 
 # Recovery for an anchor the file does not hold. Never "use write_file": that
 # wording turns targeted edits into whole-file rewrites of scaffold code
@@ -674,7 +674,7 @@ def _missing_definition(old_text: str, content: str) -> str:
     if not match:
         return ""
     keyword, name = match.groups()
-    if re.search(rf"^\s*(?:async\s+)?{keyword}\s+{re.escape(name)}\b", content, re.MULTILINE):
+    if re.search(rf"^[^\S\n]*(?:async\s+)?{keyword}\s+{re.escape(name)}\b", content, re.MULTILINE):
         return ""
     return f"There is no `{keyword} {name}` in this file. "
 
@@ -1427,7 +1427,7 @@ class ToolExecutor:
         if not rivals or not rel_path.endswith(".py"):
             return None
         for rival in rivals:
-            if re.search(rf"^\s*(?:from|import)\s+{rival}\b", content, re.MULTILINE):
+            if re.search(rf"^[^\S\n]*(?:from|import)\s+{rival}\b", content, re.MULTILINE):
                 return (
                     f"FRAMEWORK SWITCH: this file imports {rival}, but the "
                     f"scaffold is {family} — a HARD constraint violation. "

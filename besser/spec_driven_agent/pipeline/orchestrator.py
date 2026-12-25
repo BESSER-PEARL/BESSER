@@ -4748,7 +4748,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 except Exception:
                     continue
                 for rival in rivals:
-                    if _re.search(rf"^\s*(?:from|import)\s+{rival}\b", content, _re.MULTILINE):
+                    if _re.search(rf"^[^\S\n]*(?:from|import)\s+{rival}\b", content, _re.MULTILINE):
                         offenders.append(f"{rel} (imports {rival})")
                         break
         if not offenders:

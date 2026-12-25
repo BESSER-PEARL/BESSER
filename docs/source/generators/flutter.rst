@@ -3,50 +3,64 @@ Flutter Generator (deprecated)
 
 .. warning::
 
-   This code generator is **deprecated** and may be discontinued in future versions.
+   This generator is **deprecated** and may be removed in a later version. For an app that also works on a phone, use the
+   :doc:`full_web_app` generator.
 
-BESSER introduces a code generator for `Flutter <https://flutter.dev/>`_ applications. By supplying
-a :doc:`structural model <../buml_language/model_types/structural>` and a :doc:`GUI model <../buml_language/model_types/gui>`,
-the generator will produce code for the Flutter mobile application. This inlcudes generating the user interface
-(screens, buttons, lists, etc.) according to the GUI input model, and the management of CRUD operations with a relational database
-according to the structural input model. The generated code adheres to established Flutter best practices.
+A `Flutter <https://flutter.dev/>`_ mobile app for a :doc:`class diagram <../buml_language/model_types/structural>` and a
+:doc:`GUI model <../buml_language/model_types/gui>`.
 
-.. image:: ../img/flutter_generator_schema.png
-  :width: 1000
-  :alt: Flutter Generator user schema
-  :align: center
+What you get
+------------
 
-Getting Started
----------------
+Three files for a Flutter project of your own: ``main.dart`` with the screens, ``sql_helper.dart`` with the database on the
+phone, and ``pubspec.yaml`` with the packages.
 
-To start using the Flutter Code Generator, follow these steps:
+.. code-block:: dart
+    :caption: output/main.dart
 
-1. Prepare your :doc:`structural model <../buml_language/model_types/structural>` and :doc:`GUI model <../buml_language/model_types/gui>` according to the B-UML metamodel.
-2. Run the code generator, providing your structural model and GUI model as input. The generator will analyze the models and generate the required code files for your Flutter application.
-3. To generate the complete Flutter code for a structural model and a GUI model, simply follow this step:
+    return MaterialApp(
+      title: 'LibraryApp',
+
+Smallest example
+----------------
 
 .. code-block:: python
 
+    from besser.BUML.metamodel.gui import DataBinding, FieldColumn, GUIModel, Module, Screen, Table
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
     from besser.generators.flutter import FlutterGenerator
 
-    # Create an instance of the FlutterGenerator class, providing the necessary parameters:
-    # - model: An object representing the structural model.
-    # - gui_model: An object representing the GUI model.
-    # - main_page: An object representing the main page of the Flutter application.
-    code_gen = FlutterGenerator(model=library_model, gui_model=library_gui_model, main_page=MyHomeScreen)
+    title = Property(name="title", type=StringType)
+    pages = Property(name="pages", type=IntegerType)
+    book = Class(name="Book", attributes={title, pages})
+    library_model = DomainModel(name="Library", types={book})
 
-    # Generate the code files for your Flutter application by calling the 'generate' method:
-    code_gen.generate()
+    # One screen with a table of the books: their two attributes, and buttons to add, change and delete
+    table = Table(name="book_table", title="Books", action_buttons=True,
+                  columns=[FieldColumn(label="Title", field=title), FieldColumn(label="Pages", field=pages)],
+                  data_binding=DataBinding(domain_concept=book))
+    screen = Screen(name="Books", description="Books", is_main_page=True, view_elements={table})
+    library_gui = GUIModel(name="LibraryApp", package="org.example.app", versionCode="1", versionName="1.0",
+                           description="Books", modules={Module(name="main", screens={screen})})
 
-The code generator will produce several files, which will be located in the ``<<current_directory>>/output`` directory. These files include:
+    FlutterGenerator(library_model, library_gui, main_page=screen).generate()
 
-   + ``main.dart``: This file serves as the entry point for your Flutter application, providing the initial configuration and structure. It includes the necessary dependencies and imports to utilize Flutter's UI components and other functionalities. With main.dart, you can easily customize the starting point of your app, define its visual style, and import essential packages for building a robust and engaging user interface.
-   + ``sql_helper.dart``: This file contains helpful functions for managing a SQLite database within your Flutter application. It facilitates operations such as table creation, data retrieval, and data manipulation. With ``sql_helper.dart``, you can seamlessly interact with a database in your Flutter app, enabling efficient data storage and retrieval operations.
-   + ``pubspec.yaml``: This file is crucial for dependency management and project configuration in a Flutter application. It allows you to control dependencies, versioning, and other important details. With ``pubspec.yaml``, you can ensure a smooth development process for your Flutter app by easily managing dependencies and defining project-specific information.
+:doc:`../examples/mobile_app_example` is a larger example. This generator is not in the editor. In a terminal:
+``besser generate flutter model.py -o out``.
 
-By incorporating these generated files into your Flutter project, you'll have a solid foundation for building your application, including the necessary configuration, database management capabilities, and dependency management.
+Options
+-------
 
-You can check our :doc:`../examples/mobile_app_example`, which ilustrates the usage of the Flutter code generator.
+- ``model`` and ``gui_model``: the class diagram and the GUI model.
+- ``main_page``: the screen the app opens with.
+- ``module``: the module whose screens are generated. Default: the first one.
+- ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
+
+What it does not do
+-------------------
+
+- **Share data between phones.** Each phone has its own database.
+- **Show markers or other layers on a map.** The :doc:`react` generator does.
 
 Map Component
 -------------
@@ -86,7 +100,8 @@ OpenStreetMap tiles (no API key required).
      - ``^0.9.1``
      - Latitude/longitude data types consumed by ``flutter_map``.
 
-**Example GUI model usage**
+**Example GUI model usage**, with a class ``location_class`` that has the attributes ``latitude_property``,
+``longitude_property`` and ``name_property``:
 
 .. code-block:: python
 

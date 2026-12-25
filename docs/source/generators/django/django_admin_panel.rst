@@ -1,53 +1,62 @@
 Django App with Admin Panel
-==============================
+===========================
 
-**B-UML Model required**
+A `Django <https://www.djangoproject.com/>`_ project for a :doc:`class diagram
+<../../buml_language/model_types/structural>`, with an admin site where you add, change, search and delete the records.
 
-- :doc:`../../buml_language/model_types/structural`: This model defines the data structure (classes, relationships, and attributes) that will be used to generate the Django application.
+What you get
+------------
 
-**Getting started**
+A project folder with ``manage.py``, ``requirements.txt`` and one application: the models of your classes and their admin
+pages. With ``containerization=True`` also a ``Dockerfile``, a ``docker-compose.yml`` with PostgreSQL and the script that
+starts the container.
 
-To generate a Django App, you can either use the :doc:`../../web_editor` to create the 
-structural model and generate the code directly, or use the BESSER Python API as shown below.
+.. code-block:: python
+    :caption: library_site/library_app/models.py
 
-In this example, we’ll generate a Django web app using the :doc:`../../examples/library_example`
-as input. Here's how to implement the code generator with Python:
+    class Book(models.Model):
+        """
+        Represents a book in the system.
+        """
+        title =  models.CharField(max_length=255)
+        pages =  models.IntegerField()
+
+Smallest example
+----------------
 
 .. code-block:: python
 
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
     from besser.generators.django import DjangoGenerator
 
-    generator: DjangoGenerator = DjangoGenerator(model=library_model,
-                                                project_name="my_django_app",
-                                                app_name="library_app",
-                                                containerization=False)
-    generator.generate()
+    book = Class(name="Book", attributes={Property(name="title", type=StringType),
+                                          Property(name="pages", type=IntegerType)})
+    library_model = DomainModel(name="Library", types={book})
 
-**Configuration Parameters**
+    DjangoGenerator(library_model, project_name="library_site", app_name="library_app").generate()
 
-- ``model``: The structural model to be used for generating the Django application.
-- ``project_name``: The name of the Django project to be created.
-- ``app_name``: The name of the Django app to be created within the project.
-- ``containerization``: A boolean flag to enable/disable containerization for deployment.
+This needs Django: ``pip install "besser[django]"``. To start the project, follow :ref:`deploy`.
 
-.. _basic_app:
+In the editor: **Generate > Web > Django Project**. In a terminal: ``besser generate django model.py -o out``.
 
+Options
+-------
 
-**Output**
+- ``model``: the class diagram.
+- ``project_name``: the name of the project folder. Required; it cannot be a Python module that exists, such as ``site``.
+- ``app_name``: the name of the application in it. Required.
+- ``containerization``: write the files for Docker and PostgreSQL. Default: ``False``.
+- ``gui_model`` and ``module``: also write pages with forms from a GUI model: :doc:`django_ui_components` (deprecated).
+- ``output_dir``: the folder that gets the project folder. Default: the current folder.
 
-After running the generator, the following files will be created:
+What it does not do
+-------------------
 
-- A project folder containing essential Django files such as `settings.py`, `urls.py`, etc.
-- An application folder including `models.py` and `admin.py`.
-- `manage.py` and `requirements.txt` for managing the application.
-
-If `containerization=True`, the following files will also be generated for Docker deployment:
-
-- `docker-compose.yml`
-- `Dockerfile` and `.dockerignore`
-- `entrypoint.sh`
-
-To run the application, follow the steps in :ref:`deploy`.
+- **Create pages for your visitors.** The admin site is for the people who manage the data. For an app with its own screens
+  see :doc:`../full_web_app`.
+- **Offer an API.** See :doc:`../backend`.
+- **Check rules on every save.** The admin and the forms check them; ``save()`` in your own code does not, unless you call
+  ``full_clean()`` first.
 
 OCL Constraint Validation
 --------------------------
@@ -63,18 +72,17 @@ You can define OCL constraints on your domain model classes:
 
 .. code-block:: python
 
-    from besser.BUML.metamodel.structural import Class, Constraint
+    from besser.BUML.metamodel.structural import Class, Constraint, DomainModel, IntegerType, Property
 
-    Player = Class(name="Player", attributes={...})
+    Player = Class(name="Player", attributes={Property(name="age", type=IntegerType)})
 
     age_constraint = Constraint(
         name="min_age",
         context=Player,
         expression="context Player inv: self.age > 10",
-        language="OCL"
+        language="OCL",
     )
-
-    domain_model.constraints = {age_constraint}
+    domain_model = DomainModel(name="Club", types={Player}, constraints={age_constraint})
 
 The same OCL comparison operators (``>``, ``<``, ``>=``, ``<=``, ``=``, ``<>``) documented for the
 :doc:`../pydantic` are supported here.

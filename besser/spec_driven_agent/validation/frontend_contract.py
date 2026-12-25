@@ -191,7 +191,7 @@ def _has_form_action_binding(code: _CodeFiles) -> bool:
 
 
 _USE_SERVER_DIRECTIVE = _re.compile(
-    r"""(?:^|[;\n{])\s*(['"])use server\1\s*(?:;|$)""",
+    r"""(?:^|[;{])[^\S\n]*(['"])use server\1\s*(?:;|$)""",
     _re.MULTILINE,
 )
 

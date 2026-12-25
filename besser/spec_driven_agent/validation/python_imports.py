@@ -596,7 +596,7 @@ def _import_time_server_starts(output_dir: str) -> list[str]:
 # excuses under a star import. ~0.5s per module, no database, server or
 # network: the template keeps create_all under __main__.
 _IMPORT_SMOKE_TIMEOUT_SECONDS = 30
-_TRACEBACK_FRAME_RE = _re.compile(r'^\s*File "(.+?)", line (\d+)', _re.M)
+_TRACEBACK_FRAME_RE = _re.compile(r'^[^\S\n]*File "(.+?)", line (\d+)', _re.M)
 _QUOTED_NAME_RE = _re.compile(r"'([^']+)'")
 
 

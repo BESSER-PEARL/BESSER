@@ -39,7 +39,7 @@ from besser.spec_driven_agent.validation.issues import (
     _RUFF_BLOCKER_CODES,
     _RUFF_LINE_RE,
 )
-from besser.utilities.workspace_fs import is_plain_file, open_plain_write, walk_plain
+from besser.utilities.workspace_fs import is_plain_file, open_plain, open_plain_write, walk_plain
 from besser.spec_driven_agent.pipeline.constants import WORKSPACE_SKIP_DIRS
 
 logger = logging.getLogger(__name__)
@@ -129,7 +129,7 @@ def _is_android_module(module_dir: str) -> bool:
     for build_file in ("build.gradle.kts", "build.gradle"):
         path = os.path.join(module_dir, build_file)
         try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
+            with open_plain(path, encoding="utf-8", errors="replace") as fh:
                 if "com.android" in fh.read():
                     return True
         except OSError:
@@ -807,8 +807,8 @@ def _collect_cargo_issues(output_dir: str) -> list[str]:
 
 KOTLINC_DEPENDENCIES_UNSEEN = f"kotlinc {DEPENDENCIES_UNSEEN}"
 _KOTLIN_LAYOUT = "only src/main/kotlin of a Gradle or Maven module is compiled here"
-_KOTLIN_PACKAGE_RE = _re.compile(r"^\s*package\s+(?P<package>[\w.]+)", _re.M)
-_KOTLIN_IMPORT_RE = _re.compile(r"^\s*import\s+(?P<path>[\w.*]+)", _re.M)
+_KOTLIN_PACKAGE_RE = _re.compile(r"^[^\S\n]*package\s+(?P<package>[\w.]+)", _re.M)
+_KOTLIN_IMPORT_RE = _re.compile(r"^[^\S\n]*import\s+(?P<path>[\w.*]+)", _re.M)
 _KOTLIN_UNRESOLVED_RE = _re.compile(
     r": error: [Uu]nresolved reference(?::\s*|\s+['\"])(?P<name>[A-Za-z_][\w.]*)"
 )
@@ -830,7 +830,7 @@ def _kotlin_module_has_external_deps(module_dir: str) -> bool:
     for build_file in ("build.gradle.kts", "build.gradle"):
         path = os.path.join(module_dir, build_file)
         try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
+            with open_plain(path, encoding="utf-8", errors="replace") as fh:
                 raw = fh.read()
         except OSError:
             continue
@@ -854,11 +854,14 @@ def _kotlin_module_has_external_deps(module_dir: str) -> bool:
                 return True
     pom_path = os.path.join(module_dir, "pom.xml")
     try:
-        with open(pom_path, encoding="utf-8", errors="replace") as fh:
+        with open_plain(pom_path, encoding="utf-8", errors="replace") as fh:
             pom = fh.read()
     except OSError:
         return False
-    for dep in _re.findall(r"<dependency\b.*?</dependency>", pom, _re.S):
+    # Split, not a search for "<dependency ... </dependency>": that one reads to the end from every unclosed tag.
+    for part in pom.split("</dependency>")[:-1]:
+        opening = _re.search(r"<dependency\b", part)
+        dep = part[opening.end():] if opening else ""
         if "<groupId>" in dep and "kotlin-stdlib" not in dep:
             return True
     return False
@@ -1050,7 +1053,7 @@ _JAVAC_ERROR_RE = _re.compile(r"^.+?\.java:\d+: error: ")
 # ``module-info.java`` requires (javac then stops before any package error).
 _JAVAC_UNSEEN_RE = _re.compile(r"\.java:\d+: error: (?:package (?P<package>[\w.]+) does not exist"
                                r"|module not found: (?P<module>[\w.]+))")
-_JAVA_PACKAGE_RE = _re.compile(r"^\s*package\s+(?P<package>[\w.]+)\s*;", _re.M)
+_JAVA_PACKAGE_RE = _re.compile(r"^[^\S\n]*package\s+(?P<package>[\w.]+)\s*;", _re.M)
 # Java that javac could not compile without the project's dependencies: settled by the tree alone.
 JAVAC_DEPENDENCIES_UNSEEN = f"javac {DEPENDENCIES_UNSEEN}"
 

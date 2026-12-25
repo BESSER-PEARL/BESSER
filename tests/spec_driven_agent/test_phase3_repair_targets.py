@@ -242,15 +242,14 @@ def _six_unrelated_edits():
 
 
 def test_an_attempt_that_edits_six_files_and_retires_nothing_is_reverted_and_ends_the_loop(tmp_path):
-    client = _Client(_six_unrelated_edits())
+    # write_file rewrites only a file the attempt's own conversation shows in full
+    client = _Client(_tools(*[("read_file", {"path": rel}) for rel in FILES]), _six_unrelated_edits())
     orch = _build(tmp_path, client)
-    for rel in FILES:  # write_file rewrites only a file read in full this run
-        orch.executor.execute_typed("read_file", {"path": rel})
 
     with patch.object(orch, "_collect_validation_issues", return_value=[ROUTE_500]):
         orch._run_phase3_validation()
 
-    assert len(client.requests) == 2, "one attempt: its edits and its end of turn"
+    assert len(client.requests) == 3, "one attempt: its reads, its edits and its end of turn"
     assert orch._phase3_exit_reason.startswith("attempt 1 reverted: it retired none of the 1 blocker")
     for rel, text in FILES.items():
         assert _read(tmp_path, rel) == text

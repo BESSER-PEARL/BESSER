@@ -61,7 +61,7 @@ _RAW_LINE_BREAK = re.compile(r"(?<!\\)\n")
 # Import statements inside template-literal text: the lexer opened a template at
 # a lone backtick in JSX text and read the code after it as template content.
 _SWALLOWED_IMPORT = re.compile(
-    r"""\n\s*(?:import|export)\b[^\n]*\bfrom\s*['"]|\n\s*import\s*['"]|\b(?:import|require)\s*\(\s*['"]""")
+    r"""\n[^\S\n]*(?:import|export)\b[^\n]*\bfrom\s*['"]|\n[^\S\n]*import\s*['"]|\b(?:import|require)\s*\(\s*['"]""")
 
 _NODE_BUILTINS = {
     "assert", "buffer", "child_process", "cluster", "console", "constants",
@@ -424,8 +424,8 @@ def collect_frontend_resolution_issues(output_dir: str) -> list[str]:
                         missing_packages.setdefault(package, rel_file)
 
                 if (not automatic_jsx and name.endswith((".jsx", ".tsx"))
-                        and not re.search(r"^\s*import\s+(?:\*\s+as\s+)?React\b", source, re.M)
-                        and not re.search(r"^\s*import\s+React\s*,", source, re.M)
+                        and not re.search(r"^[^\S\n]*import\s+(?:\*\s+as\s+)?React\b", source, re.M)
+                        and not re.search(r"^[^\S\n]*import\s+React\s*,", source, re.M)
                         and re.search(r"<[A-Za-z][\w.]*[\s/>]", source)):
                     jsx_without_react.append(rel_file)
 

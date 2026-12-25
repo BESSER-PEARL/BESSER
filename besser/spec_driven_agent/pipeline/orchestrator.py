@@ -68,6 +68,7 @@ from besser.spec_driven_agent.planning.specification import validate_specificati
 from besser.spec_driven_agent.agent.history_eviction import (
     evict_superseded_file_bodies,
     eviction_enabled,
+    files_shown_whole,
     unseen_after_eviction,
     without_thinking_blocks,
 )
@@ -4782,7 +4783,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 except Exception:
                     continue
                 for rival in rivals:
-                    if _re.search(rf"^\s*(?:from|import)\s+{rival}\b", content, _re.MULTILINE):
+                    if _re.search(rf"^[^\S\n]*(?:from|import)\s+{rival}\b", content, _re.MULTILINE):
                         offenders.append(f"{rel} (imports {rival})")
                         break
         if not offenders:
@@ -6428,6 +6429,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         )
         messages: list[dict] = [{"role": "user", "content": fix_prompt}]
         self.executor.forget_shown_results()
+        self.executor.keep_full_views()
 
         max_fix_turns = 10
         llm_explanation = ""
@@ -6802,6 +6804,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             brief=brief,
         )
         if did_compact:
+            # write_file needs the whole file in view; the summary holds no file text.
+            self.executor.keep_full_views(files_shown_whole(result))
             self._compaction_count += 1
             after = _estimate_tokens(result)
             self._trace.write(EVENT_COMPACTION, turn=self.total_turns,

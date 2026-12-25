@@ -112,7 +112,7 @@ FILE_TOOLS: list[dict[str, Any]] = [
         "name": "write_file",
         "description": (
             "Create a new file, or replace an existing file's whole content. An existing "
-            "file must have been read in full (or written) this run. Refused, the file "
+            "file must be in this conversation in full (read or written) and unchanged since. Refused, the file "
             "unchanged, when a parseable file would no longer parse or import, or when "
             "a rewrite of a file this run did not create (generated and over 200 lines; "
             "in a modify run, over 15 lines) drops its code: over 40% of its lines, a "

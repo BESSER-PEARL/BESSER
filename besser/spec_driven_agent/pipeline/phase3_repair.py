@@ -113,7 +113,7 @@ from besser.spec_driven_agent.validation.issues import (
 from besser.spec_driven_agent.validation.toolchain import (
     _toolchain_commands_for,
 )
-from besser.utilities.workspace_fs import copy_plain_file, copytree_plain, is_plain_entry, walk_plain
+from besser.utilities.workspace_fs import copy_plain_file, copytree_plain, is_plain_entry, open_plain, walk_plain
 
 logger = logging.getLogger(__name__)
 
@@ -1650,6 +1650,7 @@ class Phase3RepairMixin:
 
         # A fresh conversation: nothing read in an earlier round is in it.
         self.executor.forget_shown_results()
+        self.executor.keep_full_views()
         seeded = {} if verification_only else self._seed_named_files(
             [rel for issue in sorted(blockers, key=self._repair_priority)
              for rel in [*(rel for rel, _ in named.get(issue.message, [])), *self._judged_files(issue)]])
@@ -2030,7 +2031,7 @@ class Phase3RepairMixin:
             try:
                 if os.path.getsize(path) > budget:
                     continue
-                with open(path, encoding="utf-8") as handle:
+                with open_plain(path, root=self.output_dir, encoding="utf-8") as handle:
                     lines = handle.read().split("\n")
             except (OSError, UnicodeDecodeError):
                 continue
@@ -2070,7 +2071,7 @@ class Phase3RepairMixin:
             except ValueError:
                 continue
             try:
-                with open(path, "r", encoding="utf-8") as fh:
+                with open_plain(path, "r", root=workspace, encoding="utf-8") as fh:
                     lines = fh.read().splitlines()
             except (OSError, UnicodeError):
                 continue

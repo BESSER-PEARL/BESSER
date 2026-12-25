@@ -11,6 +11,7 @@ appended "Move on." to the result and was ignored 61 times.
 import pytest
 
 from besser.spec_driven_agent.agent.edit_apply import added_elision, find_elision
+from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
 
 
 # -- detector: the live shapes it must catch ----------------------------
@@ -320,3 +321,78 @@ def test_a_refused_edit_says_how_to_write_the_dots(executor):
     """A line only its author can tell from an abbreviation, like the value of ``msg: Loading...``."""
     error = _modify(executor, '    __tablename__ = "booking"', "    note: Loading...")["error"]
     assert "abbreviates" in error and "'\u2026'" in error
+
+
+# -- three dots are also syntax, and "remaining" is also a name ----------
+CODE_WITH_DOTS_AND_A_PHRASE = [
+    "return { ...event, remainingSeats: left };",
+    "return { ...rest, elements: remaining, components };",
+    "const remaining = { ...indeg };",
+    "const all = [...remaining, item];",
+    "const all = [...(remaining ?? []), item];",
+    "const all = [...new Set(remaining)];",
+    "const all = [...(remaining as Item[]), item];",
+    "const [first, ...remaining] = items;",
+    "function sum(...remaining: number[]) {",
+    "...remaining.map((message) => ({ message }))",
+    "    ...unchanged,",
+    "{ ...defaults, status: 'unchanged' }",
+    "const a = { ...b }; // remaining seats",
+    '<Row {...props} label="Remaining" />',
+    "toast(`Saving... ${remaining} left`);",
+    "remaining: int = Field(..., ge=0)",
+    "left: int = Query(..., description='remaining seats')",
+    "x = a[..., remaining]",
+]
+PLACEHOLDERS = [
+    "// ... rest of the code",
+    "// ...rest of the component",
+    "// remaining fields unchanged ...",
+    "// (rest of the code unchanged) ...",
+    "// fields: a, b, etc. ...",
+    "/* previous code ... */",
+    "{/* ... rest of the form ... */}",
+    "<!-- ... remaining rows ... -->",
+    "# ... remaining routes unchanged",
+    "x = 1  # same as before ...",
+    "x = rel...  # unchanged",
+    "...  # unchanged",
+    "...existing code...",
+    "...rest of the handlers,",
+    "{ ...rest of the fields }",
+    "return { ...s, ...existing code };",
+    "return { ...the rest of the state };",
+    "{ ...unchanged... }",
+    "[ ...existing code..., item ]",
+    "foo(...remaining arguments)",
+]
+
+
+@pytest.mark.parametrize("line", CODE_WITH_DOTS_AND_A_PHRASE)
+def test_code_that_uses_three_dots_is_not_an_abbreviation(line):
+    assert find_elision(line) is None
+
+
+@pytest.mark.parametrize("line", PLACEHOLDERS)
+def test_a_placeholder_is_still_found(line):
+    assert find_elision(line) is not None
+
+
+@pytest.mark.parametrize("name, old, new", [
+    ("store.ts", "  return { ...s, count: 1 };", "  return { ...s, remaining: s.total - 1 };"),
+    ("schemas.py", "    seats: int = Field(..., ge=0)", "    remaining: int = Field(..., ge=0)"),
+])
+@pytest.mark.parametrize("tool", ["modify_file", "edits", "replace_file_lines"])
+def test_such_code_is_written(tmp_path, tool, name, old, new):
+    before = {"store.ts": f"const next = (s: State) => {{\n{old}\n}};\n",
+              "schemas.py": f"from pydantic import BaseModel, Field\n\nclass Event(BaseModel):\n{old}\n"}[name]
+    line = before.split("\n").index(old) + 1
+    (tmp_path / name).write_text(before, encoding="utf-8")
+    executor = ToolExecutor(workspace=str(tmp_path))
+    read = executor.execute_typed("read_file", {"path": name}).payload
+    arguments = {"modify_file": {"old_text": old, "new_text": new},
+                 "edits": {"edits": [{"old_text": old, "new_text": new}]},
+                 "replace_file_lines": {"read_id": read["read_id"], "start_line": line, "end_line": line, "new_text": new}}
+    result = executor.execute_typed("modify_file" if tool == "edits" else tool, {"path": name, **arguments[tool]})
+    assert result.payload.get("status") == "modified", result.payload
+    assert (tmp_path / name).read_text(encoding="utf-8") == before.replace(old, new)

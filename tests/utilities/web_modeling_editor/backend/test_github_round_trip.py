@@ -1840,6 +1840,29 @@ def test_a_push_whose_model_check_github_does_not_answer_still_commits(github, m
     assert github.ref(repo, "main") != base
 
 
+@pytest.mark.parametrize("held, pushed, stored", [
+    # `*.bat text eol=crlf`: the repository holds LF, the archive a run starts from has CRLF.
+    ("echo 1\necho 2\n", b"echo 1\r\necho two\r\n", "echo 1\necho two\n"),
+    ("echo 1\r\necho 2\r\n", b"echo 1\r\necho two\r\n", "echo 1\r\necho two\r\n"),
+    # Only the line endings differ: no change to commit.
+    ("echo 1\necho 2\n", b"echo 1\r\necho 2\r\n", None),
+])
+def test_a_push_stores_a_text_file_with_the_line_endings_the_repo_holds(github, tmp_path, held, pushed, stored):
+    repo, _ = _model_repo(github)
+    base = github.commit_files(repo, {"run.bat": held}, "Add run.bat", author="ana")
+    folder = tmp_path / "app"
+    folder.mkdir()
+    (folder / "run.bat").write_bytes(pushed)
+    (folder / "new.bat").write_bytes(b"echo new\r\n")
+
+    result = asyncio.run(GitHubService(github.token).push_directory_to_repo(
+        owner=repo.owner, repo_name=repo.name, directory_path=str(folder), commit_message="edit",
+        preserve_existing_files=True, base_commit_sha=base))
+
+    assert result["uploaded_files"] == (["new.bat"] if stored is None else ["new.bat", "run.bat"])
+    assert github.files(repo)["run.bat"][1] == (held if stored is None else stored).encode()
+
+
 # ---------------------------------------------------------------------
 # A repository renamed on GitHub, and names a URL has to escape
 # ---------------------------------------------------------------------

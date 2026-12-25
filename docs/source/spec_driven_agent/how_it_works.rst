@@ -244,10 +244,7 @@ The three phases
    in the routers (see :doc:`../generators/backend`). A planned task that
    names one of those invariants is kept and annotated as already enforced,
    like a task for an enumeration, an attribute or a relationship the model
-   already has. In the GUI section a container that several screens repeat
-   (the navigation of every page) is written in full in the first screen; a
-   later screen keeps its type and name and says ``same_as``.
-   The relationship
+   already has. The relationship
    mutation coverage block is left out only when the requirements ledger is
    known to be empty and the model has no constraint. The shell is
    one session for the whole run: every command starts in the workspace
@@ -496,9 +493,7 @@ reading a trace and wondering why a run did what it did.
        closed with no check and no evidence. An item the agent closed on source
        its own ``validate_app`` or ``test_api`` had just passed, or that such a
        check passed after it closed, is verified and not in that line, unless
-       the agent edited the source afterwards and no check passed again. The
-       harness's replay of the agent's own workflows on the changed source
-       counts as that check when all of them pass.
+       the agent edited the source afterwards and no check passed again.
        The items the model added itself with ``add`` get a line of their own,
        apart from the planned changes.
    * - Per-write diagnostics

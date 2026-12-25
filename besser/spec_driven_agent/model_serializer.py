@@ -416,55 +416,7 @@ def serialize_gui_model(gui_model) -> dict[str, Any] | None:
             "screens": screens,
         })
 
-    _write_repeated_containers_once(modules)
     return {"modules": modules} if modules else None
-
-
-def _container_shape(component: dict) -> str:
-    """What a container shows, without the names the editor gave its parts and in no order."""
-    return _dumps_shape({
-        "type": component["type"], "label": component.get("label"), "placeholder": component.get("placeholder"),
-        "data_source": component.get("data_source"),
-        "children": sorted(_container_shape(child) for child in component.get("children", [])),
-    })
-
-
-def _dumps_shape(value) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"))
-
-
-def _write_repeated_containers_once(modules: list[dict]) -> None:
-    """A container that several screens hold with the same content (the navigation of every page)
-    is written in full in the first screen that has it; in a later screen it keeps its type and
-    name and says ``same_as``. Seven screens repeated a 348-character navigation block seven times
-    (a real project of 25 December 2026): a third of the GUI section of every turn's prompt.
-    Only where that is shorter, and never inside one screen."""
-    first: dict[str, tuple[str, str]] = {}      # shape -> (screen, container name)
-
-    def visit(components: list[dict], screen: str, found: dict[str, tuple[str, str]]) -> None:
-        for component in components:
-            children = component.get("children")
-            if not children:
-                continue
-            shape = _container_shape(component)
-            origin = first.get(shape)
-            if origin is not None:
-                short = {"type": component["type"], "name": component["name"],
-                         "same_as": f"{origin[1]} of screen {origin[0]}"}
-                if len(_dumps_shape(short)) < len(_dumps_shape(component)):
-                    component.clear()
-                    component.update(short)
-                    continue
-            else:
-                found.setdefault(shape, (screen, component["name"]))
-            visit(children, screen, found)
-
-    for module in modules:
-        for screen in module["screens"]:
-            found: dict[str, tuple[str, str]] = {}
-            visit(screen["components"], screen["name"], found)
-            for shape, origin in found.items():
-                first.setdefault(shape, origin)
 
 
 def _serialize_components(components) -> list[dict]:

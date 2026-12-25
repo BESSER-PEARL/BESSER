@@ -238,6 +238,10 @@ filters by enumerations, booleans and dates. A link to one object is a field tha
 an association class are edited inside the two objects they link. A class that is abstract in the model has a table but
 no list of its own: a person is created as a member or as a coach.
 
+A method that can be called without a value is an action of the list. It is called on each selected record, which is then
+saved, and the message shows what it returned. When it fails, or the database refuses the record, nothing of that record
+is saved.
+
 A record is shown by its external id. Without one, it is shown by its ``name``, ``title``, ``label`` or ``email``, own or
 inherited, else by its first own attribute.
 

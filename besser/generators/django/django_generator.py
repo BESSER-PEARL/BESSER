@@ -11,7 +11,7 @@ import subprocess
 import sys
 from besser.BUML.metamodel.gui import GUIModel, Module, Button, DataList, DataSourceElement
 from besser.BUML.metamodel.structural import (
-    AssociationClass, Class, DomainModel, Enumeration, PrimitiveDataType, Property,
+    AssociationClass, Class, DomainModel, Enumeration, Method, PrimitiveDataType, Property,
 )
 from besser.generators.association_classes import (
     _member_names, class_links, linked_rows, unused_name, with_association_class_links,
@@ -164,6 +164,11 @@ def _temporal_literal(raw, type_name: str, *, owner: str = "") -> str:
     return repr(temporal_default(raw, type_name, owner=owner)).replace("datetime.", "_datetime.")
 
 
+def _needs_arguments(method: Method) -> bool:
+    """Whether ``method`` cannot be called without a value: an admin action has none to give."""
+    return any(parameter.default_value is None for parameter in method.parameters)
+
+
 def _signature_types(model: DomainModel) -> list[str]:
     """The names of ``datetime`` types that the parameters and results of the methods use."""
     methods = [method for cls in model.get_classes() for method in cls.methods]
@@ -237,6 +242,7 @@ class DjangoGenerator(GeneratorInterface):
         self.env.tests['is_primitive_data_type'] = self.is_primitive_data_type
         self.env.tests['is_enumeration'] = self.is_enumeration
         self.env.tests['has_field_default'] = _has_field_default
+        self.env.tests['needing_arguments'] = _needs_arguments
         self.env.tests['only_reverse'] = _is_only_reverse
 
     def _linked_model(self) -> DomainModel:
@@ -524,6 +530,8 @@ class DjangoGenerator(GeneratorInterface):
             for owner in lineage:
                 if owner is cls or owner.is_abstract:
                     for method in sort_by_timestamp(owner.methods):
+                        if _needs_arguments(method):
+                            continue
                         actions.setdefault(method.name, f"{owner.name.lower()}_{method.name}_action")
             options[cls.name] = {
                 "name": admin_name(f"{cls.name}Admin"),
@@ -551,7 +559,8 @@ class DjangoGenerator(GeneratorInterface):
         """Generate ``admin.py``. Call ``generate_models`` first: it decides which class holds each foreign key."""
         model = self._linked_model()
         generated_code = self.env.get_template("admin.py.j2").render(
-            app_name=self.app_name, model=model, admin_options=self._admin_options(model), sort=sort_by_timestamp)
+            app_name=self.app_name, model=model, admin_options=self._admin_options(model), sort=sort_by_timestamp,
+            actions=any(not _needs_arguments(method) for cls in model.get_classes() for method in cls.methods))
         self._write_rendered(os.path.join(self._app_dir(), "admin.py"), generated_code)
 
     ## DjangoGeneratorURLsFile:

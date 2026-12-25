@@ -29,6 +29,10 @@ from besser.utilities.web_modeling_editor.backend.services.converters import (
 
 pytestmark = pytest.mark.e2e
 
+# The generated backend runs on these; a plain library install has neither.
+pytest.importorskip("fastapi")
+pytest.importorskip("uvicorn")
+
 
 def _attribute(owner, name, type_, **extra):
     return {"id": f"attr-{owner}-{name}", "name": name, "attributeType": type_, "visibility": "public", **extra}

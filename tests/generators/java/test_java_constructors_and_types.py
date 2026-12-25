@@ -9,6 +9,7 @@ from besser.BUML.metamodel.structural import (
     Parameter, Property, StringType, TimeDeltaType, TimeType,
 )
 from besser.generators.java_classes import JavaGenerator
+from besser.generators.python_names import UnusableModelError
 
 
 def _chain(*levels):
@@ -78,3 +79,19 @@ def test_every_type_a_class_uses_is_a_java_type_and_imported(tmp_path):
 def test_every_type_compiles(tmp_path, javac):
     _sources(tmp_path, _task())
     _compile(javac, tmp_path)
+
+
+def test_an_abstract_class_is_abstract(tmp_path):
+    animal, dog = Class("Animal", is_abstract=True), Class("Dog")
+    model = DomainModel("Zoo", types={animal, dog}, generalizations={Generalization(general=animal, specific=dog)})
+    sources = _sources(tmp_path, model)
+    assert "public abstract class Animal" in sources["Animal"] and "public class Dog extends Animal" in sources["Dog"]
+
+
+def test_a_class_with_two_parents_is_refused(tmp_path):
+    """``extends Flyer, Swimmer`` was written, which does not compile."""
+    flyer, swimmer, duck = Class("Flyer"), Class("Swimmer"), Class("Duck")
+    model = DomainModel("Birds", types={flyer, swimmer, duck}, generalizations={
+        Generalization(general=flyer, specific=duck), Generalization(general=swimmer, specific=duck)})
+    with pytest.raises(UnusableModelError, match="Class 'Duck' specializes 'Flyer' and 'Swimmer'"):
+        JavaGenerator(model, output_dir=str(tmp_path)).generate()

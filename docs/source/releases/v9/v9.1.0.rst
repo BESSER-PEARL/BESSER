@@ -70,7 +70,7 @@ An app you generated keeps its code until you generate it again. Only the first 
    * **A default value that does not fit its type**, such as ``now`` for a ``datetime`` or ``5.5`` for an ``int``, by the
      Django, Spring and JSON Schema generators. SQL leaves out such a default of a date or time, with a warning.
    * **Java:** an attribute or association end named ``class`` whose getter would be ``getClass()``, which every Java
-     object already has.
+     object already has, and a class with two parents.
    * **State machines:** two transitions without an event or a guard from one state are a validation error.
    * **Object models:** an object of an abstract class is a validation error.
    * **Agents:** a state, intent or entity whose name is no Python name, an action that names an unknown LLM, and custom

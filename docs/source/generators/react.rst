@@ -96,6 +96,11 @@ Dynamic data tables with:
   empty when a value is missing. The formula is read, never run as code
 - A search box when there is more than one page of rows (``Table.searchable``). It finds a
   number as shown and as typed: ``1393`` finds "$1,393.00"
+- A list opens with its first 200 records and the number of all: the next ones are loaded as somebody
+  pages on, and all of them by a search, a filter, an order or the CSV file. A table that starts with a filter or an
+  order, or shows the records related to the open one, reads all of its records at once
+- A table that has its rows keeps them when they cannot be loaded again, and so does a dialog that is open, with
+  what was typed in it
 - A start order (``sort_field``, ``sort_direction``) and a click on a row that opens its
   record page (``row_screen``)
 - On a record page, ``DataBinding.context_end`` keeps only the records related to the
@@ -106,11 +111,7 @@ Dynamic data tables with:
   links of the open record with their own fields (the grade of an enrollment). A relation to
   one record (the library of a book) has an Add button only while it is empty, and the tables
   of a record that does not exist are left out
-- A list opens with its first 200 records and the number of all: the next ones are loaded as somebody
-  pages on, and all of them by a search, a filter, an order or the CSV file. A table that starts with a filter or an
-  order, or shows the records related to the open one, reads all of its records at once
-- When the records cannot be loaded, the title stays and a button tries again. When that happens to a
-  table that has its rows, they stay, and so does a dialog that is open with what was typed in it
+- When the records cannot be loaded, the title stays and a button tries again
 - Pagination
 - Colours from the theme's ``--ds-*`` variables of the design's stylesheet, also in the
   dialogs and the column filters
@@ -233,7 +234,9 @@ method's name made readable: ``decrease_stock`` shows as "Decrease stock". It ha
 - A refused request in a plain sentence (``runtime/errorText.ts``, as in tables and forms); a
   method modeled without an implementation (the backend answers 501) shows "This action is not
   available yet."
-- Modal stays open on error for retry
+- Modal stays open on error for retry, and keeps what was entered when it is closed. As in the table's dialog,
+  Escape closes it, Tab stays inside and the button gets the focus back (``runtime/useDialog.ts``)
+- An empty number, date or time is left out of the request, not sent as 0
 - A reload of the data shown on the page after execution (see `Data refresh`_)
 
 CrudButton

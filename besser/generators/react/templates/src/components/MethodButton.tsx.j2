@@ -1,15 +1,17 @@
-import React, { useEffect, useState } from "react";
+import React, { CSSProperties, useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
 import axios from "axios";
 import { API_BASE_URL } from "../api/generated/client";
 import { useTableContext } from "../contexts/TableContext";
 import { notifyDataChanged } from "./runtime/dataVersion";
+import { DataMessage, LOADING_TEXT } from "./runtime/DataMessage";
 import { errorText } from "./runtime/errorText";
 import { formatValue, humanize } from "./runtime/humanize";
 import { coerceLookupTarget, fetchLookupOptions } from "./runtime/lookup";
 import { useRecord } from "./runtime/recordContext";
 import { recordPath, recordQuery } from "./runtime/recordPath";
 import { SearchSelect } from "./runtime/SearchSelect";
+import { useDialog } from "./runtime/useDialog";
 import "./MethodButton.css";
 
 export interface MethodParameter {
@@ -103,6 +105,24 @@ export interface MethodButtonProps {
  *   parameters={[{ name: "min_pages", type: "number", required: false, default: 300 }]}
  * />
  */
+const FIELD_STYLE: CSSProperties = {
+  width: "100%",
+  padding: "8px 12px",
+  borderRadius: "6px",
+  border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
+  fontSize: "max(15px, var(--bsr-control-text, 0px))",
+  fontWeight: 400,
+  color: "var(--ds-text, var(--bsr-text, #1e293b))",
+  backgroundColor: "var(--ds-background, var(--bsr-raised, #f8fafc))",
+  boxSizing: "border-box",
+};
+
+// The input of a parameter by its type; any other one is a text
+const NUMBER_STEPS: Record<string, string> = { number: "1", int: "1", integer: "1", float: "any", double: "any", decimal: "any" };
+const INPUT_TYPES: Record<string, string> = {
+  date: "date", datetime: "datetime-local", "datetime-local": "datetime-local", time: "time",
+};
+
 export const MethodButton: React.FC<MethodButtonProps> = ({
   endpoint: endpointProp,
   isInstanceMethod = false,
@@ -143,7 +163,8 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
   const [showErrorToast, setShowErrorToast] = useState(false);
   const [showResultModal, setShowResultModal] = useState(false);
   const [resultMessage, setResultMessage] = useState("");
-  const [lookupOptions, setLookupOptions] = useState<Record<string, any[]>>({});
+  const [lookupOptions, setLookupOptions] = useState<Record<string, any[] | null>>({});
+  const [lookupAttempt, setLookupAttempt] = useState(0);
   const [paramValues, setParamValues] = useState<Record<string, any>>(() => {
     // Initialize with default values
     const defaults: Record<string, any> = {};
@@ -246,7 +267,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
     }
 
     const fetchParameterOptions = async () => {
-      const optionsByParam: Record<string, any[]> = {};
+      const optionsByParam: Record<string, any[] | null> = {};
 
       for (const param of parameters) {
         if (!isLookupParameter(param)) {
@@ -259,21 +280,11 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
           continue;
         }
 
-        const endpoint = entityName.toLowerCase();
         try {
-          const response = await axios.get(`${backendUrl}/${endpoint}/`);
-          if (Array.isArray(response.data)) {
-            optionsByParam[param.name] = response.data;
-          } else if (response.data && typeof response.data === "object") {
-            optionsByParam[param.name] = Array.isArray(response.data.results)
-              ? response.data.results
-              : [response.data];
-          } else {
-            optionsByParam[param.name] = [];
-          }
+          optionsByParam[param.name] = await fetchLookupOptions(entityName);
         } catch (err) {
           console.error(`[MethodButton] Error fetching ${entityName} options:`, err);
-          optionsByParam[param.name] = [];
+          optionsByParam[param.name] = null;
         }
       }
 
@@ -281,7 +292,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
     };
 
     fetchParameterOptions();
-  }, [showModal, parameters, backendUrl]);
+  }, [showModal, parameters, lookupAttempt]);
 
   const handleExecute = async () => {
     if (confirmMessage && !window.confirm(confirmMessage)) return;
@@ -335,13 +346,6 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
       // Wrap parameters in a 'params' object to match FastAPI Body(embed=True) expectation
       const requestBody = Object.keys(paramValues).length > 0 ? { params: paramValues } : {};
 
-      console.log(`[MethodButton] Executing method:`, {
-        endpoint: finalEndpoint,
-        requestBody,
-        isInstanceMethod,
-        instanceSourceTableId,
-      });
-
       // Execute the method via POST request
       const response = await axios.post(finalEndpoint, requestBody, {
         headers: {
@@ -349,7 +353,6 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
         },
       });
 
-      console.log(`[MethodButton] Method executed successfully:`, response.data);
       setResult(response.data);
       const formattedResult = formatMethodResult(response.data);
       const wasDeclined = /^false$/i.test(String(formattedResult).trim());
@@ -412,6 +415,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
     }
   };
 
+  const titleId = useId();
+  const paramsRef = useDialog(showModal, () => setShowModal(false));
+  const resultRef = useDialog(showResultModal, () => setShowResultModal(false));
+
   const handleParamChange = (paramName: string, value: any) => {
     setParamValues(prev => ({
       ...prev,
@@ -419,11 +426,12 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
     }));
   };
 
-  const renderParameterInput = (param: MethodParameter) => {
-    const value = paramValues[param.name] ?? param.default ?? "";
+  const renderParameterInput = (param: MethodParameter, fieldId: string) => {
+    const value = paramValues[param.name] ?? "";
 
     if (isLookupParameter(param)) {
-      const options = lookupOptions[param.name] || [];
+      const loaded = lookupOptions[param.name];
+      const options = loaded || [];
       // The record of an abstract class is sent with its subclass: several can have the same id
       const valueOf = (option: any): any => {
         const key = getLookupKey(param, option);
@@ -435,26 +443,23 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
       return (
         <div>
           <SearchSelect
+            id={fieldId}
             value={optionKey(value)}
             onChange={(chosen) => handleParamChange(param.name, chosenValue(chosen))}
             required={param.required}
             options={options.filter((option: any) => getLookupKey(param, option) != null).map((option: any) => (
               { value: optionKey(valueOf(option)), label: getOptionLabel(option, param.lookupField, param.lookupType) }
             ))}
-            style={{
-              width: "100%",
-              padding: "8px 12px",
-              borderRadius: "6px",
-              border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
-              fontSize: "max(15px, var(--bsr-control-text, 0px))",
-              color: "var(--ds-text, var(--bsr-text, #1e293b))",
-              backgroundColor: "var(--ds-background, var(--bsr-raised, #f8fafc))",
-              boxSizing: "border-box",
-            }}
+            style={FIELD_STYLE}
           />
-          {options.length === 0 && (
+          {loaded === null ? (
+            <DataMessage
+              text={`Could not load the choices for ${humanize(param.entity || param.type).toLowerCase()}.`}
+              onRetry={() => setLookupAttempt((last) => last + 1)}
+            />
+          ) : options.length === 0 && (
             <div style={{ marginTop: "6px", fontSize: "12px", color: "var(--ds-muted, var(--bsr-muted, #64748b))" }}>
-              No options available
+              {loaded ? "No options available" : LOADING_TEXT}
             </div>
           )}
         </div>
@@ -463,21 +468,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
 
     if (isEnumParameter(param)) {
       return (
-        <select
-          value={value}
-          onChange={(e) => handleParamChange(param.name, e.target.value)}
-          required={param.required}
-          style={{
-            width: "100%",
-            padding: "8px 12px",
-            borderRadius: "6px",
-            border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
-            fontSize: "max(15px, var(--bsr-control-text, 0px))",
-            color: "var(--ds-text, var(--bsr-text, #1e293b))",
-            background: "var(--ds-background, var(--bsr-raised, #f8fafc))",
-            boxSizing: "border-box",
-          }}
-        >
+        <select id={fieldId} value={value} onChange={(e) => handleParamChange(param.name, e.target.value || undefined)} required={param.required} style={FIELD_STYLE}>
           <option value="">— Select —</option>
           {(param.options || []).map((option) => (
             <option key={option} value={option}>
@@ -488,147 +479,38 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
       );
     }
 
-    switch (param.type.toLowerCase()) {
-      case "number":
-      case "int":
-      case "integer":
-        return (
+    const type = param.type.toLowerCase();
+    if (type === "boolean" || type === "bool") {
+      return (
+        <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
           <input
-            type="number"
-            step="1"
-            value={value}
-            onChange={(e) => handleParamChange(param.name, parseInt(e.target.value) || 0)}
-            required={param.required}
-            style={{ 
-              width: "100%", 
-              padding: "8px 12px",
-              borderRadius: "6px",
-              border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
-              fontSize: "max(15px, var(--bsr-control-text, 0px))",
-              color: "var(--ds-text, var(--bsr-text, #1e293b))",
-              background: "var(--ds-background, var(--bsr-raised, #f8fafc))",
-              boxSizing: "border-box",
-            }}
+            id={fieldId}
+            type="checkbox"
+            checked={!!value}
+            onChange={(e) => handleParamChange(param.name, e.target.checked)}
+            style={{ width: "18px", height: "18px", cursor: "pointer" }}
           />
-        );
-      case "float":
-      case "double":
-      case "decimal":
-        return (
-          <input
-            type="number"
-            step="any"
-            value={value}
-            onChange={(e) => handleParamChange(param.name, parseFloat(e.target.value) || 0)}
-            required={param.required}
-            style={{ 
-              width: "100%", 
-              padding: "8px 12px",
-              borderRadius: "6px",
-              border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
-              fontSize: "max(15px, var(--bsr-control-text, 0px))",
-              color: "var(--ds-text, var(--bsr-text, #1e293b))",
-              background: "var(--ds-background, var(--bsr-raised, #f8fafc))",
-              boxSizing: "border-box",
-            }}
-          />
-        );
-      case "boolean":
-      case "bool":
-        return (
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <input
-              type="checkbox"
-              checked={!!value}
-              onChange={(e) => handleParamChange(param.name, e.target.checked)}
-              style={{ width: "18px", height: "18px", cursor: "pointer" }}
-            />
-            <span style={{ fontSize: "14px", color: "var(--ds-muted, var(--bsr-muted, #64748b))" }}>
-              {value ? "True" : "False"}
-            </span>
-          </div>
-        );
-      case "date":
-        return (
-          <input
-            type="date"
-            value={value}
-            onChange={(e) => handleParamChange(param.name, e.target.value)}
-            required={param.required}
-            style={{ 
-              width: "100%", 
-              padding: "8px 12px",
-              borderRadius: "6px",
-              border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
-              fontSize: "max(15px, var(--bsr-control-text, 0px))",
-              color: "var(--ds-text, var(--bsr-text, #1e293b))",
-              background: "var(--ds-background, var(--bsr-raised, #f8fafc))",
-              boxSizing: "border-box",
-            }}
-          />
-        );
-      case "datetime":
-      case "datetime-local":
-        return (
-          <input
-            type="datetime-local"
-            value={value}
-            onChange={(e) => handleParamChange(param.name, e.target.value)}
-            required={param.required}
-            style={{ 
-              width: "100%", 
-              padding: "8px 12px",
-              borderRadius: "6px",
-              border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
-              fontSize: "max(15px, var(--bsr-control-text, 0px))",
-              color: "var(--ds-text, var(--bsr-text, #1e293b))",
-              background: "var(--ds-background, var(--bsr-raised, #f8fafc))",
-              boxSizing: "border-box",
-            }}
-          />
-        );
-      case "time":
-        return (
-          <input
-            type="time"
-            value={value}
-            onChange={(e) => handleParamChange(param.name, e.target.value)}
-            required={param.required}
-            style={{ 
-              width: "100%", 
-              padding: "8px 12px",
-              borderRadius: "6px",
-              border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
-              fontSize: "max(15px, var(--bsr-control-text, 0px))",
-              color: "var(--ds-text, var(--bsr-text, #1e293b))",
-              background: "var(--ds-background, var(--bsr-raised, #f8fafc))",
-              boxSizing: "border-box",
-            }}
-          />
-        );
-      case "string":
-      case "str":
-      case "text":
-      default:
-        return (
-          <input
-            type="text"
-            value={value}
-            onChange={(e) => handleParamChange(param.name, e.target.value)}
-            required={param.required}
-            style={{ 
-              width: "100%", 
-              padding: "8px 12px",
-              borderRadius: "6px",
-              border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
-              fontSize: "max(15px, var(--bsr-control-text, 0px))",
-              color: "var(--ds-text, var(--bsr-text, #1e293b))",
-              background: "var(--ds-background, var(--bsr-raised, #f8fafc))",
-              boxSizing: "border-box",
-            }}
-          />
-        );
+          <span style={{ fontSize: "14px", color: "var(--ds-muted, var(--bsr-muted, #64748b))" }}>
+            {formatValue(!!value, "bool")}
+          </span>
+        </div>
+      );
     }
+
+    const inputType = NUMBER_STEPS[type] ? "number" : INPUT_TYPES[type] ?? "text";
+    // An empty number, date or time is left out: as 0, no "-5" could be typed, and "" is refused
+    const typed = (text: string) => (inputType === "text" ? text : text === "" ? undefined : inputType === "number" ? Number(text) : text);
+    return (
+      <input
+        id={fieldId}
+        type={inputType}
+        step={NUMBER_STEPS[type]}
+        value={value}
+        onChange={(e) => handleParamChange(param.name, typed(e.target.value))}
+        required={param.required}
+        style={FIELD_STYLE}
+      />
+    );
   };
 
   return (
@@ -709,7 +591,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
           justifyContent: "center",
           zIndex: 2200,
         }}>
-          <div style={{
+          <div ref={resultRef} role="dialog" aria-modal="true" aria-labelledby={`${titleId}-result`} style={{
             backgroundColor: "var(--ds-surface, var(--bsr-surface, white))",
             padding: "20px",
             borderRadius: "10px",
@@ -718,7 +600,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
             width: "90%",
             boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.2)",
           }}>
-            <h4 style={{
+            <h4 id={`${titleId}-result`} style={{
               margin: 0,
               marginBottom: "12px",
               color: "var(--ds-text, var(--bsr-text, #1e293b))",
@@ -791,7 +673,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
           justifyContent: "center",
           zIndex: 1000,
         }}>
-          <div style={{
+          <div ref={paramsRef} role="dialog" aria-modal="true" aria-labelledby={titleId} style={{
             backgroundColor: "var(--ds-surface, var(--bsr-surface, white))",
             padding: "24px",
             borderRadius: "12px",
@@ -802,7 +684,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
             boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)",
             position: "relative",
           }}>
-            <h3 style={{ 
+            <h3 id={titleId} style={{
               marginTop: 0,
               marginBottom: "20px",
               fontSize: "18px",
@@ -814,7 +696,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
 
             {/* Error display inside modal */}
             {error && (
-              <div style={{
+              <div role="alert" style={{
                 padding: "12px",
                 marginBottom: "16px",
                 backgroundColor: "var(--bsr-danger-surface, #fee2e2)",
@@ -840,26 +722,14 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
                     onChange={setChosenPath}
                     required
                     options={records.map((record) => ({ value: recordAddress(record), label: getOptionLabel(record, instanceDisplayField, instanceDisplayType) }))}
-                    style={{
-                      display: "block",
-                      width: "100%",
-                      marginTop: "5px",
-                      padding: "8px 12px",
-                      borderRadius: "6px",
-                      border: "1px solid var(--ds-border, var(--bsr-border, #cbd5f5))",
-                      fontSize: "max(15px, var(--bsr-control-text, 0px))",
-                      fontWeight: 400,
-                      color: "var(--ds-text, var(--bsr-text, #1e293b))",
-                      backgroundColor: "var(--ds-background, var(--bsr-raised, #f8fafc))",
-                      boxSizing: "border-box",
-                    }}
+                    style={{ ...FIELD_STYLE, display: "block", marginTop: "5px" }}
                   />
                 </label>
               )}
               {parameters.map(param => (
                 <div key={param.name} style={{ marginBottom: "15px" }}>
-                  <label style={{ 
-                    display: "block", 
+                  <label htmlFor={`${titleId}-${param.name}`} style={{
+                    display: "block",
                     marginBottom: "5px", 
                     fontWeight: 600,
                     color: "var(--ds-text, var(--bsr-text, #334155))",
@@ -873,7 +743,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
                       </span>
                     )}
                   </label>
-                  {renderParameterInput(param)}
+                  {renderParameterInput(param, `${titleId}-${param.name}`)}
                 </div>
               ))}
 

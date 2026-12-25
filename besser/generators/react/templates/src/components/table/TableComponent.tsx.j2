@@ -18,6 +18,7 @@ import { SearchSelect } from "../runtime/SearchSelect";
 import { LongText } from "../runtime/LongText";
 import { SideScroll } from "../runtime/SideScroll";
 import type { Part } from "../runtime/useRecords";
+import { useDialog } from "../runtime/useDialog";
 import { ColumnFilter } from "./ColumnFilter";
 import { ColumnSort } from "./ColumnSort";
 import { type DataColumn, columnKey, findColumn, getCellText, getCellValue, getCellValues, matchesFilter, searchRows, sortRows, textColorOn, toCsv } from "./tableData";
@@ -512,7 +513,6 @@ export const TableComponent: React.FC<Props> = ({
   const [validationError, setValidationError] = useState<string>("");
   // Ids of the dialog's controls the last submit found missing or out of range
   const [invalidFields, setInvalidFields] = useState<string[]>([]);
-  const dialogRef = useRef<HTMLDivElement>(null);
   // The dialog's values as it opened, to tell whether closing it loses anything
   const openedValuesRef = useRef("");
   const [saving, setSaving] = useState(false);
@@ -642,38 +642,7 @@ export const TableComponent: React.FC<Props> = ({
     }
   };
 
-  // Escape closes the dialog; Tab stays inside it
-  const handleDialogKey = (event: KeyboardEvent) => {
-    if (event.key === "Escape") {
-      closeAfterAsking();
-    } else if (event.key === "Tab" && dialogRef.current) {
-      const stops = Array.from(dialogRef.current.querySelectorAll<HTMLElement>(
-        "input:not([tabindex='-1']), select, button:not([disabled])"));
-      const leaving = event.shiftKey ? stops[0] : stops[stops.length - 1];
-      if (document.activeElement === leaving || !dialogRef.current.contains(document.activeElement)) {
-        event.preventDefault();
-        (event.shiftKey ? stops[stops.length - 1] : stops[0])?.focus();
-      }
-    }
-  };
-
-  useEffect(() => {
-    if (!showModal) {
-      return;
-    }
-    window.addEventListener("keydown", handleDialogKey);
-    return () => window.removeEventListener("keydown", handleDialogKey);
-  });
-
-  // The first field takes the focus, and the button that opened the dialog gets it back
-  useEffect(() => {
-    if (!showModal) {
-      return;
-    }
-    const opener = document.activeElement as HTMLElement | null;
-    dialogRef.current?.querySelector<HTMLElement>("form input:not([tabindex='-1']), form select, form button")?.focus();
-    return () => opener?.focus();
-  }, [showModal]);
+  const dialogRef = useDialog(showModal, closeAfterAsking);
 
   useEffect(() => {
     document.getElementById(invalidFields[0])?.focus();

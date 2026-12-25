@@ -6,6 +6,7 @@ of their own. Off, which is the default, nothing of it is generated.
 """
 import filecmp
 import os
+import re
 import subprocess
 import sys
 
@@ -289,14 +290,13 @@ def test_a_burst_of_guesses_is_counted_before_the_passwords_are_looked_at(run_ge
     result = run_generated_backend(_named_like_accounts(), _WALK + """
     from concurrent.futures import ThreadPoolExecutor
     def guess(number):
-        password = "a-long-password" if number == 19 else f"guess-{number}"
-        return anonymous.post("/auth/sign-in", json={"username": "ada", "password": password}).status_code
+        return anonymous.post("/auth/sign-in", json={"username": "ada", "password": f"guess-{number}"}).status_code
     with ThreadPoolExecutor(20) as pool:
         statuses = list(pool.map(guess, range(20)))
-    print(json.dumps({"looked_at": sum(status != 429 for status in statuses), "statuses": sorted(set(statuses))}))
+    right = anonymous.post("/auth/sign-in", json={"username": "ada", "password": "a-long-password"}).status_code
+    print(json.dumps({"looked_at": statuses.count(401), "refused": statuses.count(429), "right_password": right}))
     """, accounts=True)
-    assert result["looked_at"] == 5, result
-    assert set(result["statuses"]) <= {200, 401, 429}
+    assert result == {"looked_at": 5, "refused": 15, "right_password": 429}
 
 
 def test_a_session_is_not_opened_with_a_password_changed_meanwhile(run_generated_backend):
@@ -370,8 +370,10 @@ def test_no_secret_and_no_password_is_in_the_files_or_the_database(run_generated
     stored = "\n".join(result["rows"])
     assert "a-long-password" not in stored and result["token"] not in stored
     assert "$argon2id$" in stored
+    # No key is written into the app: nothing is signed, so there is none to keep.
     sources = "".join(path.read_text(encoding="utf-8") for path in tmp_path.glob("*.py"))
-    assert "SECRET" not in sources.upper().replace("SECRETS.", "")
+    assert not re.search(r"(?im)^\s*\w*(secret|signing|jwt)\w*\s*=", sources)
+    assert "import jwt" not in sources and "itsdangerous" not in sources
 
 
 def test_regenerating_keeps_the_accounts_and_what_was_changed_in_them(library_book_author_model, tmp_path):

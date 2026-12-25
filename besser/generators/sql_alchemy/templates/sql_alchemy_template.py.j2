@@ -317,7 +317,8 @@ class {{ asso_class.name }}(Base):
         OrderLine belongs to one MenuItem), by the same rule as regular classes. #}
     {%- for end in asso_class.association_ends()|sort(attribute='name') if end.owner.ends|length == 2 and end.owner.name != asso_class.association.name %}
         {%- if [asso_class.name, end.name] == fkeys.get(end.owner.name) %}
-    {{ end.name }}_id: Mapped_[{% if end.multiplicity.min == 0 %}Optional_[{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}]{% else %}{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}{% endif %}] = mapped_column({{ helper.column_name(end.name ~ '_id') }}ForeignKey_("{{ end.type.name.lower() }}.{{ ids.get(end.type.name, 'id') | column }}"){% if end.multiplicity.min == 0 %}, nullable=True{% endif %}{% if has_free_index_name(asso_class.name.lower(), (end.name ~ '_id') | column) %}, index=True{% endif %})
+        {%- set deferred = end.owner.name in deferred_fks %}
+    {{ end.name }}_id: Mapped_[{% if deferred or end.multiplicity.min == 0 %}Optional_[{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}]{% else %}{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}{% endif %}] = mapped_column({{ helper.column_name(end.name ~ '_id') }}ForeignKey_("{{ end.type.name.lower() }}.{{ ids.get(end.type.name, 'id') | column }}"{% if deferred %}, use_alter=True, name="fk_{{ asso_class.name.lower() }}_{{ end.name.lower() }}"{% endif %}){% if deferred or end.multiplicity.min == 0 %}, nullable=True{% endif %}{% if has_free_index_name(asso_class.name.lower(), (end.name ~ '_id') | column) %}, index=True{% endif %})
         {%- endif %}
     {%- endfor %}
     {{- helper.render_attributes(asso_class, enumerations, types, ids, sort, external_id_keys.get(asso_class.name, []), unique_attributes.get(asso_class.name, []))}}

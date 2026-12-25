@@ -448,8 +448,11 @@ def generate_modular_api(
     # bal_stdlib.py: BESSER Action Language standard-library helpers, shared
     # by any router whose class methods use them.
     bal_stdlib_template = env.get_template("bal_stdlib.py.j2")
+    # Whether the ORM deletes records with another one: the links of an association class, the parts of a whole.
+    deletes_parts = bool(assoc_classes) or any(
+        end.is_composite and end.multiplicity.max <= 1 for association in model.associations for end in association.ends)
     write("bal_stdlib.py", names.resolve(bal_stdlib_template.render(
-        link_routes=bool(assoc_classes), abstract_routes=bool(spread))))
+        link_routes=bool(assoc_classes), abstract_routes=bool(spread), deletes_parts=deletes_parts)))
 
     # One router module per class.
     router_template = env.get_template("router.py.j2")

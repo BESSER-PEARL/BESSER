@@ -15,7 +15,8 @@ Model selection:
 
 Output contract (load-bearing — the orchestrator branches on it):
     * ``None``  — the analysis FAILED (LLM error, unparseable reply,
-      mock client). Phase 2 proceeds without a checklist.
+      mock client). Phase 2 proceeds without a checklist. A from-scratch
+      run gets one general task instead, as on an empty reply.
     * ``[]``    — the model judged the scaffold ALREADY COVERS the
       user's request. The orchestrator may skip Phase 2 entirely.
     * ``[...]`` — a focused task list for Phase 2.
@@ -43,12 +44,14 @@ import inspect
 import json
 import logging
 import re
+from collections import Counter
+from copy import deepcopy
 from typing import Any, Callable
 
 from besser.spec_driven_agent.agent.compaction import fitted_output
 from besser.spec_driven_agent.planning.action_inventory import ActionEndpoint, format_action_inventory
 from besser.spec_driven_agent.model_serializer import ordered_literals, serialize_domain_model
-from besser.spec_driven_agent.planning.target import Target
+from besser.spec_driven_agent.planning.target import OTHER, Target
 from besser.llm import clean_json_response, extract_json, parse_json_safely
 
 logger = logging.getLogger(__name__)
@@ -60,8 +63,11 @@ _MAX_INVENTORY_CHARS = 8_000
 _MAX_MODEL_JSON_CHARS = 12_000
 _MAX_ACTION_INVENTORY_CHARS = 8_000
 _MAX_TASKS = 16
+# A project written from scratch is planned in steps, not per file: the requirements are listed already.
+_MAX_SCRATCH_STEPS = 6
 # The planner labels each task; only "change" fits a scaffold whose stack is fixed.
-_TASK_KINDS = ("change", "removes_scaffold", "switches_framework")
+_CONFLICT_KINDS = ("removes_scaffold", "switches_framework")
+_TASK_KINDS = ("change", *_CONFLICT_KINDS)
 
 
 # Forced-tool schema for the planning reply. Structured-by-construction
@@ -110,6 +116,29 @@ _SUBMIT_TASKS_TOOL = {
 }
 
 
+def _scratch_tool() -> dict[str, Any]:
+    """``submit_tasks`` for a project written from scratch: each step cites the requirements it delivers."""
+    tool = deepcopy(_SUBMIT_TASKS_TOOL)
+    tool["description"] = "Submit the steps that build the project, in build order."
+    tasks = tool["input_schema"]["properties"]["tasks"]
+    tasks.update(maxItems=_MAX_SCRATCH_STEPS, description="One-line imperative steps.")
+    step = tasks["items"]
+    step["properties"]["kind"] = {"type": "string", "enum": ["change", "switches_framework"]}
+    step["properties"]["requirements"] = {
+        "type": "array", "items": {"type": "integer"},
+        "description": "The numbers of the R lines this step delivers, e.g. [2, 3].",
+    }
+    step["required"] = [*step["required"], "requirements"]
+    return tool
+
+
+def _cited_requirements(item: Any) -> list[int]:
+    """The requirement numbers a planned step cites (``3``, ``"3"`` or ``"R3"``)."""
+    cited = item.get("requirements") if isinstance(item, dict) else None
+    numbers = [str(value).strip().lstrip("Rr") for value in (cited if isinstance(cited, list) else [])]
+    return sorted({int(number) for number in numbers if number.isdecimal()})
+
+
 def analyze_gaps_via_llm(
     instructions: str,
     generator_used: str | None,
@@ -125,7 +154,9 @@ def analyze_gaps_via_llm(
     target: Target | None = None,
     assistant_notes: str = "",
     can_call: Callable[[], bool] | None = None,
-) -> list[str] | None:
+    routed_stack: str = "",
+    previous_target: Target | None = None,
+) -> list | None:
     """Return a focused task list for Phase 2.
 
     Args:
@@ -159,11 +190,16 @@ def analyze_gaps_via_llm(
             locations. Presence in the domain model is not an implementation;
             this inventory identifies the actual executable extension points.
         target: What the run builds (``planning/target.py``): named to the
-            planner, and, when it is not a web app, in the from-scratch task.
+            planner, and, when it is not a web app, in the from-scratch task
+            kept when the planner gives none.
         assistant_notes: The modeling agent's notes that came with the request:
             shown apart from it, as context and never as the user's words.
         can_call: The run's stop and spend gate, asked before every paid
             planner call; ``None`` sends them all.
+        routed_stack: The stack the user named that no generator builds: a
+            from-scratch plan stays in it.
+        previous_target: What the app was, when a modify run turns it into
+            ``target``: its stack is not fixed then.
 
     Returns:
         ``None`` on failure, ``[]`` when no work is needed, otherwise
@@ -184,7 +220,8 @@ def analyze_gaps_via_llm(
             fallback = [
                 "An existing application is already present in the "
                 "workspace. Do NOT rebuild it from scratch: explore the "
-                "code, keep its framework and structure, and implement "
+                "code, keep its framework and structure"
+                f"{' in every part the request does not replace' if previous_target else ''}, and implement "
                 "the requested change with the smallest set of edits. "
                 "Where the domain model and the code disagree, update "
                 "the code to match the model."
@@ -213,6 +250,13 @@ def analyze_gaps_via_llm(
                 "Every entity, attribute, type, and relationship in your code "
                 "must match the model."
             ]
+        if not (modify_mode or generator_failure) and _is_real_provider(llm_client):
+            planned = _plan_from_scratch(
+                llm_client, instructions, domain_model, inventory, target, routed_stack, assistant_notes, can_call)
+            if planned:
+                _emit_phase_details(on_phase_details, [
+                    step["text"] if isinstance(step, dict) else step for step in planned])
+                return planned
         _emit_phase_details(
             on_phase_details, fallback,
             fallback_label=True, generator_failure=generator_failure,
@@ -234,14 +278,19 @@ def analyze_gaps_via_llm(
         action_inventory=(format_action_inventory(action_endpoints)
                           if action_endpoints is not None
                           else "Action handlers were not inventoried; inspect their implementations."),
-        target_line=_target_line(target),
+        target_line=_target_line(target, previous_target),
         assistant_notes=assistant_notes,
     )
 
-    tasks = _call_planner(llm_client, user_prompt, can_call)
+    system, dropped_kinds = _SYSTEM_PROMPT, _CONFLICT_KINDS
+    if previous_target is not None:
+        beside = target is not None and target.kind == OTHER
+        system = system.replace(_FIXED_STACK_RULE, _NEW_BESIDE_RULE if beside else _REPLACED_STACK_RULE)
+        dropped_kinds = ("removes_scaffold",) if beside else ()
+    tasks = _call_planner(llm_client, user_prompt, can_call, system)
     if tasks is None:
         return None
-    cleaned = _dedupe(_drop_scaffold_conflicts(tasks))[:_MAX_TASKS]
+    cleaned = _dedupe(_drop_scaffold_conflicts(tasks, dropped_kinds))[:_MAX_TASKS]
     cleaned = _drop_present_enumerations(cleaned, domain_model)
     cleaned = _drop_present_attributes(cleaned, domain_model)
     cleaned = _note_present_regex_validations(cleaned, domain_model)
@@ -267,6 +316,32 @@ def analyze_gaps_via_llm(
         return None
     _emit_phase_details(on_phase_details, cleaned)
     return cleaned
+
+
+def _plan_from_scratch(llm_client, instructions: str, domain_model, inventory: str, target: Target | None,
+                       routed_stack: str, assistant_notes: str,
+                       can_call: Callable[[], bool] | None) -> list:
+    """The planner's steps for a project no generator started; empty when there are no usable ones.
+
+    A step carries the ``requirements`` it delivers: the judge that finds them all in the source
+    confirms it. Steps that share a requirement carry none: it cannot tell which of them is done.
+    The scaffold notes of the other path are left out: there is no generated code.
+    """
+    stack = (f"STACK THE USER NAMED: {routed_stack}. Every task stays in it.\n\n" if routed_stack else "")
+    tasks = _call_planner(llm_client, (
+        f"USER REQUEST:\n{instructions}\n\n"
+        f"{_notes_block(assistant_notes)}"
+        f"{_target_line(target)}{stack}"
+        f"DOMAIN MODEL (JSON):\n{_safe_serialize_model(domain_model)}\n\n"
+        + (f"{_clip(inventory, _MAX_INVENTORY_CHARS, 'inventory')}\n\n" if inventory else "")
+        + f"Submit the plan as at most {_MAX_SCRATCH_STEPS} steps."
+    ), can_call, _SCRATCH_SYSTEM_PROMPT, _scratch_tool()) or []
+    cited = {str(item.get("task") or "").strip(): _cited_requirements(item) for item in tasks if isinstance(item, dict)}
+    # Not cut at the asked number: a step past it is work the user asked for.
+    steps = _dedupe(_drop_scaffold_conflicts(tasks))[:_MAX_TASKS]
+    uses = Counter(number for text in steps for number in cited.get(text, ()))
+    return [{"text": text, "requirements": cited[text]}
+            if cited.get(text) and all(uses[number] == 1 for number in cited[text]) else text for text in steps]
 
 
 # "to the domain model" as a TARGET, not "as defined in the domain model",
@@ -392,7 +467,7 @@ def _dedupe(tasks: list) -> list:
     return kept
 
 
-def _drop_scaffold_conflicts(tasks: list) -> list[str]:
+def _drop_scaffold_conflicts(tasks: list, dropped_kinds: tuple[str, ...] = _CONFLICT_KINDS) -> list[str]:
     """The task texts, without the ones the planner labelled as fighting the scaffold.
 
     A planner can propose e.g. 'delete react frontend scaffold' and 'install
@@ -412,10 +487,10 @@ def _drop_scaffold_conflicts(tasks: list) -> list[str]:
             text, kind = (item.strip() if isinstance(item, str) else ""), ""
         if not text:
             continue
-        if kind in ("removes_scaffold", "switches_framework"):
+        if kind in dropped_kinds:
             logger.warning("Gap analyzer dropped a task the planner labelled %s: %r", kind, text[:100])
             continue
-        if kind != "change":
+        if kind not in _TASK_KINDS:
             unlabelled += 1
         kept.append(text)
     if unlabelled:
@@ -1185,8 +1260,8 @@ def _note_present_relationships(tasks: list, domain_model) -> list:
     return noted
 
 
-def _call_planner(llm_client, user_prompt: str,
-                  can_call: Callable[[], bool] | None = None) -> list | None:
+def _call_planner(llm_client, user_prompt: str, can_call: Callable[[], bool] | None,
+                  system: str, tool: dict[str, Any] = _SUBMIT_TASKS_TOOL) -> list | None:
     """Run the planning call: cheap model first, primary on error, one
     repair retry on an unparseable reply. Returns the raw task list or
     ``None`` on failure, or once ``can_call`` refuses a call."""
@@ -1201,18 +1276,18 @@ def _call_planner(llm_client, user_prompt: str,
 
     def _chat(prompt: str, model_override: str | None):
         messages = [{"role": "user", "content": prompt}]
-        tools = [_SUBMIT_TASKS_TOOL] if structured else []
+        tools = [tool] if structured else []
         # Raises ContextBudgetExceeded, unsent, when a known served window cannot hold it.
-        with fitted_output(llm_client, _SYSTEM_PROMPT, tools, messages, model_override):
+        with fitted_output(llm_client, system, tools, messages, model_override):
             if structured:
                 return llm_client.chat(
-                    system=_SYSTEM_PROMPT,
+                    system=system,
                     messages=messages,
                     tools=tools,
                     force_tool="submit_tasks",
                     model_override=model_override,
                 )
-            return llm_client.chat(system=_SYSTEM_PROMPT, messages=messages, tools=tools)
+            return llm_client.chat(system=system, messages=messages, tools=tools)
 
     response = None
     if _refused("the planning call"):
@@ -1273,7 +1348,7 @@ def _call_planner(llm_client, user_prompt: str,
         return None
     try:
         response = llm_client.chat(
-            system=_SYSTEM_PROMPT,
+            system=system,
             messages=[{"role": "user", "content": repair_prompt}],
             tools=[],
         )
@@ -1379,6 +1454,29 @@ def _emit_phase_details(
 # ----------------------------------------------------------------------
 
 
+_FIXED_STACK_RULE = (
+    "  * The scaffold's framework is FIXED — it is the stack named in the "
+    "inventory. NEVER propose switching frameworks (e.g. FastAPI→Flask), "
+    "deleting the scaffold, or removing the generated frontend. Every task "
+    "EXTENDS the existing stack, even when the user named a different "
+    "framework or language: implement the requested behavior in the "
+    "scaffold's stack. Label each task's kind honestly: a task labelled "
+    "removes_scaffold or switches_framework is dropped.\n"
+)
+# In its place when the request turns the app into something else: a replaced part ...
+_REPLACED_STACK_RULE = (
+    "  * The request changes what the app is or its stack. Plan the parts it "
+    "replaces or adds in the stack the user named, then deleting the old part "
+    "once the new one works. Every part the request does not replace keeps its "
+    "framework: plan no work there.\n"
+)
+# ... or new software beside the existing project.
+_NEW_BESIDE_RULE = (
+    "  * The user wants new software next to the existing project: plan it in the "
+    "stack the user named or the standard one for it, reusing the existing logic "
+    "and API where they fit. A task labelled removes_scaffold is dropped.\n"
+)
+
 _SYSTEM_PROMPT = (
     "You are a senior engineer scoping a customisation pass on top of a "
     "deterministically generated codebase. You have the full domain model "
@@ -1391,13 +1489,7 @@ _SYSTEM_PROMPT = (
     "  * Anchor every task to a SPECIFIC model element (class, attribute, "
     "relationship, OCL constraint) or a SPECIFIC line in the user's request. "
     "If you can't tie a task to one of those, drop it.\n"
-    "  * The scaffold's framework is FIXED — it is the stack named in the "
-    "inventory. NEVER propose switching frameworks (e.g. FastAPI→Flask), "
-    "deleting the scaffold, or removing the generated frontend. Every task "
-    "EXTENDS the existing stack, even when the user named a different "
-    "framework or language: implement the requested behavior in the "
-    "scaffold's stack. Label each task's kind honestly: a task labelled "
-    "removes_scaffold or switches_framework is dropped.\n"
+    f"{_FIXED_STACK_RULE}"
     "  * Skip anything the generator already provided correctly.\n"
     "  * Never target the generated API client (src/api/generated/): "
     "regeneration writes it and the write tools refuse it. A route it lacks "
@@ -1442,17 +1534,56 @@ _SYSTEM_PROMPT = (
 )
 
 
-def _target_line(target: Target | None) -> str:
+_SCRATCH_SYSTEM_PROMPT = (
+    "You are a senior engineer planning a project written from scratch: no "
+    "generator ran and there is no code yet. You have the domain model (JSON) "
+    "and the user's request, whose requirements are numbered R1, R2, ... Plan the "
+    "few steps in which the coding agent that runs next builds it. That agent has "
+    "the request, the requirements and the model: do not repeat them.\n\n"
+    "Rules:\n"
+    f"  * As few steps as the work allows, at most {_MAX_SCRATCH_STEPS}, in build order. A step is one part "
+    "of the software people or programs can use, with the files, data and rules it "
+    "needs; one line, imperative. Project set-up belongs to the first step, building "
+    "and trying the result to the last: neither is a step of its own.\n"
+    "  * requirements: the numbers of the R lines a step delivers. Every R line "
+    "belongs to one step and every step delivers at least one; leave it empty only "
+    "when the request has no R lines.\n"
+    "  * Build exactly what the user wants built, in the stack they named. When "
+    "they named none, the first step names the most standard one for it and "
+    "every step keeps to it. Never add a web frontend, a server or a second "
+    "framework the request does not ask for: label such a step "
+    "switches_framework, and it is dropped.\n"
+    "  * Together the steps cover the whole model and everything the request "
+    "names. Where the two disagree, the request wins.\n"
+    "  * Propose nothing the request does not mention: no authentication, "
+    "payments, tests, Docker or CI unless it does.\n\n"
+    "Call the submit_tasks tool with your final list. If tool calling is "
+    "unavailable, return ONLY a JSON array of {\"task\": ..., \"kind\": ..., "
+    "\"requirements\": [...]} objects (kind: change or switches_framework) — no "
+    "prose, no markdown."
+)
+
+
+def _target_line(target: Target | None, previous_target: Target | None = None) -> str:
     """What the user wants built, for the planner; empty when the target is unknown."""
     if target is None or not target.description:
         return ""
+    built = target.description + (
+        f", not the existing {previous_target.description or previous_target.kind}" if previous_target else "")
     if target.is_web_app:
         # The harness seeds that item itself (orchestrator._deterministic_gap_tasks).
-        return (f"WHAT THE USER WANTS BUILT: {target.description} (a web app used through screens). "
+        return (f"WHAT THE USER WANTS BUILT: {built} (a web app used through screens). "
                 "If the inventory has no frontend, the coding agent already has a task to build it with "
                 "a screen per entity: add UI tasks only for what the request names beyond that.\n\n")
     ui = "used through screens" if target.has_user_interface else "no user interface"
-    return f"WHAT THE USER WANTS BUILT: {target.description} ({ui}).\n\n"
+    return f"WHAT THE USER WANTS BUILT: {built} ({ui}).\n\n"
+
+
+def _notes_block(assistant_notes: str) -> str:
+    # Not the user's words: a feature named only here is no task (r9/r11/r12-p61 got auth tasks from them).
+    return (f"ASSISTANT'S NOTES (context for how to build what the request names; NOT the user's words "
+            f"and never a source of tasks the request does not name):\n{assistant_notes}\n\n"
+            if assistant_notes else "")
 
 
 def _build_user_prompt(
@@ -1467,13 +1598,9 @@ def _build_user_prompt(
     # Only derived inventories are clipped; user requirements must not disappear.
     inventory_clipped = _clip(inventory, _MAX_INVENTORY_CHARS, "inventory")
     actions_clipped = _clip(action_inventory, _MAX_ACTION_INVENTORY_CHARS, "action inventory")
-    # Not the user's words: a feature named only here is no task (r9/r11/r12-p61 got auth tasks from them).
-    notes = (f"ASSISTANT'S NOTES (context for how to build what the request names; NOT the user's words "
-             f"and never a source of tasks the request does not name):\n{assistant_notes}\n\n"
-             if assistant_notes else "")
     return (
         f"USER REQUEST:\n{instructions}\n\n"
-        f"{notes}"
+        f"{_notes_block(assistant_notes)}"
         f"{target_line}"
         f"DETERMINISTIC GENERATOR THAT RAN: {generator_used}\n\n"
         f"DOMAIN MODEL (JSON):\n{model_json}\n\n"

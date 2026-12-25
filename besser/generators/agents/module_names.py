@@ -28,6 +28,7 @@ _ELEMENT_ATTRIBUTES = _SETUP_ATTRIBUTES | {
     "agent", "name", "initial", "ic_config", "intents", "body", "check_transitions", "run", "description",
     "training_sentences", "processed_training_sentences", "parameters", "process_training_sentences", "to_json",
 }
+_BUILTINS = frozenset(dir(builtins))
 # What every object has, ``__class__`` for instance: read of a state, it is the state's.
 _OBJECT_ATTRIBUTES = frozenset(dir(type("State", (), {})()))
 _ELEMENT_CALLS = frozenset({"new_state", "new_reasoning_state", "new_intent"})
@@ -66,6 +67,14 @@ def defined_function(code: str) -> str:
     except (SyntaxError, ValueError):
         functions = []
     return functions[0] if functions else ""
+
+
+def names_read(code: str) -> Set[str]:
+    """The names ``code`` reads, none when it does not parse: the check of the generated file reports that."""
+    try:
+        return {node.id for node in ast.walk(ast.parse(code or "")) if isinstance(node, ast.Name)}
+    except (SyntaxError, ValueError):
+        return set()
 
 
 def _condition_function(condition: Condition) -> Tuple[str, bool]:
@@ -170,7 +179,7 @@ def _clashes(tree: ast.Module, names: Iterable[str]) -> Dict[str, int]:
     clashes: Dict[str, int] = {}
     rebound: Dict[str, int] = {}
     names = set(names)
-    others = names & set(dir(builtins))  # the names with another meaning in the module
+    others: Set[str] = set()  # the names the module gives another meaning too
     for position, statement in enumerate(tree.body):
         for name in _scope_names(ast.Module([statement], []))[0] & names:
             if not _creates_element(statement):
@@ -263,7 +272,8 @@ class _Uses(ast.NodeVisitor):
     is the element's: after its definition, or in a function, which runs later.
 
     An attribute the code gives the element itself (``error.visits = 1``) is no clash, unless the name is one of
-    ``others``, which mean something else in the module: the code can mean that one's attribute."""
+    ``others``, which mean something else in the module: the code can mean that one's attribute. Nobody stores one on
+    a builtin (``help.visits = 1``), so of a builtin's name only what every object has can be the builtin's."""
 
     def __init__(self, defined: Dict[str, int], clashes: Dict[str, int], others: Set[str]):
         self.defined, self.clashes, self.others = defined, clashes, others
@@ -289,7 +299,7 @@ class _Uses(ast.NodeVisitor):
                 self.not_stored.add(child.target)
         self.generic_visit(node)
         for name, attribute, line in self.uses:
-            own = attribute in _OBJECT_ATTRIBUTES or (name, attribute) in self.stored
+            own = (name, attribute) in self.stored or (attribute in _OBJECT_ATTRIBUTES and name not in _BUILTINS)
             if not own or name in self.others:
                 self.clashes.setdefault(name, line)
 

@@ -294,8 +294,8 @@ def _has_path_aliases(project_dir: str) -> bool:
     return False
 
 
-def _registers_vite_react_plugin(config: str) -> bool:
-    """The React plugin is imported AND called inside ``plugins: [...]``.
+def _registers_vite_jsx_plugin(config: str) -> bool:
+    """A plugin that compiles JSX, React's or another framework's, is imported AND called inside ``plugins: [...]``.
 
     Declaring ``@vitejs/plugin-react`` in package.json, or naming it in a
     comment, leaves Vite on esbuild's classic transform.
@@ -304,7 +304,8 @@ def _registers_vite_react_plugin(config: str) -> bool:
     from besser.spec_driven_agent.validation.frontend_source import match_bracket
 
     bindings = re.findall(
-        r"""import\s+(\w+)\s+from\s+['"](?:@vitejs/plugin-react(?:-swc)?|@preact/preset-vite)['"]""",
+        r"""import\s+(?:\{\s*)?(\w+)[^'"]*?\s+from\s+['"](?:@vitejs/plugin-react(?:-swc)?|@preact/preset-vite"""
+        r"""|vite-plugin-solid|@builder\.io/qwik/optimizer|@vitejs/plugin-vue-jsx)['"]""",
         config)
     for match in re.finditer(r"\bplugins\s*:\s*\[", config):
         # Bracket-balanced: an earlier plugin's options may hold a "]".
@@ -318,7 +319,8 @@ def _registers_vite_react_plugin(config: str) -> bool:
 def _automatic_jsx_runtime(project_dir: str, manifest: dict) -> bool:
     """True when JSX compiles without React in lexical scope."""
     declared = _declared_packages(manifest)
-    if declared & {"react-scripts", "next", "@babel/preset-react", "@rsbuild/plugin-react"}:
+    if declared & {"react-scripts", "next", "@babel/preset-react", "@rsbuild/plugin-react",
+                   "expo", "@astrojs/react", "@astrojs/preact", "@astrojs/solid-js", "@solidjs/start"}:
         return True
     for name in ("tsconfig.json", "jsconfig.json"):
         text = _read(os.path.join(project_dir, name))
@@ -331,9 +333,9 @@ def _automatic_jsx_runtime(project_dir: str, manifest: dict) -> bool:
                 continue
             text = _stripped_source(os.path.join(folder, name))
             if name.startswith("vite.config"):
-                if _registers_vite_react_plugin(text):
+                if _registers_vite_jsx_plugin(text):
                     return True
-            elif "plugin-react" in text or "preset-react" in text:
+            elif "plugin-react" in text or "preset-react" in text or "preset-solid" in text:
                 return True
             if re.search(r"jsx\s*:\s*['\"]automatic['\"]", text):
                 return True
@@ -450,7 +452,8 @@ def collect_frontend_resolution_issues(output_dir: str) -> list[str]:
                 f"or mentioning it in a comment does not enable it - and no \"jsx\": "
                 f"\"react-jsx\"). The classic transform emits React.createElement and every "
                 f"page dies with 'React is not defined'. Import the plugin and add react() "
-                f"to plugins, or add 'import React from \"react\"' to each file.")
+                f"to plugins, or add 'import React from \"react\"' to each file; an app of "
+                f"another framework registers that framework's JSX plugin instead.")
 
     return issues
 

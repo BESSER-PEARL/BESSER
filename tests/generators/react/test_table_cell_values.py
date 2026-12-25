@@ -124,3 +124,26 @@ def test_the_column_filter_reads_like_the_cells(tmp_path):
     assert 'import { humanize } from "../runtime/humanize";' in column_filter
     assert "<option key={option} value={option}> {humanize(option)} </option>" in flat
     assert '<option value="true">Yes</option> <option value="false">No</option>' in flat
+
+
+def test_a_relation_is_no_column_of_a_table_without_saved_columns(tmp_path, run_ts):
+    """One project without an office was enough for a column with ``{"office_id":1,"title":"BESSER","id":1}``."""
+    _, components = _generate(tmp_path)
+    table = (components / "table" / "TableComponent.tsx").read_text(encoding="utf-8")
+    begin = table.index("    const isRelated = (value: any)")
+    end = table.index("  }, [normalizedRows, resolvedOptions.columns]);", begin)
+
+    fields = run_ts(f"""
+const humanize = (field: string) => field;
+const columnsOf = (normalizedRows: any[]) => {{
+{table[begin:end]}
+}};
+const office = {{ id: 1, title: "BESSER" }};
+console.log(JSON.stringify([
+  [{{ id: 1, name: "A", office_id: 1, office, tasks: [office], tags: [], people_links: [] }},
+   {{ id: 2, name: null, office_id: null, office: null, tasks: [], tags: ["new"], people_links: [office] }}],
+  [{{ id: 2, office: null }}, {{ id: 1, office }}],
+].map((rows) => columnsOf(rows).map((column) => column.field))));
+""")
+
+    assert fields == [["id", "name", "office_id", "tags"], ["id"]]

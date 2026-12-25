@@ -41,19 +41,28 @@ The three phases
    builds (``unsupported_stack``); words of the domain ("express delivery",
    "Swift Logistics") are left to the model, not to a word list. Such a stack
    is written from scratch ("a REST API in Go"), even when the answer also
-   names a generator. A NONE for a web app or a backend with no unsupported
+   names a generator: the stack the user named wins, the log names both, and the
+   progress card says that no generator builds it. An empty value sent as text
+   (``""`` in quotes, ``null``) names no stack. A NONE for a web app or a backend with no unsupported
    stack contradicts the rules, so it gets the generator the loaded models
    call for (the FastAPI scaffold for a class diagram); for an ``other``
-   target, NONE stands. A gateway that ignores the forced tool call, or a
+   target, NONE stands. A web app whose project holds a class model and a GUI
+   model gets ``generate_web_app`` when the answer is the FastAPI scaffold or
+   NONE, so a request that mentions a REST API keeps its designed screens; the
+   answer stands when the user asked for an architecture pattern (MVC, MVVM,
+   layered, hexagonal or microservices), which the call picks from that list in
+   ``architecture``. ``generate_baf`` for a web app with a class
+   model counts as NONE: the agent is one part of that app. When the project's
+   GUI diagram could not be converted and the target is a web app, the run stops
+   after this call with a message naming the pages, before anything is generated.
+   A gateway that ignores the forced tool call, or a
    client without one, is asked for the same answer as a JSON object in plain
    text. When no selection call runs (an approved generator, a run with no
    class diagram), or the selection call fails, one small call decides the
    target alone (a failed selection is logged as a warning). An approved
    ``generate_web_app`` settles it as a web app and costs no call. Only when no
    answer comes back at all (the provider is failing) do keywords pick the
-   generator (``planning/generator_keywords.py``). The ``/preview`` endpoint
-   makes no LLM call and needs no key, so its generator is a keyword estimate:
-   the same keywords, plus a short list of stacks no generator builds.
+   generator (``planning/generator_keywords.py``).
 
    The target is recorded in the trace, the checkpoint and
    ``.besser_recipe.json``, and the routed stack in the checkpoint and the
@@ -68,7 +77,10 @@ The three phases
    Flutter app", "I only need the REST API now"; new features and a reworded
    description of the same target do not), whether the newest message reports
    a failure of the existing app (``is_failure_report``), and which entity it
-   is about (``reported_entity``). A changed target is built next to the
+   is about (``reported_entity``). For a web app or a backend, a changed target
+   counts only when its kind differs from the recorded one, or when the answer
+   names a stack other than the recorded one; otherwise the existing stack is kept.
+   A changed target is built next to the
    existing project; a failure report makes the run a fix run, gated on that
    failure: a blocker that names the reported entity, from a check of the app
    (a runtime probe, the data contract, the acceptance matrix), leaves it
@@ -97,12 +109,10 @@ The three phases
    instructions already name the target, and an oversized specification falls
    back to the original request without it.
 
-   Two smaller steps bracket it. When no deterministic generator fits the
-   target stack (Next.js, Rust, Kotlin/Spring), a *stack-metadata* step writes
-   the minimal build-config files that stack needs instead. Those templates are
-   server projects, so this step does not run for an ``other`` target. Afterwards, the
-   Phase-1 output is validated so any pre-existing issue is handed to Phase 2
-   as context rather than discovered later.
+   When no deterministic generator fits, nothing is written before the agent
+   starts: its rules ask for the standard project file of the stack the user
+   named. Otherwise the Phase-1 output is validated, so any pre-existing issue
+   is handed to Phase 2 as context rather than discovered later.
 
 **Optional: plan the architecture.**
    When the request sets ``planArchitecture`` (opt-in per project, off by
@@ -122,7 +132,19 @@ The three phases
    create run only; a modify run always runs it), and the run record says the
    run finished, not that a limit stopped it. The planner labels each task
    as a change, or as removing the scaffold or switching its framework; the
-   latter two are dropped, since the scaffold's stack is fixed. Only the
+   latter two are dropped, since the scaffold's stack is fixed. In a modify run
+   that turns the app into something else ("rewrite the frontend in Vue"), the
+   replaced part's stack is not fixed: the planner and the agent are told to
+   build that part in the named stack, to delete the old part once the new one
+   works, and to leave every other part as it is. A run with no scaffold gets
+   the same single call with its own instructions: the target, the stack the
+   user named, the model and the requirements, planned as a few steps in build
+   order (six at most are asked for). Each step names the requirements it delivers,
+   and once the agent has closed it, it counts as confirmed when the judge finds all
+   of them in the source. A step the agent left open or recorded as blocked is
+   reported as such, and steps that name the same requirement are not confirmed by it. When
+   that call gives no usable list, the checklist is one general item that asks
+   for the whole project. Only the
    planner's own empty list skips Phase 2: a list emptied by dropped tasks
    runs Phase 2 from the request. The planner is sent the user's verbatim
    request as the request, and the modeling agent's "Assistant's notes" in a
@@ -146,9 +168,11 @@ The three phases
    A ``web_app`` target (an app, web app, UI, website, dashboard or portal
    with no other platform named) gets a frontend even without a GUI model:
    the FastAPI scaffold, plus a frontend the LLM writes in Phase 2: React and
-   Vite, unless the routing answer's stack names another frontend framework
-   (Vue, Angular, Svelte, Next.js ...), which the checklist item and the CRUD
-   rule then name instead; a missing or unknown stack keeps React. A
+   Vite when the user names no stack and the project has no frontend. A named
+   stack is named in the checklist item instead, by its frontend framework
+   (Vue, Angular, Svelte, Next.js ...) or, when it has none (Laravel, plain
+   HTML), as the user named it; a repository no BESSER generator wrote keeps
+   the frontend it has. A
    ``backend`` target (API or backend only) stays backend-only. When no target
    was decided, the models decide, never the request's wording: a GUI model
    (or a frontend in the scaffold) means a frontend. A Django scaffold has
@@ -162,7 +186,9 @@ The three phases
    backend routes, says that a narrower UI scope in the request wins, and
    closes only once a routed app with at least one entity screen exists: a component named
    for a class, or a generic one whose entity metadata names it (a file that only links to
-   a class's route is no screen). Phase 3 checks every closed item that has a check again
+   a class's route is no screen). Pages in files those checks do not read (Vue or Svelte
+   components, ERB, Blade, Razor or JSP templates) close it too, and on a stack that may
+   draw its pages in code it is reported as not confirmed, never as a blocker. Phase 3 checks every closed item that has a check again
    on the tree the run ends with. A new project with both a class model and an agent model
    gets a checklist item to connect them (with a GUI model, only when a
    screen uses the agent or the run targets the agent; the generated web app
@@ -178,7 +204,12 @@ The three phases
    that scopes the UI to the screens it names wins over its per-entity pages;
    the state-machine, object-model and OCL rules appear only when the run has
    those models (an OCL invariant or a method pre/postcondition; the rule
-   numbers stay the same); an idiom block
+   numbers stay the same); SQLAlchemy, Pydantic, React and the like are named
+   only for a project on BESSER's own stack, and the same rules are worded for
+   any language otherwise; the styling rule is left out of a target with no
+   screens; a backend no generator built gets the rule that names its target,
+   like a command-line tool or a mobile app; the rule against adding a
+   ``README.md`` applies only when packaging writes one; an idiom block
    appears only for a routed stack no generator builds (a generated scaffold
    is the convention); and when shell
    tools are on and a FastAPI backend is present it gains a runtime
@@ -211,8 +242,8 @@ The three phases
    at ``## Variable context`` (``llm_client.SYSTEM_CACHE_SPLIT``). The first
    holds the role, the plan and the rules and depends only on the run
    configuration, so web-app runs of one configuration read it from each
-   other's cache (a non-web target is named in the rules, so that block is
-   shared only between runs for the same target); everything per project or per request (models, data contract,
+   other's cache (a target or stack no generator builds is named in the rules, so
+   that block is shared only between runs for the same one); everything per project or per request (models, data contract,
    design system, idioms, inventory, routes, requirements, the request) comes
    after the marker. A Phase 2 request then uses all four cache breakpoints
    the API allows (tools, the stable block, the end of the system prompt, the
@@ -578,7 +609,23 @@ reading a trace and wondering why a run did what it did.
        ``*.sqlite3``, ``*.zip`` and ``*.pyc`` files, plus dependency and build
        directories such as ``node_modules`` and ``target``, and the run's own
        ``.besser_*`` bookkeeping except the files a later run carries forward
-       (the recipe, the attribution and generator-output records).
+       (the recipe, the attribution and generator-output records). ``bin`` and
+       ``obj`` beside a ``.csproj``, ``.fsproj`` or ``.vbproj`` are build output too.
+   * - Source in a build folder
+     - ``dist``, ``build``, ``target`` and MSBuild's ``bin`` and ``obj`` are left out
+       for what a build writes there, not for their name: ``internal/build/version.go``
+       is source. Such a file is kept when a write tool or a heredoc (``cat > file <<EOF``)
+       wrote it, or when it came with the imported repository or the previous app;
+       ``.besser_project_files.json`` in the workspace records which ones. So is a file
+       with the suffix of a recorded one that is gone, in the same folder, for a
+       repository that tracks its ``dist`` and whose build renames the bundles. The
+       download, the push, the seed of an edit, the recipe's ``output_files`` and the line
+       attribution agree on it, and secrets, databases and dependencies in such a folder
+       stay out as anywhere else. The agent's file list, search and inventory show there
+       only what a run wrote: a repository can track a whole build (``target/classes``),
+       which would fill the prompt. It can still list or read such a folder by name. Source that gets there another way (a command moves
+       or prints it, a script writes it) is not told from a build's output and is left
+       out.
    * - Files built for the user
      - The agent is told to copy a finished file the user asked for into
        ``deliverables/``, an ordinary folder, delivered with its archives (a

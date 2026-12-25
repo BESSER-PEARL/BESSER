@@ -5,15 +5,10 @@ spending any LLM tokens:
 
     1. Which primary model it detected (class, gui, agent, …).
     2. Which auxiliary models are present (counts only — no payloads).
-    3. Which BESSER deterministic generator would run in Phase 1.
-    4. A rough cost / turns / duration estimate so the user can decide
+    3. A rough cost / turns / duration estimate so the user can decide
        whether to commit.
 
-The classifier is deliberately deterministic (keyword + model presence)
-— no LLM call. That means no API key is needed for the preview and it
-responds instantly. It is the run's own keyword fallback
-(``planning/generator_keywords.py``); the run itself lets its
-``choose_generator`` call decide, so the preview is a prediction.
+There is no LLM call: no API key is needed and it responds instantly.
 
 Cost estimation is a heuristic based on the primary model, instruction
 length, and which auxiliaries the LLM would need to weave in. Better to
@@ -30,15 +25,6 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.model_ass
     AssembledModels,
 )
 from besser.utilities.web_modeling_editor.backend.settings import get_settings
-from besser.generators.registry import agent_tools
-from besser.spec_driven_agent.planning.generator_keywords import (
-    default_generator,
-    keyword_generator,
-    names_stack_without_generator,
-)
-
-
-_TOOL_LABELS = {tool.name: tool.label for tool in agent_tools()}
 
 
 @dataclass(frozen=True)
@@ -46,15 +32,12 @@ class PreviewPlan:
     """Structured response for ``POST /besser_api/spec-driven/preview``.
 
     All numeric fields are integers or floats suitable for a JSON UI.
-    ``target_generator`` is ``None`` when spec-driven generation would run the
-    LLM from scratch (e.g. state-machine-only or user asked for NestJS).
+    It does not say which generator the run starts from: the run's planning decides that.
     """
 
     execution_mode: str
     primary_kind: str
     auxiliary_kinds: list[str]
-    target_generator: str | None
-    target_generator_confidence: float   # 0.0–1.0
     summary: str                          # one-line human-friendly description
     estimated_turns: int
     estimated_cost_usd: float
@@ -66,8 +49,6 @@ class PreviewPlan:
             "execution_mode": self.execution_mode,
             "primary_kind": self.primary_kind,
             "auxiliary_kinds": self.auxiliary_kinds,
-            "target_generator": self.target_generator,
-            "target_generator_confidence": round(self.target_generator_confidence, 2),
             "summary": self.summary,
             "estimated_turns": self.estimated_turns,
             "estimated_cost_usd": round(self.estimated_cost_usd, 4),
@@ -106,17 +87,9 @@ def build_preview(
         if entry["kind"] != assembled.primary_kind
     ]
 
-    if mode == "modify":
-        target_generator, confidence = None, 1.0
-    else:
-        target_generator, confidence = _predict_target_generator(
-            assembled, instructions,
-        )
-
     estimated_turns = _estimate_turns(
         assembled,
         instructions,
-        target_generator,
         modify_mode=mode == "modify",
     )
     uncapped_cost_usd = _estimate_cost_usd(estimated_turns, instructions)
@@ -127,11 +100,9 @@ def build_preview(
         max_runtime_seconds,
     )
 
-    summary = _build_summary(
-        assembled, target_generator, auxiliary_kinds, modify_mode=mode == "modify",
-    )
+    summary = _build_summary(assembled, auxiliary_kinds, modify_mode=mode == "modify")
 
-    notes = _build_notes(assembled, target_generator, instructions)
+    notes = _build_notes(assembled, instructions, modify_mode=mode == "modify")
     if mode == "modify":
         notes.insert(
             0,
@@ -155,47 +126,12 @@ def build_preview(
         execution_mode=mode,
         primary_kind=assembled.primary_kind,
         auxiliary_kinds=auxiliary_kinds,
-        target_generator=target_generator,
-        target_generator_confidence=confidence,
         summary=summary,
         estimated_turns=estimated_turns,
         estimated_cost_usd=estimated_cost_usd,
         estimated_duration_seconds=estimated_duration_seconds,
         notes=notes,
     )
-
-
-# ----------------------------------------------------------------------
-# Classifier
-# ----------------------------------------------------------------------
-
-
-def _predict_target_generator(
-    assembled: AssembledModels, instructions: str,
-) -> tuple[str | None, float]:
-    """Predict which BESSER generator would run in Phase 1.
-
-    Returns ``(generator_name, confidence)``; confidence is a rough
-    0.0–1.0 band:
-
-    * 0.9  — the request's words name the generator, or a framework with none
-    * 0.5  — default for the loaded models
-    * 0.3  — no domain model: the LLM writes from scratch
-
-    A ``None`` generator name means spec-driven generation will skip Phase 1
-    and build from scratch in Phase 2. That's not a failure — it's the
-    expected path for "generate me a NestJS API" or for state-machine-
-    only projects.
-    """
-    if names_stack_without_generator(instructions):
-        return None, 0.9
-    named = keyword_generator(assembled, instructions)
-    if named is not None:
-        return named, 0.9
-    fallback = default_generator(assembled, instructions)
-    if fallback is not None:
-        return fallback, 0.5
-    return None, 0.3
 
 
 # ----------------------------------------------------------------------
@@ -206,7 +142,6 @@ def _predict_target_generator(
 def _estimate_turns(
     assembled: AssembledModels,
     instructions: str,
-    target_generator: str | None,
     modify_mode: bool = False,
 ) -> int:
     """Rough turn count based on scope signals.
@@ -217,7 +152,7 @@ def _estimate_turns(
     never promise more than the engine delivers.
     """
     lower = instructions.lower()
-    turns = 6 if modify_mode or target_generator else 12
+    turns = 6 if modify_mode else 12
 
     # Scope keywords each add a few turns
     scope_hints = {
@@ -283,7 +218,6 @@ def _estimate_duration_seconds(turns: int) -> int:
 
 def _build_summary(
     assembled: AssembledModels,
-    target_generator: str | None,
     auxiliary_kinds: list[str],
     modify_mode: bool = False,
 ) -> str:
@@ -302,11 +236,8 @@ def _build_summary(
 
     if modify_mode:
         base = f"Modify the previous generated app using {primary}"
-    elif target_generator:
-        gen_friendly = _TOOL_LABELS.get(target_generator, target_generator)
-        base = f"Generate {gen_friendly} from {primary}"
     else:
-        base = f"Generate code from {primary} (no deterministic generator — LLM writes from scratch)"
+        base = f"Generate code from {primary}"
 
     if aux_labels:
         base += f"; also using {', '.join(aux_labels)}"
@@ -315,23 +246,12 @@ def _build_summary(
 
 def _build_notes(
     assembled: AssembledModels,
-    target_generator: str | None,
     instructions: str,
+    modify_mode: bool = False,
 ) -> list[str]:
     notes: list[str] = []
     if assembled.types_not_read:
         notes.append(run_record.not_read_message(assembled.types_not_read))
-    if target_generator is None and assembled.domain_model is None:
-        notes.append(
-            "No domain model — the LLM will infer entity structure from "
-            "the primary model. Consider adding a ClassDiagram if you want "
-            "CRUD / ORM scaffolding."
-        )
-    if assembled.gui_model is not None and target_generator and "web_app" not in target_generator:
-        notes.append(
-            "A GUI model is present but the selected generator won't use "
-            "it. To include a frontend, ask for 'full-stack' or 'web app'."
-        )
     if assembled.state_machines:
         notes.append(
             f"{len(assembled.state_machines)} state machine(s) detected — "
@@ -345,7 +265,7 @@ def _build_notes(
             "estimated. Consider splitting into a core request + follow-up."
         )
     # Ceiling warnings
-    turns = _estimate_turns(assembled, instructions, target_generator)
+    turns = _estimate_turns(assembled, instructions, modify_mode=modify_mode)
     if turns >= 60:
         notes.append(
             "Estimated turn count is high (>60). You may hit the runtime "

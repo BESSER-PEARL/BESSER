@@ -88,7 +88,7 @@ def test_the_star_of_a_required_field_is_readable(app, contrast):
     ("", ""), ("background-color:#0b1026", "background-color:#ffffff"), ("background-color:#94a3b8;color:#ffffff", ""),
     ("background-image:linear-gradient(#0b1026,#0b1026)", ""),
 ])
-def test_the_star_of_an_input_block_has_one_colour_on_every_background(build_app, section, field):
+def test_the_star_of_an_input_block_has_one_colour_on_every_background(build_app, contrast, section, field):
     """The generator cannot tell what is behind it. Mixed with the text around it, it was fainter on dark sections."""
     inputs = [{"type": f"gui-input-{kind.lower()}", "tagName": "div", "attributes": {
         "id": kind, "data-gui-type": kind, "data-label": kind, "data-field-name": kind, "data-required": "true",
@@ -96,9 +96,20 @@ def test_the_star_of_an_input_block_has_one_colour_on_every_background(build_app
     form = {"type": "gui-form", "tagName": "form", "attributes": {"id": "form", "data-gui-type": "Form"}, "components": [
         {"tagName": "input", "type": "input", "attributes": {"type": "text", "name": "title", "id": "title", "required": True}}]}
     part = {"tagName": "div", "attributes": {"id": "part", "style": section}, "components": [*inputs, form]}
-    page = build_app(CLASSES, {"Inputs": [part]}).page("Inputs")
+    app = build_app(CLASSES, {"Inputs": [part]})
 
-    assert re.findall(r'<span style=\{\{"color": "([^"]*)"[^}]*\}\}>\*</span>', page) == ["#ef4444"] * 3
+    star, = set(stars := re.findall(r'<span style=\{\{"color": "([^"]*)"[^}]*\}\}>\*</span>', app.page("Inputs")))
+    assert len(stars) == 3
+    light, = _light(star, "danger")
+    assert min(contrast(light, WHITE), contrast(light, PAGE)) >= READABLE
+    # No red reads as well as text on white and on a dark section too: there it is seen as well as a sign has to be
+    assert contrast(light, "#0b1026") >= 3
+    # In the dark: on the page and its parts, and on a part of the design that stays light
+    css = app.file("index.css")
+    dark, on_light = re.findall(r"--bsr-danger: (#\w{6});", css)
+    for role in ("page", "surface", "raised"):
+        assert contrast(dark, re.search(rf"--bsr-{role}: (#\w{{6}});", css).group(1)) >= READABLE
+    assert contrast(on_light, WHITE) >= READABLE
 
 
 def test_the_success_message_of_a_method_is_readable(app, contrast):

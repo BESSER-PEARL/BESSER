@@ -199,6 +199,28 @@ def test_failed_diagram_is_visible_and_bound_missing_inputs_fail_before_client(m
         _cleanup()
 
 
+def test_a_web_app_with_an_unreadable_page_is_refused_by_name(monkeypatch):
+    """The real assembly and orchestrator: one routing call, then the refusal and no result."""
+    from besser.utilities.web_modeling_editor.backend.models.diagram import DiagramInput
+    from tests.spec_driven_agent.test_llm_routing import WEB, _Client
+
+    request = _build_request()
+    request.project.diagrams["GUINoCodeDiagram"] = [DiagramInput(
+        id="g1", title="Screens", model={"type": "GUINoCodeDiagram", "pages": [
+            {"id": "p1", "name": "Home", "frames": []}, {"id": "p2", "name": "Contact", "frames": ["not a frame"]}]},
+    )]
+    client = _Client({**WEB, "generator": "generate_fastapi_backend", "unsupported_stack": "", "architecture": ""})
+    monkeypatch.setattr(runner_module, "create_llm_client", lambda **kwargs: client)
+    try:
+        events = [_parse(frame) for frame in asyncio.run(_collect_frames(
+            SmartGenerationRunner(request, runtime=current_runtime())))]
+        refusal = next(event for event in events if event.get("code") == "BAD_REQUEST")
+        assert "Contact" in refusal["message"] and "Home" not in refusal["message"]
+        assert len(client.calls) == 1 and not any(event["event"] == "done" for event in events)
+    finally:
+        _cleanup()
+
+
 # ---------------------------------------------------------------------------
 # A cap breach detected by the RUNNER must also mark the run incomplete.
 #

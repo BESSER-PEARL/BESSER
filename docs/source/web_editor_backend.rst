@@ -1148,7 +1148,9 @@ repository's layout: a FastAPI backend (``main_api.py`` beside
 agent puts web apps under ``web_app/``), with the frontend's real build
 folder. It writes ``render.yaml`` and the frontend's ``.env.production``, and
 commits only those files. A layout it cannot deploy (Django, Flutter, several
-backends, built-in agents) is refused with ``422`` and the reason; an existing
+backends, built-in agents) is refused with ``422`` and a ``detail`` of ``code``
+(``not_fastapi``, ``no_backend``, ``no_app`` for a repository that holds only
+the saved project, ...) and ``message``, the reason; an existing
 ``render.yaml`` BESSER did not write is never overwritten (``409``). The
 ``render.yaml`` starts with a marker line; for a repository whose
 ``render.yaml`` carries it, every agent push regenerates both files for the
@@ -1202,7 +1204,11 @@ in :doc:`utilities/agent_simulator`.
   sign-in is required, the client IP otherwise. Another actor gets 404 on
   ``files``, ``DELETE`` and the WebSocket.
 - One actor may hold ``AGENT_SIMULATOR_MAX_SESSIONS_PER_ACTOR`` sessions at a
-  time (default 1). Past that, ``POST /sessions`` returns 429.
+  time (default 1). At that limit, ``POST /sessions`` ends an abandoned session
+  of the actor, one with no chat open 3 seconds after its start was answered,
+  and starts the new one in its place. It returns 429 when every session of the
+  actor has an open chat, and waits while neither is the case (see *Starting
+  again after leaving* in :doc:`utilities/agent_simulator`).
 - ``/validate``, ``/sessions`` and the WebSocket share a per-actor rate limit
   (default 12 requests per 60 seconds). Over the limit they return 429 with
   ``Retry-After``.

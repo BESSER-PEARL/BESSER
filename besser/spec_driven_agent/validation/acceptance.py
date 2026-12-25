@@ -45,6 +45,8 @@ from besser.spec_driven_agent.validation.constructibility import abstract_entiti
 from besser.spec_driven_agent.validation.endpoint_coherence import _GENERATED_CLIENT_RE
 from besser.spec_driven_agent.validation.frontend_forms import _attr, _jsx_tags
 from besser.spec_driven_agent.validation.issues import _check_did_not_run
+from besser.spec_driven_agent.validation.python_source import walk_app_tree
+from besser.spec_driven_agent.validation.toolchain import _UNCOMPILED_LANGUAGES
 from besser.utilities.workspace_fs import walk_plain
 
 _FRONTEND_EXTS = (".js", ".jsx", ".ts", ".tsx")
@@ -52,7 +54,17 @@ _SKIP_DIRS = ("node_modules", "dist", "build", "__pycache__")
 # Page templates a server renders; a form in one that posts goes back to the server,
 # whose handler this check does not read.
 _TEMPLATE_EXTS = (".html", ".htm", ".jinja", ".jinja2", ".j2", ".ejs", ".hbs")
-_POST_FORM_RE = re.compile(r"<form\b[^>]*\bmethod\s*=\s*[\"']?post\b", re.IGNORECASE)
+# Markup in a script whose strings and comments are blanked: JSX.
+_MARKUP_RE = re.compile(r"</|/>")
+# Markup that opens a line: a page source, whatever language it is written in.
+_PAGE_MARKUP_RE = re.compile(
+    r"^[ \t]*<(?:html|body|template|main|section|div|form|table|ul|h1|h2|button)\b", re.IGNORECASE | re.MULTILINE)
+# Files that are no unread page: those read here or by another check, sources that hold markup
+# only in their strings, documents and data.
+_NOT_UNREAD_PAGES = _FRONTEND_EXTS + _TEMPLATE_EXTS + tuple(_UNCOMPILED_LANGUAGES) + (
+    ".py", ".rb", ".md", ".rst", ".txt", ".xml", ".svg", ".json", ".ipynb", ".snap",
+    ".yaml", ".yml", ".mjml", ".patch", ".diff")
+_POST_FORM_RE = re.compile(r"<form\b[^>]*\bmethod\s*=\s*[\"']?post\b[^>]*", re.IGNORECASE)
 # Cell values: what the check could not read, and a create it saw but could not attribute.
 NOT_READ = "not read"
 UNRESOLVED = "unresolved"
@@ -133,6 +145,43 @@ _ERROR_READ_RE = re.compile(
     r"(?<![\w$.])(?:e|err|error|ex|exception|res|resp|response|result)"
     r"(?:\s*\??\.\s*" + _ERROR_MEMBER + r"(?![\w$])(?!\s*\()"
     r"|\s*(?:\?\.)?\[\s*(['\"`])" + _ERROR_MEMBER + r"\1\s*\])+")
+
+
+def holds_unread_pages(output_dir: str) -> bool:
+    """Whether the app has pages in files this check does not read: Vue and Svelte components,
+    ERB, Blade, Razor or JSP templates, or any other source with markup."""
+    for root, files in walk_app_tree(output_dir):
+        if any(part.startswith(".besser_") for part in os.path.relpath(root, output_dir).split(os.sep)):
+            continue
+        for name in files:
+            if name.lower().endswith(_NOT_UNREAD_PAGES) or name.startswith(".besser_"):
+                continue
+            try:
+                path = os.path.join(root, name)
+                if os.path.getsize(path) > 1_000_000:
+                    continue
+                with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+                    if _PAGE_MARKUP_RE.search(handle.read()):
+                        return True
+            except OSError:
+                continue
+    return False
+
+
+def draws_screens(folder: str) -> bool:
+    """Whether the project in ``folder`` has a user interface: a script with markup, or unread pages."""
+    for root, files in walk_app_tree(folder):
+        for name in files:
+            path = os.path.join(root, name)
+            try:
+                if not name.endswith(_FRONTEND_EXTS) or os.path.getsize(path) > 1_000_000:
+                    continue
+                with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+                    if _MARKUP_RE.search(_blank_literals(handle.read())):
+                        return True
+            except OSError:
+                continue
+    return holds_unread_pages(folder)
 
 
 def _blank_literals(text: str) -> str:
@@ -958,8 +1007,9 @@ def build_acceptance_matrix(
     A ``None`` cell is not a finding: the signal was not measured (``route`` on
     an unparsed stack) or does not apply (``create`` of an abstract class, or,
     with a ``gui_model`` whose screens bind a class, of a class they offer no
-    way to create). ``NOT_READ``: with no script source, a template with a form that
-    posts to its server holds the pages, which this check does not read. ``UNRESOLVED``: a page about
+    way to create). ``NOT_READ``: the pages are in files this check does not read: with no
+    script that renders markup, ``holds_unread_pages``, or a template with a form that posts to
+    its server (one that names the class, when the app has scripts). ``UNRESOLVED``: a page about
     the class renders a component whose create target is a variable it could not trace.
 
     ``endpoint_manifest`` is the statically parsed route listing (from
@@ -990,12 +1040,12 @@ def build_acceptance_matrix(
 
     # Collect frontend files once: (rel path, content).
     frontend_files: list[tuple[str, str]] = []
-    server_forms = False
+    server_forms = ""  # the opening tags of the forms that post to the server
     for root, dirs, files in walk_plain(output_dir):
         dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
         for fname in files:
             template = fname.lower().endswith(_TEMPLATE_EXTS)
-            if not (fname.endswith(_FRONTEND_EXTS) or template and not server_forms):
+            if not (fname.endswith(_FRONTEND_EXTS) or template):
                 continue
             fpath = os.path.join(root, fname)
             rel = os.path.relpath(fpath, output_dir).replace("\\", "/")
@@ -1006,7 +1056,7 @@ def build_acceptance_matrix(
                     continue
                 with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
                     if template:
-                        server_forms = _POST_FORM_RE.search(f.read()) is not None
+                        server_forms += "\n".join([*_POST_FORM_RE.findall(f.read()), ""])
                     else:
                         frontend_files.append((rel, f.read()))
             except Exception:
@@ -1121,6 +1171,9 @@ def build_acceptance_matrix(
                 unresolved.add(rel)
                 grew = True
 
+    # Only when no script source holds the pages: a backend's own sign-in form says nothing of them.
+    scripts_draw = any(map(_MARKUP_RE.search, code.values()))
+    not_read = not scripts_draw and (bool(server_forms and not frontend_files) or holds_unread_pages(output_dir))
     matrix: dict[str, dict[str, bool | str | None]] = {}
     for cls in sorted(classes):
         forms = _entity_forms(cls)
@@ -1130,7 +1183,8 @@ def build_acceptance_matrix(
         # "no backend REST route" for a route the app genuinely serves. An
         # unparsed stack is unmeasured, not empty.
         route = any(f in manifest_low for f in forms) if manifest_low else None
-        page = screen = False
+        page: bool | str = False
+        screen: bool | str = False
         create: bool | str = False
         for rel, content in frontend_files:
             # A create whose path is read off this entity's metadata entry.
@@ -1143,7 +1197,7 @@ def build_acceptance_matrix(
                 continue
             page = True
             # A screen: a component named for the class, or a generic one its metadata drives.
-            screen = screen or configured or (named and re.search(r"</|/>", code[rel]) is not None)
+            screen = screen or configured or (named and _MARKUP_RE.search(code[rel]) is not None)
             # A create that names another resource literally is that resource's
             # create, not this entity's: `api.create('order', ...)` on a page
             # that merely lists clerks in a dropdown proves nothing about Clerk.
@@ -1154,9 +1208,9 @@ def build_acceptance_matrix(
                 break
             if rel in unresolved:
                 create = UNRESOLVED
-        # Only when no script source holds the pages: a backend's own sign-in form says nothing of them.
-        if server_forms and not frontend_files:
+        if not_read or not scripts_draw and _mentions(server_forms, forms):
             page = page or NOT_READ
+            screen = screen or NOT_READ
             create = create if create is True else NOT_READ
         # An abstract class is created through its subclasses, and the GUI model
         # scopes which classes the screens create: no create form is expected.
@@ -1193,6 +1247,6 @@ def matrix_issues(matrix: dict[str, dict[str, bool | str | None]] | None) -> lis
         )
     if any(NOT_READ in cells.values() for cells in matrix.values()):
         issues.append(_check_did_not_run(
-            "the acceptance matrix", "the app's pages are templates its server renders, with forms that post "
-            "back to it, and this check reads only script source"))
+            "the acceptance matrix", "the app's pages are templates or components in files this check does not "
+            "read: it reads only script source"))
     return issues

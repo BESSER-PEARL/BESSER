@@ -94,6 +94,7 @@ from besser.spec_driven_agent.validation.api_probe import confirmed_create_paths
 from besser.spec_driven_agent.validation.authorization_probe import sent_to_repair
 from besser.spec_driven_agent.validation.constructibility import CONSTRUCTED
 from besser.spec_driven_agent.validation.issues import (
+    COMPILER_PREFIXES,
     OPEN_SINCE_PREVIOUS,
     PHASE3_SKIPPED,
     RUNTIME_CHECK_UNVERIFIED,
@@ -213,7 +214,7 @@ def _blocker_kind(message: str) -> str:
 # blocker - an observed failure, a contract, a requirement, or a kind added
 # later - keeps the behaviour sections in the fix prompt.
 _SOURCE_DEFECT_PREFIXES = _RUNTIME_FATAL_SOURCE_PREFIXES + (
-    "ruff:", "tsc [", "cargo [", "kotlinc [", "javac [", "frontend build [", "dependency conflict in",
+    "ruff:", *COMPILER_PREFIXES, "frontend build [", "dependency conflict in",
 )
 
 # A requirement text at least this long is cited by id wherever a blocker
@@ -1523,8 +1524,8 @@ class Phase3RepairMixin:
         recorded like Phase 2's.
 
         The prompt lists the current blockers in priority order, capped
-        in count and length (``_fix_prompt_blocker_lines``) — including any ``tsc [...]:`` / ``cargo [...]:`` /
-        ``kotlinc [...]:`` lines. When toolchain blockers are present,
+        in count and length (``_fix_prompt_blocker_lines``) — including any compiler's
+        (``COMPILERS``) lines. When toolchain blockers are present,
         a high-salience reminder is appended instructing the LLM to
         re-run the toolchain via ``run_command`` after each edit, so
         the model verifies its own fixes instead of stopping at the
@@ -1542,7 +1543,7 @@ class Phase3RepairMixin:
         # below. Every blocker, toolchain or not, is in the prompt's list.
         toolchain_blockers = [
             i for i in blockers
-            if i.message.startswith(("tsc [", "cargo [", "kotlinc [", "javac ["))
+            if i.message.startswith(COMPILER_PREFIXES)
         ]
 
         # The run-constant sections go in ``system``; this message holds only
@@ -1554,7 +1555,7 @@ class Phase3RepairMixin:
         context_at = len(prompt_parts)
         prompt_parts += [
             "## Current files and symbols (use these paths; do not invent models/ or schemas/ folders)",
-            build_inventory(self.output_dir, self.domain_model, self._generator_used or "existing workspace"),
+            build_inventory(self.output_dir, self.domain_model, self._generator_used),
             "",
         ]
         # The action handlers and the model-wide mutation manifest describe
@@ -1599,17 +1600,20 @@ class Phase3RepairMixin:
 
         prompt_parts.append("")
         prompt_parts.append(
-            "Repair in dependency order: first import/database startup, then "
-            "schema/router mismatches and failed creates, then business behavior. "
-            "Removing client-writable derived fields also requires implementing "
-            "their server defaults/computation and updating every route/form that "
-            "uses them. Do not delete business rules just to make startup pass. "
+            ("Repair in dependency order: first import/database startup, then "
+             "schema/router mismatches and failed creates, then business behavior. "
+             "Removing client-writable derived fields also requires implementing "
+             "their server defaults/computation and updating every route/form that "
+             "uses them. " if self._on_generated_stack() else
+             "Repair in dependency order: first what stops the build or the start, then behavior. ")
+            + "Do not delete business rules just to make startup pass. "
             "Call validate_app after each coherent change for fresh diagnostics. "
-            "A model-authored API assertion is not the specification: inspect a "
-            "failed scenario with test_api(action='get', scenario_id=...) before "
-            "changing code. If its expectation contradicts the original request, "
-            "correct that same scenario with a specification-grounded correction_reason. "
-            "Do not change correct behavior to satisfy a mistaken assertion. "
+            + ("A model-authored API assertion is not the specification: inspect a "
+               "failed scenario with test_api(action='get', scenario_id=...) before "
+               "changing code. If its expectation contradicts the original request, "
+               "correct that same scenario with a specification-grounded correction_reason. "
+               if self._test_api_offered else "")
+            + "Do not change correct behavior to satisfy a mistaken assertion. "
             "Do not invent authentication, new roles, or destructive data deletion "
             "from a generic usability or release requirement."
         )

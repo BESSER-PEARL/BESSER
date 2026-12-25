@@ -13,10 +13,11 @@ import re
 import tempfile
 
 from besser.BUML.metamodel.state_machine.agent import (
-    RAG, Agent, AgentState, Auto, GUIReplyAction, IntentMatcher, LLMWrapper, SimpleIntentClassifierConfiguration,
-    llm_provider_key,
+    RAG, Agent, AgentState, Auto, GUIReplyAction, Intent, IntentMatcher, LLMWrapper, RAGReply,
+    SimpleIntentClassifierConfiguration, llm_provider_key,
 )
-from besser.BUML.metamodel.state_machine.state_machine import Body, CustomCodeAction
+from besser.BUML.metamodel.state_machine.state_machine import Body, Condition, CustomCodeAction, Transition
+from besser.utilities.app_name import readable_name
 from besser.utilities.template_escaping import register_escaping_filters, shell_word
 from besser.BUML.metamodel.structural import Method
 from besser.BUML.metamodel.traceability import LLM
@@ -25,13 +26,13 @@ from besser.generators.generator_interface import InvalidIdentifierError, path_i
 
 from besser.generators.agents.agent_dependencies import baf_requirements
 from besser.generators.agents.agent_personalization import (
-    DEFAULT_OPENAI_MODEL, configure_agent, flatten_agent_config_structure, personalization_uses_llm,
+    DEFAULT_OPENAI_MODEL, configure_agent, flatten_agent_config_structure, is_on_telegram, personalization_uses_llm,
 )
 from besser.generators.agents.coding_agent_guide import CODING_AGENT_GUIDE
 from besser.generators.agents.deployment_components import materialize_deployment_components
 from besser.generators.agents.module_names import (
-    any_condition, condition_argument, defined_function, equals_a_value, module_problems, needs_set_variable,
-    resource_variables,
+    any_condition, condition_argument, defined_function, equals_a_value, module_problems, names_read,
+    needs_set_variable, resource_variables,
     takes_params,  # noqa: F401 (imported from here by others)
 )
 
@@ -494,6 +495,15 @@ def _received_intents(inbound_edges: list[dict]) -> set[tuple]:
     return {(edge.get('source_state'), edge.get('target_state'), edge.get('intent')) for edge in inbound_edges}
 
 
+def _has_phrase(intent: Intent) -> bool:
+    """Whether ``intent`` has a training phrase; an empty one says nothing."""
+    return any(str(sentence).strip() for sentence in intent.training_sentences)
+
+
+def _conditions(transition: Transition) -> list[Condition]:
+    return transition.conditions if isinstance(transition.conditions, list) else [transition.conditions]
+
+
 def _only_peers_of(agent: Agent) -> list[str]:
     """The other agents, when the model lets ``agent`` talk to nobody else: every message it waits for, and every
     one it sends, has the editor's tag of an agent (``Agent._a2a``). A peer without a ``ref`` may be a person."""
@@ -504,9 +514,7 @@ def _only_peers_of(agent: Agent) -> list[str]:
     received = _received_intents(inbound)
     for state in agent.states:
         for transition in state.transitions:
-            conditions = transition.conditions
-            intents = [condition.intent.name for condition in
-                       (conditions if isinstance(conditions, list) else [conditions])
+            intents = [condition.intent.name for condition in _conditions(transition)
                        if isinstance(condition, IntentMatcher)]
             if not transition.is_auto() and not any(
                     (state.name, transition.dest.name, intent) in received for intent in intents):
@@ -710,35 +718,55 @@ class BAFGenerator(GeneratorInterface):
         variants = (mapping.get('agent_model', mapping.get('model')) for mapping in mappings or [])
         return [self.model, *(variant for variant in variants if variant)]
 
-    def _intents_known_by_name(self, ic_llm_name: str) -> list[str]:
-        """The intents without a training phrase that a state with the classical classifier, which learns from them,
-        waits for.
+    def _intents_of_classical_ic(self, ic_llm_name: str) -> list[Intent]:
+        """The intents that a state with the classical classifier, which learns from their training phrases, waits for.
 
-        BAF does not start when no intent of such a state has one, so the template gives such an intent its name as the
-        only phrase. An intent that another agent sends (A2A) is left out: BAF never classifies it.
+        An intent that another agent sends (A2A) is left out: BAF never classifies it.
         """
         received = _received_intents((self.a2a_descriptor or {}).get('inbound_edges', []))
-        agents = self._agent_and_variants()
-        global_states = [state for state, _ in self.model.global_initial_states]
-        awaited = []
-        # BAF adds the global intents to every other state that waits for something, also to the one that routes to
-        # the variants, which has the default classifier.
-        reads_global_intents = len(agents) > 1 and self._uses_classical_ic(ic_llm_name)
-        for state in (state for agent in agents for state in agent.states):
-            if not self._uses_classical_ic(ic_llm_name, state):
-                continue
-            for transition in state.transitions:
-                conditions = transition.conditions if isinstance(transition.conditions, list) else [transition.conditions]
+        with_global_intents = self._states_with_global_intents()
+        global_intents = [intent for _, intent in self.model.global_initial_states]
+        awaited = list(global_intents) if None in with_global_intents and self._uses_classical_ic(ic_llm_name) else []
+        for state in (state for agent in self._agent_and_variants() for state in agent.states):
+            if self._uses_classical_ic(ic_llm_name, state):
                 awaited += [
-                    condition.intent for condition in conditions if isinstance(condition, IntentMatcher)
+                    condition.intent for transition in state.transitions for condition in _conditions(transition)
+                    if isinstance(condition, IntentMatcher) and condition.intent.name != 'fallback_intent'
                     and (state.name, transition.dest.name, condition.intent.name) not in received
                 ]
-                auto = transition.is_auto() or any(isinstance(condition, Auto) for condition in conditions)
-                if not auto and state not in global_states:
-                    reads_global_intents = True
-        if reads_global_intents:
-            awaited += [intent for _, intent in self.model.global_initial_states]
-        return sorted({intent.name for intent in awaited if not intent.training_sentences} - {'fallback_intent'})
+                if any(state is other for other in with_global_intents):
+                    awaited += global_intents
+        return awaited
+
+    def _states_with_global_intents(self) -> list[Optional[AgentState]]:
+        """The states to which BAF adds the global intents when the agent starts, None for the one that routes to the
+        variants: all that wait for something, except the global states and those they lead to.
+
+        In a personalized agent, a state also waits for the other profiles. With A2A, one that goes on by itself waits
+        too: it holds for the decision of a person. BAF notes where a global state leads while the module adds the
+        transitions, so their order counts."""
+        def goes_on(state: AgentState) -> bool:
+            return any(transition.is_auto() or any(isinstance(condition, Auto) for condition in _conditions(transition))
+                       for transition in state.transitions)
+
+        def waits(state: AgentState, switches: bool) -> bool:
+            return bool(self.a2a_descriptor) or not goes_on(state) and (switches or bool(state.transitions))
+
+        mappings = (self.config.get('personalizationMapping') if isinstance(self.config, dict) else None) or []
+        profiles = {mapping.get('name', index) for index, mapping in enumerate(mappings)}
+        base, *variants = self._agent_and_variants()
+        reached = {state.name for state, _ in base.global_initial_states}
+        routes = bool(variants)
+        for state in base.states:
+            if state.name in reached:
+                reached.update(transition.dest.name for transition in state.transitions)
+                routes = routes and goes_on(state)  # any other state switches to the profiles through the router
+        return [
+            *(state for state in base.states if state.name not in reached and waits(state, bool(profiles))),
+            # The copy of a global state in a variant is no global state, and no state switches to its own profile.
+            *(state for variant in variants for state in variant.states if waits(state, len(profiles) > 1)),
+            *([None] if routes else []),
+        ]
 
     def generate(self):
         """
@@ -811,6 +839,20 @@ class BAFGenerator(GeneratorInterface):
                     f"The agent refers to LLM {name!r}, which is not registered on agent '{self.model.name}'.")
             return variable
 
+        def llms_asked(body: Body) -> list[str]:
+            """The variables of the LLMs that ``body`` asks: by its actions, and in the code of the user."""
+            variables = env.globals['llm_variables']
+            asked = []
+            for action in body.actions:
+                if isinstance(action, CustomCodeAction):
+                    asked += [name for name in names_read(action.code) if name in {*variables.values(), 'default_llm'}]
+                elif isinstance(action, RAGReply):
+                    asked += [variables.get(rag.llm_name, 'default_llm') for rag in self.model.rags
+                              if rag.name == action.rag_db_name]
+                elif hasattr(action, 'llm_name') and getattr(action, 'db_query_mode', None) != 'sql':
+                    asked.append(llm_var(action.llm_name) if action.llm_name else 'default_llm')
+            return sorted(set(asked))
+
         generate_personalized_assets = self.generation_mode in (
             GenerationMode.FULL,
             GenerationMode.PERSONALIZED_ONLY,
@@ -836,11 +878,14 @@ class BAFGenerator(GeneratorInterface):
         # always valid Python (handles leading digits, dashes, dots, spaces, …).
         env.globals['safe_var_name'] = safe_var_name
         env.globals['llm_var'] = llm_var
+        env.globals['llms_asked'] = llms_asked
         env.globals['api_key_of'] = api_key_of
         env.globals['embeds_with_openai'] = embeds_with_openai
         env.globals['condition_argument'] = condition_argument
         env.globals['resolve_rag_var_name'] = resolve_rag_var_name
         env.globals['extract_braced_vars'] = extract_braced_vars
+        env.globals['has_phrase'] = _has_phrase
+        env.globals['readable_name'] = readable_name
         env.filters['python_repr'] = repr
         env.filters['json_literal'] = json_literal
         env.filters['yaml_scalar'] = yaml_scalar
@@ -926,6 +971,10 @@ class BAFGenerator(GeneratorInterface):
         variables = resource_variables(self.model)
         env.globals['llm_variables'], env.globals['rag_variables'] = variables['llm'], variables['rag']
         env.globals['api_key_places'] = self._api_key_places()
+        has_chat = not self.a2a_descriptor or bool(self.a2a_descriptor.get('human_facing'))
+        self.on_telegram = has_chat and is_on_telegram(self.model, self.config)
+        env.globals['opens_websocket'] = has_chat and not self.on_telegram
+        env.globals['rag_needs_openai'] = any(embeds_with_openai(rag) for rag in self.model.rags)
         ic_llm_name = self._intent_classifier_llm_name()
         classical_ic_fallback = self._uses_classical_ic_fallback(ic_llm_name)
         if classical_ic_fallback:
@@ -934,7 +983,9 @@ class BAFGenerator(GeneratorInterface):
                 "intent classifier, which needs PyTorch.",
                 self.model.name,
             )
-        intents_known_by_name = self._intents_known_by_name(ic_llm_name)
+        classical_intents = self._intents_of_classical_ic(ic_llm_name)
+        # BAF does not start when no intent of a state has a phrase: the template gives these their name as one.
+        intents_known_by_name = sorted({intent.name for intent in classical_intents if not _has_phrase(intent)})
         if intents_known_by_name:
             logger.warning(
                 "The classical intent classifier of agent '%s' recognizes these intents only by their name, because "
@@ -976,7 +1027,6 @@ class BAFGenerator(GeneratorInterface):
             )
             agent_code = self._write_agent_module(agent_file, rendered)
             logger.info("Agent script generated at %s", self.build_generation_path(agent_file))
-        self.on_telegram = "agent.use_telegram_platform()" in agent_code
         if generate_code_assets:
             config_path = self.build_generation_path(file_name="config.yaml")
             if self.config_yaml is not None:
@@ -995,12 +1045,12 @@ class BAFGenerator(GeneratorInterface):
             readme_template = env.get_template('readme.txt.j2')
             readme_path = self.build_generation_path(file_name="readme.txt")
             self._write_traced("readme.txt", readme_template.render(
-                agent=self.model, classical_ic_fallback=classical_ic_fallback,
+                agent=self.model, classical_ic_fallback=classical_ic_fallback, classical_ic=bool(classical_intents),
                 intents_known_by_name=intents_known_by_name, requirements=baf_requirements(agent_code),
                 config=self.config, a2a=self.a2a_descriptor, in_docker_compose=self.deployment_component_metadata,
                 websocket_address="ws://%s:%s" % listener_address(config_yaml, 'websocket', 8765),
                 a2a_port=listener_address(config_yaml, 'a2a', 8000)[1], only_peers=self._only_peers(),
-                web_app_port=None if self.on_telegram else self.web_app_port,
+                on_telegram=self.on_telegram, web_app_port=None if self.on_telegram else self.web_app_port,
                 web_app_chat=self.web_app_chat),
                 trace_source(self.model, "readme.txt.j2#readme"))
             logger.info("Agent readme file generated at %s", readme_path)

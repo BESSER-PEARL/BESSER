@@ -101,6 +101,7 @@ def mock_baf_generator():
             inst.config = config
             inst.agent = agent
             inst.default_db = default_db
+            inst.on_telegram = False
             inst.generate.side_effect = lambda: _fake_generate(inst)
             return inst
         mock.side_effect = _side_effect

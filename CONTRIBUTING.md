@@ -277,10 +277,18 @@ the full picture.
 
 ## ✅ Testing Your Changes
 
-Run the full suite before pushing:
+Run the tests of the area you changed before pushing. They mirror the source
+tree:
 
 ```bash
-python -m pytest
+python -m pytest tests/generators/sqlalchemy
+```
+
+CI runs the full suite for every pull request, on several runners at once. On
+one machine it takes about an hour with four workers:
+
+```bash
+python -m pytest tests -n auto --dist loadfile
 ```
 
 For quick feedback, run the same checks as the CI quick group. They cover
@@ -309,7 +317,8 @@ python -m pytest tests/generators -m integration
 python -m pytest tests/workflows -m e2e
 ```
 
-CI runs every group on Python 3.11 and 3.12. To reproduce a job, replace
+CI runs every group on Python 3.12, and on 3.11 too for pushes and pull requests
+into `master`. To reproduce a job, replace
 `quick` with `cli`, `agent-1`, `agent-2`, `agent-3` or `other` and install that
 group's dependencies from `.github/workflows/ci.yml`. The cli group holds the
 tests of the `besser` command (`tests/cli`). Agent groups distribute

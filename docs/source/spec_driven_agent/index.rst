@@ -22,8 +22,8 @@ Next.js, …).
 
 The key idea: generation is **hybrid**, and the model remains the source of
 truth. Where a BESSER generator fits, the LLM edits its scaffold. For a stack
-without a built-in generator, it writes the application from stack metadata
-and the model's contract.
+without a built-in generator, it writes the whole application, its project files
+included, from the request and the model's contract.
 
 .. toctree::
    :maxdepth: 1

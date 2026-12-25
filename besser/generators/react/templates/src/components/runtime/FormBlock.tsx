@@ -4,7 +4,7 @@ import { apiRequest } from "../../api/generated/client";
 import { unansweredSave } from "./apiStatus";
 import { notifyDataChanged } from "./dataVersion";
 import { errorText } from "./errorText";
-import { FormBlockField, KeptValue, formPayload, initialValues, keptPayload } from "./formData";
+import { FormBlockField, KeptValue, formPayload, initialValues, keptPayload, lacksLink } from "./formData";
 import { humanize } from "./humanize";
 import { useRecord } from "./recordContext";
 import { recordPath, savedRecord } from "./recordPath";
@@ -18,6 +18,8 @@ export interface FormBlockProps {
   // "edit" changes the record the page shows, "create" adds one
   mode?: "create" | "edit";
   kept?: KeptValue[];
+  // The mandatory links without a field in the form, and the class each leads to
+  linksToAdd?: Array<{ field: string; entity: string }>;
   // The page to open after saving, else the text to show
   successPath?: string;
   // That page shows one record: the one just saved, whose key is in `keyFields`, or the one open here
@@ -43,11 +45,12 @@ const RECORD_TEXTS = {
   error: "The record could not be loaded. Please try again.",
 };
 
-// What a new record was saved without although it needs it (`later` of a field)
-const stillToAdd = (fields: FormBlockField[], payload: Record<string, any>): string => {
-  const missing = fields.filter(({ field, later }) => later && [payload[field] ?? ""].flat().every((value) => value === ""))
+// What the record needs and is saved without: a link its field left out (`later`), and those `elsewhere`
+const stillToAdd = (fields: FormBlockField[], payload: Record<string, any>, elsewhere: string[] = []): string => {
+  const left = fields.filter(({ field, later }) => later && [payload[field] ?? ""].flat().every((value) => value === ""))
     .map(({ later }) => later);
-  return missing.length > 0 ? ` Still to add: ${Array.from(new Set(missing)).join(", ")}.` : "";
+  const missing = Array.from(new Set([...left, ...elsewhere]));
+  return missing.length > 0 ? `Still to add: ${missing.join(", ")}.` : "";
 };
 
 const SubmitContext = createContext<Partial<FormBlockProps> & { saving: boolean }>({ saving: false });
@@ -73,6 +76,7 @@ export const FormBlock: React.FC<FormBlockProps> = ({
   fields = [],
   mode = "create",
   kept = [],
+  linksToAdd = [],
   successPath,
   successRecord,
   keyFields,
@@ -98,6 +102,10 @@ export const FormBlock: React.FC<FormBlockProps> = ({
   // old ones would undo that. Reading the same values again keeps what the user typed.
   const stored = JSON.stringify(open.record ? initialValues(fields, open.record) : {});
   const initial: Record<string, any> = useMemo(() => JSON.parse(stored), [stored]);
+
+  // One without a field is known to be missing on a new record, and on a saved one that shows it
+  const elsewhere = linksToAdd.filter(({ field }) => !editing || lacksLink(open.record, field))
+    .map(({ field, entity: other }) => humanize(other === entity ? field : other).toLowerCase());
 
   const controls = editing ? `${open.id}${open.query} ${stored}` : String(added);
   const formRef = useRef<HTMLFormElement>(null);
@@ -129,7 +137,8 @@ export const FormBlock: React.FC<FormBlockProps> = ({
         setAdded((count) => count + 1);
       }
       notifyDataChanged();
-      setStatus({ ok: true, text: successMessage || `${entity ? humanize(entity) : "Record"} saved.${stillToAdd(fields, payload)}` });
+      const text = successMessage || `${entity ? humanize(entity) : "Record"} saved.`;
+      setStatus({ ok: true, text: `${text} ${stillToAdd(fields, payload, elsewhere)}`.trim() });
       if (successPath) {
         const record = successRecord === "saved" ? `/${recordPath(saved, keyFields)}`
           : successRecord === "open" ? `/${page.id}${page.query ?? ""}` : "";
@@ -167,6 +176,9 @@ export const FormBlock: React.FC<FormBlockProps> = ({
         <React.Fragment key={controls}>
           {typeof children === "function" ? children(initial) : children}
         </React.Fragment>
+        {editing && !status && elsewhere.length > 0 && (
+          <div style={{ margin: "10px 0", fontSize: "14px" }}>{stillToAdd([], {}, elsewhere)}</div>
+        )}
         {appendSubmit && <FormSubmit />}
         {status && (
           <div

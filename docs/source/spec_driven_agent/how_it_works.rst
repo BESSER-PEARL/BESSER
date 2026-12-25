@@ -142,7 +142,9 @@ The three phases
    the same single call with its own instructions: the target, the stack the
    user named, the model and the requirements, planned as a few steps in build
    order (six at most are asked for). Each step names the requirements it delivers,
-   and it counts as confirmed when the judge finds all of them in the source. When
+   and once the agent has closed it, it counts as confirmed when the judge finds all
+   of them in the source. A step the agent left open or recorded as blocked is
+   reported as such, and steps that name the same requirement are not confirmed by it. When
    that call gives no usable list, the checklist is one general item that asks
    for the whole project. Only the
    planner's own empty list skips Phase 2: a list emptied by dropped tasks

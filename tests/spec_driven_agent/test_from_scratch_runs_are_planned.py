@@ -68,6 +68,13 @@ def test_the_plan_is_a_few_steps_that_cite_their_requirements():
     assert "requirements" not in str(gap_analyzer._SUBMIT_TASKS_TOOL)
 
 
+def test_a_requirement_two_steps_cite_confirms_neither():
+    _, tasks = _plan([{**_task("Add the author commands"), "requirements": [1, 2]},
+                      {**_task("Add the CSV export"), "requirements": [1]},
+                      {**_task("Add lending"), "requirements": [3]}])
+    assert tasks == ["Add the author commands", "Add the CSV export", {"text": "Add lending", "requirements": [3]}]
+
+
 def test_a_step_past_the_asked_number_is_kept():
     assert len(_plan([_task(f"Step {n}") for n in range(9)])[1]) == 9
 
@@ -102,12 +109,31 @@ STEPS = [{"text": "Create the module and the people commands", "requirements": [
          {"text": "Add lending, then build and try it", "requirements": [3]}]
 
 
-@pytest.mark.parametrize("closed", [[1, 2], []])
-def test_steps_whose_requirements_are_in_the_source_are_confirmed(tmp_path, closed):
+def test_closed_steps_whose_requirements_are_in_the_source_are_confirmed(tmp_path):
     orch = _judged_run(tmp_path, STEPS)
-    orch.executor._task_list({"done": closed})
+    orch.executor._task_list({"done": [1, 2]})
     assert orch._collect_task_issues() == []
     assert {task["verification"] for task in orch.executor.task_snapshot()} == {"evidence_checked"}
+
+
+def test_a_step_the_agent_left_open_is_not_confirmed(tmp_path):
+    """It may hold work no requirement names."""
+    orch = _judged_run(tmp_path, [{"text": "Create the people commands and the CSV export", "requirements": [1]}])
+    [issue] = orch._collect_task_issues()
+    assert "was not confirmed: Create the people commands and the CSV export" in issue
+    assert [task["done"] for task in orch.executor.task_snapshot()] == [False]
+
+
+@pytest.mark.parametrize("state", [{"blocked": True}, {"done": True}])  # the second: closed by a later deletion
+def test_a_blocked_step_keeps_its_reason(tmp_path, state):
+    reason = "go is not installed: nothing was built or run"
+    orch = _judged_run(tmp_path, STEPS)
+    orch.executor._task_list({"done": [1]})
+    orch.executor._tasks[1].update(state, blocked_reason=reason)
+    [issue] = orch._collect_task_issues()
+    assert reason in issue
+    step = orch.executor.task_snapshot()[1]
+    assert (step["blocked_reason"], step["verification"]) == (reason, "unverified")
 
 
 def test_a_step_no_judge_confirmed_is_still_said(tmp_path):

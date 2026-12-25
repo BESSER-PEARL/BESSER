@@ -44,6 +44,7 @@ import inspect
 import json
 import logging
 import re
+from collections import Counter
 from copy import deepcopy
 from typing import Any, Callable
 
@@ -323,7 +324,8 @@ def _plan_from_scratch(llm_client, instructions: str, domain_model, inventory: s
     """The planner's steps for a project no generator started; empty when there are no usable ones.
 
     A step carries the ``requirements`` it delivers: the judge that finds them all in the source
-    confirms it. The scaffold notes of the other path are left out: there is no generated code.
+    confirms it. Steps that share a requirement carry none: it cannot tell which of them is done.
+    The scaffold notes of the other path are left out: there is no generated code.
     """
     stack = (f"STACK THE USER NAMED: {routed_stack}. Every task stays in it.\n\n" if routed_stack else "")
     tasks = _call_planner(llm_client, (
@@ -336,8 +338,10 @@ def _plan_from_scratch(llm_client, instructions: str, domain_model, inventory: s
     ), can_call, _SCRATCH_SYSTEM_PROMPT, _scratch_tool()) or []
     cited = {str(item.get("task") or "").strip(): _cited_requirements(item) for item in tasks if isinstance(item, dict)}
     # Not cut at the asked number: a step past it is work the user asked for.
-    return [{"text": text, "requirements": cited[text]} if cited.get(text) else text
-            for text in _dedupe(_drop_scaffold_conflicts(tasks))[:_MAX_TASKS]]
+    steps = _dedupe(_drop_scaffold_conflicts(tasks))[:_MAX_TASKS]
+    uses = Counter(number for text in steps for number in cited.get(text, ()))
+    return [{"text": text, "requirements": cited[text]}
+            if cited.get(text) and all(uses[number] == 1 for number in cited[text]) else text for text in steps]
 
 
 # "to the domain model" as a TARGET, not "as defined in the domain model",

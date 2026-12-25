@@ -975,3 +975,30 @@ def test_an_editor_default_with_a_value_range_is_written_as_a_default_clause(tmp
     ddl = _read_sql(tmpdir, dialect)
     assert f"DEFAULT {default}" in _column_line(ddl, "attr")
     assert "CHECK (attr >= 0 AND attr <= 7)" in ddl
+
+
+def _order_with_lines(is_composite):
+    order = Class("Order", attributes={Property("name", StringType)})
+    line = Class("Line", attributes={Property("name", StringType)})
+    return DomainModel("Sales", types={order, line}, associations={BinaryAssociation("has", {
+        Property("order", order, multiplicity=Multiplicity(1, 1), is_composite=is_composite),
+        Property("lines", line, multiplicity=Multiplicity(0, "*"))})})
+
+
+@pytest.mark.parametrize("dialect, is_composite, cascades", [
+    ("sqlite", True, True), ("postgresql", True, True), ("oracle", True, True),
+    ("mssql", True, False),  # refuses a table that two such keys can reach
+    ("postgresql", False, False)])
+def test_the_parts_of_a_composition_are_deleted_with_their_whole(tmp_path, dialect, is_composite, cascades):
+    SQLGenerator(_order_with_lines(is_composite), output_dir=str(tmp_path), sql_dialect=dialect).generate()
+    ddl = (tmp_path / f"tables_{dialect}.sql").read_text(encoding="utf-8")
+    assert ("ON DELETE CASCADE" in ddl) == cascades
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "mssql", "oracle"])
+def test_an_enumeration_column_takes_its_literals_only(tmp_path, dialect):
+    status = Enumeration("Status", {EnumerationLiteral("OPEN"), EnumerationLiteral("DONE")})
+    task = Class("Task", attributes={Property("status", status)})
+    SQLGenerator(DomainModel("Work", types={task, status}), output_dir=str(tmp_path), sql_dialect=dialect).generate()
+    ddl = (tmp_path / f"tables_{dialect}.sql").read_text(encoding="utf-8")
+    assert re.search(r"CHECK \(\[?\"?status\]?\"? IN \(N?'(OPEN|DONE)', N?'(OPEN|DONE)'\)\)", ddl), ddl

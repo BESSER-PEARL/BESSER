@@ -55,7 +55,11 @@ Supported Dialects
 
 The generator handles enumeration types differently depending on the dialect: PostgreSQL
 uses ``CREATE TYPE ... AS ENUM``, MySQL/MariaDB use inline ``ENUM()`` column types, and
-Oracle uses ``CHECK`` constraints.
+SQLite, SQL Server and Oracle use ``CHECK`` constraints.
+
+Deleting the whole of a composition deletes its parts: the key of the part has ``ON DELETE CASCADE``. SQL Server gets
+none, since it refuses a table that two such keys can reach; delete the parts there first. An attribute with several
+values is a text column with a JSON list.
 
 .. _sql-ocl-check-constraints:
 
@@ -64,8 +68,8 @@ OCL Constraints as CHECK Constraints
 
 Simple OCL invariants of the model are emitted as table-level ``CHECK`` constraints on the
 table of their context class. An invariant is translated when its body is a comparison
-between an attribute of the context class and a literal, or several such comparisons joined
-by ``and``:
+between an attribute of the context class and a literal or another attribute of the class, or several such
+comparisons joined by ``and``:
 
 .. code-block:: text
 
@@ -87,11 +91,13 @@ The rules are deliberately conservative:
 - ``Integer`` and ``Real`` attributes compare with numeric literals, ``String`` attributes with string
   literals (``=`` and ``<>`` only, since string ordering depends on the database collation), and
   ``Boolean`` attributes with ``true`` / ``false`` (``=`` and ``<>`` only);
+- two attributes compare when both are numbers, or both of the same type of date or time
+  (``self.start <= self.finish``);
 - the attribute must be declared on the context class itself (not inherited), single-valued and
   not derived, and the context class must have its own table.
 
 Anything else (``or``, ``not``, ``implies``, navigation through associations, collection operations
-such as ``size()``, enumeration literals, comparisons between two attributes, ...) is skipped
+such as ``size()``, enumeration literals, ...) is skipped
 without an error; it is still enforced by the application-level validators of the other
 generators. Constraint names are ``ck_<class>_<constraint name>``, lower-cased and kept to
 30 characters. Column quoting and literal rendering follow the dialect (for example

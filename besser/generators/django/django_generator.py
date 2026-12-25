@@ -14,7 +14,7 @@ from besser.BUML.metamodel.structural import (
     AssociationClass, Class, DomainModel, Enumeration, PrimitiveDataType, Property,
 )
 from besser.generators.association_classes import (
-    class_links, linked_rows, unused_name, with_association_class_links,
+    _member_names, class_links, linked_rows, unused_name, with_association_class_links,
 )
 from besser.generators.attribute_defaults import TEMPORAL_TYPES, has_default, temporal_default
 from besser.generators.default_literals import register_default_literals
@@ -63,6 +63,17 @@ def _field_renames(model: DomainModel) -> dict[str, str]:
             field, number = f"{first}_{number}", number + 1
         renames[name] = field
     return renames
+
+
+def _parent_links(cls: Class) -> list[tuple[str, Class]]:
+    """The name of each link to a parent that the model of ``cls`` writes itself, and that parent.
+
+    Django adds the link, and gives the parent the lower-case name of ``cls`` as an attribute (``person.student``). It
+    refuses the model when a member of the parent, or of a class that extends it, has that name.
+    """
+    return [(unused_name(f"{parent.name.lower()}_ptr", _member_names(parent)), parent)
+            for parent in sorted(cls.parents(), key=lambda parent: parent.name)
+            if cls.name.lower() in _member_names(parent)]
 
 
 def _label_attribute(cls: Class) -> str | None:
@@ -156,7 +167,8 @@ class DjangoGenerator(GeneratorInterface):
                                 linked_rows=linked_rows, unused_name=unused_name)
         self.env.globals.update(TEMPORAL_TYPES=TEMPORAL_TYPES, field_class=_field_class,
                                 temporal_literal=_temporal_literal, has_temporal_default=_has_temporal_default,
-                                signature_types=_signature_types, label_attribute=_label_attribute)
+                                signature_types=_signature_types, label_attribute=_label_attribute,
+                                parent_links=_parent_links)
         register_default_literals(self.env)
         # Register custom Jinja2 tests once for all methods
         self.env.tests['is_Button'] = self.is_button

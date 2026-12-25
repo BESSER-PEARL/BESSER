@@ -267,6 +267,14 @@ Each attribute becomes a model field:
   ``1 day, 2:00:00``. The default of an attribute with several values is left out, with a warning in the log: the
   field holds one value.
 
+Inheritance
+-----------
+
+Every class has a table of its own, and a subclass a one-to-one link to the record of its parent (Django's
+multi-table inheritance). A person that is a student is ``person.student``. When a member of the parent, or of another
+class that extends it, has the name ``student`` already, Django would refuse the model: the link is then written with
+``related_name='+'`` and there is no ``person.student``; use ``Student.objects.get(pk=person.pk)``.
+
 Association Classes
 -------------------
 

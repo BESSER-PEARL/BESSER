@@ -59,6 +59,10 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
     """
     Represents a {{ class_obj.name[0].lower() + class_obj.name[1:] }} in the system.
     """
+{% for name, parent in parent_links(class_obj) %}
+    {#- No reverse name: a member of the family has the one Django would use. #}
+    {{ name }} = models.OneToOneField({{ parent.name }}, on_delete=models.CASCADE, parent_link=True, related_name='+')
+{% endfor %}
 {% for attr in sort_by_timestamp(class_obj.attributes) %}
 {% trace attr, "attribute" %}
     {{ attr.name }} = {{ django_fields.get_field(attr, class_obj.name ~ '.' ~ attr.name, ext_key == [attr.name] or attr.name in own_unique) }}

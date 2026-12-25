@@ -453,6 +453,11 @@ one under ``data``, ``results``, ``items``, ``records`` or ``list``) is describe
 with ``DataBinding`` in :doc:`../buml_language/model_types/gui`. Tables, maps and
 forms always use the CRUD list.
 
+On a record page, a metric card or a chart series whose binding has a ``context_end`` is
+about the records of the open record only: the total of this order's lines, the tasks of this
+project by status. They are found as a table of the page finds them (``runtime/useRecords.ts``),
+then the binding's filter is applied; until the page knows its record, nothing is counted.
+
 MapBlock
 ^^^^^^^^
 

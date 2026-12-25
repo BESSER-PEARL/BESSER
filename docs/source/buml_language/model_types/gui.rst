@@ -184,7 +184,11 @@ page, the first other page is used.
 - ``DataBinding.context_end`` is the association end that leads from the ``record_class`` of
   the page to the class of the binding: only the records related to the open record are shown.
   When the binding shows an association class (``Enrollment``), it is the end that leads to the
-  other record of its links (``courses``, on the page of a student).
+  other record of its links (``courses``, on the page of a student). The binding of a
+  ``MetricCard`` and of a chart ``Series`` takes it too: the number of books of the open author,
+  or his books per genre. In the editor JSON it is the ``context-end`` attribute of the table,
+  card list, metric card or chart (a chart's applies to each of its series); without it, all
+  records are shown, as before.
 - ``RecordDetails.fields`` lists attributes and association ends in the order they are shown;
   an empty list means every attribute of the class but passwords, and each single related record.
 - ``DataList`` with a ``data_binding`` shows records: ``layout`` is ``"cards"`` (default) or

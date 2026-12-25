@@ -9,6 +9,7 @@ import { chartRows, ChartSeries, contentName, isUnnamed } from "./chartData";
 import { DataMessage, EMPTY_TEXT, FAILED_TEXT, LOADING_TEXT, UNBOUND_TEXT } from "./DataMessage";
 import { useDataVersion } from "./dataVersion";
 import { loadRows } from "./loadRows";
+import { useOpenRecordKey, useRecordGone } from "./useRecords";
 
 const CHARTS = {
   "bar-chart": BarChartComponent,
@@ -47,6 +48,8 @@ const boundSeries = ({ series, dataBinding, color }: ChartBlockProps): ChartSeri
     searchFields: dataBinding.search_fields,
     aggregation: dataBinding.aggregation,
     groupBy: dataBinding.group_by,
+    context: dataBinding.context,
+    rowKeyFields: dataBinding.row_key_fields,
   }];
 };
 
@@ -61,8 +64,14 @@ export const ChartBlock: React.FC<ChartBlockProps> = (props) => {
   // A page passes new objects on each render; only a real change loads the data again.
   const binding = JSON.stringify(boundSeries(props));
   const bound: ChartSeries[] = useMemo(() => JSON.parse(binding), [binding]);
+  // On a record page a series can be about the records of the open one
+  const context = bound.find((one) => one.context)?.context;
+  const recordKey = useOpenRecordKey(context?.key);
+  const waiting = Boolean(context) && recordKey === undefined;
+  const gone = useRecordGone(context);
 
   useEffect(() => {
+    if (waiting || gone) return;
     let current = true;
     setLoading(true);
     Promise.all(bound.map((one) =>
@@ -72,6 +81,9 @@ export const ChartBlock: React.FC<ChartBlockProps> = (props) => {
         filter: one.filter,
         searchFields: one.searchFields,
         fields: [one.labelField, one.dataField],
+        context: one.context,
+        recordKey,
+        keyFields: one.rowKeyFields,
       }).catch((error) => {
         console.error("[ChartBlock] Could not load", one.endpoint, error);
         return undefined;
@@ -86,7 +98,7 @@ export const ChartBlock: React.FC<ChartBlockProps> = (props) => {
     return () => {
       current = false;
     };
-  }, [bound, dataVersion, attempt]);
+  }, [bound, recordKey, waiting, gone, dataVersion, attempt]);
 
   const data = useMemo(
     () => chartRows(bound, records, { fillPeriods: chartType === "line-chart" }),
@@ -94,6 +106,7 @@ export const ChartBlock: React.FC<ChartBlockProps> = (props) => {
   );
   const retry = () => setAttempt((last) => last + 1);
 
+  if (gone) return null;
   if (!data.length) {
     const text = !bound.length ? UNBOUND_TEXT : loading ? LOADING_TEXT : failed ? FAILED_TEXT : EMPTY_TEXT;
     return (

@@ -1791,6 +1791,10 @@ class GuiSerializationMixin:
                 if aggregation:
                     series_data["aggregation"] = aggregation
 
+                if binding.context_end is not None:
+                    series_data["context"] = self._record_context(binding)
+                    series_data["rowKeyFields"] = self._row_key_fields(domain)
+
             serialized.append(self._clean_dict(series_data))
 
         return serialized if serialized else None

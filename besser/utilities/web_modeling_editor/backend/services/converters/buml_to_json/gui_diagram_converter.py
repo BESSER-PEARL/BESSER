@@ -708,6 +708,8 @@ def _series_entry(series: Any) -> Dict[str, Any]:
     if palette and palette != "default":
         entry["palette"] = palette.split(",")
     _apply_chart_data_binding_attributes(series, entry)
+    # "Which records" is a setting of the chart (_apply_chart_series_attributes)
+    entry.pop("context-end", None)
     return _clean_dict(entry)
 
 
@@ -767,6 +769,10 @@ def _apply_chart_series_attributes(chart: Any, attrs: Dict[str, Any]) -> None:
     entries = [_merge_series_entry(series, _series_entry(series), match)
                for series, match in zip(series_list, matches)]
     attrs["series"] = entries if isinstance(raw, list) else json.dumps(entries)
+    if getattr(chart, "data_binding", None) is None:
+        ends = [series.data_binding.context_end for series in series_list
+                if series.data_binding is not None and series.data_binding.context_end is not None]
+        _set_attribute(attrs, "context-end", ends[0].name if ends else None)
 
 
 # Older or default-screen spellings of what _apply_button_attributes writes: the reader takes the first it finds.

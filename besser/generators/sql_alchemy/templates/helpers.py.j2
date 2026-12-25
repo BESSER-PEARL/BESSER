@@ -38,7 +38,7 @@
     {%- set no_default = attribute.default_value is none or unreadable_default(attribute, class.name ~ '.' ~ attribute.name) %}
     {%- set is_audit_default = not is_pk and no_default and is_server_stamped(attribute) %}
     {%- set derived_unset = (attribute.is_derived or attribute.is_read_only) and not is_pk and not attribute.is_optional
-        and attribute.default_value is none and not is_audit_default %}
+        and no_default and not is_audit_default %}
     {%- set derived_zero = {'int': '0', 'float': '0', 'str': '""', 'string': '""',
                             'bool': 'False'}.get(attribute.type.name) %}
     {%- set nullable = (attribute.is_optional and not is_pk) or (derived_unset and not derived_zero) %}

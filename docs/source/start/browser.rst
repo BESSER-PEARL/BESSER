@@ -24,8 +24,8 @@ There are three ways in. All of them end in the same place, a class diagram you 
 #. Drag a **Class** from the palette to the canvas and double-click it. Name it ``Book``, rename its attribute to
    ``title``, and add ``+ pages: int`` in the line under it.
 #. Add a second class, ``Author``, with the attribute ``name``.
-#. Drag from the edge of ``Book`` to ``Author``. Double-click the line, set the end at ``Book`` to ``*`` and the end at
-   ``Author`` to ``1``: an author has many books, a book has one author.
+#. Click ``Author`` and drag from its edge to ``Book``. The line reads ``1`` at ``Author`` and ``0..*`` at ``Book``: a
+   book has one author, an author has any number of books. A double-click on the line lets you change that.
 
 .. figure:: ../images/editor/book-properties.png
    :width: 100%
@@ -53,8 +53,9 @@ Open **Quality Check > Syntactic check**. The editor says **Diagram is valid**, 
 Open **Generate > Web > Web Application**. The project has no screens yet, so the button reads **Create screens and
 generate**: the editor makes an overview page and a page for each class, which you can change later in the GUI diagram.
 
-The browser downloads ``web_app.zip``, and the new screens open in the GUI diagram. The file holds a React frontend, a FastAPI backend with a database, and a ``README.md``. This step uses no
-language model: the same model gives the same code, every time and for free.
+The browser downloads ``web_app.zip``, and the new screens open in the GUI diagram. The file holds a React frontend, a
+FastAPI backend with a database, and a ``README.md``. This step uses no language model: the same model gives the same
+code, every time and for free.
 
 4. Run it
 ---------
@@ -66,15 +67,19 @@ Unzip the file, open a terminal in its folder and run:
    python3 start.py
 
 On Windows, double-click ``start.py`` or run ``python start.py``. The first start installs what the app needs, which takes
-a few minutes and an internet connection. Then your browser opens the app on ``http://localhost:3000``: an overview,
-a page for the books and one for the authors, where you add, change, search and delete records. The API behind it is documented on
-``http://localhost:8000/docs``. Ctrl+C stops both.
+a few minutes and an internet connection. Then your browser opens the app on ``http://localhost:3000``: an overview, a
+page for the books and one for the authors, where you add, change, search and delete records. The API behind it is
+documented on ``http://localhost:8000/docs``. Ctrl+C stops both.
 
 5. Change it
 ------------
 
-The model is still the source. Add an attribute, generate again, and the table, the form, the API and the database column
-follow. :doc:`../generators/regenerating` explains how to keep the edits you made in the code.
+The model is still the source. Add an attribute to ``Book`` and generate again: the new code has it in the database and the
+API. The pages keep the fields they had until you say otherwise: open the **GUI** diagram, click the magic wand, tick the pages
+under **New fields in tables and forms** and choose **Add**. Then generate.
+
+You get a new folder with an empty database. To keep the records of the old one, see *The Database After a Model Change* in
+:doc:`../generators/backend`; to keep edits you made in the code, see :doc:`../generators/regenerating`.
 
 For what a model cannot say, such as a payment provider, or for another framework, ask the :doc:`Spec-Driven Agent
 <../guides/build-with-ai>`. It starts from the code of step 3 and lets a language model write the rest.

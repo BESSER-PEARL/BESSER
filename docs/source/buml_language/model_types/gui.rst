@@ -1,24 +1,56 @@
 GUI model
 =========
 
-This section presents the **GUI Metamodel**, which provides a framework for specifying,
-structuring, and organizing graphical user interface (GUI) components within the BESSER platform.
-The metamodel builds upon concepts inspired by the *Interaction Flow Modeling Language (IFML)*,
-ensuring interoperability with standard UI modeling tools and supporting integration with B-UML
-structural models. This new metamodel introduces a modular structure, new UI element types,
-layout and style definitions, and finer control of positioning and hierarchy.
+A GUI model describes the screens of an application and what each one shows: tables, forms, charts, texts and buttons. A
+component is bound to a class of the :doc:`structural model <structural>`, so that it shows real records.
 
-.. image:: ../../img/gui_mm.png
-  :width: 800
-  :alt: GUI metamodel
-  :align: center
+**In the web editor you do not have to start from nothing.** When a project has a class diagram and no screens, **Generate >
+Web > Web Application** offers **Create screens and generate**: a screen for each class, which you can then change.
 
-.. note::
+Smallest example
+----------------
 
-  The classes highlighted in green originate from the :doc:`structural metamodel <structural>`.
+One screen with a table of books, in Python:
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.gui import DataBinding, FieldColumn, GUIModel, Module, Screen, Table
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
+
+    title = Property(name="title", type=StringType)
+    pages = Property(name="pages", type=IntegerType)
+    book = Class(name="Book", attributes={title, pages})
+    library_model = DomainModel(name="Library", types={book})
+
+    # One screen with a table of the books: their two attributes, and buttons to add, change and delete
+    table = Table(name="book_table", title="Books", action_buttons=True,
+                  columns=[FieldColumn(label="Title", field=title), FieldColumn(label="Pages", field=pages)],
+                  data_binding=DataBinding(domain_concept=book))
+    screen = Screen(name="Books", description="Books", is_main_page=True, view_elements={table})
+    library_gui = GUIModel(name="LibraryApp", package="org.example.app", versionCode="1", versionName="1.0",
+                           description="Books", modules={Module(name="main", screens={screen})})
+
+:doc:`../../generators/full_web_app` turns the two models into a running application. ``besser init --kind gui`` writes a larger
+example, with two screens and a button between them (see :doc:`../../cli`).
+
+Supported Notations
+-------------------
+
+You can create and manipulate GUI models using:
+
+* :doc:`Coding in Python Using the B-UML python library <../model_building/buml_core>`
+* :doc:`Web Modeling Editor <../../web_editor>`
 
 Overview
 --------
+
+.. image:: ../../img/gui_mm.png
+  :width: 800
+  :alt: The classes of the GUI metamodel and how they are linked
+  :align: center
+
+The classes in green come from the :doc:`structural metamodel <structural>`. The concepts follow the *Interaction Flow Modeling
+Language (IFML)*.
 
 A **GUIModel** represents the complete user interface specification of an application.
 It is organized into **modules** and **screens**, each describing specific application areas and their visual composition.
@@ -26,6 +58,7 @@ Screens contain one or more **view containers**, which define the layout and str
 
 **1. Structural organization**
 The upper level of the metamodel defines the organization of the interface:
+
 - ``GUIModel`` contains multiple ``Modules``
 - Each ``Module`` defines several ``Screens``
 - Each ``Screen`` hosts one or more ``ViewContainers`` arranged with specific ``Layouts``
@@ -41,14 +74,6 @@ Enumerations such as ``Alignment``, ``UnitSize``, and ``PositionType`` offer sta
 **4. Interaction and behavior**
 Interactive elements—such as ``Button``, ``Form``, and ``Menu``, can be linked to application logic or data bindings.
 Attributes like ``ButtonType`` and ``ButtonActionType`` define common actions (e.g., *Submit*, *Cancel*, *Navigate*, *Edit*) in a platform-independent way.
-
-Supported Notations
--------------------
-
-You can create and manipulate GUI models using:
-
-* :doc:`Coding in Python Using the B-UML python library <../model_building/buml_core>`
-* :doc:`Web Modeling Editor <../../web_editor>`
 
 Component Types
 ---------------
@@ -159,6 +184,9 @@ A ``Screen`` with a ``record_class`` shows **one** record of that class. Its add
 to show, it is not a start page: when the editor's project marks a record page as the start
 page, the first other page is used.
 
+In this sample ``author`` and ``book`` are classes of the structural model, ``name``, ``title``, ``price`` and ``cover`` their
+attributes, and ``books`` an association end:
+
 .. code-block:: python
 
     from besser.BUML.metamodel.gui import DataBinding, DataList, RecordDetails, Screen
@@ -199,8 +227,7 @@ All of it is kept by an export to Python and an import into the editor.
 Alert
 -----
 
-``Alert`` is a new ``ViewComponent`` for inline status messages — useful when agents
-generate GUIs and need to surface feedback alongside a form. It carries ``content: str``,
+``Alert`` is a ``ViewComponent`` for a status message inside a page, for example beside a form. It carries ``content: str``,
 ``severity: AlertSeverity`` (``Info`` | ``Success`` | ``Warning`` | ``Error``),
 an optional ``title``, and a ``dismissible`` flag.
 
@@ -253,7 +280,7 @@ By default a chart or metric card reads the CRUD list of its class
 (``GET /<class>/``), so it downloads every record and aggregates in the browser.
 A ``DataBinding`` may instead name an ``endpoint`` to read from, for example an
 analytics route of the generated backend that returns the figures already
-aggregated:
+aggregated. Here ``sale`` is a class, ``region`` and ``amount`` two of its attributes:
 
 .. code-block:: python
 

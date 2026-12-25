@@ -1,23 +1,58 @@
 Structural model
 ================
 
-The structural metamodel enables the specification of a domain model using the typical concepts of a class diagram. 
-Elements such as *Classes*, *Properties*, *Associations*, and *Generalizations* can be instantiated to define the static 
-structure of a system or application. While this metamodel is rooted in the UML specification, certain modifications and 
-additions have been implemented to provide additional modeling capabilities. For instance, the *is_id* attribute 
-has been introduced in the *Property* class to specify whether a property serves as an identifier for the instances of that
-class, a common need in many code generation scenarios.
+A structural model is a class diagram: the classes of your domain, their attributes and methods, and how the classes are linked.
+Most :doc:`generators <../../generators>` start from it, so it is the first model of almost every project.
+
+Smallest example
+----------------
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.structural import (
+        BinaryAssociation, Class, DomainModel, IntegerType, Multiplicity, Property, StringType,
+    )
+
+    # Two classes with their attributes
+    book = Class(name="Book", attributes={Property(name="title", type=StringType),
+                                          Property(name="pages", type=IntegerType, min_value=1)})
+    author = Class(name="Author", attributes={Property(name="name", type=StringType)})
+
+    # A book has one author, an author any number of books
+    writes = BinaryAssociation(name="writes", ends={
+        Property(name="author", type=author, multiplicity=Multiplicity(1, 1)),
+        Property(name="books", type=book, multiplicity=Multiplicity(0, "*")),
+    })
+
+    library_model = DomainModel(name="Library", types={book, author}, associations={writes})
+    library_model.validate()   # raises an error that says what to correct
+
+From here, :doc:`../../generators/backend` gives you an API with a database, in one more line.
+
+Supported notations
+-------------------
+
+You can create the same model in other ways:
+
+* draw it, or describe it to the assistant, in the :doc:`web editor <../../start/browser>`;
+* :doc:`write it in Python <../model_building/buml_core>`, as above;
+* :doc:`import a PlantUML file <../model_building/plantuml_structural>`;
+* :doc:`import a draw.io file <../model_building/drawio_structural>`;
+* :doc:`import a picture <../model_building/image_to_buml>`, such as a photo of a diagram;
+* :doc:`import a knowledge graph <../model_building/kg_to_buml>`.
+
+The metamodel
+-------------
+
+The metamodel follows UML, with additions that code generation needs. One is ``is_id``, which marks the attribute that
+identifies an object.
 
 .. image:: ../../img/structural_mm.png
   :width: 800
-  :alt: B-UML metamodel
+  :alt: The main classes of the structural metamodel and how they are linked
   :align: center
 
-.. note::
-
-  This figure contains only the main classes, attributes, and methods of the B-UML language. For a detailed 
-  description please refer to the :doc:`API documentation <../../api>`.
-
+The figure has the main classes, attributes and methods. The :doc:`API documentation <../../api>` has all of them.
 
 Available Data Types
 -----------------------
@@ -46,6 +81,7 @@ automatically:
 .. code-block:: python
 
     from besser.BUML.metamodel.nn import NN
+    from besser.BUML.metamodel.structural import Method, MethodImplementationType, Parameter, StringType
 
     classifier = NN(name="ImageClassifier")
     predict = Method(name="predict", parameters=[Parameter(name="image", type=StringType)],
@@ -270,6 +306,8 @@ them) and without the ``"..."`` literals. The model it is called on is not modif
 
 .. code-block:: python
 
+    from besser.BUML.metamodel.structural import Class, DomainModel, Enumeration, EnumerationLiteral
+
     kind = Enumeration(name="Kind", literals={EnumerationLiteral(name="WILD"), EnumerationLiteral(name="...")})
     model = DomainModel(name="Zoo", types={Class(name="Animal"), Class(name="..."), Class(name="..."), kind})
 
@@ -288,7 +326,7 @@ Design checks
 ``DomainModel.validate()`` also reports design mistakes that pass construction but
 break, or degrade, the generated code. An **error** is a defect for every code
 generator; a **warning** is legal UML that breaks a specific family of generators,
-named in the message. The web editor's *Validate* shows both, and the Spec-Driven
+named in the message. The web editor shows both with **Quality Check > Syntactic check**, and the Spec-Driven
 Agent turns the fatal ones into blockers (see :ref:`spec-driven-model-contract`).
 Each message says what is wrong, why it breaks generation, and how to fix it.
 
@@ -375,13 +413,3 @@ Each message says what is wrong, why it breaks generation, and how to fix it.
    * - Duplicate associations
      - warning
      - Classes 'Book' and 'Author' are connected by 2 associations.
-
-
-Supported notations
--------------------
-
-To create a structural model, you can use any of these notations:
-
-* :doc:`Coding in Python Using the B-UML python library <../model_building/buml_core>`
-* :doc:`Using PlantUML to design you structural model <../model_building/plantuml_structural>`
-* :doc:`Providing an image (e.g., a photo of yor class diagram model) <../model_building/buml_core>`

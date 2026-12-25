@@ -71,8 +71,6 @@ _NODE_BUILTINS = {
     "timers", "tls", "tty", "url", "util", "v8", "vm", "worker_threads", "zlib",
 }
 
-_REACT_PACKAGES = {"react", "react-dom"}
-
 # Packages a bundler or framework provides without a package.json entry.
 _IMPLICIT_PACKAGES = {"react/jsx-runtime", "react/jsx-dev-runtime", "vite/client"}
 
@@ -296,8 +294,8 @@ def _has_path_aliases(project_dir: str) -> bool:
     return False
 
 
-def _registers_vite_react_plugin(config: str) -> bool:
-    """The React plugin is imported AND called inside ``plugins: [...]``.
+def _registers_vite_jsx_plugin(config: str) -> bool:
+    """A plugin that compiles JSX, React's or another framework's, is imported AND called inside ``plugins: [...]``.
 
     Declaring ``@vitejs/plugin-react`` in package.json, or naming it in a
     comment, leaves Vite on esbuild's classic transform.
@@ -306,7 +304,8 @@ def _registers_vite_react_plugin(config: str) -> bool:
     from besser.spec_driven_agent.validation.frontend_source import match_bracket
 
     bindings = re.findall(
-        r"""import\s+(\w+)\s+from\s+['"](?:@vitejs/plugin-react(?:-swc)?|@preact/preset-vite)['"]""",
+        r"""import\s+(?:\{\s*)?(\w+)[^'"]*?\s+from\s+['"](?:@vitejs/plugin-react(?:-swc)?|@preact/preset-vite"""
+        r"""|vite-plugin-solid|@builder\.io/qwik/optimizer|@vitejs/plugin-vue-jsx)['"]""",
         config)
     for match in re.finditer(r"\bplugins\s*:\s*\[", config):
         # Bracket-balanced: an earlier plugin's options may hold a "]".
@@ -321,7 +320,7 @@ def _automatic_jsx_runtime(project_dir: str, manifest: dict) -> bool:
     """True when JSX compiles without React in lexical scope."""
     declared = _declared_packages(manifest)
     if declared & {"react-scripts", "next", "@babel/preset-react", "@rsbuild/plugin-react",
-                   "expo", "@astrojs/react"}:
+                   "expo", "@astrojs/react", "@astrojs/preact", "@astrojs/solid-js", "@solidjs/start"}:
         return True
     for name in ("tsconfig.json", "jsconfig.json"):
         text = _read(os.path.join(project_dir, name))
@@ -334,9 +333,9 @@ def _automatic_jsx_runtime(project_dir: str, manifest: dict) -> bool:
                 continue
             text = _stripped_source(os.path.join(folder, name))
             if name.startswith("vite.config"):
-                if _registers_vite_react_plugin(text):
+                if _registers_vite_jsx_plugin(text):
                     return True
-            elif "plugin-react" in text or "preset-react" in text:
+            elif "plugin-react" in text or "preset-react" in text or "preset-solid" in text:
                 return True
             if re.search(r"jsx\s*:\s*['\"]automatic['\"]", text):
                 return True
@@ -394,7 +393,6 @@ def collect_frontend_resolution_issues(output_dir: str) -> list[str]:
         missing_paths: list[tuple[str, str]] = []
         missing_packages: dict[str, str] = {}
         jsx_without_react: list[str] = []
-        uses_react = bool(declared & _REACT_PACKAGES)
 
         for folder, names in _walk(project_dir):
             # A nested package.json owns its own subtree.
@@ -407,7 +405,6 @@ def collect_frontend_resolution_issues(output_dir: str) -> list[str]:
                 path = os.path.join(folder, name)
                 source, specs = _lexed_source(path)
                 rel_file = os.path.relpath(path, project_dir).replace("\\", "/")
-                uses_react = uses_react or any(_package_name(spec) in _REACT_PACKAGES for spec in specs)
 
                 for written in specs:
                     # Vite drops a query suffix (?react, ?raw, ?url, ...) before resolving.
@@ -442,7 +439,7 @@ def collect_frontend_resolution_issues(output_dir: str) -> list[str]:
                 f"frontend dependency: {prefix}{rel_file} imports the package '{package}', "
                 f"which is not declared in {prefix}package.json. Nothing installs it, so "
                 f"the import fails at load. Add it to dependencies or stop importing it.")
-        if jsx_without_react and uses_react:  # Solid, Qwik and others compile JSX to their own calls
+        if jsx_without_react:
             # One finding per project: the cause is the project's config.
             shown = sorted(set(jsx_without_react))
             listed = ", ".join(prefix + rel for rel in shown[:_JSX_FILES_LISTED])
@@ -455,7 +452,8 @@ def collect_frontend_resolution_issues(output_dir: str) -> list[str]:
                 f"or mentioning it in a comment does not enable it - and no \"jsx\": "
                 f"\"react-jsx\"). The classic transform emits React.createElement and every "
                 f"page dies with 'React is not defined'. Import the plugin and add react() "
-                f"to plugins, or add 'import React from \"react\"' to each file.")
+                f"to plugins, or add 'import React from \"react\"' to each file; an app of "
+                f"another framework registers that framework's JSX plugin instead.")
 
     return issues
 

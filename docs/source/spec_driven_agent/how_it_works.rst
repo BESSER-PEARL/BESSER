@@ -234,14 +234,17 @@ The three phases
    configured rather than read whole. It opens with what the generated code
    already does, read from the generated files, so that neither the planner
    nor the agent sets out to add or to check it: the model's invariants that
-   the generated request schemas enforce (one validator each in
-   ``pydantic_classes.py``), and that the generated forms, tables and method
+   the generated request schemas check on create, bulk create and update
+   (named only while the validator in ``pydantic_classes.py`` is the one the
+   model as it is now gives), and that the generated forms, tables and method
    buttons show the message of a request the backend refuses
    (``errorText.ts``), with a reminder that this message is all the user
    reads. A scaffold with neither says nothing. For a backend that loads
    ``extensions.py`` it then says, still before the list of files, where a
    rule on records belongs: in a listener there, which every route runs, not
-   in the routers (see :doc:`../generators/backend`). A planned task that
+   in the routers (see :doc:`../generators/backend`). It leaves that out for an
+   app whose routers still write a link only with a bulk statement, which runs
+   no listener (made with BESSER 9.0.3 or older). A planned task that
    names one of those invariants is kept and annotated as already enforced,
    like a task for an enumeration, an attribute or a relationship the model
    already has. The relationship

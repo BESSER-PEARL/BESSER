@@ -52,6 +52,7 @@ from besser.spec_driven_agent.agent.compaction import fitted_output
 from besser.spec_driven_agent.agent.model_inspection import model_recap
 from besser.spec_driven_agent.planning.action_inventory import ActionEndpoint, format_action_inventory
 from besser.spec_driven_agent.model_serializer import ordered_literals, serialize_domain_model
+from besser.spec_driven_agent.planning.model_rules import VALIDATED_WHERE
 from besser.spec_driven_agent.planning.target import OTHER, Target
 from besser.llm import clean_json_response, extract_json, parse_json_safely
 
@@ -821,7 +822,7 @@ def _note_enforced_invariants(tasks: list, enforced: dict, domain_model) -> list
         files = ", ".join(sorted({names[name] for name in hits}))
         noted.append(
             f"{task.rstrip()} (NOTE: {_ENFORCED_INVARIANT_NOTE}{'s' if len(hits) > 1 else ''} {listed} "
-            f"with a validator in {files}, on every route that reads them; add nothing for it there, "
+            f"with a validator in {files}, {VALIDATED_WHERE}; add nothing for it there, "
             "and drop this task as already done if nothing else remains.)"
         )
         logger.info("Gap sanitizer annotated a task for an invariant the schemas enforce (%s): %r",

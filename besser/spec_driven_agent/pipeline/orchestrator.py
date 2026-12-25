@@ -132,6 +132,7 @@ from besser.spec_driven_agent.agent.prompt_builder import (
     build_inventory,
     build_endpoint_manifest,
     enforced_invariants,
+    links_skip_listeners,
     mutation_coverage_applies,
     prompt_sections,
     tool_chars,
@@ -2379,7 +2380,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     modify_mode=self._modify_mode,
                     workspace_files=self._workspace_file_list(),
                     action_endpoints=self._expected_action_endpoints(),
-                    enforced_invariants=enforced_invariants(self.output_dir, self._workspace_file_list()),
+                    enforced_invariants=enforced_invariants(
+                        self.output_dir, self._workspace_file_list(), self.domain_model),
                     target=self.target,
                     can_call=self._verification_call_allowed,
                     routed_stack=self._unsupported_stack,
@@ -5268,8 +5270,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                                  | {constraint.name for constraint, _ in
                                     SQLAlchemyGenerator(self.domain_model).get_unique_invariants()})
         modules = router_modules(self.domain_model)
-        # Where database.py has the session events, extensions.py is run by every route (RULES_PLACE).
-        in_one_place = self._generator_used in self._COMMIT_CHECKING_GENERATORS
+        # Where database.py has the session events, extensions.py is run by every route (RULES_PLACE),
+        # except in an app of an older version, whose routers write a link without running it.
+        in_one_place = commits and not links_skip_listeners(self.output_dir, find_backend(self.output_dir) or ".")
         tasks: list[str] = []
         for constraint in list(getattr(self.domain_model, "constraints", None) or []):
             context = getattr(constraint, "context", None)

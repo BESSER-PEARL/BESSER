@@ -15,6 +15,8 @@ import datetime as _datetime
 import operator
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
+{% endif %}
+{% if invariants or link_limits %}
 import sql_alchemy as _models
 {% endif %}
 
@@ -470,4 +472,54 @@ def _check_invariants(session):
             if not holds:
                 key = ", ".join(str(part) for part in sa_inspect(record).identity or ())
                 raise HTTPException(status_code=422, detail=f"{type(record).__name__} {key} breaks the rule {name}: {ocl}")
+{% endif %}
+{% if link_limits %}
+
+
+############################################
+#
+#   The most records a link may lead to
+#
+############################################
+
+# (the column of a link that holds the record, its class, the end, how many records it leads to at most)
+LINK_LIMITS = [
+{% for limit in link_limits %}
+    (_models.{{ limit.key }}, "{{ limit.class_name }}", "{{ limit.end }}", {{ limit.most }}),
+{% endfor %}
+]
+
+
+@event.listens_for(SessionLocal, "after_flush")
+def _remember_new_links(session, flush_context):
+    """Note each record that a written foreign key now points to."""
+    linked = session.info.setdefault("linked", set())
+    for record in [*session.new, *session.dirty]:
+        for number, (key, *_) in enumerate(LINK_LIMITS):
+            if isinstance(record, getattr(key, "class_", ())):  # a table of links has no class
+                linked.update((number, owner) for owner in sa_inspect(record).attrs[key.key].history.added or ())
+
+
+@event.listens_for(SessionLocal, "do_orm_execute")
+def _remember_new_link_rows(state):
+    """The same for a link written with an SQL statement (many-to-many)."""
+    if not state.is_insert:
+        return
+    linked = state.session.info.setdefault("linked", set())
+    values = state.statement.compile().params
+    rows = state.parameters if isinstance(state.parameters, (list, tuple)) else [state.parameters or {}]
+    for number, (key, *_) in enumerate(LINK_LIMITS):
+        if getattr(key, "table", None) is state.statement.table:
+            linked.update((number, {**values, **row}.get(key.key)) for row in rows)
+
+
+@event.listens_for(SessionLocal, "before_commit")
+def _check_link_limits(session):
+    """Refuse (HTTP 422) a commit that adds a link to a record which then has too many. One that had too many
+    before can still be changed."""
+    session.flush()
+    for number, owner in session.info.pop("linked", ()):
+        key, class_name, end, most = LINK_LIMITS[number]
+        if owner is not None and session.query(key).filter(key == owner).count() > most:
+            raise HTTPException(status_code=422, detail=f"{class_name} {owner} can have {most} {end} at most")
 {% endif %}

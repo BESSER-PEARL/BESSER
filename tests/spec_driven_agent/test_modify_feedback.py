@@ -222,7 +222,7 @@ class TestScaffoldCopyInThePrompt:
                     seen["system"] = system
                     seen["messages"] = [dict(m) for m in messages]
                     return {"stop_reason": "end_turn", "content": [Block("text", text="done")]}
-                target = "backend/database.py" if turns["n"] == 1 else "backend/main_api.py"
+                target = "backend/pydantic_classes.py" if turns["n"] == 1 else "backend/main_api.py"
                 return {"stop_reason": "tool_use", "content": [Block(
                     "tool_use", name="modify_file", id=f"c{turns['n']}",
                     input={"path": target, "old_text": "nope nope\n", "new_text": "x\n"},
@@ -250,12 +250,12 @@ class TestScaffoldCopyInThePrompt:
         monkeypatch.delenv("BESSER_LLM_INLINE_SCAFFOLD", raising=False)
         system, results = self._run(tmp_path)
         assert "Scaffold file contents" not in system
-        assert "have not read" in results[0]          # database.py: not pasted, not read
+        assert "have not read" in results[0]          # pydantic_classes.py: not pasted, not read
         assert "have not read" in results[1]
 
     def test_opted_in_inlined_files_count_as_read(self, tmp_path, monkeypatch):
         monkeypatch.setenv("BESSER_LLM_INLINE_SCAFFOLD", "1")
         system, results = self._run(tmp_path)
         assert "Scaffold file contents" in system
-        assert "have not read" not in results[0]      # database.py (47 lines) was inlined
+        assert "have not read" not in results[0]      # pydantic_classes.py (41 lines) was inlined
         assert "have not read" in results[1]          # main_api.py (200+ lines) was not

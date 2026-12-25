@@ -521,7 +521,8 @@ def _process_classes(
                         except ConversionError as error:
                             reason = f"The return type of method '{class_name}.{name}' is left out: {error}"
                             logger.warning(reason)
-                            all_warnings.append(ValidationIssue(reason, method.get("id"), node.get("id")))
+                            if ")" not in normalized_return:  # no one wrote the fragment, and the editor does not show it
+                                all_warnings.append(ValidationIssue(reason, method.get("id"), node.get("id")))
 
                 method_code = method.get("code", "")
                 method_name_is_malformed = (

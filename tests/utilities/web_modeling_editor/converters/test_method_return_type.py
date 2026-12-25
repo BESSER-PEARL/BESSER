@@ -108,7 +108,7 @@ def test_an_unresolvable_return_type_is_ignored_with_a_warning(field, stale, cap
         method = _only_method(_diagram({"name": "renew", field: stale}))
 
     assert method.type is None
-    assert any("Ignoring unresolvable return type" in r.getMessage() for r in caplog.records)
+    assert any("The return type of method 'Loan.renew' is left out" in r.getMessage() for r in caplog.records)
 
 
 def test_an_unresolvable_return_type_keeps_the_signature_type():

@@ -104,7 +104,7 @@ application twice: once writing all the code, once using BESSER's :doc:`command 
      - 0.56 USD
      - 47%
 
-Read the figures with their conditions. They are from November 2026, with one model (Claude Sonnet 5.5), one stack
+The percentages are calculated before rounding the costs. Read them with their conditions. They are from November 2026, with one model (Claude Sonnet 5.5), one stack
 (FastAPI and React) and two or three runs for each cell. The BESSER team ran them, and the first application was also used
 to improve the command line. The costs of the clinic are calculated from the tokens used, not billed. The saving is in the
 model part: requests for code that no generator writes cost about the same both ways. The Spec-Driven Agent was not part

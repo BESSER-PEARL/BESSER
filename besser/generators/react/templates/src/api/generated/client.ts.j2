@@ -70,6 +70,16 @@ export class ApiError extends Error {
 
 const apiDescribe = (value: unknown): string => (typeof value === "string" ? value : JSON.stringify(value));
 
+/** What the server says of a broken rule of the model, in words: the description of the rule, else its name. */
+const apiRefusal = (text: string): string => {
+  const said = text.replace(/^Value error, /, "");
+  const rule = /^Constraint(?: '([^']+)')? violated: /.exec(said) ?? / breaks the rule ([^:]+): context /i.exec(said);
+  if (!rule) return said.replace(/^.* breaks the rule [^:]+: /, "");
+  // The editor calls a rule without a name <Class>_inv_<n>_<m>
+  if (!rule[1] || /_inv_\d+_\d+$/.test(rule[1])) return "This is not allowed";
+  return `This is not allowed: ${rule[1].replace(/_+/g, " ").replace(/([a-z\d])([A-Z])/g, "$1 $2").toLowerCase()}`;
+};
+
 /** Every error body the backend sends: {error, message, detail}, FastAPI's 422 {detail: [...]}, plain text. */
 const apiErrorFromResponse = (status: number, body: unknown): ApiError => {
   const data = (body && typeof body === "object" ? body : {}) as Record<string, any>;
@@ -78,13 +88,14 @@ const apiErrorFromResponse = (status: number, body: unknown): ApiError => {
     const fields: Record<string, string> = {};
     const parts = detail.map((item: any) => {
       const field = Array.isArray(item?.loc) && item.loc.length ? String(item.loc[item.loc.length - 1]) : "field";
-      fields[field] = String(item?.msg ?? "invalid");
-      return `${field}: ${fields[field]}`;
+      fields[field] = apiRefusal(String(item?.msg ?? "invalid"));
+      // A rule over several fields is about the whole body: no name goes before it
+      return item?.loc?.length === 1 && field === "body" ? fields[field] : `${field}: ${fields[field]}`;
     });
     return new ApiError(status, parts.join("; "), fields, body);
   }
   if (detail !== undefined && detail !== null && detail !== "") {
-    const message = typeof detail === "object" && typeof detail.message === "string" ? detail.message : apiDescribe(detail);
+    const message = typeof detail === "object" && typeof detail.message === "string" ? detail.message : apiRefusal(apiDescribe(detail));
     return new ApiError(status, message, {}, body);
   }
   if (typeof data.message === "string" && data.message) return new ApiError(status, data.message, {}, body);

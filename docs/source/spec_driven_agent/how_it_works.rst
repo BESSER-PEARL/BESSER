@@ -228,7 +228,13 @@ The three phases
    the generated request schemas enforce (one validator each in
    ``pydantic_classes.py``), and that the generated forms, tables and method
    buttons show the message of a request the backend refuses
-   (``errorText.ts``). A scaffold with neither says nothing.
+   (``errorText.ts``), with a reminder that this message is all the user
+   reads. A scaffold with neither says nothing. A planned task that names one
+   of those invariants is kept and annotated as already enforced, like a
+   task for an enumeration, an attribute or a relationship the model already
+   has. In the GUI section a container that several screens repeat (the
+   navigation of every page) is written in full in the first screen; a later
+   screen keeps its type and name and says ``same_as``.
    The relationship
    mutation coverage block is left out only when the requirements ledger is
    known to be empty and the model has no constraint. The shell is

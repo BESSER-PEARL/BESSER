@@ -582,7 +582,9 @@ def build_system_prompt(
         )
         stylesheet_bullet = (
             "    - One shared stylesheet applied across the whole app (cards or clean tables,\n"
-            "      the look Rule 13 aims for), not unstyled browser-default HTML."
+            "      the look Rule 13 aims for), not unstyled browser-default HTML. It fits a\n"
+            "      phone too: rows of links, buttons and fields wrap, a wide table scrolls\n"
+            "      in a box of its own."
         )
     if not has_screens:
         styling_rule = ""

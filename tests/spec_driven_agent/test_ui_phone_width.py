@@ -5,7 +5,6 @@ two menu entries and the Edit and Delete buttons lay outside it, and the run sai
 a warning, and only about controls: a wide table in a box of its own that scrolls is how it should be.
 """
 
-import os
 import shutil
 import socket
 
@@ -14,6 +13,7 @@ import pytest
 from besser.spec_driven_agent.validation import ui_probe
 from besser.spec_driven_agent.validation.issues import _classify_issue
 from besser.spec_driven_agent.validation.user_wording import user_sentence
+from tests.spec_driven_agent.test_prompt_fits_any_target import API, WEB, _create, _system
 
 needs_browser = pytest.mark.skipif(ui_probe.find_browser() is None or shutil.which("node") is None,
                                    reason="needs Node.js and a Chromium-family browser")
@@ -92,3 +92,12 @@ def test_a_menu_on_every_page_is_said_once():
     assert ui_probe._phone_findings("[frontend]", routes, "frontend", [{"route": "/", "phone": None}]) == []
     assert user_sentence(finding) == (
         "On a phone, some controls are outside the screen: 'Members', 'Loans' on every page (3); 'Edit' on /books.")
+
+
+@pytest.mark.parametrize("answer, told", [
+    ({**WEB, "generator": "generate_fastapi_backend"}, True), ({**WEB, "unsupported_stack": "Vue"}, True),
+    ({**API, "unsupported_stack": "Go"}, False),
+    ({"target_kind": "other", "target_description": "Android app", "has_user_interface": True,
+      "unsupported_stack": "Kotlin"}, False)])
+def test_only_a_run_that_writes_web_screens_is_told_about_phones(tmp_path, answer, told):
+    assert ("It fits a\n      phone too" in _system(_create(tmp_path, answer))) is told

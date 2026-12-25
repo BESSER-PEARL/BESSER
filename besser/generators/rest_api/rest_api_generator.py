@@ -97,9 +97,12 @@ class RESTAPIGenerator(GeneratorInterface):
         self.nested_creations = nested_creations
         self.port = port
 
-    def generate_requirements(self):
+    def generate_requirements(self, extra: tuple = ()):
         """
         Generates requirements.txt file with necessary dependencies
+
+        Args:
+            extra (tuple, optional): Requirements added after the usual ones.
         """
         requirements = [
             "fastapi>=0.110.0",
@@ -107,7 +110,8 @@ class RESTAPIGenerator(GeneratorInterface):
             "pydantic>=2.0.0",
             "typing-extensions>=4.6.0",
             "sqlalchemy>=2.0.0",
-            "python-multipart>=0.0.6"
+            "python-multipart>=0.0.6",
+            *extra,
         ]
 
         file_path = self.build_generation_path(file_name="requirements.txt")

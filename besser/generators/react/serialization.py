@@ -240,6 +240,7 @@ class GuiSerializationMixin:
             "besser_version": get_besser_version(),
             "font_stylesheets": font_stylesheets,
             "currency": self.gui_model.currency,
+            "accounts": self.accounts,
         }
 
     def _serialize_gui_model(self) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:

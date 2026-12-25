@@ -135,6 +135,10 @@ FastAPI backend (CRUD + ORM + schemas) (``backend``)
      - Also write tests that create, read, update and delete a record of each class (pytest, in tests/).
      - on, off
      - off
+   * - ``accounts``
+     - Every route needs a signed-in account (the first one made is the administrator, who adds the others), and a web app shows sign-in, the account menu and the accounts.
+     - on, off
+     - off
    * - ``docker_image``
      - Also write a Dockerfile that builds an image of the API.
      - on, off
@@ -161,6 +165,10 @@ full-stack web app (FastAPI + React + Docker) (``web_app``)
      - off
    * - ``tests``
      - Also write tests that create, read, update and delete a record of each class (pytest, in tests/).
+     - on, off
+     - off
+   * - ``accounts``
+     - Every route needs a signed-in account (the first one made is the administrator, who adds the others), and a web app shows sign-in, the account menu and the accounts.
      - on, off
      - off
 

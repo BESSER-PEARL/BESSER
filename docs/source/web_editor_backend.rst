@@ -856,6 +856,10 @@ generation (the project's ``settings.config`` in ``/generate-output-from-project
 :doc:`generators/backend`), in every personalization version of a web app. Off by default; a value
 that is not a boolean is a 400.
 
+**Accounts in the generated app.** The same ``config`` accepts ``accounts``: ``true`` generates the app for
+signed-in people only (see :ref:`backend-accounts`). Off by default, so a request without the key gets the app as
+before; a value that is not a boolean is a 400. The web editor does not offer the option yet.
+
 **Read-aloud audio in the web app export.** ``POST /generate-output`` for the
 ``web_app`` generator synthesizes the audio of every text marked
 ``data-besser-read-aloud`` while it generates, into the app's ``public/audio``

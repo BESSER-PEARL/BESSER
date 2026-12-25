@@ -208,6 +208,16 @@ _DBMS = {
     "choices": ("sqlite", "postgresql", "mysql", "mssql", "mariadb", "oracle"),
     "choice_labels": ("SQLite", "PostgreSQL", "MySQL", "MS SQL Server", "MariaDB", "Oracle"),
 }
+_ACCOUNTS = GeneratorOption(
+    # Off by default: the generated app then answers anyone who reaches it, as before.
+    name="accounts",
+    label="People sign in",
+    description=(
+        "Every route needs a signed-in account (the first one made is the administrator, who adds the others), "
+        "and a web app shows sign-in, the account menu and the accounts"
+    ),
+    default=False,
+)
 
 
 def _http_methods(description: str, *choices: str, also_accepted: tuple[str, ...] = ()) -> GeneratorOption:
@@ -387,6 +397,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
             _UNIFORM_RESPONSES,
             _LIST_SEARCH,
             _API_TESTS,
+            _ACCOUNTS,
             GeneratorOption(
                 name="docker_image", label="Docker files", default=False,
                 description="Also write a Dockerfile that builds an image of the API",
@@ -414,7 +425,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
         id="web_app",
         class_path="besser.generators.web_app:WebAppGenerator",
         models=("domain", "gui"),
-        declared=(_UNIFORM_RESPONSES, _LIST_SEARCH, _API_TESTS),
+        declared=(_UNIFORM_RESPONSES, _LIST_SEARCH, _API_TESTS, _ACCOUNTS),
         category="web_framework",
         output_type="zip",
         file_extension=".zip",

@@ -16,6 +16,9 @@ from besser.generators.pydantic_classes import PydanticGenerator
 logger = logging.getLogger(__name__)
 
 HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
+#: What database_update.py of a generated backend needs installed: every file of an app that names Alembic takes it from
+#: here. A range, as the images differ in their Python: Alembic 1.17 and newer need 3.10, 1.13 runs on 3.9.
+ALEMBIC_REQUIREMENT = "alembic>=1.13.1,<2"
 #: The routers of the full backend have no PATCH route.
 BACKEND_HTTP_METHODS = ("GET", "POST", "PUT", "DELETE")
 
@@ -113,7 +116,7 @@ class RESTAPIGenerator(GeneratorInterface):
             "python-multipart>=0.0.6",
         ]
         if self.backend:
-            requirements.append("alembic>=1.13.0")  # database_update.py
+            requirements.append(ALEMBIC_REQUIREMENT)
         requirements.extend(extra)
 
         file_path = self.build_generation_path(file_name="requirements.txt")

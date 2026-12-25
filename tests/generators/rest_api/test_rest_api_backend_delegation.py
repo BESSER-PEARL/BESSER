@@ -9,8 +9,12 @@ must land in the generated ``uvicorn.run`` call.
 """
 
 import os
+import re
+from pathlib import Path
 
+import besser.generators
 from besser.generators.rest_api import RESTAPIGenerator
+from besser.generators.rest_api.rest_api_generator import ALEMBIC_REQUIREMENT
 from besser.generators.backend import BackendGenerator
 
 
@@ -82,3 +86,22 @@ def test_optional_link_attribute_is_optional_in_the_payload(tmp_path):
     assert "class ReservationLinkCreate(BaseModel):" in code
     assert "    surcharge: Optional[float] = None" in code
     assert "    price: float\n" in code
+
+
+def test_one_place_says_which_alembic_a_generated_app_needs(library_book_author_model, tmp_path):
+    """Four files named four versions, one of them without an upper bound."""
+    BackendGenerator(library_book_author_model, output_dir=str(tmp_path / "plain")).generate()
+    BackendGenerator(library_book_author_model, output_dir=str(tmp_path / "image"), docker_image=True).generate()
+    for folder in ("plain", "image"):
+        assert ALEMBIC_REQUIREMENT in (tmp_path / folder / "requirements.txt").read_text(encoding="utf-8").splitlines()
+
+    package = Path(besser.generators.__file__).parents[1]
+    named = {f"{path.relative_to(package).as_posix()}: {version}"
+             for folder in ("generators", "spec_driven_agent") for path in (package / folder).rglob("*")
+             if path.suffix in (".py", ".j2") for version in
+             re.findall(r"alembic\s*[=<>~!]=?\s*[\d.]+[^\s\"']*", path.read_text(encoding="utf-8"), re.IGNORECASE)}
+    assert named == {f"generators/rest_api/rest_api_generator.py: {ALEMBIC_REQUIREMENT}"}
+    # What BESSER itself installs: `besser migrate`, the tests and the editor's server.
+    own = [re.findall(r"^\s*(alembic\S*)", (package.parent / name).read_text(encoding="utf-8"), re.MULTILINE) for name in
+           ("setup.cfg", "besser/utilities/web_modeling_editor/backend/requirements.txt")]
+    assert len(own[0]) == 2 and own[1] and len({*own[0], *own[1]}) == 1

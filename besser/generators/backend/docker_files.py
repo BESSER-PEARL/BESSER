@@ -10,8 +10,9 @@ def generate_docker_files(path: str = "output_backend", include_nn: bool = False
     pass
 
 def generate_dockerfile(path: str, include_nn: bool = False, accounts: bool = False):
-    # Late import: nn_methods pulls in the metamodel, keep this module light.
+    # Late imports: both pull in the metamodel, keep this module light.
     from besser.generators.backend.nn_methods import NN_PACKAGE, TORCH_REQUIREMENT
+    from besser.generators.rest_api.rest_api_generator import ALEMBIC_REQUIREMENT
     nn_copy = f"COPY nn_runtime.py ./\nCOPY {NN_PACKAGE}/ ./{NN_PACKAGE}/\n" if include_nn else ""
     nn_requirement = f"{TORCH_REQUIREMENT}\n" if include_nn else ""
     accounts_copy = "COPY accounts.py ./\n" if accounts else ""
@@ -57,7 +58,7 @@ CMD ["uvicorn", "main_api:app", "--host", "0.0.0.0", "--port", "8000"]
 uvicorn==0.41.0
 pydantic==2.12.5
 sqlalchemy==2.0.48
-alembic==1.18.4
+''' + ALEMBIC_REQUIREMENT + '''
 httpx==0.28.1
 requests==2.32.3
 ''' + accounts_requirements + nn_requirement

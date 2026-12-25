@@ -967,15 +967,19 @@ def _input_keys(input_field) -> List[str]:
 
 
 def _attribute_for(input_field, domain_class):
-    """The attribute an input names: by its exact name, else by the name as it is compared."""
-    attributes = sort_by_timestamp(list(domain_class.all_attributes()))
+    """The attribute an input names, by the first of its names that is one (the "Field" setting, the html
+    name, the input's own): the attribute of exactly that name, else the one of that name as it is compared."""
     attrs = input_field.custom_attributes or {}
-    names = {attrs.get("data-field-name"), attrs.get("name"), input_field.name}
-    by_name: Dict[str, Any] = {}
-    for attribute in attributes:
-        by_name.setdefault(_normalized(attribute.name), attribute)
-    return next((attribute for attribute in attributes if attribute.name in names), None) or next(
-        (by_name[key] for key in _input_keys(input_field) if key in by_name), None)
+    exact: Dict[str, Any] = {}
+    compared: Dict[str, Any] = {}
+    for attribute in sort_by_timestamp(list(domain_class.all_attributes())):
+        exact.setdefault(attribute.name, attribute)
+        compared.setdefault(_normalized(attribute.name), attribute)
+    for name in filter(None, (attrs.get("data-field-name"), attrs.get("name"), input_field.name)):
+        attribute = exact.get(name) or compared.get(_normalized(name))
+        if attribute is not None:
+            return attribute
+    return None
 
 
 def _follow_renames(inputs, class_model) -> None:

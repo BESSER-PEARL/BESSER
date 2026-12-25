@@ -30,6 +30,7 @@ from besser.generators.agents.baf_generator import BAFGenerator, GenerationMode
 MISSING = "The OpenAI API key is missing: set api_key under openai in config.yaml and restart the agent."
 REFUSED = "OpenAI refused the API key: correct api_key under openai in config.yaml and restart the agent."
 REFUSED_ELSEWHERE = "OpenAI refused the API key: correct {} and restart the agent."
+OFFLINE = "There is no connection to OpenAI: check the internet connection and ask again."
 MISSING_ANTHROPIC = MISSING.replace("OpenAI", "Anthropic").replace("openai", "anthropic")
 BAD_LOGIN = ("The Anthropic login does not work: correct ANTHROPIC_AUTH_TOKEN or the login profile and restart the "
              "agent.")
@@ -88,10 +89,10 @@ class ProviderError(Exception):
 
 
 @pytest.fixture
-def helper(tmp_path):
+def helper(tmp_path, request):
     """Run the key functions of a generated agent whose config.yaml holds ``key``, around an LLM that ``does``. The
-    agent has a state with the name of each builtin."""
-    code = _generate(_agent("openai"), tmp_path)
+    agent has a state with the name of each builtin. ``_agent("openai")``, or what the parameter of the fixture makes."""
+    code = _generate(getattr(request, "param", lambda: _agent("openai"))(), tmp_path)
     parts = [node for node in ast.parse(code).body
              if getattr(node, "name", "") in KEY_FUNCTIONS or "_place" in ast.unparse(node)]
     assert len(parts) == 4
@@ -116,6 +117,14 @@ def helper(tmp_path):
 
             def intent_classification(self, message):
                 return does(message)
+
+            def run_retrieval(self, question):
+                return does(question)
+
+            def run(self, question, llm):
+                """As a RAG of BAF: the documents first, then its LLM."""
+                self.run_retrieval(question)
+                return llm(question)
 
         model = Model()
         module["_tell_key_problems"](model, "OpenAI", "openai", "api_key")
@@ -455,11 +464,104 @@ def test_a_rag_names_the_key_only_when_it_embeds_with_openai(tmp_path):
     assert "_KeyProblem" not in _generate(_reader("ollama"), tmp_path / "b")
 
 
+class APIConnectionError(Exception):
+    """As the clients of OpenAI and Anthropic name it."""
+
+
+class TransportError(Exception):
+    """As httpx names it, which the client of Replicate uses."""
+
+
+READER = pytest.mark.parametrize("helper", [lambda: _reader("openai")], indirect=True, ids=["reader"])
+
+
+@READER
+@pytest.mark.parametrize("error", [
+    ConnectionError("no internet"), type("ConnectError", (TransportError,), {})("no internet"),
+    type("APITimeoutError", (APIConnectionError,), {})("Request timed out."),
+])
+def test_an_agent_with_documents_says_that_it_is_offline(helper, caplog, error):
+    """A question to it had no answer at all. Its LLM is asked first, when the state reads intents. The log says why: a
+    proxy or a certificate can be the reason, too."""
+    run = helper(KEY, _raises(error))
+    for ask in (run.model.intent_classification, run.model.predict):
+        with pytest.raises(run.problem, match="no connection"):
+            ask("Hello")
+    assert run.said == [OFFLINE]
+    assert caplog.messages == [f"No connection to OpenAI: {error!r}"] * 2
+
+
+@READER
+@pytest.mark.parametrize("error", [
+    ConnectionError("not started"), APIConnectionError("not started"), ProviderError(401, "Unauthorized")])
+def test_the_llm_of_a_rag_is_not_told_as_openai(helper, error):
+    """It can run on another server, like Ollama. Only the documents are searched with OpenAI."""
+    run = helper(KEY, lambda question: [])
+    with pytest.raises(type(error), match=str(error)):
+        run.model.run("When?", _raises(error))
+    assert run.said == []
+    run = helper(KEY, _raises(error))
+    with pytest.raises(run.problem):
+        run.model.run("When?", lambda question: "At nine")
+    assert run.said == [REFUSED if isinstance(error, ProviderError) else OFFLINE]
+
+
+@READER
+@pytest.mark.parametrize("key, parameters, error, said", [
+    ("YOUR-API-KEY", {}, ConnectionError("no internet"), [MISSING]),
+    (KEY, {}, ConnectionError("The `authorization` header contains a line break"), [REFUSED]),
+    (KEY, {}, ProviderError(429, "Rate limit reached"), []),
+    (KEY, {}, FileNotFoundError("hours.pdf"), []),
+    (KEY, {"base_url": "http://localhost:1234/v1"}, ConnectionError("not started"), []),  # this is not the internet
+])
+def test_an_agent_with_documents_tells_any_other_error_as_before(helper, key, parameters, error, said):
+    run = helper(key, _raises(error), parameters)
+    with pytest.raises(run.problem if said else type(error)):
+        run.model.predict("Hello")
+    assert run.said == said
+
+
+def test_documents_that_were_not_indexed_are_at_the_next_question(tmp_path):
+    """Without them the answer would look as if they say nothing. Two people can ask at once."""
+    code = _generate(_reader("openai"), tmp_path)
+    assert "        _index_at_question(handbook, './handbook')\n" in code.split("except _KeyProblem as _problem:")[1]
+    part = [node for node in ast.parse(code).body if getattr(node, "name", "") == "_index_at_question"]
+    module = {}
+    exec(compile(ast.Module(part, []), "generated", "exec"), module)
+    online, indexed = threading.Event(), []
+
+    def load_pdfs(folder):
+        if not online.is_set():
+            raise ConnectionError("no internet")
+        time.sleep(0.05)
+        indexed.append(folder)
+
+    rag = SimpleNamespace(load_pdfs=load_pdfs, run=lambda question, session=None: (question, session, [*indexed]))
+    module["_index_at_question"](rag, "./handbook")
+    with pytest.raises(ConnectionError):
+        rag.run("When?")
+    online.set()
+    answers = []
+    people = [threading.Thread(target=lambda: answers.append(rag.run("When?", session="1"))) for _ in range(3)]
+    for person in people:
+        person.start()
+    for person in people:
+        person.join(10)
+    assert answers == [("When?", "1", ["./handbook"])] * 3
+
+
+def test_only_an_agent_whose_documents_need_openai_tells_it(tmp_path):
+    for name, agent in (("llm", _agent("openai")), ("local", _reader("ollama"))):
+        code = _generate(agent, tmp_path / name)
+        assert "no connection to" not in code and "_index_at_question" not in code
+
+
 def _key_functions(code):
     """The names the key functions of the agent read from its module, and all that is written in them."""
+    functions = (*KEY_FUNCTIONS, "_index_at_question") if "_index_at_question" in code else KEY_FUNCTIONS
     pending = [table for table in symtable.symtable(code, "generated", "exec").get_children()
-               if table.get_name() in KEY_FUNCTIONS]
-    assert len(pending) == len(KEY_FUNCTIONS)
+               if table.get_name() in functions]
+    assert len(pending) == len(functions)
     from_module, written = set(), set()
     while pending:
         table = pending.pop()
@@ -469,10 +571,12 @@ def _key_functions(code):
     return from_module, written
 
 
-def test_the_functions_read_no_name_a_state_may_have(tmp_path):
+@pytest.mark.parametrize("make", [lambda: _agent("openai"), lambda: _reader("openai")])
+def test_the_functions_read_no_name_a_state_may_have(tmp_path, make):
     """The states and intents are variables of the same file: with a state ``next``, ``next()`` there calls the state.
     A builtin the functions use has to be in their import from ``builtins``."""
-    assert _key_functions(_generate(_agent("openai"), tmp_path))[0] <= {"agent", "_KeyProblem", "__name__"}
+    code = _generate(make(), tmp_path)
+    assert _key_functions(code)[0] <= {"agent", "_KeyProblem", "__name__"}
 
 
 @pytest.mark.parametrize("new", [Agent.new_state, Agent.new_intent])
@@ -645,3 +749,58 @@ def test_a_rag_without_a_key_starts_and_says_so(chat, tmp_path, monkeypatch, cap
     (tmp_path / "handbook" / "fines.pdf").write_bytes(b"%PDF-1.4")
     assert chat(_reader("openai"), 1) == [MISSING]
     assert f"The documents of handbook are not indexed. {MISSING}" in caplog.text
+
+
+def test_a_rag_without_internet_starts_and_says_so(chat, tmp_path, monkeypatch, caplog):
+    """It stopped at its start, because the embeddings first download the tokenizer of OpenAI."""
+    pytest.importorskip("chromadb")
+    tiktoken = pytest.importorskip("tiktoken")
+    rag = pytest.importorskip("baf.nlp.rag.rag")
+    from langchain_core.documents.base import Document
+    from requests.exceptions import ConnectionError as NotConnected
+
+    def offline(name):
+        raise NotConnected("Failed to resolve 'openaipublic.blob.core.windows.net'")
+
+    monkeypatch.setattr(tiktoken, "encoding_for_model", offline)
+    monkeypatch.setattr(rag, "PyPDFLoader", lambda path: SimpleNamespace(
+        load=lambda: [Document(page_content="Ten cents a day.")]))
+    agent = _reader("openai")
+    agent.rags[0].name = "leaflet"  # see _reader
+    agent.states[1].body.actions[0].rag_db_name = "leaflet"
+    (tmp_path / "leaflet").mkdir()
+    (tmp_path / "leaflet" / "fines.pdf").write_bytes(b"%PDF-1.4")
+    assert chat(agent, 1, KEY) == [OFFLINE]
+    assert f"The documents of leaflet are not indexed. {OFFLINE}" in caplog.text
+
+
+@pytest.mark.parametrize("error, reason", [("offline", "Connection error."), ("refused", "Unauthorized")])
+def test_the_chat_does_not_blame_openai_for_the_llm_of_a_rag(chat, monkeypatch, capfd, error, reason):
+    """The documents are searched with OpenAI, and Ollama is not started or refuses the question. The chat sent the
+    user to their internet connection or their OpenAI key, and the log did not name Ollama."""
+    pytest.importorskip("chromadb")
+    openai = pytest.importorskip("openai")
+    pytest.importorskip("baf.nlp.rag.rag")
+    from langchain_community.embeddings import OpenAIEmbeddings
+    from openai.resources.chat.completions import Completions
+
+    def fail(self, **given):
+        if error == "offline":
+            raise openai.APIConnectionError(request=None)
+        raise openai.AuthenticationError(reason, body=None, response=SimpleNamespace(
+            request=None, status_code=401, headers={}))
+
+    monkeypatch.setattr(OpenAIEmbeddings, "embed_query", lambda self, text: [0.5, 0.5])
+    monkeypatch.setattr(Completions, "create", fail)
+    agent = _reader("openai")
+    agent.rags[0].name = f"notes_{error}"  # see _reader
+    waiting, answering = agent.states
+    answering.body.actions[0].rag_db_name = agent.rags[0].name
+    after = agent.new_state("after")
+    after.set_body(Body("ask_more", actions=[AgentReply("Anything else?")]))
+    answering.transitions.clear()
+    answering.go_to(after)
+    after.go_to(waiting)
+    assert chat(agent, 1, KEY) == ["Anything else?"]
+    log = "".join(capfd.readouterr())
+    assert reason in log and "llm_ollama.py" in log

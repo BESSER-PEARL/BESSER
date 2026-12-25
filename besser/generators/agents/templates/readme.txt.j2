@@ -13,6 +13,12 @@ This agent has no intent classifier set and no LLM configured, so it matches
 intents with BAF's classical intent classifier, which needs PyTorch. The command
 above installs it.
 {% endif %}
+{% if classical_ic %}
+
+The first start on a computer needs internet: the classical intent classifier learns
+from the single words of the training phrases, and the agent then downloads the
+tokenizer that finds them (punkt, of NLTK). Later starts do not download it again.
+{% endif %}
 {% if intents_known_by_name %}
 
 These intents have no training phrase, so the classical intent classifier
@@ -45,6 +51,14 @@ In the Windows Command Prompt, write the name of the file as "{{ file }}".
 {% endif %}
 
 {# The platform is chosen in baf_agent_template.py.j2. #}
+{# As in baf_ports.py.j2: only the port that every agent has at first can change. #}
+{% macro when_the_port_is_taken() %}
+{% if websocket_address.endswith(':8765') %}
+When another program has this port already, the agent takes a free one for that run, and
+the terminal shows its address.
+
+{% endif %}
+{% endmacro %}
 {% if a2a and not a2a.human_facing %}
 This agent has no chat page: it only talks to other agents.
 {% if a2a.a2a_server %}
@@ -63,6 +77,7 @@ It answers over a WebSocket, at this address:
 {% if address != websocket_address %}
 {{ command }} starts it at the address in its config.yaml instead: {{ websocket_address }}
 
+{{ when_the_port_is_taken() -}}
 {% endif %}
 {% else %}
 {% set address = websocket_address %}
@@ -71,6 +86,7 @@ under platforms, websocket):
 
     {{ address }}
 
+{{ when_the_port_is_taken() -}}
 {% endif %}
 To write to it from a terminal, run this command while the agent runs, with the package
 above installed:

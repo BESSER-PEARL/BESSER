@@ -13,7 +13,7 @@ import re
 import tempfile
 
 from besser.BUML.metamodel.state_machine.agent import (
-    RAG, Agent, AgentState, Auto, GUIReplyAction, IntentMatcher, LLMWrapper, SimpleIntentClassifierConfiguration,
+    RAG, Agent, AgentState, Auto, GUIReplyAction, Intent, IntentMatcher, LLMWrapper, SimpleIntentClassifierConfiguration,
     llm_provider_key,
 )
 from besser.BUML.metamodel.state_machine.state_machine import Body, CustomCodeAction
@@ -710,12 +710,10 @@ class BAFGenerator(GeneratorInterface):
         variants = (mapping.get('agent_model', mapping.get('model')) for mapping in mappings or [])
         return [self.model, *(variant for variant in variants if variant)]
 
-    def _intents_known_by_name(self, ic_llm_name: str) -> list[str]:
-        """The intents without a training phrase that a state with the classical classifier, which learns from them,
-        waits for.
+    def _intents_of_classical_ic(self, ic_llm_name: str) -> list[Intent]:
+        """The intents that a state with the classical classifier, which learns from their training phrases, waits for.
 
-        BAF does not start when no intent of such a state has one, so the template gives such an intent its name as the
-        only phrase. An intent that another agent sends (A2A) is left out: BAF never classifies it.
+        An intent that another agent sends (A2A) is left out: BAF never classifies it.
         """
         received = _received_intents((self.a2a_descriptor or {}).get('inbound_edges', []))
         agents = self._agent_and_variants()
@@ -738,7 +736,7 @@ class BAFGenerator(GeneratorInterface):
                     reads_global_intents = True
         if reads_global_intents:
             awaited += [intent for _, intent in self.model.global_initial_states]
-        return sorted({intent.name for intent in awaited if not intent.training_sentences} - {'fallback_intent'})
+        return [intent for intent in awaited if intent.name != 'fallback_intent']
 
     def generate(self):
         """
@@ -926,6 +924,10 @@ class BAFGenerator(GeneratorInterface):
         variables = resource_variables(self.model)
         env.globals['llm_variables'], env.globals['rag_variables'] = variables['llm'], variables['rag']
         env.globals['api_key_places'] = self._api_key_places()
+        has_chat = not self.a2a_descriptor or bool(self.a2a_descriptor.get('human_facing'))
+        self.on_telegram = has_chat and is_on_telegram(self.model, self.config)
+        env.globals['opens_websocket'] = has_chat and not self.on_telegram
+        env.globals['rag_needs_openai'] = any(embeds_with_openai(rag) for rag in self.model.rags)
         ic_llm_name = self._intent_classifier_llm_name()
         classical_ic_fallback = self._uses_classical_ic_fallback(ic_llm_name)
         if classical_ic_fallback:
@@ -934,7 +936,9 @@ class BAFGenerator(GeneratorInterface):
                 "intent classifier, which needs PyTorch.",
                 self.model.name,
             )
-        intents_known_by_name = self._intents_known_by_name(ic_llm_name)
+        classical_intents = self._intents_of_classical_ic(ic_llm_name)
+        # BAF does not start when no intent of a state has a phrase: the template gives these their name as the only one.
+        intents_known_by_name = sorted({intent.name for intent in classical_intents if not intent.training_sentences})
         if intents_known_by_name:
             logger.warning(
                 "The classical intent classifier of agent '%s' recognizes these intents only by their name, because "
@@ -976,8 +980,6 @@ class BAFGenerator(GeneratorInterface):
             )
             agent_code = self._write_agent_module(agent_file, rendered)
             logger.info("Agent script generated at %s", self.build_generation_path(agent_file))
-        self.on_telegram = ((not self.a2a_descriptor or bool(self.a2a_descriptor.get('human_facing')))
-                            and is_on_telegram(self.model, self.config))
         if generate_code_assets:
             config_path = self.build_generation_path(file_name="config.yaml")
             if self.config_yaml is not None:
@@ -996,7 +998,7 @@ class BAFGenerator(GeneratorInterface):
             readme_template = env.get_template('readme.txt.j2')
             readme_path = self.build_generation_path(file_name="readme.txt")
             self._write_traced("readme.txt", readme_template.render(
-                agent=self.model, classical_ic_fallback=classical_ic_fallback,
+                agent=self.model, classical_ic_fallback=classical_ic_fallback, classical_ic=bool(classical_intents),
                 intents_known_by_name=intents_known_by_name, requirements=baf_requirements(agent_code),
                 config=self.config, a2a=self.a2a_descriptor, in_docker_compose=self.deployment_component_metadata,
                 websocket_address="ws://%s:%s" % listener_address(config_yaml, 'websocket', 8765),

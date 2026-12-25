@@ -237,7 +237,8 @@ def _rules_of(model: DomainModel, enforced: set[Constraint]) -> dict[str, list[d
                                name, cls.name, reason)
                 text = (f"TODO: the OCL constraint '{name}' is NOT checked in this project.\nOCL: {expression}\n"
                         f"Reason: {reason}\nFix: check it in clean() of this class.")
-                notices.append({"notice": [f"# {line}".rstrip() for line in text.splitlines()]})
+                notices.append({"notice": [f"# {line}".rstrip() for line in text.splitlines()],
+                                "constraint_name": name, "reason": reason})
         if checked or notices:
             found[cls.name] = checked + notices
     return found

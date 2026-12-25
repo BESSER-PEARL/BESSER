@@ -379,6 +379,20 @@ The line names the SQLite file, or for another database its name, never the host
 columns are detected: a column whose type changed is not, and neither is a renamed attribute's data (it
 shows as one column missing and, if it was required, one left over).
 
+Many Requests at the Same Time
+------------------------------
+
+``database.py`` opens at most 30 database connections (``POOL_SIZE`` plus ``MAX_OVERFLOW``), for SQLite and for
+any other database. A request holds one until its answer is sent. ``get_db`` therefore lets 30 requests in at a
+time; the others wait their turn without stopping the server, so a burst of several hundred requests is answered
+in full. To change the number, edit both values in ``database.py``: the pool and the waiting line read the same
+two.
+
+The routes that read one record, create, change or delete are ``async def`` and call the database directly, so
+they run one after another. A rule that one request checks still holds when it commits, and ``await`` works in a
+method and in ``extensions.py``. The price is that one slow query delays the requests behind it. Code that opens
+a session of its own (``SessionLocal()``) takes a connection outside the 30.
+
 Docker Image Generation
 -----------------------
 The Backend Generator offers the ``docker_image`` boolean parameter, designed to streamline the creation and uploading of Docker images for the generated backend. When 
@@ -645,6 +659,11 @@ Known limits:
    link; set it from the side that holds the foreign key. Relationship fields
    are typed after the referenced primary key rather than always ``int``.
 
+   The server owns these names only where it fills the value: ``createdAt`` and ``updatedAt`` of type ``date``
+   or ``datetime`` (it writes its clock), and an ``id`` in a class without a declared primary key (it numbers
+   it). A ``createdAt`` that is a number or a text, and an ``id`` beside a declared key, are attributes like
+   any other: the client sends them.
+
    A ``default_value`` must be expressible as a literal of the attribute's
    type; otherwise generation raises ``InvalidDefaultValueError``. See the
    :doc:`release notes </releases/v8/v8.0.0>`.
@@ -839,6 +858,10 @@ Parameters are passed as a JSON body:
             "another_param": 42
         }
     }
+
+A parameter of type ``int``, ``float`` or ``bool`` is converted as a field of a create request is (``"3"`` is
+``3``, ``"false"`` is false); a value that is no such number or yes/no answers ``422`` with the parameter's
+name. A parameter left out reaches the method as ``None``, or as its default.
 
 **Response Format:**
 

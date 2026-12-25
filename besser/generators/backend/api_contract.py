@@ -727,7 +727,8 @@ def _body_text(body: Optional[dict], route: dict, contract: dict) -> str:
         f"{', default ' + p['default'] if 'default' in p else ''})"
         for p in route["parameters"]
     )
-    return f'body `{{"params": {{...}}}}` with {params}, each optional (the route does not enforce them)'
+    return (f'body `{{"params": {{...}}}}` with {params}, each optional (the route does not require them; '
+            'a number or bool of another type answers 422)')
 
 
 def render_api_markdown(contract: dict, title: str) -> str:

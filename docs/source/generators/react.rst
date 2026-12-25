@@ -137,7 +137,8 @@ Dynamic data tables with:
   relationships the backend ``<Entity>Create`` schema accepts (the same rule
   as the Pydantic generator), so the non-owning side of a 1:1 association
   has no field whose value the backend would drop. A related record is named by
-  the attribute of the table's first column of that relation, a date as a person reads it.
+  the attribute of the table's first column of that relation, a date as a person reads it; one whose
+  value there is empty is named by its key (``ID: 101``).
   One record is chosen in a dropdown, which with more than ten choices is searched by typing
   (``runtime/SearchSelect.tsx``); several are ticked in a list. A mandatory end that is
   not navigable is asked for when the class stores it, since the backend refuses a record without it

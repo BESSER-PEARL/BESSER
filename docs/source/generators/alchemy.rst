@@ -111,6 +111,12 @@ which MySQL requires for a ``TEXT`` column. Oracle gets typed date
 literals. A ``timedelta`` attribute, an ``any`` attribute and a multi-valued attribute keep ``default=``
 only, with a warning in the log. See the :doc:`sql` generator for the resulting DDL.
 
+A default of a ``date``, ``datetime`` or ``time`` attribute is read as ISO text (``2026-01-31``,
+``2026-01-31T10:30:00``, ``10:30:00``). Any other text, such as ``now`` or ``31/01/2026``, is no value the
+column can take: the attribute is generated without a default, here and in the Pydantic classes, and the log
+names it. An attribute named ``createdAt`` or ``updatedAt`` then gets the server's clock, as it does without a
+default; another required one must be sent by the client.
+
 A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) is a ``String(n)`` column
 (``VARCHAR(n)``) on every database, Oracle included, instead of the unbounded ``Text`` type. A primary key,
 unique or foreign-key ``str`` column uses its own ``max_length`` when it has one, and ``String(255)`` otherwise;

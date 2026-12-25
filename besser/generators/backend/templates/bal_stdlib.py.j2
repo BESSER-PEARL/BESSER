@@ -168,6 +168,20 @@ def method_timedelta_param(name, value):
         raise _HTTPException(status_code=422, detail=f"{name} must be a duration in seconds or ISO 8601") from None
 
 
+_VALUE_WORDS = {int: "a whole number", float: "a number", bool: "true or false"}
+
+
+def method_value_param(kind, name, value):
+    """A number or yes/no parameter, converted as a field of a create request is ("3" is 3); 422 otherwise.
+    A parameter left out stays None."""
+    if value is None:
+        return value
+    try:
+        return _TypeAdapter(kind).validate_python(value)
+    except _ValidationError:
+        raise _HTTPException(status_code=422, detail=f"{name} must be {_VALUE_WORDS[kind]}") from None
+
+
 def method_record_param(database, model, key, value):
     """A parameter typed by a class, sent as the id of one of its records: that record; 404 when there is none."""
     if value is None or isinstance(value, model):

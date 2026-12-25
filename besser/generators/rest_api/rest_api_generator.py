@@ -50,7 +50,7 @@ def _key_name(cls: Class) -> str:
 
 def _related_ends(cls: Class) -> list:
     """The ends of ``cls``, its parents' included, that name records of their own: the ids of a many-to-many
-    end, and the record of a many-to-one end."""
+    end, and the record of a many-to-one end. Only navigable ends: the Pydantic class has a field for no other."""
     ends = {}
     for owner in (cls, *cls.all_parents()):
         for association in owner.associations:
@@ -58,7 +58,7 @@ def _related_ends(cls: Class) -> list:
                 continue
             for end in association.ends:
                 other = end.opposite_end()
-                if other.type.name == owner.name and other.multiplicity.max > 1:
+                if end.is_navigable and other.type.name == owner.name and other.multiplicity.max > 1:
                     records = [f"*{kind.name.lower()}_list" for kind in (
                         end.type, *sorted(end.type.all_specializations(), key=lambda kind: kind.name))]
                     ends[end.name] = {

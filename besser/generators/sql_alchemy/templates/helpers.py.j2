@@ -35,8 +35,9 @@
         with no default and POST /booking/ died on every raw generated app.
         An explicit model default, and audit timestamps, keep their own value.
         A read-only attribute is in the same place: only the server sets it. #}
-    {%- set is_audit_default = not is_pk and attribute.default_value is none
-        and _audit_norm in ['createdat', 'updatedat'] and attribute.type.name in ('datetime', 'date') %}
+    {#- A date default that is no ISO text ("now") is no default: the column takes no text. #}
+    {%- set no_default = attribute.default_value is none or unreadable_default(attribute, class.name ~ '.' ~ attribute.name) %}
+    {%- set is_audit_default = not is_pk and no_default and is_server_stamped(attribute) %}
     {%- set derived_unset = (attribute.is_derived or attribute.is_read_only) and not is_pk and not attribute.is_optional
         and attribute.default_value is none and not is_audit_default %}
     {%- set derived_zero = {'int': '0', 'float': '0', 'str': '""', 'string': '""',
@@ -82,7 +83,7 @@
         is not expressible as a literal. #}
     {%- set own_default = default_source(attribute, owner=class.name ~ '.' ~ attribute.name, prefix='dt_')
         if several or attribute.type.name == 'timedelta' else attribute.default_value %}
-    {%- if own_default is not none %}, default=
+    {%- if own_default is not none and (several or not no_default) %}, default=
         {%- if several -%}
             lambda: {{ own_default }}
         {%- elif attribute.type.name == 'timedelta' -%}

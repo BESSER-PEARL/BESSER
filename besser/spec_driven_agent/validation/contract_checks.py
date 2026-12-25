@@ -101,6 +101,9 @@ class DataContract:
     # (``id`` included) and reads them off the payload, so they are
     # client-supplied, not server-owned.
     declared_keys: dict = field(default_factory=dict)
+    # Per class, the attributes named like a server-owned field that the client supplies all the same:
+    # the generator's rule (is_server_owned_attribute) says the server does not fill them.
+    client_supplied: dict = field(default_factory=dict)
 
     @property
     def string_id_classes(self) -> list:
@@ -155,11 +158,18 @@ def build_data_contract(domain_model) -> DataContract | None:
         }
         if arities:
             action_arity[cls.name] = arities
+    from besser.generators.structural_utils import is_server_owned_attribute
+
+    client_supplied = {
+        cls.name: frozenset(a.name for a in cls.all_attributes()
+                            if a.name in SERVER_OWNED_FIELDS and not is_server_owned_attribute(a))
+        for cls in classes}
     return DataContract(
         pk_types=pk_types,
         action_arity=action_arity,
         ends=_build_end_ownership(domain_model, classes),
         declared_keys=declared_keys,
+        client_supplied=client_supplied,
     )
 
 
@@ -300,7 +310,9 @@ def _server_owned_create_fields(content: str, contract: DataContract) -> list:
     Reads the class body's annotated fields, so a docstring or comment that
     mentions ``id:`` is not a field. A field the model declares as the
     class's identifier is exempt: the scaffold itself puts it in
-    ``<X>Create`` and its create endpoint reads it off the payload.
+    ``<X>Create`` and its create endpoint reads it off the payload. So is
+    an attribute of such a name that the server does not fill (a
+    ``createdAt`` that is a number, an ``id`` beside a declared key).
     """
     if "Create" not in content:
         return []
@@ -317,7 +329,8 @@ def _server_owned_create_fields(content: str, contract: DataContract) -> list:
         stem = node.name.replace("Create", "", 1)
         entity = max((c for c in contract.declared_keys if stem.startswith(c)),
                      key=len, default=None)
-        exempt = contract.declared_keys.get(entity, frozenset())
+        exempt = (contract.declared_keys.get(entity, frozenset())
+                  | contract.client_supplied.get(entity, frozenset()))
         for child in node.body:
             if isinstance(child, ast.AnnAssign) and isinstance(child.target, ast.Name) \
                     and child.target.id in SERVER_OWNED_FIELDS \

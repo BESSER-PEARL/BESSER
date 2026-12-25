@@ -119,7 +119,7 @@ class {{ enum.name }}({% if backend and enum.name in pk_types.values() %}str, {%
 {%- else -%}
 {{ attribute.name }}: {% if optional %}Optional[{{ type_name }}]{% else %}{{ type_name }}{% endif %}
 {%- if attribute.default_value is not none and attribute.type.__class__.__name__ == 'Enumeration' %} = {{ enum_default(attribute.default_value, type_name, members=attribute.type.literals, owner=owner ~ '.' ~ attribute.name) }}
-{%- elif attribute.default_value is not none %} = {{ literal_default(attribute, owner ~ '.' ~ attribute.name) }}
+{%- elif attribute.default_value is not none and not unreadable_default(attribute, owner ~ '.' ~ attribute.name) %} = {{ literal_default(attribute, owner ~ '.' ~ attribute.name) }}
 {%- elif optional %} = None
 {%- endif %}
 {%- endif %}

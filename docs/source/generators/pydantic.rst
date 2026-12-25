@@ -25,7 +25,8 @@ folder and it will look as follows.
 .. versionchanged:: 8.0.0
    With ``backend=True``, the ``<Class>Create`` schemas no longer contain
    fields the server owns: an attribute named ``id`` that is not a declared
-   primary key, the ``createdAt`` / ``updatedAt`` timestamps, and attributes
+   primary key, the ``createdAt`` / ``updatedAt`` timestamps (of type ``date`` or
+   ``datetime``; one of another type is sent by the client), and attributes
    marked ``is_derived``. A declared primary key (``is_id=True``) is
    client-supplied and always stays in the schema. On the non-owning side of a
    one-to-one association the Create schema has no field for the link, and
@@ -37,6 +38,9 @@ folder and it will look as follows.
    ``int``), an empty default for a non-string type, or an enumeration default
    that names none of its literals raises ``InvalidDefaultValueError`` at
    generation time. See the :doc:`release notes </releases/v8/v8.0.0>`.
+
+   A ``date``, ``datetime`` or ``time`` default that is not ISO text (``now``, ``31/01/2026``) is left out with
+   a warning in the log; see :doc:`alchemy`.
 
 With ``backend=True``, a required ``str`` attribute (one that is not optional) rejects an empty or
 whitespace-only value: each ``<Class>Create`` schema has a ``field_validator`` named

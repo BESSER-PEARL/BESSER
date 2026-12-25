@@ -68,6 +68,8 @@ def _friendly(offending: str, antlr_msg: str, before: str = "") -> str | None:
         return f"Unexpected '{offending}'. Write {_FOREIGN_WORDS[offending]}."
     if offending not in _KEYWORDS and offending.lower() in _KEYWORDS:
         return f"OCL keywords are in lower case: write '{offending.lower()}', not '{offending}'."
+    if offending[:1].isalpha() and not offending[:1].isascii():
+        return "A name in a rule has only the letters a to z, digits and '_': rename the element it is about."
     if re.search(r"->\s*iterate\s*\([^()|]*$", before):
         return ITERATE_ADVICE
     if offending == "{" and re.search(r"\b[Dd]ate\s*$", before):

@@ -156,8 +156,8 @@ expression
 
     // --- Binary: logical (lowest precedence) ---
     | expression AND expression                                                     #andExpr
-    | expression XOR expression                                                     #xorExpr
     | expression OR expression                                                      #orExpr
+    | expression XOR expression                                                     #xorExpr
     | expression IMPLIES expression                                                 #impliesExpr
 
     // --- A let covers everything after its `in` ---

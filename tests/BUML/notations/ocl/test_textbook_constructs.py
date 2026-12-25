@@ -79,6 +79,18 @@ def test_a_textbook_construct_is_read_and_printed(context, rule, printed):
     assert _shape(_parse(context, text)) == _shape(tree)
 
 
+def test_or_is_read_before_xor():
+    tree = _parse("Customer", "self.vip or self.age > 3 xor self.age > 5")
+    assert tree.operation == "xor" and pretty_print(tree) == "self.vip or self.age > 3 xor self.age > 5"
+    assert pretty_print(_parse("Customer", "self.vip or (self.age > 3 xor self.age > 5)")).endswith("(self.age > 3 xor self.age > 5)")
+
+
+def test_a_letter_a_rule_cannot_have_is_named_once():
+    with pytest.raises(BOCLSyntaxError) as raised:
+        _parse("Customer", "self.größe > 3")
+    assert str(raised.value).count("only the letters a to z") == 1 and "Unexpected" not in str(raised.value)
+
+
 def test_an_ordering_is_read_before_an_equality():
     for rule in ("self.vip = self.age > 3", "self.age > 3 = self.vip"):
         tree = _parse("Customer", rule)

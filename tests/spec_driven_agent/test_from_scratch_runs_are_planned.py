@@ -3,8 +3,11 @@
 Only a scaffolded run was planned: one with no generator got the single item
 "Build the ... from scratch", however long its requirements were.
 """
+import json
+
 import pytest
 
+from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.planning import gap_analyzer
 from besser.spec_driven_agent.planning.target import Target
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
@@ -20,10 +23,11 @@ class _Planner:
     planning_model = None
 
     def __init__(self, tasks):
-        self.usage, self.tasks, self.calls = UsageTracker("mock"), tasks, []
+        self.usage, self.tasks, self.calls, self.tools = UsageTracker("mock"), tasks, [], None
 
     def chat(self, system, messages, tools, force_tool=None, model_override=None):
         self.calls.append((system, messages[0]["content"]))
+        self.tools = tools
         if self.tasks is None:
             raise RuntimeError("down")
         return {"stop_reason": "tool_use", "content": [
@@ -48,6 +52,79 @@ def test_one_call_plans_the_target_in_the_named_stack():
     assert "R1. Books can be listed." in prompt and '"Book"' in prompt
     assert "WHAT THE USER WANTS BUILT: Go command line tool" in prompt and "STACK THE USER NAMED: Go" in prompt
     assert "scaffold's framework is FIXED" not in system and "GENERATOR THAT RAN" not in prompt
+
+
+def test_the_plan_is_a_few_steps_that_cite_their_requirements():
+    """A recorded plan had 16 items, one per struct and command, beside the 11 requirements it restated."""
+    planner, tasks = _plan([
+        {**_task("Create the module, the data file and the book commands"), "requirements": [2, "R1", "x"]},
+        _task("Tidy up")])
+    assert tasks == [{"text": "Create the module, the data file and the book commands", "requirements": [1, 2]},
+                     "Tidy up"]
+    [tool] = planner.tools
+    steps = tool["input_schema"]["properties"]["tasks"]
+    assert steps["maxItems"] == 6 and "requirements" in steps["items"]["required"]
+    # The tool of a scaffolded run is another one.
+    assert "requirements" not in str(gap_analyzer._SUBMIT_TASKS_TOOL)
+
+
+def test_a_step_past_the_asked_number_is_kept():
+    assert len(_plan([_task(f"Step {n}") for n in range(9)])[1]) == 9
+
+
+# The requirements, the judge's evidence and the code lines of a recorded Go run.
+JUDGED = [
+    ("The application can add an author.", "main.go", "a, err := s.AddAuthor(*name, *nat)"),
+    ("The application can add a member.", "store.go", "s.Members = append(s.Members, m)"),
+    ("The application can lend a book to a member.", "store.go", "s.Loans = append(s.Loans, l)"),
+]
+CODE = {"main.go": "package main\n\nfunc add(s *Store) {\n\ta, err := s.AddAuthor(*name, *nat)\n}\n",
+        "store.go": ("package main\n\nfunc (s *Store) AddMember(m Member) {\n\ts.Members = append(s.Members, m)\n}\n\n"
+                     "func (s *Store) Lend(l Loan) {\n\ts.Loans = append(s.Loans, l)\n}\n")}
+
+
+def _judged_run(tmp_path, steps, missing=()):
+    for name, text in CODE.items():
+        (tmp_path / name).write_text(text)
+    orch = LLMOrchestrator(llm_client=_Planner([]), domain_model=shelf_model(), output_dir=str(tmp_path),
+                           enable_tracing=False, enable_checkpointing=False)
+    orch.target, orch._instructions = CLI, "a Go CLI"
+    orch._requirements = [{"id": n, "text": text, "kind": "action"} for n, (text, _, _) in enumerate(JUDGED, 1)]
+    orch._requirement_judgments[orch._requirement_cache_key(orch._requirements_to_judge())] = [
+        {**item, "status": "missing" if item["id"] in missing else "implemented", "note": "",
+         "evidence": [{"path": path, "line": line}]}
+        for item, (_, path, line) in zip(orch._requirements, JUDGED)]
+    orch.executor.set_tasks(steps)
+    return orch
+
+
+STEPS = [{"text": "Create the module and the people commands", "requirements": [1, 2]},
+         {"text": "Add lending, then build and try it", "requirements": [3]}]
+
+
+@pytest.mark.parametrize("closed", [[1, 2], []])
+def test_steps_whose_requirements_are_in_the_source_are_confirmed(tmp_path, closed):
+    orch = _judged_run(tmp_path, STEPS)
+    orch.executor._task_list({"done": closed})
+    assert orch._collect_task_issues() == []
+    assert {task["verification"] for task in orch.executor.task_snapshot()} == {"evidence_checked"}
+
+
+def test_a_step_no_judge_confirmed_is_still_said(tmp_path):
+    orch = _judged_run(tmp_path, [*STEPS, "Tidy up"], missing=(3,))
+    orch.executor._task_list({"done": [1, 2, 3]})
+    [issue] = orch._collect_task_issues()
+    assert "2 checklist items were closed with no check: 2, 3." in issue
+    # A verdict is read again on each sweep: what an edit broke is no longer confirmed.
+    (tmp_path / "main.go").write_text("package main\n")
+    [issue] = orch._collect_task_issues()
+    assert "3 checklist items were closed with no check: 1, 2, 3." in issue
+
+
+def test_a_step_keeps_its_requirements_through_a_resume(tmp_path):
+    executor = _judged_run(tmp_path, STEPS).executor
+    executor.restore_tasks(json.loads(json.dumps(executor.task_snapshot())))
+    assert [task["requirements"] for task in executor.task_snapshot()] == [[1, 2], [3]]
 
 
 def test_the_plan_cannot_bring_in_a_rival_framework():

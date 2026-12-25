@@ -1470,6 +1470,8 @@ class ToolExecutor:
                      **({"planning_notes": planning_notes} if planning_notes else {}),
                      **({"_action_contract": list(action)} if action else {}),
                      **({"unchecked": True} if isinstance(t, dict) and t.get("unchecked") is True else {}),
+                     # What a planned step delivers: the judge confirms the step through them.
+                     **({"requirements": list(t["requirements"])} if isinstance(t, dict) and t.get("requirements") else {}),
                      "blocked": False}
                 )
 
@@ -1603,7 +1605,7 @@ class ToolExecutor:
              **({"has_verifier": True} if t.get("verify") else {}),
              "blocked": bool(t.get("blocked")),
              "verification": t.get("verification", "unverified"),
-             **{key: t[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "check_credit", "added") if key in t}}
+             **{key: t[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "check_credit", "added", "requirements") if key in t}}
             for t in self._tasks
         ]
 
@@ -1640,7 +1642,7 @@ class ToolExecutor:
                 "blocked": item.get("blocked") is True,
                 "verification": item.get("verification", "unverified"),
                 "files": task_paths(text),
-                **{key: item[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "check_credit", "added") if key in item},
+                **{key: item[key] for key in ("blocked_reason", "dropped", "planning_notes", "kind", "written", "deleted", "_action_contract", "unchecked", "check_credit", "added", "requirements") if key in item},
             })
         self._tasks = restored
 

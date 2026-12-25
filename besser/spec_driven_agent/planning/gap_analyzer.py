@@ -44,6 +44,7 @@ import inspect
 import json
 import logging
 import re
+from copy import deepcopy
 from typing import Any, Callable
 
 from besser.spec_driven_agent.agent.compaction import fitted_output
@@ -61,6 +62,8 @@ _MAX_INVENTORY_CHARS = 8_000
 _MAX_MODEL_JSON_CHARS = 12_000
 _MAX_ACTION_INVENTORY_CHARS = 8_000
 _MAX_TASKS = 16
+# A project written from scratch is planned in steps, not per file: the requirements are listed already.
+_MAX_SCRATCH_STEPS = 6
 # The planner labels each task; only "change" fits a scaffold whose stack is fixed.
 _CONFLICT_KINDS = ("removes_scaffold", "switches_framework")
 _TASK_KINDS = ("change", *_CONFLICT_KINDS)
@@ -112,6 +115,29 @@ _SUBMIT_TASKS_TOOL = {
 }
 
 
+def _scratch_tool() -> dict[str, Any]:
+    """``submit_tasks`` for a project written from scratch: each step cites the requirements it delivers."""
+    tool = deepcopy(_SUBMIT_TASKS_TOOL)
+    tool["description"] = "Submit the steps that build the project, in build order."
+    tasks = tool["input_schema"]["properties"]["tasks"]
+    tasks.update(maxItems=_MAX_SCRATCH_STEPS, description="One-line imperative steps.")
+    step = tasks["items"]
+    step["properties"]["kind"] = {"type": "string", "enum": ["change", "switches_framework"]}
+    step["properties"]["requirements"] = {
+        "type": "array", "items": {"type": "integer"},
+        "description": "The numbers of the R lines this step delivers, e.g. [2, 3].",
+    }
+    step["required"] = [*step["required"], "requirements"]
+    return tool
+
+
+def _cited_requirements(item: Any) -> list[int]:
+    """The requirement numbers a planned step cites (``3``, ``"3"`` or ``"R3"``)."""
+    cited = item.get("requirements") if isinstance(item, dict) else None
+    numbers = [str(value).strip().lstrip("Rr") for value in (cited if isinstance(cited, list) else [])]
+    return sorted({int(number) for number in numbers if number.isdecimal()})
+
+
 def analyze_gaps_via_llm(
     instructions: str,
     generator_used: str | None,
@@ -129,7 +155,7 @@ def analyze_gaps_via_llm(
     can_call: Callable[[], bool] | None = None,
     routed_stack: str = "",
     previous_target: Target | None = None,
-) -> list[str] | None:
+) -> list | None:
     """Return a focused task list for Phase 2.
 
     Args:
@@ -227,7 +253,8 @@ def analyze_gaps_via_llm(
             planned = _plan_from_scratch(
                 llm_client, instructions, domain_model, inventory, target, routed_stack, assistant_notes, can_call)
             if planned:
-                _emit_phase_details(on_phase_details, planned)
+                _emit_phase_details(on_phase_details, [
+                    step["text"] if isinstance(step, dict) else step for step in planned])
                 return planned
         _emit_phase_details(
             on_phase_details, fallback,
@@ -292,10 +319,11 @@ def analyze_gaps_via_llm(
 
 def _plan_from_scratch(llm_client, instructions: str, domain_model, inventory: str, target: Target | None,
                        routed_stack: str, assistant_notes: str,
-                       can_call: Callable[[], bool] | None) -> list[str]:
-    """The planner's list for a project no generator started; empty when there is no usable one.
+                       can_call: Callable[[], bool] | None) -> list:
+    """The planner's steps for a project no generator started; empty when there are no usable ones.
 
-    The scaffold notes of the other path are left out: no generated code is there to point at.
+    A step carries the ``requirements`` it delivers: the judge that finds them all in the source
+    confirms it. The scaffold notes of the other path are left out: there is no generated code.
     """
     stack = (f"STACK THE USER NAMED: {routed_stack}. Every task stays in it.\n\n" if routed_stack else "")
     tasks = _call_planner(llm_client, (
@@ -304,9 +332,12 @@ def _plan_from_scratch(llm_client, instructions: str, domain_model, inventory: s
         f"{_target_line(target)}{stack}"
         f"DOMAIN MODEL (JSON):\n{_safe_serialize_model(domain_model)}\n\n"
         + (f"{_clip(inventory, _MAX_INVENTORY_CHARS, 'inventory')}\n\n" if inventory else "")
-        + f"Submit the plan as at most {_MAX_TASKS} tasks."
-    ), can_call, _SCRATCH_SYSTEM_PROMPT)
-    return _dedupe(_drop_scaffold_conflicts(tasks or []))[:_MAX_TASKS]
+        + f"Submit the plan as at most {_MAX_SCRATCH_STEPS} steps."
+    ), can_call, _SCRATCH_SYSTEM_PROMPT, _scratch_tool()) or []
+    cited = {str(item.get("task") or "").strip(): _cited_requirements(item) for item in tasks if isinstance(item, dict)}
+    # Not cut at the asked number: a step past it is work the user asked for.
+    return [{"text": text, "requirements": cited[text]} if cited.get(text) else text
+            for text in _dedupe(_drop_scaffold_conflicts(tasks))[:_MAX_TASKS]]
 
 
 # "to the domain model" as a TARGET, not "as defined in the domain model",
@@ -1226,7 +1257,7 @@ def _note_present_relationships(tasks: list, domain_model) -> list:
 
 
 def _call_planner(llm_client, user_prompt: str, can_call: Callable[[], bool] | None,
-                  system: str) -> list | None:
+                  system: str, tool: dict[str, Any] = _SUBMIT_TASKS_TOOL) -> list | None:
     """Run the planning call: cheap model first, primary on error, one
     repair retry on an unparseable reply. Returns the raw task list or
     ``None`` on failure, or once ``can_call`` refuses a call."""
@@ -1241,7 +1272,7 @@ def _call_planner(llm_client, user_prompt: str, can_call: Callable[[], bool] | N
 
     def _chat(prompt: str, model_override: str | None):
         messages = [{"role": "user", "content": prompt}]
-        tools = [_SUBMIT_TASKS_TOOL] if structured else []
+        tools = [tool] if structured else []
         # Raises ContextBudgetExceeded, unsent, when a known served window cannot hold it.
         with fitted_output(llm_client, system, tools, messages, model_override):
             if structured:
@@ -1502,28 +1533,30 @@ _SYSTEM_PROMPT = (
 _SCRATCH_SYSTEM_PROMPT = (
     "You are a senior engineer planning a project written from scratch: no "
     "generator ran and there is no code yet. You have the domain model (JSON) "
-    "and the user's request. Produce a tight, actionable task list for the "
-    "coding agent that runs next and writes, builds and checks off each task.\n\n"
-    "Task-list rules:\n"
-    "  * Each task is one line, imperative, scoped to one file or one small "
-    "coherent part, in build order: the project manifest and entry point, the "
-    "data model and its storage, the operations, then how people or programs "
-    "use them.\n"
+    "and the user's request, whose requirements are numbered R1, R2, ... Plan the "
+    "few steps in which the coding agent that runs next builds it. That agent has "
+    "the request, the requirements and the model: do not repeat them.\n\n"
+    "Rules:\n"
+    f"  * As few steps as the work allows, at most {_MAX_SCRATCH_STEPS}, in build order. A step is one part "
+    "of the software people or programs can use, with the files, data and rules it "
+    "needs; one line, imperative. Project set-up belongs to the first step, building "
+    "and trying the result to the last: neither is a step of its own.\n"
+    "  * requirements: the numbers of the R lines a step delivers. Every R line "
+    "belongs to one step and every step delivers at least one; leave it empty only "
+    "when the request has no R lines.\n"
     "  * Build exactly what the user wants built, in the stack they named. When "
-    "they named none, the first task names the most standard one for it and "
-    "every task keeps to it. Never add a web frontend, a server or a second "
-    "framework the request does not ask for: label such a task "
+    "they named none, the first step names the most standard one for it and "
+    "every step keeps to it. Never add a web frontend, a server or a second "
+    "framework the request does not ask for: label such a step "
     "switches_framework, and it is dropped.\n"
-    "  * Together the tasks cover every class, attribute, relationship and "
-    "constraint of the model, and every operation, status word, rule, screen, "
-    "command and integration the request names, in the user's own words. Where "
-    "the two disagree, the request wins.\n"
+    "  * Together the steps cover the whole model and everything the request "
+    "names. Where the two disagree, the request wins.\n"
     "  * Propose nothing the request does not mention: no authentication, "
-    "payments, tests, Docker or CI unless it does.\n"
-    f"  * Hard cap: {_MAX_TASKS} tasks; merge related work rather than leave any out.\n\n"
+    "payments, tests, Docker or CI unless it does.\n\n"
     "Call the submit_tasks tool with your final list. If tool calling is "
-    "unavailable, return ONLY a JSON array of {\"task\": ..., \"kind\": ...} "
-    "objects (kind: change or switches_framework) — no prose, no markdown."
+    "unavailable, return ONLY a JSON array of {\"task\": ..., \"kind\": ..., "
+    "\"requirements\": [...]} objects (kind: change or switches_framework) — no "
+    "prose, no markdown."
 )
 
 

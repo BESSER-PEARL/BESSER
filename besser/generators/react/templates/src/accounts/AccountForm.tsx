@@ -39,7 +39,10 @@ export const useRequest = () => {
 export const Problem: React.FC<{ text: string }> = ({ text }) => {
   const box = useRef<HTMLDivElement>(null);
   // Below a long form in a dialog on a phone it would be out of sight
-  useEffect(() => box.current?.scrollIntoView({ block: "nearest" }), [text]);
+  // In braces: scrollIntoView answers a promise in recent browsers, and an effect may only return its clean-up
+  useEffect(() => {
+    box.current?.scrollIntoView({ block: "nearest" });
+  }, [text]);
   return text ? <div ref={box} role="alert" className="accounts-problem">{text}</div> : null;
 };
 

@@ -293,10 +293,14 @@ def test_a_burst_of_guesses_is_counted_before_the_passwords_are_looked_at(run_ge
         return anonymous.post("/auth/sign-in", json={"username": "ada", "password": f"guess-{number}"}).status_code
     with ThreadPoolExecutor(20) as pool:
         statuses = list(pool.map(guess, range(20)))
+    statuses += [guess(number) for number in range(20, 25)]
     right = anonymous.post("/auth/sign-in", json={"username": "ada", "password": "a-long-password"}).status_code
-    print(json.dumps({"looked_at": statuses.count(401), "refused": statuses.count(429), "right_password": right}))
+    print(json.dumps({"looked_at": statuses.count(401), "others": sorted(set(statuses) - {401}), "right_password": right}))
     """, accounts=True)
-    assert result == {"looked_at": 5, "refused": 15, "right_password": 429}
+    # 401: a password was looked at. 429: one attempt too many. 503: told to come back, nothing counted.
+    assert result["looked_at"] == 5, result
+    assert set(result["others"]) <= {429, 503} and 429 in result["others"]
+    assert result["right_password"] == 429
 
 
 def test_a_session_is_not_opened_with_a_password_changed_meanwhile(run_generated_backend):
@@ -351,14 +355,16 @@ def test_sign_ins_that_would_wait_too_long_are_told_to_come_back(run_generated_b
     import accounts
     ada = {"username": "ada", "password": "a-long-password"}
     held = [accounts._in_line.acquire(blocking=False) for _ in range(10)]
-    busy = anonymous.post("/auth/sign-in", json=ada)
+    busy = [anonymous.post("/auth/sign-in", json=ada) for _ in range(6)]
     others = client.get("/user/").status_code
     for _ in held:
         accounts._in_line.release()
-    print(json.dumps({"held": all(held), "busy": busy.status_code, "retry": busy.headers.get("retry-after"),
-                      "others": others, "after": anonymous.post("/auth/sign-in", json=ada).status_code}))
+    print(json.dumps({"held": all(held), "busy": sorted({answer.status_code for answer in busy}),
+                      "retry": busy[0].headers.get("retry-after"), "others": others,
+                      "after": anonymous.post("/auth/sign-in", json=ada).status_code}))
     """, accounts=True)
-    assert result == {"held": True, "busy": 503, "retry": "1", "others": 200, "after": 200}
+    # Being told to come back six times has used up none of the five attempts.
+    assert result == {"held": True, "busy": [503], "retry": "1", "others": 200, "after": 200}
 
 
 def test_a_refused_body_is_not_sent_back(run_generated_backend):

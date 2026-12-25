@@ -297,11 +297,11 @@ def _hash(password: str) -> str:
 
 
 def _password_is(password_hash: str, password: str) -> bool:
-    with _turn():
-        try:
-            return _hasher.verify(password_hash, password)
-        except (VerificationError, InvalidHashError):
-            return False
+    """Whether the password is the hashed one. Called inside ``_turn()``."""
+    try:
+        return _hasher.verify(password_hash, password)
+    except (VerificationError, InvalidHashError):
+        return False
 
 
 def _count_attempt(limit, key: str) -> None:
@@ -409,12 +409,14 @@ def sign_up(body: SignUp):
 @router.post("/sign-in", response_model=SessionOpened)
 def sign_in(body: SignIn, request: Request):
     """Open a session. An unknown user name and a wrong password get the same answer."""
-    # The name first: tries at a name that is already refused do not use up the count of the address.
-    _count_attempt(ATTEMPTS_PER_NAME, body.username)
-    _count_attempt(ATTEMPTS_PER_CLIENT, request.client.host if request.client else "unknown")
     with _Sessions() as db:
-        row = db.execute(select(_AccountRow).where(_AccountRow.username == body.username)).scalar_one_or_none()
-        right = _password_is(row.password_hash if row is not None else _STAND_IN_HASH, body.password)
+        # The turn first: a request told to come back (503) has not used up an attempt. Then the name:
+        # tries at a name that is already refused do not use up the count of the address.
+        with _turn():
+            _count_attempt(ATTEMPTS_PER_NAME, body.username)
+            _count_attempt(ATTEMPTS_PER_CLIENT, request.client.host if request.client else "unknown")
+            row = db.execute(select(_AccountRow).where(_AccountRow.username == body.username)).scalar_one_or_none()
+            right = _password_is(row.password_hash if row is not None else _STAND_IN_HASH, body.password)
         if row is None or not right:
             raise HTTPException(status_code=401, detail="Wrong user name or password")
         opened = _open_session(db, row, checked_hash=row.password_hash)
@@ -443,10 +445,12 @@ def own_account(account: Account = Depends(signed_in)):
 @router.post("/password", status_code=204)
 def change_password(body: PasswordChange, account: Account = Depends(signed_in)):
     """Change the own password. Every session of the account ends: sign in again with the new one."""
-    _count_attempt(ATTEMPTS_PER_NAME, account.username)
     with _Sessions() as db:
         row = db.get(_AccountRow, account.id)
-        if row is None or not _password_is(row.password_hash, body.current_password):
+        with _turn():
+            _count_attempt(ATTEMPTS_PER_NAME, account.username)
+            right = row is not None and _password_is(row.password_hash, body.current_password)
+        if not right:
             raise HTTPException(status_code=401, detail="The current password is wrong")
         _limiter.clear(ATTEMPTS_PER_NAME, "sign-in", account.username)
         row.password_hash = _hash(body.new_password)

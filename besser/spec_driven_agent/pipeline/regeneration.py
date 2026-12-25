@@ -664,7 +664,7 @@ class _Apply:
         self.result = Regeneration(generator=generator, method=self.method)
         try:
             self._apply(new_files)
-            names = self._names_in_use() if self.gone_untouched else set()
+            names = self._names_in_use(new_files) if self.gone_untouched else set()
             for rel in self.gone_untouched:
                 if os.path.splitext(posixpath.basename(rel))[0] in names:
                     self.result.kept_in_use.append(rel)
@@ -686,9 +686,11 @@ class _Apply:
     def _apply(self, new_files: dict[str, bytes]) -> None:
         raise NotImplementedError
 
-    def _names_in_use(self) -> set[str]:
-        """The names that keep a file the generator no longer writes: one named so is still referred to."""
-        return _names_used(self.workspace, skip=set(self.gone_untouched))
+    def _names_in_use(self, new_files: dict[str, bytes]) -> set[str]:
+        """The names that keep a file the generator no longer writes: one named so is still referred to.
+        A file that is what the generator writes for the new model needs none of them, whatever words it holds."""
+        as_generated = {rel for rel, content in new_files.items() if read_text_bytes(self.workspace, rel) == content}
+        return _names_used(self.workspace, skip=as_generated | set(self.gone_untouched))
 
     def _write(self, rel: str, content: bytes, done: list[str] | None) -> bool:
         """Write a generated file, or list it as not checked when its folder leads out of
@@ -912,7 +914,7 @@ class _ScreenFollower(_Regenerator):
         if update.no_longer_generated or update.added or update.removed:
             self.result.to_update.append(update)
 
-    def _names_in_use(self) -> set[str]:
+    def _names_in_use(self, new_files: dict[str, bytes]) -> set[str]:
         """The modules the frontend's remaining files import by path: a page's name is also its
         class's, which the backend and the typed client go on using. A file kept for such an
         import remains as well, so the scan is repeated until it keeps no further file."""

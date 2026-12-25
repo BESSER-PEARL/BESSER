@@ -497,7 +497,7 @@ class ErrorEvent(BaseSseEvent):
     ones that end a run the server process stopped, with ``resumeAvailable``
     and ``cause``: ``shutdown`` when a SIGTERM ended the live run, and
     ``worker_lost`` when the next start found it without a terminal frame
-    (the process was killed). ``cause`` is additive: a client that ignores it
+    (the process was killed), or the next read did (the event store had failed). ``cause`` is additive: a client that ignores it
     reads the frame as before.
     """
 

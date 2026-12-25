@@ -523,8 +523,8 @@ Storage and lifecycle
   that is set (see :ref:`spec-driven-run-evidence`); the hourly cleanup removes
   older files. ``0`` (or a negative value) keeps no record.
 - ``BESSER_LLM_DOWNLOAD_TTL_SECONDS`` (10800, 3 hours) -- How long a finished
-  run's workspace stays: the window in which a modify run can edit it, a push
-  can send it to GitHub and its events stay replayable. The editor reads it as
+  run's workspace stays and its events stay replayable. A modify run and a push
+  to GitHub read the workspace, and after it the run's ZIP download. The editor reads it as
   ``download_ttl_seconds`` from ``GET /spec-driven/config``. Once a packaged
   run has freed its concurrency slot, what it installed and built (the folders
   the download leaves out: ``node_modules``, virtual environments, ``dist``,
@@ -536,13 +536,17 @@ Storage and lifecycle
   call for a finished run) the worker logs a warning and the agent is told to
   install them again with ``run_command`` before validating. A run
   interrupted before packaging keeps them. The run's status record is kept for
-  24 hours, as long as its workspace can be resumed.
+  24 hours, as long as its workspace can be resumed, and longer when
+  ``BESSER_LLM_ARCHIVE_TTL_SECONDS`` is.
 - ``BESSER_LLM_ARCHIVE_TTL_SECONDS`` (86400, 24 hours) -- How long the
   output stays downloadable (``archive_ttl_seconds`` in the config). The
   archive is small, so it outlives the workspace; it is never shorter than
-  ``BESSER_LLM_DOWNLOAD_TTL_SECONDS`` and never longer than 24 hours, the age at
-  which the hourly cleanup of BESSER temp folders removes run folders (a larger
-  value is lowered to it, and the config reports the value in force).
+  ``BESSER_LLM_DOWNLOAD_TTL_SECONDS``. The hourly cleanup of BESSER temp folders,
+  which removes what is older than 24 hours, keeps a finished run's folders for
+  these two settings when they are longer; a failed or interrupted run's go after
+  24 hours. Set both alike on the backend and the worker: each removes what its
+  own values allow. To keep runs for weeks, raise this one and leave the
+  workspace's: a modify run and a push both start from the ZIP.
 - ``BESSER_LLM_CANCEL_ABANDONED_RUNS`` (on) and
   ``BESSER_LLM_DISCONNECTED_GRACE_SECONDS`` (``300``) -- How long a run with no
   subscribers keeps going before it is cooperatively cancelled through the

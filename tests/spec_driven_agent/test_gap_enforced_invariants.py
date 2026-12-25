@@ -20,34 +20,8 @@ import json
 from besser.spec_driven_agent.agent.prompt_builder import enforced_invariants
 from besser.spec_driven_agent.planning.gap_analyzer import _note_enforced_invariants, analyze_gaps_via_llm
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
-from tests.spec_driven_agent.shelf_app import shelf_model
+from tests.spec_driven_agent.shelf_app import generate_backend, shelf_model
 
-SCHEMAS = '''from pydantic import BaseModel, field_validator, model_validator
-
-
-class BookingCreate(BaseModel):
-    startsAt: str
-    endsAt: str
-
-    @model_validator(mode='after')
-    def validate_endAfterStart(self):
-        """OCL Constraint: endAfterStart"""
-        if not (self.endsAt > self.startsAt):
-            raise ValueError("Constraint 'endAfterStart' violated: self.endsAt > self.startsAt")
-        return self
-
-    # OCL constraint 'noOverlappingBookings' is not enforced here: it needs other records.
-
-
-class MachineCreate(BaseModel):
-    hourlyRate: float
-
-    @field_validator('hourlyRate')
-    @classmethod
-    def validate_hourlyRate_1(cls, v):
-        """OCL Constraint: positiveRate"""
-        return v
-'''
 ENFORCED = {"web_app/backend/pydantic_classes.py": ["endAfterStart", "positiveRate"]}
 # Tasks as the planner wrote them in the recorded runs.
 END_AFTER_START = (
@@ -66,19 +40,20 @@ NOTE = "the generated request schemas already enforce the model invariant"
 
 
 def test_the_validators_are_read_from_the_generated_schemas(tmp_path):
-    (tmp_path / "web_app" / "backend").mkdir(parents=True)
-    (tmp_path / "web_app" / "backend" / "pydantic_classes.py").write_text(SCHEMAS, encoding="utf-8")
+    model = shelf_model(pages_rule=True)
+    generate_backend(tmp_path, model)
+    paths = sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*.py"))
+    [schemas] = [path for path in paths if path.endswith("pydantic_classes.py")]
 
-    found = enforced_invariants(str(tmp_path), ["web_app/backend/main_api.py", "web_app/backend/pydantic_classes.py"])
-
-    assert found == ENFORCED, "an invariant left as a comment is not enforced and must not be listed"
+    assert enforced_invariants(str(tmp_path), paths, model) == {schemas: ["positivePages"]}
 
 
 def test_a_task_that_names_an_enforced_invariant_is_annotated_and_kept():
     [first, second, third] = _note_enforced_invariants([END_AFTER_START, POSITIVE_RATE, OVERLAP], ENFORCED, None)
 
     assert first.startswith(END_AFTER_START) and NOTE in first and "'endAfterStart'" in first
-    assert "web_app/backend/pydantic_classes.py" in first and "drop this task as already done" in first
+    assert "web_app/backend/pydantic_classes.py, checked on the bodies of create, bulk create and update; not in" in first
+    assert "drop this task as already done" in first
     assert second.startswith(POSITIVE_RATE) and "'positiveRate'" in second
     assert third == OVERLAP, "a rule the model does not carry is the run's real work"
 

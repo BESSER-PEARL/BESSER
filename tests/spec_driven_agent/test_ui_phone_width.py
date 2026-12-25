@@ -49,14 +49,18 @@ def _app(root, pages: dict[str, str]):
     return root
 
 
-def _findings(root, monkeypatch) -> list[str]:
+def _report(root, monkeypatch) -> dict:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     monkeypatch.setattr(ui_probe, "_bundle_backend_ports", lambda site: [port])
     report = ui_probe.collect_screen_report(str(root), ["frontend"])
     assert report["screens"], report["issues"]
-    return [issue for issue in report["issues"] if ui_probe.OFF_PHONE in issue]
+    return report
+
+
+def _findings(root, monkeypatch) -> list[str]:
+    return [issue for issue in _report(root, monkeypatch)["issues"] if ui_probe.OFF_PHONE in issue]
 
 
 @needs_browser
@@ -89,6 +93,48 @@ def test_a_page_a_phone_can_use_is_not_reported(tmp_path, monkeypatch):
              "/slides": _SLIDES, "/redrawn": _REDRAWN, "/text": '<div style="width:600px">A wide picture, and no control</div>'}
 
     assert _findings(_app(tmp_path, pages), monkeypatch) == []
+
+
+_PANEL = '<aside style="position:absolute;top:0;width:300px;{}"><button>Close</button></aside>'
+
+
+@needs_browser
+@pytest.mark.parametrize("page", [
+    "<style>body{overflow-x:hidden}</style>" + _FITS + _PANEL.format("right:-300px"),
+    "<style>html{overflow-x:clip}</style>" + _FITS + _PANEL.format("right:0;transform:translateX(100%)"),
+    f'{_FITS}<div style="overflow:hidden;display:flex"><div style="flex:none;width:100%">Page</div>'
+    '<div aria-hidden="true" inert style="flex:none;width:300px"><button>Close</button></div></div>',
+    f'{_FITS}<ul><li style="position:relative;width:300px">More<ul style="position:absolute;left:100%;top:0;opacity:0">'
+    "<li><button>Close</button></li></ul></li></ul>",
+], ids=["beside-the-page", "moved-off-the-page", "inert", "submenu-not-opened"])
+def test_a_closed_menu_is_not_reported_but_a_defect_on_its_page_is(tmp_path, monkeypatch, page):
+    [finding] = _findings(_app(tmp_path, {"/": page, "/books": page + _TABLE}), monkeypatch)
+
+    assert "'Edit', 'Delete' on /books" in finding and "Close" not in finding
+
+
+@needs_browser
+def test_the_phone_look_leaves_nothing_for_the_next_page(tmp_path, monkeypatch):
+    stores = _FITS + '<script>addEventListener("resize", () => localStorage.setItem("nav", "narrow"))</script>'
+    reads = _FITS + '<script>if (localStorage.getItem("nav")) throw new Error("still narrow")</script>'
+
+    issues = _report(_app(tmp_path, {"/": stores, "/books": reads}), monkeypatch)["issues"]
+
+    assert not [issue for issue in issues if "still narrow" in issue]
+
+
+@needs_browser
+@pytest.mark.parametrize("on_resize", ['alert("too small")', "for (const from = Date.now(); Date.now() - from < 20000;);"],
+                         ids=["dialog", "hangs"])
+def test_a_page_that_does_not_answer_at_that_width_is_said_and_not_waited_for(tmp_path, monkeypatch, on_resize):
+    page = _FITS + f'<script>addEventListener("resize", () => {{ {on_resize} }})</script>'
+
+    report = _report(_app(tmp_path, {"/": page, "/books": _TABLE}), monkeypatch)
+
+    [unread] = [issue for issue in report["issues"] if "as narrow as a phone's" in issue]
+    assert "route /" in unread and ui_probe.COVERAGE in unread and _classify_issue(unread).severity == "warning"
+    assert [issue for issue in report["issues"] if ui_probe.OFF_PHONE in issue and "/books" in issue]
+    assert report["screens"][0]["seconds"] < 6
 
 
 def test_a_menu_on_every_page_is_said_once():

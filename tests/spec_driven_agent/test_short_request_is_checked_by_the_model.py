@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from besser.BUML.metamodel.structural import Class, DomainModel
 from besser.generators.backend import BackendGenerator
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.planning import requirements_ledger as ledger
@@ -113,6 +114,20 @@ def test_a_missing_route_is_told_as_a_fact(model, app, tmp_path):
     report = _report(orch)
     assert "no route found: create, change and delete" in _said(report)
     assert not report.shippedUnenforced and not report.failed
+
+
+def test_routes_named_otherwise_than_their_class_are_found_through_its_create_check(tmp_path):
+    names = {"Person": "people", "Child": "children", "BookLoan": "loans"}
+    (tmp_path / "main.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n" + "".join(
+        f"@app.{method}('/{path}{one}')\ndef {path}_{method}(): ...\n" for path in (*names.values(), "shelves")
+        for method, one in (("post", ""), ("get", ""), ("put", "/{id}"), ("delete", "/{id}"))), encoding="utf-8")
+    people = DomainModel(name="People", types={Class(name=name) for name in (*names, "Rack")})
+    probed = [{"entities": {name: {"path": f"/{path}", "verdict": "created"} for name, path in names.items()}}]
+
+    found = class_operations(str(tmp_path), people, probed, [])
+
+    # Rack is served as /shelves: nothing says so, and nothing is said about it.
+    assert found == {name: {"create": RAN, "list": IN_CODE, "change": IN_CODE, "delete": IN_CODE} for name in names}
 
 
 def test_an_app_whose_routes_cannot_be_read_gets_no_claim(model, tmp_path):

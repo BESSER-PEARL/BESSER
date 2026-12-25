@@ -47,6 +47,10 @@ _TIGHT = re.compile(r"\s*(\.|->|\(|\))\s*")
 _AND_OR_PARENTHESIS = re.compile(r"\(|\)|\band\b")
 _INVARIANT_HEADER = re.compile(r"^.*?\binv\b[^:]*:", re.IGNORECASE | re.DOTALL)
 
+# Where a generated schema's validator runs: the wording of the inventory and of the planner's note.
+VALIDATED_WHERE = ("checked on the bodies of create, bulk create and update; not in method routes, nor for a "
+                   "default the body leaves out")
+
 
 def is_dropped_by_model_change(issue) -> bool:
     return isinstance(issue, dict) and bool(issue.get(DROPPED))

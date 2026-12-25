@@ -19,6 +19,7 @@ from besser.utilities.web_modeling_editor.backend.routers import (
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import (
     runner as runner_module,
 )
+from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_manager
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_manager import (
     DurableRunManager,
     SqliteRunEventStore,
@@ -867,6 +868,7 @@ def test_a_failing_store_stops_the_worker_before_its_slot_is_freed(monkeypatch):
         return real_append(run_id, frame)
 
     monkeypatch.setattr(store, "append", append_until_the_disk_is_full)
+    monkeypatch.setattr(run_manager, "_STORE_RETRY_SECONDS", 0.0)
 
     async def exercise() -> None:
         response = await router_module.smart_generate(

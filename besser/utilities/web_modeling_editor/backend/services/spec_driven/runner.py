@@ -364,20 +364,23 @@ _ZIP_LAST_STAMP = (2107, 12, 31, 23, 59, 58)
 
 def _zip_plain_file(zf: zipfile.ZipFile, path: str, arcname: str, root: str) -> None:
     """Add ``path`` to ``zf`` through a link-refusing open, so a file the run's
-    shell swaps for a link after the walk is left out, not read through."""
+    shell swaps for a link after the walk is left out, not read through. A failed
+    write (a full disk) is raised: the ZIP would hold a cut file."""
     try:
-        with open_plain(path, "rb", root=root) as src:
-            info = os.fstat(src.fileno())
-            # ZIP stores years 1980-2107 only; a file touched outside them must not fail the packaging.
-            stamp = min(max(time.localtime(info.st_mtime)[:6], _ZIP_FIRST_STAMP), _ZIP_LAST_STAMP)
-            entry = zipfile.ZipInfo(arcname.replace(os.sep, "/"), stamp)
-            entry.external_attr = (info.st_mode & 0xFFFF) << 16  # keeps the executable bit, as zf.write does
-            entry.compress_type = zipfile.ZIP_DEFLATED
-            entry.file_size = info.st_size
-            with zf.open(entry, "w") as dst:
-                shutil.copyfileobj(src, dst)
+        src = open_plain(path, "rb", root=root)
     except OSError:
         logger.warning("Left %s out of the download: no longer a plain file", arcname)
+        return
+    with src:
+        info = os.fstat(src.fileno())
+        # ZIP stores years 1980-2107 only; a file touched outside them must not fail the packaging.
+        stamp = min(max(time.localtime(info.st_mtime)[:6], _ZIP_FIRST_STAMP), _ZIP_LAST_STAMP)
+        entry = zipfile.ZipInfo(arcname.replace(os.sep, "/"), stamp)
+        entry.external_attr = (info.st_mode & 0xFFFF) << 16  # keeps the executable bit, as zf.write does
+        entry.compress_type = zipfile.ZIP_DEFLATED
+        entry.file_size = info.st_size
+        with zf.open(entry, "w") as dst:
+            shutil.copyfileobj(src, dst)
 
 
 async def _stop_helper_task(task: asyncio.Task, run_id: str) -> None:
@@ -1323,8 +1326,8 @@ class SmartRunRegistry:
 
         The file is copied there unless it is already there (a packaged ZIP), so
         the download no longer depends on the workspace the run's shell can
-        still change. When it cannot be kept the run is still registered (push
-        and modify read its workspace) but its download answers 404.
+        still change. When it cannot be kept, or was never made, the run is still
+        registered (push and modify read its workspace) but its download answers 404.
         """
         try:
             # Copying the artifact (tens of MB) is blocking file IO: keep it off the event loop.
@@ -1341,7 +1344,13 @@ class SmartRunRegistry:
         os.makedirs(download_dir, exist_ok=True)
         artifact = os.path.join(download_dir, _DOWNLOAD_ARTIFACT_NAME)
         if os.path.abspath(entry.file_path) != os.path.abspath(artifact):
-            copy_plain_file(entry.file_path, artifact, root=entry.temp_dir, dst_root=download_dir)
+            try:
+                copy_plain_file(entry.file_path, artifact, root=entry.temp_dir, dst_root=download_dir)
+            except OSError:
+                # The manifest is still written: by it another process finds the run to push or edit it.
+                logger.warning("Run %s: its download could not be kept", run_id, exc_info=True)
+                with contextlib.suppress(OSError):
+                    os.remove(artifact)
         updated_project = os.path.join(download_dir, _UPDATED_PROJECT_NAME)
         if isinstance(entry.updated_project_export, dict):
             write_atomic_plain(
@@ -1403,10 +1412,11 @@ class SmartRunRegistry:
 
         Shared by ``restore_persisted`` (boot-time sweep of everything) and
         ``get`` (targeted lookup for a single run). Returns ``None`` for
-        anything unusable -- not a download dir, no manifest, expired, or a
-        manifest that does not agree with its directory name. A manifest in a
-        run workspace or its sandbox ``$HOME`` (where releases before this one
-        kept it, and where the run's shell can write one) is never read.
+        anything unusable -- not a download dir, no manifest, expired, neither
+        a download nor a workspace left, or a manifest that does not agree
+        with its directory name. A manifest in a run workspace or its sandbox
+        ``$HOME`` (where releases before this one kept it, and where the run's
+        shell can write one) is never read.
 
         Pure disk IO: the caller takes the lock.
         """
@@ -1425,7 +1435,7 @@ class SmartRunRegistry:
             if _expire_run(workspace, max(0.0, now - created_at)):
                 return None
             artifact = os.path.join(download_dir, _DOWNLOAD_ARTIFACT_NAME)
-            if not is_plain_file(artifact, root=download_dir):
+            if not is_plain_file(artifact, root=download_dir) and not os.path.isdir(workspace):
                 return None
             return run_id, SmartRunEntry(
                 file_path=artifact,
@@ -1617,10 +1627,9 @@ def _seed_workspace_from_base(base_dir: str, dest_dir: str) -> None:
     _strip_seed(dest_dir)
 
 
-def _seed_workspace_from_archive(archive_path: str, dest_dir: str, packaged: bool) -> None:
-    """Unpack a previous run's download into a fresh workspace for editing, when its
-    workspace has expired. The download holds the same tree less what the workspace
-    seed strips; when BESSER ``packaged`` it, the run files a later run reads
+def unpack_run_download(archive_path: str, dest_dir: str, packaged: bool) -> None:
+    """Unpack a run's download into the fresh ``dest_dir``, for an edit or a push once its
+    workspace has expired. When BESSER ``packaged`` it, the run files a later run reads
     (``CARRIED_RUN_FILES``) are kept, and the GitHub source record kept beside it is
     restored. Raises ``ValueError`` for an unsafe or oversized archive, which writes
     nothing, and ``FileNotFoundError`` when the download is gone."""
@@ -1633,13 +1642,23 @@ def _seed_workspace_from_archive(archive_path: str, dest_dir: str, packaged: boo
             _extract_generated_zip(archive, dest_dir, keep=frozenset(CARRIED_RUN_FILES if packaged else ()))
     except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError) as exc:
         raise ValueError("The previous run's download could not be read.") from exc
-    _strip_seed(dest_dir)
     download_dir = os.path.dirname(archive_path)
     source = os.path.join(download_dir, GITHUB_SOURCE_FILENAME)
     if packaged and is_plain_file(source, root=download_dir):
         copy_plain_file(source, os.path.join(dest_dir, GITHUB_SOURCE_FILENAME), root=download_dir, dst_root=dest_dir)
 
 
+def _seed_workspace_from_archive(archive_path: str, dest_dir: str, packaged: bool) -> None:
+    """``_seed_workspace_from_base`` from the run's download, which holds the same tree
+    (``unpack_run_download``)."""
+    unpack_run_download(archive_path, dest_dir, packaged)
+    _strip_seed(dest_dir)
+
+
+_NO_DOWNLOAD_MESSAGE = (
+    "The server could not save the download of this run. Its files are kept: you can still save them to "
+    "GitHub or ask for a change."
+)
 _BASE_EXPIRED_MESSAGE = (
     "The previous generation has expired, so there is nothing to edit — rebuilding from scratch "
     "instead. Re-run to seed a fresh base for future edits."
@@ -1654,7 +1673,7 @@ _WORKER_FILE_MISSING_MESSAGE = (
 
 
 def modify_base(entry: Optional[SmartRunEntry]) -> tuple[Optional[str], Optional[str]]:
-    """What a modify run of ``entry`` seeds from: ``(workspace, None)`` while the
+    """What a modify run or a push of ``entry`` starts from: ``(workspace, None)`` while the
     workspace is kept, then ``(None, ZIP download)`` until the download expires;
     ``(None, None)`` when neither is left (or the download is not a ZIP)."""
     if entry is None or not entry.temp_dir:
@@ -1807,6 +1826,9 @@ class SmartGenerationRunner:
         self._t_stream_aborted: Optional[str] = None
         # Set once the run is packaged: what ``release_disk`` may clear.
         self._packaged_workspace: Optional[str] = None
+        # The run's ``done`` event and registry entry, from the moment the secret scrub (the recipe's
+        # included) has finished: what the run still delivers when a later packaging step fails.
+        self._scrubbed_result: Optional[tuple[DoneEvent, SmartRunEntry]] = None
         # What the run's recipe section and log lines report; see run_record.
         self._facts = run_record.RunFacts(
             mode=mode, base_run_id=base_run_id, run_id=self.run_id,
@@ -3346,7 +3368,7 @@ class SmartGenerationRunner:
             # ---- 10. Package the result and emit `done` ---------------
             try:
                 done_event, entry = await self._runtime.run_blocking(
-                    self._package_result, result_path
+                    self._package_or_keep, result_path
                 )
                 done_event.incomplete = incomplete
                 done_event.incompleteReason = incomplete_reason_msg
@@ -3410,6 +3432,13 @@ class SmartGenerationRunner:
                     os.path.join(run_download_dir(entry.temp_dir), _DOWNLOAD_ARTIFACT_NAME),
                     root=run_download_dir(entry.temp_dir))
                 self._packaged_workspace = entry.temp_dir
+                if not self._facts.archive_written:
+                    # The files are there to edit and to push; only the download is missing.
+                    if not incomplete:
+                        done_event.incomplete, done_event.unverified, done_event.unverifiedReason = True, False, None
+                        done_event.blockerCount = 0 if not exited_cleanly else len(_unfixed_blockers)
+                    done_event.incompleteReason = " ".join(filter(None, (incomplete_reason_msg, _NO_DOWNLOAD_MESSAGE)))
+                    yield self._sse(ErrorEvent(code="INCOMPLETE", message=_NO_DOWNLOAD_MESSAGE))
                 # Offered only once it is kept where every process serving the run can read it.
                 if entry.updated_project_export is not None and is_plain_file(
                     os.path.join(run_download_dir(entry.temp_dir), _UPDATED_PROJECT_NAME),
@@ -3438,12 +3467,38 @@ class SmartGenerationRunner:
                     code="INTERNAL",
                     message="Failed to package generated output",
                 ))
-                self._cleanup_temp_dir()
+                # Finished, paid work: kept for whoever runs the server until the temp cleanup, but not
+                # registered, since the secret scrub may not have finished.
+                self._drop_dependencies_of_kept_workspace()
         else:
             # Worker errored — temp dir is no longer useful.
             self._cleanup_temp_dir()
 
     # ------------------------------------------------------------------
+
+    def _package_or_keep(self, result_path: str) -> tuple[DoneEvent, SmartRunEntry]:
+        """``_package_result``; when it fails after the secret scrub, the result without a download."""
+        try:
+            return self._package_result(result_path)
+        except _EmptyGenerationError:
+            raise
+        except Exception:
+            if self._scrubbed_result is None or not _dir_has_user_output(result_path):
+                raise
+            logger.exception("Run %s: its download could not be made; its files are kept", self.run_id)
+            event, entry = self._scrubbed_result
+            with contextlib.suppress(OSError):
+                os.remove(entry.file_path)  # an earlier attempt's, when this run was resumed
+            return event, entry
+
+    def _with_room(self, step: Callable[[], Any]) -> Any:
+        """``step()``, once more when it fails, after freeing what the run installed and built."""
+        try:
+            return step()
+        except Exception:
+            logger.warning("Run %s: a packaging step failed; trying once more", self.run_id, exc_info=True)
+            self._drop_dependencies_of_kept_workspace()
+            return step()
 
     def _package_result(self, result_path: str) -> tuple[DoneEvent, SmartRunEntry]:
         """Walk the output dir, zip if needed, read the recipe.
@@ -3608,13 +3663,39 @@ class SmartGenerationRunner:
         recipe_path = os.path.join(result_path, ".besser_recipe.json")
         if rewritable and is_plain_file(recipe_path, root=result_path):
             try:
-                write_atomic_plain(recipe_path, json.dumps(recipe, indent=2), root=result_path)
+                self._with_room(
+                    lambda: write_atomic_plain(recipe_path, json.dumps(recipe, indent=2), root=result_path))
             except OSError:
-                logger.debug("Could not persist secret finding count", exc_info=True)
+                # The file still holds the text before the redaction, and a push or an edit would carry it.
+                logger.warning("Run %s: its redacted recipe could not be written; the run goes without one",
+                               self.run_id, exc_info=True)
+                os.remove(recipe_path)
+
+        # Nothing written from here on needs the scrub, so a failure no longer costs the run its files.
+        event = DoneEvent(
+            runId=self.run_id,
+            downloadUrl=f"/besser_api/spec-driven/download/{self.run_id}",
+            fileName=f"besser_smart_{self.public_run_id}.zip",
+            isZip=True,
+            recipe=recipe,
+            tokensUsed=int(getattr(self, "_final_tokens", 0) or 0),
+            verification=verification,
+            aiShare=ai_share,
+            **run_changes(recipe, self._unchanged_files),
+        )
+        entry = SmartRunEntry(
+            file_path=os.path.join(run_download_dir(self.temp_dir), _DOWNLOAD_ARTIFACT_NAME),
+            file_name=event.fileName,
+            is_zip=True,
+            temp_dir=self.temp_dir,
+            created_at=time.time(),
+            packaged=True,
+        )
+        self._scrubbed_result = (event, entry)
 
         # Rides in the zip and the GitHub push, but is not counted as a user
         # file, so a single-file run still downloads as that one file.
-        provenance_path = write_generation_provenance(result_path, "spec_driven_agent", {
+        provenance_path = self._with_room(lambda: write_generation_provenance(result_path, "spec_driven_agent", {
             "base_generator": recipe.get("generator_used"),
             "base_generator_id": recipe["run"].get("generator_id"),
             "generator_calls": "; ".join(
@@ -3622,13 +3703,13 @@ class SmartGenerationRunner:
                 for call in recipe["run"].get("generators") or ()),
             "llm_model": recipe.get("llm_model"),
         }, run_summary_markdown(recipe, verification, (self.request.resolved_api_key(),),
-                                readme=os.path.isfile(os.path.join(result_path, "README.md"))))
+                                readme=os.path.isfile(os.path.join(result_path, "README.md")))))
 
         # The run's trace (a fragment of the project trace), from what the run
         # persisted; built after the scrub and the attribution, like the Agent
         # Trace record, and only when the project records traces (opt-in).
         # Best-effort: never blocks the download.
-        trace = self._write_trace_model(result_path) if self.request.traceabilityEnabled else None
+        event.trace = self._write_trace_model(result_path) if self.request.traceabilityEnabled else None
 
         # Collect every user file. Skips internal artefacts
         # (.besser_recipe.json etc.) AND build-output directories —
@@ -3672,83 +3753,72 @@ class SmartGenerationRunner:
             # issue) rather than UPSTREAM_LLM (provider issue).
             raise _EmptyGenerationError("Generation produced no output files")
 
-        if len(user_files) == 1:
-            single = user_files[0]
-            file_name = os.path.basename(single)
-            entry = SmartRunEntry(
-                file_path=single,
-                file_name=file_name,
-                is_zip=False,
-                temp_dir=self.temp_dir,
-                created_at=time.time(),
-            )
-        else:
-            zip_name = f"besser_smart_{self.public_run_id}.zip"
-            # Written straight to the download dir, outside the tree the run's shell can write.
-            download_dir = run_download_dir(self.temp_dir)
-            os.makedirs(download_dir, exist_ok=True)
-            zip_path = os.path.join(download_dir, _DOWNLOAD_ARTIFACT_NAME)
-            delivery = self._delivery_files(recipe)
-            with open_plain_write(zip_path, "wb", root=download_dir) as handle, \
-                    zipfile.ZipFile(handle, "w", zipfile.ZIP_DEFLATED) as zf:
-                for path in user_files:
-                    arcname = os.path.relpath(path, result_path)
-                    if arcname.replace(os.sep, "/") not in delivery:  # a seed's model files are stale
-                        _zip_plain_file(zf, path, arcname, result_path)
-                for arcname, content in delivery.items():
-                    zf.writestr(arcname, content)
-                _zip_plain_file(zf, provenance_path, PROVENANCE_FILENAME, result_path)
-                trace_model_path = os.path.join(result_path, TRACE_MODEL_FILENAME)
-                if trace is not None and is_plain_entry(trace_model_path):
-                    _zip_plain_file(zf, trace_model_path, TRACE_MODEL_FILENAME, result_path)
-                for path in trace_files:
-                    _zip_plain_file(zf, path, os.path.relpath(path, result_path), result_path)
-                for name in CARRIED_RUN_FILES:
-                    path = os.path.join(result_path, name)
-                    if is_plain_entry(path) and os.path.isfile(path):
-                        _zip_plain_file(zf, path, name, result_path)
-            # Not in the ZIP (the user's download): kept beside it for a modify run seeded from it.
-            source = os.path.join(result_path, GITHUB_SOURCE_FILENAME)
-            try:
-                if is_plain_file(source, root=result_path):
-                    copy_plain_file(source, os.path.join(download_dir, GITHUB_SOURCE_FILENAME),
-                                    root=result_path, dst_root=download_dir)
-            except OSError as exc:
-                logger.warning("Run %s: the GitHub source record was not kept beside the download, so an "
-                               "edit seeded from the download loses its repository: %s", self.run_id, exc)
-            entry = SmartRunEntry(
-                file_path=zip_path,
-                file_name=zip_name,
-                is_zip=True,
-                temp_dir=self.temp_dir,
-                created_at=time.time(),
-                packaged=True,
-            )
-
         # Lightweight "what was generated" summary for the UI: file count and
         # the top-level entries (the first path component of each user file,
         # deduped) — e.g. app/, requirements.txt, Dockerfile. Capped at 12 so a
         # deep tree can't bloat the event.
-        top_level = sorted({
+        event.fileCount = len(user_files)
+        event.topLevel = sorted({
             os.path.relpath(p, result_path).replace(os.sep, "/").split("/", 1)[0]
             for p in user_files
         })[:12]
 
-        event = DoneEvent(
-            runId=self.run_id,
-            downloadUrl=f"/besser_api/spec-driven/download/{self.run_id}",
-            fileName=entry.file_name,
-            isZip=entry.is_zip,
-            recipe=recipe,
-            fileCount=len(user_files),
-            topLevel=top_level,
-            tokensUsed=int(getattr(self, "_final_tokens", 0) or 0),
-            verification=verification,
-            aiShare=ai_share,
-            trace=trace,
-            **run_changes(recipe, self._unchanged_files),
-        )
+        if len(user_files) == 1:
+            single = user_files[0]
+            event.fileName, event.isZip = os.path.basename(single), False
+            return event, SmartRunEntry(
+                file_path=single,
+                file_name=event.fileName,
+                is_zip=False,
+                temp_dir=self.temp_dir,
+                created_at=time.time(),
+            )
+
+        delivery = self._delivery_files(recipe)
+        members: dict[str, str | bytes] = {}
+        for path in user_files:
+            arcname = os.path.relpath(path, result_path)
+            if arcname.replace(os.sep, "/") not in delivery:  # a seed's model files are stale
+                members[arcname] = path
+        members.update(delivery)
+        members[PROVENANCE_FILENAME] = provenance_path
+        trace_model_path = os.path.join(result_path, TRACE_MODEL_FILENAME)
+        if event.trace is not None and is_plain_entry(trace_model_path):
+            members[TRACE_MODEL_FILENAME] = trace_model_path
+        members.update((os.path.relpath(path, result_path), path) for path in trace_files)
+        members.update((name, path) for name in CARRIED_RUN_FILES
+                       if is_plain_entry(path := os.path.join(result_path, name)) and os.path.isfile(path))
+        self._with_room(lambda: self._write_download_zip(entry.file_path, result_path, members))
+        # Not in the ZIP (the user's download): kept beside it for a modify run seeded from it.
+        source = os.path.join(result_path, GITHUB_SOURCE_FILENAME)
+        download_dir = os.path.dirname(entry.file_path)
+        try:
+            if is_plain_file(source, root=result_path):
+                copy_plain_file(source, os.path.join(download_dir, GITHUB_SOURCE_FILENAME),
+                                root=result_path, dst_root=download_dir)
+        except OSError as exc:
+            logger.warning("Run %s: the GitHub source record was not kept beside the download, so an "
+                           "edit seeded from the download loses its repository: %s", self.run_id, exc)
         return event, entry
+
+    @staticmethod
+    def _write_download_zip(zip_path: str, result_path: str, members: "dict[str, str | bytes]") -> None:
+        """Write ``members`` (zip path -> the file's path, or its content) to ``zip_path``, in the download
+        dir: outside the tree the run's shell can write. A failure leaves no part of it."""
+        download_dir = os.path.dirname(zip_path)
+        os.makedirs(download_dir, exist_ok=True)
+        try:
+            with open_plain_write(zip_path, "wb", root=download_dir) as handle, \
+                    zipfile.ZipFile(handle, "w", zipfile.ZIP_DEFLATED) as zf:
+                for arcname, member in members.items():
+                    if isinstance(member, bytes):
+                        zf.writestr(arcname, member)
+                    else:
+                        _zip_plain_file(zf, member, arcname, result_path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.remove(zip_path)
+            raise
 
     def _delivery_files(self, recipe: dict) -> dict[str, bytes]:
         """What a hand push of the download needs to keep the run's record, by zip path: the model the

@@ -5,12 +5,20 @@ agent followed: nothing had named the listeners of ``extensions.py``, which ever
 (``tests/generators/backend/test_rules_in_one_place.py`` proves that they do). In one of the runs both rules
 could be got round through the routes of the other class.
 """
+import ast
+import re
+import shutil
+from types import SimpleNamespace
+
 import pytest
 
+from besser.BUML.metamodel.structural import Constraint
 from besser.generators.backend import BackendGenerator
-from besser.spec_driven_agent.agent.prompt_builder import RULES_PLACE, build_inventory
+from besser.spec_driven_agent.agent.prompt_builder import RULES_PLACE, build_inventory, links_skip_listeners
+from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.planning import gap_analyzer
 from besser.spec_driven_agent.planning import requirements_ledger as ledger
+from besser.spec_driven_agent.providers.llm_client import UsageTracker
 from tests.spec_driven_agent.shelf_app import shelf_model
 
 LISTENER = """from fastapi import HTTPException
@@ -30,14 +38,57 @@ def no_book_without_a_title(mapper, connection, book):
 @pytest.fixture(scope="module")
 def app(tmp_path_factory):
     root = tmp_path_factory.mktemp("app")
-    BackendGenerator(shelf_model(), output_dir=str(root / "web_app" / "backend")).generate()
+    BackendGenerator(shelf_model(pages_rule=True), output_dir=str(root / "web_app" / "backend")).generate()
     return root
 
 
 @pytest.mark.parametrize("generator", ["generate_fastapi_backend", "generate_web_app", None])
 def test_the_inventory_names_the_place(app, generator):
-    """``None``: an app changed in a later run, whoever wrote it."""
-    assert build_inventory(str(app), shelf_model(), generator).startswith(RULES_PLACE)
+    """``None``: an app changed in a later run, whoever wrote it. After what the code already does, before
+    the files."""
+    before, place, after = build_inventory(str(app), shelf_model(pages_rule=True), generator).partition(RULES_PLACE)
+    assert before.startswith("Already provided by the generated code") and "positivePages" in before
+    assert place and "main_api.py" not in before and "main_api.py (" in after
+
+
+def test_without_an_invariant_the_inventory_opens_with_the_place(app):
+    assert build_inventory(str(app), shelf_model(), "generate_fastapi_backend").startswith(RULES_PLACE)
+
+
+def _older_routers(app, tmp_path):
+    """The app as BESSER 9.0.3 wrote it: the key of the linked records only in the bulk statement."""
+    old = tmp_path / "app"
+    shutil.copytree(app, old)
+    router = old / "web_app" / "backend" / "routers" / "library.py"
+    text = router.read_text(encoding="utf-8")
+    older = re.sub(r"^ +(?:related_\w+|current_\w+\[\w+\])\.library_id = .*\n", "        pass\n", text, flags=re.M)
+    older = re.sub(r"^( +for .+:\n) +pass\n", r"\1                pass\n", older, flags=re.M)
+    assert older != text
+    ast.parse(older)
+    router.write_text(older, encoding="utf-8")
+    return old
+
+
+def test_an_app_whose_routers_get_round_that_place_is_not_told_that_every_route_runs_it(app, tmp_path):
+    old = _older_routers(app, tmp_path)
+    assert links_skip_listeners(str(old), "web_app/backend") and not links_skip_listeners(str(app), "web_app/backend")
+    assert "extensions.py" not in build_inventory(str(old), shelf_model(), None)
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_a_rule_the_generators_left_out_is_placed_where_the_app_runs_it(app, tmp_path, older):
+    """The rule reads a link the model lacks, so neither the schemas nor database.py can check it."""
+    model = shelf_model()
+    [library] = [cls for cls in model.get_classes() if cls.name == "Library"]
+    model.constraints = {Constraint(name="enoughPages", context=library, language="OCL", expression=(
+        "context Library inv enoughPages: self.loans->collect(pages)->sum() <= 500"))}
+    orchestrator = LLMOrchestrator(llm_client=SimpleNamespace(model="mock", usage=UsageTracker("mock")),
+                                   domain_model=model, enable_tracing=False, enable_checkpointing=False,
+                                   output_dir=str(_older_routers(app, tmp_path) if older else app))
+    orchestrator._generator_used = "generate_web_app"
+    [task] = orchestrator._unenforced_rule_tasks()
+    assert ("in extensions.py, in listeners" in task) is not older
+    assert ("endpoints of routers/library.py" in task) is older
 
 
 def test_the_planner_reads_it_however_long_the_inventory(app):

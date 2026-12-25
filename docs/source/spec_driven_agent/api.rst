@@ -643,8 +643,8 @@ SSE event types
        resumed run keeps ``INVALID_KEY`` and its workspace). A run the server process stopped ends with
        ``INTERNAL``, ``resumeAvailable`` and ``cause``: ``"shutdown"`` when a
        SIGTERM ended it (new starts then answer ``503`` with ``Retry-After``),
-       ``"worker_lost"`` when the next start found it without a terminal
-       frame (see :doc:`runs`); the ``CANCELLED`` event of a run
+       ``"worker_lost"`` when the next start, or the next read after a store
+       failure, found it without a terminal frame (see :doc:`runs`); the ``CANCELLED`` event of a run
        stopped because no subscriber came back adds ``reason: "abandoned"``
        and ``resumeAvailable``.
 
@@ -688,7 +688,8 @@ The response is a Server-Sent Events stream::
 
 Then issue a ``GET`` to the ``downloadUrl`` to retrieve the ZIP — it is
 re-fetchable for ``BESSER_LLM_ARCHIVE_TTL_SECONDS`` (24 hours by default),
-longer than the run's workspace, which a modify run or a push needs.
+longer than the run's workspace. A modify run or a push starts from the
+workspace, or from the ZIP once the workspace is gone.
 
 .. note::
    The frames above are shown without their sequence number for readability.

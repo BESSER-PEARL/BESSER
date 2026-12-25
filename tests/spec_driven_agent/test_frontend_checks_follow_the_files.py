@@ -198,9 +198,11 @@ def test_solid_jsx_needs_no_react(tmp_path):
         "src/App.jsx": 'import { createSignal } from "solid-js";\n' + APP_JSX}) == []
 
 
-@pytest.mark.parametrize("framework", ["expo", "@astrojs/react"])
+@pytest.mark.parametrize("framework", ["expo", "@astrojs/react", "@astrojs/preact", "@astrojs/solid-js",
+                                       "@solidjs/start"])
 def test_a_framework_that_brings_the_automatic_runtime_is_no_blocker(tmp_path, framework):
-    assert _jsx_blockers(tmp_path, {"dependencies": {framework: "^3.0.0", "react": "^18.0.0"}},
+    # Preact and Solid projects name react too: "react": "npm:@preact/compat" for libraries written for it.
+    assert _jsx_blockers(tmp_path, {"dependencies": {framework: "^3.0.0", "react": "npm:@preact/compat@^17.0.0"}},
                          {"src/App.jsx": APP_JSX}) == []
 
 

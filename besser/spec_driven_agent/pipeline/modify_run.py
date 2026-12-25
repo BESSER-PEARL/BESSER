@@ -27,6 +27,7 @@ from besser.spec_driven_agent.agent.runbook import find_backend
 from besser.spec_driven_agent.agent.tool_executor import ends_shell_session
 from besser.spec_driven_agent.errors import EmptyInstructionsError
 from besser.spec_driven_agent.execution.deadline import under_deadline
+from besser.spec_driven_agent.model_serializer import association_ends, association_lines, multiplicity_label
 from besser.spec_driven_agent.pipeline.model_names import model_name_refusal
 from besser.spec_driven_agent.pipeline.phase3_repair import _RUNTIME_TARGET_RE, _finding_text
 from besser.spec_driven_agent.pipeline.regeneration import (
@@ -173,27 +174,12 @@ def _multiplicity(text):
         return None
 
 
-def _multiplicity_label(multiplicity) -> str:
-    """``1``, ``0..1``, ``0..*``: how the prompt and the agent's note write an end's multiplicity."""
-    from besser.BUML.metamodel.structural.structural import UNLIMITED_MAX_MULTIPLICITY
-
-    high = "*" if multiplicity.max == UNLIMITED_MAX_MULTIPLICITY else multiplicity.max
-    return str(high) if multiplicity.min == high else f"{multiplicity.min}..{high}"
-
-
-def _association_ends(association) -> list[tuple[str, object]]:
-    """``(holder, end)`` of each end of a binary association in declaration order: ``holder`` is the
-    class name that reaches the end (the other end's class), as the answer's ``class`` names it."""
-    ends = sort_by_timestamp(association.ends)
-    return [(other.type.name, end) for end, other in zip(ends, ends[::-1])]
-
-
 def _association_spec(association, renames: dict) -> dict:
     """A binary association as a ``new_associations`` entry, its name kept."""
     return {"name": association.name, "ends": [
         {"class": renames.get(holder, holder), "name": end.name,
-         "multiplicity": _multiplicity_label(end.multiplicity), "navigable": end.is_navigable}
-        for holder, end in _association_ends(association)]}
+         "multiplicity": multiplicity_label(end.multiplicity), "navigable": end.is_navigable}
+        for holder, end in association_ends(association)]}
 
 
 def model_sync_record(status: str, reason: str | None, added: dict[str, list[str]] | None = None,
@@ -1145,8 +1131,8 @@ class ModifyRunMixin:
         items += sync.get("added_literals") or []
         associations = {a.name: a for a in model.associations}
         for name in sync.get("added_associations") or []:
-            ends = ", ".join(f"{holder}.{end.name} [{_multiplicity_label(end.multiplicity)}]"
-                             for holder, end in _association_ends(associations[name])) if name in associations else ""
+            ends = ", ".join(f"{holder}.{end.name} [{multiplicity_label(end.multiplicity)}]"
+                             for holder, end in association_ends(associations[name])) if name in associations else ""
             items.append(f"association {name} ({ends})")
         items += ["{} made {}".format(*change.rsplit(": ", 1)) for change in sync.get("changed_optionality") or []]
         if not items:
@@ -2234,10 +2220,7 @@ class ModifyRunMixin:
                  for c in classes]
         lines += [f"- enumeration {e.name}: {', '.join(sorted(lit.name for lit in e.literals))}"
                   for e in enumerations]
-        lines += [f"- association {a.name}: " + ", ".join(
-                      f"{holder}.{end.name} [{_multiplicity_label(end.multiplicity)}]"
-                      for holder, end in _association_ends(a))
-                  for a in sorted(self.domain_model.associations, key=lambda a: a.name) if len(a.ends) == 2]
+        lines += [f"- association {link}" for link in association_lines(self.domain_model)]
         return "\n".join(lines) or "(no classes)"
 
     def _model_deltas_call(self, prompt: str, tool: dict, model_override: str | None) -> dict:
@@ -2533,7 +2516,7 @@ class ModifyRunMixin:
         needs: dict[str, set[str]] = {}
         for association in self.domain_model.associations:
             if len(association.ends) == 2:
-                for holder, end in _association_ends(association):
+                for holder, end in association_ends(association):
                     if end.multiplicity.min >= 1:
                         needs.setdefault(holder, set()).add(end.type.name)
         new = [(holder.name, other.name) for (holder, _, multiplicity, _), (other, *_) in zip(parts, parts[::-1])

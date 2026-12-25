@@ -48,11 +48,14 @@ def _served_by(path: str, declared: set[str]) -> str | None:
 
 
 def class_operations(output_dir: str, domain_model, backends: list[dict], reports: list[dict]) -> dict | None:
-    """``{class: {operation: RAN | IN_CODE | ABSENT}}`` for each class that is not abstract.
+    """``{class: {operation: RAN | IN_CODE | ABSENT}}`` for each class that is not abstract and of
+    which a route is recognised: by the class's name, or by the path its create check called
+    (``/people`` for ``Person``, ``/loans`` for ``BookLoan``).
 
     ``backends`` are the ones the runtime check started and ``reports`` the ``test_api``
-    workflows, both on the delivered tree. None without a class, or when no class has a route
-    this can read (another language, no API): then nothing is known, not that all is missing.
+    workflows, both on the delivered tree. A class with no recognised route is left out, and
+    None is returned when that is every class: its routes may have another name or be in a
+    language this cannot read, so nothing is known, not that all is missing.
     """
     classes = sorted(c.name for c in domain_model.get_classes() if not c.is_abstract) if domain_model else []
     if not classes:
@@ -67,16 +70,22 @@ def class_operations(output_dir: str, domain_model, backends: list[dict], report
             served = _served_by(str(response.get("path") or ""), {path for verb, path in routes if verb == method})
             if served:
                 ran.add((method, _resource(served)))
-    created = {name for backend in backends for name, entry in (backend.get("entities") or {}).items()
-               if entry.get("verdict") in CONSTRUCTED}
+    created, called = set(), {}
+    for name, entry in (item for backend in backends for item in (backend.get("entities") or {}).items()):
+        if entry.get("verdict") in CONSTRUCTED:
+            created.add(name)
+        if resource := _resource(_normalise(str(entry.get("path") or ""))):
+            called.setdefault(name, set()).add(resource[0])
     found = {}
     for name in classes:
-        forms = _entity_forms(name.replace("_", ""))
+        forms = {*_entity_forms(name.replace("_", "")), *called.get(name, ())}
 
         def among(calls: set, methods: frozenset, one: bool) -> bool:
             return any((method, (form, one)) in calls for method in methods for form in forms)
-        found[name] = {
+        states = {
             operation: (RAN if among(ran, *how) or (operation == "create" and name in created)
                         else IN_CODE if among(declared, *how) else ABSENT)
             for operation, how in OPERATIONS.items()}
-    return found if any(state != ABSENT for states in found.values() for state in states.values()) else None
+        if set(states.values()) != {ABSENT}:
+            found[name] = states
+    return found or None

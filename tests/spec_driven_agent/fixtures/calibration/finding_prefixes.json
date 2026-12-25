@@ -18,6 +18,7 @@
     "create unverified:": {"severity": "warning"},
     "data contract:": {"severity": "blocker", "note": "the '(advisory)' variants fall through to warning"},
     "dependency conflict in": {"severity": "blocker"},
+    "diagram link:": {"severity": "warning", "note": "emitted by pipeline/orchestrator.py"},
     "endpoint coherence:": {"severity": "warning"},
     "entity coverage:": {"severity": "warning", "note": "emitted by planning/requirements_ledger.py"},
     "form create target:": {"severity": "blocker"},

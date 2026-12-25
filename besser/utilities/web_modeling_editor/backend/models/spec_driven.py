@@ -829,10 +829,9 @@ class SpecDrivenConfigResponse(ResponseModel):
 
     caps: SpecDrivenCapsResponse
     download_ttl_seconds: int = Field(
-        description="How long a finished run can be modified, pushed or resumed (its workspace).")
+        description="How long a finished run's workspace stays; a ZIP download can be modified and pushed after it.")
     archive_ttl_seconds: int = Field(
-        description="How long a finished run's download stays available: at least download_ttl_seconds, "
-                    "at most 24 hours.")
+        description="How long a finished run's download stays available: at least download_ttl_seconds.")
     cost_emitter_interval_seconds: float
     concurrency: SpecDrivenConcurrencyResponse
     features: SpecDrivenFeaturesResponse

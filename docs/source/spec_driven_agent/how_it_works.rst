@@ -445,7 +445,9 @@ reading a trace and wondering why a run did what it did.
        closed with no check and no evidence. An item the agent closed on source
        its own ``validate_app`` or ``test_api`` had just passed, or that such a
        check passed after it closed, is verified and not in that line, unless
-       the agent edited the source afterwards and no check passed again.
+       the agent edited the source afterwards and no check passed again. The
+       harness's replay of the agent's own workflows on the changed source
+       counts as that check when all of them pass.
        The items the model added itself with ``add`` get a line of their own,
        apart from the planned changes.
    * - Per-write diagnostics

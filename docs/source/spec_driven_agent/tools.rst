@@ -251,7 +251,10 @@ not success. An item without a verifier closes on the model's word, with no
 code to quote. Such an item is verified by the agent's own passing check of the
 source it closed it on: a ``validate_app`` that returned ``verified: true`` or a
 ``test_api`` workflow that passed, run on that source before the close or at any
-time after it. When none has, the ``done`` result carries ``check_needed``, once
+time after it. The harness's replay of the agent's workflows counts as that check:
+``validate_app``, the end-of-turn gate and the final check run every kept workflow
+again on changed source, and when all of them pass, the source is checked, so the
+model is not asked to run again what was just run. When none has, the ``done`` result carries ``check_needed``, once
 per item, asking for one; the close is not refused, and an item still unchecked
 at the end is reported as closed with no check. A later edit by the agent
 (``write_file``, ``modify_file``, ``delete_file`` or ``run_command``) that leaves

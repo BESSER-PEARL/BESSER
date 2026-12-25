@@ -2316,6 +2316,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     action_endpoints=self._expected_action_endpoints(),
                     target=self.target,
                     can_call=self._verification_call_allowed,
+                    routed_stack=self._unsupported_stack,
+                    previous_target=self._previous_target,
                 )
                 call["outcome"] = "failed" if gap_tasks is None else "ok"
                 call["tasks"] = len(gap_tasks or [])

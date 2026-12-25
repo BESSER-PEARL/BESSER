@@ -124,7 +124,15 @@ The three phases
    create run only; a modify run always runs it), and the run record says the
    run finished, not that a limit stopped it. The planner labels each task
    as a change, or as removing the scaffold or switching its framework; the
-   latter two are dropped, since the scaffold's stack is fixed. Only the
+   latter two are dropped, since the scaffold's stack is fixed. In a modify run
+   that turns the app into something else ("rewrite the frontend in Vue"), the
+   replaced part's stack is not fixed: the planner and the agent are told to
+   build that part in the named stack, to delete the old part once the new one
+   works, and to leave every other part as it is. A run with no scaffold gets
+   the same single call with its own instructions: the target, the stack the
+   user named, the model and the requirements, planned in build order. When
+   that call gives no usable list, the checklist is one general item that asks
+   for the whole project. Only the
    planner's own empty list skips Phase 2: a list emptied by dropped tasks
    runs Phase 2 from the request. The planner is sent the user's verbatim
    request as the request, and the modeling agent's "Assistant's notes" in a

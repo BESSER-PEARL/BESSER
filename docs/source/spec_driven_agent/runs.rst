@@ -550,9 +550,8 @@ before.
 one if that fails) after Phase 1 and before the gap analysis. What is known is not asked for:
 the plan starts from the components the generator wrote (a React frontend, a FastAPI backend
 and a database for a web app, plus the project's agent), and the model answers only with the
-components and connections to add and the components to remove. It has its own call because the
-gap analysis does not run when the app is written from scratch, and so that a bad plan cannot
-cost the run its checklist.
+components and connections to add and the components to remove. It has its own call so that a
+bad plan cannot cost the run its checklist.
 
 **What it is used for.** The plan is a section of the planner's and the coding agent's prompts,
 and what the app does not have yet becomes a checklist item. Nothing checks afterwards that

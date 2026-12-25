@@ -623,7 +623,7 @@ class GuiSerializationMixin:
             node["fields"] = self._record_detail_fields(element, node.get("title_field"))
 
         if isinstance(element, LineChart):
-            node["title"] = element.title or self._humanize(element.name)
+            node["title"] = self._shown_title(element.title, element)
             node["chart"] = self._clean_dict(
                 {
                     "lineWidth": element.line_width,
@@ -645,7 +645,7 @@ class GuiSerializationMixin:
                 node["series"] = series_list
 
         if isinstance(element, BarChart):
-            node["title"] = element.title or self._humanize(element.name)
+            node["title"] = self._shown_title(element.title, element)
             node["chart"] = self._clean_dict(
                 {
                     "barWidth": element.bar_width,
@@ -668,7 +668,7 @@ class GuiSerializationMixin:
                 node["series"] = series_list
 
         if isinstance(element, PieChart):
-            node["title"] = element.title or self._humanize(element.name)
+            node["title"] = self._shown_title(element.title, element)
             node["chart"] = self._clean_dict(
                 {
                     "showLegend": element.show_legend,
@@ -689,7 +689,7 @@ class GuiSerializationMixin:
                 node["series"] = series_list
 
         if isinstance(element, RadarChart):
-            node["title"] = element.title or self._humanize(element.name)
+            node["title"] = self._shown_title(element.title, element)
             node["chart"] = self._clean_dict(
                 {
                     "showGrid": element.show_grid,
@@ -709,7 +709,7 @@ class GuiSerializationMixin:
                 node["series"] = series_list
 
         if isinstance(element, RadialBarChart):
-            node["title"] = element.title or self._humanize(element.name)
+            node["title"] = self._shown_title(element.title, element)
             node["chart"] = self._clean_dict(
                 {
                     "startAngle": element.start_angle,
@@ -728,8 +728,7 @@ class GuiSerializationMixin:
                 node["series"] = series_list
 
         if isinstance(element, Table):
-            # An empty title is a table without one
-            node["title"] = element.title if element.title is not None else self._humanize(element.name)
+            node["title"] = self._shown_title(element.title, element)
             node["chart"] = self._clean_dict(
                 {
                     "showHeader": element.show_header,
@@ -887,7 +886,7 @@ class GuiSerializationMixin:
                 node["attributes"] = {k: v for k, v in node["attributes"].items() if k != "columns"}
 
         if isinstance(element, MetricCard):
-            node["title"] = element.metric_title or self._humanize(element.name)
+            node["title"] = self._shown_title(element.metric_title, element)
             node["metric"] = self._clean_dict(
                 {
                     "metricTitle": element.metric_title,
@@ -903,7 +902,7 @@ class GuiSerializationMixin:
             node["color"] = element.primary_color or element.value_color or "#2c3e50"
 
         if isinstance(element, Map):
-            node["title"] = element.title or self._humanize(element.name)
+            node["title"] = self._shown_title(element.title, element)
             node["map_config"] = self._clean_dict(
                 {
                     "centerLatitude": element.center_latitude,
@@ -2349,6 +2348,10 @@ class GuiSerializationMixin:
                 if trimmed:
                     return trimmed
         return GuiSerializationMixin._humanize(element.name)
+
+    def _shown_title(self, title: Optional[str], element: Any) -> str:
+        """``title``, or the name of ``element`` when the model gives none. An empty title is an element without one."""
+        return title if title is not None else self._humanize(element.name)
 
     @staticmethod
     def _humanize(value: Optional[str]) -> str:

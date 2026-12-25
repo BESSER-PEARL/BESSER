@@ -606,9 +606,8 @@ def _set_text(attrs: Dict[str, Any], key: str, value: Optional[str]) -> None:
     if value or attrs.get(key):
         _set_attribute(attrs, key, value or None)
 def _set_title(attrs: Dict[str, Any], key: str, component: Any) -> None:
-    """Write the title of a chart, table or map: its name where the model gives none. An empty title stays when
-    the model has the "Barchart" the reader gives such a chart."""
-    if component.title is None or attrs.get(key) == "" and component.title == type(component).__name__.title():
+    """Write the title of a chart, table or map: its name where the model gives none."""
+    if component.title is None:
         attrs.setdefault(key, component.name)
     else:
         attrs[key] = component.title
@@ -945,6 +944,8 @@ def _apply_metric_card_attributes(card: MetricCard, attrs: Dict[str, Any]) -> No
     metric_title = card.metric_title if card.metric_title != "Metric Title" else None
     if metric_title or card.title:
         attrs["metric-title"] = metric_title or card.title
+    elif metric_title is not None:
+        attrs["metric-title"] = ""  # emptied: a card without a title
     attrs.setdefault("metric-title", card.metric_title or card.name)
     attrs.setdefault("format", getattr(card, "format", None) or "number")
     attrs.setdefault("value-color", getattr(card, "value_color", "#2c3e50"))

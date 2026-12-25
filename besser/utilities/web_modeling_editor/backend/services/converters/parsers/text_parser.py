@@ -6,6 +6,7 @@ import difflib
 import logging
 import re
 import unicodedata
+from typing import Optional
 
 from besser.utilities.web_modeling_editor.backend.constants.constants import VALID_PRIMITIVE_TYPES
 
@@ -66,6 +67,17 @@ def unquote(text: str) -> str:
     """``text`` without the pair of quotes around it, if it has one."""
     text = text.strip()
     return text[1:-1] if len(text) > 1 and text[0] == text[-1] and text[0] in "'\"" else text
+
+
+def type_before_name(text: str, user_types) -> tuple[Optional[str], str]:
+    """The type and the name of a declaration written as in Java, ``int age``; ``(None, text)`` for any other text."""
+    words = text.split()
+    if len(words) == 2:
+        try:
+            return resolve_type_name(words[0], user_types), words[1]
+        except ValueError:
+            pass
+    return None, text.strip()
 
 
 def resolve_type_name(text: str, user_types) -> str:

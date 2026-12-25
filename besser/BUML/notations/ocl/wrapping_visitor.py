@@ -55,6 +55,9 @@ class WrappingVisitor(BOCLVisitorImpl):
         self._implicit_iterator_types = []
         # How many of them are outside the ``let`` value being read; -1 outside any.
         self._let_depth = -1
+        #: What to say about each name that looks like a slip for one the model declares. Any undeclared
+        #: name stays a variable of the tree: the rules of a knowledge graph name its individuals this way.
+        self.likely_slips = []
 
     # ------------------------------------------------------------------
     # Helpers
@@ -145,7 +148,7 @@ class WrappingVisitor(BOCLVisitorImpl):
         if isinstance(node, Property) and self._let_depth >= 0:
             return self._wrap_navigation(VariableExp("self", None), name)
         if isinstance(node, VariableExp) and self._get_class_by_name(name) is None:
-            raise self._unknown_name(name)
+            self._note_likely_slip(name)
         return node
 
     def _type_exp(self, name):
@@ -154,8 +157,8 @@ class WrappingVisitor(BOCLVisitorImpl):
                                   missing_element=name)
         return super()._type_exp(name)
 
-    def _unknown_name(self, name):
-        """The error for a name that is no variable, property, class or enumeration."""
+    def _note_likely_slip(self, name):
+        """Note a name that is no variable, property, class or enumeration when the model has a close one."""
         types = self.dm.types if self.dm is not None else ()
         enumerations = sorted(t.name for t in types if isinstance(t, Enumeration)
                               and name in {literal.name for literal in t.literals})
@@ -165,8 +168,9 @@ class WrappingVisitor(BOCLVisitorImpl):
             known += sorted(feature.name for feature in context.all_attributes() | context.all_association_ends())
         hint = f". Did you mean '{enumerations[0]}::{name}'?" if enumerations else self._did_you_mean(name, known)
         owner = getattr(context, "name", "?")
-        return BOCLSyntaxError([f"Unknown name '{name}': '{owner}' has no such attribute or association end, and no "
-                                f"variable is called so{hint}"], missing_element=f"{owner}.{name}")
+        if hint:
+            self.likely_slips.append(f"Unknown name '{name}': '{owner}' has no such attribute or association end, "
+                                     f"and no variable is called so{hint}")
 
     def _let_value(self, ctx):
         # The value is written out in the body, where a bare name could mean another object's property.

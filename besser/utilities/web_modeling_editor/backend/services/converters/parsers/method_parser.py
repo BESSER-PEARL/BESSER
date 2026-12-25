@@ -8,7 +8,7 @@ import re
 from besser.utilities.web_modeling_editor.backend.constants.constants import VISIBILITY_MAP
 from besser.utilities.web_modeling_editor.backend.services.converters.parsers.attribute_parser import user_type_names
 from besser.utilities.web_modeling_editor.backend.services.converters.parsers.text_parser import (
-    resolve_type_name, split_top_level, unquote,
+    resolve_type_name, split_top_level, type_before_name, unquote,
 )
 
 logger = logging.getLogger(__name__)
@@ -69,7 +69,9 @@ def parse_method(method_str, domain_model=None, type_lookup=None):
                          f"write {_NOTATION}")
     return_text = (declared.group("type") or "").strip()
     return_type = None
-    if return_text and return_text.lower() not in _NO_RETURN:
+    if not return_text:  # "int size()"
+        return_type, method_name = type_before_name(re.sub(r"^void\s+", "", method_name), user_types)
+    elif return_text.lower() not in _NO_RETURN:
         try:
             return_type = resolve_type_name(return_text, user_types)
         except ValueError as e:
@@ -88,11 +90,11 @@ def _parse_parameter(param: str, method_name: str, user_types) -> dict:
             raise ValueError(f"Invalid type '{type_text}' for the parameter '{name}' of the method "
                              f"'{method_name}': {e}") from e
     else:
-        type_name = 'any'
-        if not default:
+        type_name, name = type_before_name(name, user_types)
+        if type_name is None and not default:
             logger.warning("Parameter '%s' in method '%s' has no type annotation, defaulting to 'any'.",
                            name, method_name)
-    parsed = {'name': name, 'type': type_name}
+    parsed = {'name': name, 'type': type_name or 'any'}
     if default:
         parsed['default'] = unquote(default[0])
     return parsed

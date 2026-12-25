@@ -32,7 +32,7 @@ from typing import Optional
 from besser.BUML.metamodel.structural import Class, DomainModel, Method
 from besser.BUML.metamodel.ocl.ocl import OCLConstraint
 from besser.BUML.notations.ocl.api import (
-    blank_comments, parse_ocl, split_invariants, with_comment_lines_above,
+    blank_comments, likely_slips, parse_ocl, split_invariants, with_comment_lines_above,
 )
 from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
 
@@ -285,6 +285,9 @@ def process_ocl_constraints(
         with_comment_lines_above(ocl_text, match.start())
         for match in re.finditer(r"(?i)\bcontext\b", blank_comments(ocl_text))
     ]
+    # A text before the first header has no class: it is reported like any other block that cannot be read.
+    if blank_comments(ocl_text[:starts[0]] if starts else ocl_text).strip():
+        starts.insert(0, 0)
     blocks = [
         block for start, end in zip(starts, [*starts[1:], len(ocl_text)])
         for block in split_invariants(ocl_text[start:end])
@@ -343,6 +346,11 @@ def process_ocl_constraints(
             else:
                 base_method = method_name or class_name
                 constraint.name = f"{base_method}_{_KW_FROM_KIND[kind]}_{counter}_{block_idx}"
+
+        warnings.extend(
+            f"Warning: The rule '{constraint.name}' is kept, but generated code does not check it: {slip}"
+            for slip in likely_slips(line_for_parse, domain_model, constraint.context)
+        )
 
         # ``parse_constraint_text`` stored the text it parsed, without comments.
         constraint.expression = line_canonical

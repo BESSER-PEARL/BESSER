@@ -13,7 +13,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.parsers.mu
     parse_multiplicity,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.parsers.text_parser import (
-    resolve_type_name, split_top_level, unquote,
+    resolve_type_name, split_top_level, type_before_name, unquote,
 )
 
 logger = logging.getLogger(__name__)
@@ -34,6 +34,7 @@ class AttributeText:
     is_id: bool = False
     is_read_only: bool = False
     default: Optional[str] = None
+    left_out: str = ""  # a word before the name that means nothing
 
 
 def user_type_names(domain_model, type_lookup):
@@ -72,16 +73,14 @@ def parse_attribute_text(text: str, user_types=()) -> Optional[AttributeText]:
 
     name, _, type_text = head.partition(":")
     name = name.strip()
-    visibility = "public"
-    if name[:1] in VISIBILITY_MAP:
+    visibility, type_first, left_out = "public", None, ""
+    has_visibility = name[:1] in VISIBILITY_MAP
+    if has_visibility:
         visibility, name = VISIBILITY_MAP[name[0]], name[1:].strip()
     is_derived = name.startswith("/")
     name = name.removeprefix("/").strip()
     if not name:
         return None
-    if not type_text and len(name.split()) == 2:
-        # "str title": the older spelling of the editor's saves, where a first word that is no visibility is dropped.
-        name = name.split()[1]
 
     bounds = _BOUNDS.search(type_text if type_text else name)
     is_optional = False
@@ -99,7 +98,14 @@ def parse_attribute_text(text: str, user_types=()) -> Optional[AttributeText]:
         else:
             name = name[:bounds.start()].strip()
 
-    attribute_type = "str"
+    if len(name.split()) == 2 and not (has_visibility and type_text):
+        # "str title". Any other first word is left out, so that a model saved with one still opens.
+        type_first, last = type_before_name(name, user_types) if not type_text else (None, name)
+        if type_first is None:
+            left_out, last = name.split()
+        name = last
+
+    attribute_type = type_first or "str"
     if ":" in head:
         type_text = type_text.strip()
         if not type_text:
@@ -112,6 +118,7 @@ def parse_attribute_text(text: str, user_types=()) -> Optional[AttributeText]:
             raise ValueError(f"Invalid type '{type_text}' for the attribute '{name}': {e}") from e
     return AttributeText(
         name=name, type=attribute_type, visibility=visibility, is_derived=is_derived, is_optional=is_optional,
+        left_out=left_out,
         is_id="id" in words, is_read_only="readonly" in words, default=unquote(default[0]) if default else None,
     )
 

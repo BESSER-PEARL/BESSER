@@ -95,6 +95,13 @@ def parse_ocl(text: str, model: DomainModel,
     )
 
 
+def likely_slips(text: str, model: DomainModel, context_class: Class) -> list[str]:
+    """What to tell the user about the undeclared names in a rule :func:`parse_ocl` reads, with the name they may mean."""
+    visitor = WrappingVisitor(model, None, context_class)
+    visitor.visit(_parse_tree(blank_comments(text)))
+    return list(dict.fromkeys(visitor.likely_slips))
+
+
 def blank_comments(text: str) -> str:
     """``text`` with spaces in place of each OCL ``--`` comment; every other character keeps its position.
 

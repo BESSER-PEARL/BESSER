@@ -427,6 +427,11 @@ def _process_classes(
                 if written is None:
                     logger.warning("Skipping an attribute without a name in class '%s'.", class_name)
                     continue
+                if written.left_out:
+                    reason = (f"The attribute '{written.left_out} {written.name}' of '{class_name}' is read as "
+                              f"'{written.name}': a name has no spaces, write '{written.left_out}_{written.name}'")
+                    logger.warning(reason)
+                    all_warnings.append(ValidationIssue(reason, *row_ids))
                 if attr_type is None or ":" in name:
                     attr_type = written.type
                 if name[:1] in VISIBILITY_MAP or "visibility" not in attr:
@@ -975,12 +980,7 @@ def _ocl_box_to_full_text(
 
     legacy_kind = ocl_row.get("kind")
     if not legacy_kind:
-        reject(
-            "unsupported_shape",
-            f"Warning: OCL constraint {ocl_row.get('id')!r} has no recognisable header "
-            f"and no legacy 'kind' field; skipping."
-        )
-        return None
+        return raw  # the parser says which header is missing
     if legacy_kind not in ("invariant", "precondition", "postcondition"):
         reject(
             "unsupported_shape",

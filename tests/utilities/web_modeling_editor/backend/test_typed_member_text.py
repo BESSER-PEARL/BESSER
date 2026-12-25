@@ -42,6 +42,9 @@ def _attribute(row):
     ("title", ("title", "str", "public")),
     ("- price : Decimal", ("price", "float", "private")),
     ("+ email: str [0..1]", ("email", "str", "public", {"is_optional": True})),
+    ("int age", ("age", "int", "public")),
+    ("- Genre kind [0..1]", ("kind", "Genre", "private", {"is_optional": True})),
+    ("title [0..1]", ("title", "str", "public", {"is_optional": True})),
     ("email: String?", ("email", "str", "public", {"is_optional": True})),
     ("status: Genre = SF", ("status", "Genre", "public", {"default": "SF"})),
     ("url: str = 'http://a:b'", ("url", "str", "public", {"default": "http://a:b"})),
@@ -180,3 +183,48 @@ def test_reading_a_file_says_which_attributes_hold_several_values():
     parse_buml_content("tags: Property = Property(name='tags', type=StringType, multiplicity=Multiplicity(0, '*'))\n"
                        "Book: Class = Class(name='Book', attributes={tags})\n", warnings)
     assert any("Book.tags holds several" in warning and "association" in warning for warning in warnings)
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("int size()", ("size", [], "int")),
+    ("+ void add(Genre genre, int copies = 1)", ("add", [("genre", "Genre", None), ("copies", "int", "1")], None)),
+    ("find(title)", ("find", [("title", "any", None)], None)),
+])
+def test_a_type_written_before_the_name_is_read(text, expected):
+    _, name, parameters, return_type = parse_method(text, type_lookup={"Genre": None})
+    assert (name, [(p["name"], p["type"], p.get("default")) for p in parameters], return_type) == expected
+
+
+@pytest.mark.parametrize("text, kept", [
+    ("self.price > 0", []),
+    ("self.price > 0\ncontext Book inv cheap: self.price < 9", ["cheap"]),
+])
+def test_a_rule_without_a_header_is_reported_with_the_header_to_write(text, kept):
+    diagram = _diagram([{"id": "a1", "name": "price: float"}])
+    diagram["model"]["nodes"].append(
+        {"id": "ocl", "type": "ClassOCLConstraint", "position": {"x": 0, "y": 0}, "data": {"constraint": text}})
+    model = process_class_diagram(diagram)
+    assert [rule.name for rule in model.constraints] == kept
+    warning, = model.ocl_warnings
+    assert "'self.price > 0'" in warning and "'context Book inv" in warning
+
+
+@pytest.mark.parametrize("text", ["first name", "first name: str"])
+def test_an_attribute_name_of_two_words_still_opens_and_is_said(text):
+    model = process_class_diagram(_diagram([{"id": "a1", "name": text}]))
+    assert [a.name for a in model.get_class_by_name("Book").attributes] == ["name"]
+    warning, = model.ocl_warnings
+    assert "is read as 'name'" in warning and "write 'first_name'" in warning
+
+
+@pytest.mark.parametrize("name, slips", [("SF", 1), ("forthcoming", 0)])
+def test_a_rule_with_a_name_the_model_lacks_is_kept_and_a_slip_is_said(name, slips):
+    """The rules of an imported knowledge graph name its individuals like this: those are no slips."""
+    diagram = _diagram([{"id": "a1", "name": "genre: Genre"}])
+    diagram["model"]["nodes"].append({"id": "ocl", "type": "ClassOCLConstraint", "position": {"x": 0, "y": 0},
+                                      "data": {"constraint": f"context Book inv kind: self.genre = {name}"}})
+    model = process_class_diagram(diagram)
+    assert [rule.name for rule in model.constraints] == ["kind"]
+    assert len(model.ocl_warnings) == slips
+    assert all("Unknown name 'SF'" in warning and "Did you mean 'Genre::SF'?" in warning
+               for warning in model.ocl_warnings)

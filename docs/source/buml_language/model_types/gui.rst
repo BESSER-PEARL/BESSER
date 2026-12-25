@@ -432,6 +432,27 @@ The metamodel provides fine-grained control over how components are arranged and
                      "@media (max-width:850px){.app-btn{width:100%}}\n",
       )
 
+Checking the screens against the domain model
+---------------------------------------------
+
+A screen keeps the classes, attributes, association ends and methods it shows as objects, so a rename in
+the domain model needs nothing on the screens. An element that is removed from the domain model stays on
+the screen that shows it, and so does every element when the screens are used with another copy of the
+model. ``GUIModel.validate(domain_model)`` reports each such reference as a warning that names the screen,
+the component and the element:
+
+.. code-block:: python
+
+    book.attributes = book.attributes - {title}
+    gui_model.validate(domain_model)["warnings"]
+    # ["Element outside the domain model: Screen 'Books', Table 'book_list' refers to attribute 'title',
+    #   which is not in the domain model 'Library'. The generated screen shows nothing for it or asks the
+    #   API for something it does not have. Remove it from the screen, or add the element back to the
+    #   domain model."]
+
+The result has the shape of ``DomainModel.validate()`` (``success``, ``errors``, ``warnings``). Generation
+still succeeds with such a reference, so it is a warning and ``errors`` is empty.
+
 Python Code Example
 -------------------
 

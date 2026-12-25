@@ -218,6 +218,13 @@ def _customers(rule: str):
     return model
 
 
+@pytest.mark.parametrize("generator_used", ["generate_rest_api", "generate_web_app"])
+def test_a_rule_on_one_record_is_not_seeded(tmp_path, generator_used):
+    """The schemas check it, or ``database.py`` does."""
+    model = _library("context Library inv books_at_least_1: self.name.size() > 2")
+    assert _seeds(model, tmp_path, generator_used=generator_used) == []
+
+
 @pytest.mark.parametrize("generator_used", ["generate_fastapi_backend", "generate_web_app"])
 def test_a_rule_the_database_enforces_as_a_unique_column_is_not_seeded(tmp_path, generator_used):
     model = _customers("Customer.allInstances()->isUnique(login)")

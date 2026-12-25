@@ -116,7 +116,8 @@ def _has_temporal_default(model: DomainModel) -> bool:
 def _rules_of(model: DomainModel, enforced: set[Constraint]) -> dict[str, list[dict]]:
     """Class name -> its OCL rules, for ``models.py.j2``: those ``clean()`` checks, then a notice for each of the
     others, except the ``enforced`` ones."""
-    rules = build_constraints_map(model, include_model_level=True, include_skipped=True, text_enumerations=True)
+    rules = build_constraints_map(model, include_model_level=True, include_skipped=True, text_enumerations=True,
+                                  from_tree=True)
     found = {}
     for cls in model.get_classes():
         attributes = {attribute.name for attribute in cls.all_attributes()}

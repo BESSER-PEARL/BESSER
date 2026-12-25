@@ -148,20 +148,47 @@ def format_enforced_at_commit_comment(name: Optional[str], expression: str,
 # Public API
 # ---------------------------------------------------------------------------
 
-def parse_ocl_constraint(constraint, domain_model, text_enumerations: bool = False) -> Optional[Dict[str, Any]]:
+def parse_ocl_constraint(constraint, domain_model, text_enumerations: bool = False,
+                         from_tree: bool = False) -> Optional[Dict[str, Any]]:
     """
-    Translate the text of an OCL constraint into validation info, with this module's patterns.
+    Translate an OCL constraint into validation info, by the patterns of this module over its text.
 
     Args:
         constraint: A Constraint object from the domain model
         domain_model: Gives the enumerations ``text_enumerations`` needs.
         text_enumerations: The target holds an enumeration literal as its name (Django): a literal
             is compared as text.
+        from_tree: Translate a rule beyond the patterns from its parsed tree, when it reads one record
+            only. For a target without the check a backend makes at commit.
 
     Returns:
         A dict describing a field validator, a model validator, or a skipped
         constraint (``{'skipped': True}``). Never returns broken Python.
     """
+    result = _parse_text(constraint, domain_model, text_enumerations)
+    if from_tree and result and result.get('skipped'):
+        return _parse_tree(constraint, domain_model, text_enumerations) or result
+    return result
+
+
+def _parse_tree(constraint, domain_model, text_enumerations: bool) -> Optional[Dict[str, Any]]:
+    """The validation info of a rule on the attributes of one record, from its parsed tree, or None."""
+    from besser.generators.backend.ocl_invariants import translate_record_rule  # it imports this module
+    python = translate_record_rule(constraint, domain_model, django=text_enumerations)
+    if python is None:
+        return None
+    result = {'model_expression': python, 'validator_name': _safe_identifier(constraint.name)}
+    readable = _collapse_whitespace_outside_quotes(_extract_expression_body(blank_comments(constraint.expression)))
+    return result | {
+        'properties': sorted(rule_attributes(result)),
+        'message_repr': repr(_build_model_message(constraint.name, readable)),
+        'uses_re': 're.fullmatch(' in _strip_string_literals(python),
+        'divides': ' or None)' in _strip_string_literals(python),
+    }
+
+
+def _parse_text(constraint, domain_model, text_enumerations: bool) -> Optional[Dict[str, Any]]:
+    """:func:`parse_ocl_constraint` by the patterns over the text."""
     constraint_name = getattr(constraint, 'name', None)
     expression = blank_comments(constraint.expression)
     if text_enumerations:
@@ -214,6 +241,7 @@ def get_constraints_for_class(
     include_model_level: bool = False,
     include_skipped: bool = False,
     text_enumerations: bool = False,
+    from_tree: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     Get all parsed constraints for a specific class.
@@ -226,7 +254,7 @@ def get_constraints_for_class(
             model-level validator. Callers that only render per-field validators leave this off.
         include_skipped: Include untranslatable constraints as ``{'skipped': True}``
             so the caller can leave a trace comment instead of dropping them.
-        text_enumerations: See :func:`parse_ocl_constraint`.
+        text_enumerations, from_tree: See :func:`parse_ocl_constraint`.
 
     Returns:
         List of parsed constraint dicts, ordered by constraint name so the
@@ -241,7 +269,7 @@ def get_constraints_for_class(
     ]
 
     for constraint in sorted(relevant, key=lambda c: (c.name or "")):
-        result = parse_ocl_constraint(constraint, domain_model, text_enumerations)
+        result = parse_ocl_constraint(constraint, domain_model, text_enumerations, from_tree)
         if not result:
             continue
         if result.get('skipped') and not include_skipped:
@@ -318,6 +346,7 @@ def build_constraints_map(
     include_model_level: bool = False,
     include_skipped: bool = False,
     text_enumerations: bool = False,
+    from_tree: bool = False,
 ) -> Dict[str, List[Dict[str, Any]]]:
     """
     Build a mapping from class names to their parsed OCL constraints.
@@ -328,7 +357,7 @@ def build_constraints_map(
         include_skipped: Include untranslatable constraints as ``{'skipped': True}``,
             and constraints the OCL converter rejected outright -- read from
             ``domain_model.conversion_issues`` -- as ``{'rejected': True}``.
-        text_enumerations: See :func:`parse_ocl_constraint`.
+        text_enumerations, from_tree: See :func:`parse_ocl_constraint`.
 
     Returns:
         Dict mapping class name -> list of parsed constraints
@@ -351,6 +380,7 @@ def build_constraints_map(
             include_model_level=include_model_level,
             include_skipped=include_skipped,
             text_enumerations=text_enumerations,
+            from_tree=from_tree,
         )
         if conversion_issues:
             class_constraints = class_constraints + get_rejected_constraints_for_class(
@@ -791,6 +821,12 @@ def _is_safe_expression(expression: str, allow_self: bool) -> bool:
             )
             if not is_re_fullmatch:
                 return False
+        elif isinstance(node, ast.Compare) and len(node.ops) > 1 and any(
+                isinstance(operation, (ast.Eq, ast.NotEq)) for operation in node.ops):
+            return False  # ``a > b = c`` compares a truth value; Python would chain the comparisons.
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.FloorDiv, ast.Mod)) and not (
+                isinstance(node.right, ast.Constant) and node.right.value):
+            return False  # by a value that may be zero: the rule is undefined then, and must not crash
         elif not isinstance(node, _ALLOWED_NODES):
             return False
 

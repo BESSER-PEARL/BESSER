@@ -122,6 +122,12 @@ The following OCL comparison operators are supported:
      - ``!=``
      - ``self.name <> ''``
 
+A rule on the attributes of one object may also use ``and``, ``or``, ``xor``, ``not``, ``implies``, ``if``, ``let``,
+``null``, enumeration literals (``self.status = Status::OPEN``), dates (``self.placed <= Date::today()``), arithmetic with
+``mod``, ``div``, ``abs``, ``max`` and ``min``, and the text operations ``size``, ``toUpper``, ``toLower``, ``concat``,
+``indexOf`` and ``matches``. Any other rule keeps a ``# TODO:`` comment in the generated file that holds the rule and says
+it is not enforced. A FastAPI :doc:`backend <backend>` checks more rules when it saves a record.
+
 Generated Validators
 ^^^^^^^^^^^^^^^^^^^^
 

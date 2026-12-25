@@ -297,3 +297,48 @@ class TestTheDocumentedBoundary:
 
         assert notes, "the repair stopped working entirely"
         assert "from sqlalchemy import Table" in content
+
+
+@pytest.mark.parametrize("source, undefined", [
+    # A JavaScript literal: sqlalchemy's ``false`` is a function, and a function is true.
+    ("from sqlalchemy import Column\n\ndef secret(user):\n    is_admin = false\n"
+     "    return 'data' if is_admin else None\n", "false"),
+    ("from sqlalchemy import Column\n\nactive = Column(default=true)\n", "true"),
+    ("def clear(item):\n    item.note = null\n", "null"),
+    # One use of a renamed parameter left behind: sqlalchemy's ``text`` is a function too.
+    ("def save(body: str):\n    return {'saved': str(text)}\n", "text"),
+    # A module is used through its attributes, never as a value.
+    ("def state(order):\n    return {'status': status}\n", "status"),
+])
+def test_a_name_used_as_a_value_is_not_given_a_library_function(source, undefined):
+    """The import made the undefined name disappear from the checks and the code ran with the
+    library's function in place of the value: left alone, it is reported."""
+    repaired, notes = repair_missing_imports("backend/main_api.py", source)
+
+    assert (repaired, notes) == (source, [])
+
+
+@pytest.mark.parametrize("source, added", [
+    ("def by_name(db, name):\n    return db.execute(text('select 1'))\n", "from sqlalchemy import text"),
+    ("def flag():\n    return false()\n", "from sqlalchemy import false"),
+    ("def created():\n    return status.HTTP_201_CREATED\n", "from fastapi import status"),
+    ("def new_id():\n    return uuid4()\n", "from uuid import uuid4"),
+    ("def route(db=Depends(get_db)):\n    return db\n\ndef get_db():\n    return None\n", "from fastapi import Depends"),
+    ("class Item(BaseModel):\n    @computed_field\n    def total(self) -> int:\n        return 1\n",
+     "from pydantic import BaseModel, computed_field"),
+    ("def size(value: Optional[int]):\n    return value\n", "from typing import Optional"),
+    ("def count(db, model):\n    return db.query(func.count(model.id))\n", "from sqlalchemy import func"),
+])
+def test_a_name_used_as_the_library_exports_it_is_still_imported(source, added):
+    repaired, notes = repair_missing_imports("backend/main_api.py", source)
+
+    assert added in repaired and notes
+
+
+def test_the_datetime_module_used_as_a_module_is_imported_as_one(tmp_path):
+    """``from datetime import datetime`` made ``datetime.datetime.now()`` an AttributeError at the request."""
+    source = "def now():\n    return datetime.datetime.now()\n"
+
+    repaired, notes = repair_missing_imports("main_api.py", source, root=str(tmp_path))
+
+    assert repaired.startswith("import datetime\n") and notes == ["added 'import datetime'"]

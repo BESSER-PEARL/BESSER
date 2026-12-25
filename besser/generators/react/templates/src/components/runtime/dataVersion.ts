@@ -19,5 +19,7 @@ export const notifyDataChanged = (): void => {
   listeners.forEach((listener) => listener());
 };
 
+export const currentDataVersion = (): number => version;
+
 /** A number that changes whenever the backend data has been written to. */
-export const useDataVersion = (): number => useSyncExternalStore(subscribe, () => version);
+export const useDataVersion = (): number => useSyncExternalStore(subscribe, currentDataVersion);

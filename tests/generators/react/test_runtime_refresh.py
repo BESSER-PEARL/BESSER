@@ -16,7 +16,7 @@ RELOADING_EFFECTS = {
     "MetricCardBlock.tsx": ["    dataVersion,\n  ]);"],
     "ChartBlock.tsx": ["}, [bound, dataVersion, attempt]);"],
     # A table, a card list and a data list load through it
-    "useRecords.ts": ["}, [source, waiting, dataVersion, attempt]);"],
+    "useRecords.ts": ["}, [source, waiting, dataVersion, attempt, step]);"],
 }
 
 

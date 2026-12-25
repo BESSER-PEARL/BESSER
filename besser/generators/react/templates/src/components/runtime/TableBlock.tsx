@@ -38,10 +38,14 @@ export const TableBlock: React.FC<TableBlockProps> = ({
   );
   const hasNestedFields = isNestedField(dataBinding?.label_field) || isNestedField(dataBinding?.data_field)
     || Boolean(parseFilterExpression(dataBinding?.filter_expression || dataBinding?.filter)?.hasNestedFields);
-  const { rows, failed, gone, retry, recordKey } = useRecords(
-    dataBinding, hasLookupColumns || hasLookupFormColumns || hasNestedFields);
-
   const entity: string | undefined = dataBinding?.entity;
+  // The rows a filter or a relation keeps, or an order puts first, are known when all are loaded
+  const inParts = Boolean(entity) && dataBinding?.endpoint === `/${entity!.toLowerCase()}/`
+    && !dataBinding?.context && !dataBinding?.filter_expression && !dataBinding?.filter
+    && !options?.sortField && Object.keys(options?.initialFilters ?? {}).length === 0 && options?.showPagination !== false;
+  const { rows, part, failed, gone, retry, recordKey } = useRecords(
+    dataBinding, hasLookupColumns || hasLookupFormColumns || hasNestedFields, inParts);
+
   const open = useRecord();
   // On a record page: a new record starts related to the open one, and a many-to-many row is taken off the list.
   const relation = useMemo(() => {
@@ -68,7 +72,7 @@ export const TableBlock: React.FC<TableBlockProps> = ({
   );
 
   if (gone) return null;
-  if (failed || !rows) {
+  if (!rows) {
     return (
       <div id={id} style={styles} className={className ? `table-wrapper bsr-runtime ${className}` : "table-wrapper bsr-runtime"}>
         {title && <h3 className="table-title">{title}</h3>}
@@ -80,10 +84,13 @@ export const TableBlock: React.FC<TableBlockProps> = ({
   return (
     <>
       <TableLinks entity={entity} />
+      {/* Beside the rows it had: a form that is open in the table keeps what was typed */}
+      {failed && <DataMessage text={FAILED_TEXT} onRetry={retry} />}
       <TableComponent
         id={id}
         title={title}
         data={rows}
+        part={part}
         liveData
         options={tableOptions}
         styles={styles}

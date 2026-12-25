@@ -54,6 +54,9 @@ export const linkAdded = async (added: any, context: RecordContext, recordKey: s
   }
 };
 
+// The keys of more records make an address that is too long for some servers: then all records are loaded
+const MOST_IDS = 100;
+
 /** Whether a record leads to the open one: through its foreign key, or through the related record(s) it carries. */
 export const isRelatedTo = (record: any, context: RecordContext, recordKey: string): boolean => {
   const related = record?.[context.end ?? ""];
@@ -70,29 +73,61 @@ const loadRecords = async (endpoint: string, detailed: boolean, context: RecordC
     return extractRows(await apiRequest<unknown>("GET", endpoint, { query }));
   }
   if (recordKey === undefined) return [];
-  const rows = extractRows(await apiRequest<unknown>("GET", endpoint, { query: { detailed: true } }));
-  if (!context.list) {
+  // That route carries no related records, which a relation column needs: it only says which rows to load.
+  const related = context.list
+    ? extractRows(await apiRequest<unknown>("GET", contextPath(context.list, recordKey)))
+    : undefined;
+  if (related?.length === 0) return [];
+  const ids = related && keyFields.length === 1 && related.length <= MOST_IDS
+    ? related.map((row) => row?.[keyFields[0]])
+    : undefined;
+  const rows = extractRows(await apiRequest<unknown>("GET", endpoint, { query: { detailed: true, ids } }));
+  if (!related) {
     return rows.filter((row) => isRelatedTo(row, context, recordKey));
   }
-  // That route carries no related records, which a relation column needs: it only says which rows to keep.
-  const related = extractRows(await apiRequest<unknown>("GET", contextPath(context.list, recordKey)));
   const keyOf = (row: any) => JSON.stringify(keyFields.map((field) => row?.[field]));
   const keys = new Set(related.map(keyOf));
   return rows.filter((row) => keys.has(keyOf(row)));
 };
 
+// How many records a table that takes them in parts asks for: the next step when somebody pages on, or all at once
+const PARTS = [200, 1000, Infinity];
+
+/** The first `size` records of a class, and how many it has: all of them when the backend does not tell the number. */
+const loadPart = async (endpoint: string, detailed: boolean, size: number): Promise<{ rows: any[]; total: number }> => {
+  const load = async (limit?: number) => extractRows(
+    await apiRequest<unknown>("GET", endpoint, { query: { ...(detailed && { detailed: true }), ...(limit && { limit }) } }));
+  const [first, count] = await Promise.all([
+    load(size < Infinity ? size : undefined),
+    size < Infinity
+      ? apiRequest<{ count?: number }>("GET", `${endpoint}count/`).then((answer) => answer?.count, () => undefined)
+      : 0,
+  ]);
+  const rows = count === undefined && first.length >= size ? await load() : first;
+  return { rows, total: Math.max(count ?? 0, rows.length) };
+};
+
+/** What a table has when `rows` are only the first of `total` records, with what loads the others. */
+export interface Part {
+  total: number;
+  more: () => void;
+  all: () => void;
+}
+
 interface Loaded {
   source: string;
   rows?: any[];
+  total?: number;
   failed?: boolean;
 }
 
 /**
  * The records behind a data binding, loaded again after every write in the app. `rows` stay while they are
- * loaded again and are undefined until the first answer; `failed` tells that the last request got none, and
- * `gone` that the record they belong to does not exist: the page says so once, not in each of its lists.
+ * loaded again, also when that fails, and are undefined until the first answer; `failed` tells that the last
+ * request got none, and `gone` that the record they belong to does not exist: the page says so once, not in each
+ * of its lists. With `inParts` a long list starts with its first records, and `part` loads the others.
  */
-export const useRecords = (dataBinding: Record<string, any> | undefined, detailed: boolean) => {
+export const useRecords = (dataBinding: Record<string, any> | undefined, detailed: boolean, inParts = false) => {
   const endpoint: string | undefined = dataBinding?.endpoint;
   const context: RecordContext | undefined = dataBinding?.context;
   const keyFields: string[] = dataBinding?.row_key_fields ?? ["id"];
@@ -102,26 +137,38 @@ export const useRecords = (dataBinding: Record<string, any> | undefined, detaile
   const waiting = Boolean(context) && recordKey === undefined && recordStatus === "loading";
   const dataVersion = useDataVersion();
   const [attempt, setAttempt] = useState(0);
+  const [step, setStep] = useState(0);
   const [loaded, setLoaded] = useState<Loaded>({ source: "" });
   const source = JSON.stringify([endpoint, detailed, context, recordKey]);
 
   useEffect(() => {
     if (!endpoint || waiting) return;
     let current = true;
-    loadRecords(endpoint, detailed, context, recordKey, keyFields)
-      .then((rows) => current && setLoaded({ source, rows }))
+    const loading: Promise<Omit<Loaded, "source">> = inParts
+      ? loadPart(endpoint, detailed, PARTS[step])
+      : loadRecords(endpoint, detailed, context, recordKey, keyFields).then((rows) => ({ rows }));
+    loading
+      .then((answer) => current && setLoaded({ source, ...answer }))
       .catch((error) => {
         console.error(`Could not load ${endpoint}:`, error);
-        if (current) setLoaded({ source, failed: true });
+        if (current) setLoaded((last) => ({ ...(last.source === source && last), source, failed: true }));
       });
     return () => {
       current = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [source, waiting, dataVersion, attempt]);
+  }, [source, waiting, dataVersion, attempt, step]);
 
   const own = loaded.source === source ? loaded : undefined;
+  const part: Part | undefined = own?.rows && own.rows.length < (own.total ?? 0)
+    ? {
+        total: own.total!,
+        more: () => setStep(PARTS.findIndex((size) => size > own.rows!.length)),
+        all: () => setStep(PARTS.length - 1),
+      }
+    : undefined;
   return {
+    part,
     rows: endpoint ? own?.rows : [],
     // The related records of an unknown record fail before the page knows that there is none
     failed: Boolean(own?.failed) && !(context && recordStatus === "loading"),

@@ -96,6 +96,7 @@ const apiErrorFromResponse = (status: number, body: unknown): ApiError => {
 export const apiUrl = (path: string, query?: object): string => {
   const joined = /^https?:\/\//i.test(path) ? path : API_BASE_URL + (path.startsWith("/") ? path : `/${path}`);
   const params = Object.entries(query || {})
+    .flatMap(([key, value]) => (Array.isArray(value) ? value : [value]).map((item) => [key, item]))
     .filter(([, value]) => value !== undefined && value !== null && value !== "")
     .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);
   if (!params.length) return joined;

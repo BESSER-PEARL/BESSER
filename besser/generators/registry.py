@@ -20,7 +20,7 @@ class AgentTool:
     """How the Spec-Driven Agent offers a generator as an LLM tool."""
 
     name: str
-    # Shown in the run preview's summary ("Generate <label> from ..."); not sent to the LLM.
+    # What the generator produces, in a few words; not sent to the LLM.
     label: str
     description: str
     # Models the tool needs loaded: domain, gui, quantum, object, agent, bpmn, nn. The
@@ -236,8 +236,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
             },
         ),
     ),
-    # Not an agent tool: the agent writes a Spring Boot request from scratch
-    # ("spring boot" is in planning/generator_keywords.STACKS_WITHOUT_GENERATOR).
+    # Not an agent tool: the agent writes a Spring Boot request from scratch.
     GeneratorSpec(
         id="spring",
         class_path="besser.generators.spring.spring_backend_generator:SpringBackendGenerator",

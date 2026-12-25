@@ -17,6 +17,33 @@ _EXCLUDED = {"node_modules", ".git", ".venv", "venv", "__pycache__", "dist", "bu
 _APP_FRAMEWORKS = {"next", "nuxt", "@angular/core", "@sveltejs/kit"}
 
 
+def _has_html_entry(folder: str) -> bool:
+    return any(os.path.isfile(os.path.join(folder, path)) for path in ("index.html", "public/index.html"))
+
+
+def _is_framework_app(folder: str, manifest: dict) -> bool:
+    dependencies = {
+        name for key in ("dependencies", "devDependencies")
+        for name in (manifest.get(key) if isinstance(manifest.get(key), dict) else {})
+    }
+    return bool(dependencies & _APP_FRAMEWORKS) and any(
+        os.path.isdir(os.path.join(folder, path)) for path in ("app", "pages", "src", "server"))
+
+
+def is_web_app_manifest(path: str) -> bool:
+    """Whether the ``package.json`` at ``path`` is a web app's: one
+    :func:`collect_frontend_build_issues` builds, not a library or another Node program."""
+    folder = os.path.dirname(path)
+    if _has_html_entry(folder):
+        return True
+    try:
+        with open(path, encoding="utf-8-sig") as handle:
+            manifest = json.load(handle)
+    except (OSError, ValueError):
+        return False
+    return isinstance(manifest, dict) and _is_framework_app(folder, manifest)
+
+
 def install_markers(project_dir: str) -> tuple:
     """Stat of ``node_modules`` and npm's install record in it.
 
@@ -69,8 +96,7 @@ def collect_frontend_build_issues(
             continue
         rel = os.path.relpath(folder, workspace).replace("\\", "/")
         label = f"frontend build [{rel}]"
-        html_entry = any(os.path.isfile(os.path.join(folder, path))
-                         for path in ("index.html", "public/index.html"))
+        html_entry = _has_html_entry(folder)
         manifest_path = os.path.realpath(os.path.join(folder, "package.json"))
         try:
             if not contained(manifest_path):
@@ -85,14 +111,7 @@ def collect_frontend_build_issues(
             if html_entry:
                 issues.append(f"{label}: cannot read a valid package.json: {exc}")
             continue
-        dependencies = {
-            name for key in ("dependencies", "devDependencies")
-            for name in (manifest.get(key) if isinstance(manifest.get(key), dict) else {})
-        }
-        framework_app = bool(dependencies & _APP_FRAMEWORKS) and any(
-            os.path.isdir(os.path.join(folder, path))
-            for path in ("app", "pages", "src", "server"))
-        if not html_entry and not framework_app:
+        if not html_entry and not _is_framework_app(folder, manifest):
             continue  # libraries and unrelated Node packages are not web apps
         scripts = manifest.get("scripts") or {}
         build = scripts.get("build") if isinstance(scripts, dict) else None

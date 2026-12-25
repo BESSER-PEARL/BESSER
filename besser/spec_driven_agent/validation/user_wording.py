@@ -16,6 +16,7 @@ import re
 from dataclasses import dataclass
 
 from besser.spec_driven_agent.validation.issues import (
+    COMPILERS,
     JUDGMENT_DEFERRED,
     MODEL_CONTRACT_UNCONFIRMED,
     OPEN_SINCE_PREVIOUS,
@@ -167,11 +168,8 @@ _SIMPLE = (
     ("requirement not provable:", "A requirement cannot be shown by reading the code (something the app must not "
                                   "have, or behaviour kept as before), so it is not counted as a blocker."),
     ("reported-failure:", "The failure you reported could not be confirmed as fixed."),
-    ("tsc [", "The user interface does not compile."),
     ("frontend build [", "The user interface does not build."),
-    ("cargo [", "The code does not compile."),
-    ("kotlinc [", "The code does not compile."),
-    ("javac [", "The code does not compile."),
+    *((compiler.prefix, compiler.found) for compiler in COMPILERS),
 )
 
 
@@ -186,6 +184,7 @@ def plain_check(name: str) -> str:
     name = runtime.group(1) if runtime else name
     for internal, plain in _CHECK_NAMES:
         name = name.replace(internal, plain)
+    name = name.replace(" compiler [.]", " compiler")  # the whole project
     scenario = re.match(r"api scenario (.+)", name)
     return f"the test workflow '{scenario.group(1)}'" if scenario else name
 

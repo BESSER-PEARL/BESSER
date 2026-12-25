@@ -35,7 +35,7 @@ Endpoints
        :doc:`configuration`). A resume counts against both caps the same way.
    * - ``/spec-driven/preview``
      - POST
-     - Pre-flight plan (primary model + target generator). No API key, no
+     - Pre-flight plan (primary model, estimated turns and cost). No API key, no
        LLM call. For ``mode: "modify"`` it also returns ``model_change``
        (see :ref:`spec-driven-preview-model-change`).
    * - ``/spec-driven/config``
@@ -110,7 +110,7 @@ Endpoints
        ``.env`` files) are left as they are. A file the app's own
        ``.gitignore`` files exclude is sent only when the repository already
        tracks it, as ``git add`` does, or when it is a built file the app's
-       code opens. ``warnings`` names each file over GitHub's 100 MB,
+       code opens or the project's own source in a folder named as a build's. ``warnings`` names each file over GitHub's 100 MB,
        which is left out. ``deploy_config.owner`` is the
        owner of an existing repo (an organization or another user; the
        signed-in user when omitted). ``deploy_config.base_commit_sha``

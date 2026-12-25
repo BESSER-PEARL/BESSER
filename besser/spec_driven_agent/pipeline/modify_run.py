@@ -23,7 +23,7 @@ from collections import Counter
 
 from besser.llm.retry import is_quota_exhausted, is_rate_limit, status_code
 from besser.spec_driven_agent.agent.prompt_builder import build_inventory
-from besser.spec_driven_agent.agent.runbook import _find_backend
+from besser.spec_driven_agent.agent.runbook import find_backend
 from besser.spec_driven_agent.agent.tool_executor import ends_shell_session
 from besser.spec_driven_agent.errors import EmptyInstructionsError
 from besser.spec_driven_agent.execution.deadline import under_deadline
@@ -58,9 +58,11 @@ from besser.spec_driven_agent.planning.user_request import user_request
 from besser.spec_driven_agent.planning.specification import validate_specification
 from besser.spec_driven_agent.planning.target import (
     MODIFY_RULES,
+    OTHER,
     STACK_RULES,
     TARGET_RULES,
     Target,
+    answer_text,
 )
 from besser.spec_driven_agent.providers.llm_client import MODIFY_MAX_TOKENS
 from besser.spec_driven_agent.repair.scaffold_repair import _find_vite_react_frontends
@@ -500,7 +502,7 @@ class ModifyRunMixin:
         self._inventory = build_inventory(
             self.output_dir,
             self.domain_model,
-            self._seed_generator_used or "existing project",
+            self._seed_generator_used,
         )
         # Session memory: open the run knowing what was asked and changed
         # in every previous run on this app (recipe history), instead of
@@ -1035,7 +1037,7 @@ class ModifyRunMixin:
                 or self._seed_unresolved_issues
                 or any(_classify_issue(issue).severity == "blocker" for issue in scoped_issues)):
             return True
-        backend = _find_backend(self.output_dir)
+        backend = find_backend(self.output_dir)
         frontends = [os.path.relpath(folder, self.output_dir).replace("\\", "/")
                      for folder, _ in _find_vite_react_frontends(self.output_dir)]
         frontends = [rel for rel in frontends if rel != "."]
@@ -1354,7 +1356,7 @@ class ModifyRunMixin:
         self._seed_target = self.target = Target.from_payload(recipe.get("target"))
         self._seed_architecture = recorded_plan(recipe.get("architecture"))
         if isinstance(recipe.get("routed_stack"), str):
-            self._routed, self._unsupported_stack = True, recipe["routed_stack"]
+            self._routed, self._unsupported_stack = True, answer_text(recipe["routed_stack"])
         converted = (recipe.get("model") or {}).get("converted_rules")
         if isinstance(converted, list):
             self._seed_converted_rules = set(converted)
@@ -1429,12 +1431,22 @@ class ModifyRunMixin:
                 seed.description if seed else "none recorded")
             return
         self._modify_routing = routing
-        if seed is None:
-            self._record_target(routing.target)
+        # A feature is sometimes answered as a change: the same kind of app in the same stack is none.
+        # "other" holds many kinds of software, so there the answer decides.
+        stack = routing.unsupported_stack.lower()
+        changed = routing.changes_target and (
+            routing.target.kind == OTHER
+            or (seed is not None and seed.kind != routing.target.kind)
+            or stack not in ("", self._unsupported_stack.lower()))
+        if changed:
+            # An imported project has no recorded target; the request still replaces its stack.
+            self._previous_target = seed or dataclasses.replace(routing.target, description="project")
         elif routing.changes_target:
-            self._previous_target = seed
-            # The new target's stack replaces the seed's.
+            logger.info("Modify run: a target change was answered for the same kind of app and stack; keeping both")
+        if changed or (seed is None and not self._routed):
             self._record_routing(routing)
+        elif seed is None:
+            self._record_target(routing.target)
 
     def _modify_routing_prompt(self, seed: Target | None) -> str:
         instructions = self._instructions

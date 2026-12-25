@@ -550,9 +550,8 @@ before.
 one if that fails) after Phase 1 and before the gap analysis. What is known is not asked for:
 the plan starts from the components the generator wrote (a React frontend, a FastAPI backend
 and a database for a web app, plus the project's agent), and the model answers only with the
-components and connections to add and the components to remove. It has its own call because the
-gap analysis does not run when the app is written from scratch, and so that a bad plan cannot
-cost the run its checklist.
+components and connections to add and the components to remove. It has its own call so that a
+bad plan cannot cost the run its checklist.
 
 **What it is used for.** The plan is a section of the planner's and the coding agent's prompts,
 and what the app does not have yet becomes a checklist item. Nothing checks afterwards that
@@ -951,11 +950,12 @@ keys, always in this order:
   app, as ``{"check", "reason", "configured_off"}`` with a fixed reason:
   ``requirements`` (not checked against the request), ``runtime`` (never
   started), ``records`` (no record could be created through the API) or
-  ``build`` (the frontend was never built). ``configured_off`` is true when the
+  ``build`` (the frontend was never built; a Node program that draws no screens, such as
+  an Express server, has none, and only its uncompiled TypeScript is listed). ``configured_off`` is true when the
   server has that check switched off; such an entry is a property of the server
   and changes neither the outcome nor the ``stop_message``. Compiled sources that
   nothing on the server compiled (a language it has no compiler for, such as Dart,
-  or Java whose dependencies ``javac`` cannot see) are one such ``build`` entry, for
+  or a project whose dependencies its compiler cannot see) are one such ``build`` entry, for
   example ``nothing on this server compiled its Dart code``; their finding also counts
   in the done event's ``notConfirmedCount``, and ``build`` is in its ``checksOff``. ``runtime`` with the
   reason ``no check can start this kind of backend`` (a server no check starts, see
@@ -994,7 +994,8 @@ keys, always in this order:
   ``.mypy_cache``, ``.coverage``, databases, logs, archives), as
   ``{"paths", "count"}``: folders end in ``/``, at most 50 paths are listed and
   ``count`` has them all. A build folder is
-  listed although a file the app opens there is delivered. The recipe's ``built_left_out`` lists the
+  listed although a file the app opens there is delivered, but not when it holds the
+  project's own source alone. The recipe's ``built_left_out`` lists the
   built files there that a README names and no delivered file is a copy of (absent when there is none). Files the app wrote while it was test-run are listed
   apart, in the recipe's ``runtime_files_removed``.
 

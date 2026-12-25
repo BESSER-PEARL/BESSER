@@ -2065,7 +2065,7 @@ class GUIModel(Model):
                 raise ValueError("An app cannot have two modules with the same name")
         self.__modules = modules
 
-    def validate(self, domain_model: DomainModel) -> dict:
+    def validate(self, domain_model: DomainModel = None, raise_exception: bool = True) -> dict:
         """Check the GUI model against the domain model its screens show.
 
         A screen keeps the classes, attributes, association ends and methods it shows as objects. Once one of
@@ -2074,7 +2074,10 @@ class GUIModel(Model):
         the component and the element.
 
         Args:
-            domain_model (DomainModel): The domain model the screens are generated with.
+            domain_model (DomainModel): The domain model the screens are generated with. Without it nothing
+                is compared and the result has no finding.
+            raise_exception (bool): As for the other models: raise ValueError when there are errors. This
+                check gives warnings only.
 
         Returns:
             dict: ``success``, ``errors`` and ``warnings``, as ``DomainModel.validate`` returns them.
@@ -2082,7 +2085,8 @@ class GUIModel(Model):
         # Imported here: that module imports the elements this one defines.
         from besser.BUML.metamodel.gui._validation import references_outside
 
-        return {"success": True, "errors": [], "warnings": references_outside(self, domain_model)}
+        warnings = references_outside(self, domain_model) if domain_model is not None else []
+        return {"success": True, "errors": [], "warnings": warnings}
 
     def __repr__(self):
         return f'GUIModel({self.name}, {self.package}, {self.versionCode}, {self.versionName},{self.description},{self.timestamp}, {self.screenCompatibility}, {self.modules})'

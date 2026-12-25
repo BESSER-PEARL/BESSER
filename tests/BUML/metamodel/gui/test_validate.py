@@ -35,6 +35,12 @@ def test_screens_of_the_model_they_show_have_no_finding():
     assert _warnings(*_models()) == []
 
 
+def test_it_is_called_like_the_validate_of_the_other_models():
+    """``besser validate`` and the editor call ``validate(raise_exception=False)`` on every model that has one."""
+    _, gui = _models()
+    assert gui.validate(raise_exception=False) == {"success": True, "errors": [], "warnings": []}
+
+
 def test_a_renamed_element_is_still_the_same_element():
     domain, gui = _models()
     domain.get_class_by_name("Book").name = "Volume"

@@ -458,7 +458,8 @@ the component and the element:
     #   domain model."]
 
 The result has the shape of ``DomainModel.validate()`` (``success``, ``errors``, ``warnings``). Generation
-still succeeds with such a reference, so it is a warning and ``errors`` is empty.
+still succeeds with such a reference, so it is a warning and ``errors`` is empty. Called without a domain
+model, as ``besser validate`` calls every model, it compares nothing and returns no finding.
 
 Python Code Example
 -------------------

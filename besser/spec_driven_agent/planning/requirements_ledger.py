@@ -2243,7 +2243,8 @@ _COMMENT = "the cited line is a comment, not an implementation"
 _NOOP_VALIDATOR = "the cited validator is a no-op: it does not check or enforce a rule"
 _SCAFFOLD = "the cited implementation is an unimplemented scaffold"
 _ACTION_SCAFFOLD = "the cited action body is an unimplemented scaffold"
-_DECLARATION_ONLY = "the cited declaration does not perform the required behaviour"
+_DECLARATION_ONLY = ("the cited declaration does not perform the required behaviour; cite the line that stores, "
+                     "computes or returns it")
 # Not _DECLARATION_ONLY nor _IMPORT: a column default, a ``column_property`` or an imported
 # helper can be the implementation, so neither proves the requirement is not met.
 _ROLE_FAILURES = frozenset({_NO_PARSE, _NOT_CODE, _COMMENT, _NOOP_VALIDATOR, _SCAFFOLD, _ACTION_SCAFFOLD})
@@ -2423,7 +2424,8 @@ def _member_pattern(member: ast.Assign) -> re.Pattern | None:
     value = member.value.value if isinstance(member.value, ast.Constant) else None
     names += [value] if isinstance(value, str) else []
     spelled = [_names_pattern(name) for name in names if len(name.strip()) > 1 and _MEMBER_WORD_RE.search(name)]
-    return re.compile(rf"\b(?:{'|'.join(spelled)})\b", re.I) if spelled else None
+    # "books, films": a list may name a value in the plural.
+    return re.compile(rf"\b(?:{'|'.join(spelled)})(?:e?s)?\b", re.I) if spelled else None
 
 
 def _lists_only_members(text: str, spans: list[tuple[int, int]]) -> bool:
@@ -2454,9 +2456,10 @@ def _only_lists_cited_enumeration(text: str, statement: ast.stmt | None, tree: a
     The cited Python statement defines, belongs to or types a field with one
     enumeration of the same file. A field of a class of that file is of that
     enumeration and is the one the requirement names (the cited field, when one
-    is cited). The requirement names every value of the enumeration and lists no
-    other value beside them. The type then refuses any other value, which is the
-    enforcement of an item a type meets (:func:`_met_by`)."""
+    is cited), or the requirement names the enumeration itself. The requirement
+    names every value of the enumeration and lists no other value beside them. The
+    type then refuses any other value, which is the enforcement of an item a type
+    meets (:func:`_met_by`)."""
     if statement is None or tree is None:
         return False
     enumerations = {
@@ -2468,13 +2471,15 @@ def _only_lists_cited_enumeration(text: str, statement: ast.stmt | None, tree: a
     if len(cited) != 1:
         return False
     enumeration = cited[0]
+    named = re.search(rf"\b{re.escape(enumeration.name)}\b", text)  # as written: "mood" is a field, "Mood" the type
     fields = [field for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name not in enumerations
               for field in node.body if isinstance(field, (ast.AnnAssign, ast.Assign))
               and any(isinstance(n, ast.Name) and n.id == enumeration.name for n in ast.walk(field))]
     if statement in fields:
         fields = [statement]
-    if not any(isinstance(target, ast.Name) and _field_named(text, target.id)
-               for field in fields for target in getattr(field, "targets", None) or [field.target]):
+    if not named and not any(
+            isinstance(target, ast.Name) and _field_named(text, target.id)
+            for field in fields for target in getattr(field, "targets", None) or [field.target]):
         return False
     members = [_member_pattern(member) for member in enumeration.body if isinstance(member, ast.Assign)]
     if len(members) < 2 or None in members or not all(member.search(text) for member in members):

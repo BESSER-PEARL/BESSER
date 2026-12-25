@@ -53,10 +53,10 @@ def test_only_validation_rule_and_uniqueness_demand_enforcement():
     assert not ledger._demands_enforcement({"kind": "validation", "met_by": "declaration"})
 
 
-def _check(tmp_path, text, lines, kind="validation", met_by="type"):
+def _check(tmp_path, text, lines, kind="validation", met_by="type", source=_SCHEMAS_SOURCE):
     target = tmp_path / SCHEMAS
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(_SCHEMAS_SOURCE, encoding="utf-8")
+    target.write_text(source, encoding="utf-8")
     return ledger.verify_evidence([{
         "id": 1, "kind": kind, "text": text, "status": "implemented", "note": "", "met_by": met_by,
         "evidence": [{"path": SCHEMAS, "line": line} for line in lines],
@@ -198,3 +198,22 @@ def test_an_enumeration_must_type_the_named_field_and_have_every_listed_value(tm
 def test_an_enumeration_typing_the_named_field_with_the_listed_values_verifies_it(tmp_path, text, line):
     verdict = _check_notes(tmp_path, text, line)
     assert verdict["status"] == "implemented", verdict["note"]
+
+
+@pytest.mark.parametrize("text, field", [
+    ("Tone is one of positive, mixed or negative", "mood"),
+    ("Feedback is grouped into positives, mixed and negatives by its tone", "tone"),
+])
+def test_a_requirement_may_name_the_enumeration_or_its_values_in_the_plural(tmp_path, text, field):
+    verdict = _check(tmp_path, text, [f"{field}: Tone"], source=_SCHEMAS_SOURCE.replace("tone: Tone", f"{field}: Tone"))
+    assert verdict["status"] == "implemented", verdict["note"]
+
+
+@pytest.mark.parametrize("text", [
+    "Tone is one of positive, mixed, negative or archived",
+    "Mood is one of good or bad",
+    "The weather is positive, mixed or negative",
+])
+def test_an_enumeration_the_requirement_does_not_name_or_that_lacks_a_value_proves_nothing(tmp_path, text):
+    verdict = _check(tmp_path, text, ["mood: Tone"], source=_SCHEMAS_SOURCE.replace("tone: Tone", "mood: Tone"))
+    assert verdict["status"] == "unverified"

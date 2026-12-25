@@ -72,7 +72,8 @@ frontend. It needs no GUI model.
 What it does not do
 -------------------
 
-- **Ask who is calling.** The app has no accounts: everyone who opens it can read and change everything.
+- **Ask who is calling**, unless you turn ``accounts`` on (see `Accounts: people sign in`_). Without it everyone who opens
+  the app can read and change everything.
 - **Change the tables of an existing database by itself**: see *The Database After a Model Change* in :doc:`backend`.
 - **Use a server database unless you say so.** The data is in an SQLite file. Set ``DATABASE_URL`` and install a
   driver for PostgreSQL or MySQL.

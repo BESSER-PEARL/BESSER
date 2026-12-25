@@ -31,6 +31,15 @@ MANAGED_MARKER = "# Managed by BESSER: regenerated on every push from the editor
 # ones at dash boundaries, which drops the suffix that keeps them unique.
 RENDER_HOSTNAME_MAX = 40
 
+# Why an app whose people sign in (the ``accounts`` option) is refused. render.com/docs/free: a free service has no
+# disk and loses its files "every time the service redeploys, restarts, or spins down".
+ACCOUNTS_NOT_KEPT = (
+    "An app where people sign in cannot go online here: Render's free plan deletes its database, accounts included, "
+    "each time the app sleeps, restarts or is published again, and the next person to open it would become its "
+    "administrator. Run it on a server of your own, or generate the web app with \"People sign in\" off (anyone who "
+    "has the address can then use it) and publish that."
+)
+
 # Saves that only touch these paths change the model, not the app; Render
 # skips the rebuild for them.
 _MODEL_ONLY_PATHS = ("buml/**", ".besser/**")
@@ -51,6 +60,7 @@ class AppLayout:
     frontend_dir: Optional[str] = None
     frontend_out: str = "build"
     warnings: tuple = field(default_factory=tuple)
+    has_accounts: bool = False  # the backend was generated with the ``accounts`` option
 
 
 class LayoutRefused(ValueError):
@@ -199,6 +209,7 @@ def detect_layout(root: str) -> AppLayout:
         frontend_dir=frontend_dir,
         frontend_out=frontend_out,
         warnings=tuple(warnings),
+        has_accounts="besser_account" in _read(os.path.join(backend, "accounts.py")),
     )
 
 
@@ -286,7 +297,12 @@ def web_services(
 
 
 def deploy_files(layout: AppLayout, app_name: str, suffix: Optional[str] = None) -> tuple[dict[str, str], ServiceNames]:
-    """The Render files for ``layout`` (repo path -> content) and the service names they use."""
+    """The Render files for ``layout`` (repo path -> content) and the service names they use.
+
+    Raises :class:`LayoutRefused` for an app with accounts, which these services cannot keep.
+    """
+    if layout.has_accounts:
+        raise LayoutRefused(ACCOUNTS_NOT_KEPT, "accounts")
     names = ServiceNames.for_app(app_name, suffix or uuid.uuid4().hex[:6])
     render_yaml = MANAGED_MARKER + "\n" + web_services(
         names, layout.backend_dir, layout.backend_app, layout.frontend_dir, layout.frontend_out, build_filter=True,

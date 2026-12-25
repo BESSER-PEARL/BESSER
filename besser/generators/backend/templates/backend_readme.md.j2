@@ -41,6 +41,15 @@ new one. Sign-up closes with the first account: the administrator adds the other
 `member` or `administrator`. A member uses every other route; only an administrator manages accounts.
 `POST /auth/password` changes your own password.
 
+An administrator gives a member who forgot the password a new one (`PUT /auth/accounts/<id>`). If the only
+administrator forgot it, run this in the folder of the API, on the computer it runs on, with the same Python and, if you
+set one, the same `DATABASE_URL`. It asks for the user name and a new password (8 to 128 characters). The API may keep
+running; if it answers "Too many attempts", wait 15 minutes or start it again.
+
+```bash
+python -c "import accounts, getpass; db = accounts._Sessions(); row = db.query(accounts._AccountRow).filter_by(username=accounts._normal_username(input('User name: '))).one(); row.password_hash = accounts._hash(getpass.getpass('New password: ')); db.commit()"
+```
+
 Before you put it online:
 
 - Make the first account first. Until it exists, whoever reaches the address can make it.

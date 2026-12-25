@@ -57,6 +57,8 @@ The generator handles enumeration types differently depending on the dialect: Po
 uses ``CREATE TYPE ... AS ENUM``, MySQL/MariaDB use inline ``ENUM()`` column types, and
 Oracle uses ``CHECK`` constraints.
 
+The script creates the same indexes on foreign keys as the :doc:`SQLAlchemy models <alchemy>`, after each table.
+
 .. _sql-ocl-check-constraints:
 
 OCL Constraints as CHECK Constraints

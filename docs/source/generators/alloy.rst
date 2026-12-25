@@ -7,8 +7,8 @@ OCL invariants, to find out whether objects that respect all the rules can exist
 What you get
 ------------
 
-One file, ``model.als``. Each class is a signature with a field for each attribute and association end; multiplicities and
-invariants are facts; the ``run`` command searches for an example.
+``model.als``, with the modules it opens (``strings.als`` here) beside it. Each class is a signature with a field for each
+attribute and association end; multiplicities and invariants are facts; the ``run`` command searches for an example.
 
 .. code-block:: alloy
     :caption: output/model.als

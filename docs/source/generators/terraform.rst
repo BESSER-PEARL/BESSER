@@ -68,7 +68,8 @@ What it does not do
 
 - **Deploy.** It writes files. You run Terraform, and the provider charges you for what it creates.
 - **Build or upload the images** of your containers.
-- **Write files for other providers** or for your own servers: it skips such a cluster with a warning.
+- **Write files for other providers**: it skips such a cluster with a warning. A cluster on your own servers
+  (``OnPremises``) in the model stops it with an error.
 
 Apply It
 --------

@@ -124,7 +124,7 @@ exports a JSON backup. `--assistant` explicitly enables one real modeling
 request using the default hosted assistant.
 
 WME screenshots live in `docs/source/images/wme/v8/`. BESSER's browser guide
-has copies of the welcome screen, project dialog and Book properties under
+has copies of the welcome screen and Book properties under
 `docs/source/images/editor/`. When refreshing those shared images, copy the
 same reviewed files to both repositories. Use a new release folder when the
 interface changes; keep historical assets that existing pages reference.

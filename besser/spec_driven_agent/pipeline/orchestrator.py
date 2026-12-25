@@ -5562,11 +5562,6 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         scope = self._requirement_scope(requirements)
         if self._previous_verdicts and not self._requirement_verdicts_scope:
             self._seed_previous_verdicts(requirements)  # first pass, also after a resume
-        # The gaps the last pass showed, of another revision, in code no edit has touched since. On the same
-        # revision the cached judgment already says so, or what an attempt observed has replaced it.
-        standing = _requirements_ledger.about_unchanged_code(
-            [item for item in self._requirement_verdicts if item.get("status") == "partial"], self.output_dir) if (
-                scope == self._requirement_verdicts_scope and cache_key != self._requirement_verdicts_key) else {}
         verdicts = self._requirement_judgments.get(cache_key)
         checked = None  # the check of a fresh judgment, reused below when nothing was kept
         # A judge outage is an unknown no code edit settles: a warning that
@@ -5658,13 +5653,6 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 verdicts = [replacements.get(item["id"], item) for item in verdicts]
                 self._requirement_judgments[cache_key] = verdicts
                 self._requirement_verdicts = _requirements_ledger.verify_evidence(verdicts, self.output_dir, imports)
-        # An answer that settles nothing does not take such a gap back; a verified "implemented" does.
-        standing = {item["id"]: standing[item["id"]] for item in self._requirement_verdicts
-                    if item["id"] in standing and item["status"] == "unverified"}
-        if standing:
-            verdicts = [standing.get(item["id"], item) for item in verdicts]
-            self._requirement_judgments[cache_key] = verdicts
-            self._requirement_verdicts = _requirements_ledger.verify_evidence(verdicts, self.output_dir, imports)
         self._requirement_verdicts = _requirements_ledger.scope_to_output(
             _requirements_ledger.settle_uncitable(self._requirement_verdicts, self.output_dir, imports,
                                                   self._seed_source_hashes),
@@ -5684,11 +5672,6 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     self.output_dir),
                 previous, inherit=not self._follow_up_continues, changed=frozenset(self._replaced_ids),
                 touched=touched)
-        if any(item["status"] == "partial" for item in self._requirement_verdicts):
-            files = _requirements_ledger._source_files(self.output_dir)
-            self._requirement_verdicts = [
-                {**item, **_requirements_ledger.unmet_fingerprint(item, files, imports)}
-                if item["status"] == "partial" else item for item in self._requirement_verdicts]
         self._requirement_verdicts_scope = scope
         self._requirement_verdicts_key = cache_key
         return _requirements_ledger.ledger_issues(self._requirement_verdicts)

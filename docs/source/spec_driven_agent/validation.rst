@@ -1598,12 +1598,11 @@ running keeps the verdict. A single bounded citation-repair
 judgment per revision, right after the judgment or on a later pass, may revisit
 only unverified entries without a code change.
 
-A gap two judgments showed stays a blocker while the code it is about is
-unchanged, also after an answer that says less (unverified, no counterexample,
-an "implemented" whose citation does not verify): only a verified "implemented"
-takes it back. That code is the files the verdict names and those they rest on.
-After an edit to any of these, or a new file among them, the next judgment
-decides alone, so a repaired gap does not come back.
+A gap that two rounds of one judgment showed stays a blocker on that source, also
+after a round that says less (unverified, no counterexample, an "implemented"
+whose citation does not verify): only a verified "implemented" takes it back.
+After any edit the next judgment decides alone, so a gap repaired in a file the
+judge did not name does not come back.
 
 Evidence must name a real application source file and quote an
 executable line; traces, recipes and unrelated files cannot validate a claim.

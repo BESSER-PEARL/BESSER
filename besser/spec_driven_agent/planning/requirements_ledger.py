@@ -1899,11 +1899,12 @@ def _states_a_different_result(parsed: dict) -> bool:
 
 def with_claimed_expected(answer: dict, claimed: dict) -> dict:
     """``answer`` to a judgment that was shown the gap ``claimed``: when its counterexample names the
-    same operation and leaves out the expected result, it takes the claimed one, which the
-    requirement demands of that operation whoever reports it."""
+    same operation with the same HTTP status and leaves out the expected result, it takes the claimed
+    one. Another status, or none, is another observation (the refusal the requirement wants, say)."""
     given, gap = _parse_counterexample(answer.get(COUNTEREXAMPLE)), _parse_counterexample(claimed.get(COUNTEREXAMPLE))
     if (claimed.get("status") != "partial" or not given or given.get("expected") or not (gap or {}).get("expected")
-            or _operation(given) != _operation(gap)):
+            or _operation(given) != _operation(gap) or not _statuses(given)
+            or _statuses(given) != _statuses(gap)):
         return answer
     return {**answer, COUNTEREXAMPLE: {**given, "expected": gap["expected"]}}
 
@@ -1913,6 +1914,11 @@ def _operation(counterexample: dict) -> set:
     text = counterexample["operation"]
     return ({(match.group(1), _path_segments(match.group(2))) for match in _METHOD_AND_PATH_RE.finditer(text)}
             or set(text.casefold().split()))
+
+
+def _statuses(counterexample: dict) -> set:
+    """The HTTP statuses a counterexample's outcome gives."""
+    return set(re.findall(r"(?<![\w./-])[1-5]\d\d(?![\w/-])", counterexample["outcome"]))
 
 
 def render_counterexample(counterexample) -> str:
@@ -3690,10 +3696,9 @@ def mark_inherited(verdicts: list[dict], previous: list[dict], *, inherit: bool 
                 verdict = {**verdict, NEVER_JUDGED: True}  # still: the next run must not read it as open
             marked.append(verdict)
             continue
-        regressed = "It was implemented when the previous run ended."
-        if (status in UNMET_STATUSES and earlier == "implemented"
-                and regressed not in (verdict.get("note") or "")):  # a gap kept from the last pass says it already
-            verdict = {**verdict, "note": " ".join(f"{verdict.get('note') or ''} {regressed}".split())}
+        if status in UNMET_STATUSES and earlier == "implemented":
+            verdict = {**verdict, "note": " ".join(
+                f"{verdict.get('note') or ''} It was implemented when the previous run ended.".split())}
         if status in UNMET_STATUSES and verdict["id"] in changed:
             verdict = {**verdict, CHANGED_LATER: True}
         elif inherit and status in UNMET_STATUSES and earlier in UNMET_STATUSES:

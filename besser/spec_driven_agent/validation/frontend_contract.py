@@ -152,8 +152,16 @@ _ONCLICK_HANDLER = _re.compile(
     r"onClick\s*=\s*\{\s*(?:(\w+)\s*\}|(?:async\s*)?\(\s*\w*\s*\)\s*=>\s*(?:await\s+)?(\w+)\s*\()")
 
 
-# Source that runs outside the browser; a server in JavaScript is told by its ``.listen(``.
+# Source that runs outside the browser. A server in JavaScript is told by a framework's route file, or by code that
+# starts it (``serve`` as a function of its own, not a method), exports a write handler or registers one.
 _SERVER_LANGUAGES = (".py", ".java", ".kt", ".go", ".rb", ".php", ".cs", ".rs", ".ex", ".scala")
+_SERVER_ROUTE_FILE = _re.compile(r"(?:^|/)(?:pages/api/.+|app/(?:.+/)?route)\.[jt]sx?$")
+_SERVER_CODE = _re.compile(
+    r"\.listen\("
+    r"|(?:(?<![.\w])(?<!function )|\b(?:Deno|Bun)\.)serve\s*\("
+    r"|\bexport\s+(?:async\s+)?function\s+(?:POST|PUT|PATCH)\b"
+    r"|\bexport\s+const\s+(?:POST|PUT|PATCH)\b[^=\n]*=\s*[^\s'\"`]"
+    r"|\.(?:post|put|patch)\(\s*(['\"`])[^'\"`]*\1\s*,\s*(?:async\b|function\b|\([^()]*\)\s*=>)")
 
 
 def _saved_by_a_button(content: str, onsubmit_at: int) -> bool:
@@ -255,7 +263,7 @@ def collect_frontend_contract_issues(output_dir: str) -> list[str]:
                     content = f.read()
             except Exception:
                 continue
-            has_server |= ".listen(" in content
+            has_server |= bool(_SERVER_ROUTE_FILE.search(rel) or _SERVER_CODE.search(content))
             low = content.lower()
             # Treat a file as frontend if it lives in a frontend/src tree
             # (where generated apps put components AND the react-less

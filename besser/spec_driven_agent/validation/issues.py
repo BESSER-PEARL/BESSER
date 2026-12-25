@@ -536,8 +536,10 @@ _TRUNCATION_NOTE_RE = _re.compile(
     rf"^(?:ruff|(?:{'|'.join(compiler.tool for compiler in COMPILERS)}) \[[^\]]*\]): \(\+\d+ more ")
 
 # Plain warnings: advisory checks and notes. The last rows of ``_classify_issue``.
+# The app's code holds another number of records at a link than the class diagram draws.
+DIAGRAM_LINK = "diagram link:"
 _WARNING_PREFIXES = (
-    "acceptance:", "authorization coverage:", "authorization:", "data contract (advisory):",
+    "acceptance:", "authorization coverage:", "authorization:", "data contract (advisory):", DIAGRAM_LINK,
     "endpoint coherence:", "entity coverage:", "frontend dependency:", NOT_DELIVERED.strip(), "open account writes:",
     "possibly missing module:", "reported-failure:", "requirement not provable:",
     "requirement out of scope:", "screen warning:", "screens:", "tsc-advisory [", "validation:",

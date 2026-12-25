@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 from besser.spec_driven_agent.validation.issues import (
     COMPILERS,
+    DIAGRAM_LINK,
     JUDGMENT_DEFERRED,
     MODEL_CONTRACT_UNCONFIRMED,
     OPEN_SINCE_PREVIOUS,
@@ -419,6 +420,8 @@ def user_finding(message: str) -> Finding:
     if lower.startswith("agent left out:"):
         # Written for the user already: the message after its prefix.
         return Finding(text[len("agent left out:"):].strip())
+    if lower.startswith(DIAGRAM_LINK):  # written for the user already, as the one above
+        return Finding(text[len(DIAGRAM_LINK):].strip())
     if _TRUNCATION_NOTE_RE.match(text):
         return Finding("More findings of the same check were counted but not listed.")
     if lower.startswith("ruff:"):

@@ -606,8 +606,11 @@ and, when the router names it, the page's source file:
   part lies beyond the right edge are named with their pages, in one finding for the
   whole app. Not counted: a control in a box of its own that scrolls sideways (a wide
   table's; the area that holds the page's ``h1`` or is its ``main`` is not such a box),
-  one placed outside on purpose (a closed drawer, a carousel's next slide), and a wide
-  page whose controls can all be reached;
+  one placed outside on purpose (a closed drawer, a submenu not opened, a carousel's next
+  slide), and a wide page whose controls can all be reached. Only the right edge is
+  looked at: controls beyond the left one, as on a wide right-to-left page or in a menu
+  aligned to the right, are not reported. A page that does not answer within two seconds
+  at that width gets a ``not checked:`` warning;
 - a create form whose save was refused for a reason the values the check used cannot
   be (see above), with the status and, for a FastAPI 422, the required fields the
   request does not have. It does not block and starts no repair. A form that works
@@ -1109,7 +1112,12 @@ Findings are classified into three severities:
        folder because it was generated when no screen held an agent
        component; read from the files, so a modify run that changes the GUI
        without regenerating keeps it; the run report lists it as not
-       checked), ``not delivered:`` (a file in ``deliverables/``, or one the app's code
+       checked), ``diagram link:`` (the app's ``sql_alchemy.py`` holds one record
+       at an association end the class diagram draws with several, or several at
+       one drawn with one. Left out when a requirement carries the user's own
+       words for that change: the requirement extraction and the planner are
+       shown the associations with their multiplicities, and the drawn ones
+       stand. A SQLAlchemy backend only), ``not delivered:`` (a file in ``deliverables/``, or one the app's code
        opens in a build folder, that the delivery lacks: the run did not build
        it, it is too large, or it is or may hold private data. The run
        report lists it as not met and it stays an open item. Not a blocker:
@@ -1600,12 +1608,11 @@ running keeps the verdict. A single bounded citation-repair
 judgment per revision, right after the judgment or on a later pass, may revisit
 only unverified entries without a code change.
 
-A gap two judgments showed stays a blocker while the code it is about is
-unchanged, also after an answer that says less (unverified, no counterexample,
-an "implemented" whose citation does not verify): only a verified "implemented"
-takes it back. That code is the files the verdict names and those they rest on.
-After an edit to any of these, or a new file among them, the next judgment
-decides alone, so a repaired gap does not come back.
+A gap that two rounds of one judgment showed stays a blocker on that source, also
+after a round that says less (unverified, no counterexample, an "implemented"
+whose citation does not verify): only a verified "implemented" takes it back.
+After any edit the next judgment decides alone, so a gap repaired in a file the
+judge did not name does not come back.
 
 Evidence must name a real application source file and quote an
 executable line; traces, recipes and unrelated files cannot validate a claim.

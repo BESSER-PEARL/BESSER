@@ -659,6 +659,9 @@ def _screen_findings(screen: dict, sample_records: bool, server: str = "") -> tu
         parts.append(f"{len(console)} console error(s), first: {_first_line(console[0])}")
     if screen.get("error"):
         coverage.append(f"the check could not finish this screen: {_first_line(screen['error'])}")
+    if screen.get("phone_unanswered"):
+        coverage.append("the page did not answer after its window became as narrow as a phone's (a script that hangs or "
+                        "opens a dialog on resize), so its controls were not looked at there")
     return parts, coverage, candidate
 
 

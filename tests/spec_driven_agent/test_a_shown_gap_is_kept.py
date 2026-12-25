@@ -133,6 +133,9 @@ def test_the_expected_result_is_only_taken_for_the_operation_it_was_claimed_for(
     completed = ledger.with_claimed_expected({**RULE, **LESS}, claimed)[ledger.COUNTEREXAMPLE]
     assert completed["expected"] == SHOWN[ledger.COUNTEREXAMPLE]["expected"]
     assert completed["outcome"] == LESS[ledger.COUNTEREXAMPLE]["outcome"]
+    for outcome in ("refuses the overlapping booking with HTTP 409, as it must", "it depends"):
+        other = {**RULE, **LESS, ledger.COUNTEREXAMPLE: {**LESS[ledger.COUNTEREXAMPLE], "outcome": outcome}}
+        assert ledger.with_claimed_expected(other, claimed) is other
     elsewhere = {**RULE, **LESS, ledger.COUNTEREXAMPLE: {"operation": "POST /booking/", "outcome": "answers 200"}}
     assert ledger.with_claimed_expected(elsewhere, claimed) is elsewhere
     assert ledger.with_claimed_expected({**RULE, **CANNOT_TELL}, claimed) == {**RULE, **CANNOT_TELL}
@@ -145,13 +148,29 @@ def _edit(orch, rel, text):
     path.write_text((path.read_text(encoding="utf-8") if path.exists() else "") + text, encoding="utf-8")
 
 
-def test_a_shown_gap_outlives_an_edit_elsewhere_and_a_weaker_answer(orch, monkeypatch):
-    told = _answers(monkeypatch, FIRST, SHOWN, LESS, CANNOT_TELL, CANNOT_TELL, CANNOT_TELL)
-    before = _blockers(orch)
+@pytest.mark.parametrize("repaired", [
+    "web_app/backend/services/calendar.py", "web_app/backend/triggers.sql", "web_app/frontend/src/pages/Machine.tsx"])
+@pytest.mark.parametrize("answer", [
+    CANNOT_TELL, {**IMPLEMENTED, "evidence": [{"path": UNSEEN, "line": "raise Misquoted('line')"}]},
+], ids=["cannot-tell", "misquoted"])
+def test_a_repair_in_a_file_the_gap_does_not_name_is_not_undone(orch, monkeypatch, repaired, answer):
+    """No list of files says where a rule may be repaired. Kept across the edit, the old gap was the same
+    blocker after the repair as before it, and the attempt was rolled back."""
+    _answers(monkeypatch, FIRST, SHOWN, LESS, answer, answer, answer)
+    assert _blockers(orch)
+    (Path(orch.output_dir) / repaired).parent.mkdir(parents=True, exist_ok=True)
+    _edit(orch, repaired, "refuse_overlap = True\n")
+    assert not _blockers(orch)
+    assert orch._requirement_verdicts[0]["status"] == "unverified"  # reported, as a warning
+
+
+def test_a_gap_judged_again_after_an_edit_blocks_again(orch, monkeypatch):
+    told = _answers(monkeypatch, FIRST, SHOWN, LESS, FIRST, SHOWN, LESS)
+    assert _blockers(orch)
     _edit(orch, "web_app/backend/routers/person.py", '@router.get("/person/")\ndef people():\n    return []\n')
-    assert _blockers(orch) == before != []
+    before = _blockers(orch)
     asked = len(told)
-    assert _blockers(orch) == before and len(told) == asked  # the same revision again: no call, the same answer
+    assert before and _blockers(orch) == before and len(told) == asked  # the same revision again: no call
 
 
 def test_what_an_attempt_observed_takes_a_shown_gap_back(orch, monkeypatch):
@@ -188,10 +207,3 @@ def test_the_next_run_does_not_carry_a_gap_repaired_beside_the_named_file(orch):
     assert set(ledger.about_unchanged_code(previous, orch.output_dir)) == {3}
     _edit(orch, "web_app/backend/extensions.py", "from sqlalchemy import event\n")
     assert not ledger.about_unchanged_code(previous, orch.output_dir)
-
-
-def test_a_kept_gap_says_once_that_this_run_broke_the_rule():
-    implemented = [{**RULE, "status": "implemented"}]
-    once = ledger.mark_inherited([{**RULE, **SHOWN, "id": 3}], implemented)
-    assert "implemented when the previous run ended" in once[0]["note"]
-    assert ledger.mark_inherited(once, implemented) == once

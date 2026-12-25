@@ -432,6 +432,13 @@ The metamodel provides fine-grained control over how components are arranged and
                      "@media (max-width:850px){.app-btn{width:100%}}\n",
       )
 
+Order of the elements on a page
+-------------------------------
+
+The elements of a screen, a container or a form are shown in the order of their ``display_order``. Those
+without one come after, in the order they were created, so a screen written in Python reads top to bottom
+as its code does. Give ``display_order`` to place an element elsewhere than where it was created.
+
 Checking the screens against the domain model
 ---------------------------------------------
 

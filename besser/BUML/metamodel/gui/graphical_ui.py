@@ -775,7 +775,7 @@ class Module(NamedElement):
     """
 
     def __init__(self, name: str, screens: set[Screen], visibility: str = "public", timestamp: int = None):
-        super().__init__(name, visibility, timestamp)
+        super().__init__(name, visibility=visibility, timestamp=timestamp)
         self.screens: set[Screen] = screens
 
     @property

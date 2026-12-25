@@ -1453,7 +1453,7 @@ class GuiSerializationMixin:
         """The elements of a kind in a screen or container, in page order."""
         found: List[Any] = []
         for element in sorted(container.view_elements or [],
-                              key=lambda e: (e.display_order is None, e.display_order or 0, e.name)):
+                              key=lambda e: (*display_order_key(e), e.name)):
             if isinstance(element, kind):
                 found.append(element)
             if isinstance(element, ViewContainer):

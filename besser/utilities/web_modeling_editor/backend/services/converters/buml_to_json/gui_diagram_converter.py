@@ -36,7 +36,7 @@ from besser.BUML.metamodel.gui import binding as _binding_module
 from besser.BUML.metamodel.gui import dashboard as _dashboard_module
 from besser.BUML.metamodel.gui import events_actions as _events_module
 from besser.BUML.metamodel import structural as _structural_module
-from besser.utilities.utils import sort_by_timestamp, sort_screens
+from besser.utilities.utils import display_order_key, sort_by_timestamp, sort_screens
 from besser.utilities.buml_code_builder.common import (
     bind_association_end,
     bind_class_members,
@@ -1252,13 +1252,8 @@ def _stylesheet_to_styles(
 
 
 def _sorted_elements(elements: Iterable[ViewComponent]) -> List[ViewComponent]:
-    # An element built without a display_order (None) sorts after the ordered
-    # ones; comparing None with a number raised and emptied the whole import.
-    def _key(elem):
-        order = getattr(elem, "display_order", None)
-        return (order is None, order if order is not None else 0, getattr(elem, "name", "") or "")
-
-    return sorted(elements or [], key=_key)
+    return sorted(elements or [],
+                  key=lambda element: (*display_order_key(element), getattr(element, "name", "") or ""))
 def _serialize_classes(classes: Optional[Iterable[str]]) -> Optional[List[Dict[str, Any]]]:
     if not classes:
         return None

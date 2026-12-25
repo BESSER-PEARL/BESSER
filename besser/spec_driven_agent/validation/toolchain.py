@@ -39,7 +39,7 @@ from besser.spec_driven_agent.validation.issues import (
     _RUFF_BLOCKER_CODES,
     _RUFF_LINE_RE,
 )
-from besser.utilities.workspace_fs import is_plain_file, open_plain_write, walk_plain
+from besser.utilities.workspace_fs import is_plain_file, open_plain, open_plain_write, walk_plain
 from besser.spec_driven_agent.pipeline.constants import WORKSPACE_SKIP_DIRS
 
 logger = logging.getLogger(__name__)
@@ -129,7 +129,7 @@ def _is_android_module(module_dir: str) -> bool:
     for build_file in ("build.gradle.kts", "build.gradle"):
         path = os.path.join(module_dir, build_file)
         try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
+            with open_plain(path, encoding="utf-8", errors="replace") as fh:
                 if "com.android" in fh.read():
                     return True
         except OSError:
@@ -830,7 +830,7 @@ def _kotlin_module_has_external_deps(module_dir: str) -> bool:
     for build_file in ("build.gradle.kts", "build.gradle"):
         path = os.path.join(module_dir, build_file)
         try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
+            with open_plain(path, encoding="utf-8", errors="replace") as fh:
                 raw = fh.read()
         except OSError:
             continue
@@ -854,7 +854,7 @@ def _kotlin_module_has_external_deps(module_dir: str) -> bool:
                 return True
     pom_path = os.path.join(module_dir, "pom.xml")
     try:
-        with open(pom_path, encoding="utf-8", errors="replace") as fh:
+        with open_plain(pom_path, encoding="utf-8", errors="replace") as fh:
             pom = fh.read()
     except OSError:
         return False

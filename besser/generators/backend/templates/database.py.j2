@@ -5,7 +5,7 @@ import re
 import weakref
 from fastapi import Depends, HTTPException
 from fastapi.exceptions import RequestValidationError
-from sqlalchemy import create_engine, event{% if invariants %}, inspect as sa_inspect{% endif +%}
+from sqlalchemy import create_engine, event{% if invariants or link_limits %}, inspect as sa_inspect{% endif +%}
 from sqlalchemy.orm import sessionmaker
 from database_update import fit_database, left_over, refuse_new_file  # noqa: F401 (main_api.py reads left_over)
 from sql_alchemy import Base, _configure_sqlite_engine

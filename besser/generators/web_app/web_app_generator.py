@@ -8,12 +8,14 @@ from besser.BUML.metamodel.structural import DomainModel
 from besser.generators.backend import BackendGenerator
 from besser.generators.react import ReactGenerator
 from besser.generators import GeneratorInterface
+from besser.generators.generated_header import without_header
 from besser.generators.generator_interface import require_database_file_name
+from besser.generators.agents.baf_generator import start_command
 from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
+from besser.generators.web_app import start_file
 from besser.generators.web_app.streamlit_ports import DEFAULT_PORT, assign_ports, configured_port, with_port
 from besser.utilities.app_name import is_default_name, resolve_app_name
 from besser.utilities.buml_code_builder.common import safe_var_name
-from besser.utilities.template_escaping import shell_word
 
 logger = logging.getLogger(__name__)
 
@@ -146,12 +148,14 @@ class WebAppGenerator(GeneratorInterface):
         self.agent_models = list(agent_models or [])
         self.agent_configs = dict(agent_configs or {})
         self.agent_config_yamls = dict(agent_config_yamls or {})
+        #: The port of each agent once it is generated; None for one on Telegram, which opens none.
+        self._agent_ports: "list[int | None]" = []
         # Jinja environment configuration
         templates_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
         self.env = Environment(loader=FileSystemLoader(templates_path), trim_blocks=True,
                                lstrip_blocks=True, extensions=['jinja2.ext.do'])
         self.env.filters['agent_slug'] = agent_slug
-        self.env.filters['shell_word'] = shell_word
+        self.env.globals['start_command'] = start_command
 
     def _regeneration_refusal(self) -> "str | None":
         from besser.generators.agents.baf_generator import _config_has_personalization_content
@@ -160,6 +164,22 @@ class WebAppGenerator(GeneratorInterface):
             if _config_has_personalization_content(self.agent_configs.get(getattr(agent, "name", None))):
                 return "a personalized agent calls an LLM, so its output differs from run to run."
         return None
+
+    def _users_files(self, folder: str) -> set[str]:
+        return {start_file.START_FILE} if start_file.is_users(folder) else set()
+
+    def _generated_before(self, recorded: dict[str, bytes], found: dict[str, bytes],
+                          generated: dict[str, bytes]) -> dict[str, bytes]:
+        name = start_file.START_FILE
+        content = found.get(name)
+        if content is None:
+            return recorded
+        if start_file.is_unchanged(content):
+            return {**recorded, name: content}
+        before = start_file.with_last_line_of(generated[name], recorded.get(name, generated[name]))
+        if without_header(content) == content:  # as in a download: the header is not a line that the user deleted
+            before = without_header(before)
+        return {**recorded, name: before}
 
     @property
     def agent_model(self):
@@ -242,6 +262,7 @@ class WebAppGenerator(GeneratorInterface):
         with_chat = self._agents_with_chat()
 
         seen_slugs = set()
+        self._agent_ports = []
         for place, (agent, cfg_yaml, port) in enumerate(
                 zip(self.agent_models, config_yamls, assign_ports(config_yamls))):
             slug = agent_slug(agent)
@@ -260,6 +281,7 @@ class WebAppGenerator(GeneratorInterface):
                                      default_db=default_db, web_app_port=FIRST_AGENT_PORT + place,
                                      web_app_chat=agent.name in with_chat)
             agent_gen.generate()
+            self._agent_ports.append(None if agent_gen.on_telegram else FIRST_AGENT_PORT + place)
             if configured_port(cfg_yaml) not in (None, port):
                 logger.warning("Agent '%s': another agent of the app has port %s for its Streamlit UI too, so this "
                                "one's config.yaml gets port %s.", agent.name, configured_port(cfg_yaml), port)
@@ -305,9 +327,14 @@ class WebAppGenerator(GeneratorInterface):
         return {"dialect": "sqlite", "file": webapp_database_file(self.model.name)}
 
     def _generate_start_file(self, env):
-        """Write ``start.py``, which installs, starts and opens the app without Docker. It is the same for every app."""
-        with open(os.path.join(self.output_dir, "start.py"), "w", encoding="utf-8", newline="\n") as f:
-            f.write(env.get_template("start.py.j2").render() + "\n")
+        """Write ``start.py``, which installs, starts and opens the app without Docker, unless the user wrote the one
+        that is there. It is the same for every app."""
+        path = os.path.join(self.output_dir, start_file.START_FILE)
+        if start_file.is_users(self.output_dir):
+            logger.warning("%s was not written by BESSER and is kept as it is.", path)
+            return
+        with open(path, "wb") as f:
+            f.write(start_file.signed(env.get_template("start.py.j2").render().encode("utf-8") + b"\n"))
 
     def _generate_readme(self, env):
         """Write the README that tells how to run the generated application."""
@@ -316,6 +343,7 @@ class WebAppGenerator(GeneratorInterface):
             f.write(env.get_template("README.md.j2").render(
                 title=self._title(),
                 agent_models=self.agent_models,
+                agent_ports=self._agent_ports,
             ))
 
     def _generate_backend_dockerfile(self, env):

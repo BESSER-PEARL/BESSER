@@ -162,15 +162,15 @@ class RegenerationReport:
     #: Files the model no longer produces and that may hold your work, left in place: edited
     #: text, any binary file, and an old name when both case variants of a rename exist.
     kept_removed_from_model: list[str] = field(default_factory=list)
-    #: The README, once you made it yours by deleting or writing below its last line: left in place, and not
-    #: generated any more.
+    #: The README of a backend, once you made it yours by deleting or writing below its last line, and a ``start.py``
+    #: of your own in a web app, on each run: left in place, and not generated any more.
     kept_as_yours: list[str] = field(default_factory=list)
     #: Files someone deleted and the model changed, left deleted.
     not_restored: list[str] = field(default_factory=list)
     #: Files that clash with the model but cannot be merged as text, left as they were.
     not_merged: list[str] = field(default_factory=list)
-    #: On adopting: files that differ from this model's output. These read as edits from
-    #: now on, so check that this is the model the folder came from.
+    #: On adopting a folder, or the ``start.py`` of a web app recorded before there was one: files that differ from this
+    #: model's output. These read as edits from now on, so check that this is the model the folder came from.
     differs_from_model: list[str] = field(default_factory=list)
 
 
@@ -185,15 +185,19 @@ def regenerate_output(generator: GeneratorInterface, adopt: bool = False) -> Reg
 
     output, modes = generate_in_scratch(generator)
     new = {rel: content for rel, content in output.items() if is_text(content)}
-    base = dict(record["files"]) if record else {}
+    users = generator._users_files(folder)
+    base = {rel: content for rel, content in record["files"].items() if rel not in users} if record else {}
     current = _read_files(folder, set(base) | set(new))
     new = generator._keep_generated_values(base or current, new)
+    in_record = set(base)
+    base = generator._generated_before(base, current, new)
     binaries = sorted(set(output) - set(new))
 
     def save(files: dict[str, bytes], conflicted: list[str]) -> None:
         _save_record(folder, generator._without_secrets(files), binaries, conflicted, name)
 
-    report = RegenerationReport()
+    report = RegenerationReport(kept_as_yours=sorted(users))
+    recorded = new
     if adopt:
         # A missing file may be one a stopped generation never wrote: recorded as it is, it would read as deleted by you.
         missing = {rel: new.get(rel, content) for rel, content in output.items()
@@ -202,10 +206,9 @@ def regenerate_output(generator: GeneratorInterface, adopt: bool = False) -> Reg
         for rel, content in sorted(missing.items()):
             _write(folder, rel, content, modes.get(rel, _DEFAULT_MODE))
             report.written.append(rel)
-        # A folder generated before files carried their header differs from the model's output by that line only.
+        recorded = {**new, **base}
         report.differs_from_model = sorted(
-            rel for rel in new
-            if rel not in missing and not same_text(current.get(rel), new[rel]) and not same_text(current.get(rel), without_header(new[rel])))
+            rel for rel in new if rel not in missing and _is_edited(current.get(rel), recorded[rel]))
     else:
         # First, as a case rename already moves a file: through a planted link it would leave the folder.
         _require_writable_paths(folder, output)
@@ -219,15 +222,22 @@ def regenerate_output(generator: GeneratorInterface, adopt: bool = False) -> Reg
             # The model still has one: it was left out by generate_in_scratch().
             report.kept_as_yours.append(readme)
             del base[readme], current[readme]
+        report.differs_from_model = sorted(
+            rel for rel in set(base) - in_record if _is_edited(current.get(rel), base[rel]))
         report.kept_removed_from_model.extend(_follow_case_renames(folder, base, current, new))
         _apply(folder, base, current, new, modes, report, save)
         _write_binaries(folder, output, new, modes, report)
         report.kept_removed_from_model.extend(
             rel for rel in (record or {}).get("binaries", []) if rel not in output
             and is_plain_file(os.path.join(folder, *rel.split("/")), root=folder))
-    save(new, report.conflicted)
+    save(recorded, report.conflicted)
     _log(folder, report)
     return report
+
+
+def _is_edited(found: bytes | None, generated: bytes) -> bool:
+    """A file generated before files carried their header differs from the output by that line only."""
+    return not same_text(found, generated) and not same_text(found, without_header(generated))
 
 
 def record_output(generator: GeneratorInterface) -> list[str]:
@@ -394,8 +404,8 @@ def generate_in_scratch(generator: GeneratorInterface) -> tuple[dict[str, bytes]
     """Run the generator elsewhere, as its ``generate()`` may overwrite or delete the output folder.
 
     Each file it writes is marked as generated (:func:`besser.generators.generated_header.mark_generated`).
-    A README is left out where the output folder has the user's own, as ``generate()`` leaves that one alone, and
-    has the name the user gave BESSER's.
+    A README, or the ``start.py`` of a web app, is left out where the output folder has the user's own, as
+    ``generate()`` leaves that one alone; a README has the name the user gave BESSER's.
 
     Returns:
         Its output and each file's mode, by path relative to the folder with ``/``.
@@ -413,6 +423,9 @@ def generate_in_scratch(generator: GeneratorInterface) -> tuple[dict[str, bytes]
                 logger.warning("%s was not written by BESSER and is kept as it is.", os.path.join(output_dir, name))
             else:
                 files[name], modes[name] = readme, mode
+        for rel in sorted(generator._users_files(output_dir) & files.keys()):
+            logger.warning("%s was not written by BESSER and is kept as it is.", os.path.join(output_dir, rel))
+            del files[rel], modes[rel]
         return mark_generated(files, generator.extension_file, generator.frontend_extension_file), modes
     finally:
         generator.output_dir = output_dir

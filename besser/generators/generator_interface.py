@@ -208,6 +208,17 @@ class GeneratorInterface(ABC):
         """``files`` as the record holds them: it stays with the code, even once a secret has moved out of it."""
         return files
 
+    def _users_files(self, folder: str) -> "set[str]":
+        """The files of its output, relative to ``folder`` with ``/``, that the user wrote there: no generation writes,
+        merges or records them."""
+        return set()
+
+    def _generated_before(self, recorded: dict[str, bytes], found: dict[str, bytes],
+                          generated: dict[str, bytes]) -> dict[str, bytes]:
+        """What an earlier run generated, which edits are told from: ``recorded``, and what the files ``found`` in the
+        folder say of it themselves. ``generated`` is the new output."""
+        return recorded
+
     @contextlib.contextmanager
     def _placeholders_pruned(self):
         """Run with ``self.model`` as ``DomainModel.without_placeholders()``: the classes and enumeration

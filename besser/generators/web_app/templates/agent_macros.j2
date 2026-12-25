@@ -1,9 +1,3 @@
-{# Shell command that starts an agent, from its folder, listening on the network on `port`. It leaves config.yaml,
-   the user's file, as it is: BAF reads host and port when the agent runs, so they are set just before that. #}
-{% macro start(agent, port) -%}
-python -c "import runpy, sys; agent = runpy.run_path(sys.argv[1])['agent']; from baf.platforms import websocket as ws; agent.set_property(ws.WEBSOCKET_HOST, '0.0.0.0'); agent.set_property(ws.WEBSOCKET_PORT, {{ port }}); agent.run()" {{ (agent.name ~ '.py') | shell_word }}
-{%- endmacro %}
-
 {# The folder in `agents/` of agent number `place`, counted from 0, as WebAppGenerator names it: "My_Bot" and
    "my_bot" give the same folder name, so the second one gets my_bot_2. #}
 {% macro folder(agents, place) -%}

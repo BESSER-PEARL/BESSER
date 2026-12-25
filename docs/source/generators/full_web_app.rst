@@ -96,7 +96,7 @@ WebSocket services.
   frontend image. Each agent's Dockerfile rewrites the websocket and Streamlit ``host`` and
   ``port`` in its ``config.yaml`` so the published ports reach it; the ``config.yaml`` in
   the output keeps ``localhost``. Outside Docker, the commands in the app's ``README.md`` start
-  each agent on the network, on its own port, and ``npm run dev`` reads the map from
+  each agent on the network, on its own port (one on Telegram has none), and ``npm run dev`` reads the map from
   ``docker-compose.yml``. An agent whose name has letters outside ASCII is the service
   ``agent-<n>``, its place in the list, because Docker Compose refuses such a service name.
 * **Test pages** — an agent also opens a chat page of its own, the Streamlit UI, on the port
@@ -388,7 +388,8 @@ Running Your App
 With one command
 ^^^^^^^^^^^^^^^^
 
-With Python 3.11 or later and Node.js 22 or later, in the folder of the app:
+With Python 3.11 or later (on Debian and Ubuntu with the package ``python3-venv``) and Node.js 22 or later, in the
+folder of the app:
 
 .. code-block:: bash
 
@@ -408,8 +409,10 @@ nothing running. If ``python3`` is too old and a newer one, such as ``python3.12
 It does not start the agents of an app: each needs the BESSER Agentic Framework, and often an API key in its
 ``config.yaml``. Start them as described under `Without Docker`_, or use Docker Compose, which starts everything.
 
-``start.py`` is the same for every app. A deploy from the editor to a repository that has a ``start.py`` of its own
-leaves that file as it is.
+``start.py`` is the same for every app. BESSER updates it as long as the comment on its last line is there; a
+``start.py`` without that line is yours, and neither ``generate()`` nor ``regenerate()`` changes it (see
+:doc:`regenerating`). A deploy from the editor to a repository that has a ``start.py`` of its own leaves that file as
+it is.
 
 With Docker Compose
 ^^^^^^^^^^^^^^^^^^^
@@ -462,6 +465,7 @@ agent, with its folder, its file and its port. The first agent of an app, called
 
 The second line starts the agent on the network, on its port, whatever host and port its ``config.yaml`` has,
 and leaves that file as it is. The port is 8765 for the first agent, 8766 for the second, and so on.
+An agent on Telegram opens no port: its second line is ``python Helper.py``.
 Install the agent first, as its ``readme.txt`` says.
 
 **Frontend** (Node.js 22 or newer):

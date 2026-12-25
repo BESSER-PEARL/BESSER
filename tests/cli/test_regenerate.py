@@ -5,6 +5,7 @@ import json
 import shutil
 
 import pytest
+from jinja2 import ChoiceLoader, DictLoader, FileSystemLoader
 
 from tests.cli.conftest import INVALID_MODEL, LIBRARY_MODEL, LIBRARY_MODEL_WITH_ISBN
 
@@ -586,3 +587,42 @@ def test_a_record_written_by_another_besser_version_is_noted(besser, model, tmp_
         f"out was generated with BESSER 0.0.1 and this is BESSER {record['besser_version']}: a file can change "
         "because the generator did, not only the model"
     ]
+
+
+WEB_APP_MODEL = LIBRARY_MODEL + '''
+from besser.BUML.metamodel.gui import GUIModel, Module, Screen
+
+home = Screen(name="Home", description="Home", is_main_page=True, view_elements=set())
+gui_model = GUIModel(name="LibraryGUI", package="", versionCode="1", versionName="1.0", description="",
+                     modules={Module(name="M", screens={home})})
+'''
+
+
+@needs_pygit2
+def test_your_own_start_file_survives_adopting_and_each_later_besser(besser_in_process, write, tmp_path, monkeypatch):
+    """``--adopt`` recorded BESSER's ``start.py`` as what yours was an edit of: the next version put conflict markers
+    in it, and each run after that refused."""
+    besser, app, ours = besser_in_process, tmp_path / "app", b"import os\r\nos.system('make run')\r\n"
+    write("shop.py", WEB_APP_MODEL)
+    write("besser.toml", 'model = "shop.py"\n\n[output.app]\ngenerator = "web_app"\ndir = "app"\n')
+    regenerate = ("regenerate", "web_app", "shop.py", "-o", "app")
+    besser("generate", *regenerate[1:])
+    (app / RECORD).unlink()  # as in a download of the editor
+    (app / "start.py").write_bytes(ours)
+
+    runs = [besser(*regenerate, "--adopt")]
+    for version in ("print('later')", "print('latest')"):
+        monkeypatch.setattr("besser.generators.web_app.web_app_generator.FileSystemLoader",
+                            lambda path, text=version: ChoiceLoader([DictLoader({"start.py.j2": text}),
+                                                                     FileSystemLoader(path)]))
+        runs += [besser(*regenerate), besser("build")]
+
+    for run in runs:
+        assert run.returncode == 0, run.stderr
+        assert "this file is yours since you wrote or edited it; it was kept" in run.stderr
+        assert "app/start.py" in run.stderr
+    assert (app / "start.py").read_bytes() == ours
+
+    (app / "start.py").unlink()
+    assert "written  app/start.py" in besser(*regenerate).stdout
+    assert b"print('latest')" in (app / "start.py").read_bytes()

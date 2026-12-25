@@ -320,6 +320,21 @@ def listener_address(config_yaml: str, platform: str, default_port: int) -> tupl
     return f'[{host}]' if ':' in host else host, port  # an IPv6 address
 
 
+def start_command(agent_name: str, web_app_port: int | None = None) -> str:
+    """The shell command that starts an agent from its folder; with ``web_app_port``, listening on the network on that
+    port.
+
+    That one leaves ``config.yaml``, the user's file, as it is: BAF reads host and port when the agent runs, so they
+    are set just before that.
+    """
+    file = f'{agent_name}.py'
+    if web_app_port is None:
+        return f"python {file if agent_name.isidentifier() else shell_word(file)}"
+    return ("""python -c "import runpy, sys; agent = runpy.run_path(sys.argv[1])['agent']; """
+            "from baf.platforms import websocket as ws; agent.set_property(ws.WEBSOCKET_HOST, '0.0.0.0'); "
+            f"""agent.set_property(ws.WEBSOCKET_PORT, {web_app_port}); agent.run()" {shell_word(file)}""")
+
+
 # A block-style ``key:`` or ``- key:`` line; group 5 is whatever follows the colon.
 _YAML_KEY_LINE = re.compile(r'''^(\s*)(-\s+)?(["']?)([^\s#"':][^#"':]*?)\3\s*:(?:\s+(.*))?$''')
 
@@ -479,6 +494,27 @@ def _received_intents(inbound_edges: list[dict]) -> set[tuple]:
     return {(edge.get('source_state'), edge.get('target_state'), edge.get('intent')) for edge in inbound_edges}
 
 
+def _only_peers_of(agent: Agent) -> list[str]:
+    """The other agents, when the model lets ``agent`` talk to nobody else: every message it waits for, and every
+    one it sends, has the editor's tag of an agent (``Agent._a2a``). A peer without a ``ref`` may be a person."""
+    tags = getattr(agent, '_a2a', None) or {}
+    inbound = tags.get('inbound', [])
+    edges = [*inbound, *tags.get('outbound', [])]
+    peers = {edge.get('peer') for edge in edges}
+    received = _received_intents(inbound)
+    for state in agent.states:
+        for transition in state.transitions:
+            conditions = transition.conditions
+            intents = [condition.intent.name for condition in
+                       (conditions if isinstance(conditions, list) else [conditions])
+                       if isinstance(condition, IntentMatcher)]
+            if not transition.is_auto() and not any(
+                    (state.name, transition.dest.name, intent) in received for intent in intents):
+                return []
+    known = {edge.get('peer') for edge in edges if edge.get('ref')}
+    return sorted(peers) if inbound and peers == known and not agent.global_initial_states else []
+
+
 class BAFGenerator(GeneratorInterface):
     """
     BAFGenerator is a class that implements the GeneratorInterface and is responsible for generating
@@ -505,12 +541,14 @@ class BAFGenerator(GeneratorInterface):
             changed only when its ``db1`` is missing or still holds placeholders (see
             :func:`link_default_database`). ``WebAppGenerator`` uses it to connect the
             agent to the web app's database.
-        web_app_port (int, optional): The port on which the web app that the agent belongs to starts it, whatever
-            its ``config.yaml`` has. ``readme.txt`` gives it. ``None`` (the default) for an agent on its own.
+        web_app_port (int, optional): The port at which the web app that the agent belongs to looks for it, whatever
+            its ``config.yaml`` has. ``readme.txt`` then starts the agent there, unless it is on Telegram. ``None`` (the
+            default) for an agent on its own.
         web_app_chat (bool, optional): Whether that web app shows the agent's chat, so that ``readme.txt`` does not
             say that the agent has none. Defaults to False.
 
     Attributes:
+        on_telegram (bool): After ``generate()``, whether the agent answers on Telegram, and so opens no WebSocket.
         traced_files (dict[str, FileTrace]): After ``generate()``, each file written with the elements it
             was rendered from: in ``<agent>.py`` the lines of each intent, entity, state (its creation and
             its behaviour) with its body, fallback body and transitions, in ``tools.py`` those of each
@@ -553,6 +591,7 @@ class BAFGenerator(GeneratorInterface):
         self.default_db = dict(default_db) if default_db else None
         self.web_app_port = web_app_port
         self.web_app_chat = web_app_chat
+        self.on_telegram = False
         self.config = flatten_agent_config_structure(config) if isinstance(config, dict) else config
         self.config_yaml = config_yaml
         self.openai_api_key = openai_api_key
@@ -661,24 +700,9 @@ class BAFGenerator(GeneratorInterface):
         return {f"nlp.{key[1]}.{key[2]}": variables.get(key[1], "OPENAI_API_KEY") for key in sorted(filter(None, keys))}
 
     def _only_peers(self) -> list[str]:
-        """The other agents, when the model lets this one talk to nobody else: every message it waits for, and every
-        one it sends, has the editor's tag of an agent (``Agent._a2a``). A peer without a ``ref`` may be a person."""
-        tags = getattr(self.model, '_a2a', None) or {}
-        inbound = tags.get('inbound', [])
-        edges = [*inbound, *tags.get('outbound', [])]
-        peers = {edge.get('peer') for edge in edges}
-        received = _received_intents(inbound)
-        for state in self.model.states:
-            for transition in state.transitions:
-                conditions = transition.conditions
-                intents = [condition.intent.name for condition in
-                           (conditions if isinstance(conditions, list) else [conditions])
-                           if isinstance(condition, IntentMatcher)]
-                if not transition.is_auto() and not any(
-                        (state.name, transition.dest.name, intent) in received for intent in intents):
-                    return []
-        known = {edge.get('peer') for edge in edges if edge.get('ref')}
-        return sorted(peers) if inbound and peers == known and not self.model.global_initial_states else []
+        """The other agents, when neither the agent nor a personalized variant of it talks to anybody else."""
+        peers = [_only_peers_of(agent) for agent in self._agent_and_variants()]
+        return sorted(set().union(*peers)) if all(peers) else []
 
     def _agent_and_variants(self) -> list[Agent]:
         """The agent and its personalized variants, which are generated into the same module."""
@@ -822,6 +846,7 @@ class BAFGenerator(GeneratorInterface):
         env.filters['yaml_scalar'] = yaml_scalar
         env.filters['profile_slug'] = profile_slug
         env.filters['shell_word'] = shell_word
+        env.globals['start_command'] = start_command
         register_escaping_filters(env)
         agent_template = env.get_template('baf_agent_template.py.j2')
         if generate_code_assets:
@@ -951,6 +976,7 @@ class BAFGenerator(GeneratorInterface):
             )
             agent_code = self._write_agent_module(agent_file, rendered)
             logger.info("Agent script generated at %s", self.build_generation_path(agent_file))
+        self.on_telegram = "agent.use_telegram_platform()" in agent_code
         if generate_code_assets:
             config_path = self.build_generation_path(file_name="config.yaml")
             if self.config_yaml is not None:
@@ -974,7 +1000,8 @@ class BAFGenerator(GeneratorInterface):
                 config=self.config, a2a=self.a2a_descriptor, in_docker_compose=self.deployment_component_metadata,
                 websocket_address="ws://%s:%s" % listener_address(config_yaml, 'websocket', 8765),
                 a2a_port=listener_address(config_yaml, 'a2a', 8000)[1], only_peers=self._only_peers(),
-                web_app_port=self.web_app_port, web_app_chat=self.web_app_chat),
+                web_app_port=None if self.on_telegram else self.web_app_port,
+                web_app_chat=self.web_app_chat),
                 trace_source(self.model, "readme.txt.j2#readme"))
             logger.info("Agent readme file generated at %s", readme_path)
 

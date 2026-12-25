@@ -73,6 +73,8 @@ Every edit is kept or flagged, never overwritten:
      - It is removed (``deleted``).
    * - It is the ``README.md`` of a backend, and you deleted its last line or wrote below it
      - It is yours from then on: it stays, and is not generated any more (``kept_as_yours``, once).
+   * - It is the ``start.py`` of a web app, without the last line BESSER writes: you wrote it, or deleted that line
+     - It is yours: it stays as you left it, and none is generated (``kept_as_yours``, each time).
    * - You deleted it, and the model changed it
      - It stays deleted (``not_restored``).
    * - It holds text that is not UTF-8, or binary data, and clashes with the model
@@ -112,6 +114,15 @@ your edits from then on, so a long list usually means it was the wrong model.
     JavaGenerator(new_library_model, output_dir="app").regenerate()
 
 On the command line this is ``besser regenerate java library.py -o app --adopt``.
+
+The ``start.py`` of a web app says itself whose it is, so adopting does not make it one of your edits:
+
+- One of your own is kept, now and by every later run, and reported each time (``kept_as_yours``). To get BESSER's,
+  delete or rename yours and regenerate.
+- One that BESSER wrote and nobody edited is updated by the next run, whichever version wrote it.
+- One that BESSER wrote and you edited is merged like any other file. Delete its last line to keep it as it is.
+
+The same holds, without adopting, for a folder recorded before web apps had a ``start.py`` (BESSER 9.1).
 
 Limits
 ------
@@ -174,4 +185,5 @@ byte-identical on every run for one model. Add it to
 ``tests/generators/regenerable_builders.py``; ``tests/generators/test_regenerable_generators.py``
 then checks this across hash seeds. If one value has to differ per run, override
 ``_keep_generated_values`` to carry it over, as ``DjangoGenerator`` does for ``SECRET_KEY``. If that
-value is a secret, also override ``_without_secrets`` to keep it out of the record.
+value is a secret, also override ``_without_secrets`` to keep it out of the record. For a file that people also write
+themselves, override ``_users_files`` and ``_generated_before``, as ``WebAppGenerator`` does for ``start.py``.

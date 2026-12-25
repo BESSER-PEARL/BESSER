@@ -583,7 +583,7 @@ class GitHubService:
         directory = Path(directory_path).resolve()
         files: Dict[str, tuple[bytes, bool]] = {}
         skipped_unsafe = 0
-        for candidate in directory.rglob("*"):
+        for candidate in sorted(directory.rglob("*")):
             if candidate.is_symlink():
                 skipped_unsafe += 1
                 continue

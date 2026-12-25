@@ -22,38 +22,12 @@ Quick Links
 - :doc:`diagram_dsl_workflow` — End-to-end workflow for new diagram types (frontend + backend)
 - :doc:`../ai_assistant_guide` — Guidelines for AI-assisted contributions
 
-Code Style
-----------
+In short
+--------
 
-- **Python**: PEP 8, 4-space indentation, 120-character line limit
-- **Linting**: The CI pipeline uses `Ruff <https://docs.astral.sh/ruff/>`_ with
-  rules E, W, F enabled. Run locally before pushing:
-
-  .. code-block:: bash
-
-     pip install ruff
-     ruff check besser/
-
-- **Naming**: ``snake_case`` for functions and variables, ``PascalCase`` for classes,
-  ``UPPER_CASE`` for constants
-- **Commits**: Use `Conventional Commits <https://www.conventionalcommits.org/>`_
-  (``feat:``, ``fix:``, ``refactor:``, ``docs:``, ``test:``)
-
-Branching and PR Workflow
--------------------------
-
-1. Create a feature branch from ``development`` (e.g., ``feature/add-rdf-generator``).
-2. Make focused, incremental commits.
-3. Run tests: ``python -m pytest tests/``
-4. Run linting: ``ruff check besser/``
-5. Build docs (if changed): ``cd docs && make html``
-6. Push and open a pull request against ``development`` (not ``master`` —
-   see :doc:`../contributor_guide`).
-7. Fill in the PR description with: what changed, why, how to test, any follow-up work.
-8. Respond to review feedback — reviews are collaborative.
-
-CI will automatically run tests on Python 3.11 and 3.12, Ruff linting, and a
-docs build that fails on any Sphinx warning.
+Branch from ``development``, run the tests and the linters of :doc:`../contributor_guide`, use
+`Conventional Commits <https://www.conventionalcommits.org/>`_, and open the pull request against ``development``, not
+``master``. The guide has the commands and the rules for each step.
 
 .. toctree::
    :maxdepth: 1

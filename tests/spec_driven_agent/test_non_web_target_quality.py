@@ -11,6 +11,7 @@ that measures a web app's entities does not read a native one.
 import json
 import os
 import shutil
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -179,6 +180,25 @@ def test_a_path_outside_the_workspace_is_never_formatted(tmp_path):
         assert outside.read_text(encoding="utf-8") == _DENSE
     finally:
         os.remove(outside)
+
+
+def test_a_formatter_that_empties_its_file_costs_no_code(tmp_path, monkeypatch):
+    """What ruff does on a full disk: it truncates the file, then cannot write it."""
+    from besser.spec_driven_agent.validation import toolchain
+
+    app = _write(tmp_path, "app.py", _DENSE)
+    app.chmod(0o755)
+    monkeypatch.setattr(shutil, "which", lambda name: "ruff")
+
+    def full_disk(argv, *, cwd, **_kwargs):
+        open(os.path.join(cwd, "app.py"), "w").close()
+        return subprocess.CompletedProcess(argv, 2, "", "error: Failed to write app.py: No space left on device")
+
+    monkeypatch.setattr(toolchain, "run_bounded", full_disk)
+    notes = toolchain.format_python_files(str(tmp_path), ["app.py"])
+    assert app.read_text(encoding="utf-8") == _DENSE
+    assert len(notes) == 1 and "No space left" in notes[0]
+    assert app.stat().st_mode & 0o777 == 0o755
 
 
 # -- 4. The non-web rule -------------------------------------------------------

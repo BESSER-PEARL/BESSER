@@ -275,7 +275,8 @@ def test_inheritance_source_is_the_subclass_and_a_two_way_pair_is_dropped(monkey
 
 
 def test_one_rejected_relationship_does_not_cost_the_others(monkeypatch, tmp_path):
-    """Admin would inherit a second ``items`` end; the metamodel rejected the reply and every link was dropped."""
+    """The metamodel rejected the inheritance, and every link was dropped. The converter accepts this reply now (it
+    renames the second ``items`` end Admin would have), so the rejection is a stand-in for one it cannot mend."""
     spec = {
         "classes": [{"className": "User", "attributes": [{"name": "name", "type": "str"}]},
                     {"className": "Admin", "attributes": [{"name": "level", "type": "int"}]},
@@ -288,6 +289,14 @@ def test_one_rejected_relationship_does_not_cost_the_others(monkeypatch, tmp_pat
     }
     monkeypatch.setattr(ai_reverse, "_ask_model", lambda prompt, *_: json.dumps(spec))
     analysis = CodeAnalysis()
+
+    model = propose_model_with_ai(_shop_repo(tmp_path), analysis)
+
+    assert (len(model.associations), len(model.generalizations), analysis.skipped_relationships) == (3, 1, [])
+
+    convert = ai_reverse._convert
+    monkeypatch.setattr(ai_reverse, "_convert", lambda spec: None if any(
+        relationship["type"] == "Inheritance" for relationship in spec["relationships"]) else convert(spec))
 
     model = propose_model_with_ai(_shop_repo(tmp_path), analysis)
 

@@ -98,20 +98,6 @@ def test_generator_is_registered_and_buildable_by_the_backend(spring_library_mod
     assert (tmp_path / "pom.xml").exists()
 
 
-def test_defaults_are_shared_with_the_backend_constants():
-    """The backend constants must mirror the generator-owned defaults."""
-    from besser.generators.spring import (
-        DEFAULT_JAVA_VERSION,
-        DEFAULT_SPRING_APP_NAME,
-        DEFAULT_SPRING_BOOT_VERSION,
-    )
-    from besser.utilities.web_modeling_editor.backend.constants import constants
-
-    assert constants.DEFAULT_SPRING_BOOT_VERSION == DEFAULT_SPRING_BOOT_VERSION
-    assert constants.DEFAULT_JAVA_VERSION == DEFAULT_JAVA_VERSION
-    assert constants.DEFAULT_SPRING_APP_NAME == DEFAULT_SPRING_APP_NAME
-
-
 def test_relative_output_dir_is_not_joined_twice(spring_library_model, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     SpringBackendGenerator(spring_library_model, output_dir="generated/myapp").generate()

@@ -57,14 +57,14 @@ def test_every_version_of_a_personalised_web_app_has_the_tests(client):
 
 
 @pytest.mark.parametrize("generator, folder", [("backend", ""), ("web_app", "backend/")])
-@pytest.mark.parametrize("config", [{}, {"tests": False}])
+@pytest.mark.parametrize("config", [{}, {"tests": False}, {"tests": None}])
 def test_no_tests_unless_asked(client, generator, folder, config):
     names, _ = _names(client.post(PLAIN_PROJECT, json=_project(generator, config)))
     assert _tests_in(names, folder) == set()
 
 
 @pytest.mark.parametrize("generator", ["backend", "web_app"])
-@pytest.mark.parametrize("value", ["false", 1, None])
+@pytest.mark.parametrize("value", ["false", 1])
 def test_a_value_that_is_no_boolean_is_refused(client, generator, value):
     response = client.post(PLAIN_PROJECT, json=_project(generator, {"tests": value}))
     assert response.status_code == 400

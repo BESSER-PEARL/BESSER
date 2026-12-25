@@ -69,9 +69,10 @@ that gained an attribute:
   run is replaced with the new text, with no model call;
 - any other file was edited: it is kept as it is, and the agent's note lists
   the generator's changed lines to apply by hand;
-- the page of a screen the GUI model no longer has is deleted when nobody
-  edited it and no frontend file imports it any more; otherwise it is kept and
-  the note names it;
+- a file the generator no longer writes (the page of a removed screen, a
+  component no screen uses any more) is deleted when nobody edited it and no
+  frontend file that remains imports it, a stylesheet included; otherwise it
+  is kept and the note names it. A file kept this way keeps what it imports;
 - a page deleted on purpose stays deleted.
 
 The same models give the same generated text, so nothing is touched, and an

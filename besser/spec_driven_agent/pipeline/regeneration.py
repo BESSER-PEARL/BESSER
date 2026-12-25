@@ -319,8 +319,9 @@ def regenerate(
 
 
 _WEB_APP_FRONTEND = "web_app/frontend/"
-# The file name a TypeScript import or dynamic import names: ``Room`` of ``from "./pages/Room"``.
-_IMPORTED_MODULE = re.compile(r"""(?:from|import\()\s*["'][^"']*?([\w-]+)["']""")
+# The module a TypeScript line imports, also for its effect (a stylesheet) or on demand:
+# ``./pages/Room`` of ``from "./pages/Room"``, ``import "./pages/Room"`` and ``import("./pages/Room")``.
+_IMPORTED_MODULE = re.compile(r"""\b(?:from|import)\s*\(?\s*["']([^"']+)["']""")
 _PAGES = _WEB_APP_FRONTEND + "src/pages/"
 # Runtime components a new page may import, written only when the app has none of that name.
 _COMPONENTS = _WEB_APP_FRONTEND + "src/components/"
@@ -893,13 +894,22 @@ class _ScreenFollower(_Regenerator):
 
     def _names_in_use(self) -> set[str]:
         """The modules the frontend's remaining files import by path: a page's name is also its
-        class's, which the backend and the typed client go on using."""
-        names: set[str] = set()
+        class's, which the backend and the typed client go on using. A file kept for such an
+        import remains as well, so the scan is repeated until it keeps no further file."""
+        imported: dict[str, set[str]] = {}
         for rel in iter_attributable_files(self.workspace, WORKSPACE_SKIP_DIRS):
-            if rel.startswith(_WEB_APP_FRONTEND) and rel not in self.gone_untouched:
-                for line in read_text_lines(self.workspace, rel) or []:
-                    names.update(_IMPORTED_MODULE.findall(line))
-        return names
+            if rel.startswith(_WEB_APP_FRONTEND):
+                # ``./Table.css`` and ``./Table.tsx`` name the file Table.*, ``./api.generated`` api.generated.*
+                modules = {posixpath.basename(module) for line in read_text_lines(self.workspace, rel) or []
+                           for module in _IMPORTED_MODULE.findall(line)}
+                imported[rel] = modules | {posixpath.splitext(module)[0] for module in modules}
+        going = set(self.gone_untouched)
+        while True:
+            names = {name for rel, modules in imported.items() if rel not in going for name in modules}
+            kept = {rel for rel in going if os.path.splitext(posixpath.basename(rel))[0] in names}
+            if not kept:
+                return names
+            going -= kept
 
 
 def _moves(base: dict[str, bytes], new_files: dict[str, bytes], present: set[str],

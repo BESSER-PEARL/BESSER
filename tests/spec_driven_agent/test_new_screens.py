@@ -7,6 +7,7 @@ its navigation link. App.tsx there was already edited by the agent (a hand-writt
 navigation and a librarian session wrapper), next to generated route lines.
 """
 import json
+import re
 
 import pytest
 
@@ -355,3 +356,47 @@ def test_a_new_web_app_records_its_screens_for_the_next_run(tmp_path):
     files, error = generate_web_app_frontend(domain, gui, orchestrator.executor.app_name)
     assert files is not None, error
     assert orchestrator._screen_output["files"] == screen_output(files) and GUEST in files
+
+
+# A file the run keeps goes on importing, so what it imports must stay.
+TABLE = "web_app/frontend/src/components/table/TableComponent.tsx"
+TABLE_STYLE = "web_app/frontend/src/components/table/TableComponent.css"
+_RELATIVE_IMPORT = re.compile(r"""\b(?:from|import)\s*\(?\s*["'](\.[^"']+)["']""")
+
+
+def _missing_imports(workspace) -> list[tuple[str, str]]:
+    """Each relative import in the frontend's sources that names no file, as (file, module)."""
+    src = workspace / "web_app/frontend/src"
+    missing = []
+    for path in sorted([*src.rglob("*.ts"), *src.rglob("*.tsx")]):
+        for module in _RELATIVE_IMPORT.findall(path.read_text(encoding="utf-8")):
+            target = path.parent / module
+            files = [target, target / "index.ts", target / "index.tsx",
+                     *(target.with_name(target.name + ext) for ext in (".ts", ".tsx", ".d.ts", ".js", ".css"))]
+            if not any(file.is_file() for file in files):
+                missing.append((path.relative_to(src).as_posix(), module))
+    return missing
+
+
+@pytest.mark.parametrize("edited", [GUEST, TABLE])
+def test_what_a_kept_file_imports_is_not_deleted(delivered_app, edited):
+    """The Guest screen loses its table. Its page, or the table component, was edited and is kept:
+    the components it imports stay, and so does the stylesheet a kept component imports."""
+    app, recorded = delivered_app
+    assert _missing_imports(app) == []  # the check finds every import of the generated app
+    path = app / edited
+    path.write_text(path.read_text(encoding="utf-8") + "// restyled by hand\n", encoding="utf-8")
+    class_json = class_diagram(BASE, ())
+    domain = process_class_diagram({"title": "Domain", "model": class_json})
+    gui = process_gui_diagram(gui_json({"Guest": [{"type": "text", "content": "hello"}]}), class_json, domain)
+    generated, error = generate_web_app_frontend(domain, gui, "Front Desk")
+    assert generated is not None, error
+    assert TABLE not in generated and TABLE_STYLE not in generated  # the generator dropped the table
+
+    followed, reason = follow_screens(str(app), generated, recorded, _delivered(app))
+
+    assert followed is not None, reason
+    assert _missing_imports(app) == []
+    assert (app / TABLE).is_file() and TABLE_STYLE in followed.kept_in_use
+    assert {"path": TABLE_STYLE, "reason": "still_in_use"} in followed.left_to_agent()
+

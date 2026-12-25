@@ -1264,9 +1264,10 @@ class ToolExecutor:
         self._known_paths: set[str] = set()
         # The stricter bar write_file needs to rewrite an existing file: every
         # line displayed (possibly over several windows), inlined or written in
-        # full. A partial read or a one-line modify is not enough.
-        self._fully_seen: set[str] = set()
-        # Files seen whole whose last whole copy eviction removed from the conversation.
+        # full. A partial read or a one-line modify is not enough. With the digest
+        # of what was seen: a command may have changed the file since.
+        self._fully_seen: dict[str, str] = {}
+        # Files seen whole whose last whole copy is no longer in the conversation.
         self._evicted_views: set[str] = set()
         self._read_coverage: dict[str, tuple[str, set[int]]] = {}
         # Finding replacement text in a file is not proof that an edit happened.
@@ -1375,8 +1376,13 @@ class ToolExecutor:
         for path in map(self._rel_key, paths):
             if path in self._fully_seen:
                 self._evicted_views.add(path)
-            self._fully_seen.discard(path)
+            self._fully_seen.pop(path, None)
             self._read_coverage.pop(path, None)
+
+    def keep_full_views(self, shown=()) -> None:
+        """The conversation was replaced and shows only the files ``shown`` whole."""
+        kept = set(map(self._rel_key, shown))
+        self.forget_full_views([path for path in {*self._fully_seen, *self._read_coverage} if path not in kept])
 
     def close(self) -> None:
         """End the run's shell session; every process it holds is killed."""
@@ -1647,7 +1653,7 @@ class ToolExecutor:
     def evidence_snapshot(self) -> dict:
         """The paths the model has seen this run, for a checkpoint; those seen whole with their digest."""
         return {"known_paths": sorted(self._known_paths),
-                "full_views": {path: self._named_file_digest(path) for path in sorted(self._fully_seen)},
+                "full_views": dict(sorted(self._fully_seen.items())),
                 "evicted_views": sorted(self._evicted_views)}
 
     def restore_evidence(self, snapshot: dict) -> None:
@@ -1656,8 +1662,10 @@ class ToolExecutor:
         self._evicted_views.update(p for p in snapshot.get("evicted_views") or [] if isinstance(p, str))
         full_views = snapshot.get("full_views")
         for path, digest in (full_views if isinstance(full_views, dict) else {}).items():
-            seen = self._fully_seen if digest and digest == self._named_file_digest(path) else self._evicted_views
-            seen.add(path)
+            if digest and digest == self._named_file_digest(path):
+                self._fully_seen[path] = digest
+            else:
+                self._evicted_views.add(path)
 
     def open_tasks(self) -> list[dict]:
         """Checklist items still to do.
@@ -2370,12 +2378,15 @@ class ToolExecutor:
         if (tool_name not in ("write_file", "modify_file", "replace_file_lines")
                 or os.path.basename(rel_path) != "requirements.txt" or self._result_status(result) != "ok"):
             return
+        in_view = self._fully_seen.get(rel_path) == self._named_file_digest(rel_path)
         try:
             pinned = pin_requirements_file(self._safe_path(rel_path), self.workspace)
         except OSError:
             logger.warning("dependency pin failed for %s", rel_path, exc_info=True)
             return
         if pinned:
+            if in_view:
+                self._fully_seen[rel_path] = self._named_file_digest(rel_path)
             result["pinned"] = pinned
             result["pinned_note"] = (
                 "The file was pinned after your write, so it now differs from what you sent. "
@@ -3112,7 +3123,7 @@ class ToolExecutor:
             seen.update(range(start, end))
         self._read_coverage[known] = (digest, seen)
         if len(seen) >= total_lines:
-            self._fully_seen.add(known)
+            self._fully_seen[known] = digest
 
         # Include metadata so the LLM knows about pagination
         if offset > 0 or limit is not None:
@@ -3348,6 +3359,7 @@ class ToolExecutor:
                     "would_write": "PROPOSED ONLY - NOT APPLIED:\n" + _changed_region(before, after)}
         after, auto_imports = self._repair_imports(args["path"], after)
         _commit_source(path, after, self.workspace)
+        self._note_edited_view(args["path"], before)
         self._note_task_write(args["path"])
         result = {"status": "modified", "path": args["path"], "replacements": 1,
                   "matched_by": "read_bound_range", "snippet": _changed_region(before, after)}
@@ -3467,6 +3479,12 @@ class ToolExecutor:
         if os.path.isfile(path):
             with open_plain(path, "r", root=self.workspace, encoding="utf-8", errors="ignore") as f:
                 before = f.read()
+            if self._content_digest(before) != self._fully_seen[rel_path.strip()]:
+                return {"error": (
+                    f"{args['path']} changed after you last saw it, by a command or a generator: a full "
+                    "rewrite would drop that change. Read it again with read_file before rewriting it, "
+                    "or edit it with modify_file."
+                )}
             refusal = self._rewrite_refusal(rel_path, path, before, args["content"])
             if refusal:
                 return refusal
@@ -3512,9 +3530,15 @@ class ToolExecutor:
         if auto_imports:
             result["auto_imports"] = auto_imports
         self._known_paths.add(args["path"].replace("\\", "/").strip())
-        self._fully_seen.add(args["path"].replace("\\", "/").strip())
+        self._fully_seen[args["path"].replace("\\", "/").strip()] = self._named_file_digest(rel_path)
         self._append_write_feedback(result, rel_path, args["content"])
         return result
+
+    def _note_edited_view(self, rel_path: str, before: str) -> None:
+        """A file seen whole stays so through the model's own edit of ``before``: the result shows the change."""
+        path = rel_path.replace("\\", "/").strip()
+        if self._fully_seen.get(path) == self._content_digest(before):
+            self._fully_seen[path] = self._named_file_digest(path)
 
     def _rewrite_refusal(self, rel_path: str, path: str, before: str, after: str) -> dict | None:
         """The rewrite rule: ``after`` must keep the code of a file this run did not
@@ -3542,8 +3566,9 @@ class ToolExecutor:
     def mark_known(self, paths) -> None:
         """Record files whose contents the model was shown (scaffold snapshot)."""
         for p in paths:
-            self._known_paths.add(str(p).replace("\\", "/").strip())
-            self._fully_seen.add(str(p).replace("\\", "/").strip())
+            path = str(p).replace("\\", "/").strip()
+            self._known_paths.add(path)
+            self._fully_seen[path] = self._named_file_digest(path)
 
     # Three is the figure Cline (consecutiveMistakeCount) and Roo
     # (DEFAULT_CONSECUTIVE_MISTAKE_LIMIT) both settled on.
@@ -3810,6 +3835,7 @@ class ToolExecutor:
         _commit_source(path, new_content, self.workspace)
         digest = self._content_digest(new_content)
         self._edit_receipts[receipt_key] = digest
+        self._note_edited_view(rel_path, content)
         self._note_task_write(args_path)
         self._failed_modifies.pop(rel_path, None)
         self._last_missed_old_text.pop(rel_path, None)

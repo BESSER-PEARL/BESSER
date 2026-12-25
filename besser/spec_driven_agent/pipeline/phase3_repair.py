@@ -1625,6 +1625,7 @@ class Phase3RepairMixin:
 
         # A fresh conversation: nothing read in an earlier round is in it.
         self.executor.forget_shown_results()
+        self.executor.keep_full_views()
         seeded = {} if verification_only else self._seed_named_files(
             [rel for issue in sorted(blockers, key=self._repair_priority) for rel, _ in named.get(issue.message, [])])
         files_at = len(prompt_parts)

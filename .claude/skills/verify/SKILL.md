@@ -30,9 +30,16 @@ lint-imports
 
 ```bash
 python -m pytest tests/<mirror of the changed path> -q          # e.g. tests/generators/sqlalchemy
-python -m pytest tests -n auto -q --tb=short                      # whole suite, a few minutes
+python .github/scripts/test_groups.py quick                       # CI's quick group, seconds
 ```
-`tests/spec_driven_agent/` is about 70% of the suite's time; add `--dist loadfile` there (module fixtures).
+Leave the whole suite to CI: it takes about an hour on 4 cores, and CI runs it for every pull request in 15 to 20
+minutes. For a commit that CI has checked, read the result instead of running the tests again:
+```bash
+gh api "repos/BESSER-PEARL/BESSER/commits/$(git rev-parse HEAD)/check-runs?per_page=100" \
+   --jq '.check_runs[] | "\(.conclusion // .status) \(.name)"'
+```
+Without a pull request, run the folders whose tests can reach the change with `-n auto --dist loadfile` (module
+fixtures), in the background. Report the parts that nothing has run.
 
 ## 4. Exercise it on a running backend
 

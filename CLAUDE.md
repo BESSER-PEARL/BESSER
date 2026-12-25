@@ -25,7 +25,8 @@ pulls `besser` from PyPI over your checkout.
 
 ```bash
 python -m pytest tests/generators/sqlalchemy -q          # targeted: the tests mirror the source tree
-python -m pytest tests -n auto -q --tb=short             # the whole suite, a few minutes
+python .github/scripts/test_groups.py quick              # CI's quick group, seconds
+python -m pytest tests -n auto --dist loadfile -q --tb=short   # the whole suite: about an hour on 4 cores
 ruff check besser/                                        # CI lint, rules in pyproject.toml
 lint-imports                                              # CI import layers, contracts in pyproject.toml
 python docs/check_docs.py --offline                       # CI docs gate: fails on any Sphinx warning
@@ -33,6 +34,9 @@ python -m besser.utilities.web_modeling_editor.backend.backend   # backend alone
 python -m besser --help                                   # the `besser` command, from a checkout
 docker compose up --build                                 # backend :9000 + frontend :8080
 ```
+Before a push, run the tests of what you changed and the quick group, not the whole suite: CI runs that for every
+pull request on 12 runners at once, in 15 to 20 minutes. Read its result with `gh pr checks <number>`.
+
 CI (`.github/workflows/ci.yml`) splits the suite with `.github/scripts/test_groups.py` and runs it on Python 3.11
 and 3.12. Tests that need `torch`, `bubblewrap`, Node 22 or `tsc` skip when those are missing; the `agent-*` and
 `other` groups of CI have them all, so a local skip is not a pass for those paths.

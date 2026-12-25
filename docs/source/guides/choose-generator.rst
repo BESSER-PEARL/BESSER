@@ -80,32 +80,6 @@ What it costs
 **The assistant and the agent call a language model.** The hosted editor offers a free one, with a limit for each run.
 With your own key, your provider charges you, and a run stops at the budget you set: 5 USD if you change nothing.
 
-**Generating what can be generated saves calls.** We measured it with a coding agent that built and then changed the same
-application twice: once writing all the code, once using BESSER's :doc:`command line <../cli>` for the model part.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 34 22 22 22
-
-   * - Application
-     - Agent alone
-     - Agent with BESSER
-     - Less
-   * - Customer relations, 4 to 6 classes, 10 requests
-     - 0.92 USD
-     - 0.56 USD
-     - 40%
-   * - Clinic, 12 classes, 6 requests
-     - 0.79 USD
-     - 0.42 USD
-     - 46%
-   * - Clinic, 48 classes, 6 requests
-     - 1.04 USD
-     - 0.56 USD
-     - 47%
-
-The percentages are calculated before rounding the costs. Read them with their conditions. They are from November 2026,
-with one model (Claude Sonnet 5.5), one stack (FastAPI and React) and two or three runs for each cell. The BESSER team ran
-them, and the first application was also used to improve the command line. The costs of the clinic are calculated from the
-tokens used, not billed. The saving is in the model part: requests for code that no generator writes cost about the same
-both ways. The Spec-Driven Agent was not part of this measurement.
+**Generate first: it is cheaper.** The generator writes the code that follows from the model, for free. The agent starts
+from that code and writes only the rest, so you pay for fewer calls. The more of your application the model describes, the
+more you save. For code that no generator writes, there is nothing to save.

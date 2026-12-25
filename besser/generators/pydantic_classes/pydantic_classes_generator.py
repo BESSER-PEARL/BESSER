@@ -159,7 +159,7 @@ class PydanticGenerator(GeneratorInterface):
         # render model-level validators and leave a NOTE comment for the
         # constraints it cannot enforce, so it asks for both.
         constraints_map = build_constraints_map(
-            self.domain_model, include_model_level=True, include_skipped=True
+            self.domain_model, include_model_level=True, include_skipped=True, from_tree=not self.rules_checked_at_commit
         )
         if self.backend:
             skip_rules_on_server_owned_attributes(constraints_map, self.domain_model)

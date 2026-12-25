@@ -12,7 +12,8 @@ import subprocess
 import sys
 from besser.BUML.metamodel.gui import GUIModel, Module, Button, DataList, DataSourceElement
 from besser.BUML.metamodel.structural import (
-    AssociationClass, Class, DomainModel, Enumeration, PrimitiveDataType, Property, UNLIMITED_MAX_MULTIPLICITY,
+    AssociationClass, Class, Constraint, DomainModel, Enumeration, PrimitiveDataType, Property,
+    UNLIMITED_MAX_MULTIPLICITY,
 )
 from besser.generators.association_classes import (
     class_links, linked_rows, unused_name, with_association_class_links,
@@ -21,7 +22,7 @@ from besser.generators.attribute_defaults import TEMPORAL_TYPES, has_default, te
 from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
-from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
+from besser.generators.pydantic_classes.ocl_utils import build_constraints_map, rule_attributes
 from besser.generators.python_names import _rename_in_code, free_name, is_reserved_word
 from besser.generators.sql_alchemy.ocl_check_constraints import constraint_name, get_unique_invariants
 from besser.generators.structural_utils import external_id_key, is_many_valued, normalize_method_code
@@ -137,6 +138,32 @@ def _needs_own_key(cls: Class) -> bool:
 def _has_temporal_default(model: DomainModel) -> bool:
     return any(attribute.type.name in TEMPORAL_TYPES and has_default(attribute)
                for cls in model.get_classes() for attribute in cls.attributes)
+
+
+def _rules_of(model: DomainModel, enforced: set[Constraint]) -> dict[str, list[dict]]:
+    """Class name -> its OCL rules, for ``models.py.j2``: those ``clean()`` checks, then a notice for each of the
+    others, except the ``enforced`` ones."""
+    rules = build_constraints_map(model, include_model_level=True, include_skipped=True, text_enumerations=True,
+                                  from_tree=True)
+    found = {}
+    for cls in model.get_classes():
+        attributes = {attribute.name for attribute in cls.all_attributes()}
+        checked, notices = [], []
+        for rule in rules.get(cls.name, []):
+            name = rule["constraint_name"]
+            if not (rule.get("skipped") or rule.get("rejected")) and rule_attributes(rule) <= attributes:
+                checked.append(rule)
+            elif rule.get("constraint") not in enforced:
+                expression = rule["expression"] if rule.get("rejected") else rule["constraint"].expression
+                reason = rule.get("reason", "it needs more than a comparison of the fields of one record")
+                logger.warning("The OCL constraint '%s' of %s is not checked by the Django project: %s.",
+                               name, cls.name, reason)
+                text = (f"TODO: the OCL constraint '{name}' is NOT checked in this project.\nOCL: {expression}\n"
+                        f"Reason: {reason}\nFix: check it in clean() of this class.")
+                notices.append({"notice": [f"# {line}".rstrip() for line in text.splitlines()]})
+        if checked or notices:
+            found[cls.name] = checked + notices
+    return found
 
 
 class DjangoGenerator(GeneratorInterface):
@@ -423,11 +450,12 @@ class DjangoGenerator(GeneratorInterface):
 
         # Build constraints map for OCL validation (reuses the same OCL parser
         # as PydanticGenerator; see ocl_utils.py for the extraction logic).
-        constraints_map = build_constraints_map(model)
         # Every class has a table of its own (multi-table inheritance).
         unique_fields = {}
-        for _, attribute in get_unique_invariants(model, list(model.get_classes())):
+        unique_rules = get_unique_invariants(model, list(model.get_classes()))
+        for _, attribute in unique_rules:
             unique_fields.setdefault(attribute.owner.name, set()).add(attribute.name)
+        constraints_map = _rules_of(model, {rule for rule, _ in unique_rules})
 
         external_id_keys = self.get_external_id_keys(model, self.fkeys, self.one_to_one)
         generated_code = template.render(model=model,

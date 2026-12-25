@@ -306,8 +306,8 @@ def test_known_property_inside_a_primitive_iterator_still_resolves(model):
 
 
 @pytest.mark.parametrize("iterator", ["a | a.name", "a : Employee | a.name"])
-def test_is_unique_with_an_iterator_says_which_form_is_read(model, iterator):
-    """The form of the OCL standard: "mismatched input '|' expecting ')'" did not say what to write."""
-    with pytest.raises(BOCLSyntaxError, match=r"write isUnique\(email\), not isUnique\(a \| a.email\)"):
-        parse_ocl(f"context Employee inv u: Employee.allInstances()->isUnique({iterator})", model)
-    parse_ocl("context Employee inv u: Employee.allInstances()->isUnique(name)", model)
+def test_is_unique_with_an_iterator_is_the_short_form(model, iterator):
+    """The form of the OCL standard, which a unique column reads as ``isUnique(name)``."""
+    standard = parse_ocl(f"context Employee inv u: Employee.allInstances()->isUnique({iterator})", model)
+    short = parse_ocl("context Employee inv u: Employee.allInstances()->isUnique(name)", model)
+    assert standard.expression == short.expression

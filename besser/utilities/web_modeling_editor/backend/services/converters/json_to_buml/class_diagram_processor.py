@@ -23,13 +23,13 @@ from besser.BUML.metamodel.structural import (
     Metadata, Parameter, MethodImplementationType, Type, ValidationIssue,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.parsers import (
-    parse_attribute, parse_method, parse_multiplicity,
-    legacy_body_only_to_text, process_ocl_constraints,
+    parse_attribute_text, parse_method, parse_multiplicity,
+    legacy_body_only_to_text, process_ocl_constraints, resolve_type_name,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
     absolute_bounds, node_data,
 )
-from besser.utilities.web_modeling_editor.backend.constants.constants import VALID_PRIMITIVE_TYPES
+from besser.utilities.web_modeling_editor.backend.constants.constants import VISIBILITY_MAP
 from besser.BUML.notations.ocl.api import blank_comments
 from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
 from besser.utilities.utils import parse_iso_timestamp
@@ -121,17 +121,12 @@ def _resolve_type(type_name: str, type_lookup: dict[str, Union[Class, Enumeratio
     """Resolve a type name to a metamodel type object."""
     if not isinstance(type_name, str):
         raise ConversionError(f"Invalid type {type_name!r}: a type must be given as a string.")
-    resolved = type_lookup.get(type_name)
-    if resolved is not None:
-        return resolved
     try:
-        return PrimitiveDataType(type_name)
-    except ValueError:
-        raise ConversionError(
-            f"Unknown type '{type_name}'. It is not a class, enumeration, "
-            f"or valid primitive type (str, int, float, bool, date, datetime, time, any). "
-            f"Make sure the referenced type exists in the diagram."
-        )
+        name = resolve_type_name(type_name, type_lookup)
+    except ValueError as e:
+        raise ConversionError(f"Unknown type '{type_name}': {e}.") from e
+    resolved = type_lookup.get(name)
+    return resolved if resolved is not None else PrimitiveDataType(name)
 
 
 def _parse_range_bound(value: Any, class_name: str, attr_name: str, key: str) -> Optional[Union[int, float]]:
@@ -336,6 +331,7 @@ def _process_classes(
     type_lookup: dict[str, Union[Class, Enumeration]],
     layout_positions: dict[str, Any],
     method_diagram_refs: dict[tuple[str, str], dict[str, str]],
+    all_warnings: list[str],
 ) -> tuple[dict[str, Class], dict[str, Method]]:
     """Create classes with their attributes and methods.
 
@@ -412,27 +408,40 @@ def _process_classes(
 
         attribute_names: set[str] = set()
         for attr in _rows(data, "attributes", class_name):
-            # v4 attribute rows always carry visibility + attributeType
-            # explicitly (see uml-v4-shape.md). Legacy "+ name: type"
-            # inline parsing is no longer needed at this layer; the
-            # editor migrator normalises it.
-            visibility = attr.get("visibility", "public")
+            row_ids = (attr.get("id"), node.get("id"))
             name = _text_field(attr, "name", class_name).strip()
             attr_type = attr.get("attributeType")
-            if attr_type is None:
-                # Legacy fallback: parse from name string. Mirrors what the
-                # editor migrator does for very old fixtures, but emit a
-                # warning-free path for callers that already produce v4
-                # rows without ``attributeType``.
-                visibility, name, attr_type = parse_attribute(
-                    _text_field(attr, "name", class_name), domain_model, type_lookup=type_lookup,
-                )
+            visibility = attr.get("visibility", "public")
             is_optional = attr.get("isOptional", False)
             is_id = attr.get("isId", False)
             is_external_id = attr.get("isExternalId", False)
             is_derived = attr.get("isDerived", False)
             is_read_only = bool(attr.get("isReadOnly", False))
             default_value = attr.get("defaultValue")
+            # v4 rows carry the visibility and the type in fields of their own (see uml-v4-shape.md). A
+            # name in UML notation ("+ price: float = 3", an old save or a hand-written file) is read as
+            # such: a name can hold none of its symbols, and what it says wins over the row's fields.
+            if attr_type is None or ":" in name or name[:1] in (*VISIBILITY_MAP, "/"):
+                with errors_about(*row_ids):
+                    written = parse_attribute_text(name, type_lookup) if name else None
+                if written is None:
+                    logger.warning("Skipping an attribute without a name in class '%s'.", class_name)
+                    continue
+                if written.left_out:
+                    reason = (f"The attribute '{written.left_out} {written.name}' of '{class_name}' is read as "
+                              f"'{written.name}': a name has no spaces, write '{written.left_out}_{written.name}'")
+                    logger.warning(reason)
+                    all_warnings.append(ValidationIssue(reason, *row_ids))
+                if attr_type is None or ":" in name:
+                    attr_type = written.type
+                if name[:1] in VISIBILITY_MAP or "visibility" not in attr:
+                    visibility = written.visibility
+                name = written.name
+                is_optional = is_optional or written.is_optional
+                is_id = is_id or written.is_id
+                is_derived = is_derived or written.is_derived
+                is_read_only = is_read_only or written.is_read_only
+                default_value = written.default if default_value is None else default_value
 
             if not name:
                 continue
@@ -443,8 +452,10 @@ def _process_classes(
                 )
             attribute_names.add(name)
 
-            with errors_about(attr.get("id"), node.get("id")):
+            with errors_about(*row_ids):
                 type_obj = _resolve_type(attr_type, type_lookup)
+                if default_value == "" and type_obj.name != "str":
+                    default_value = None  # a default field the user emptied
                 property_ = Property(
                     name=name, type=type_obj, visibility=visibility,
                     is_optional=is_optional, is_id=is_id,
@@ -458,9 +469,11 @@ def _process_classes(
                 cls.add_attribute(property_)
 
         for method in _rows(data, "methods", class_name):
-            visibility, name, parameters, return_type = parse_method(
-                _text_field(method, "name", class_name), domain_model, type_lookup=type_lookup,
-            )
+            row_ids = (method.get("id"), node.get("id"))
+            with errors_about(*row_ids):
+                visibility, name, parameters, return_type = parse_method(
+                    _text_field(method, "name", class_name), domain_model, type_lookup=type_lookup,
+                )
 
             # v4 method rows carry structured fields written by the React
             # Flow inspector (``ClassNodeElement`` in
@@ -481,10 +494,7 @@ def _process_classes(
                         continue
                     param_name = (param_row.get("name") or "").strip()
                     raw_type = param_row.get("parameterType") or param_row.get("type") or "any"
-                    if isinstance(raw_type, str):
-                        raw_type = raw_type.strip()
-                        raw_type = VALID_PRIMITIVE_TYPES.get(raw_type.lower(), raw_type)
-                    param_dict: dict = {"name": param_name, "type": raw_type or "any"}
+                    param_dict: dict = {"name": param_name, "type": raw_type}
                     if param_row.get("defaultValue") is not None:
                         param_dict["default"] = param_row["defaultValue"]
                     parameters.append(param_dict)
@@ -505,16 +515,15 @@ def _process_classes(
                 # default — treat it like the absent legacy ``: type``
                 # suffix so generators don't grow spurious annotations.
                 if normalized_return.lower() != "any":
-                    declared = VALID_PRIMITIVE_TYPES.get(normalized_return.lower(), normalized_return)
                     # A deleted class or an old signature fragment ("int): any")
                     # must not fail the whole diagram, as on development.
                     try:
-                        _resolve_type(declared, type_lookup)
-                        return_type = declared
-                    except ConversionError:
-                        logger.warning(
-                            "Ignoring unresolvable return type %r on method %r", normalized_return, name,
-                        )
+                        _resolve_type(normalized_return, type_lookup)
+                        return_type = normalized_return
+                    except ConversionError as error:
+                        reason = f"The return type of method '{class_name}.{name}' is left out: {error}"
+                        logger.warning(reason)
+                        all_warnings.append(ValidationIssue(reason, method.get("id"), node.get("id")))
 
             method_code = method.get("code", "")
             method_name_is_malformed = (
@@ -562,21 +571,23 @@ def _process_classes(
                         name, class_name,
                     )
                     continue
-                param_type_obj = _resolve_type(param_type_name, type_lookup)
-                param_obj = Parameter(name=param_name, type=param_type_obj)
+                with errors_about(*row_ids):
+                    param_type_obj = _resolve_type(param_type_name, type_lookup)
+                    param_obj = Parameter(name=param_name, type=param_type_obj)
                 if 'default' in param:
                     param_obj.default_value = param['default']
                 method_params.append(param_obj)
 
-            method_obj = Method(
-                name=name,
-                visibility=visibility,
-                parameters=method_params,
-                code=method_code,
-                implementation_type=implementation_type,
-                timestamp=parse_iso_timestamp(method.get("timestamp")),
-                id=method.get("id"),
-            )
+            with errors_about(*row_ids):
+                method_obj = Method(
+                    name=name,
+                    visibility=visibility,
+                    parameters=method_params,
+                    code=method_code,
+                    implementation_type=implementation_type,
+                    timestamp=parse_iso_timestamp(method.get("timestamp")),
+                    id=method.get("id"),
+                )
 
             # Diagram references are resolved later by project-level
             # processing (see ``method_nn_linker`` for neural networks).
@@ -588,7 +599,8 @@ def _process_classes(
                 }
 
             if return_type:
-                method_obj.type = _resolve_type(return_type, type_lookup)
+                with errors_about(*row_ids):
+                    method_obj.type = _resolve_type(return_type, type_lookup)
 
             cls.add_method(method_obj)
 
@@ -763,8 +775,9 @@ def _process_relationships(
                 ))
                 target_navigable = True
 
-            source_multiplicity = parse_multiplicity(edge_data.get("sourceMultiplicity", "1"))
-            target_multiplicity = parse_multiplicity(edge_data.get("targetMultiplicity", "1"))
+            with errors_about(rel_id):
+                source_multiplicity = parse_multiplicity(edge_data.get("sourceMultiplicity", "1"))
+                target_multiplicity = parse_multiplicity(edge_data.get("targetMultiplicity", "1"))
 
             # Association-end names must be unique per *owning* class, else the
             # metamodel raises a hard ValueError. The owner of an end is the class
@@ -967,12 +980,7 @@ def _ocl_box_to_full_text(
 
     legacy_kind = ocl_row.get("kind")
     if not legacy_kind:
-        reject(
-            "unsupported_shape",
-            f"Warning: OCL constraint {ocl_row.get('id')!r} has no recognisable header "
-            f"and no legacy 'kind' field; skipping."
-        )
-        return None
+        return raw  # the parser says which header is missing
     if legacy_kind not in ("invariant", "precondition", "postcondition"):
         reject(
             "unsupported_shape",
@@ -1269,7 +1277,7 @@ def process_class_diagram(json_data: dict[str, Any]) -> DomainModel:
     type_lookup = _build_type_lookup(domain_model)
 
     class_id_to_class, method_id_to_method = _process_classes(
-        nodes, domain_model, type_lookup, layout_positions, method_diagram_refs,
+        nodes, domain_model, type_lookup, layout_positions, method_diagram_refs, all_warnings,
     )
 
     type_lookup = _build_type_lookup(domain_model)

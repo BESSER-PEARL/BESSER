@@ -33,6 +33,9 @@ from besser.BUML.metamodel.gui.events_actions import (
     Update,
 )
 
+from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
+    GUI_SHAPES, reject_wrong_shapes,
+)
 from .chart_parsers import (
     apply_chart_colors,
     parse_agent_component,
@@ -248,6 +251,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
         )
 
     gui_diagram = gui_model_json = without_nulls(gui_diagram or {})
+    reject_wrong_shapes(gui_model_json, GUI_SHAPES)
 
     # Build style map from GrapesJS styles
     style_map = build_style_map(gui_model_json.get("styles", []))

@@ -512,7 +512,7 @@ def test_body_only_legacy_orphan_method_skipped_with_warning():
     assert issue["name"] == "amt_pos"
 
 
-@pytest.mark.parametrize("kind,code", [("invariant", "detached"), (None, "unsupported_shape")])
+@pytest.mark.parametrize("kind,code", [("invariant", "detached"), (None, "parse_error")])
 def test_unusable_body_only_rule_is_preserved_not_executed(account_diagram_json, kind, code):
     """A body-only rule with no owner (a free-standing ``ClassOCLConstraint``
     node with no ``ClassOCLLink``) or no kind is kept as a conversion issue."""

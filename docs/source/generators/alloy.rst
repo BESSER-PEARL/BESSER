@@ -154,7 +154,6 @@ The following features are not supported yet:
 - Attributes with several values (a multiplicity upper bound above 1).
 - Attributes of type ``float``, ``datetime``, ``time``, ``timedelta`` or ``any``, and reals in OCL.
 - OCL operations on strings and dates other than ``=`` and ``<>``.
-- Enumeration literals in OCL (``Enum::Literal``).
 - OCL type operations (``oclIsKindOf``, ``oclIsTypeOf``, ``oclAsType``) on collections.
 - OCL iterators without iterator variables (except ``closure``), and ``select``, ``reject`` or ``collect`` with
   several.

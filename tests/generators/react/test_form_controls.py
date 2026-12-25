@@ -6,6 +6,8 @@ no list of an enumeration's values.
 """
 import os
 
+import pytest
+
 from besser.generators.react import ReactGenerator
 from besser.utilities.web_modeling_editor.backend.services.converters import (
     process_class_diagram,
@@ -63,3 +65,22 @@ def test_an_input_that_names_its_control_keeps_it(tmp_path):
     assert 'type="text"' in jsx_tag(page, "input", 'id="in-seats"')
     assert 'type="range"' in jsx_tag(page, "input", 'id="in-price"')
     assert 'type="text"' in jsx_tag(page, "input", 'id="in-day"')
+
+
+@pytest.mark.parametrize("required", [{"required": ""}, {"required": True}, {"required": "true"},
+                                      {"data-required": "true"}])
+def test_a_yes_or_no_field_that_became_a_tick_box_can_be_saved_as_no(tmp_path, required):
+    """``<input name="open" required>`` of a yes/no attribute became a required tick box: a browser refuses
+    the form until it is ticked, so no record could be saved as "no"."""
+    page = _page(tmp_path, [_input("title"), _input("open", **required), _input("seats", **required)])
+
+    box = jsx_tag(page, "input", 'id="in-open"')
+    assert 'type="checkbox"' in box and "required" not in box
+    assert "required" in jsx_tag(page, "input", 'id="in-seats"')  # a number is still demanded
+
+
+def test_a_tick_box_that_was_asked_for_keeps_required(tmp_path):
+    """``<input type="checkbox" required>`` is a box that must be ticked, such as a consent."""
+    page = _page(tmp_path, [_input("title"), _input("open", type="checkbox", required="")])
+
+    assert "required" in jsx_tag(page, "input", 'id="in-open"')

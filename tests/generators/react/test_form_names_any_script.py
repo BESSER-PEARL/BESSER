@@ -44,3 +44,21 @@ def test_each_input_edits_the_attribute_it_names(build_app, names):
 
 def test_a_name_spelled_apart_still_finds_its_attribute(build_app):
     assert _bound(build_app, ("orderDate", "unit_price"), ("order-date", "UnitPrice")) == ["orderDate", "unit_price"]
+
+
+@pytest.mark.parametrize("field_setting", [
+    {"data-field-name": "title"},
+    {"data-field-name": "Title"},           # spelled with another case
+    {"data-field-id": "attr-Thing-title"},  # what a rename leaves behind: the attribute is found by its id
+])
+def test_the_field_setting_goes_before_the_html_name(build_app, field_setting):
+    """An input set to ``title`` whose html name is still that of another attribute, one that comes first
+    in the class: the record got the typed title in its ``name`` column."""
+    form = _form(("name", "isbn"))
+    form["components"][0]["attributes"].update(field_setting)
+
+    app = build_app({"Thing": [("name", "str"), ("title", "str"), ("isbn", "str")]}, {"Things": [form]})
+
+    block = jsx_tag(app.page("Things"), "FormBlock")
+    fields = json.JSONDecoder().raw_decode(block[block.index("fields={") + len("fields={"):])[0]
+    assert [field["field"] for field in fields][:2] == ["title", "isbn"]  # the two inputs, as they stand

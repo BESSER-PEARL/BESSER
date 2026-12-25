@@ -71,12 +71,15 @@ those is ''. Words of the domain are not stacks, even when they spell one: "an e
 checkout", "a Java coffee shop", "rust-proof paint", "Go-karts", "the key of F#"."""
 
 
-# Asked only on a create run, which picks a generator: a requested pattern leaves that choice to the answer.
+# The patterns that leave the generator choice to the answer; any other value names none.
+ARCHITECTURE_PATTERNS = ("mvc", "mvvm", "layered", "hexagonal", "microservices")
+
+# Asked only on a create run, which picks a generator.
 CREATE_TOOL_PROPERTIES = {
     "architecture": {
         "type": "string",
-        "description": ("The architecture pattern the user asks for by name, e.g. 'hexagonal', 'MVC', "
-                        "'microservices'; '' when they name none. REST and client-server are no pattern."),
+        "enum": ["none", *ARCHITECTURE_PATTERNS],
+        "description": "The architecture pattern the user asks for by name (or the closest one), else none.",
     },
 }
 
@@ -195,6 +198,8 @@ class Routing:
     def from_payload(cls, payload) -> Routing:
         payload = payload if isinstance(payload, dict) else {}
 
+        pattern = answer_text(payload.get("architecture")).lower()
+
         def _flag(key: str) -> bool:
             # Some providers send a forced tool's boolean as a string.
             return str(payload.get(key)).lower() == "true"
@@ -203,7 +208,7 @@ class Routing:
             target=Target.from_payload(payload),
             generator=str(payload.get("generator") or "").strip("\"'` \t\r\n")[:120],
             unsupported_stack=answer_text(payload.get("unsupported_stack")),
-            architecture=answer_text(payload.get("architecture")),
+            architecture=pattern if pattern in ARCHITECTURE_PATTERNS else "",
             changes_target=_flag("changes_target"),
             is_failure_report=_flag("is_failure_report"),
             reported_entity=answer_text(payload.get("reported_entity")),

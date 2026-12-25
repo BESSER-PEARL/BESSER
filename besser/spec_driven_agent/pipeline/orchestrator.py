@@ -1913,13 +1913,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # A client without forced tools, or a gateway that ignored them: the same
         # answer as a JSON object in plain text.
         schema = choose_tool["input_schema"]
+        choices = "; ".join(f"{name} is one of {', '.join(field['enum'])}"
+                            for name, field in schema["properties"].items() if "enum" in field)
         try:
             response = self.client.chat(
                 system="You select the best code generator. Reply with a JSON object holding your selection.",
                 messages=[{"role": "user", "content": (
                     f"{prompt}\n\nReply with ONLY a JSON object with the keys "
-                    f"{', '.join(schema['required'])}; generator is one of "
-                    f"{', '.join(schema['properties']['generator']['enum'])}.")}],
+                    f"{', '.join(schema['required'])}; {choices}.")}],
                 tools=[],
             )
         except Exception as exc:

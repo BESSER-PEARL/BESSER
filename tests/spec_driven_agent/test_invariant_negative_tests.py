@@ -26,11 +26,12 @@ import pytest
 
 from besser.BUML.metamodel.structural import (
     BinaryAssociation, Class, Constraint, DateType, DomainModel, Generalization, IntegerType, Multiplicity, Property,
-    StringType,
+    StringType, TimeDeltaType,
 )
 from besser.spec_driven_agent.pipeline.phase3_repair import Phase3RepairMixin
 from besser.spec_driven_agent.validation import constructibility
 from besser.spec_driven_agent.validation.constructibility import _issues_from_report, collect_constructibility_report
+from besser.spec_driven_agent.validation.invariant_rules import valid_values
 from besser.spec_driven_agent.validation.issues import (
     _classify_issue, finding_families, is_completion_issue, is_not_confirmed,
 )
@@ -302,3 +303,57 @@ def test_a_rule_of_an_abstract_parent_is_tested_on_its_subclass(tmp_path):
     report = _probe(tmp_path / "removed", _member_model(), _without_validator("age"))
     [finding] = _rule_findings(report)
     assert finding.startswith("rule: backend: POST /patron/ - Person invariant adult ")
+
+
+def _club_model() -> DomainModel:
+    """Rules that refuse the probe's usual samples: a 1, a low that is not under its high, and a serial
+    number that is the class's id. Every Visit needs a Member, so it is reached only through one."""
+    party = Class(name="Party", is_abstract=True, attributes={Property(name="score", type=IntegerType)})
+    firm = Class(name="Firm", attributes={Property(name="name", type=StringType)})
+    member = Class(name="Member", attributes={Property(name="age", type=IntegerType)})
+    visit = Class(name="Visit", attributes={Property(name="length", type=TimeDeltaType)})
+    gauge = Class(name="Gauge", attributes={
+        Property(name="serial", type=IntegerType, is_id=True), Property(name="low", type=IntegerType),
+        Property(name="high", type=IntegerType)})
+    visits = BinaryAssociation(name="Visits", ends={
+        Property(name="member", type=member, multiplicity=Multiplicity(1, 1)),
+        Property(name="visits", type=visit, multiplicity=Multiplicity(0, "*"))})
+    model = DomainModel(name="Club", types={party, firm, member, visit, gauge}, associations={visits},
+                        generalizations={Generalization(general=party, specific=firm)})
+    model.constraints = {
+        _invariant(party, "goodScore", "self.score > 5"), _invariant(member, "adult", "self.age >= 18"),
+        _invariant(gauge, "longSerial", "self.serial >= 1000"), _invariant(gauge, "spread", "self.low + 3 < self.high"),
+    }
+    return model
+
+
+def test_a_class_whose_rule_excludes_the_usual_sample_is_created_and_its_rule_tested(tmp_path):
+    report = _probe(tmp_path, _club_model())
+    backend = report["backends"][0]
+    assert {name: entry["verdict"] for name, entry in backend["entities"].items()} == {
+        name: "created" for name in ("Firm", "Member", "Visit", "Gauge")}
+    assert {rule["constraint"]: rule["verdict"] for rule in backend["rules"]} == {
+        name: "refused" for name in ("goodScore", "adult", "longSerial", "spread")}, backend["rules"]
+    assert report["issues"] == []
+
+
+def test_a_broken_create_of_a_class_with_a_rule_is_found(tmp_path):
+    def seed(backend: Path) -> None:
+        router = backend / "routers" / "member.py"
+        text = router.read_text(encoding="utf-8")
+        head = "async def create_member(member_data: MemberCreate, database: Session = Depends(get_db)) -> Member:\n"
+        assert head in text
+        router.write_text(text.replace(head, head + "    raise RuntimeError('broken')\n", 1), encoding="utf-8")
+
+    assert any(issue.startswith("create contract:") and "POST /member/" in issue
+               for issue in _probe(tmp_path, _club_model(), seed)["issues"])
+
+
+def test_values_that_abide_by_the_rules_are_not_made_from_an_expression_that_could_exhaust_memory():
+    room = Class(name="Room", attributes={Property(name="code", type=StringType)})
+    model = DomainModel(name="Hotel", types={room})
+    model.constraints = {_invariant(room, "pattern", "self.code.matches('(?:(?:x?){300}){300}')")}
+    assert valid_values(model) == {}
+    model.constraints = {_invariant(room, "pattern", "self.code.matches('[A-Z][0-9]{3}')")}
+    [values] = valid_values(model)["Room"]
+    assert re.fullmatch("[A-Z][0-9]{3}", values["code"])

@@ -234,11 +234,37 @@ def test_forms_present_but_no_http_write(tmp_path):
             'function App(){return <Routes><Route path="/" element={<X/>}/></Routes>;}\n'
             "function F(){ const s = (e) => { e.preventDefault(); setName(''); };\n"
             "  return <form onSubmit={s}><input/></form>; }\n"
-        )
+        ),
+        "backend/main_api.py": "from fastapi import FastAPI\napp = FastAPI()\n",
     }
     issues = _run(tmp_path, files)
     assert any("no HTTP" in i for i in issues)
     assert all(_classify_issue(i).severity == "blocker" for i in issues)
+
+
+_LOCAL_FORM = ("export default function F() {{ const s = async (e) => {{ e.preventDefault(); {body} }};\n"
+               "  return <form onSubmit={{s}}><input/><button>Save</button></form>; }}\n")
+
+
+@pytest.mark.parametrize("body, others", [
+    ("setTotal(Number(net) * 1.17);", {}),
+    ("await db.notes.add({ text });", {"src/db.ts": "import Dexie from 'dexie';\nexport const db = new Dexie('n');\n"}),
+    ("await supabase.from('note').insert({ text });", {}),
+    ("await add({ variables: { text } });",
+     {"src/add.ts": "export const ADD = gql`mutation A($text: String!) { addNote(text: $text) { id } }`;\n",
+      "server/index.js": "const app = express();\napp.listen(4000);\n"}),
+], ids=["calculator", "browser-database", "hosted-database", "graphql"])
+def test_a_form_that_saves_without_a_rest_call_is_ok(tmp_path, body, others):
+    assert _run(tmp_path, {"src/App.tsx": _LOCAL_FORM.format(body=body), **others}) == []
+
+
+@pytest.mark.parametrize("server", [
+    {"server/index.js": "const app = express();\napp.listen(4000);\n"},
+    {"backend/src/main/java/App.java": "class App {}\n"},
+])
+def test_a_form_that_never_reaches_the_apps_own_server_is_flagged(tmp_path, server):
+    [issue] = _run(tmp_path, {"src/App.tsx": _LOCAL_FORM.format(body="setRows([...rows, text]);"), **server})
+    assert "no HTTP" in issue
 
 
 def test_classify_frontend_contract_prefix_is_blocker():

@@ -60,6 +60,11 @@ import os
 
 import pytest
 
+from besser.BUML.metamodel.structural import (
+    BinaryAssociation, Class, Constraint, DateType, DomainModel, Enumeration, EnumerationLiteral, FloatType,
+    IntegerType, Method, Multiplicity, Property, StringType,
+)
+from besser.spec_driven_agent.model_serializer import serialize_domain_model
 from besser.spec_driven_agent.planning import gap_analyzer
 from besser.spec_driven_agent.planning.gap_analyzer import (
     _parse_task_array,
@@ -266,6 +271,41 @@ def test_safe_serialize_model_truncation_is_always_valid_json(monkeypatch):
 
     monkeypatch.setattr(gap_analyzer, "serialize_domain_model", broken_serializer)
     assert json.loads(_safe_serialize_model(BrokenModel()))["conversion_issues"] == issues
+
+
+def _model_of(classes: int, rules_each: int = 0) -> DomainModel:
+    status = Enumeration("Status", {EnumerationLiteral("open"), EnumerationLiteral("closed")})
+    things = [Class(f"Thing{i}", attributes={
+        Property("id", IntegerType, is_id=True), Property("label", StringType), Property("amount", FloatType),
+        Property("due_on", DateType), Property("status", status),
+    }, methods={Method("cancel")}) for i in range(classes)]
+    links = {BinaryAssociation(f"link{i}", {Property("one", a, multiplicity=Multiplicity(1, 1)),
+                                            Property("many", b, multiplicity=Multiplicity(0, "*"))})
+             for i, (a, b) in enumerate(zip(things, things[1:]))}
+    rules = {Constraint(name=f"limit{j}_{c.name}", context=c, language="OCL",
+                        expression=f"context {c.name} inv limit{j}_{c.name}: self.amount > {j} and self.amount <= 10000")
+             for c in things for j in range(rules_each)}
+    return DomainModel("Big", types={*things, status}, associations=links, constraints=rules)
+
+
+@pytest.mark.parametrize("classes, rules_each", [(40, 0), (60, 0), (20, 3), (30, 6)])
+def test_a_large_model_still_shows_the_planner_what_it_holds(classes, rules_each):
+    """The planner plans a task for all the request names and the model does not: names of classes alone made
+    every attribute, enumeration and association of a larger model look missing."""
+    payload = _safe_serialize_model(_model_of(classes, rules_each))
+    assert len(payload) <= gap_analyzer._MAX_MODEL_JSON_CHARS
+    data = json.loads(payload)
+    first = json.dumps(data["classes"][0])
+    assert all(name in first for name in ("Thing0", "amount", "due_on", "status", "cancel"))
+    assert data["enumerations"] == [{"name": "Status", "literals": ["closed", "open"]}]
+    assert len(data["associations"]) == classes - 1
+    assert len(data.get("constraints", [])) == classes * rules_each
+    assert "Never plan a task because one of these is missing here" in data["__left_out__"]
+
+
+def test_a_model_that_fits_is_sent_whole():
+    model = _model_of(10, 1)
+    assert json.loads(_safe_serialize_model(model)) == json.loads(json.dumps(serialize_domain_model(model), default=str))
 
 
 # ----------------------------------------------------------------------

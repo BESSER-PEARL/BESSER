@@ -71,7 +71,9 @@ that was already broken is never refused, so it can be repaired.
   An extra counts as declared too: ``celery[redis]`` declares ``redis``.
 - Frontend contract — high-precision correctness defects that leave the UI
   visibly broken: a router with no home route (blank on load), or a form whose
-  submit handler is a no-op (cannot save).
+  submit handler is a no-op (cannot save). A form that saves without a REST
+  call (browser storage, a hosted database's client, a GraphQL mutation) and an app
+  with no server of its own are not reported.
 - Data contract — generated code that disagrees with the domain model's
   declared identifier types or server-owned fields, or that fakes success for
   an unimplemented method.
@@ -222,7 +224,8 @@ finding names the file, the line and the change to make:
   ``<Route>`` declares. The rule is skipped when a route path is held in a
   variable.
 - ``form json textarea:`` (blocker) — the form is a single textarea whose text
-  is passed to ``JSON.parse`` as the record.
+  is passed to ``JSON.parse`` as the record. A textarea outside the form, or one
+  whose parsed text is one field of the record, is not reported.
 - ``form field type:`` (warning) — a text input for a field the create schema
   types as a number, date, datetime or boolean. It is reported only when the
   field-to-schema mapping is unambiguous. It is a warning because a user who
@@ -604,8 +607,8 @@ backend's log for that screen shows a connection or name-resolution error, a
 screen the check could not finish, a backend that did not start for the check,
 the time limit stopping it, and records it could not check (its sample was
 refused or needs a record it could not create first, the record has no text
-field, its list route needs a parent record, or the API lists it only to a
-signed-in user).
+field, its only text is optional or a link and no opened screen shows it, its list
+route needs a parent record, or the API lists it only to a signed-in user).
 
 A screen that threw and showed nothing, for a reason of the app's own, is also
 written to the trace, under the ``screen_blocker_candidates`` key of the
@@ -657,6 +660,10 @@ answered 2xx with the record's id in it. A read refused 401 or 403 is retried
 signed in through the app's register/login
 routes, as a refused create is. A collection route that refuses without a server
 error (a required query parameter, a 404) is no finding.
+As its last step the probe creates one more record per class, sends its own create body
+to the ``PUT`` of the item route and then deletes it. A 5xx on either is a
+``read contract:`` blocker that names the method; a refusal (4xx) is not reported,
+since it may be a rule of the app.
 Last, the probe tests the model's OCL invariants (``invariant_rules.py``). An
 invariant the FastAPI scaffold enforces in its ``<Name>Create`` schema (one
 attribute against a literal, such as ``self.capacity > 0``, a compound of those,
@@ -2020,7 +2027,8 @@ broken artifact as a green success is worse than spending a few more turns.
    Spring or axum backend reports no route finding at all rather than one per
    entity. The ``page`` and ``create`` cells do not depend on the backend; they are
    *not read* when the pages are in files other than scripts (above). The ``create`` cell of an abstract class is *not expected*: its
-   records are created through its subclasses.
+   records are created through its subclasses. So is that of an association class,
+   which is created with the objects it links.
    A create whose path is read off a metadata entry the page hands down
    through components (``<EntityPage entity={ENTITIES.order} />`` passing its
    ``entity`` prop on to a form that calls ``api.post(entity.path, ...)``) is

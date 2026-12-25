@@ -3024,6 +3024,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """The user turn asking a truncated model to emit less (Phase 2 and 3)."""
         # The limit the cut-off request was sent with (fitted to the window), else the client's.
         current_max_tokens = getattr(self, "_sent_max_tokens", None) or getattr(self.client, "max_tokens", None)
+        limit = getattr(self.client, "output_limit", None)
+        if isinstance(limit, int) and isinstance(current_max_tokens, int):
+            current_max_tokens = min(limit, current_max_tokens)
         return {"role": "user", "content": [{
             "type": "text",
             "text": (

@@ -146,7 +146,10 @@ The three phases
    that call gives no usable list, the checklist is one general item that asks
    for the whole project. Only the
    planner's own empty list skips Phase 2: a list emptied by dropped tasks
-   runs Phase 2 from the request. The planner is sent the user's verbatim
+   runs Phase 2 from the request. A class diagram too large for the planner's
+   prompt is shortened to one line per class, with its attributes and methods, and
+   the enumerations, associations and rules; the prompt says what was left out.
+   The planner is sent the user's verbatim
    request as the request, and the modeling agent's "Assistant's notes" in a
    separate block labelled as context that is not the user's words and adds no
    task the request does not name (the requirements ledger reads the request
@@ -415,7 +418,9 @@ reading a trace and wondering why a run did what it did.
        and replaces the pasted file bodies and workspace listings with
        references the model can re-read. When even the newest exchange holds
        more than the rejected request could, the recovery summarizes it too.
-       An unknown window keeps the configured ``max_tokens``.
+       An unknown window keeps the configured ``max_tokens``. A model that refuses
+       a request because it allows fewer output tokens is asked again once with the
+       limit its refusal names, and every later request of the run keeps to it.
    * - Truncation recovery
      - When a response is cut off at the output-token limit, the partial turn
        is discarded rather than executed — nothing lands half-written on disk —

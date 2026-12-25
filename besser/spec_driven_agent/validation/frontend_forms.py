@@ -323,12 +323,14 @@ def _route_issues(files) -> list[str]:
 
 
 def _json_textarea_issues(files) -> list[str]:
-    """T2c: a textarea whose text is ``JSON.parse``d as the record body."""
+    """T2c: a form's textarea whose text is ``JSON.parse``d as the record body. One field of a record
+    (``settings: JSON.parse(raw)``) or an import box beside the form is no such form."""
     issues = []
     for rel, text in files:
         for start, attrs, _ in _jsx_tags(text, "textarea"):
             bound = re.search(r"\bvalue\s*=\s*\{\s*(\w+)\s*\}", attrs)
-            if bound and re.search(rf"JSON\.parse\(\s*{bound.group(1)}\s*\)", text):
+            in_form = text.rfind("<form", 0, start) > text.rfind("</form>", 0, start)
+            if in_form and bound and re.search(rf"(?<!:)(?<!: )JSON\.parse\(\s*{bound.group(1)}\s*\)", text):
                 issues.append(
                     f"form json textarea: {rel} line {_line(text, start)}: the form is a "
                     f"raw JSON textarea ('{bound.group(1)}' is JSON.parse'd on submit), so "

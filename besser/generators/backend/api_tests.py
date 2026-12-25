@@ -30,7 +30,7 @@ fills a database with linked objects of every class.
 
 A class for which no valid payload can be derived gets a skipped test that says why, never a failing one.
 The Spec-Driven Agent's ``validation/constructibility.py`` builds payloads too, but at run time from the
-running app's OpenAPI schemas; that is a different input, so nothing is shared with it.
+running app's OpenAPI schemas; it shares only ``rule_abiding_values``, because no schema states the OCL rules.
 """
 
 from __future__ import annotations
@@ -567,6 +567,35 @@ class _Planner:
                 self._restore(state)
                 reason = str(exc)
         raise _Unbuildable(reason)
+
+
+def rule_abiding_values(model: DomainModel, classes: list[str], count: int) -> dict[str, list[dict[str, Any]]]:
+    """For each of ``classes`` that has OCL constraints the Create schema enforces: up to ``count`` sets of JSON
+    values that satisfy all of them together, each naming the attributes those constraints read. The sets differ
+    in a unique attribute; one set is enough for a class without one. A class no values are found for is left out."""
+    shape = _ApiShape(model, ["POST"])
+    found: dict[str, list[dict[str, Any]]] = {}
+    for name in sorted(classes):
+        cls = shape.classes.get(name)
+        if cls is None or not shape.is_creatable(cls):
+            continue
+        read = {attribute for constraint in _class_constraints(cls, shape.constraints_map)
+                for attribute in constraint.attributes}
+        if not read:
+            continue
+        unique = any(attribute.is_id or attribute.is_external_id
+                     for attribute in shape.attributes(cls) if attribute.name in read)
+        planner = _Planner(shape)
+        for ordinal in range(1, (count if unique else 1) + 1):
+            try:
+                values = planner.values(cls, ordinal)
+            except _Unbuildable as exc:
+                if ordinal == 1:
+                    logger.info("no values that satisfy the rules of %s: %s", name, exc)
+                break
+            found.setdefault(name, []).append({key: _json_value(value) for key, value in values.items()
+                                               if key in read})
+    return found
 
 
 def _update(shape: _ApiShape, planner: _Planner, obj: _Object) -> tuple[str, Any] | None:

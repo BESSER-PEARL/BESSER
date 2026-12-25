@@ -92,7 +92,7 @@ PREFIX = "create contract:"
 UNVERIFIED_PREFIX = "create unverified:"
 ACTION_PREFIX = "action call:"
 ACTION_UNVERIFIED_PREFIX = "action unverified:"
-# A record the probe created whose item or collection route then answered 5xx.
+# A record the probe created whose item or collection route then answered 5xx, or whose update or delete did.
 READ_PREFIX = "read contract:"
 # A warning (issues.py default): account records anyone can change in an app with its own login.
 OPEN_ACCOUNT_PREFIX = "open account writes:"
@@ -105,6 +105,15 @@ _ACTIONS_ENV = "BESSER_PROBE_MODEL_ACTIONS"
 # use up the probe's own timeout. Rules past it are ``rule unverified:``.
 _RULES_ENV = "BESSER_PROBE_MODEL_RULES"
 _RULE_CHECK_SECONDS = 20
+# Values that satisfy the model's invariants (``invariant_rules.valid_values``), and the key the child
+# keeps them under in the create schema of their class, where ``_build_payload`` reads them.
+_VALUES_ENV = "BESSER_PROBE_VALID_VALUES"
+_VALID_KEY = "x-besser-valid-values"
+# Set for the screen check, which looks for the records on the app's screens. Nothing is updated or deleted
+# then, and a record whose required fields hold no text gets its optional ones, where the app accepts that,
+# so that there is a text to look for. The constructibility check sends the smallest request a client may.
+_SCREEN_DATA_ENV = "BESSER_PROBE_SCREEN_DATA"
+_OPTIONAL_TEXT = ("optional text",)
 # Entities the MODEL marks abstract. A generated router is right to refuse to
 # instantiate one ("Person is abstract; create a Patron or Librarian
 # instead"), so POSTing to it manufactures a blocker no repair can clear.
@@ -133,17 +142,18 @@ def collect_constructibility_report(output_dir: str, domain_model=None) -> dict:
     actually did instead of matching prefixes back out of the issue strings.
     """
     from besser.spec_driven_agent.execution.process import _safe_subprocess_env
-    from besser.spec_driven_agent.validation.invariant_rules import rule_cases
+    from besser.spec_driven_agent.validation.invariant_rules import rule_cases, valid_values
 
     model_actions = _model_actions(domain_model)
     abstract = abstract_entities(domain_model)
     rules = rule_cases(domain_model)
+    values = valid_values(domain_model)
     issues: list[str] = []
     backends: list[dict] = []
     for folder in _fastapi_backends(output_dir):
         rel = os.path.relpath(folder, output_dir).replace("\\", "/")
         report = _run_probe(folder, _safe_subprocess_env(), model_actions, abstract,
-                            workspace=output_dir, rules=rules)
+                            workspace=output_dir, rules=rules, values=values)
         issues.extend(_issues_from_report(report, rel))
         backends.append({"backend": rel, **report})
     return {"issues": issues, "backends": backends}
@@ -264,11 +274,14 @@ def _fastapi_backends(output_dir: str) -> list[str]:
 def _run_probe(folder: str, env: dict, model_actions: dict | None = None,
                abstract_entities: list[str] | None = None, *,
                workspace: str | None = None, database: str | None = None,
-               timeout: float = _PROBE_TIMEOUT_SECONDS, rules: list | None = None) -> dict:
+               timeout: float = _PROBE_TIMEOUT_SECONDS, rules: list | None = None,
+               values: dict | None = None, screen_data: bool = False) -> dict:
     """Execute the child, sandboxed with no network, on a scratch copy of
     ``folder`` (inside the run ``workspace``); never raises. ``database``, a
     SQLite file path, keeps what the probe created for the caller. ``rules``
-    are the model's invariants to test (``invariant_rules.rule_cases``)."""
+    are the model's invariants to test (``invariant_rules.rule_cases``), ``values``
+    what satisfies them (``invariant_rules.valid_values``); ``screen_data``: see
+    ``_SCREEN_DATA_ENV``."""
     from besser.spec_driven_agent.execution.process import timeout_cause
     from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
     from besser.utilities.workspace_fs import copytree_plain
@@ -281,7 +294,8 @@ def _run_probe(folder: str, env: dict, model_actions: dict | None = None,
         db_file = database or os.path.join(work, "probe.db")
         env["DATABASE_URL"] = "sqlite:///" + db_file.replace("\\", "/")
         for data, file_name, variable in ((model_actions, "model_actions.json", _ACTIONS_ENV),
-                                          (rules, "model_rules.json", _RULES_ENV)):
+                                          (rules, "model_rules.json", _RULES_ENV),
+                                          (values, "valid_values.json", _VALUES_ENV)):
             if not data:
                 continue
             data_path = os.path.join(work, file_name)
@@ -291,6 +305,8 @@ def _run_probe(folder: str, env: dict, model_actions: dict | None = None,
                 env[variable] = data_path
             except (OSError, TypeError, ValueError):
                 logger.debug("constructibility probe: %s not passed", file_name, exc_info=True)
+        if screen_data:
+            env[_SCREEN_DATA_ENV] = "1"
         if abstract_entities:
             env[_ABSTRACT_ENV] = ",".join(abstract_entities)
         try:
@@ -450,8 +466,14 @@ def _issues_from_report(report: dict, rel: str) -> list[str]:
     return issues
 
 
+def tested_route(read: dict) -> str:
+    """The route of a read, as findings are compared by it: an update or delete with its method."""
+    return f"{read['method']} {read['route']}" if read.get("method") else str(read.get("route"))
+
+
 def _read_issue_text(name: str, entry: dict, read: dict, rel: str) -> str:
-    """Render one read of a created record that did not answer 2xx (see ``_read_back``).
+    """Render one read of a created record that did not answer 2xx (see ``_read_back``), or one
+    update or delete of it that crashed (see ``_write_back``).
 
     Only a 5xx is an observed failure: an item route may refuse another caller and a
     list may need a query parameter, so any other answer leaves the create unverified.
@@ -459,10 +481,14 @@ def _read_issue_text(name: str, entry: dict, read: dict, rel: str) -> str:
     status, route = read.get("status"), read["route"]
     body = (read.get("body") or "")[:_BODY_CHARS]
     if not isinstance(status, int) or status >= 500:
+        method = read.get("method", "GET")
+        doing, screens, call = {
+            "PUT": ("updating", "edits", "update"), "DELETE": ("deleting", "deletes", "delete"),
+        }.get(method, ("reading", "lists or opens", "read"))
         text = (
-            f"{READ_PREFIX} {rel}: GET {route} - observed a server failure reading {name} after the "
-            f"probe created one ({status}: {body}). Every screen or client that lists or opens a "
-            f"{name} gets this error. Handle the read without an unhandled server failure"
+            f"{READ_PREFIX} {rel}: {method} {route} - observed a server failure {doing} {name} after the "
+            f"probe created one ({status}: {body}). Every screen or client that {screens} a "
+            f"{name} gets this error. Handle the {call} without an unhandled server failure"
         )
         site = read.get("site")
         if site:
@@ -731,6 +757,8 @@ def _sample(field: str, schema: dict, day_offset: int, *,
             return (noon + _dt.timedelta(minutes=ordinal)).isoformat()
         if fmt == "time":
             return "12:00:00"
+        if fmt == "duration":
+            return "PT1H"
         if "email" in low or fmt == "email":
             return f"probe-{ordinal}-{entity.lower()}@example.com"
         if "phone" in low:
@@ -825,13 +853,24 @@ def _leaf_reference(entity: str, schema: dict, schemas: dict, orm: dict,
     return None
 
 
+def _valid_values(schema: dict, ordinal: int) -> dict:
+    """The next set of rule-abiding values of ``schema``'s class; the same ``ordinal`` gets the same set."""
+    given = schema.get(_VALID_KEY)
+    if not given:
+        return {}
+    taken = given["taken"].setdefault(ordinal, len(given["taken"]))
+    return given["sets"][taken % len(given["sets"])]
+
+
 def _build_payload(schema: dict, schemas: dict, relationships: dict, ids: dict,
                    subclasses: dict, variant: tuple, *, entity: str = "entity",
                    ordinal: int = 1, unique_fields: frozenset = frozenset()) -> tuple[dict, list]:
-    """Minimal payload: required fields only, relationships from created ids."""
+    """Minimal payload: required fields only, relationships from created ids, and for a field the
+    model's rules read a value that satisfies them."""
     props = schema.get("properties", {})
     required = [f for f in props if f in set(schema.get("required", []))]
     date_fields = [f for f in required if _resolve(props[f], schemas).get("format") in _DATE_FORMATS]
+    valid = _valid_values(schema, ordinal)
     payload: dict = {}
     unresolved: list = []
     for field in required:
@@ -872,16 +911,29 @@ def _build_payload(schema: dict, schemas: dict, relationships: dict, ids: dict,
         if variant[0] == "initial" and resolved.get("type") == "boolean":
             payload[field] = False
             continue
+        if field in valid:
+            payload[field] = valid[field]
+            continue
         offset = 1
         if field in date_fields:
             index = date_fields.index(field)
             offset = 1 + (len(date_fields) - 1 - index if variant[0] == "dates" else index)
         payload[field] = _sample(field, resolved, offset, entity=entity,
                                  ordinal=ordinal, unique=field in unique_fields)
+    own_text = (f"p{ordinal}-", f"probe-{ordinal}-")
+    if variant == _OPTIONAL_TEXT and not any(str(value).startswith(own_text) for value in payload.values()):
+        for field in props:
+            resolved = _resolve(props[field], schemas)
+            if (field not in payload and resolved.get("type") == "string" and not {"enum", "format"} & set(resolved)
+                    and _relationship_for(field, relationships) is None):
+                payload[field] = valid.get(field) or _sample(field, resolved, 1, entity=entity, ordinal=ordinal,
+                                                             unique=field in unique_fields)
     return payload, unresolved
 
 
 def _variants(schema: dict, schemas: dict):
+    if os.environ.get(_SCREEN_DATA_ENV):
+        yield _OPTIONAL_TEXT
     yield ("base",)
     props = schema.get("properties", {})
     if sum(_resolve(props.get(f, {}), schemas).get("format") in _DATE_FORMATS
@@ -1153,6 +1205,33 @@ async def _read_back(app, client, spec: dict, schemas: dict, auth: dict, session
         elif status in (401, 403):
             unexpected.append({"route": route, "status": status, "silent": True})
     return unexpected
+
+
+async def _write_back(app, client, spec: dict, entity: str, item_route: str | None, create_fresh) -> list[dict]:
+    """Update a new ``entity`` record with the body that created it, then delete it. Returned: a write that
+    answered 5xx, with its fix site. A refusal may be the app's rule and is no finding; one for want of
+    a login is returned as ``silent``, like a read's."""
+    if not item_route or item_route.count("{") != 1:
+        return []
+    methods = [method for method in ("PUT", "DELETE") if method.lower() in spec["paths"][item_route]]
+    fresh = await create_fresh(entity) if methods else None
+    if fresh is None:
+        return []
+    failed = []
+    for method in methods:
+        try:
+            response = await client.request(method, item_url(item_route, fresh[0]),
+                                            json=fresh[1] if method == "PUT" else None)
+            status, text = response.status_code, response.text or ""
+        except Exception as exc:  # the app raised: a server would answer 500
+            status, text = "EXC", f"{type(exc).__name__}: {exc}"
+        write = {"method": method, "route": item_route, "status": status}
+        if not isinstance(status, int) or status >= 500:
+            failed.append({**write, "body": text[:_BODY_CHARS],
+                           "site": _handler_site(app, item_route, entity, method=method)})
+        elif status in (401, 403):
+            failed.append({**write, "silent": True})
+    return failed
 
 
 def _lists_record(response, record_id, entity: str | None = None) -> bool:
@@ -2004,9 +2083,9 @@ async def _open_account_writes(app, spec: dict, schemas: dict, orm: dict, create
     return found, (member_state[0] if member_state else "")
 
 
-def _load_model_actions() -> dict:
-    """The modelled action list the parent wrote out, if it had a model."""
-    path = os.environ.get(_ACTIONS_ENV)
+def _load_from_parent(variable: str) -> dict:
+    """The object the parent wrote out for ``variable``, if it had a model."""
+    path = os.environ.get(variable)
     if not path:
         return {}
     try:
@@ -2151,6 +2230,10 @@ def _probe_cwd() -> dict:
             unprobed_creates.append({"path": path, "schema": schema_name, "tables": tables})
         else:
             skipped_non_entity.append(entity)
+    valid_values = _load_from_parent(_VALUES_ENV)
+    for entity, (_, schema_name) in creates.items():
+        if valid_values.get(entity):
+            schemas[schema_name][_VALID_KEY] = {"sets": valid_values[entity], "taken": {}}
 
     import asyncio
 
@@ -2230,6 +2313,9 @@ def _probe_cwd() -> dict:
                             entity=entity, ordinal=ordinal,
                             unique_fields=unique_fields.get(entity, frozenset()))
                         response, attempt = await request(path, payload, variant)
+                        optional = sorted(set(payload) - set(schema.get("required", [])))
+                        if optional:
+                            attempt["optional"] = optional
                         attempts.append(attempt)
                         if (attempt.get("unique_collision") and entity in composite_links
                                 and not leaf_retry_used):
@@ -2310,7 +2396,7 @@ def _probe_cwd() -> dict:
 
             actions, action_calls, ordinal = await _probe_actions(
                 app, spec, request, read_state, schemas, orm, subclasses, unique_fields,
-                creates, entities, ids, ordinal, _load_model_actions())
+                creates, entities, ids, ordinal, _load_from_parent(_ACTIONS_ENV))
 
             async def create_fresh(table):
                 """``(id, payload)`` of a new ``table`` record, created as the probe, or None."""
@@ -2340,6 +2426,12 @@ def _probe_cwd() -> dict:
             rules, ordinal = await _probe_rules(
                 request, read_state, spec, schemas, orm, subclasses, unique_fields, creates,
                 created_variants, ids, ordinal, _load_model_rules())
+            # Behind the rules: a deleted record may take records with it that they need.
+            for entity, entry in entities.items():
+                if entry["verdict"] in CONSTRUCTED and not os.environ.get(_SCREEN_DATA_ENV):
+                    writes = await _write_back(app, client, spec, entity, read_routes.get(entity), create_fresh)
+                    if writes:
+                        entry["reads"] = [*entry.get("reads", []), *writes]
         return {"entities": entities, "actions": actions, "action_calls": action_calls,
                 "auth": auth, "open_account_writes": open_writes, "account_writes_not_checked": not_checked,
                 "rules": rules}

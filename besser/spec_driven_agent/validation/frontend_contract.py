@@ -152,6 +152,10 @@ _ONCLICK_HANDLER = _re.compile(
     r"onClick\s*=\s*\{\s*(?:(\w+)\s*\}|(?:async\s*)?\(\s*\w*\s*\)\s*=>\s*(?:await\s+)?(\w+)\s*\()")
 
 
+# Source that runs outside the browser; a server in JavaScript is told by its ``.listen(``.
+_SERVER_LANGUAGES = (".py", ".java", ".kt", ".go", ".rb", ".php", ".cs", ".rs", ".ex", ".scala")
+
+
 def _saved_by_a_button(content: str, onsubmit_at: int) -> bool:
     """The ``<form>`` whose onSubmit is at ``onsubmit_at`` holds a button whose
     onClick handler, defined in this file, makes an HTTP write call."""
@@ -224,7 +228,8 @@ def collect_frontend_contract_issues(output_dir: str) -> list[str]:
       1. Blank-on-load: a React Router config with no home ("/") route.
       2. Dead form: a <form> whose onSubmit is a no-op (and no button in
          it saves through its onClick handler), or a UI with forms but no
-         HTTP write calls at all -- it cannot save.
+         HTTP write calls at all -- it cannot save. An app without a
+         server whose handlers do something keeps its data in the browser.
 
     Deliberately conservative: named submit handlers and single-page
     (router-less) apps are NOT flagged, to avoid false blockers that
@@ -234,10 +239,12 @@ def collect_frontend_contract_issues(output_dir: str) -> list[str]:
     """
     issues: list[str] = []
     frontend_files: list[tuple[str, str]] = []  # (rel, content)
+    has_server = False
 
     for root, files in walk_app_tree(output_dir):
         for fname in files:
             if not fname.endswith((".js", ".jsx", ".ts", ".tsx")):
+                has_server |= fname.endswith(_SERVER_LANGUAGES)
                 continue
             fpath = os.path.join(root, fname)
             rel = os.path.relpath(fpath, output_dir).replace("\\", "/")
@@ -248,6 +255,7 @@ def collect_frontend_contract_issues(output_dir: str) -> list[str]:
                     content = f.read()
             except Exception:
                 continue
+            has_server |= ".listen(" in content
             low = content.lower()
             # Treat a file as frontend if it lives in a frontend/src tree
             # (where generated apps put components AND the react-less
@@ -311,9 +319,11 @@ def collect_frontend_contract_issues(output_dir: str) -> list[str]:
     onsubmit_prevent_only = _re.compile(
         r"onSubmit\s*=\s*\{\s*\(?\s*\w+\s*\)?\s*=>\s*[\w.]*\.preventDefault\(\)\s*\}"
     )
+    has_working_handler = False
     for rel, content in frontend_files:
         dead = [m for pattern in (noop_onsubmit, onsubmit_prevent_only)
                 for m in pattern.finditer(content)]
+        has_working_handler |= len(_re.findall(r"\bonSubmit\s*=\s*\{", content)) > len(dead)
         if any(not _saved_by_a_button(content, m.start()) for m in dead):
             issues.append(
                 f"frontend contract: {rel} has a form whose onSubmit does "
@@ -332,13 +342,17 @@ def collect_frontend_contract_issues(output_dir: str) -> list[str]:
         or _re.search(r"\.(post|put|patch)\s*\(", blob)
         or _re.search(r"""method\s*:\s*['"](post|put|patch)['"]""", blob, _re.IGNORECASE)
         or "xmlhttprequest" in blob.lower()
+        or _re.search(r"\bmutation\b|\buseMutation\b", blob)  # GraphQL: its client sends the POST
     )
     has_server_action = bool(
         _has_form_action_binding(code)
         or any(_has_use_server_directive(rel, c) for rel, c in frontend_files)
         or code.search(r"\b(?:useActionState|useFormState)\s*\(")
     )
-    if has_form and not has_http_write and not has_server_action:
+    # An app without a server (a calculator, notes kept in the browser, a hosted database) has nothing to
+    # call: there a form is dead only when no handler does anything.
+    saves_in_the_browser = has_working_handler and not has_server
+    if has_form and not has_http_write and not has_server_action and not saves_in_the_browser:
         issues.append(
             "frontend contract: the frontend renders forms but makes no HTTP "
             "write calls (no fetch/axios POST/PUT anywhere), so nothing can be "

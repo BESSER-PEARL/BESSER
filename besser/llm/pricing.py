@@ -277,6 +277,67 @@ def _published_pricing(model_id: str) -> dict[str, float] | None:
     return None
 
 
+# A vendor's versioned id, with the gateway prefix and snapshot suffix it may carry
+# (``us.anthropic.claude-opus-5-6-v1:0``, ``claude-opus-5-6-20261101``, ``openai/gpt-6.2-sol``). A version part
+# has at most two digits: a longer one is a date. Any other suffix is a variant (``-pro``), which has its own price.
+_CLAUDE_ID = re.compile(r"(?:^|[./])claude-(?P<family>[a-z]+)-(?P<major>\d{1,2})(?:[-.](?P<minor>\d{1,2}))?"
+                        r"(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?$")
+_GPT_ID = re.compile(r"(?:^|/)gpt-(?P<major>\d{1,2})(?:\.(?P<minor>\d{1,2}))?(?P<family>(?:-[a-z]+)*)"
+                     r"(?:-\d{4}-\d{2}-\d{2})?$")
+
+
+def _version(model_id: str) -> "tuple[str, tuple[int, int]] | None":
+    """``(family, version)`` of a versioned Claude or GPT id, or None: ``claude-opus-5-6`` is
+    ``("claude-opus", (5, 6))``."""
+    for vendor, pattern in (("claude-", _CLAUDE_ID), ("gpt", _GPT_ID)):
+        found = pattern.search(model_id.lower())
+        if found:
+            return vendor + found["family"], (int(found["major"]), int(found["minor"] or 0))
+    return None
+
+
+def _version_pricing(model_id: str) -> "tuple[dict[str, float], str] | None":
+    """The rate of the version ``model_id`` names under a prefix or a date, else of the newest known version
+    of its family before it: a vendor's next version has mostly kept or lowered the price, while a family's
+    oldest row can be several times too high and the fallback rate too low for an expensive family."""
+    asked = _version(model_id)
+    if asked is None:
+        return None
+    family, version = asked
+    known: dict[tuple[int, int], str] = {}
+    for listed in (*MODEL_PRICING, *_vendored_price_index(), *load_model_catalog().listed_prices):
+        row = _version(listed)
+        # The shortest id of a version is its plain one, without a prefix or a date.
+        if row and row[0] == family and row[1] <= version and len(listed) < len(known.get(row[1], listed + "x")):
+            known[row[1]] = listed
+    if not known:
+        return None
+    nearest = known[max(known)]
+    if max(known) != version:
+        _warn_borrowed(model_id, nearest)
+    return _own_pricing(nearest)
+
+
+def _own_pricing(model_id: str) -> "tuple[dict[str, float], str] | None":
+    """The rate listed for exactly ``model_id``, and where: the deployment's catalog beats the list price."""
+    listed = load_model_catalog().listed_price(model_id)
+    if listed is not None:
+        return listed, "catalog"
+    published = _published_pricing(model_id)
+    if published is not None:
+        return published, "published"
+    if model_id.lower() in MODEL_PRICING:
+        return MODEL_PRICING[model_id.lower()], "builtin_table"
+    return None
+
+
+@lru_cache(maxsize=256)
+def _warn_borrowed(model_id: str, priced_as: str) -> None:
+    """Say once per model that its price is that of an earlier version."""
+    logger.warning("No price for model %s: counting it at the rate of %s against the cost cap. "
+                   "Add its rate to the model catalog.", model_id, priced_as)
+
+
 @lru_cache(maxsize=256)
 def _warn_unpriced(model_id: str) -> None:
     """Say once per model that nobody priced it: the fallback rate can stop a run at its cost cap."""
@@ -303,7 +364,8 @@ def price_basis(model_id: str, billed: bool = False, route: "str | None" = None,
     ``opus`` row still carries Claude-3-era $15/$75 — 3x over every current
     Opus, which trips ``max_cost_usd`` at a third of the intended spend.
     Prices are external facts that drift silently, so prefer the table that
-    is refreshed over the one that is remembered.
+    is refreshed over the one that is remembered. A Claude or GPT version nobody
+    lists yet is counted at the rate of the version before it (:func:`_version_pricing`).
 
     Order matters in the OpenAI loop — longer / more-specific keys
     must come first so e.g. ``gpt-5.5`` doesn't get mis-matched to
@@ -327,15 +389,11 @@ def price_basis(model_id: str, billed: bool = False, route: "str | None" = None,
     # Self-hosted / free models — never bill, never trip the cost cap.
     if _is_free_on(kind, model_lower):
         return ZERO_PRICING, "free_local"
-    # A rate the deployment's catalog sets beats the vendored list price.
-    listed = load_model_catalog().listed_price(model_id)
-    if listed is not None:
-        return listed, "catalog"
-    published = _published_pricing(model_id)
-    if published is not None:
-        return published, "published"
-    # Exact Anthropic ids first: each is also inside a coarse tier below. A
-    # version must not run on into a digit ("claude-fable-5-20260101").
+    priced = _own_pricing(model_id) or _version_pricing(model_id)
+    if priced is not None:
+        return priced
+    # Variants of a known Claude version first: each is also inside a coarse tier
+    # below. A version must not run on into a digit ("claude-fable-5-20260101").
     for key in ("claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5", "claude-sonnet-5-5"):
         if re.search(re.escape(key) + r"(?!\d)", model_lower):
             return MODEL_PRICING[key], "builtin_table"

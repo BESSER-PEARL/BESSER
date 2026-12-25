@@ -8,6 +8,9 @@ candidates, and the constructibility probe's child sends a create that differs f
 accepted only in those values (``constructibility._probe_rules``). Every other invariant - one the
 generator leaves to the handler, one the OCL converter rejected, one no candidate breaks - is a
 case with a ``reason`` and becomes ``rule unverified:``: no request tested it.
+
+``valid_values`` is the other half: values that satisfy the rules, without which the probe's own
+samples (a 1 for "pages > 10") are refused and neither the class nor its rules are tested.
 """
 
 from __future__ import annotations
@@ -28,6 +31,8 @@ RULE_UNVERIFIED_PREFIX = "rule unverified:"
 
 # Value combinations tried per rule that compares several attributes.
 _MAX_COMBINATIONS = 512
+# Sets of valid values for a class whose rules read a unique attribute: a new record needs a new one.
+_UNIQUE_SETS = 40
 _PAYLOAD_CHARS = 300
 _BODY_CHARS = 160
 # Arithmetic operations in one evaluated rule; with no power or shift, and literals the generator's
@@ -92,6 +97,29 @@ def rule_cases(domain_model) -> list[dict]:
                         case["values"] = values
             cases.append(case)
     return cases
+
+
+def valid_values(domain_model) -> dict:
+    """class name -> sets of attribute values that satisfy every rule its Create schema enforces.
+
+    The backend generator's own values for the tests it writes (``api_tests.rule_abiding_values``). A
+    class with a rule this process must not evaluate (``_bounded``) is left out, as is one no values are
+    found for: the probe then sends its usual samples."""
+    if domain_model is None:
+        return {}
+    from besser.generators.backend.api_tests import rule_abiding_values
+    from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
+
+    try:
+        rules = build_constraints_map(domain_model, include_model_level=True)
+        classes = {cls.name: cls for cls in domain_model.get_classes()}
+        bounded = {name for name, cls in classes.items() if all(
+            _bounded(_rule_expression(rule), _attribute_types(cls), rule.get("property"))
+            for owner in (cls, *cls.all_parents()) for rule in rules.get(owner.name, []))}
+        return rule_abiding_values(domain_model, sorted(bounded), _UNIQUE_SETS)
+    except Exception:
+        logger.warning("rule check: no values could be derived from the model's invariants", exc_info=True)
+        return {}
 
 
 def _attribute_types(cls) -> dict:

@@ -92,7 +92,7 @@ from besser.spec_driven_agent.state.tracing import (
 )
 from besser.spec_driven_agent.validation.api_probe import confirmed_create_paths
 from besser.spec_driven_agent.validation.authorization_probe import sent_to_repair
-from besser.spec_driven_agent.validation.constructibility import CONSTRUCTED
+from besser.spec_driven_agent.validation.constructibility import CONSTRUCTED, tested_route
 from besser.spec_driven_agent.validation.issues import (
     COMPILER_PREFIXES,
     OPEN_SINCE_PREVIOUS,
@@ -135,12 +135,13 @@ _FIX_PROMPT_MAX_SCOPE_FILES = 40
 # errors it leaves. Other numbers (``/e2/`` and ``/e3/``) tell findings apart.
 _LINE_NUMBERS_RE = re.compile(r"line \d+|:\d+(?::\d+)?|\(\d+,\d+\)")
 # The route a runtime finding names: ``create contract: backend: POST /order/ - ...``
-# (``GET`` for a ``read contract:``).
-_POST_ROUTE_RE = re.compile(r": (?:POST|GET) (\S+) - ")
+# (``GET`` for a ``read contract:``). An update or delete keeps its method, which the route alone does not tell.
+_ROUTE_TESTED = r"(?:(?:POST|GET) (?=/)|(?=(?:PUT|DELETE) ))((?:[A-Z]+ )?\S+) - "
+_POST_ROUTE_RE = re.compile(": " + _ROUTE_TESTED)
 # What a runtime finding tests: its kind, backend and route. Its text is the error seen there.
 _RUNTIME_TARGET_RE = re.compile(
     r"(?:runtime unverified: )?(create contract|action call|create unverified|action unverified|read contract): "
-    r"(\S+): (?:POST|GET) (\S+) - ")
+    r"(\S+): " + _ROUTE_TESTED)
 # A probe verdict that says nothing about the create itself: the app refused the probe's account,
 # or the create needs a record of an entity the probe could not create.
 _NOT_REACHED = ("unauthorized", "unresolved")
@@ -985,7 +986,7 @@ class Phase3RepairMixin:
                 entity_of[("create contract:", entry.get("path"))] = name
                 entity_of[("rule:", entry.get("path"))] = name
                 for read in entry.get("reads") or []:
-                    entity_of[("read contract:", read.get("route"))] = name
+                    entity_of[("read contract:", tested_route(read))] = name
             for call in [*(backend.get("action_calls") or []), *(backend.get("actions") or [])]:
                 entity_of[("action call:", call.get("route"))] = call.get("entity")
 
@@ -1037,14 +1038,15 @@ class Phase3RepairMixin:
                 entry = found.get(action_entity.get((where, route)))
                 tested = exercised("POST", where, route)
             else:  # a read route is the create route or lies under it
-                under = [item for item in found.values() if item.get("path") and route.startswith(item["path"])]
+                method, _, path = route.rpartition(" ")
+                under = [item for item in found.values() if item.get("path") and path.startswith(item["path"])]
                 entry = max(under, key=lambda item: len(item["path"]), default=None)
-                tested = (exercised("GET", where, route) if kind == "read contract"
+                tested = (exercised(method or "GET", where, path) if kind == "read contract"
                           else confirmed(where, route))
             if entry is None or tested:
                 continue
             refused_read = kind == "read contract" and any(
-                read.get("route") == route and read.get("status") in (401, 403) for read in entry.get("reads") or [])
+                tested_route(read) == route and read.get("status") in (401, 403) for read in entry.get("reads") or [])
             if refused_read or entry.get("verdict") in _NOT_REACHED or (
                     kind != "read contract" and entry.get("verdict") == "registered"):
                 hidden.add(issue.message)

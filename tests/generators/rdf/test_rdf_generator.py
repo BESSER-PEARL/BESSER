@@ -1,8 +1,12 @@
 import os
+from datetime import datetime
+
 import pytest
+from rdflib import Graph, Namespace, RDFS
+
 from besser.generators.rdf import RDFGenerator
 from besser.BUML.metamodel.structural import (
-    Property, Enumeration, EnumerationLiteral,
+    BinaryAssociation, Class, DomainModel, Multiplicity, Property, Enumeration, EnumerationLiteral,
 )
 
 
@@ -115,3 +119,19 @@ def test_rdf_escapes_description_in_turtle_literal(domain_model, tmpdir):
     with open(os.path.join(str(tmpdir), "vocabulary.ttl"), encoding="utf-8") as f:
         content = f.read()
     assert 'rdfs:comment "A \\"rare\\" book\\nwith notes"' in content
+
+
+def test_a_property_points_from_its_class_to_its_type(tmp_path):
+    """A one-to-many link pointed the other way, and an enumeration was a type of XML Schema."""
+    status = Enumeration("Status", {EnumerationLiteral("OPEN")})
+    team = Class("Team", attributes={Property("status", status)})
+    player = Class("Player")
+    team_end = Property("team", team, multiplicity=Multiplicity(0, 1), timestamp=datetime(2024, 1, 1))
+    players = Property("players", player, multiplicity=Multiplicity(0, "*"), timestamp=datetime(2024, 1, 2))
+    model = DomainModel("League", types={status, team, player},
+                        associations={BinaryAssociation("plays", {team_end, players})})
+    RDFGenerator(model, output_dir=str(tmp_path)).generate()
+    graph = Graph().parse(tmp_path / "vocabulary.ttl")
+    ex = Namespace("http://example.org/vocab#")
+    assert (graph.value(ex.players, RDFS.domain), graph.value(ex.players, RDFS.range)) == (ex.Team, ex.Player)
+    assert (graph.value(ex.status, RDFS.domain), graph.value(ex.status, RDFS.range)) == (ex.Team, ex.Status)

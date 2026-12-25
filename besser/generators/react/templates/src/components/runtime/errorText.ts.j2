@@ -6,8 +6,8 @@ const REFUSED = "This cannot be saved. Please check what you entered.";
 
 const name = (cls: string): string => humanize(cls).toLowerCase();
 const a = (cls: string): string => `${/^[aeiou]/i.test(cls) ? "an" : "a"} ${name(cls)}`;
-const needs = (cls: string, min: string, end: string): string =>
-  (min === "1" ? `${a(cls)} has to keep its ${name(end)}` : `${a(cls)} has to keep at least ${min} ${name(end)}`);
+const needs = (record: string, min: string, end: string): string =>
+  (min === "1" ? `${record} has to keep its ${name(end)}` : `${record} has to keep at least ${min} ${name(end)}`);
 const sentence = (text: string): string => {
   const trimmed = text.trim();
   return `${trimmed.charAt(0).toUpperCase()}${trimmed.slice(1)}${/[.!?]$/.test(trimmed) ? "" : "."}`;
@@ -18,8 +18,8 @@ const SENTENCES: [RegExp, (...parts: string[]) => string][] = [
   [/^Several (\w+) records have the /, (cls) => `Several records have this address. Open the ${name(cls)} from its list again.`],
   [/^(\w+) .* breaks the rule (\w+): /, (_, rule) => `This is not allowed: "${humanize(rule)}".`],
   [/^Cannot delete (?:this )?(\w+).*?: (?:.*, and )?(\w+) \S+ requires at least (\d+) (\w+)$/,
-    (cls, other, min, end) => `This ${name(cls)} cannot be deleted: ${needs(other, min, end)}.`],
-  [/^(\w+) \S+ requires at least (\d+) (\w+)$/, (cls, min, end) => needs(cls, min, end)],
+    (cls, other, min, end) => `This ${name(cls)} cannot be deleted: ${needs(cls === other ? `another ${name(cls)}` : a(other), min, end)}.`],
+  [/^(\w+) \S+ requires at least (\d+) (\w+)$/, (cls, min, end) => needs(a(cls), min, end)],
   [/^(\w+) .+ requires a (\w+): reassign it/, (cls, end) => `${a(cls)} cannot be without its ${name(end)}: give it another one instead`],
   [/^At least (\d+) (\w+)\(s\) required$/, (min, cls) => (min === "1" ? `Choose ${a(cls)}` : `Choose at least ${min}: ${name(cls)}`)],
   [/^(\w+) ID is required$/, (cls) => `Choose ${a(cls)}`],

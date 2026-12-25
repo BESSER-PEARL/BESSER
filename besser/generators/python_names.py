@@ -73,7 +73,9 @@ _KEY_TYPES = frozenset({"int", "str", "float"})
 _BUILTIN_TYPES = _KEY_TYPES | {"bool"}
 _PRIMITIVE_TYPES = _BUILTIN_TYPES | {"date", "datetime", "time", "timedelta"}
 #: Variables a join table gives way to.
-_TABLE_VARIABLES_TAKEN = (KEPT_NAMES | _USED_NAMES | _BUILTIN_TYPES | {"object", "enum", "os", "keys", "rows_by_key"})
+_TABLE_VARIABLES_TAKEN = (KEPT_NAMES | _USED_NAMES | _BUILTIN_TYPES
+                          | {"object", "enum", "os", "keys", "rows_by_key", "taken_along", "open_circles",
+                             "other_holders", "left_short"})
 _CREATE_SUFFIXES = ("Create", "Update", "LinkCreate")
 
 

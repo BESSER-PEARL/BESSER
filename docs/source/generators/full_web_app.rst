@@ -183,7 +183,8 @@ agent, with its folder, its file and its port. The first agent of an app, called
 
 The second line starts the agent on the network, on its port, whatever host and port its ``config.yaml`` has,
 and leaves that file as it is. The port is 8765 for the first agent, 8766 for the second, and so on.
-An agent on Telegram opens no port: its second line is ``python Helper.py``.
+An agent on Telegram opens no port: its second line is ``python Helper.py``. Before it starts, with Docker Compose
+too, it needs its bot token in its ``config.yaml``, under ``platforms``, ``telegram``, as ``token``.
 Install the agent first, as its ``readme.txt`` says.
 
 **Frontend** (Node.js 22 or newer):
@@ -332,6 +333,10 @@ Multi-agent projects
 When you generate from the editor, every agent diagram of the project is included, and the class diagram and the GUI
 model are the ones that are open in the project.
 
+A project of the web editor can hold several diagrams of each type (see :doc:`../web_editor_backend`). The web app is
+generated from the active GUI diagram and the class diagram it refers to. When its screens have an agent component,
+every ``AgentDiagram`` of the project is generated, not only the one that the GUI diagram refers to.
+
 A project may contain several ``AgentDiagram``\ s. Each becomes one generated agent under
 ``agents/<slug>/`` in the output zip, and the web-app deploys all of them as independent
 WebSocket services.
@@ -346,15 +351,20 @@ WebSocket services.
   JSON map (``{"Alpha": 8765, "Beta": "wss://beta.example.com"}``) and opens the WebSocket
   matching its own ``agent-name`` prop. A number is a port of the host the app was opened on, a
   string a full address. For an agent the map does not hold, it uses ``VITE_AGENT_URL``, else
-  port 8765 of that host.
+  port 8765 of that host. A chat without an agent name talks to the first agent.
+* **Chats without an agent** — a chat whose agent is on Telegram connects to nothing, whatever
+  addresses are set, and says so on the page. So does a chat with a name that no agent of the app
+  has, for example because the agent was renamed; in an app with one agent, that chat talks to this
+  agent. The generator logs a warning for each such chat, and ``frontend/README.md`` lists them.
 * **Local docker-compose** — one service block per agent with port offsets
   (``8765``, ``8766``, ...) and a build-time ``VITE_AGENT_URLS`` argument injected into the
   frontend image. Each agent's Dockerfile rewrites the websocket and Streamlit ``host`` and
   ``port`` in its ``config.yaml`` so the published ports reach it; the ``config.yaml`` in
   the output keeps ``localhost``. Outside Docker, the commands in the app's ``README.md`` start
-  each agent on the network, on its own port (one on Telegram has none), and ``npm run dev`` reads the map from
-  ``docker-compose.yml``. An agent whose name has letters outside ASCII is the service
-  ``agent-<n>``, its place in the list, because Docker Compose refuses such a service name.
+  each agent on the network, on its own port, and ``npm run dev`` reads the map from
+  ``docker-compose.yml``. An agent on Telegram has no port and is not in the map. An agent whose name
+  has letters outside ASCII is the service ``agent-<n>``, its place in the list, because Docker
+  Compose refuses such a service name.
 * **Test pages** — an agent also opens a chat page of its own, the Streamlit UI, on the port
   ``platforms.websocket.streamlit.port`` of its ``config.yaml``: ``5000`` for the first agent,
   ``5001`` for the second, and so on, so that all of them can run at the same time. A port you

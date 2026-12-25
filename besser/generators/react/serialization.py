@@ -862,10 +862,7 @@ class GuiSerializationMixin:
                 for end in offered:
                     form_columns.append(self._lookup_form_column(
                         end, configured_lookup_fields.get(end.name), is_linked_end(domain_concept, end)))
-                links_to_add = [
-                    {"field": end.name, "entity": end.type.name} for end in settable_ends(domain_concept, self.model)
-                    if end.multiplicity.min > 0 and end not in offered
-                ]
+                links_to_add = self._links_to_add(domain_concept, {end.name for end in offered})
                 if links_to_add:
                     node["chart"]["linksToAdd"] = links_to_add
 
@@ -877,10 +874,10 @@ class GuiSerializationMixin:
             if form_columns:
                 # An empty table names the page to go to first, when a new record needs a record of another class
                 for column in form_columns:
-                    listed = self._list_screen(column.get("entity")) if column.get("required") else None
+                    listed, listed_class = self._screen_to_add_on(column.get("entity") if column.get("required") else None)
                     if listed is not None:
                         column["listPath"] = listed.route_path or page_route(listed.name)
-                        column["listName"] = listed.description or self._humanize(listed.name)
+                        column["listEntity"] = listed_class.name
                 node["chart"]["formColumns"] = form_columns
             if domain_concept is not None and domain_concept.is_abstract:
                 node["chart"]["canCreate"] = False  # its records are made as one of its subclasses
@@ -1064,6 +1061,11 @@ class GuiSerializationMixin:
         taken = end.multiplicity.max > 1 and near is not None and near.multiplicity.min == near.multiplicity.max == 1
         return not taken or is_linked_end(domain_concept, end) or end_key(end) in self._demanded_ends
 
+    def _links_to_add(self, cls: Class, offered: Set[str]) -> List[Dict[str, str]]:
+        """The mandatory ends a form of the class says are still to add, because it does not offer them itself."""
+        return [{"field": end.name, "entity": end.type.name} for end in settable_ends(cls, self.model)
+                if end.multiplicity.min > 0 and end.name not in offered]
+
     def _kept_by_updates(self, cls: Class) -> Set[str]:
         """The fields of a saved record that the backend's update leaves as they are, whatever it is sent: the
         key, a password and, for a link of an association class, the two records it joins."""
@@ -1218,11 +1220,14 @@ class GuiSerializationMixin:
         node["has_buttons"] = any(isinstance(element, Button) for element in placed)
         node["submit_label"] = form.submit_label or "Submit"
         node["submit_class"] = (attributes or {}).get("data-submit-class")
+        domain_class = getattr(form.data_binding, "domain_concept", None)
+        offered = {field.get("field") for field in node["inputs"]}
+        if domain_class is not None:
+            node["links_to_add"] = self._links_to_add(domain_class, offered) or None
         if form.mode != "create":
             node["mode"] = form.mode
-            if form.data_binding is not None and form.data_binding.domain_concept is not None:
-                node["kept"] = self._kept_values(form.data_binding.domain_concept,
-                                                 {field.get("field") for field in node["inputs"]})
+            if domain_class is not None:
+                node["kept"] = self._kept_values(domain_class, offered)
         node.update(self._success_page(form))
         node["success_message"] = form.success_message
 
@@ -1319,7 +1324,7 @@ class GuiSerializationMixin:
         if isinstance(attribute.owner, Association):
             column = self._lookup_form_column(
                 attribute, is_association_row=self._is_linked_end(form, attribute))
-            return {**self._form_lookup_binding(column), "required": column["required"] or None, "fixed": fixed}
+            return {**self._form_lookup_binding(column, attribute), "required": column["required"] or None, "fixed": fixed}
         attr_type = getattr(attribute, "type", None)
         type_name = "enum" if isinstance(attr_type, Enumeration) else getattr(attr_type, "name", "str")
         is_bool = type_name in ("bool", "boolean")
@@ -1346,15 +1351,17 @@ class GuiSerializationMixin:
         })
 
     @staticmethod
-    def _form_lookup_binding(column: Dict[str, Any]) -> Dict[str, Any]:
+    def _form_lookup_binding(column: Dict[str, Any], end: Property) -> Dict[str, Any]:
         """A lookup form column as a bound form posts it: the key of the chosen record, or the keys of all."""
+        to_own_class = len({other.type for other in end.owner.ends}) == 1
         return {
             "field": column["path"],
             "field_type": column["target_type"],
             "label": readable_name(column.get("label") or column["path"]),
             "nullable": not column["required"] or None,
-            # A mandatory link that can wait (get_deferred_ends), and what to call the record it leads to
-            "later": readable_name(column["entity"]).lower() if column.get("deferred") else None,
+            # A mandatory link that can wait (get_deferred_ends), and what to call the record it leads to. Not by its
+            # class where that is the class of the form: "Category saved. Still to add: parent."
+            "later": readable_name(end.name if to_own_class else column["entity"]).lower() if column.get("deferred") else None,
             "many": "list" if column["type"] == "list" else None,
             "lookup": {
                 "entity": column["entity"],
@@ -1403,7 +1410,7 @@ class GuiSerializationMixin:
                 continue
             selects.append({
                 "id": end.name if end.name not in taken else f"{end.name}_ref",
-                **self._form_lookup_binding(column),
+                **self._form_lookup_binding(column, end),
                 "type": "Dropdown",
                 "required": column["required"] or None,
             })
@@ -1503,16 +1510,18 @@ class GuiSerializationMixin:
         return [(screen, table) for module in self._sorted_by_name(self.gui_model.modules)
                 for screen in self._sorted_by_name(module.screens) for table in self._elements_of(screen, Table)]
 
-    def _list_screen(self, class_name: Optional[str]) -> Optional[Any]:
-        """The first screen that lists all records of the class called ``class_name`` in a table, else those of one
-        of its subclasses: an abstract class has no list of its own, and a record of a subclass is one of its
-        records. A record page shows the records of one record only."""
+    def _screen_to_add_on(self, class_name: Optional[str]) -> Tuple[Optional[Any], Optional[Class]]:
+        """The first other screen with a table that adds records of the class called ``class_name``, and that class;
+        else one that adds those of a subclass: an abstract class has no records of its own, and a record of a
+        subclass is one of its records. A record page is open for one record only."""
         lists = [(screen, table.data_binding.domain_concept) for screen, table in self._tables_by_screen()
-                 if class_name and screen.record_class is None and table.data_binding is not None
-                 and isinstance(table.data_binding.domain_concept, Class)]
-        return next((screen for screen, cls in lists if cls.name == class_name),
-                    next((screen for screen, cls in lists
-                          if class_name in {parent.name for parent in cls.all_parents()}), None))
+                 if class_name and screen is not self._current_screen and screen.record_class is None
+                 and table.action_buttons and table.data_binding is not None
+                 and isinstance(table.data_binding.domain_concept, Class)
+                 and not table.data_binding.domain_concept.is_abstract]
+        return next((found for found in lists if found[1].name == class_name),
+                    next((found for found in lists if class_name in {parent.name for parent in found[1].all_parents()}),
+                         (None, None)))
 
     def _class_of_table(self, source: Any) -> Optional[Class]:
         """The class a table shows, found by the table itself or its id."""

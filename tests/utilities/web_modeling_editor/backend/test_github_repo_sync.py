@@ -953,6 +953,13 @@ def test_the_deploy_readme_holds_the_description_and_the_generation_date():
         assert blank == bare
 
 
+def test_the_deploy_readme_names_what_start_py_needs_on_debian_and_ubuntu():
+    """The README.md of a downloaded app did, this one did not."""
+    readme = GitHubService("token").generate_readme_content(
+        "Library", owner="me", repo_name="library", deployment_type="webapp")
+    assert "on Debian and Ubuntu with the package\n`python3-venv`" in readme.split("python3 start.py")[0]
+
+
 def test_a_description_holding_the_besser_block_markers_survives_a_push():
     """The README block markers in a description would make a later push strip or replace the user's text."""
     from besser.utilities.provenance import (

@@ -123,10 +123,10 @@ Dynamic data tables with:
   of a record that does not exist are left out
 - When the records cannot be loaded, the title stays and a button tries again
 - An empty table says what to add first: when a new record needs a record of another class (a required end
-  that cannot wait) and that class has no records yet, the table names it, as a link to the first page that
-  lists its records in a table, or those of a subclass when the class has no list of its own (``"listPath"``
-  and ``"listName"`` of the form column). The record a page is
-  open for does not count, and a class that cannot be read is taken as one that has records. On the page of a
+  that cannot wait) and that class has no records yet, the table names it, as a link to the first other
+  page with a table that adds its records, or those of a subclass when no page adds them (``"listPath"``
+  and ``"listEntity"``, the class added there, of the form column). Without such a page it is named without a link.
+  The record a page is open for does not count, and a class that cannot be read is taken as one that has records. On the page of a
   record, an empty table of related records is called by its title ("No led teams yet.")
 - Pagination
 - Colours from the theme's ``--ds-*`` variables of the design's stylesheet, also in the
@@ -330,6 +330,11 @@ relations it does not show back unchanged, and says so when there is no record t
 The same holds for an input the user did not touch: the form compares what each control submits
 with what it submitted at the start, and sends the stored value for an equal one. A control cannot
 always show what is stored (a file, a slider without a value, a choice that is no longer in the list).
+
+A mandatory link that can wait (see :ref:`links that can wait <links-that-can-wait>`) is marked "can be added later"
+in a form that adds a record and in one that changes a record without it; once the record has the link, the form asks
+for one. A form in which the design has no input for a missing link says so in a line above its button ("Still to add:
+booking."). After a save the message names the links the record still misses, also after a ``success_message``.
 
 A new record often needs related records (an order line must reference its order, a book
 needs an author). For each such association end that no input of the form supplies, a new

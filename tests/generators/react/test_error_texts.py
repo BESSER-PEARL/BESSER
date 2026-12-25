@@ -28,6 +28,9 @@ def _refused(status, detail):
 @pytest.mark.parametrize("detail, sentence", [
     ("Cannot delete Library 1: Book 2 requires at least 1 library",
      "This library cannot be deleted: a book has to keep its library."),
+    ("Cannot delete Category 2: Category 3 requires at least 1 parent",
+     "This category cannot be deleted: another category has to keep its parent."),
+    ("Team 1 requires at least 1 players", "A team has to keep its players."),
     ("Cannot delete this Booking: Reader 4 requires at least 2 events",
      "This booking cannot be deleted: a reader has to keep at least 2 events."),
     ("Cannot delete Order 1: OrderLine 3 would be deleted with it, and Invoice 9 requires at least 1 line",

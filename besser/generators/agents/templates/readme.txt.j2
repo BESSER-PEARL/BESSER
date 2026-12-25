@@ -27,6 +27,11 @@ intent classifier:
 {% set file = agent.name ~ '.py' %}
 {% set word = file | shell_word %}
 {% set command = start_command(agent.name) %}
+{% if on_telegram %}
+This agent is on Telegram. Before you start it, write its bot token, which @BotFather on
+Telegram gives you, in config.yaml, under platforms, telegram, as token.
+
+{% endif %}
 {% if web_app_port %}
 To start the agent for the web app, run this in the folder of this file:
     {{ start_command(agent.name, web_app_port) }}

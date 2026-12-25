@@ -195,7 +195,9 @@ configuration. A relative import that resolves to no file, and a ``.jsx`` /
 no automatic JSX runtime, are blockers: both leave a blank page in the browser.
 The JSX rule reports one finding per project, naming the files, since one
 config line fixes them all. Another framework's JSX plugin (Solid, Preact, Qwik,
-Vue), registered in the bundler's config, counts as such a runtime. Import specifiers are read from code tokens, so
+Vue), registered in the Vite config, counts as such a runtime. A project that does not
+use React is judged only when it has a Vite config and sets no ``jsxFactory``: other build
+tools (Nuxt, Stencil) compile JSX themselves. Import specifiers are read from code tokens, so
 the word ``import`` or ``from`` inside a string literal or JSX text is not
 an import.
 An undeclared package is reported as a warning, because a bundler can still

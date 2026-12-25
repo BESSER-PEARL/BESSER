@@ -678,7 +678,15 @@ How the model shapes these endpoints:
   type is not ``bool``, ``int`` or ``float``) out of the record.
 * ``PUT`` replaces every attribute and each to-one relation whose foreign key
   the record holds (one left out of the body becomes empty or its default), and
-  keeps any other relation it is not sent.
+  keeps any other relation it is not sent. It never empties a required relation
+  whose key the record holds: left out or sent as ``null``, it is refused with
+  ``422``. One that :ref:`can wait <links-that-can-wait>` is kept when it is left
+  out, and ``null`` is refused with ``409`` once it is set.
+  ``null`` for a list that needs a record is refused with ``422`` where ``POST``
+  demands the list, as it can for a many-to-many and for a list through an
+  association class. Otherwise it counts as an empty list (see below). In a backend
+  generated with ``nested_creations=True`` it also does so for both ends of a
+  many-to-many without an association class.
 * ``POST`` requires a password attribute like any other, but ``PUT`` never
   changes it: it takes ``<Class>Update``, where the password may be left out
   and whatever it holds is ignored, so a form that reads a record and sends it
@@ -723,29 +731,60 @@ How the model shapes these endpoints:
   characters on Oracle (see :doc:`alchemy`).
 * An association end with a **lower bound of 1** is required by ``POST``: a to-one end on the side that holds
   the foreign key, and a many-to-many end (a missing one is refused with ``422``, an empty list with ``400``).
-  The many end of a one-to-many is not, whatever its lower bound, since each of its records names this one: an
-  order is created without lines, then its lines are added, and deleting the last line is refused unless the
-  whole order goes. Of a one-to-one required on both ends, only the side that holds the key requires the other.
+  The many end of a one-to-many without an association class is not, whatever its lower bound, since each of its
+  records names this one: an order is created without lines, then its lines are added, and deleting the last line
+  is refused unless the whole order goes. An order also keeps the number of lines it needs: an empty list, or
+  moving a line away, is refused (``400`` or ``409``) when that would leave too few. While it has fewer than it
+  needs, an empty list is accepted if its lines can do without an order. Of a one-to-one required on both ends,
+  only the side that holds the key requires the other.
 
   .. _links-that-can-wait:
 
   When required links close a circle, no first record could have them all: two ends of a many-to-many with
   ``1..*``, three classes that each require the next, a class that requires another object of its own. One link
   of each circle can then wait: ``POST`` accepts a record without it, and ``PUT`` sets it once both records
-  exist. After that it cannot be emptied again, only changed. The link is the same in every generation: the
+  exist. Once it has the records it needs it cannot be emptied again, only changed. The link is the same in every generation: the
   many end of a one-to-many if the circle has one, else an end of a many-to-many, else a foreign key (whose
-  column is nullable), and the last by name of several alike. A required link outside a circle never waits.
+  column is nullable), and the last by name of several alike. Of circles that share links, as few links as
+  possible wait: one that is in all of them is enough. A required link outside a circle never waits.
+  An app generated again over the database of an earlier version of BESSER can have a waiting link whose column
+  there is still required: the first record without it is refused with ``409`` until
+  :doc:`besser migrate <../cli/migrate>` has changed the table.
 * A ``DELETE`` that would leave another record without a link it requires is
-  refused with ``409`` and a message naming that record, including when the
-  record is required by a part that would be deleted with its whole.
+  refused with ``409`` and a message naming that record, including when the other
+  record is of the same class (a category with subcategories that need their
+  parent) and when the record is required by a part that would be deleted with its
+  whole. The known limits below name what it does not look at.
+  ``DELETE /{entity}/bulk/`` deletes all the records or none, and records deleted
+  in the same request do not hold each other. The exception is records that require
+  each other through links that cannot wait: of two employees who are each other's
+  required contact, where a contact is any person, the database refuses the delete
+  (``409``) until one of them has another contact.
 
 Known limits:
 
 * An association class that specializes a class with a table is refused, see :doc:`alchemy`.
 * A record that is, directly or through others, one of its own parts cannot be
-  deleted (``409``) until the cycle is broken. In a one-to-many from a class to
-  itself that is not a composition, deleting a record whose to-one end points
-  at the record itself answers ``500``; clear that end with an update first.
+  deleted (``409``) until the cycle is broken.
+* A ``PUT`` or ``POST`` that gives one end of a **one-to-one required on both ends**
+  another partner leaves the former one without, and the answer does not say so.
+  Refusing it would tie the two records together for good, since neither can be
+  deleted alone.
+* A ``PUT`` that changes **both ends of a link of a class to itself**, or to its parent
+  class, checks each end alone. Ann mentors Ben and Cat and needs at least one mentee:
+  a ``PUT`` of Ben with another mentor (or none) and with Cat as a mentee leaves Ann
+  without one, and the answer does not say so. When one end is changed first, the
+  request for the other is refused (``409``).
+* Two records that **require each other without a composition** hold each other: with an
+  order that needs at least one line, and a line that needs its order, the last line
+  cannot be deleted or moved away and the order cannot be deleted (``409``). Model the
+  order as the whole of a composition: deleting it then deletes its lines.
+* The links that others require **to an association class** are not looked at. With a
+  class ``Enrollment`` between students and courses, and a teacher that needs at least
+  one enrollment, deleting the last enrollment of the teacher, directly or with its
+  student or course, leaves the teacher without one, and the answer does not say so.
+  The same goes for a required to-one link of the teacher to an enrollment, where that
+  link can wait; where it cannot, the database refuses the request (``409``).
 * With ``nested_creations=True``, only ``POST /x/`` creates the new objects of a
   many-to-many end, with their attributes and not their own relations. ``PUT`` takes
   ids there and answers ``500`` for an object: create the related record first
@@ -855,6 +894,30 @@ When an association class carries the association, the ``POST`` body holds the l
 update routes read links: a date or time arrives as ISO text, an attribute left out takes its default, and
 a value that does not parse, or that breaks a rule or value range of the association class, is refused
 with ``422`` naming the attribute.
+
+.. _backend-association-classes:
+
+Association Classes
+^^^^^^^^^^^^^^^^^^^
+
+When a binary association carries an **association class**, for example ``ReservedRoom`` with ``agreed_price`` and
+``additional_charges`` between ``Booking`` and ``Room``, the API manages the link through that class instead of a
+plain join table:
+
+- The create and update bodies of each navigable end carry **link objects** instead of bare ids:
+  ``"rooms": [{"target": 101, "agreed_price": 95.0, "additional_charges": 5.0}]``, where ``target`` is the primary key
+  of the linked record. A plain id is accepted too: it keeps a link that exists, and creates one with the association
+  attributes left unset. When the association class has a required attribute without a default, a plain id cannot
+  create a link: the request is answered ``422`` naming the missing attributes. A ``target`` that does not exist is
+  answered ``404``. A to-one end through an association class is optional at creation: the link can be made later from
+  the other side or through the association class's own endpoints.
+- ``PUT`` reconciles the links of an end that the body sends: a target that is no longer listed loses its link, a new
+  one gets a link, and a kept one has its association attributes updated. An end left out of the body keeps its links.
+- ``GET /booking/?detailed=true`` returns the linked records and, as ``<end>_links`` (``rooms_links``), the rows of the
+  association class. On the association class itself it returns the two linked records under the names of the ends.
+- The association class has its own endpoints. Its create body holds one field per end plus its attributes, and a
+  single link is addressed by both keys (``/reservedroom/{bookings_id}/{rooms_id}/``).
+- The id attribute of a linked class need not be called ``id``: ``Room.number`` is the key of its records.
 
 
 Model Rules Across Associations

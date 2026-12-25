@@ -4,6 +4,7 @@ A booking needs a guest to contact and a guest needs a booking to stay in: one o
 the other (``structural_utils.get_deferred_ends``).
 """
 import json
+import re
 
 CLASSES = {"Booking": [("code", "str")], "Guest": [("name", "str")], "Customer": [("name", "str")],
            "PurchaseOrder": [("reference", "str")]}
@@ -19,6 +20,11 @@ def _form(data_source, field):
         {"tagName": "input", "attributes": {"type": "text", "name": field}},
         {"tagName": "button", "attributes": {"type": "submit"}, "components": [{"type": "textnode", "content": "Add"}]},
     ]}
+
+
+def _form_of(mode, data_source, field):
+    form = _form(data_source, field)
+    return {**form, "attributes": {**form["attributes"], "data-mode": mode}}
 
 
 def _fields(page):
@@ -57,11 +63,14 @@ const fields: any[] = [{{ name: "name", field: "name" }}, {{ name: "stay", field
 console.log(JSON.stringify([
   stillToAdd(fields, {{ name: "Ada" }}), stillToAdd(fields, {{ name: "Ada", stay: 3, rooms: [] }}),
   stillToAdd(fields, {{ name: "Ada", stay: 3, rooms: [1] }}), stillToAdd(fields.slice(0, 1), {{}}),
+  stillToAdd(fields, {{ stay: null, rooms: [1] }}, ["booking", "invoice"]),
 ]));
 """)
 
-    assert said == [" Still to add: booking, room.", " Still to add: room.", "", ""]
-    assert "`${entity ? humanize(entity) : \"Record\"} saved.${stillToAdd(fields, payload)}`" in block
+    assert said == ["Still to add: booking, room.", "Still to add: room.", "", "", "Still to add: booking, invoice."]
+    # After every save, also when the design has a message of its own
+    assert 'const text = successMessage || `${entity ? humanize(entity) : "Record"} saved.`;' in block
+    assert "text: `${text} ${stillToAdd(fields, payload, elsewhere)}`.trim()" in block
 
 
 def _dropdown(name, label):
@@ -92,4 +101,50 @@ def test_a_designed_field_of_a_link_that_waits_is_not_demanded(build_app, jsx):
     # A guest that has a booking keeps one, as the API demands
     guest = app.page("Guest")
     assert 'required={initial["stay"].length > 0}' in jsx(guest, "LookupSelect")
-    assert '{initial["stay"].length > 0 && <span' in guest and "can be added later" not in guest
+    # The label of one that still misses it says so, and the message after the save does too
+    star, later = re.search(r'\{"Stay"\}\{initial\["stay"\]\.length > 0 \? <span [^>]*>(.*?)</span> '
+                            r': <span [^>]*>(.*?)</span>\}</label>', guest).groups()
+    assert (star, later) == ("*", " (can be added later)")
+    assert {"name": "stay", "field": "stay", "type": "int", "target": "id", "nullable": True,
+            "later": "booking"} in _fields(guest)
+
+
+def test_a_form_that_does_not_offer_the_link_names_it_too(build_app, jsx, run_ts):
+    """The page of a guest changes only the name: nothing said that the guest still has no booking."""
+    app = build_app(CLASSES, {
+        "Guest": {"components": [_form_of("edit", "cls-Guest", "name")], "record_class": "cls-Guest"},
+        "Customer": {"components": [_form_of("edit", "cls-Customer", "name")], "record_class": "cls-Customer"},
+        "Booking": {"components": [_form_of("edit", "cls-Booking", "code")], "record_class": "cls-Booking"},
+        "New": [_form_of("create", "cls-Customer", "name")],
+    }, ASSOCIATIONS)
+
+    def links(name):
+        props = jsx(app.page(name), "FormBlock")
+        begin = props.find("linksToAdd={")
+        return begin >= 0 and json.JSONDecoder().raw_decode(props[begin + len("linksToAdd={"):])[0]
+
+    assert links("Guest") == [{"field": "stay", "entity": "Booking"}]
+    # As the dialog of a table does (test_table_writes.py)
+    assert links("Customer") == links("New") == [{"field": "orders", "entity": "PurchaseOrder"}]
+
+    data = app.file("components", "runtime", "formData.ts")
+    begin = data.index("export const lacksLink")
+    assert run_ts(f"""
+{data[begin:data.index(";" + chr(10), begin) + 1].replace("export ", "")}
+console.log(JSON.stringify([
+  lacksLink({{ stay: null, stay_id: null }}, "stay"), lacksLink({{ orders: [] }}, "orders"),
+  lacksLink({{ stay: {{ id: 1 }} }}, "stay"), lacksLink({{ orders: [{{ id: 1 }}] }}, "orders"),
+  lacksLink({{}}, "stay"), lacksLink(null, "stay"),
+]));
+""") == [True, True, False, False, False, False]
+
+
+def test_a_link_to_the_own_class_is_named_by_its_field(build_app):
+    """"Category saved. Still to add: category." stood below a field called Parent."""
+    app = build_app({"Category": [("name", "str")]}, {"Categories": [_form("cls-Category", "name")]},
+                    [("tree", ("Category", "children", "0..*"), ("Category", "parent", "1"))])
+
+    assert {"parent": "parent"} == {
+        field["field"]: field["later"] for field in _fields(app.page("Categories")) if "later" in field}
+    # For a link the form has no input for
+    assert "humanize(other === entity ? field : other)" in app.file("components", "runtime", "FormBlock.tsx")

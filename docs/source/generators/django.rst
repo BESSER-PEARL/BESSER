@@ -240,9 +240,10 @@ filters by enumerations, booleans and dates. A link to one object is a field tha
 an association class are edited inside the two objects they link. A class that is abstract in the model has a table but
 no list of its own: a person is created as a member or as a coach.
 
-A method that can be called without a value is an action of the list. It is called on each selected record, which is then
-saved, and the message shows what it returned. When it fails, or the database refuses the record, nothing of that record
-is saved.
+A method that can be called without a value is an action of the list. It is called on each selected record, and the
+message shows what it returned. What it changed on the record is saved, unless the method wrote that record to the
+database itself. A selected record that an earlier call deleted is skipped. When the method fails, or the database
+refuses the record, nothing of that call is saved.
 
 The identifier of a record that exists cannot be changed, because Django would save a second record: delete the record
 and add it again.
@@ -255,9 +256,9 @@ inherited, else by its first own attribute.
 
 **Home page**
 
-`http://localhost:8000 <http://localhost:8000>`_ leads to the admin. With a GUI model that has a ``DataList`` it shows the
-home page of the generated pages instead. For a home page of your own, add its path to the list in ``urls.py`` of the
-project.
+`http://localhost:8000 <http://localhost:8000>`_ leads to the admin. With a GUI model that has a ``DataList`` with a data
+source (``list_sources``) it shows the home page of the generated pages instead. For a home page of your own, add its
+path to the list in ``urls.py`` of the project.
 
 .. versionchanged:: 9.1.0
    ``/`` was the welcome page of Django, and the admin did not save what a method changed. The whole of a composition may
@@ -292,16 +293,20 @@ multi-table inheritance). A person that is a student is ``person.student``. When
 class that extends it, has the name ``student`` already, Django would refuse the model: the link is then written with
 ``related_name='+'`` and there is no ``person.student``; use ``Student.objects.get(pk=person.pk)``.
 
-A class may extend several others. Its parents then have keys of different names, because a class cannot inherit two of
-the same: ``floating_id`` instead of ``id``, and ``floating_vehicle_ptr`` for the link to ``Vehicle`` when both parents
+A class may extend several others. It cannot inherit two keys of the same name, so parents whose keys would have one get
+others: ``floating_id`` instead of ``id``, and ``floating_vehicle_ptr`` for the link to ``Vehicle`` when both parents
 extend it. A boat that is ``Floating`` and ``Motorized`` is one vehicle.
+
+.. warning::
+   When you add such a class to a project with data, the keys of its parents may be renamed, and ``makemigrations`` and
+   ``migrate`` do not carry the existing records over: write that migration yourself.
 
 Methods
 -------
 
 A method with code is copied to the model. One without code gets a body when its name and the attributes say what it does
 (``get_name``, ``set_name``), else it raises ``NotImplementedError``. Methods that every Django model has, such as
-``save()``, ``delete()`` and ``clean()``, are left to Django when they have no code.
+``save()``, ``delete()`` and ``clean()``, are left to Django when they have no code; ``__str__`` returns the attributes.
 
 Association Classes
 -------------------

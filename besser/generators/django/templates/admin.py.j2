@@ -3,6 +3,36 @@ from django.contrib import admin
 from django.db import transaction
 {% endif %}
 from {{app_name}}.models import *
+{% if actions %}
+
+
+def _call_on_each(modeladmin, request, queryset, method):
+    """Call the method on each selected record, and save what it changed unless it wrote the record itself."""
+    count = 0
+    results = []
+    for selected in queryset:
+        records = modeladmin.model._base_manager.filter(pk=selected.pk)
+        try:
+            with transaction.atomic():
+                # Read again: the call on another record may have changed or deleted this one.
+                obj = records.select_for_update().first()
+                if obj is None:
+                    continue
+                stored = records.values().get()
+                result = getattr(obj, method)()
+                changed = any(getattr(obj, field) != value for field, value in stored.items())
+                if changed and obj.pk == selected.pk and records.values().first() == stored:
+                    obj.save()
+            count += 1
+            if result is not None:
+                results.append(f"{obj}: {result}")
+        except Exception as e:
+            modeladmin.message_user(request, f"Error executing {method} on {selected}: {e}", level='ERROR')
+    if count > 0:
+        message = f"Successfully executed {method}() on {count} {modeladmin.model.__name__.lower()}(s)"
+        modeladmin.message_user(request, ". ".join([message, *results]))
+
+{% endif %}
 {# Parents first: a class offers the actions of its abstract parents. #}
 {% for class in model.classes_sorted_by_inheritance() %}
 {% set options = admin_options.get(class.name) %}
@@ -17,22 +47,7 @@ from {{app_name}}.models import *
 @admin.action(description='Execute {{method.name}}() on selected {{class.name|lower}}s')
 def {{class.name|lower}}_{{method.name}}_action(modeladmin, request, queryset):
     """Execute {{method.name}} on selected objects"""
-    count = 0
-    results = []
-    for obj in queryset:
-        try:
-            with transaction.atomic():
-                result = obj.{{method.name}}()
-                if obj.pk is not None:  # the method may have deleted it
-                    obj.save()
-            count += 1
-            if result is not None:
-                results.append(f"{obj}: {result}")
-        except Exception as e:
-            modeladmin.message_user(request, f"Error executing {{method.name}} on {obj}: {str(e)}", level='ERROR')
-    if count > 0:
-        message = f"Successfully executed {{method.name}}() on {count} {{class.name|lower}}(s)"
-        modeladmin.message_user(request, ". ".join([message, *results]))
+    _call_on_each(modeladmin, request, queryset, '{{method.name}}')
 
 {% endtrace %}
 {% endfor %}

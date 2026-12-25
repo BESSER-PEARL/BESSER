@@ -45,8 +45,7 @@ start from :doc:`PlantUML <../buml_language/model_building/plantuml_structural>`
 2. Check it
 -----------
 
-Open **Quality Check > Syntactic check**. The editor says that the diagram is correct, or lists what to repair and
-why.
+Open **Quality Check > Syntactic check**. The editor says **Diagram is valid**, or lists what to repair and why.
 
 3. Generate the app
 -------------------
@@ -54,7 +53,7 @@ why.
 Open **Generate > Web > Web Application**. The project has no screens yet, so the button reads **Create screens and
 generate**: the editor makes an overview page and a page for each class, which you can change later in the GUI diagram.
 
-You get a ZIP file. It holds a React frontend, a FastAPI backend with a database, and a ``README.md``. This step uses no
+The browser downloads ``web_app.zip``, and the new screens open in the GUI diagram. The file holds a React frontend, a FastAPI backend with a database, and a ``README.md``. This step uses no
 language model: the same model gives the same code, every time and for free.
 
 4. Run it
@@ -67,8 +66,8 @@ Unzip the file, open a terminal in its folder and run:
    python3 start.py
 
 On Windows, double-click ``start.py`` or run ``python start.py``. The first start installs what the app needs, which takes
-a few minutes and an internet connection. Then your browser opens the app on ``http://localhost:3000``: a page for the
-books and one for the authors, where you add, change, search and delete records. The API behind it is documented on
+a few minutes and an internet connection. Then your browser opens the app on ``http://localhost:3000``: an overview,
+a page for the books and one for the authors, where you add, change, search and delete records. The API behind it is documented on
 ``http://localhost:8000/docs``. Ctrl+C stops both.
 
 5. Change it

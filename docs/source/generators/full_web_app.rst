@@ -74,7 +74,8 @@ What it does not do
 
 - **Ask who is calling.** The app has no accounts: everyone who opens it can read and change everything.
 - **Change the tables of an existing database by itself**: see *The Database After a Model Change* in :doc:`backend`.
-- **Use a server database unless you say so.** The data is in an SQLite file. Set ``DATABASE_URL`` for PostgreSQL or MySQL.
+- **Use a server database unless you say so.** The data is in an SQLite file. Set ``DATABASE_URL`` and install a
+  driver for PostgreSQL or MySQL.
 - **Start agents with** ``start.py``. Docker Compose starts them.
 - **Accept a model name with a slash** (``Orders/Invoices``), because the database file is named after the model.
 

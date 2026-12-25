@@ -11,6 +11,7 @@ from besser.generators.association_classes import (
 )
 from besser.generators.generator_interface import InvalidIdentifierError, require_valid_identifiers
 from besser.generators.python_classes.python_classes_generator import with_usable_members
+from besser.generators.spring.java_types import validate_java_package
 from besser.utilities import sort_by_timestamp
 from besser.utilities.generation_trace import trace_source, traced_environment
 
@@ -92,7 +93,7 @@ class JavaGenerator(GeneratorInterface):
 
     def __init__(self, model: DomainModel, output_dir: str = None, package_name: str = None):
         super().__init__(model, output_dir)
-        self.package_name = package_name
+        self.package_name = validate_java_package(package_name) if package_name else None
 
     def generate(self):
         require_valid_identifiers(self.model)

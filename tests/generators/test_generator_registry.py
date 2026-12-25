@@ -5,6 +5,7 @@ tools are derived from it. The snapshots under ``snapshots/`` were captured from
 the two hand-written lists the registry replaced; an intended change to either
 surface updates them.
 """
+import importlib.util
 import inspect
 import json
 import re
@@ -177,10 +178,12 @@ def test_an_option_is_declared_in_full(spec, option):
     assert not option.description.endswith(".")
     assert option.type in _JSON_TYPES and option.items in _JSON_TYPES
     assert option.default is None or option.unset is None
+    assert len(option.choice_labels) in (0, len(option.choices))
     default = option.effective_default
     assert default is None or type(default) is _JSON_TYPES[option.type]
     if option.choices and default is not None:
         assert set(default if option.type == "array" else [default]) <= set(option.choices)
+    assert option.names in (None, "class") and not (option.names and "domain" not in spec.models)
 
 
 @pytest.mark.parametrize(("spec", "option"), [(s, o) for s, o in DECLARED if s.id != "forecaster"],
@@ -199,6 +202,15 @@ def test_the_schemas_come_from_the_declaration():
         assert spec.options == {option.name: option.schema() for option in spec.declared}
         if spec.agent_tool:
             assert spec.agent_tool.parameters == {o.name: o.schema() for o in spec.declared if o.agent}
+
+
+def test_the_docs_list_the_declared_options():
+    path = Path(__file__).parents[2] / "docs" / "write_generator_options.py"
+    module_spec = importlib.util.spec_from_file_location("write_generator_options", path)
+    docs = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(docs)
+    current = docs.PAGE.read_text(encoding="utf-8")
+    assert current == docs.page(current), "run: python docs/write_generator_options.py"
 
 
 def test_no_option_turns_on_what_asks_a_language_model():

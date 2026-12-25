@@ -33,12 +33,24 @@ class GeneratorOption:
     type: str = "boolean"
     # The allowed values, for an array those of its items; empty = any value of the type.
     choices: tuple[str, ...] = ()
+    # How the web editor shows them, in the same order; empty = as they are.
+    choice_labels: tuple[str, ...] = ()
+    # Values the web editor proposes for a text that can be any other one.
+    suggestions: tuple[str, ...] = ()
     # Passed to the generator when a caller leaves the option out. None = nothing is passed,
     # and ``unset`` says what the generator then does.
     default: Any = None
     # The value the constructor uses when it is given none, for an option without ``default``.
     unset: Any = None
     items: str = "string"
+    # Values of a saved configuration that are still taken and change nothing; not offered.
+    also_accepted: tuple[str, ...] = ()
+    # What the value names in the model: "class" = one of its classes. ``build_generator`` checks it.
+    names: str | None = None
+    # The option can be switched off by giving it no value.
+    optional: bool = False
+    # What a request to the web editor's API may also call it, from before it had one name everywhere.
+    former_name: str | None = None
     # What the model must hold for the option to have an effect, in a few words; None = nothing.
     needs: str | None = None
     # Offered to the Spec-Driven Agent as a parameter of the generator's tool.
@@ -53,7 +65,8 @@ class GeneratorOption:
         """The option as a JSON Schema property."""
         schema: dict[str, Any] = {"type": self.type}
         if self.type == "array":
-            schema["items"] = {"type": self.items, **({"enum": list(self.choices)} if self.choices else {})}
+            accepted = [*self.choices, *self.also_accepted]
+            schema["items"] = {"type": self.items, **({"enum": accepted} if accepted else {})}
         elif self.choices:
             schema["enum"] = list(self.choices)
         schema["description"] = self.description
@@ -177,18 +190,22 @@ _API_TESTS = GeneratorOption(
     description="Also write tests that create, read, update and delete a record of each class (pytest, in tests/)",
     default=False,
 )
-_DBMS = ("sqlite", "postgresql", "mysql", "mssql", "mariadb", "oracle")
+_DBMS = {
+    "choices": ("sqlite", "postgresql", "mysql", "mssql", "mariadb", "oracle"),
+    "choice_labels": ("SQLite", "PostgreSQL", "MySQL", "MS SQL Server", "MariaDB", "Oracle"),
+}
 
 
-def _http_methods(description: str, choices: tuple[str, ...], unset: list[str]) -> GeneratorOption:
-    # No default: check_options would fill it in, and the constructor's (``unset``) applies.
+def _http_methods(description: str, *choices: str, also_accepted: tuple[str, ...] = ()) -> GeneratorOption:
+    # No default: check_options would fill it in, and the constructor's (every method) applies.
     return GeneratorOption(name="http_methods", label="HTTP methods", description=description, type="array",
-                           choices=choices, unset=unset, agent=True)
+                           choices=choices, also_accepted=also_accepted, unset=list(choices), agent=True)
 
 
 def _generation_type(library: str) -> GeneratorOption:
     return GeneratorOption(
         name="generation_type", label="Code style", type="string", choices=("subclassing", "sequential"),
+        choice_labels=("Subclassing", "Sequential"),
         description=f"{library} code style (default: subclassing)", unset="subclassing", agent=True,
     )
 
@@ -224,6 +241,12 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
     GeneratorSpec(
         id="java",
         class_path="besser.generators.java_classes:JavaGenerator",
+        declared=(
+            GeneratorOption(
+                name="package_name", label="Package", type="string", optional=True,
+                description="Java package of the classes, for example org.acme.library",
+            ),
+        ),
         category="object_oriented",
         output_type="zip",
         file_extension=".zip",
@@ -323,16 +346,17 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 description="Name of the application and of its main class", unset="Application",
             ),
             GeneratorOption(
-                name="package_name", label="Java package", type="string",
-                description="Java package that holds the generated sources, in lowercase", unset="com.example",
-            ),
-            GeneratorOption(
                 name="spring_boot_version", label="Spring Boot version", type="string",
                 description="Version of Spring Boot the project is built with", unset="3.4.4",
+                suggestions=("3.5.6", "3.4.4", "3.3.13"),
             ),
             GeneratorOption(
                 name="java_version", label="Java version", type="string",
-                description="Java version the project is compiled for", unset="21",
+                description="Java version the project is compiled for", unset="21", suggestions=("17", "21", "25"),
+            ),
+            GeneratorOption(
+                name="package_name", label="Java package", type="string",
+                description="Java package that holds the generated sources, in lowercase", unset="com.example",
             ),
         ),
         label="Spring Boot backend (JPA entities, repositories, services, REST controllers)",
@@ -345,9 +369,8 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
         id="backend",
         class_path="besser.generators.backend:BackendGenerator",
         declared=(
-            # PATCH stays accepted: recorded options may name it.
-            _http_methods("Which operations the API offers: read, create, update, delete (PATCH is ignored)",
-                          ("GET", "POST", "PUT", "PATCH", "DELETE"), ["GET", "POST", "PUT", "DELETE"]),
+            _http_methods("Which operations the API offers: read, create, update, delete",
+                          "GET", "POST", "PUT", "DELETE", also_accepted=("PATCH",)),
             _UNIFORM_RESPONSES,
             _API_TESTS,
         ),
@@ -401,7 +424,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
         class_path="besser.generators.sql_alchemy:SQLAlchemyGenerator",
         declared=(
             GeneratorOption(
-                name="dbms", label="Database", type="string", choices=_DBMS,
+                name="dbms", label="Database", type="string", **_DBMS,
                 description="Database the tables are written for and the file connects to", default="sqlite", agent=True,
             ),
         ),
@@ -426,7 +449,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
         class_path="besser.generators.sql:SQLGenerator",
         declared=(
             GeneratorOption(
-                name="sql_dialect", label="Database", type="string", choices=_DBMS,
+                name="sql_dialect", former_name="dialect", label="Database", type="string", **_DBMS,
                 description="Database the CREATE TABLE statements are written for", default="sqlite",
             ),
         ),
@@ -447,10 +470,10 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
         class_path="besser.generators.supabase:SupabaseGenerator",
         declared=(
             GeneratorOption(
-                name="user_root", label="Class of the signed-in users", type="string",
-                description="Name of the class whose records are the people who sign in with Supabase (default: User); each person sees "
-                            "only their own rows", unset="User",
-                needs="a class for the people who sign in", agent=True,
+                name="user_root", label="Class of the signed-in users", type="string", names="class", optional=True,
+                description="Class whose records are the people who sign in with Supabase; each person sees only "
+                            "their own rows (default: User)",
+                unset="User", needs="a class for the people who sign in", agent=True,
             ),
         ),
         category="database",
@@ -477,6 +500,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
         declared=(
             GeneratorOption(
                 name="mode", label="Kind of schema", type="string", choices=("regular", "smart_data"),
+                choice_labels=("JSON Schema", "Smart Data Models"),
                 description="regular writes one JSON Schema of the model, smart_data a Smart Data Models folder for each class",
                 default="regular", agent=True,
             ),
@@ -541,7 +565,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
         models=("quantum",),
         declared=(
             GeneratorOption(
-                name="backend_type", label="Where the circuit runs", type="string",
+                name="backend_type", former_name="backend", label="Where the circuit runs", type="string",
                 description="Qiskit backend (default: aer_simulator)", unset="aer_simulator", agent=True,
             ),
             GeneratorOption(
@@ -590,8 +614,8 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
         id="rest_api",
         class_path="besser.generators.rest_api:RESTAPIGenerator",
         declared=(
-            _http_methods("Which operations the API offers: read, create, replace, change, delete", ("GET", "POST", "PUT", "PATCH", "DELETE"),
-                          ["GET", "POST", "PUT", "PATCH", "DELETE"]),
+            _http_methods("Which operations the API offers: read, create, replace, change, delete",
+                          "GET", "POST", "PUT", "PATCH", "DELETE"),
         ),
         category="web_framework",
         output_type="zip",

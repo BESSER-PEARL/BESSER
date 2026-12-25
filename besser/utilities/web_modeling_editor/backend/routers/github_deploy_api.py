@@ -61,6 +61,7 @@ from besser.generators.web_app.web_app_generator import agent_slug
 from besser.utilities.buml_code_builder.common import safe_var_name
 from besser.utilities.provenance import write_generation_provenance
 from besser.utilities.web_modeling_editor.backend.services.generation.agents import has_agent_components
+from besser.utilities.web_modeling_editor.backend.services.generation.options import kept_options
 from besser.utilities.web_modeling_editor.backend.services.utils.agent_generation_utils import (
     agent_diagram_without_states,
     agent_without_states_message,
@@ -425,6 +426,7 @@ async def deploy_webapp_to_github(
                 # Render runs the backend and each agent as separate services with no
                 # shared disk, so the agent cannot open the backend's SQLite file.
                 link_agent_database=False,
+                **kept_options("web_app", body.get("settings")),
             )
             await asyncio.to_thread(generator.generate)
 

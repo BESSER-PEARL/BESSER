@@ -87,6 +87,21 @@ def check_options(spec: GeneratorSpec, options: Mapping[str, Any] | None) -> dic
     return options
 
 
+def _check_names(spec: GeneratorSpec, models: Mapping[str, Any], options: Mapping[str, Any]) -> None:
+    """Refuse an option that names a class the model does not have (``GeneratorOption.names``).
+
+    The default is not checked: it applies to a model that happens to have such a class.
+    """
+    for option in spec.declared:
+        value = options.get(option.name)
+        if option.names != "class" or value is None or value == option.effective_default:
+            continue
+        classes = sorted(cls.name for cls in models["domain"].get_classes())
+        if value not in classes:
+            raise GeneratorInputError(
+                f"{option.name}: the model has no class named {value!r}. Its classes: {', '.join(classes) or 'none'}")
+
+
 def _build(spec: GeneratorSpec, models: list, output_dir: str, options: Mapping[str, Any]) -> GeneratorInterface:
     """The generator, built as its registry entry describes."""
     return spec.load_class()(*models, output_dir=output_dir, **check_options(spec, options))
@@ -181,6 +196,7 @@ def build_generator(
             f"missing: {', '.join(missing)}."
         )
 
+    _check_names(spec, models, options or {})
     build = _BUILDERS.get(spec.id, _build)
     try:
         return build(spec, [models[kind] for kind in spec.models], os.fspath(output_dir), options or {})

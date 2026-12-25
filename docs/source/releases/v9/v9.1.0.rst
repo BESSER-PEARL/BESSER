@@ -285,6 +285,9 @@ Spec-Driven Agent
   :ref:`web-editor-github-coming-back`.
 * **The agent tries the forms of the app it built.** It opens the screens, fills in each form that creates a record and
   tells you when a record cannot be saved or does not appear in its list. These are warnings: they never fail a run.
+* **An edit keeps the records of your app.** What a request adds to a class that exists ("add a due date") is optional,
+  unless you say that every record must have it. The run then starts the edited app on records of the version before,
+  and reports it when that fails. On your own server, install the backend's ``requirements.txt`` again for this check.
 * When the provider starts to refuse your API key in the middle of a run, you get the files written so far.
 
 Maximum length on str attributes

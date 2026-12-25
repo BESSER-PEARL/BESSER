@@ -555,7 +555,7 @@ from baf.library.entity.base_entities import {{ entity.name }}
     {% if intent.name in intents_known_by_name and not has_phrase(intent) %}
     '{{ intent.name | py_str }}',  # the intent has no training phrase, and the classical classifier needs one
     {% set words = readable_name(intent.name) | lower %}
-    {% if ' ' in words %}
+    {% if words and words != intent.name | lower %}
     {% set named.words = named.words + [(intent_name, words)] %}
     {% endif %}
     {% endif %}

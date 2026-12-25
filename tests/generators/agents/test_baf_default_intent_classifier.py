@@ -210,6 +210,7 @@ def _phrases(code):
     ("Say_goodbye", [""], ["", "Say_goodbye"], "say goodbye"),
     ("Say_goodbye", ["bye"], ["bye"], None),
     ("_show__orders_", [], ["_show__orders_"], "show orders"),
+    ("_private", [], ["_private"], "private"),
     ("Greeting", [], ["Greeting"], None),
     ("_", [], ["_"], None),
 ])
@@ -286,7 +287,8 @@ def test_words_that_could_be_a_phrase_of_another_intent_are_left_to_it(
     parameters = [SimpleNamespace(fragment=fragment)] if fragment else []
     intents = [SimpleNamespace(name=intent, training_sentences=phrases, parameters=parameters)
                for intent, phrases in _phrases(code).items()]
-    classifier = SimpleNamespace(predict=lambda message: [SimpleNamespace(intent=intent, score=.2) for intent in intents])
+    classifier = SimpleNamespace(
+        predict=lambda message: [SimpleNamespace(intent=intent, score=.2) for intent in intents])
     state = type("State", (), {"intents": intents, "ic_config": SimpleIntentClassifierConfiguration()})()
     engine = SimpleNamespace(_intent_classifiers={})
     engine.initialize = lambda: engine._intent_classifiers.update({state: classifier})

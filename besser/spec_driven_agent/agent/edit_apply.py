@@ -993,9 +993,12 @@ def apply_edit(
             matched_by = "typographic"
 
     completed = replacement_spans(content, new_norm)
+    # A pure re-indent inserts nothing to replay, and its old text always reads like its new one.
+    reindents = ([line.strip() for line in effective_old.split("\n")]
+                 == [line.strip() for line in new_norm.split("\n")])
     starts = [
         i for i in anchored_occurrences(content, effective_old)
-        if not any(lo <= i and i + len(effective_old) <= hi for lo, hi in completed)
+        if reindents or not any(lo <= i and i + len(effective_old) <= hi for lo, hi in completed)
     ]
     indent_shifted = not starts and effective_old in content
     occurrences = len(starts)

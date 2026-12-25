@@ -58,7 +58,8 @@ insertions. ``already_applied`` requires a receipt for that exact successful edi
 and an unchanged post-edit file hash. After restart, matching replacement-shaped
 content may instead produce ``possible_replay``: no write is made, but no success
 is claimed. Missing-file responses suggest existing paths without substituting
-them for the requested path.
+them for the requested path. An edit that only moves lines to another indentation
+inserts nothing, so it is applied where its old text stands exactly once.
 
 ``write_file`` over an existing file requires the conversation to show the whole
 file (read or written) as it is on disk; a rewrite from memory would drop scaffold code, and a

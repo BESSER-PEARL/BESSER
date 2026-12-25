@@ -73,6 +73,15 @@ def test_an_edited_text_keeps_its_line_endings(current, merged, expected):
     assert three_way_merge.with_endings_of(current, merged) == expected
 
 
+def test_the_time_for_mixed_line_endings_is_linear(assert_scales_linearly):
+    """The first and the last line change, so nothing is left out of the comparison, and most lines are equal."""
+    def make(size):
+        blank = b"\n" * size
+        return lambda: three_way_merge.with_endings_of(b"a\n" + blank + b"b\r\n", b"A\n" + blank + b"\nB\n")
+
+    assert_scales_linearly(make, 500, repeats=1)
+
+
 def test_a_large_changed_part_keeps_its_line_endings():
     """Too large to compare: a line there takes the ending of the line it stands for, and no text is lost."""
     current = b"".join(b"line %d\n" % i if i % 7 else b"line %d\r\n" % i for i in range(1_000))

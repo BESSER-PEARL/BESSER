@@ -57,25 +57,19 @@ def test_the_whole_check_of_a_project(tmp_path, assert_scales_linearly, name, he
     assert_scales_linearly(check, 12_000, repeats=1)
 
 
-@pytest.mark.parametrize("edit", [
-    lambda blank: ("modify_file", {"old_text": "key: 1", "new_text": "key: 2"}),
-    # The first and the last line change, and a line is added among equal ones.
-    lambda blank: ("write_file", {"content": "top: 2\n" + blank + "\nkey: 2\n"}),
-], ids=["one line", "both ends"])
-def test_an_edit_of_a_file_with_mixed_line_endings(tmp_path, assert_scales_linearly, edit):
+def test_an_edit_of_a_file_with_mixed_line_endings(tmp_path, assert_scales_linearly):
     made = iter(range(10_000))
 
     def make(size):
         workspace = tmp_path / str(next(made))
         workspace.mkdir()
-        blank = "\n" * size
-        (workspace / "a.yml").write_bytes(b"top: 1\n" + blank.encode() + b"key: 1\r\n")
+        (workspace / "a.yml").write_bytes(b"first: 1\n" + b"\n" * size + b"last: 1\r\n")
         executor = ToolExecutor(workspace=str(workspace))
         executor.execute_typed("read_file", {"path": "a.yml"})
-        tool, arguments = edit(blank)
 
         def work():
-            result = executor.execute_typed(tool, {"path": "a.yml", **arguments}).payload
+            result = executor.execute_typed(
+                "modify_file", {"path": "a.yml", "old_text": "last: 1", "new_text": "last: 2"}).payload
             assert "error" not in result, result
         return work
 

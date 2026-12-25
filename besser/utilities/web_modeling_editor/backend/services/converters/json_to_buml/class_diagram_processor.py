@@ -615,13 +615,16 @@ def _dedupe_end_name(name: str, owner_class, reserved: set[str] = frozenset()) -
     the end's own type (see :meth:`Class.association_ends`, which drops the end
     whose ``type`` is the class itself). ``reserved`` lets a caller also avoid
     names claimed by a sibling end in the same (self-)association that hasn't been
-    attached to the model yet.
+    attached to the model yet. A subclass has the ends of ``owner_class`` too, so
+    the name is unique among everything each subclass reaches. The web editor names
+    the ends by the same rule (``getEndRoles`` in ``diagram-helpers.ts``).
 
     Because ``owner_class.all_association_ends()`` reflects associations already
     added earlier in the processing loop, calling this incrementally as each
     association is built keeps every class's end names unique.
     """
-    taken = {e.name for e in owner_class.all_association_ends()} | set(reserved)
+    taken = {end.name for cls in (owner_class, *owner_class.all_specializations())
+             for end in cls.all_association_ends()} | set(reserved)
     if name not in taken:
         return name
     counter = 1
@@ -678,7 +681,8 @@ def _process_relationships(
     nodes_by_id = {n.get("id"): n for n in nodes if n.get("id")}
     edge_ids: set[str] = {e.get("id") for e in edges if e.get("id")}
 
-    for edge in edges:
+    # Inheritance first: the name of an association end depends on the ends a class inherits.
+    for edge in sorted(edges, key=lambda edge: edge.get("type") != "ClassInheritance"):
         rel_type = edge.get("type")
         source_id = edge.get("source")
         target_id = edge.get("target")
@@ -791,6 +795,17 @@ def _process_relationships(
                 # target end must also avoid the name we just assigned the source end.
                 reserved = {source_role} if source_class is target_class else set()
                 target_role = _dedupe_end_name(target_role, source_class, reserved)
+                for key, drawn, role, owner in (("sourceRole", source_class, source_role, target_class),
+                                                ("targetRole", target_class, target_role, source_class)):
+                    wanted = edge_data.get(key) or drawn.name.lower()
+                    own = {end.name for end in owner.association_ends()} | reserved
+                    if role != wanted and wanted not in own:
+                        all_warnings.append(ValidationIssue(
+                            f"The link from '{owner.name}' to '{drawn.name}' is called '{role}': through "
+                            f"inheritance, a class already has another link called '{wanted}'. "
+                            f"Give the link a role name of its own.",
+                            rel_id,
+                        ))
 
                 source_property = Property(
                     name=source_role,

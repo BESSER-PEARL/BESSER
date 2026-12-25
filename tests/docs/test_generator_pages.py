@@ -40,6 +40,6 @@ def test_the_smallest_example_writes_what_the_page_shows(name, tmp_path):
     assert run.returncode == 0, run.stderr
 
     options, excerpt = next(_blocks(sections["What you get"]))
-    (file,) = tmp_path.glob(re.search(r":caption: (.*)", options).group(1))
+    (file,) = tmp_path.glob(re.search(r":caption: (.*)", options).group(1).replace("\\*", "*"))
     generated = {line.strip() for line in file.read_text(encoding="utf-8").splitlines()}
     assert [line for line in excerpt.splitlines() if line.strip() not in generated | {"...", ""}] == []

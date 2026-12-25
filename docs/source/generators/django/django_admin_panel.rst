@@ -4,6 +4,8 @@ Django App with Admin Panel
 A `Django <https://www.djangoproject.com/>`_ project for a :doc:`class diagram
 <../../buml_language/model_types/structural>`, with an admin site where you add, change, search and delete the records.
 
+.. _basic_app:
+
 What you get
 ------------
 

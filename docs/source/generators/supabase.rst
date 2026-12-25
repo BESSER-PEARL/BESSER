@@ -16,7 +16,7 @@ One file, ``<YYYYMMDDHHMMSS>_<model>.sql``, that you can run again. Next to the 
 user to your table of users, a ``user_id`` on the tables that belong to a user, and row level security policies.
 
 .. code-block:: sql
-    :caption: output/*_library.sql
+    :caption: output/\*_library.sql
 
     CREATE TABLE IF NOT EXISTS public."book" (
         "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -45,7 +45,7 @@ it: each user then owns their rows.
 In the editor: **Generate > Database > Supabase**. In a terminal: ``besser generate supabase model.py -o out``.
 
 Apply it
-^^^^^^^^
+~~~~~~~~
 
 The generator writes a migration-ready filename like
 ``20260511132351_supplementassistant.sql``. You have two ways to apply it:

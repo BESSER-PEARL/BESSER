@@ -46,6 +46,7 @@ from besser.spec_driven_agent.validation.endpoint_coherence import _GENERATED_CL
 from besser.spec_driven_agent.validation.frontend_forms import _attr, _jsx_tags
 from besser.spec_driven_agent.validation.issues import _check_did_not_run
 from besser.spec_driven_agent.validation.python_source import walk_app_tree
+from besser.spec_driven_agent.validation.toolchain import _UNCOMPILED_LANGUAGES
 from besser.utilities.workspace_fs import walk_plain
 
 _FRONTEND_EXTS = (".js", ".jsx", ".ts", ".tsx")
@@ -58,9 +59,10 @@ _MARKUP_RE = re.compile(r"</|/>")
 # Markup that opens a line: a page source, whatever language it is written in.
 _PAGE_MARKUP_RE = re.compile(
     r"^[ \t]*<(?:html|body|template|main|section|div|form|table|ul|h1|h2|button)\b", re.IGNORECASE | re.MULTILINE)
-# Files that are no unread page: those read here or by another check, documents and data.
-_NOT_UNREAD_PAGES = _FRONTEND_EXTS + _TEMPLATE_EXTS + (
-    ".py", ".md", ".rst", ".txt", ".xml", ".svg", ".json", ".ipynb", ".snap")
+# Files that are no unread page: those read here or by another check, sources that hold markup
+# only in their strings, documents and data.
+_NOT_UNREAD_PAGES = _FRONTEND_EXTS + _TEMPLATE_EXTS + tuple(_UNCOMPILED_LANGUAGES) + (
+    ".py", ".rb", ".md", ".rst", ".txt", ".xml", ".svg", ".json", ".ipynb", ".snap")
 _POST_FORM_RE = re.compile(r"<form\b[^>]*\bmethod\s*=\s*[\"']?post\b[^>]*", re.IGNORECASE)
 # Cell values: what the check could not read, and a create it saw but could not attribute.
 NOT_READ = "not read"

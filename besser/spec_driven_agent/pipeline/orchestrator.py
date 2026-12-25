@@ -240,6 +240,7 @@ from besser.spec_driven_agent.validation.issues import (
     _classify_issue,
     _hard_blockers,
     dependency_check_issue,
+    hidden_families,
     is_completion_issue,
     is_not_confirmed,
     keeps_checkpoint,
@@ -7462,7 +7463,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         started), ``records`` (it started, but no entity was created and no workflow created a
         record; a Django project that started, where no check creates one, is ``records`` with
         ``RECORDS_NOT_CHECKABLE``, marked ``configured_off``) or ``build`` (a frontend with a
-        ``package.json`` was never built; or compiled
+        ``package.json`` was never built, ``draws_screens``; or compiled
         sources nothing compiled, ``uncompiled_language``, marked ``configured_off``). The reasons
         are fixed phrases, never an error's text: the run record carries them.
         ``configured_off`` marks a class the server has switched off (the ledger, the startup
@@ -7505,21 +7506,25 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 gaps.append(("records", "every create the check tried was refused", False))
             elif not booted and self._django_started():
                 gaps.append(("records", RECORDS_NOT_CHECKABLE, True))
-        manifests = [os.path.join(self.output_dir, rel) for rel in self._workspace_file_list()
-                     if rel.rpartition("/")[2] == "package.json"]
-        # A Node program without screens (an Express server, a CLI) has no frontend to build.
-        if self._checks_that_ran()["frontend_build"] == "not_run" and any(
-                is_web_app_manifest(path) or draws_screens(os.path.dirname(path)) for path in manifests):
-            if not (self.enable_toolchain_validation and self.allow_shell_tools):
-                gaps.append(("build", "the build check is off on this server", True))
-            else:
-                gaps.append(("build", (self._frontend_not_installed or "its dependencies were not installed")
-                             if any(m.startswith("verification setup:") or DEPENDENCIES_NOT_INSTALLED in m
-                                    for m in messages)
-                             else _stopped_by(skipped) if skipped else "the build did not run", False))
-        if uncompiled := sorted({language for language in map(uncompiled_language, messages) if language}):
+        unbuilt = [os.path.join(self.output_dir, rel) for rel in self._workspace_file_list()
+                   if rel.rpartition("/")[2] == "package.json"
+                   and self._checks_that_ran()["frontend_build"] == "not_run"]
+        frontend = any(is_web_app_manifest(path) or draws_screens(os.path.dirname(path)) for path in unbuilt)
+        uncompiled = {language for language in map(uncompiled_language, messages) if language}
+        build_off = not (self.enable_toolchain_validation and self.allow_shell_tools)
+        if frontend and build_off:
+            gaps.append(("build", "the build check is off on this server", True))
+        elif frontend:
+            gaps.append(("build", (self._frontend_not_installed or "its dependencies were not installed")
+                         if any(m.startswith("verification setup:") or DEPENDENCIES_NOT_INSTALLED in m
+                                for m in messages)
+                         else _stopped_by(skipped) if skipped else "the build did not run", False))
+        elif unbuilt and any(rel.endswith(".ts") for rel in self._workspace_file_list()) and (
+                build_off or any(family == "toolchain" for family, _ in hidden_families(messages))):
+            uncompiled.add("TypeScript")  # a Node program without screens: an Express server, a CLI
+        if uncompiled:
             # Set by the server's toolchain, like a check switched off: no edit or resume gives it evidence.
-            gaps.append(("build", f"nothing on this server compiled its {' and '.join(uncompiled)} code", True))
+            gaps.append(("build", f"nothing on this server compiled its {' and '.join(sorted(uncompiled))} code", True))
         return gaps
 
     def _unprobeable_reason(self) -> str | None:

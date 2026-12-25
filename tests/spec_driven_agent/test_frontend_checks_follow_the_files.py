@@ -14,6 +14,7 @@ from besser.spec_driven_agent.providers.llm_client import UsageTracker
 from besser.spec_driven_agent.validation.acceptance import build_acceptance_matrix, matrix_issues
 from besser.spec_driven_agent.validation.frontend_resolution import collect_frontend_resolution_issues
 from besser.spec_driven_agent.validation.issues import _classify_issue
+from besser.spec_driven_agent.validation.toolchain import _collect_tsc_issues
 
 
 class _Client:
@@ -168,6 +169,8 @@ def test_a_stack_whose_pages_no_check_reads_is_not_measured(tmp_path, stack, mod
     ("", {"backend/main.py": "x = 1\n"}),  # a default run, over a backend no check reads
     ("FastAPI + MongoDB", API),
     ("Go + React", {"main.go": "package main\n"}),
+    ("Go + React", {"main.go": "package main\nconst mail = `\n<html>\n</html>`\n"}),
+    ("Rails + React", {"mail.rb": "BODY = <<~HTML\n  <h1>Hi</h1>\nHTML\n"}),
     ("Vue + Go", {"main.go": "package main\n"}),
 ])
 def test_no_frontend_at_all_is_still_a_blocker(tmp_path, stack, files):
@@ -220,6 +223,20 @@ def _build_gaps(orch):
 @pytest.mark.parametrize("server", ["const x = 1;\n", "// serves <b>x</b>\nres.send('<h1>Up</h1>');\n"])
 def test_a_node_program_has_no_frontend_that_was_never_built(tmp_path, server):
     assert _build_gaps(_orch(tmp_path, "Express", {**EXPRESS, "src/server.js": server}, BACKEND)) == []
+
+
+TS_SERVER = {"package.json": EXPRESS["package.json"], "tsconfig.json": "{}", "src/server.ts": "const x: number = 1;\n"}
+
+
+@pytest.mark.parametrize("toolchain, installed", [(False, False), (True, False), (True, True)])
+def test_a_typescript_program_nothing_compiled_is_said_without_a_frontend(tmp_path, monkeypatch, toolchain, installed):
+    orch = _orch(tmp_path, "Express", TS_SERVER, BACKEND)
+    orch.enable_toolchain_validation, orch.allow_shell_tools = toolchain, True
+    monkeypatch.setattr("shutil.which", lambda name, *a, **k: "/tools/npm" if name == "npm" else None)
+    found = [] if installed else _collect_tsc_issues(str(tmp_path), True, toolchain, set())
+    orch._validation_issues = list(map(_classify_issue, found))
+    assert [gap for gap in orch.verification_gaps() if gap[0] == "build"] == (
+        [] if installed else [("build", "nothing on this server compiled its TypeScript code", True)])
 
 
 @pytest.mark.parametrize("files", [

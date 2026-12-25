@@ -274,6 +274,10 @@ default (a yes/no field never is), and it shows the attribute's default. Its row
 length, range, step and accepted file types come from the model; without a step a
 decimal attribute takes any decimal. A colour stays empty until one is chosen.
 
+A form that creates a record and has no input for an attribute a new record is refused without (mandatory,
+without a default, not filled by the server) gets one, below the inputs that were drawn, with the control of
+the attribute's type; the log names each. A mandatory relation gets its choice of records in the same way.
+
 A form of mode ``edit`` changes the record its page shows (``useRecord`` of
 ``runtime/recordContext.tsx``): it opens with the values of the record and PUTs
 ``/<class>/{id}/``. PUT replaces the record, so the form sends the attributes and to-one

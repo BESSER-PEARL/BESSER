@@ -21,6 +21,7 @@ from besser.BUML.metamodel.gui import (
     Menu,
     MenuItem,
     RecordDetails,
+    SelectOption,
     Text,
     ViewComponent,
     ViewContainer,
@@ -68,7 +69,7 @@ from besser.generators.structural_utils import (
 )
 from besser.utilities import sort_by_timestamp
 from besser.utilities.app_name import resolve_app_name
-from besser.utilities.gui_forms import elements_in_order, field_labels, form_inputs, submit_button
+from besser.utilities.gui_forms import control_for, elements_in_order, field_labels, form_inputs, submit_button
 from besser.utilities.provenance import get_besser_version
 from besser.utilities.utils import display_order_key
 
@@ -1138,7 +1139,8 @@ class GuiSerializationMixin:
         the inputs, their labels and the submit button as nodes of their own) and what it does."""
         fields = form_inputs(form)
         inputs = {field: self._form_input(form, field) for field in fields}
-        automatic = self._required_end_inputs(form, list(inputs.values()))
+        automatic = self._required_attribute_inputs(form, list(inputs.values()))
+        automatic += self._required_end_inputs(form, [*inputs.values(), *automatic])
         submit = submit_button(form)
 
         parts: Dict[Any, Dict[str, Any]] = {field: {"type": "form-field", "field": data} for field, data in inputs.items()}
@@ -1332,6 +1334,28 @@ class GuiSerializationMixin:
                 "targetType": column["target_type"],
             },
         }
+
+    def _required_attribute_inputs(self, form: Form, inputs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """An input for each attribute a new record is refused without and that no input of the bound form
+        supplies: without it every submit fails on a field the form does not show."""
+        domain_class = getattr(form.data_binding, "domain_concept", None)
+        if domain_class is None or form.mode == "edit":
+            return []  # An update sends the stored values back
+        supplied = {field.get("field") for field in inputs}
+        taken = {field.get("id") for field in inputs}
+        added = []
+        for attribute in sort_by_timestamp(list(domain_class.all_attributes())):
+            if attribute.name in supplied or not needs_a_value(attribute):
+                continue
+            name = attribute.name if attribute.name not in taken else f"{attribute.name}_value"
+            control = InputField(name=name, description="", field_type=control_for(attribute))
+            if isinstance(attribute.type, Enumeration):
+                control.options = [SelectOption(value=value, label=value) for value in _enum_options(attribute.type)]
+            control.data_binding = DataBinding(domain_concept=domain_class, data_field=attribute, name=f"{name}_binding")
+            logger.warning("The form %r has no field for %s.%s, which a new record needs: the app adds one.",
+                           form.name, domain_class.name, attribute.name)
+            added.append(self._form_input(form, control))
+        return added
 
     def _required_end_inputs(self, form: Form, inputs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """A choice of records for each end a new record needs (an order's customer, a book's authors)

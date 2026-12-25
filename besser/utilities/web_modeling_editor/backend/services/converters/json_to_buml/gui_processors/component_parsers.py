@@ -43,7 +43,7 @@ from besser.BUML.metamodel.gui.events_actions import (
 )
 from besser.BUML.metamodel.structural import DomainModel, Enumeration
 from besser.utilities import sort_by_timestamp
-from besser.utilities.gui_forms import button_actions, elements_in_order, field_labels, is_radio_button
+from besser.utilities.gui_forms import button_actions, control_for, elements_in_order, field_labels, is_radio_button
 
 from .component_helpers import (
     collect_input_fields_recursive,
@@ -1034,23 +1034,12 @@ def _infer_form_class(inputs, domain_model, form_name: str):
     return None
 
 
-# The control of an input that names none, by the type of the attribute it edits
-_CONTROL_BY_TYPE = {
-    "int": InputFieldType.Number, "float": InputFieldType.Number, "bool": InputFieldType.Checkbox,
-    "date": InputFieldType.Date, "time": InputFieldType.Time, "datetime": InputFieldType.DateTime,
-}
-
-
 def _fit_to_attribute(input_field, attribute) -> None:
     """Give a plain ``<input>`` without a ``type`` the control of its attribute: a number field, a date, a tick
     box, the values of an enumeration. An input that names its control (``type="text"`` too) keeps it."""
     attrs = input_field.custom_attributes or {}
-    if input_field.field_type != InputFieldType.Text or "type" in attrs or "data-gui-type" in attrs \
-            or attribute.multiplicity.max > 1:
-        return
-    attribute_type = getattr(attribute, "type", None)
-    input_field.field_type = InputFieldType.Dropdown if isinstance(attribute_type, Enumeration) \
-        else _CONTROL_BY_TYPE.get(getattr(attribute_type, "name", None), InputFieldType.Text)
+    if input_field.field_type == InputFieldType.Text and "type" not in attrs and "data-gui-type" not in attrs:
+        input_field.field_type = control_for(attribute)
 
 
 def _bind_form(form: Form, inputs, class_ref: Optional[str], class_model, domain_model, in_labels=frozenset()) -> None:

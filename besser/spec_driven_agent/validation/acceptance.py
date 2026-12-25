@@ -375,19 +375,21 @@ def _blank_entity_branches(code: str, forms: list[str]) -> str:
     return code
 
 
-def _names_an_entity(code: str, forms: list[str]) -> bool:
+def _names_an_entity(code: str, forms: list[str], every_word: bool = False) -> bool:
     """Whether a component's code names an entity beyond what a shared form holds
     for any of them: a test of the entity it was given and the block it runs for
     it, an error or response read, another record's id, a word it uses as an HTML
     element (`<option>`, `options.map`), a caption, what the app's context gives it
-    (`const { user } = useAuth()`; not `useBooking()`, which names what it gives)."""
-    code = _JSX_TEXT_RE.sub(lambda m: " " * len(m.group()), code)
-    elements = {f"{tag}{ending}" for tag in _ELEMENT_RE.findall(code) for ending in ("", "s", "es")}
-    forms = [form for form in forms if form not in elements]
-    given = {word for names, hook in _HOOK_VALUE_RE.findall(code) if not _mentions(hook, forms)
-             for word in _WORD_RE.findall(names)}
-    if given:
-        code = re.sub(r"(?<![\w$.])(?:" + "|".join(map(re.escape, sorted(given))) + r")(?![\w$])", " ", code)
+    (`const { user } = useAuth()`; not `useBooking()`, which names what it gives).
+    ``every_word`` counts the last three."""
+    if not every_word:
+        code = _JSX_TEXT_RE.sub(lambda m: " " * len(m.group()), code)
+        elements = {f"{tag}{ending}" for tag in _ELEMENT_RE.findall(code) for ending in ("", "s", "es")}
+        forms = [form for form in forms if form not in elements]
+        given = {word for names, hook in _HOOK_VALUE_RE.findall(code) if not _mentions(hook, forms)
+                 for word in _WORD_RE.findall(names)}
+        if given:
+            code = re.sub(r"(?<![\w$.])(?:" + "|".join(map(re.escape, sorted(given))) + r")(?![\w$])", " ", code)
     return bool(forms) and _mentions(_REFERENCE_ID_RE.sub(" ", _ERROR_READ_RE.sub(" ", _COMPARED_STRING_RE.sub(
         " ", _blank_entity_branches(code, forms)))), forms)
 
@@ -1158,6 +1160,13 @@ def build_acceptance_matrix(
             if not _POST_RE.search(text))
         for rel in generic_creators
     }
+    # Without a config, a word that may be an entity's (`<label>`) still ties the component to that entity:
+    # taken for a creator of anything, it would hide the entities the app has no form for.
+    tied = {rel for rel in generic_creators if not _mentions(config_text[rel], all_forms, whole_word=True)
+            and not handed[rel] and _names_an_entity(_blank_prose(by_path[rel]), all_forms, every_word=True)}
+    generic_creators -= tied
+    config_text = {rel: text for rel, text in config_text.items() if rel not in tied}
+    configured_creators = {rel for rel, text in config_text.items() if _mentions(text, all_forms, whole_word=True)}
     # A configured creator is credited through its config alone: the page that
     # renders it mentioning `user` (the signed-in one) declares nothing. Next
     # to such a config a message the creator shows (`'Add a product first.'`)
@@ -1190,10 +1199,6 @@ def build_acceptance_matrix(
                     for binding, target in imports[rel].items()):
                 unresolved.add(rel)
                 grew = True
-    # Such a file creates the classes the list it imports offers a create for: one page over a list of
-    # entities (`ENTITIES.map((e) => <EntityPage config={e} />)`) is the usual shape of an app with many classes.
-    config_text.update({rel: " ".join(_config_declarations(by_path[target]) for target in set(imports[rel].values())
-                                      if not _POST_RE.search(by_path[target])) for rel in unresolved})
 
     # Only when no script source holds the pages: a backend's own sign-in form says nothing of them.
     scripts_draw = any(map(_MARKUP_RE.search, code.values()))
@@ -1225,7 +1230,8 @@ def build_acceptance_matrix(
             # A create that names another resource literally is that resource's
             # create, not this entity's: `api.create('order', ...)` on a page
             # that merely lists clerks in a dropdown proves nothing about Clerk.
-            if (traced_create or any(_creates(args, forms) for args in create_calls[rel])
+            if (traced_create or (configured or rel not in configured_creators)
+                    and any(_creates(args, forms) for args in create_calls[rel])
                     or renders_generic_creator[rel]
                     or _table_block_create_wired(content, cls)):
                 create = True

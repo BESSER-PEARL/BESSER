@@ -301,10 +301,10 @@ export default function ProfileForm({ config }) {
 
 CRUD_PAGE = """\
 import { api } from '../api.js';
-import { categoryName } from '../labels.js';
+import { rowName } from '../labels.js';
 export default function CrudPage({ title, path }) {
   const rows = useLoad(() => api.list(path), [path]);
-  return <form onSubmit={(e) => api.create(`${path}/`, e)}>{title}{categoryName(rows)}</form>;
+  return <form onSubmit={(e) => api.create(`${path}/`, e)}>{title}{rowName(rows)}</form>;
 }
 """
 
@@ -314,7 +314,7 @@ def test_a_form_that_is_handed_its_path_creates_what_each_page_hands_it(tmp_path
     page = "import CrudPage from './CrudPage';\nexport default () => <CrudPage title=\"%s\" path=\"/%s\" />;\n"
     root = _workspace(tmp_path, {
         "frontend/src/api.js": REF_CLIENT,
-        "frontend/src/labels.js": "export const categoryName = (rows) => rows.category;\n",
+        "frontend/src/labels.js": "export const rowName = (rows) => rows.category;\n",
         "frontend/src/pages/CrudPage.jsx": CRUD_PAGE,
         "frontend/src/pages/Locations.jsx": page % ("Locations", "location"),
         "frontend/src/pages/Categories.jsx": page % ("Categories", "category"),

@@ -2510,8 +2510,7 @@ def _only_lists_cited_enumeration(text: str, statement: ast.stmt | None, tree: a
     if len(cited) != 1:
         return False
     enumeration = cited[0]
-    name = _names_pattern(enumeration.name)
-    named = name and re.search(rf"\b{name}\b", text, re.I)
+    named = re.search(rf"\b{re.escape(enumeration.name)}\b", text)  # as written: "mood" is a field, "Mood" the type
     fields = [field for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name not in enumerations
               for field in node.body if isinstance(field, (ast.AnnAssign, ast.Assign))
               and any(isinstance(n, ast.Name) and n.id == enumeration.name for n in ast.walk(field))]

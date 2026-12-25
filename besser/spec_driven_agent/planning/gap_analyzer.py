@@ -1774,6 +1774,8 @@ def _safe_serialize_model(domain_model) -> str:
 
     # What goes first is what costs the plan least. A name goes last: the planner asks for a task
     # for whatever the request names and the model does not.
+    data = {**data, **{key: [dict(cls) for cls in data[key]]
+                       for key in ("classes", "association_classes") if data.get(key)}}
     classes = [*data.get("classes", []), *data.get("association_classes", [])]
 
     def _shortened(payload: dict[str, Any], left_out: str) -> str:

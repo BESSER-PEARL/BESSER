@@ -200,12 +200,12 @@ def test_an_enumeration_typing_the_named_field_with_the_listed_values_verifies_i
     assert verdict["status"] == "implemented", verdict["note"]
 
 
-@pytest.mark.parametrize("text", [
-    "Tone is one of positive, mixed or negative",
-    "Feedback is grouped into positives, mixed and negatives by its tone",
+@pytest.mark.parametrize("text, field", [
+    ("Tone is one of positive, mixed or negative", "mood"),
+    ("Feedback is grouped into positives, mixed and negatives by its tone", "tone"),
 ])
-def test_a_requirement_may_name_the_enumeration_or_its_values_in_the_plural(tmp_path, text):
-    verdict = _check(tmp_path, text, ["mood: Tone"], source=_SCHEMAS_SOURCE.replace("tone: Tone", "mood: Tone"))
+def test_a_requirement_may_name_the_enumeration_or_its_values_in_the_plural(tmp_path, text, field):
+    verdict = _check(tmp_path, text, [f"{field}: Tone"], source=_SCHEMAS_SOURCE.replace("tone: Tone", f"{field}: Tone"))
     assert verdict["status"] == "implemented", verdict["note"]
 
 

@@ -5,6 +5,8 @@ the new tables, columns and rules. Nothing is ever deleted, and no value is gues
 stops the start, with a message that says what differs and what to do, and the database stays as it was.
 """
 import contextlib
+import filecmp
+import itertools
 import logging
 import os
 import shutil
@@ -23,10 +25,19 @@ WAIT_SECONDS = 60
 # Any number, as long as every process of the app takes the same one: PostgreSQL knows a lock by its number.
 LOCK_NUMBER = 7238419
 NO_VALUE = object()
-# The comment of a column that the model does not have any more, in PostgreSQL. SQLite has no comments: there, such a
-# column has the default NULL, which no column of the model has. It tells a column removed now, which can be the old
-# name of a new one, from one removed long ago.
+# Whole numbers up to this one stay the same when a column takes decimal ones.
+EXACT_IN_A_FLOAT = 2 ** 53
+# The mark of a column or table that the model does not have any more. It tells one removed now, which can be the old name
+# of a new one, from one removed before. PostgreSQL has comments for it. In SQLite it is a comment in the default of the
+# column, and for a table a view named after both, which reads no table and so is in nobody's way.
 LEFT_OVER = "Not in the model any more: database_update.py keeps its values"
+SQLITE_MARK = f" /* {LEFT_OVER} */"
+# The start of the name of the tables that accounts.py has for itself.
+OWN_TABLES = "besser_"
+# What to do about records that only a person can place.
+KEEP_BOTH = ("To keep the old links, give the old one back and add the new one under another name, start the app, enter "
+             "the links in the new one, and remove the old one later. To go on without them, start the app once with "
+             "neither, then add the new one.")
 
 # What the database holds and the model does not have any more: (table, sentence).
 _left_over = []
@@ -44,19 +55,27 @@ def fit_database(engine, base):
     """
     name = _name_of(engine.url)
     if engine.dialect.name == "postgresql":
-        opened = engine
-    elif engine.dialect.name == "sqlite" and engine.dialect.driver == "pysqlite":
-        with engine.connect() as connection:
-            file = connection.exec_driver_sql("PRAGMA database_list").first()[2]
-        opened = _sqlite_engine(file)
-    else:
-        differs = _differences_in_words(engine, base, (
-            "Existing tables are never altered in this kind of database: run the SQL that 'besser migrate --dry-run' "
-            "prints, or drop those tables to have them created again (their data is lost), or alter them to match "
-            "sql_alchemy.py, or set DATABASE_URL to another database"))
-        base.metadata.create_all(engine)
-        return differs
+        return _fit(engine, engine, None, base)
+    if engine.dialect.name == "sqlite" and engine.dialect.driver == "pysqlite":
+        try:
+            with engine.connect() as connection:
+                file = connection.exec_driver_sql("PRAGMA database_list").first()[2]
+            return _fit(engine, _sqlite_engine(file), Path(file), base)
+        except (SQLAlchemyError, sqlite3.Error) as exc:
+            raise SystemExit(
+                f"The {name} could not be read, and the app did not start: {_reason(exc)}\nIf another program uses the "
+                "database, stop it and start the app again.") from exc
+    differs = _differences_in_words(engine, base, (
+        "Existing tables are never altered in this kind of database: run the SQL that 'besser migrate --dry-run' "
+        "prints, or drop those tables to have them created again (their data is lost), or alter them to match "
+        "sql_alchemy.py, or set DATABASE_URL to another database"))
+    base.metadata.create_all(engine)
+    return differs
 
+
+def _fit(engine, opened, file, base):
+    """fit_database for a database that can be changed, through ``opened``; ``file`` is that of SQLite."""
+    name, comparison, new_copy = _name_of(engine.url), None, None
     if _has_tables(opened):
         try:
             import alembic  # noqa: F401
@@ -69,11 +88,11 @@ def fit_database(engine, base):
         with opened.connect() as connection:
             comparison = Comparison(connection, base)
         _refuse(comparison, name, engine)
-        if not comparison.changes:
+        if not comparison.changes and not comparison.marks:
             _tell(comparison)
             return None
 
-    backup = None
+    copy = None
     try:
         with opened.connect() as connection:
             _lock(connection)
@@ -84,24 +103,36 @@ def fit_database(engine, base):
             comparison = Comparison(connection, base)  # again: another process may have made the changes meanwhile
             _refuse(comparison, name, engine)
             if comparison.changes:
-                if opened is not engine:
-                    backup = _copy(Path(file))
+                if file:
+                    copy, is_new = _copy(file)
+                    new_copy = copy if is_new else None
                 comparison.apply(opened)
+            comparison.mark_tables()
             connection.commit()
     except (SQLAlchemyError, sqlite3.Error, OSError, CannotChange) as exc:
-        if backup:
-            backup.unlink(missing_ok=True)
-        # The first line only: the others can hold the values of a record.
-        reason = str(getattr(exc, "orig", None) or exc).strip().partition("\n")[0]
+        if new_copy:
+            new_copy.unlink(missing_ok=True)
+        if comparison and not comparison.changes:  # the app works without the marks, in a file that it may only read
+            logger.info("The %s could not note what the model does not have any more: %s", name, _reason(exc))
+            _tell(comparison)
+            return None
+        what = ("was created from an earlier version of the model, and could not be changed" if comparison else
+                "could not be opened")
         raise SystemExit(
-            f"The {name} was created from an earlier version of the model, and could not be changed: {reason}\n"
+            f"The {name} {what}: {_reason(exc)}\n"
             "Nothing was changed, and the app did not start. If another program uses the database, stop it and start "
-            "the app again.\nThe previous version of the app still works with this database.") from exc
+            "the app again." + ("\nThe previous version of the app still works with this database." if comparison else "")
+        ) from exc
     _tell(comparison)
     if comparison.changes:
         logger.warning("The %s was changed for this version of the app, and its records are kept: %s.%s", name,
-                       "; ".join(comparison.changes), f" As it was before: {backup}" if backup else "")
+                       "; ".join(comparison.changes), f" As it was before: {copy}" if copy else "")
     return None
+
+
+def _reason(exc):
+    """The first line of an error only: the others can hold the values of a record."""
+    return str(getattr(exc, "orig", None) or exc).strip().partition("\n")[0]
 
 
 def left_over(metadata):
@@ -126,9 +157,10 @@ def _tell(comparison):
 def _refuse(comparison, name, engine):
     if not comparison.problems:
         return
+    correct = "Correct the model and generate the app again"
     folder = os.path.dirname(os.path.abspath(__file__))
     if engine.dialect.name == "sqlite":
-        migrate = "'besser migrate .', which asks about each point and keeps a copy of the file"
+        migrate = "'besser migrate .', which asks what to do with these records and keeps a copy of the file"
         empty = f"rename the file {engine.url.database}"
     else:
         migrate = "'besser migrate . --dry-run', which prints the SQL for you to run"
@@ -137,8 +169,8 @@ def _refuse(comparison, name, engine):
         f"The {name} was created from an earlier version of the model, and its records do not fit this one. Nothing "
         "was changed, and the app did not start:",
         *(f"  - {problem}" for problem in comparison.problems),
-        f"Correct the model and generate the app again, or change the database: pip install \"besser[migrate]\", then "
-        f"in {folder} run {migrate}.",
+        f"{correct}, or change the database: pip install \"besser[migrate]\", then in {folder} run {migrate}."
+        if comparison.migrate_helps else f"{correct}.",
         f"The previous version of the app still works with this database. To start with an empty one, {empty}."]))
 
 
@@ -200,19 +232,28 @@ def _lock(connection):
 
 
 def _copy(file):
-    """Copy the SQLite file beside itself, with what a journal beside it holds; the copy's path."""
-    number = 1
-    while (copy := file.with_name(f"{file.stem}.backup-{number}{file.suffix}")).exists():
-        number += 1
-    copy.touch(mode=0o600)
+    """Copy the SQLite file beside itself, with what a journal beside it holds. Returns the copy's path, and whether it
+    is new: when nothing was written since an earlier copy, as after a start that was cut off, that one will do."""
+    def beside(mark):
+        return file.with_name(f"{file.stem}.backup-{mark}{file.suffix}")
+
+    unfinished = beside("unfinished")  # one name, so that copies that are cut off do not add up
+    unfinished.unlink(missing_ok=True)
+    unfinished.touch(mode=0o600)
     try:
-        with contextlib.closing(sqlite3.connect(file)) as source, contextlib.closing(sqlite3.connect(copy)) as target:
+        with contextlib.closing(sqlite3.connect(file)) as source, contextlib.closing(
+                sqlite3.connect(unfinished)) as target:
             source.backup(target)
-        shutil.copymode(file, copy)
-    except BaseException:
-        copy.unlink(missing_ok=True)
-        raise
-    return copy
+        shutil.copymode(file, unfinished)
+        for number in itertools.count(1):
+            copy = beside(number)
+            if not copy.exists():
+                unfinished.rename(copy)
+                return copy, True
+            if filecmp.cmp(unfinished, copy, shallow=False):
+                return copy, False
+    finally:
+        unfinished.unlink(missing_ok=True)
 
 
 def _records(number):
@@ -221,6 +262,11 @@ def _records(number):
 
 def _is_text(type_):
     return isinstance(type_, sa.String)
+
+
+def _is_marked(column):
+    """Whether a column of the database, as the inspector describes it, is left over from an earlier model."""
+    return (column["default"] or "").endswith(SQLITE_MARK.strip()) or column.get("comment") == LEFT_OVER
 
 
 def _target(column):
@@ -243,9 +289,12 @@ class Comparison:
         self.mappers = {mapper.local_table.name: mapper for mapper in _mappers(base)
                         if isinstance(mapper.local_table, sa.Table)}
         self.inspector = sa.inspect(connection)
-        self.existing = set(self.inspector.get_table_names())
+        self.existing = {name for name in self.inspector.get_table_names()
+                         if name in self.tables or not name.startswith(OWN_TABLES)}
         self.changes = []  # in words
         self.problems = []  # what only a person can decide
+        self.migrate_helps = False  # whether 'besser migrate' has an answer to one of them
+        self.marks = {}  # table -> whether it is left over from now on, or no longer
         self.warnings = []
         self.left_over = []
         self.steps = []  # Alembic's operations, for PostgreSQL
@@ -261,6 +310,7 @@ class Comparison:
         self.op = Operations(self.context)
         self.ops = ops
 
+        self.new_links = self._find_new_links()
         found = {}
         for group in produce_migrations(self.context, base.metadata).upgrade_ops.ops:
             if isinstance(group, ops.ModifyTableOps):
@@ -307,33 +357,88 @@ class Comparison:
     def _label_of(self, column):
         return self._label(column.table.name, column.name, bool(column.foreign_keys))
 
+    def _ask(self, problem, migrate_helps=True):
+        self.problems.append(problem)
+        self.migrate_helps |= migrate_helps
+
+    # Links, by the two classes they join. A class counts as its topmost parent, whose identifier it has.
+
+    def _joined(self, *tables):
+        tops = [self.mappers[table].base_mapper.local_table if table in self.mappers else None for table in tables]
+        return tuple(sorted(getattr(top, "name", table) for top, table in zip(tops, tables)))
+
+    def _find_new_links(self):
+        """The links of the model that the database does not have, in words: a new column, or a new table that refers to
+        both classes."""
+        links = {}
+        for name, table in self.tables.items():
+            is_new = name not in self.existing
+            before = () if is_new else {column["name"] for column in self.inspector.get_columns(name)}
+            has_parent = name in self.mappers and self.mappers[name].inherits is not None
+            targets = {column: _target(column)[0] for column in table.columns if column.foreign_keys
+                       and column.name not in before and not (has_parent and column.primary_key)}
+            for column, target in targets.items():
+                links.setdefault(self._joined(name, target), self._label_of(column))
+            for pair in itertools.combinations(targets.values(), 2) if is_new else ():
+                links.setdefault(self._joined(*pair), self._class_of(name))
+        return links
+
+    def _ends_of_link_table(self, name):
+        """The two tables that a table of the database joins and is identified by; None for any other table."""
+        targets, key = self._targets(name), self.inspector.get_pk_constraint(name)["constrained_columns"]
+        return [targets[column][0] for column in key] if len(key) == 2 and set(key) <= set(targets) else None
+
     # Comparing.
 
     def _compare_removed_tables(self):
+        marked = self._marked_tables()
+        self.marks = dict.fromkeys(marked & set(self.tables), False)
         added = [table for name, table in self.tables.items() if name not in self.existing]
         for name in sorted(self.existing - set(self.tables)):
             if not self._any(name):
                 continue
-            columns = {column["name"] for column in self.inspector.get_columns(name)} - {"id", CLASS_OF_RECORD}
-            for table in added:
-                own = {column.name for column in table.columns} - {"id", CLASS_OF_RECORD}
-                if 2 * len(columns & own) > len(columns | own):
-                    self.problems.append(
-                        f"The table {name} ({_records(self.count(name))}) is not in the model any more, and "
-                        f"{self._class_of(table.name)} is new and much like it. If it was renamed, the database has to "
-                        "be told, or give it its old name back.")
-                    break
-            else:
-                self.left_over.append((name, f"The database has the table {name}, which the app does not use. Its "
-                                             "records stay."))
+            known = len(self.problems)
+            if name not in marked:
+                self._compare_removed_table(name, added)
             for table, mapper in self.mappers.items():
                 if (table in self.existing and mapper.polymorphic_on is not None
                         and CLASS_OF_RECORD in self.tables[table].columns
                         and CLASS_OF_RECORD in {column["name"] for column in self.inspector.get_columns(table)}
                         and (records := self.count(table, sa.column(CLASS_OF_RECORD, sa.String) == name))):
-                    self.problems.append(
+                    self._ask(
                         f"{_records(records)} of {self._class_of(table)} {'is' if records == 1 else 'are'} of the "
                         f"class {name}, which is not in the model any more: give the model that class back.")
+            if len(self.problems) == known:
+                self.left_over.append((name, f"The database has the table {name}, which the app does not use. Its "
+                                             "records stay."))
+                if name not in marked:
+                    self.marks[name] = True
+
+    def _compare_removed_table(self, name, added):
+        """Ask when a new table can be this one under another name, or holds the links that this one held."""
+        columns = {column["name"] for column in self.inspector.get_columns(name)} - {"id", CLASS_OF_RECORD}
+        records = _records(self.count(name))
+        for table in added:
+            own = {column.name for column in table.columns} - {"id", CLASS_OF_RECORD}
+            if 2 * len(columns & own) > len(columns | own):
+                new = self._class_of(table.name)
+                self._ask(
+                    f"The table {name} ({records}) is not in the model any more, and {new} is new and much like it. If "
+                    "it was renamed, the database has to be told, or give it its old name back. If it is something "
+                    f"else, start the app once without {new}, then add it: the old records stay in the database.")
+                return
+        ends = self._ends_of_link_table(name)
+        if ends and (new := self.new_links.get(self._joined(*ends))):
+            self._ask(f"The table {name} ({records}), which links {' and '.join(map(self._class_of, ends))}, is not in "
+                      f"the model any more, and {new} links them now: the app would not show the old links. {KEEP_BOTH}",
+                      migrate_helps=False)
+
+    def _marked_tables(self):
+        if self.sqlite:
+            return {view.removesuffix(f": {LEFT_OVER}") for view in self.inspector.get_view_names()
+                    if view.endswith(f": {LEFT_OVER}")}
+        return {name for (_, name), comment in self.inspector.get_multi_table_comment().items()
+                if comment["text"] == LEFT_OVER}
 
     def _keeps_key(self, name):
         """Whether the records keep their identifier, and the class they share it with (their parent). A part of the
@@ -350,8 +455,10 @@ class Comparison:
             self.narrower_keys[name] = key["name"]
             return True
         if records:
-            self.problems.append(f"{self._class_of(name)} has another identifier or another parent class in the model "
-                                 f"now, and {_records(records)} with the old one.")
+            self._ask(f"{self._class_of(name)} has another identifier or another parent class in the model now, and "
+                      f"{_records(records)} with the old one: give it the old one back. To go on with the new one, add "
+                      "it as a class with another name beside the old one, start the app, enter the records there, and "
+                      "remove the old class later.", migrate_helps=False)
         else:
             self.emptied_keys.append(name)
             self.changes.append(f"made {self._class_of(name)} again, which had no records")
@@ -369,15 +476,17 @@ class Comparison:
         existing = {column["name"]: column for column in self.inspector.get_columns(name)}
         in_model = {column.name: column for column in table.columns}
         targets = self._targets(name)
+        returned = set()
         changes = [f"{self._class_of(name)} has a shorter identifier"] if name in self.narrower_keys else []
 
         renamed = set()
         for old in existing.values():
-            is_marked = old["default"] == "NULL" if self.sqlite else old["comment"] == LEFT_OVER
+            is_marked = _is_marked(old)
             label = self._label(name, old["name"], old["name"] in targets)
             if old["name"] in in_model:
                 if is_marked:
                     self.steps.append(ops.AlterColumnOp(name, old["name"], modify_comment=None))
+                    returned.add(old["name"])
                     changes.append(f"{label} is in the model again")
                 continue
             if is_marked:
@@ -388,13 +497,21 @@ class Comparison:
             filled = self._filled(name, old["name"]) if old["name"] != CLASS_OF_RECORD else 0
             if filled and (new := self._likely_new_name(name, old, targets.get(old["name"]))) is not None:
                 renamed.add(new)
-                self.problems.append(
-                    f"{label} is not in the model any more, with a value in {_records(filled)}, and "
-                    f"{self._label_of(new)} is new. If it was renamed, the database has to be told, or give it its old "
-                    "name back.")
+                new = self._label_of(new)
+                self._ask(
+                    f"{label} is not in the model any more, with a value in {_records(filled)}, and {new} is new. If it "
+                    "was renamed, the database has to be told, or give it its old name back. If it is something else, "
+                    f"start the app once without {new}, then add it: the old values stay in the database.")
                 continue
-            self.steps.append(ops.AlterColumnOp(name, old["name"], modify_nullable=True, modify_comment=LEFT_OVER,
-                                                existing_type=old["type"]))
+            target = targets.get(old["name"])
+            if filled and target and (new := self.new_links.get(self._joined(name, target[0]))):
+                self._ask(f"{label} is not in the model any more, with a value in {_records(filled)}, and {new} links "
+                          f"the same classes now: the app would not show the old links. {KEEP_BOTH}",
+                          migrate_helps=False)
+                continue
+            # A column with a default of its own is in nobody's way: new records get it, as before.
+            self.steps.append(ops.AlterColumnOp(name, old["name"], modify_comment=LEFT_OVER, existing_type=old["type"],
+                                                modify_nullable=True if old["default"] is None else None))
             changes.append(f"{label} is not in the model any more" + (
                 f", and the database keeps its values ({_records(filled)})" if filled else ""))
 
@@ -405,7 +522,8 @@ class Comparison:
         for operation in operations:
             change = None
             if isinstance(operation, ops.AlterColumnOp):
-                change = self._compare_changed_column(in_model[operation.column_name], operation)
+                column = in_model[operation.column_name]
+                change = self._compare_changed_column(column, operation, column.name in returned)
             elif isinstance(operation, (ops.CreateUniqueConstraintOp, ops.CreateIndexOp)):
                 change = self._compare_added_rule(name, operation, existing)
             elif isinstance(operation, ops.CreateForeignKeyOp):
@@ -447,10 +565,14 @@ class Comparison:
             shown = getattr(value, "name", value)
             return f"added {label}" + ("" if column.name == CLASS_OF_RECORD else f" ({shown} in {_records(records)})")
         if records and not column.nullable and not is_renamed:
-            what = "make the link optional" if column.foreign_keys else "give it a default value, or make it optional"
-            self.problems.append(f"{label} is new and required, and {_records(records)} "
-                                 f"{'has' if records == 1 else 'have'} no value for it: {what}.")
+            self._ask(f"{label} is new and required, and {_records(records)} {'has' if records == 1 else 'have'} no "
+                      f"value for it: {self._way_out(column)}.")
         return f"added {label}"
+
+    def _way_out(self, column):
+        if column.foreign_keys:
+            return "make the link optional"
+        return "make it optional" if column.unique else "give it a default value, or make it optional"
 
     def _value_for_records(self, column):
         mapper = self.mappers.get(column.table.name)
@@ -465,14 +587,16 @@ class Comparison:
             return sa.literal(value) if isinstance(value, str) else value
         return NO_VALUE
 
-    def _compare_changed_column(self, column, operation):
+    def _compare_changed_column(self, column, operation, is_back):
+        """The change in words. ``is_back``: the model did not have the column for a while, and records added then have
+        no value; they get one as for a new column."""
         name, label = column.table.name, self._label_of(column)
         change = None
         if operation.modify_type is not None and operation.modify_type is not False:
             filled = self._filled(name, column.name)
             if filled and not self._keeps_values(column, operation.existing_type):
                 dialect = self.connection.dialect
-                self.problems.append(
+                self._ask(
                     f"{label} has another type now ({operation.existing_type.compile(dialect)} before, "
                     f"{column.type.compile(dialect)} now), and {_records(filled)} "
                     f"{'has' if filled == 1 else 'have'} a value that may not fit: give it its old type back.")
@@ -485,16 +609,23 @@ class Comparison:
             change = f"{label} is optional now"
         elif operation.modify_nullable is False:
             empty = self.count(name, sa.column(column.name).is_(None))
-            if empty:
-                self.problems.append(
-                    f"{label} is required now, and {_records(empty)} {'has' if empty == 1 else 'have'} no value for "
-                    "it: enter it with the previous version of the app, or make it optional.")
+            value = self._value_for_records(column) if empty and is_back else NO_VALUE
             change = f"{label} is required now"
+            if value is not NO_VALUE:
+                self.values.append((column, value))
+                change += f" ({getattr(value, 'name', value)} in {_records(empty)} without a value)"
+            elif empty:
+                what = self._way_out(column) if is_back else (
+                    "enter it with the previous version of the app, or make it optional")
+                self._ask(f"{label} is required now, and {_records(empty)} {'has' if empty == 1 else 'have'} no value "
+                          f"for it: {what}.")
         return change
 
     def _keeps_values(self, column, old):
-        """Whether each value stays as it is: text that fits the new length. The literals of an enumeration are
-        compared elsewhere."""
+        """Whether each value stays as it is: a whole number that becomes a decimal one, and text that fits the new
+        length. The literals of an enumeration are compared elsewhere."""
+        if isinstance(old, sa.Integer) and isinstance(column.type, sa.Float):
+            return not self.count(column.table.name, sa.func.abs(sa.column(column.name)) > EXACT_IN_A_FLOAT)
         if not (_is_text(old) and _is_text(column.type)):
             return False
         length = None if isinstance(column.type, sa.Enum) else column.type.length
@@ -536,9 +667,9 @@ class Comparison:
                       ] if before else []
             if len(family) < 2 or family[0] is not family[1] or before[1] != target[1]:
                 earlier = f"to {self._class_of(before[0])} by its {before[1]}" if before else "to nothing before"
-                self.problems.append(
-                    f"{label} refers to {self._class_of(target[0])} by its {target[1]} now, and "
-                    f"{_records(self._filled(name, column))} {earlier}: give the link a new name.")
+                self._ask(f"{label} refers to {self._class_of(target[0])} by its {target[1]} now, and "
+                          f"{_records(self._filled(name, column))} {earlier}: give the link a new name.",
+                          migrate_helps=False)
         return f"{label} refers to {self._class_of(target[0])} now"
 
     def _compare_literals(self, name):
@@ -559,10 +690,9 @@ class Comparison:
             records = self.count(name, sa.column(column.name).is_not(None),
                                  sa.cast(sa.column(column.name), sa.Text).not_in(literals))
             if records:
-                self.problems.append(
-                    f"{self._label_of(column)} has a value in {_records(records)} that "
-                    f"{column.type.enum_class.__name__} does not have any more: give the enumeration its old value "
-                    "back.")
+                self._ask(f"{self._label_of(column)} has a value in {_records(records)} that "
+                          f"{column.type.enum_class.__name__} does not have: give the enumeration that value, or, if "
+                          f"{self._label_of(column)} was no {column.type.enum_class.__name__} before, its old type back.")
 
     # Changing the database.
 
@@ -579,7 +709,8 @@ class Comparison:
             self.op.add_column(column.table.name, sa.Column(column.name, column.type, nullable=True))
         for column, value in self.values:
             holder = sa.column(column.name, column.type)
-            self.connection.execute(sa.table(column.table.name, holder).update().values({holder: value}))
+            self.connection.execute(sa.table(column.table.name, holder).update().where(holder.is_(None)).values(
+                {holder: value}))
         if self.sqlite:
             self._copy_into_new_tables()
         else:
@@ -588,6 +719,19 @@ class Comparison:
         if again.changes or again.problems or self._broken_references() > broken:
             raise CannotChange("its tables would still differ from the model: "
                                + "; ".join([*again.changes, *again.problems] or ["records refer to missing ones"]))
+
+    def mark_tables(self):
+        """Note which tables the model does not have any more, so that a later new one is not taken for their new name."""
+        quote = self.connection.dialect.identifier_preparer.quote
+        for name, is_left_over in self.marks.items():
+            if self.sqlite:
+                view = quote(f"{name}: {LEFT_OVER}")
+                self.connection.exec_driver_sql(
+                    f"CREATE VIEW {view} AS SELECT NULL" if is_left_over else f"DROP VIEW {view}")
+            elif is_left_over:
+                self.op.create_table_comment(name, LEFT_OVER)
+            else:
+                self.op.drop_table_comment(name)
 
     def _broken_references(self):
         return len(self.connection.exec_driver_sql("PRAGMA foreign_key_check").all()) if self.sqlite else 0
@@ -626,9 +770,13 @@ class Comparison:
                 if default is not None:
                     self.op.alter_column(operation.table_name, operation.column_name, server_default=default.arg)
 
+    def _sql(self, statement, name, **values):
+        result = self.connection.execute(sa.text(statement), {"name": name, **values})
+        return result.scalar() if result.returns_rows else None
+
     def _copy_into_new_tables(self):
         """SQLite can alter little of a table: copy its records into a new one, made as the model makes it. Columns the
-        model does not have any more stay, optional and bound to nothing."""
+        model does not have any more stay, with their default or else optional, and bound to nothing."""
         kept = []
         for name in self.changed_tables:
             table = self.tables[name].to_metadata(sa.MetaData())
@@ -639,14 +787,25 @@ class Comparison:
             in_model = {column.name for column in table.columns}
             for column in self.inspector.get_columns(name):
                 if column["name"] not in in_model:
-                    table.append_column(sa.Column(column["name"], column["type"], nullable=True,
-                                                  server_default=sa.text("NULL")))
+                    default = column["default"] or "NULL"
+                    if not _is_marked(column):
+                        default += SQLITE_MARK
+                    table.append_column(sa.Column(
+                        column["name"], column["type"], nullable=column["nullable"] or default.startswith("NULL"),
+                        server_default=sa.text(f"({default})".replace(":", "\\:"))))
             # Indexes and triggers that someone added to the table go with it.
             kept += self.connection.execute(
                 sa.text("SELECT name, sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND sql IS NOT NULL "
                         "AND lower(tbl_name) = lower(:name)"), {"name": name}).all()
-            with self.op.batch_alter_table(name, recreate="always", copy_from=table):
+            # AUTOINCREMENT, which someone chose: the number of a deleted record is not given again.
+            counts = "AUTOINCREMENT" in (self._sql("SELECT sql FROM sqlite_master WHERE name = :name", name) or "").upper()
+            last = self._sql("SELECT seq FROM sqlite_sequence WHERE name = :name", name) if counts else None
+            with self.op.batch_alter_table(name, recreate="always", copy_from=table,
+                                           table_kwargs={"sqlite_autoincrement": True} if counts else {}):
                 pass
+            if last is not None:
+                self._sql("DELETE FROM sqlite_sequence WHERE name = :name", name)
+                self._sql("INSERT INTO sqlite_sequence (name, seq) VALUES (:name, :last)", name, last=last)
         made = set()
         for name in self.changed_tables:
             for index in self.tables[name].indexes:

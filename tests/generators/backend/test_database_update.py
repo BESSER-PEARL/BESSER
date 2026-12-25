@@ -30,12 +30,14 @@ from besser.BUML.metamodel.structural import (
 from besser.generators.backend import BackendGenerator
 from tests.generators.backend.generated_app import forget_app_modules
 
-pytest.importorskip("alembic")
+if not os.environ.get("CI"):  # on GitHub a missing Alembic is an error, not a reason to test nothing
+    pytest.importorskip("alembic")
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
 POSTGRESQL_URL = os.environ.get("BESSER_TEST_POSTGRESQL_URL")
 UPDATED = "was changed for this version of the app, and its records are kept"
+KEEP_BOTH = "To keep the old links, give the old one back and add the new one under another name"
 REFUSED = "was created from an earlier version of the model, and its records do not fit this one"
 
 #: Starts the app as uvicorn does, by importing it, in a process of its own, and sends the requests of standard input.
@@ -347,6 +349,55 @@ def test_a_removed_attribute_keeps_its_values_and_does_not_stop_new_records(app)
     assert app.updated(BOOKS)[0][0] == {"id": 1, "title": "Dune", "pages": 600}
 
 
+def test_back_to_the_previous_version_and_forward_again(app):
+    """The records added by the previous version have no value for what it does not know, and the new one starts."""
+    def old():
+        return app.generate(cls("Book", text("title")))
+
+    old().first(BOOK)
+    new = [text("title"), number("stock", default_value=5), text("code", is_optional=True)]
+    app.generate(cls("Book", *new)).updated(["PUT", "/book/1/", {"title": "Dune", "stock": 7}])
+    old().updated(["POST", "/book/", {"title": "Emma"}])
+    app.generate(cls("Book", *new))
+    assert [book["stock"] for book in app.updated(BOOKS)[0]] == [7, 5]
+
+    # Without a default in the database: the model gives one now, or the message does not send back to a version
+    # that does not have the attribute.
+    old().updated()
+    app.sql("UPDATE book SET code = 'x' WHERE id = 1")
+    app.generate(cls("Book", text("title"), text("code")))
+    assert app.refused() == ["Book.code is required now, and 1 record has no value for it: give it a default value, or "
+                             "make it optional."]
+    app.generate(cls("Book", text("title"), text("code", default_value="none")))
+    assert [book["code"] for book in app.updated(BOOKS)[0]] == ["x", "none"]
+
+
+def test_back_to_the_version_without_subclasses_and_forward_again(app):
+    def model(*parts):
+        book = cls("Book", text("title"))
+        app.generate(book, *parts, generalizations=[Generalization(book, part) for part in parts])
+
+    model()
+    app.first(BOOK)
+    model(cls("Comic", text("artist")))
+    app.updated()
+    model()
+    app.updated(["POST", "/book/", {"title": "Emma"}])
+    model(cls("Comic", text("artist")))
+    assert [book["type_spec"] for book in app.updated(BOOKS)[0]] == ["book", "book"]
+
+
+def test_a_column_that_someone_added_keeps_its_default(app):
+    app.generate(cls("Book", text("title"))).first(BOOK)
+    app.sql("ALTER TABLE book ADD COLUMN shelf TEXT DEFAULT 'A:1' NOT NULL")
+    app.updated(["POST", "/book/", {"title": "Emma"}])
+    app.generate(cls("Book", text("title"), number("pages", is_optional=True))).updated(
+        ["POST", "/book/", {"title": "Ulysses"}])
+    assert app.sql("SELECT shelf FROM book") == [("A:1",)] * 3
+    with pytest.raises(sa.exc.IntegrityError):
+        app.sql("UPDATE book SET shelf = NULL")
+
+
 def test_a_removed_link_does_not_hold_the_records_it_named(app):
     book, author = cls("Book", text("title")), cls("Author", text("name"))
     app.generate(book, author, associations=[link("writes", ("author", author), ("books", book))]).first(
@@ -364,6 +415,16 @@ def test_a_removed_class_stays_in_the_database(app):
     app.start()
     assert "INFO:main_api:The database has the table loan, which the app does not use. Its records stay." in app.log
     assert UPDATED not in app.log and app.sql("SELECT reader FROM loan") == [("Ana",)]
+
+    # A class added later is not taken for the new name of the one removed before.
+    app.generate(cls("Book", text("title")), cls("Rental", text("reader"), number("days")))
+    app.updated(["POST", "/rental/", {"reader": "Ben", "days": 1}])
+    # The class comes back with its records, and removed again it can be the old name of another one.
+    app.generate(cls("Book", text("title")), cls("Loan", text("reader"), number("days")))
+    assert app.start(["GET", "/loan/", None]) == [[{"id": 1, "reader": "Ana", "days": 3}]]
+    app.generate(cls("Book", text("title")), cls("Lease", text("reader"), number("days")))
+    app.copies_before = app.copies()
+    assert app.refused()[0].startswith("The table loan (1 record) is not in the model any more, and Lease is new")
 
 
 def test_a_unique_rule_that_records_break_is_said_until_they_are_corrected(app):
@@ -427,6 +488,12 @@ def test_a_renamed_attribute(app):
     [problem] = app.refused()
     assert problem.startswith("Book.title is not in the model any more, with a value in 1 record, and Book.name is new.")
     assert "besser migrate ." in app.log and "previous version of the app still works" in app.log
+    # It was no rename: the way that the message names keeps the old values.
+    assert "start the app once without Book.name, then add it: the old values stay" in problem
+    app.generate(cls("Book", number("pages"))).updated()
+    app.generate(cls("Book", text("name", is_optional=True), number("pages")))
+    assert app.updated(BOOKS) == [[{"id": 1, "name": None, "pages": 600}]]
+    assert app.sql("SELECT title FROM book") == [("Dune",)]
 
 
 def test_a_renamed_class(app):
@@ -443,6 +510,16 @@ def test_another_type(app):
     assert problem.startswith("Book.pages has another type now (TEXT before, INTEGER now), and 1 record has a value")
 
 
+def test_a_whole_number_that_becomes_a_decimal_one(app):
+    with_book(app, number("price"), record={"price": 12})
+    app.generate(cls("Book", Property("price", FloatType)))
+    _, listed = app.updated(["POST", "/book/", {"price": 1.5}], BOOKS)
+    assert [book["price"] for book in listed] == [12.0, 1.5]
+    # A decimal number may lose its decimals.
+    app.generate(cls("Book", number("price")))
+    assert app.refused()[0].startswith("Book.price has another type now")
+
+
 def test_a_shorter_text(app):
     with_book(app, text("title", max_length=50), record={"title": "Foundation"})
     app.generate(cls("Book", text("title", max_length=5)))
@@ -455,8 +532,8 @@ def test_a_removed_enumeration_value_in_use(app):
     with_book(app, text("title"), Property("genre", genre), types=[genre], record={"title": "Dune", "genre": "NOVEL"})
     genre = enumeration("Genre", "ESSAY", "POEM")
     app.generate(genre, cls("Book", text("title"), Property("genre", genre)))
-    assert app.refused() == ["Book.genre has a value in 1 record that Genre does not have any more: give the "
-                             "enumeration its old value back."]
+    assert app.refused() == ["Book.genre has a value in 1 record that Genre does not have: give the enumeration that "
+                             "value, or, if Book.genre was no Genre before, its old type back."]
 
 
 def test_a_removed_subclass_in_use(app):
@@ -480,7 +557,10 @@ def test_another_identifier_parent_or_link_target(app):
     app.generate(cls("Book", text("title"), number("source_id")), cls("Author", text("name", is_id=True)),
                  cls("Shop", text("name")))
     assert app.refused() == ["Author has another identifier or another parent class in the model now, and 1 record "
-                             "with the old one."]
+                             "with the old one: give it the old one back. To go on with the new one, add it as a class "
+                             "with another name beside the old one, start the app, enter the records there, and remove "
+                             "the old class later."]
+    assert "besser migrate" not in app.log  # it has no answer to this
     book, author, shop = cls("Book", text("title")), cls("Author", text("name")), cls("Shop", text("name"))
     app.generate(book, author, shop, associations=[link("by", ("source", shop), ("books", book))])
     assert app.refused() == ["Book.source refers to Shop by its id now, and 1 record to Author by its id: give the link "
@@ -490,6 +570,54 @@ def test_another_identifier_parent_or_link_target(app):
     app.generate(item, book, author, shop, generalizations=[Generalization(item, book)],
                  associations=[link("by", ("source", author), ("books", book))])
     assert app.refused()[0].startswith("Book has another identifier or another parent class")
+
+
+def library(app, *links):
+    """Books and authors joined by ``links``: (name, end at the author, upper bound there)."""
+    book, author = cls("Book", text("title")), cls("Author", text("name"))
+    return app.generate(book, author, associations=[
+        link(name, (one, author), (f"{name}_books", book), to_one=(0, upper)) for name, one, upper in links])
+
+
+HERBERT = ["POST", "/author/", {"name": "Herbert"}]
+
+
+def test_a_link_to_one_that_becomes_a_link_to_many(app):
+    """The app started, and showed an author without books: the links stayed in a column that it does not read."""
+    library(app, ("writes", "author", 1)).first(HERBERT, ["POST", "/book/", {"title": "Dune", "author": 1}])
+    [problem] = library(app, ("writes", "author", "*")).refused()
+    assert problem.startswith("Book.author is not in the model any more, with a value in 1 record, and the table writes "
+                              f"links the same classes now: the app would not show the old links. {KEEP_BOTH}")
+    assert "besser migrate" not in app.log  # it would delete them
+    # The way to keep the links ...
+    library(app, ("writes", "author", 1), ("signs", "authors", "*")).updated(
+        ["PUT", "/book/1/", {"title": "Dune", "author": 1, "authors": [1]}])
+    library(app, ("signs", "authors", "*")).updated()
+    assert app.start(["GET", "/book/1/", None])[0]["author_ids"] == [1]
+
+
+def test_a_link_to_many_that_becomes_a_link_to_one(app):
+    library(app, ("writes", "author", "*")).first(HERBERT, ["POST", "/book/", {"title": "Dune", "author": [1]}])
+    [problem] = library(app, ("writes", "author", 1)).refused()
+    assert problem.startswith("The table writes (1 record), which links Author and Book, is not in the model any more, "
+                              f"and Book.author links them now: the app would not show the old links. {KEEP_BOTH}")
+    # ... and the way to go on without them.
+    assert "To go on without them, start the app once with neither, then add the new one." in problem
+    library(app).start()
+    library(app, ("writes", "author", 1)).updated(["PUT", "/book/1/", {"title": "Dune", "author": 1}])
+    assert app.sql("SELECT count(*) FROM writes") == [(1,)]
+
+
+def test_a_link_that_becomes_a_class(app):
+    library(app, ("writes", "author", 1)).first(HERBERT, ["POST", "/book/", {"title": "Dune", "author": 1}])
+    book, author, contract = cls("Book", text("title")), cls("Author", text("name")), cls("Contract", number("fee"))
+    app.generate(book, author, contract, associations=[
+        link("of_book", ("book", book), ("contracts", contract)), link("of_author", ("by", author), ("deals", contract))])
+    assert "and Contract links the same classes now" in app.refused()[0]
+    # A new link to another class says nothing about the old one.
+    book, author, shop = cls("Book", text("title")), cls("Author", text("name")), cls("Shop", text("city"))
+    app.generate(book, author, shop, associations=[link("sells", ("shop", shop), ("offers", book), to_one=(0, 1))])
+    app.updated()
 
 
 def test_an_identifier_that_got_shorter(app):
@@ -558,6 +686,39 @@ def test_a_failure_halfway_leaves_the_database_as_it_was(app):
     app.updated(BOOKS)
 
 
+def test_starts_that_are_cut_off_leave_one_copy(sqlite_app):
+    app = sqlite_app
+    app.generate(cls("Book", text("title"))).first(BOOK)
+    app.generate(cls("Book", text("title"), number("pages", default_value=1)))
+    source = app.folder / "database_update.py"
+    code = source.read_text(encoding="utf-8")
+    source.write_text(code.replace("        again = Comparison(self.connection, self.base)\n", "        os._exit(9)\n"),
+                      encoding="utf-8")
+    for _ in range(2):
+        with app.process() as process:
+            process.communicate("[]", timeout=120)
+        assert process.returncode == 9 and app.copies() == ["Shop.backup-1.db"]
+    # A failure does not take the copy of an earlier start with it.
+    source.write_text(code.replace("        again = Comparison(self.connection, self.base)\n",
+                                   "        raise CannotChange('no space left')\n"), encoding="utf-8")
+    with pytest.raises(SystemExit, match="no space left"):
+        app.start()
+    assert app.copies() == ["Shop.backup-1.db"]
+    source.write_text(code, encoding="utf-8")
+    assert app.start(BOOKS) == [[{"id": 1, "title": "Dune", "pages": 1}]]
+    assert app.copies() == ["Shop.backup-1.db"] and "Shop.backup-1.db" in app.log
+
+
+def test_a_file_that_can_only_be_read(sqlite_app):
+    """Noting that a class was removed is no reason to refuse."""
+    app = sqlite_app
+    app.generate(cls("Book", text("title")), cls("Tag", text("name"))).first(["POST", "/tag/", {"name": "old"}])
+    app.generate(cls("Book", text("title")))
+    app.file.chmod(0o400)
+    app.start(BOOKS)
+    assert "The database has the table tag" in app.log
+
+
 def test_what_someone_added_to_a_table_stays(sqlite_app):
     app = sqlite_app
     app.generate(cls("Book", text("title")), cls("Note", text("words"))).first(BOOK)
@@ -571,7 +732,20 @@ def test_what_someone_added_to_a_table_stays(sqlite_app):
     assert "my_titles" in [row[0] for row in app.sql("SELECT name FROM sqlite_master WHERE type = 'index'")]
 
 
-def test_a_program_that_writes_to_the_file(sqlite_app):
+def test_numbers_that_are_not_given_again(sqlite_app):
+    """AUTOINCREMENT, in a table that someone made."""
+    app = sqlite_app
+    app.generate(cls("Book", text("title")))
+    app.file.parent.mkdir()
+    app.sql("CREATE TABLE book (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)")
+    app.sql("INSERT INTO book (id, title) VALUES (1, 'Dune'), (7, 'Emma')")
+    app.sql("DELETE FROM book WHERE id = 7")
+    app.generate(cls("Book", text("title"), number("pages", is_optional=True)))
+    assert app.updated(BOOK)[0]["id"] == 8
+
+
+@pytest.mark.parametrize("lock", ["IMMEDIATE", "EXCLUSIVE"])
+def test_a_program_that_writes_to_the_file(sqlite_app, lock):
     app = sqlite_app
     app.generate(cls("Book", text("title"))).first(BOOK)
     app.generate(cls("Book", text("title"), number("pages", default_value=1)))
@@ -579,11 +753,12 @@ def test_a_program_that_writes_to_the_file(sqlite_app):
     source.write_text(source.read_text(encoding="utf-8").replace("WAIT_SECONDS = 60", "WAIT_SECONDS = 1"),
                       encoding="utf-8")
     with contextlib.closing(sqlite3.connect(app.file, isolation_level=None)) as other:
-        other.execute("BEGIN IMMEDIATE")
+        other.execute(f"BEGIN {lock}")
         with app.process() as process:
             _, log = process.communicate("[]", timeout=120)
         other.execute("ROLLBACK")
     assert process.returncode == 1 and "database is locked" in log and "If another program uses the database" in log
+    assert "Traceback" not in log
     app.updated(BOOKS)
 
 

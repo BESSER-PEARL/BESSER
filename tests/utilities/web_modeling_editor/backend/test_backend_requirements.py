@@ -1,5 +1,6 @@
 """The backend's requirements must admit the SDK versions the backend is tested and shipped with."""
 
+import configparser
 from importlib.metadata import version
 from pathlib import Path
 
@@ -31,3 +32,10 @@ def test_httpx_is_not_capped_below_0_28():
     library = Path(__file__).resolve().parents[4] / "requirements.txt"
     assert _requirement("httpx", library).specifier.contains("0.28.1")
     assert _requirement("httpx").specifier.contains("0.28.1")
+
+
+def test_the_sql_reader_is_the_same_release_in_the_backend_and_the_library():
+    """A release of sqlglot can change the syntax trees ``read_sql`` works on."""
+    setup = configparser.ConfigParser()
+    setup.read(Path(__file__).resolve().parents[4] / "setup.cfg", encoding="utf-8")
+    assert _requirement("sqlglot") == Requirement(setup["options.extras_require"]["sql"].strip())

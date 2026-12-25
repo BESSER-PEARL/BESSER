@@ -1,0 +1,26 @@
+class Course
+  course_id: str is_id max_length=8
+  title: str? max_length=50
+  credits: int? min_value=1
+class Department
+  dept_name: str is_id max_length=20
+  building: str? max_length=15
+  budget: float?
+class Section
+  sec_id: str max_length=8
+  semester: SectionSemester
+  year: int min_value=1702 max_value=2099
+  room: str? max_length=7
+class Student
+  ID: str is_id max_length=5
+  name: str max_length=20
+  tot_cred: int? default_value=0 min_value=0
+class Takes on takes
+  grade: str? max_length=2
+enum SectionSemester: Fall, Winter, Spring, Summer
+link Course_department: Department.department 0..1 -- Course.courses 0..*
+link Section_course: <>Course.course 1..1 -- Section.sections 0..*
+link prereq: Course.courses 0..* -- Course.prereqs 0..*
+link takes: Section.sections 0..* -- Student.students 0..*
+left out Conditions the model has no place for were left out: department (budget > 0)
+left out Rules that several columns are unique together were left out: section (course_id, sec_id, semester, year)

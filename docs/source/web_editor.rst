@@ -70,6 +70,23 @@ is enforced by the SQL, SQLAlchemy, Django, Pydantic, FastAPI backend, Spring, S
 generators (the generated React app relies on the backend's check). The assistant reads and sets lengths too,
 and the traceability recording lists a length change as an update of the attribute.
 
+.. _import_sql_plantuml_drawio:
+
+Class diagram from SQL or PlantUML
+----------------------------------
+
+**File > Import > SQL, PlantUML or draw.io…** adds a class diagram to the open project from something you already have:
+
+* the ``CREATE TABLE`` statements of a database (``.sql``): PostgreSQL, MySQL, SQLite, SQL Server or Oracle,
+* a class diagram written with PlantUML (``.puml``, ``.plantuml``).
+
+Choose a file, drop it on the dialog, or paste the text. The diagram is arranged and opened as a new tab. When the file says
+something that a class diagram has no place for, such as a view of the database, the dialog lists it.
+The SQL is read, never executed, and nothing connects to your database.
+
+:doc:`buml_language/model_building/sql_structural` and :doc:`buml_language/model_building/plantuml_structural` say what is
+read.
+
 Knowledge-graph diagrams
 ------------------------
 

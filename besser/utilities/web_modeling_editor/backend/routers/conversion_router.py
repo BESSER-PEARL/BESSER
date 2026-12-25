@@ -95,10 +95,13 @@ from besser.utilities.web_modeling_editor.backend.services.utils.user_profile_ut
     reinject_hidden_containers,
 )
 from besser.utilities.web_modeling_editor.backend.services.reverse_engineering import (
+    MAX_TEXT_SIZE,
+    TEXT_EXTENSIONS,
     csv_to_domain_model,
     custom_urls_allowed,
     sdmx_providers,
     sdmx_to_domain_model,
+    text_to_class_diagram,
 )
 from besser.utilities.web_modeling_editor.backend.services.svg_postprocess import (
     fit_svg_viewbox_to_content,
@@ -134,7 +137,7 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
     ALLOWED_BUML_EXTENSIONS,
     EXPORT_WARNING_HEADER,
 )
-from besser.utilities.web_modeling_editor.backend.dependencies import SdmxImportSlotsDep, SettingsDep
+from besser.utilities.web_modeling_editor.backend.dependencies import SdmxImportSlotsDep, SettingsDep, TextImportSlotsDep
 from besser.utilities.web_modeling_editor.backend.settings import BackendSettings
 
 # Upload validation and async file I/O, shared with kg_router
@@ -693,6 +696,28 @@ def _convert_spreadsheets(file_paths: list[str]) -> dict:
         "diagramType": "ClassDiagram",
         "exportedAt": datetime.now(timezone.utc).isoformat(),
         "version": API_VERSION,
+    }
+
+
+@router.post("/text-to-domain-model", response_model=DiagramExportResponse)
+@handle_endpoint_errors("text_to_domain_model_endpoint")
+async def text_to_domain_model_endpoint(slots: TextImportSlotsDep, file: UploadFile = File(...)):
+    """
+    Reads a SQL script (``CREATE TABLE``) or a PlantUML class diagram, and returns its B-UML
+    domain model as JSON, in the same shape as ``/csv-to-domain-model``. The extension of the file says the format; of
+    a ``.txt`` file, its content does. ``warnings`` names what the class diagram does not hold.
+    """
+    content = await file.read(MAX_TEXT_SIZE + 1)
+    validate_upload(file, max_size=MAX_TEXT_SIZE, allowed_extensions=TEXT_EXTENSIONS, content=content)
+    filename = os.path.basename(file.filename or "")
+    model, left_out = await run_in_threadpool(text_to_class_diagram, content, filename, slots)
+    return {
+        "title": os.path.splitext(filename)[0],
+        "model": model,
+        "diagramType": "ClassDiagram",
+        "exportedAt": datetime.now(timezone.utc).isoformat(),
+        "version": API_VERSION,
+        "warnings": [{"code": "left-out", "message": message} for message in left_out] or None,
     }
 
 

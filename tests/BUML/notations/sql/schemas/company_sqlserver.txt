@@ -1,0 +1,27 @@
+class Employees
+  LastName: str max_length=20
+  First_Name: str max_length=10
+  BirthDate: datetime?
+  Salary: float?
+  Photo: str?
+  RowGuid: str
+class OrderDetails
+  LineNo: int
+  Description: str?
+  Unit_Price: float
+  Total: str? is_derived
+class Orders
+  OrderDate: date
+  Freight: float?
+  Paid: bool default_value=False
+  Priority: OrdersPriority
+enum OrdersPriority: high, normal, low
+link Employees_reportsTo: Employees.reportsTo 0..1 -- Employees.reportsTo_employees 0..*
+link OrderDetails_order: <>Orders.order 1..1 -- OrderDetails.order_details 0..*
+link Orders_employee: Employees.employee 1..1 -- Orders.orders 0..*
+left out The database's functions, procedures and triggers were left out: CleanUp
+left out Keys the database numbers are not attributes, the generated app has its own id: Employees.EmployeeID, Orders.OrderID
+left out Names were changed, a model has letters, digits and _ only: Employees.First Name (First_Name), Order Details.Unit Price (Unit_Price)
+left out Types the model does not have became text: Employees.Photo (VARBINARY(MAX)), Employees.RowGuid (UNIQUEIDENTIFIER)
+left out Defaults and values the database computes were left out: Employees.RowGuid, Order Details.Total
+left out Rules that several columns are unique together were left out: Order Details (OrderID, LineNo)

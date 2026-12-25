@@ -523,8 +523,8 @@ Storage and lifecycle
   that is set (see :ref:`spec-driven-run-evidence`); the hourly cleanup removes
   older files. ``0`` (or a negative value) keeps no record.
 - ``BESSER_LLM_DOWNLOAD_TTL_SECONDS`` (10800, 3 hours) -- How long a finished
-  run's workspace stays: the window in which a modify run can edit it, a push
-  can send it to GitHub and its events stay replayable. The editor reads it as
+  run's workspace stays and its events stay replayable. A modify run and a push
+  to GitHub read the workspace, and after it the run's ZIP download. The editor reads it as
   ``download_ttl_seconds`` from ``GET /spec-driven/config``. Once a packaged
   run has freed its concurrency slot, what it installed and built (the folders
   the download leaves out: ``node_modules``, virtual environments, ``dist``,

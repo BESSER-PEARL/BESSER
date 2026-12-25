@@ -688,7 +688,8 @@ The response is a Server-Sent Events stream::
 
 Then issue a ``GET`` to the ``downloadUrl`` to retrieve the ZIP — it is
 re-fetchable for ``BESSER_LLM_ARCHIVE_TTL_SECONDS`` (24 hours by default),
-longer than the run's workspace, which a modify run or a push needs.
+longer than the run's workspace. A modify run or a push starts from the
+workspace, or from the ZIP once the workspace is gone.
 
 .. note::
    The frames above are shown without their sequence number for readability.

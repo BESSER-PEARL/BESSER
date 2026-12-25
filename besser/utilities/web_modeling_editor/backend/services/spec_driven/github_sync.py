@@ -93,9 +93,11 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner im
     SmartRunEntry,
     SmartRunRegistry,
     create_run_workspace,
+    modify_base,
     run_changes,
     run_download_dir,
     run_updated_project_export,
+    unpack_run_download,
 )
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.workspace_tree import (
     read_run_json,
@@ -125,6 +127,28 @@ async def _push_directory():
         yield directory.name
     finally:
         await _in_thread(directory.cleanup)
+
+
+@contextlib.asynccontextmanager
+async def _run_tree(entry: SmartRunEntry):
+    """The folder with the run's files: its workspace, or once that has expired its download, unpacked in a
+    folder of its own (the sweep removes the run's)."""
+    workspace, archive = modify_base(entry)
+    if workspace is not None:
+        yield workspace
+        return
+    async with _push_directory() as tree:
+        try:
+            if archive is None:
+                raise FileNotFoundError(entry.file_path)
+            await _in_thread(unpack_run_download, archive, tree, entry.packaged)
+        except FileNotFoundError as exc:
+            raise UpstreamError("run_expired", status_code=404) from exc
+        except ValueError as exc:
+            raise UpstreamError("The stored code of this run could not be unpacked, so nothing was pushed.",
+                                status_code=500) from exc
+        await _in_thread(record_project_files, tree)
+        yield tree
 
 
 def _scrub_secret_env_files(workdir: str) -> list[str]:
@@ -373,9 +397,9 @@ async def push_run_to_github(
         raise UpstreamError("Could not resolve GitHub user from session.", status_code=401)
     owner = (deploy_config.use_existing and deploy_config.owner) or login
 
-    async with _push_directory() as workdir:
+    async with _run_tree(entry) as run_dir, _push_directory() as workdir:
         # ---- 3. Copy the stored tree ----
-        withheld, too_large, scrubbed, gitignored_aside = await _in_thread(_copy_run_tree, entry.temp_dir, workdir)
+        withheld, too_large, scrubbed, gitignored_aside = await _in_thread(_copy_run_tree, run_dir, workdir)
         deploy_warnings = list(too_large.values())
 
         # ---- 4. Inject the model source into buml/ ----
@@ -423,8 +447,8 @@ async def push_run_to_github(
 
         # Whoever comes back to this repo, here or in another coding tool, reads what the run left:
         # the records in .besser/, and one fixed pointer to them in AGENTS.md.
-        seed_sha, held_files = run_seed(entry.temp_dir, owner, repo_name)
-        own_files = recorded_files(entry.temp_dir)
+        seed_sha, held_files = run_seed(run_dir, owner, repo_name)
+        own_files = recorded_files(run_dir)
         recipe = read_run_json(os.path.join(workdir, RECIPE_FILENAME))
         recap = build_recap(recipe)
         if recap:
@@ -531,7 +555,7 @@ async def push_run_to_github(
                 owner, repo_name, head=push_branch, base=target_branch,
                 title=deploy_config.commit_message or "Update from the BESSER Spec-Driven Agent",
                 body=repo_model.pull_request_body(
-                    _model_changes(entry), push_results["uploaded_files"] + push_results["deleted_files"],
+                    _model_changes(run_dir), push_results["uploaded_files"] + push_results["deleted_files"],
                 ),
             )
             pull_request_url = pull_request["html_url"]
@@ -634,9 +658,9 @@ def _added_runs(workdir: str, held_files: Optional[dict], is_first_push: bool) -
     return sorted(added, key=lambda run_id: (order.index(run_id) if run_id in order else len(order), run_id))
 
 
-def _model_changes(entry) -> list[str]:
+def _model_changes(run_dir: str) -> list[str]:
     """What the run changed in the model, from its recipe (empty when it changed none)."""
-    recipe = read_run_json(os.path.join(entry.temp_dir, ".besser_recipe.json"))
+    recipe = read_run_json(os.path.join(run_dir, ".besser_recipe.json"))
     return run_changes(recipe)["modelChanges"] if isinstance(recipe, dict) else []
 
 
@@ -706,7 +730,8 @@ def _record_run_seed(run_dir: str, owner: str, repo: str, commit_sha: str, files
     also beside the run's download, from which a modify run seeds once the workspace is gone."""
     record = {"owner": owner, "repo": repo, "commitSha": commit_sha, "paths": files}
     try:
-        write_run_json(os.path.join(run_dir, GITHUB_SOURCE_FILENAME), record)
+        if os.path.isdir(run_dir):
+            write_run_json(os.path.join(run_dir, GITHUB_SOURCE_FILENAME), record)
         if os.path.isdir(run_download_dir(run_dir)):
             write_run_json(os.path.join(run_download_dir(run_dir), GITHUB_SOURCE_FILENAME), record)
     except OSError:

@@ -1627,10 +1627,9 @@ def _seed_workspace_from_base(base_dir: str, dest_dir: str) -> None:
     _strip_seed(dest_dir)
 
 
-def _seed_workspace_from_archive(archive_path: str, dest_dir: str, packaged: bool) -> None:
-    """Unpack a previous run's download into a fresh workspace for editing, when its
-    workspace has expired. The download holds the same tree less what the workspace
-    seed strips; when BESSER ``packaged`` it, the run files a later run reads
+def unpack_run_download(archive_path: str, dest_dir: str, packaged: bool) -> None:
+    """Unpack a run's download into the fresh ``dest_dir``, for an edit or a push once its
+    workspace has expired. When BESSER ``packaged`` it, the run files a later run reads
     (``CARRIED_RUN_FILES``) are kept, and the GitHub source record kept beside it is
     restored. Raises ``ValueError`` for an unsafe or oversized archive, which writes
     nothing, and ``FileNotFoundError`` when the download is gone."""
@@ -1643,11 +1642,17 @@ def _seed_workspace_from_archive(archive_path: str, dest_dir: str, packaged: boo
             _extract_generated_zip(archive, dest_dir, keep=frozenset(CARRIED_RUN_FILES if packaged else ()))
     except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError) as exc:
         raise ValueError("The previous run's download could not be read.") from exc
-    _strip_seed(dest_dir)
     download_dir = os.path.dirname(archive_path)
     source = os.path.join(download_dir, GITHUB_SOURCE_FILENAME)
     if packaged and is_plain_file(source, root=download_dir):
         copy_plain_file(source, os.path.join(dest_dir, GITHUB_SOURCE_FILENAME), root=download_dir, dst_root=dest_dir)
+
+
+def _seed_workspace_from_archive(archive_path: str, dest_dir: str, packaged: bool) -> None:
+    """``_seed_workspace_from_base`` from the run's download, which holds the same tree
+    (``unpack_run_download``)."""
+    unpack_run_download(archive_path, dest_dir, packaged)
+    _strip_seed(dest_dir)
 
 
 _NO_DOWNLOAD_MESSAGE = (
@@ -1668,7 +1673,7 @@ _WORKER_FILE_MISSING_MESSAGE = (
 
 
 def modify_base(entry: Optional[SmartRunEntry]) -> tuple[Optional[str], Optional[str]]:
-    """What a modify run of ``entry`` seeds from: ``(workspace, None)`` while the
+    """What a modify run or a push of ``entry`` starts from: ``(workspace, None)`` while the
     workspace is kept, then ``(None, ZIP download)`` until the download expires;
     ``(None, None)`` when neither is left (or the download is not a ZIP)."""
     if entry is None or not entry.temp_dir:

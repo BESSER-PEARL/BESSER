@@ -208,8 +208,8 @@ def test_many_to_one_side_owns_the_join_column(generated_library):
     library = read(generated_library, *PACKAGE_DIR.parts, "entity", "Library.java")
 
     # Book is the "many" side of Library 1 --- 0..* Book: it holds the FK.
-    assert "@ManyToOne" in book
-    assert '@JoinColumn(name = "located_in_id")' in book
+    assert "@ManyToOne(optional = false)" in book
+    assert '@JoinColumn(name = "located_in_id", nullable = false)' in book
     assert "private Library locatedIn;" in book
 
     # The inverse side is a mapped-by one-to-many, never a second owner.

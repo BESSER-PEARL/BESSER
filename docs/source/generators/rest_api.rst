@@ -71,6 +71,8 @@ With ``backend=True``, it renders the modular application layer instead (shared 
 - ``main_api.py``: slim app setup that wires in one router per class (run it with ``uvicorn main_api:app``).
 - ``routers/<class>.py``: one router module per class with all of its endpoints.
 - ``database.py``: shared engine/session setup honoring the ``DATABASE_URL`` environment variable.
+- ``database_update.py``: brings an existing database to a changed model when the application starts
+  (:ref:`backend-database-after-a-model-change`).
 - ``bal_stdlib.py``: B-UML Action Language helpers shared by the routers.
 - ``requirements.txt``: dependencies of the generated application.
 

@@ -327,6 +327,7 @@ The run unfolds like this:
 
       main_api.py             # slim app — now wires the auth router in
       database.py             # engine / session / get_db
+      database_update.py      # keeps the records when the model changes
       sql_alchemy.py          # Book, Author, Member — from your diagram
       pydantic_classes.py
       bal_stdlib.py

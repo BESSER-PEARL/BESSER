@@ -74,7 +74,6 @@ What it does not do
 
 - **Ask who is calling**, unless you turn ``accounts`` on (see `Accounts: people sign in`_). Without it everyone who opens
   the app can read and change everything.
-- **Change the tables of an existing database by itself**: see *The Database After a Model Change* in :doc:`backend`.
 - **Use a server database unless you say so.** The data is in an SQLite file. Set ``DATABASE_URL`` and install a
   driver for PostgreSQL or MySQL.
 - **Start agents with** ``start.py``. Docker Compose starts them.
@@ -209,6 +208,7 @@ Generated Output Structure
    │   ├── main_api.py          # FastAPI app entry point (wires in the routers)
    │   ├── routers/             # One router module per class (all endpoints)
    │   ├── database.py          # Shared engine/session setup (DATABASE_URL)
+   │   ├── database_update.py   # Keeps the records when the model changes
    │   ├── bal_stdlib.py        # B-UML Action Language helpers
    │   ├── pydantic_classes.py  # Data validation models
    │   ├── sql_alchemy.py       # Database ORM models

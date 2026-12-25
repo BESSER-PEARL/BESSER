@@ -499,7 +499,8 @@ def _evidence_quote(text: str, escapes: bool = True) -> str:
 # as omitted, so the judge knows it was not shown; a gap all the same, since every
 # generated router star-imports it and judges gave its absence as their reason for a
 # partial (live Clinic runs, December 2026). A focused digest shows it when asked to.
-_DIGEST_SKIP_NAMES = frozenset({"bal_stdlib.py"})
+# database_update.py, which changes the tables of an existing database, is the same for every model.
+_DIGEST_SKIP_NAMES = frozenset({"bal_stdlib.py", "database_update.py"})
 _DIGEST_SKIP_DIRS = frozenset({
     "node_modules", "dist", "build", "__pycache__", "venv", "tests", "test",
     "__tests__", "fixtures", "coverage", "verification", "vendor",

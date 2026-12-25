@@ -24,6 +24,7 @@ from typing import NamedTuple
 
 import yaml
 
+from besser.generators.rest_api.rest_api_generator import ALEMBIC_REQUIREMENT
 from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
 from besser.utilities.app_name import NEUTRAL_APP_NAME, is_default_name, readable_name
 from besser.utilities.workspace_fs import open_plain, open_plain_write, walk_plain
@@ -58,7 +59,7 @@ _IMPORT_TO_REQUIREMENT = {
     "requests": "requests>=2.31.0",
     "dotenv": "python-dotenv>=1.0.0",
     "aiofiles": "aiofiles>=23.0.0",
-    "alembic": "alembic>=1.13.0",
+    "alembic": ALEMBIC_REQUIREMENT,
 }
 
 def _is_dockerfile(fname: str) -> bool:

@@ -1502,7 +1502,14 @@ class ModifyRunMixin:
         converted = getattr(self, "_seed_converted_rules", None)
         return {
             "seed_generator_used": self._seed_generator_used,
+            "seed_app_name": self._seed_app_name,
+            "seed_target": self._seed_target.to_dict() if self._seed_target else None,
+            "seed_architecture": self._seed_architecture,
             "seed_llm_modified": sorted(self._seed_llm_modified),
+            # What the seed's recipe says was deleted on request: the run's own recipe repeats it.
+            "seed_deleted_files": sorted(self._seed_deleted_files),
+            # A workflow the request made obsolete stays retired: replayed again, it would be a regression.
+            "retired_api_scenarios": self._retired_api_scenarios,
             # The agent may have moved one out before the resume looks for them.
             "inherited_folders": list(self._inherited_folders),
             # The seed recipe's findings. The run's own recipe may replace it before a resume.
@@ -1540,8 +1547,16 @@ class ModifyRunMixin:
         self._modify_mode = True
         self.executor.enable_modify_guard()
         self._seed_generator_used = state.get("seed_generator_used")
+        name = state.get("seed_app_name")
+        self._seed_app_name = name if isinstance(name, str) else ""
+        self._seed_target = Target.from_payload(state.get("seed_target"))
+        self._seed_architecture = recorded_plan(state.get("seed_architecture"))
         self._seed_llm_modified.update(
             p for p in state.get("seed_llm_modified") or [] if isinstance(p, str))
+        self._seed_deleted_files = {p for p in state.get("seed_deleted_files") or [] if is_plain_relpath(p)}
+        self._retired_api_scenarios = [
+            entry for entry in state.get("retired_api_scenarios") or []
+            if isinstance(entry, dict) and isinstance(entry.get("scenario_id"), str)]
         if isinstance(inherited := state.get("inherited_folders"), list):
             self._set_inherited_folders(tuple(folder for folder in inherited if is_plain_relpath(folder)))
         fix_target = state.get("fix_target")

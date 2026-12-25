@@ -57,6 +57,10 @@ def _crash_a_modify_run(tmp_path, monkeypatch) -> None:
         "output_files": [{"path": "backend/main_api.py", "source": "generator"}],
         "target": {"kind": "backend", "description": "REST API"},
         "model": {"user_model": model_summary(_model("title"))},
+        "run": {"app_name": {"name": "Front Desk"}},
+        "deleted_files": ["frontend/src/pages/Old.tsx"],
+        "architecture": {"components": [{"name": "API", "kind": "service", "technology": "FastAPI",
+                                         "responsibility": "Serves the books."}], "connections": []},
     }), encoding="utf-8")
     crashed = _orchestrator(tmp_path)
     # The routing call answers: a switch to a web app, and a failure report on Book.
@@ -67,6 +71,9 @@ def _crash_a_modify_run(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(crashed, "_validate_phase1_output", lambda: [])
 
     def crash_in_phase2(instructions, extra_issues=None):
+        # The request replaced a saved workflow, and the agent retired it.
+        crashed._retired_api_scenarios.append(
+            {"scenario_id": "old-check-in", "reason": "The request replaces it.", "last_status": "passed"})
         crashed._save_checkpoint_for_turn(1, [{"role": "user", "content": instructions}], instructions)
         raise RuntimeError("worker died")
 
@@ -75,6 +82,58 @@ def _crash_a_modify_run(tmp_path, monkeypatch) -> None:
         crashed.modify(_INSTRUCTIONS)
     assert crashed._is_fix_run and crashed._previous_target is not None
     assert crashed._model_change is not None and crashed._model_change.changes
+    return crashed
+
+
+# What a run reads from its seed only before Phase 2, where a checkpoint is first saved.
+_READ_BEFORE_THE_CHECKPOINT = {"_seed_output_files", "_seed_recorded_issues"}
+
+
+def _from_the_seed(orch) -> dict:
+    return {name: value for name, value in vars(orch).items()
+            if (name.startswith("_seed_") or name == "_retired_api_scenarios")
+            and name not in _READ_BEFORE_THE_CHECKPOINT}
+
+
+def test_a_resumed_modify_run_knows_what_it_knew_of_its_seed(tmp_path, monkeypatch):
+    """Every field, so that a new one cannot be left out of the checkpoint: a resumed run that
+    forgot a retired workflow reported it as a regression, one that forgot a deleted page had
+    the next edit write it again, and one that forgot the seed's target read its own project
+    as one no BESSER run built."""
+    crashed = _crash_a_modify_run(tmp_path, monkeypatch)
+    before = _from_the_seed(crashed)
+    assert before["_seed_app_name"] == "Front Desk" and before["_seed_deleted_files"] and before["_seed_target"]
+    assert before["_seed_architecture"] and before["_retired_api_scenarios"]
+
+    resumed = _orchestrator(tmp_path)
+    seen = {}
+    for name in ("_create_snapshot", "_run_phase3_validation", "_save_recipe", "_remove_snapshot"):
+        monkeypatch.setattr(resumed, name, lambda *args, **kwargs: None)
+    monkeypatch.setattr(resumed, "_fix_target_exercised", lambda: "a check of Book")
+    monkeypatch.setattr(resumed, "_run_phase2",
+                        lambda instructions, extra_issues=None: seen.update(_from_the_seed(resumed)))
+    resumed.resume(_INSTRUCTIONS)
+
+    # A field one of the two never set holds nothing, as an empty one does.
+    assert {name: (before.get(name), seen.get(name)) for name in {*before, *seen}
+            if (before.get(name) or None) != (seen.get(name) or None)} == {}
+
+
+def test_a_checkpoint_from_before_these_fields_still_resumes(tmp_path, monkeypatch):
+    _crash_a_modify_run(tmp_path, monkeypatch)
+    path = tmp_path / ".besser_checkpoint.json"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    for name in ("seed_app_name", "seed_target", "seed_architecture", "seed_deleted_files", "retired_api_scenarios"):
+        del saved["modify"][name]
+    path.write_text(json.dumps(saved), encoding="utf-8")
+
+    resumed = _orchestrator(tmp_path)
+    for name in ("_run_phase2", "_create_snapshot", "_run_phase3_validation", "_save_recipe", "_remove_snapshot"):
+        monkeypatch.setattr(resumed, name, lambda *args, **kwargs: None)
+    monkeypatch.setattr(resumed, "_fix_target_exercised", lambda: "a check of Book")
+    resumed.resume(_INSTRUCTIONS)
+
+    assert resumed._modify_mode and resumed._seed_deleted_files == set() and resumed._retired_api_scenarios == []
 
 
 def test_resumed_modify_run_stays_a_modify_run(tmp_path, monkeypatch):

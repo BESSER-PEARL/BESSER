@@ -170,8 +170,9 @@ def test_simple_generator(simple_model, tmpdir):
     # API checks (endpoints now live in the per-resource router module)
     api_markers = [
         "@router.get(\"/name1/\"",
-        "def get_all_name1(detailed: bool = False, database: Session = Depends(get_db))",
-        "return database.query(name1).all()"
+        "def get_all_name1(detailed: bool = False, skip: Skip = 0, limit: Limit = None, "
+        "ids: Annotated[list[Int64], Query()] = None, database: Session = Depends(get_db))",
+        "return query.all()"
     ]
 
     for marker in api_markers:

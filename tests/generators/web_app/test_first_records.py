@@ -47,11 +47,11 @@ def fill_in(columns, record=None):
         if record:
             now = [key(row) for row in record[name] or []] if many else record.get(name + "_id")
             body[name] = now or (options[:1] if many else (options or [None])[0])
-        elif column["required"]:
+        elif column.get("required", False):
             body[name] = options[:1] if many else (options or [None])[0]
         else:
             body[name] = [] if many else None
-        if column["required"] and not body[name]:
+        if column.get("required", False) and not body[name]:
             missing.append(name)
         link = column.get("association_class")
         if link:
@@ -225,7 +225,7 @@ def test_every_class_gets_its_first_record_and_its_links(model, tmp_path):
 
 
 def _required(forms):
-    return {f"{entity}.{column['path']}": column["required"] for entity, columns in forms.items()
+    return {f"{entity}.{column['path']}": column.get("required", False) for entity, columns in forms.items()
             for column in columns if column["column_type"] == "lookup"}
 
 

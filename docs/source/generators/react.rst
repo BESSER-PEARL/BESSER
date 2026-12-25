@@ -56,6 +56,14 @@ to the path it is given (pass a path, not a URL already joined to the base). The
 ``ReactGenerator(model, None, output_dir).generate_api_client()`` writes only these two
 files, byte for byte as ``generate()`` writes them; it needs the domain model alone.
 
+Menus that pages share
+----------------------
+
+A menu, a header or a footer that several pages show alike becomes one component (``src/components/Navigation.tsx``,
+``Header.tsx``, ``Footer.tsx``), and each page uses it: ``<Navigation current="/orders" />``, where ``current`` is the
+page whose link is marked. Copies are alike when only their ids, their names in the model or the marked link differ. One
+that has other content, another style, an id the design or a link names, or a link to the open record stays in its page.
+
 Generated Components
 --------------------
 
@@ -88,6 +96,11 @@ Dynamic data tables with:
   empty when a value is missing. The formula is read, never run as code
 - A search box when there is more than one page of rows (``Table.searchable``). It finds a
   number as shown and as typed: ``1393`` finds "$1,393.00"
+- A list opens with its first 200 records and the number of all: the next ones are loaded as somebody
+  pages on, and all of them by a search, a filter, an order or the CSV file. A table that starts with a filter or an
+  order, or shows the records related to the open one, reads all of its records at once
+- A table that has its rows keeps them when they cannot be loaded again, and so does a dialog that is open, with
+  what was typed in it
 - A start order (``sort_field``, ``sort_direction``) and a click on a row that opens its
   record page (``row_screen``)
 - On a record page, ``DataBinding.context_end`` keeps only the records related to the
@@ -191,8 +204,9 @@ it (its name or title, else what labels it in a choice; a link of an association
 headed by the class and starts with the two records it joins). Without ``fields`` it shows
 all of them but passwords: names and the email first; pictures, links, creation and
 update time and ``id`` last. A related record is a link when a record page shows its class.
-Each record page loads the detailed list of its class to find its record, because the
-answer for one id has no related records: with thousands of records that takes longer.
+Each record page asks the detailed list of its class for its own record (``ids``), because the
+answer for one id has no related records; the page of a link of an association class, which has two keys,
+loads the whole list.
 When several subclasses have the id in the address and it names none (``/person/1`` without
 ``?type=staff``), the page says so and ``status`` is ``several``.
 
@@ -221,7 +235,9 @@ method's name made readable: ``decrease_stock`` shows as "Decrease stock". It ha
 - A refused request in a plain sentence (``runtime/errorText.ts``, as in tables and forms); a
   method modeled without an implementation (the backend answers 501) shows "This action is not
   available yet."
-- Modal stays open on error for retry
+- Modal stays open on error for retry, and keeps what was entered when it is closed. As in the table's dialog,
+  Escape closes it, Tab stays inside and the button gets the focus back (``runtime/useDialog.ts``)
+- An empty number, date or time is left out of the request, not sent as 0
 - A reload of the data shown on the page after execution (see `Data refresh`_)
 
 CrudButton

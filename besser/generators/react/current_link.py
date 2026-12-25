@@ -5,7 +5,7 @@ only what the menu was copied from: it is replaced.
 """
 from typing import Any, Dict, List, Optional
 
-_CURRENT_CLASS = "screen-link-current"
+CURRENT_CLASS = "screen-link-current"
 """The look of the marked link in the menus of the default screens (``.screen-link``)."""
 
 _SHELL_TAGS = {"nav", "header", "footer"}
@@ -23,8 +23,8 @@ def mark_current_links(components: List[Dict[str, Any]], route: Optional[str], i
             is_current = bool(route) and (node.get("url") or attributes.get("href")) == route
             node["attributes"] = {**attributes, "aria-current": "page"} if is_current else attributes
             if "screen-link" in classes:
-                others = [name for name in classes if name != _CURRENT_CLASS]
-                node["class_list"] = others + [_CURRENT_CLASS] if is_current else others
+                others = [name for name in classes if name != CURRENT_CLASS]
+                node["class_list"] = others + [CURRENT_CLASS] if is_current else others
         for item in node.get("items") or [] if node.get("type") == "menu" else []:
             item["current"] = bool(route) and item.get("url") == route
         mark_current_links(node.get("children") or [], route, shell)

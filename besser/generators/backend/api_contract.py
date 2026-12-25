@@ -408,10 +408,12 @@ class _ContractBuilder:
             routes.append(route)
 
         if "GET" in self.http_methods:
-            list_query = [{"name": "detailed", "type": "bool", "default": False}] if self._detailed_fields(cls, relations) else []
+            detailed = [{"name": "detailed", "type": "bool", "default": False}] if self._detailed_fields(cls, relations) else []
             add("list", "GET", base, {"kind": "records", "entity": name,
-                                      "detailed": "records_detailed" if list_query else None},
-                query=list_query)
+                                      "detailed": "records_detailed" if detailed else None},
+                query=[*detailed, {"name": "skip", "type": "int", "default": 0, "min": 0},
+                       {"name": "limit", "type": "int", "default": None, "min": 1, "max": PAGE_LIMIT},
+                       *([] if is_link else [{"name": "ids", "type": key_params[0]["type"], "default": None, "match": "ids"}])])
             add("count", "GET", f"{base}count/", {"kind": "count"})
             filters = self._filter_attributes(cls)
             filter_query = [query for attribute in filters for query in _filter_query(attribute, cls, self.list_search)]
@@ -801,7 +803,8 @@ def _route_line(route: dict, contract: dict, entities: dict) -> str:
     query = ", ".join(
         f"`{q['name']}` {q['type']}" + (f" = {_json_literal(q['default'])}" if q.get("default") is not None else "")
         + (f" ({q['min']} to {q['max']})" if "max" in q else "")
-        + {"contains": " (substring match)", "any text": " (substring match in any text attribute)", "from": " (or later)", "to": " (or earlier)",
+        + {"contains": " (substring match)", "any text": " (substring match in any text attribute)",
+           "ids": " (repeated: only these records)", "from": " (or later)", "to": " (or earlier)",
            "sort": " (attributes, comma-separated, `-` before one for descending)",
            "class": " (the record's class, needed when several have the id: 409)"}.get(q.get("match"), "")
         for q in route["query"]

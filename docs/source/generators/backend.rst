@@ -452,7 +452,8 @@ CRUD Operations
      - Description
    * - GET
      - ``/{entity}/``
-     - Get all entities (supports ``detailed=true`` for relationships)
+     - Get all entities (supports ``detailed=true`` for relationships), or a part of them with ``skip``, ``limit`` or
+       ``ids``
    * - GET
      - ``/{entity}/count/``
      - Get total count of entities
@@ -498,7 +499,11 @@ Lists filter and sort on the server. This request answers the first 25 active me
   answers ``422`` and lists those that are. The database decides where empty values go, how upper and lower case
   compare, and whether an enumeration follows the alphabet or the order of its literals (PostgreSQL).
 * Records that are equal otherwise, and lists without ``sort``, are in the order of the **primary key**, so that two
-  pages do not share a record while the data stays the same. ``GET /{entity}/`` has no fixed order.
+  pages do not share a record while the data stays the same. So are those of ``GET /{entity}/``.
+* **A part of the list**: ``GET /{entity}/`` takes ``skip`` and ``limit``, and ``ids`` once per record
+  (``/member/?detailed=true&ids=3&ids=7``; not for an association class, which has two keys). The answer stays a JSON
+  array of the same records as the whole list, so with ``detailed=true`` each carries its related records, which an item
+  of ``/paginated/`` does not. ``GET /{entity}/count/`` tells how many there are.
 * A primary key that is a **stored secret** (``passwordHash``) is no sort name and never decides the order, which would
   tell how its values compare. The other sort names of the class, all of them, take its place. Records that are equal
   in all of those have no fixed order, so two pages can share one of them. A class without any other sort name has no

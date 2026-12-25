@@ -33,7 +33,8 @@ export interface RecordProviderProps {
 
 /** Loads the record of a record page for everything on it, and again after every write in the app. */
 export const RecordProvider: React.FC<RecordProviderProps> = ({ cls, keyFields, typeField, children }) => {
-  const id = Object.values(useParams()).map((key) => encodeURIComponent(String(key))).join("/");
+  const keys = Object.values(useParams());
+  const id = keys.map((key) => encodeURIComponent(String(key))).join("/");
   const type = useSearchParams()[0].get(typeField ?? "");
   const source = `${id} ${type}`;
   const dataVersion = useDataVersion();
@@ -41,8 +42,8 @@ export const RecordProvider: React.FC<RecordProviderProps> = ({ cls, keyFields, 
 
   useEffect(() => {
     let current = true;
-    // The list in detail, as the tables load it: the answer for one id has no related records
-    apiRequest<unknown>("GET", `/${cls.toLowerCase()}/`, { query: { detailed: true } })
+    // From the list in detail, as the tables load it: the answer for one id has no related records
+    apiRequest<unknown>("GET", `/${cls.toLowerCase()}/`, { query: { detailed: true, ids: keys.length === 1 ? keys : undefined } })
       .then((data) => {
         const records = extractRows(data).filter((row) =>
           recordPath(row, keyFields) === id && (!type || row[typeField ?? ""] === type));
@@ -51,7 +52,8 @@ export const RecordProvider: React.FC<RecordProviderProps> = ({ cls, keyFields, 
       })
       .catch((error) => {
         console.error(`Could not load ${cls} ${id}:`, error);
-        if (current) setLoaded({ source, record: null, status: "error" });
+        // An address with a word where the class counts its records has no record either
+        if (current) setLoaded({ source, record: null, status: error?.status === 422 ? "missing" : "error" });
       });
     return () => {
       current = false;

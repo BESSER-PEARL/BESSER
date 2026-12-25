@@ -1425,9 +1425,17 @@ that edited the tree is kept only if all of these hold:
    of that project, and each other compiler the same way (one that read the code and
    lacked only the project's packages hides nothing: a new syntax error is new), ``tsc`` errors hide its build, and a syntax error hides the
    lint of its file. The families are one table in ``validation/issues.py``; a
-   finding of no family always counts.
-3. The blocker count, leaving out the added findings of those hidden families,
-   is no higher than before; a requirement whose status fell counts as one more.
+   finding of no family always counts. A failing ``test_api`` workflow that the
+   attempt itself wrote is in the same position: it tested nothing on the tree
+   before, so it is not an added failure. It is compared by its exact name; a
+   workflow that existed before the attempt and fails now does count. So does
+   a new one when the attempt faced no blocker (it repaired authorization
+   warnings only): such a repair must not end with a blocker.
+3. The blocker count, leaving out the added findings of those hidden families
+   and those new workflows, is no higher than before; a requirement whose status
+   fell counts as one more. A kept attempt can therefore leave more blockers
+   than it faced, when the extra ones are workflows it wrote: they are the next
+   attempt's blockers, and the repair they came with is not thrown away.
 4. An app that started still starts.
 5. Where runtime checks ran on the tree before, no more entities fail to be
    created, and no more actions fail, leaving out those of entities the probe

@@ -3,8 +3,9 @@
 Every format takes the same way: its reader gives a B-UML model and says what it could not take over, and the model
 becomes editor JSON. ``_READERS`` is the one list of formats.
 
-The texts come from anyone, so reading runs in a child process with a time limit, without the server's secrets: the
-parsers are regular expressions and recursion, which nothing can interrupt in a thread. Nothing of a text is executed.
+The texts come from anyone, so reading runs in a child process with a limit on its time and memory, without the
+server's secrets: the parsers are regular expressions and recursion, which nothing can interrupt in a thread. Nothing of
+a text is executed.
 """
 
 __all__ = ["MAX_TEXT_SIZE", "TEXT_EXTENSIONS", "text_import_slots", "text_to_class_diagram"]
@@ -15,6 +16,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -31,6 +33,8 @@ _TIME_LIMIT_SECONDS = 30
 _AT_ONCE = 4
 _WAIT_SECONDS = 10
 _LOGGED_STDERR_CHARS = 2000
+#: The address space of a process that reads a text.
+_MEMORY_LIMIT_BYTES = 1024 ** 3
 
 
 def text_import_slots() -> threading.BoundedSemaphore:
@@ -97,8 +101,9 @@ def text_to_class_diagram(content: bytes, filename: str, slots: threading.Bounde
     env = {**safe_subprocess_env(), "PYTHONPATH": os.pathsep.join(path for path in sys.path if path)}
     try:
         completed = subprocess.run(
-            [sys.executable, "-P", os.path.abspath(__file__)], input=json.dumps([text, filename]).encode(),
-            capture_output=True, timeout=_TIME_LIMIT_SECONDS, check=False, env=env)
+            [sys.executable, "-P", os.path.abspath(__file__), str(os.getpid())],
+            input=json.dumps([text, filename]).encode(), capture_output=True, timeout=_TIME_LIMIT_SECONDS, check=False,
+            env=env)
     except subprocess.TimeoutExpired:
         raise ConversionError(f"The file could not be read within {_TIME_LIMIT_SECONDS} seconds: "
                               "import a part of it.") from None
@@ -129,6 +134,8 @@ def _read(text: str, filename: str) -> dict:
 
     try:
         model, left_out = _reader_of(text, filename).read(text, os.path.splitext(os.path.basename(filename))[0])
+    except MemoryError:
+        return {"error": "The file takes too much memory to read: import a part of it."}
     except ValueError as exc:  # the readers' own errors are ValueErrors, and so are those of the metamodel
         return {"error": str(exc)}
     if not (model.get_classes() or model.get_enumerations()):
@@ -137,7 +144,30 @@ def _read(text: str, filename: str) -> dict:
             "left_out": [message[:1].upper() + message[1:] for message in left_out]}
 
 
+def _limit_this_process(server: int) -> None:
+    """Bound what the child takes, and end it when ``server``, the process that waits for its answer, is gone."""
+    if os.name != "posix":  # Windows: only the server's own time limit holds
+        return
+    import resource
+
+    def end_with_the_server() -> None:
+        while os.getppid() == server:
+            time.sleep(1)
+        os._exit(1)
+
+    threading.Thread(target=end_with_the_server, daemon=True).start()
+    # Also without the server: one long regular expression keeps the thread above from running.
+    resource.setrlimit(resource.RLIMIT_CPU, (_TIME_LIMIT_SECONDS, _TIME_LIMIT_SECONDS))
+    try:
+        resource.setrlimit(resource.RLIMIT_AS, (_MEMORY_LIMIT_BYTES, _MEMORY_LIMIT_BYTES))
+    except ValueError:
+        if sys.platform != "darwin":  # macOS refuses it: a process there starts with more address space
+            raise
+
+
 if __name__ == "__main__":
+    _limit_this_process(int(sys.argv[1]))
     # What a library prints must not get into the answer.
     answer_to, sys.stdout = sys.stdout, sys.stderr
     json.dump(_read(*json.load(sys.stdin)), answer_to)
+    answer_to.flush()  # Python does not at the end: sys.stdout is another stream now

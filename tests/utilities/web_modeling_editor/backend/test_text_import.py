@@ -1,6 +1,9 @@
 """``POST /text-to-domain-model``: a SQL script or a UML drawing, as a file or pasted, becomes a class diagram."""
 
 import os
+import select
+import subprocess
+import sys
 import threading
 
 import pytest
@@ -97,3 +100,42 @@ def test_the_process_that_reads_a_text_has_no_secret_of_the_server(monkeypatch):
     monkeypatch.setattr(text_reverse.subprocess, "run", lambda *args, **kw: seen.update(kw["env"]) or run(*args, **kw))
     assert _post(SQL, "team.sql").status_code == 200
     assert "OPENAI_API_KEY" not in seen
+
+
+def _run_python(code: str, *arguments: str, **options):
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(path for path in sys.path if path)}
+    return subprocess.run([sys.executable, "-c", code, *arguments], env=env, timeout=120, check=True, **options)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows has no such limits")
+def test_the_process_that_reads_a_text_has_limits_of_its_own():
+    code = (f"import os, resource; from {text_reverse.__name__} import _limit_this_process as limit; limit(os.getppid());"
+            "print(resource.getrlimit(resource.RLIMIT_CPU)[0], resource.getrlimit(resource.RLIMIT_AS)[0])")
+    seconds, memory = _run_python(code, capture_output=True, text=True).stdout.split()
+    assert int(seconds) == text_reverse._TIME_LIMIT_SECONDS
+    assert int(memory) == text_reverse._MEMORY_LIMIT_BYTES or sys.platform == "darwin"  # macOS refuses this one
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows has no such limits")
+def test_the_process_that_reads_a_text_ends_when_its_server_is_gone():
+    """It ran on, for as long as the text took."""
+    text, never_written = os.pipe()  # the reader waits for a text that does not come
+    ended, held_by_reader = os.pipe()
+    try:
+        _run_python("import os, subprocess, sys; subprocess.Popen([sys.executable, '-P', sys.argv[1], str(os.getpid())])",
+                    text_reverse.__file__, stdin=text, stdout=held_by_reader, stderr=subprocess.DEVNULL)
+        os.close(held_by_reader)
+        assert select.select([ended], [], [], 60)[0], "the reader is still there"
+        assert os.read(ended, 1) == b""
+    finally:
+        os.close(never_written)
+        os.close(text)
+        os.close(ended)
+
+
+def test_a_text_that_takes_too_much_memory_is_refused_with_the_reason(monkeypatch):
+    def read(_text, _name):
+        raise MemoryError
+
+    monkeypatch.setattr(text_reverse, "_READERS", (text_reverse._Format((".sql",), read),))
+    assert "memory" in text_reverse._read("", "a.sql")["error"]

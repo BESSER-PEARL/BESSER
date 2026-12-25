@@ -41,6 +41,7 @@ import functools
 import os
 import re
 from besser.BUML.metamodel.gui import Button, ButtonActionType, Form
+from besser.BUML.metamodel.structural import AssociationClass
 from besser.spec_driven_agent.validation.constructibility import abstract_entities
 from besser.spec_driven_agent.validation.endpoint_coherence import _GENERATED_CLIENT_RE
 from besser.spec_driven_agent.validation.frontend_forms import _attr, _jsx_tags
@@ -142,6 +143,11 @@ _ERROR_READ_RE = re.compile(
     r"(?<![\w$.])(?:e|err|error|ex|exception|res|resp|response|result)"
     r"(?:\s*\??\.\s*" + _ERROR_MEMBER + r"(?![\w$])(?!\s*\()"
     r"|\s*(?:\?\.)?\[\s*(['\"`])" + _ERROR_MEMBER + r"\1\s*\])+")
+# A standard element (`<option>`, `</form>`), and text of several words between tags (`<b>Exercise link`).
+_ELEMENT_RE = re.compile(r"</?([a-z][a-z0-9]*)(?=[\s/>])")
+_JSX_TEXT_RE = re.compile(r"(?<!=)>[ \t]*[A-Za-z][\w'’-]*[,.:!?]?(?:[ \t]+[\w'’-]+[,.:!?]?)+[ \t]*(?=[<{])")
+# What a hook gives a component: `const { user, logout } = useAuth()`.
+_HOOK_VALUE_RE = re.compile(r"\b(?:const|let|var)\s+(\{[^{}()]*\}|[A-Za-z_$][\w$]*)\s*=\s*(use[A-Z][\w$]*)\s*\(\s*\)")
 
 
 def holds_unread_pages(output_dir: str) -> bool:
@@ -369,8 +375,17 @@ def _blank_entity_branches(code: str, forms: list[str]) -> str:
 def _names_an_entity(code: str, forms: list[str]) -> bool:
     """Whether a component's code names an entity beyond what a shared form holds
     for any of them: a test of the entity it was given and the block it runs for
-    it, an error or response read, another record's id."""
-    return _mentions(_REFERENCE_ID_RE.sub(" ", _ERROR_READ_RE.sub(" ", _COMPARED_STRING_RE.sub(
+    it, an error or response read, another record's id, a word it uses as an HTML
+    element (`<option>`, `options.map`), a caption, what the app's context gives it
+    (`const { user } = useAuth()`; not `useBooking()`, which names what it gives)."""
+    code = _JSX_TEXT_RE.sub(lambda m: " " * len(m.group()), code)
+    elements = {f"{tag}{ending}" for tag in _ELEMENT_RE.findall(code) for ending in ("", "s", "es")}
+    forms = [form for form in forms if form not in elements]
+    given = {word for names, hook in _HOOK_VALUE_RE.findall(code) if not _mentions(hook, forms)
+             for word in _WORD_RE.findall(names)}
+    if given:
+        code = re.sub(r"(?<![\w$.])(?:" + "|".join(map(re.escape, sorted(given))) + r")(?![\w$])", " ", code)
+    return bool(forms) and _mentions(_REFERENCE_ID_RE.sub(" ", _ERROR_READ_RE.sub(" ", _COMPARED_STRING_RE.sub(
         " ", _blank_entity_branches(code, forms)))), forms)
 
 
@@ -640,6 +655,8 @@ _ENTRY_BINDING = r"\b(?:const|let|var)\s+{name}\s*=\s*(?P<base>[A-Za-z_$][\w$]*)
 _ENTRY_PROPERTY_DEPTH = 2
 # A component's destructured props holding ``name``: `function Page({ entity, mode = 'list' })`.
 _PROPS_PARAMETER = r"\(\s*\{{[^{{}}()]*(?<![\w$]){name}(?![\w$])[^{{}}()]*\}}"
+# A path that is one name between slashes: `${path}/`.
+_WHOLE_NAME_TEMPLATE_RE = re.compile(r"\A`/?\$\{\s*([A-Za-z_$][\w$]*)\s*\}/?`\Z")
 # One entry of a metadata object, or any of them: `ENTITIES.order`, `ENTITIES['order']`, `ENTITIES[key]`.
 _ENTRY_EXPRESSION_RE = re.compile(
     r"\s*(?P<base>[A-Za-z_$][\w$]*)\s*(?:\??\.\s*(?P<key>[A-Za-z_$][\w$]*)"
@@ -855,11 +872,12 @@ def _client_create_calls(rel: str, source: str, files: dict[str, str],
                     traced += entries
                     if read and prop_reads is not None:
                         prop_reads.append(read)
-                    # A prop that indexes nothing (`ENTITIES[entity]` does) is no key of an imported config.
-                    whole = head.strip()
+                    # A prop that indexes nothing (`ENTITIES[entity]` does; the hook dependencies `[path]`
+                    # do not) is no key of an imported config.
+                    whole = _WHOLE_NAME_TEMPLATE_RE.sub(r"\1", head.strip())
                     if (handed is not None and re.fullmatch(r"[A-Za-z_$][\w$]*", whole)
                             and re.search(_PROPS_PARAMETER.format(name=re.escape(whole)), code)
-                            and not re.search(r"\[\s*" + re.escape(whole) + r"\s*\]", code)):
+                            and not re.search(r"[\w$)\]](?:\?\.)?\[\s*" + re.escape(whole) + r"\s*\]", code)):
                         handed.append(whole)
     return calls
 
@@ -1002,7 +1020,7 @@ def build_acceptance_matrix(
     ``screen``: a component named for it, or a generic one whose metadata names it, renders it.
 
     A ``None`` cell is not a finding: the signal was not measured (``route`` on
-    an unparsed stack) or does not apply (``create`` of an abstract class, or,
+    an unparsed stack) or does not apply (``create`` of an abstract or an association class, or,
     with a ``gui_model`` whose screens bind a class, of a class they offer no
     way to create). ``NOT_READ``: the pages are in files this check does not read: with no
     script that renders markup, ``holds_unread_pages``, or a template with a form that posts to
@@ -1023,7 +1041,9 @@ def build_acceptance_matrix(
         return None
     if not classes:
         return None
-    abstract = set(abstract_entities(domain_model))
+    # Neither has a create of its own: one is created as its subclasses, the other with the objects it links.
+    no_create = set(abstract_entities(domain_model)) | {
+        cls.name for cls in domain_model.get_classes() if isinstance(cls, AssociationClass)}
     creatable = _gui_creatable_classes(gui_model) if gui_model is not None else None
     not_created = set(classes) - creatable if creatable is not None else set()
 
@@ -1167,6 +1187,10 @@ def build_acceptance_matrix(
                     for binding, target in imports[rel].items()):
                 unresolved.add(rel)
                 grew = True
+    # Such a file creates the classes the list it imports offers a create for: one page over a list of
+    # entities (`ENTITIES.map((e) => <EntityPage config={e} />)`) is the usual shape of an app with many classes.
+    config_text.update({rel: " ".join(_config_declarations(by_path[target]) for target in set(imports[rel].values())
+                                      if not _POST_RE.search(by_path[target])) for rel in unresolved})
 
     # Only when no script source holds the pages: a backend's own sign-in form says nothing of them.
     scripts_draw = any(map(_MARKUP_RE.search, code.values()))
@@ -1209,10 +1233,9 @@ def build_acceptance_matrix(
             page = page or NOT_READ
             screen = screen or NOT_READ
             create = create if create is True else NOT_READ
-        # An abstract class is created through its subclasses, and the GUI model
-        # scopes which classes the screens create: no create form is expected.
+        # The GUI model scopes which classes the screens create: no other create form is expected.
         matrix[cls] = {"route": route, "page": page, **({"screen": screen} if screens else {}),
-                       "create": None if cls in abstract or cls in not_created else create}
+                       "create": None if cls in no_create or cls in not_created else create}
     return matrix
 
 

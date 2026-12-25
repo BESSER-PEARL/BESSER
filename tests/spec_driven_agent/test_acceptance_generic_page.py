@@ -9,7 +9,9 @@ reported "no frontend create path" although each one was creatable.
 
 import pytest
 
-from besser.BUML.metamodel.structural import Class, DomainModel, PrimitiveDataType, Property
+from besser.BUML.metamodel.structural import (
+    AssociationClass, BinaryAssociation, Class, DomainModel, Multiplicity, PrimitiveDataType, Property,
+)
 from besser.spec_driven_agent.validation.acceptance import build_acceptance_matrix
 
 _STR = PrimitiveDataType("str")
@@ -259,3 +261,81 @@ def test_an_entity_the_config_omits_has_no_create_through_a_form_holding_an_id(t
     config = REF_CONFIG.replace(
         "  category: { resource: 'category', slug: 'categories', label: 'Category', fields: [{ key: 'name' }] },\n", "")
     assert _ref_creates(tmp_path, config=config) == {"Expense": True, "Category": False, "Tag": True}
+
+
+# Recorded builds (December 2026): one form for many classes was taken for the form of the class a word
+# in its code happens to name, and every other class was reported as impossible to create.
+def _create_cells(tmp_path, form, *names, app=REF_APP, config=REF_CONFIG):
+    root = _workspace(tmp_path, {
+        "frontend/src/api.js": REF_CLIENT, "frontend/src/auth.jsx": "export function useAuth() { return {}; }\n",
+        "frontend/src/entities.js": config, "frontend/src/components/EntityForm.jsx": form, "frontend/src/App.jsx": app})
+    matrix = build_acceptance_matrix(root, _model(*names))
+    return {name: matrix[name]["create"] for name in names}
+
+
+@pytest.mark.parametrize("word, old, new", [
+    ("Option", "<input ", "<select>{(config.options || []).map((o) => <option key={o}>{o}</option>)}</select><input "),
+    ("User", "  const [values", "  const { user, logout } = useAuth();\n  if (!user) return null;\n  const [values"),
+    ("Exercise", "{config.label}", "<strong>Exercise link {1}</strong>{config.label}"),
+], ids=["html-element", "signed-in-user", "caption"])
+def test_a_word_that_is_no_entity_does_not_tie_a_shared_form_to_one(tmp_path, word, old, new):
+    assert old in REF_FORM
+    form = REF_FORM.replace(old, new, 1)
+    assert _create_cells(tmp_path, form, "Expense", "Category", word) == {
+        "Expense": True, "Category": True, word: False}
+
+
+def test_a_form_that_gets_its_entity_from_a_hook_named_for_it_is_that_entitys(tmp_path):
+    form = """\
+import { api } from '../api.js';
+import { useUser } from '../auth.jsx';
+export default function ProfileForm({ config }) {
+  const { user } = useUser();
+  return <form onSubmit={() => api.create(pathOf(config), user)}><button>Save</button></form>;
+}
+"""
+    app = ("import ProfileForm from './components/EntityForm.jsx';\n"
+           "export default function App() { return <div><h1>Expenses</h1><ProfileForm /></div>; }\n")
+    assert _create_cells(tmp_path, form, "User", "Expense", app=app) == {"User": True, "Expense": False}
+
+
+CRUD_PAGE = """\
+import { api } from '../api.js';
+import { categoryName } from '../labels.js';
+export default function CrudPage({ title, path }) {
+  const rows = useLoad(() => api.list(path), [path]);
+  return <form onSubmit={(e) => api.create(`${path}/`, e)}>{title}{categoryName(rows)}</form>;
+}
+"""
+
+
+def test_a_form_that_is_handed_its_path_creates_what_each_page_hands_it(tmp_path):
+    """The path is a hook's dependency (`[path]`) as well, and the page imports a module that names a class."""
+    page = "import CrudPage from './CrudPage';\nexport default () => <CrudPage title=\"%s\" path=\"/%s\" />;\n"
+    root = _workspace(tmp_path, {
+        "frontend/src/api.js": REF_CLIENT,
+        "frontend/src/labels.js": "export const categoryName = (rows) => rows.category;\n",
+        "frontend/src/pages/CrudPage.jsx": CRUD_PAGE,
+        "frontend/src/pages/Locations.jsx": page % ("Locations", "location"),
+        "frontend/src/pages/Categories.jsx": page % ("Categories", "category"),
+        "frontend/src/pages/Offers.jsx": "export default () => <h1>Offers</h1>;\n"})
+    matrix = build_acceptance_matrix(root, _model("Location", "Category", "Offer"))
+    assert {name: cells["create"] for name, cells in matrix.items()} == {
+        "Location": True, "Category": True, "Offer": False}
+
+
+def test_an_association_class_needs_no_create_form_of_its_own(tmp_path):
+    """Its rows are made with the objects it links (`exercises: [{ target, sets }]` in the plan's form)."""
+    plan, exercise = Class(name="Plan"), Class(name="Exercise")
+    entries = BinaryAssociation(name="Entries", ends={
+        Property(name="plans", type=plan, multiplicity=Multiplicity(0, "*")),
+        Property(name="exercises", type=exercise, multiplicity=Multiplicity(0, "*"))})
+    entry = AssociationClass(name="PlanEntry", attributes={Property(name="sets", type=_STR)}, association=entries)
+    model = DomainModel(name="Gym", types={plan, exercise, entry}, associations={entries})
+    root = _workspace(tmp_path, {
+        "frontend/src/api.js": REF_CLIENT,
+        "frontend/src/PlanList.jsx": "import { api } from './api.js';\nexport default () => "
+                                     "<form onSubmit={() => api.create('plan', {})}>Plan entries: planEntry</form>;\n"})
+    matrix = build_acceptance_matrix(root, model)
+    assert matrix["PlanEntry"]["create"] is None
+    assert matrix["Plan"]["create"] is True and matrix["Exercise"]["create"] is False

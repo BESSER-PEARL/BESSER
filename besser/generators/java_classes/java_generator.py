@@ -11,6 +11,7 @@ from besser.generators.association_classes import (
 )
 from besser.generators.generator_interface import InvalidIdentifierError, require_valid_identifiers
 from besser.generators.python_classes.python_classes_generator import with_usable_members
+from besser.generators.python_names import UnusableModelError
 from besser.utilities import sort_by_timestamp
 from besser.utilities.generation_trace import trace_source, traced_environment
 
@@ -50,6 +51,15 @@ def _require_usable_getters(model: DomainModel) -> None:
                  or (end.name == "Class" and association in linked)]
     if problems:
         raise InvalidIdentifierError("\n".join(problems))
+
+
+def _require_one_parent(model: DomainModel) -> None:
+    """Refuse a class with several parents: ``extends A, B`` does not compile."""
+    problems = [f"Class '{cls.name}' specializes {' and '.join(repr(parent.name) for parent in _parents(cls))}, and a "
+                "Java class can only extend one of them. Keep one generalization and make the others associations."
+                for cls in sorted(model.get_classes(), key=lambda cls: cls.name) if len(cls.parents()) > 1]
+    if problems:
+        raise UnusableModelError("\n".join(problems))
 
 
 @lru_cache(maxsize=1)
@@ -97,6 +107,7 @@ class JavaGenerator(GeneratorInterface):
     def generate(self):
         require_valid_identifiers(self.model)
         _require_usable_getters(self.model)
+        _require_one_parent(self.model)
         # An end ``class`` that is left has no getter of that name, and gets its own from association_classes.py.
         model, model_names = with_usable_members(
             self.model, lambda name: _is_reserved_word(name) and name != "class")

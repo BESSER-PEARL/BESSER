@@ -40,7 +40,8 @@ the classes look as follows.
 Attributes, method parameters and results are written with these Java types: ``str`` is ``String``, ``int``, ``float``
 and ``bool`` are ``int``, ``float`` and ``boolean``, ``date``, ``datetime`` and ``time`` are ``LocalDate``,
 ``LocalDateTime`` and ``LocalTime``, ``timedelta`` is ``Duration`` and ``any`` is ``Object``. The constructor of a
-subclass takes its own attributes and then those of all its ancestors, which it passes to ``super(...)``.
+subclass takes its own attributes and then those of all its ancestors, which it passes to ``super(...)``. An abstract
+class of the model is a Java ``abstract class``. A class with several parents is refused, since a Java class extends one.
 
 An attribute or association end named like a Java keyword gets a trailing underscore, and its accessors keep the name of
 the model (``new`` is the field ``new_``, read with ``getNew()``). One named ``class`` is refused when its getter would

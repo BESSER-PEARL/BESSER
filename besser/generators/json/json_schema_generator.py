@@ -4,7 +4,7 @@ import os
 import json
 import re
 from datetime import timedelta
-from besser.BUML.metamodel.structural import DomainModel, Class, Enumeration
+from besser.BUML.metamodel.structural import Class, DomainModel, Enumeration, UNLIMITED_MAX_MULTIPLICITY
 from besser.generators import GeneratorInterface
 from besser.generators.association_classes import LinkAssociation, with_association_class_links
 from besser.generators.attribute_defaults import TEMPORAL_TYPES, default_values, has_default, temporal_default
@@ -255,6 +255,11 @@ class JSONSchemaGenerator(GeneratorInterface):
         def ref(name):
             return {"$ref": f"#/definitions/{name}"}
 
+        def item_count(member):
+            least, most = member.multiplicity.min, member.multiplicity.max
+            return {**({"minItems": least} if least else {}),
+                    **({"maxItems": most} if most < UNLIMITED_MAX_MULTIPLICITY else {})}
+
         def class_schema(class_def):
             properties = {}
             local = []  # (element, label, path inside the class schema), traced at each place the class is dumped
@@ -283,7 +288,14 @@ class JSONSchemaGenerator(GeneratorInterface):
                 if attr.max_length is not None:
                     prop_def["maxLength"] = attr.max_length
                 if attr.multiplicity.max > 1:
-                    prop_def = {"type": "array", "items": prop_def}
+                    prop_def = {"type": "array", "items": prop_def, **item_count(attr)}
+                described = {"description": attr.metadata.description} if (
+                    attr.metadata and attr.metadata.description) else {}
+                if attr.is_read_only:
+                    described["readOnly"] = True
+                if described:
+                    # draft-07 ignores what stands beside a $ref
+                    prop_def = {**({"allOf": [prop_def]} if "$ref" in prop_def else prop_def), **described}
                 if has_default(attr):
                     if "$ref" in prop_def:
                         prop_def = {"allOf": [prop_def]}  # draft-07 ignores what stands beside a $ref
@@ -296,7 +308,7 @@ class JSONSchemaGenerator(GeneratorInterface):
                 if end.is_navigable:
                     end_def = ref(end.type.name)
                     properties[end.name] = (
-                        {"type": "array", "items": end_def} if end.multiplicity.max > 1 else end_def
+                        {"type": "array", "items": end_def, **item_count(end)} if end.multiplicity.max > 1 else end_def
                     )
                     claim(properties_path + (end.name,), (end.owner, "association"), (end, "association_end"))
                     # An end holds the whole other object, which may hold this one: it is not required.
@@ -308,7 +320,9 @@ class JSONSchemaGenerator(GeneratorInterface):
                 claim(properties_path + (child.name,))
             if trace is not None:
                 trace_by_class[class_def.name] = local
-            return {"allOf": [ref(parent.name) for parent in parents]
+            described = {"description": class_def.metadata.description} if (
+                class_def.metadata and class_def.metadata.description) else {}
+            return {**described, "allOf": [ref(parent.name) for parent in parents]
                     + [{"type": "object", "properties": properties, "required": required}]}
 
         trace_by_class = {}

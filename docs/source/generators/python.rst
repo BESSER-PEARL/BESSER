@@ -26,6 +26,13 @@ An attribute or association end named like a Python keyword, or ``self``, gets a
 written ``from_``, also as a parameter of the constructor. When the model has a ``from_`` as well, it is ``from__``;
 ``class`` beside a ``class_`` is ``class___``, because ``__class__`` belongs to Python.
 
+The parameters of the constructor without a default come first. An optional, a derived and a defaulted attribute can be
+left out: ``Book(title="Dune")``. An attribute with several values (``tags: str [0..*]``) is a ``list[str]``, empty when
+left out. Creating an object of an abstract class raises ``TypeError``.
+
+.. versionchanged:: 9.1.0
+   Every attribute had to be given, a default of the model was ignored, and an attribute with several values took one.
+
 .. _python_association_classes:
 
 Association Classes

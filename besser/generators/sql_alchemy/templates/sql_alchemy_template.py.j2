@@ -1,5 +1,12 @@
 {% import "helpers.py.j2" as helper -%}
+{#- An attribute of several values ("tags: str [0..*]") is one column of the type _Several. -#}
+{% set ns = namespace(several=false) -%}
+{% for class in classes + asso_classes if class.attributes | select("many_valued") | list %}{% set ns.several = true %}{% endfor -%}
+{% set several = ns.several -%}
 import enum
+{%- if several %}
+import json
+{%- endif %}
 import os
 # Both spellings are bound on purpose. Generated code uses the trailing-
 # underscore aliases so a modelled class named List, Optional or DateTime
@@ -29,11 +36,17 @@ from sqlalchemy import (
 {%- if classes | selectattr("is_abstract") | list | length > 0 %}
 from sqlalchemy.ext.declarative import AbstractConcreteBase
 {%- endif %}
+{%- if several %}
+from sqlalchemy.ext.mutable import MutableList as _MutableList
+{%- endif %}
 from sqlalchemy.orm import (
     column_property, DeclarativeBase, Mapped, Mapped as Mapped_, mapped_column,
     relationship{% if deep_unions.values() | selectattr("elsewhere") | list %}, Mapper as {{ mapper_name }}{% endif %}
 )
 from sqlalchemy.sql.elements import Grouping as _sa_Grouping
+{%- if several %}
+from sqlalchemy.types import TypeDecorator as _TypeDecorator
+{%- endif %}
 from datetime import datetime as dt_datetime, time as dt_time, date as dt_date, timedelta as dt_timedelta
 from uuid import uuid4 as _uuid4
 
@@ -65,6 +78,49 @@ def _configure_sqlite_engine(engine):
                     connection.autocommit = previous_autocommit
 
 
+{% if several -%}
+class _Several(_TypeDecorator):
+    """A column that holds several values of the Python type ``of``, as the text of a JSON list."""
+
+    impl = Text
+    cache_ok = True
+
+    def __init__(self, of):
+        super().__init__()
+        self.of = of
+
+    def process_bind_param(self, value, dialect):
+        return None if value is None else json.dumps([self._written(one) for one in value], ensure_ascii=False)
+
+    def _written(self, one):
+        if issubclass(self.of, enum.Enum):
+            return self.of[getattr(one, "name", one)].name
+        if not isinstance(one, (int, float) if self.of is float else self.of):
+            raise TypeError(f"{one!r} is not of type {self.of.__name__}")
+        if isinstance(one, dt_timedelta):
+            return one.total_seconds()
+        return one.isoformat() if isinstance(one, (dt_date, dt_time)) else one
+
+    def process_result_value(self, value, dialect):
+        if value is None:
+            return []
+        try:
+            values = json.loads(value)
+        except (TypeError, ValueError):
+            values = value
+        if not isinstance(values, list):  # saved while the attribute held one value
+            values = [value if self.of is str else values]
+        return [self._read(one) for one in values]
+
+    def _read(self, one):
+        if issubclass(self.of, enum.Enum):
+            return self.of[one]
+        if self.of is dt_timedelta:
+            return dt_timedelta(seconds=one)
+        return self.of.fromisoformat(one) if hasattr(self.of, "fromisoformat") else one
+
+
+{% endif -%}
 class Base(DeclarativeBase):
     pass
 {%- for association in associations|sort(attribute='name') if association.ends|length > 2 %}
@@ -220,7 +276,7 @@ class {{ class.name }}(
                 get_deferred_fk_associations in structural_utils.py. #}
             {%- if [class.name, end.name] == fkeys.get(end.owner.name) %}{% trace end.owner, "foreign_key" %}
             {%- set deferred = end.owner.name in deferred_fks %}
-    {{end.name}}_id: Mapped_[{% if deferred %}Optional_[{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}]{% else %}{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}{% endif %}] = mapped_column({{ helper.column_name(end.name ~ '_id') }}ForeignKey_("{{end.type.name.lower()}}.{{ids.get(end.type.name, 'id') | column}}"{% if deferred %}, use_alter=True, name="fk_{{class.name.lower()}}_{{end.name.lower()}}"{% endif %})
+    {{end.name}}_id: Mapped_[{% if deferred %}Optional_[{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}]{% else %}{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}{% endif %}] = mapped_column({{ helper.column_name(end.name ~ '_id') }}ForeignKey_("{{end.type.name.lower()}}.{{ids.get(end.type.name, 'id') | column}}"{% if deferred %}, use_alter=True, name="fk_{{class.name.lower()}}_{{end.name.lower()}}"{% endif %}{{ on_delete(end) }})
             {%- if deferred or end.multiplicity.min == 0 %}, nullable=True{%- endif %}
             {%- if ns.end_own.multiplicity.max == 1 %}, unique=True{% elif has_free_index_name(class.name.lower(), (end.name ~ '_id') | column) %}, index=True{% endif %}){% endtrace %}{% endif %}
         {%- endif %}
@@ -317,7 +373,7 @@ class {{ asso_class.name }}(Base):
         OrderLine belongs to one MenuItem), by the same rule as regular classes. #}
     {%- for end in asso_class.association_ends()|sort(attribute='name') if end.owner.ends|length == 2 and end.owner.name != asso_class.association.name %}
         {%- if [asso_class.name, end.name] == fkeys.get(end.owner.name) %}
-    {{ end.name }}_id: Mapped_[{% if end.multiplicity.min == 0 %}Optional_[{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}]{% else %}{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}{% endif %}] = mapped_column({{ helper.column_name(end.name ~ '_id') }}ForeignKey_("{{ end.type.name.lower() }}.{{ ids.get(end.type.name, 'id') | column }}"){% if end.multiplicity.min == 0 %}, nullable=True{% endif %}{% if has_free_index_name(asso_class.name.lower(), (end.name ~ '_id') | column) %}, index=True{% endif %})
+    {{ end.name }}_id: Mapped_[{% if end.multiplicity.min == 0 %}Optional_[{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}]{% else %}{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}{% endif %}] = mapped_column({{ helper.column_name(end.name ~ '_id') }}ForeignKey_("{{ end.type.name.lower() }}.{{ ids.get(end.type.name, 'id') | column }}"{{ on_delete(end) }}){% if end.multiplicity.min == 0 %}, nullable=True{% endif %}{% if has_free_index_name(asso_class.name.lower(), (end.name ~ '_id') | column) %}, index=True{% endif %})
         {%- endif %}
     {%- endfor %}
     {{- helper.render_attributes(asso_class, enumerations, types, ids, sort, external_id_keys.get(asso_class.name, []), unique_attributes.get(asso_class.name, []))}}

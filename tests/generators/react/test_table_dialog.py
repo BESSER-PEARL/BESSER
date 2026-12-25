@@ -171,6 +171,25 @@ def test_a_multi_valued_or_derived_attribute_has_no_bound_in_the_table():
         assert "minValue" not in column and "maxValue" not in column, column
 
 
+def test_the_dialog_of_a_table_takes_several_values(tmp_path):
+    """The dialog sent one text for an attribute with several values."""
+    tags = Property(name="tags", type=StringType, multiplicity=Multiplicity(0, "*"), default_value=["new", "red"])
+    box = Class(name="Box", attributes={tags, Property(name="label", type=StringType)})
+    table = Table(name="BoxTable", title="Boxes", action_buttons=True, columns=[FieldColumn(label="Tags", field=tags)],
+                  data_binding=DataBinding(name="box_binding", domain_concept=box))
+    generator = ReactGenerator(model=DomainModel(name="Boxes", types={box}), gui_model=_gui(table),
+                               output_dir=str(tmp_path))
+    columns = {column["field"]: column for column in _table_charts(generator)[0]["formColumns"]}
+    assert (columns["tags"]["type"], columns["tags"]["nullable"], columns["tags"]["defaultValue"]) \
+        == ("list", False, "new, red")
+    assert columns["label"]["type"] == "str"
+
+    generator.generate()
+    runtime = tmp_path / "src/components/runtime"
+    assert "Array.isArray(value)" in (runtime / "humanize.ts").read_text(encoding="utf-8")
+    assert "too_long: `choose at most ${ctx.max_length}`" in (runtime / "errorText.ts").read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("field", ["age", None])
 def test_a_column_whose_field_is_not_an_attribute_has_no_bound(field):
     person = Class(name="Person", attributes={Property(name="age", type=IntegerType, min_value=0)})

@@ -34,6 +34,7 @@ from besser.generators.structural_utils import (
     get_foreign_keys,
     get_pk_py_types,
     get_table_keys,
+    is_many_valued,
     is_password_field,
     is_secret_attribute,
     is_server_owned_attribute,
@@ -236,7 +237,8 @@ class _ContractBuilder:
     def _attribute_columns(self, cls: Class) -> List[dict]:
         # A password column is stored but never returned: main_api.py's response class drops it.
         return [
-            _field(attribute.name, attribute.type.name, nullable=attribute.is_optional and not attribute.is_id)
+            _field(attribute.name, attribute.type.name, many=is_many_valued(attribute),
+                   nullable=attribute.is_optional and not attribute.is_id and not is_many_valued(attribute))
             for attribute in sorted(cls.attributes, key=lambda a: a.name)
             if not is_shadowed_by_association_end(attribute) and not is_password_field(attribute.name, attribute.type.name)
         ]
@@ -271,7 +273,8 @@ class _ContractBuilder:
                     or is_shadowed_by_association_end(attribute)):
                 continue
             optional = attribute.is_optional and not attribute.is_id
-            fields.append(_field(attribute.name, attribute.type.name, nullable=optional,
+            many = is_many_valued(attribute)
+            fields.append(_field(attribute.name, attribute.type.name, many=many, nullable=optional and not many,
                                  required=not optional and attribute.default_value is None))
         if cls.name in self.assoc_classes:
             for end in _sorted_ends(cls.association):
@@ -501,7 +504,8 @@ class _ContractBuilder:
                      or isinstance(attribute.type, Enumeration))
                         and not is_secret_attribute(attribute)
                         and not is_password_field(attribute.name, attribute.type.name)
-                        and not attribute.is_derived and not is_shadowed_by_association_end(attribute)):
+                        and not attribute.is_derived and not is_many_valued(attribute)
+                        and not is_shadowed_by_association_end(attribute)):
                     params.append(attribute)
         return params
 

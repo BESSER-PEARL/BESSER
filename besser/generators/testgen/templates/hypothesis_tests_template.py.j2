@@ -93,6 +93,8 @@ safe_text = st.text(
     {{ class.name }},
     {%- for attr in sort_by_timestamp(class.all_attributes()) %}{% trace attr, "strategy_param" %}
     {{ attr.name }}=
+        {%- if attr.multiplicity.max > 1 %}
+        st.lists({% endif %}
         {%- if attr.type.name == "str" %}
         safe_text
         {%- elif attr.type.name == "int" %}
@@ -106,6 +108,7 @@ safe_text = st.text(
         {%- else %}
         st.none()
         {%- endif %}
+    {%- if attr.multiplicity.max > 1 %}){% endif %}
     {%- if not loop.last %},{% endif %}
     {%- endtrace %}{% endfor %}
 )

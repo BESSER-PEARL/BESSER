@@ -44,7 +44,7 @@ import java.util.ArrayList;
     {% set extends = "" %}
 {% endif %}
 {% trace class_obj, "class" %}
-public class {{ class_obj.name }} {{ extends }}{
+public {% if class_obj.is_abstract %}abstract {% endif %}class {{ class_obj.name }} {{ extends }}{
 {% for i in range(0, attribs|length, 2) %}
     {% trace attr_objs[i // 2], "attribute" %}
     private {{ attribs[i] }} {{ attribs[i+1] }};

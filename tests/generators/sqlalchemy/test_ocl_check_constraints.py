@@ -56,6 +56,7 @@ def _translate(*invariants, **kwargs):
     ("self.title <> ''", f"_sa_column('title', {STR}) != ''"),
     ("self.title = 'a\"b'", f"_sa_column('title', {STR}) == 'a\"b'"),
     ("self.inPrint = true", "_sa_column('inPrint', Boolean_) == True"),
+    ("self.pages > self.price", "_sa_column('pages', Integer_) > _sa_column('price', Float_)"),
 ])
 def test_simple_invariants_are_translated(body, expected):
     assert _translate(body) == [expected]
@@ -65,7 +66,8 @@ def test_simple_invariants_are_translated(body, expected):
     "self.pages > 0 or self.pages < 10",          # or
     "not (self.pages > 0)",                         # not
     "self.title.size() > 0",                        # operation call
-    "self.pages > self.price",                      # attribute vs attribute
+    "self.title = self.inPrint",                    # attributes of types that do not compare
+    "self.title < self.title",                      # string ordering, also between attributes
     "self.title < 'm'",                             # string ordering is collation-dependent
     "self.pages > 'x'",                             # type mismatch
     "self.inPrint > true",                          # ordering on booleans

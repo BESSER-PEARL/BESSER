@@ -264,8 +264,9 @@ Each attribute becomes a model field:
   and its label in the admin are still ``from``; the pages generated from a GUI model show ``From_field``.
 - A default value becomes ``default=...``. A date, a time or a duration is read from its ISO text
   (``2024-01-31``, ``2024-01-31T08:30``, ``08:30``, ``P1DT2H``); a duration may also be a number of seconds or
-  ``1 day, 2:00:00``. The default of an attribute with several values is left out, with a warning in the log: the
-  field holds one value.
+  ``1 day, 2:00:00``. The default of an attribute with several values is a list.
+- An attribute with several values (``tags: str [0..*]``) is a ``JSONField`` that holds a list and checks the type and
+  the number of its values. In the admin and the forms it is entered as JSON: ``["new", "red"]``.
 
 Association Classes
 -------------------

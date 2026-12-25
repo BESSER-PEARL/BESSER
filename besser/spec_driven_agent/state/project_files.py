@@ -5,7 +5,8 @@ writes to ``bin`` and ``obj``. A source file can lie there too (``internal/build
 and only its origin tells it from output: a write tool or a heredoc wrote it, or it
 came with the repository or the previous app. Those paths are recorded in the workspace, so
 packaging, a push and the seed of an edit, which run at different times and in different
-processes, keep the same files.
+processes, keep the same files. What a run wrote is marked: the agent's file list, search and
+inventory hold that alone, as a repository can track a whole build (``target/classes``).
 """
 
 from __future__ import annotations
@@ -60,23 +61,35 @@ def _can_be_kept(rel: str) -> bool:
     return not (_NEVER_KEPT_DIRS.intersection(folders) or name.startswith(".besser_") or is_excluded_output_file(name))
 
 
-def recorded_files(workspace: str) -> set[str]:
-    """The recorded paths, those deleted since included."""
+def recorded_files(workspace: str) -> dict[str, bool]:
+    """The recorded paths, those deleted since included, and whether a run wrote each."""
     text = read_plain_text(os.path.join(workspace, PROJECT_FILES_FILENAME), root=workspace)
     if text is None:
-        return set()
+        return {}
     try:
-        paths = json.loads(text)
+        record = json.loads(text)
     except ValueError:
         logger.warning("The record of the project's files in build folders cannot be read: %s", workspace)
-        return set()
-    return {rel for rel in paths if is_plain_relpath(rel) and _can_be_kept(rel)} if isinstance(paths, list) else set()
+        return {}
+    return {rel: written is True for rel, written in record.items()
+            if is_plain_relpath(rel) and _can_be_kept(rel)} if isinstance(record, dict) else {}
+
+
+def written_by_earlier_runs(workspace: str) -> set[str]:
+    """The paths the recipe in ``workspace`` says a write tool wrote."""
+    from besser.spec_driven_agent.run_recap import load_recipe
+
+    recipe = load_recipe(workspace)
+    files = recipe.get("output_files") if isinstance(recipe, dict) else None
+    return {entry["path"] for entry in (files if isinstance(files, list) else ())
+            if isinstance(entry, dict) and entry.get("llm_modified") and isinstance(entry.get("path"), str)}
 
 
 def record_project_files(workspace: str, paths: Optional[Iterable[str]] = None) -> None:
-    """Record those of ``paths`` that lie in a build's output folder as the project's own;
+    """Record those of ``paths`` that lie in a build's output folder as the project's own, written by this run;
     without ``paths``, every file there now: nothing was built yet in a tree just unpacked or seeded."""
-    if paths is None:
+    written = None if paths is None else set(paths)
+    if written is None:
         paths = [os.path.relpath(os.path.join(folder, name), workspace).replace(os.sep, "/")
                  for folder, names in _output_folders(workspace) for name in names]
     found = {rel for rel in paths if is_plain_relpath(rel) and _can_be_kept(rel)
@@ -84,11 +97,14 @@ def record_project_files(workspace: str, paths: Optional[Iterable[str]] = None) 
              and _in_output_folder(workspace, rel)}
     if not found:
         return
+    if written is None:
+        written = written_by_earlier_runs(workspace)
     with _LOCK:
         known = recorded_files(workspace)
-        if found - known:
+        record = known | {rel: rel in written or known.get(rel, False) for rel in found}
+        if record != known:
             write_atomic_plain(os.path.join(workspace, PROJECT_FILES_FILENAME),
-                               json.dumps(sorted(known | found)), root=workspace)
+                               json.dumps(record, sort_keys=True), root=workspace)
 
 
 def _output_folders(workspace: str, msbuild_only: bool = False) -> Iterable[tuple[str, list[str]]]:
@@ -103,6 +119,12 @@ def _output_folders(workspace: str, msbuild_only: bool = False) -> Iterable[tupl
         else:
             inside.update(os.path.join(folder, d) for d in
                           BUILD_OUTPUT_DIRS.intersection(dirs) | msbuild_output(dirs, names))
+
+
+def _written_files(workspace: str) -> list[str]:
+    """Those of ``kept_files`` that a run wrote."""
+    return sorted(rel for rel, written in recorded_files(workspace).items()
+                  if written and is_plain_file(os.path.join(workspace, *rel.split("/")), root=workspace))
 
 
 def kept_files(workspace: str) -> list[str]:
@@ -127,10 +149,11 @@ def kept_files(workspace: str) -> list[str]:
     return sorted(found)
 
 
-def walk_project(top: str, skipped: Iterable[str], workspace: Optional[str] = None) -> Iterator[
-        tuple[str, list[str], list[str]]]:
+def walk_project(top: str, skipped: Iterable[str], workspace: Optional[str] = None,
+                 written_only: bool = False) -> Iterator[tuple[str, list[str], list[str]]]:
     """``walk_plain(top)`` without the folders named in ``skipped`` and MSBuild's output, then the
-    folders in those that hold the project's own files, with these files alone."""
+    folders in those that hold the project's own files, with these files alone (``written_only``:
+    those a run wrote, for what a model reads)."""
     skipped = frozenset(skipped)
     for folder, dirs, names in walk_plain(top):
         output = skipped | msbuild_output(dirs, names)
@@ -139,7 +162,7 @@ def walk_project(top: str, skipped: Iterable[str], workspace: Optional[str] = No
     workspace = workspace or top
     below = os.path.join(top, "")
     own: dict[str, list[str]] = {}
-    for rel in kept_files(workspace):
+    for rel in _written_files(workspace) if written_only else kept_files(workspace):
         path = os.path.join(workspace, *rel.split("/"))
         if path.startswith(below) and _is_pruned(top, path[len(below):].split(os.sep)[:-1], skipped):
             own.setdefault(os.path.dirname(path), []).append(os.path.basename(path))
@@ -159,8 +182,12 @@ def _is_pruned(folder: str, parts: list[str], skipped: frozenset[str]) -> bool:
 def msbuild_files(workspace: str) -> list[str]:
     """What MSBuild wrote to ``bin`` and ``obj``; the name lists cannot leave it out, as ``bin`` often holds source."""
     kept = set(kept_files(workspace))
-    return [rel for folder, names in _output_folders(workspace, msbuild_only=True) for name in names
-            if (rel := os.path.relpath(os.path.join(folder, name), workspace).replace(os.sep, "/")) not in kept]
+    found = [rel for folder, names in _output_folders(workspace, msbuild_only=True) for name in names
+             if (rel := os.path.relpath(os.path.join(folder, name), workspace).replace(os.sep, "/")) not in kept]
+    if found and not kept:  # maybe an app from before the record was kept: its recipe names what was written
+        written = written_by_earlier_runs(workspace)
+        found = [rel for rel in found if rel not in written]
+    return found
 
 
 def shell_written_paths(command: str, working_dir: str = "") -> set[str]:

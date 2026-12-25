@@ -586,9 +586,11 @@ reading a trace and wondering why a run did what it did.
        ``.besser_project_files.json`` in the workspace records which ones. So is a file
        with the suffix of a recorded one that is gone, in the same folder, for a
        repository that tracks its ``dist`` and whose build renames the bundles. The
-       download, the push, the seed of an edit, the recipe's ``output_files``, the line
-       attribution and the agent's file list agree on it, and secrets, databases and dependencies in such a folder
-       stay out as anywhere else. Source that gets there another way (a command moves
+       download, the push, the seed of an edit, the recipe's ``output_files`` and the line
+       attribution agree on it, and secrets, databases and dependencies in such a folder
+       stay out as anywhere else. The agent's file list, search and inventory show there
+       only what a run wrote: a repository can track a whole build (``target/classes``),
+       which would fill the prompt. It can still list or read such a folder by name. Source that gets there another way (a command moves
        or prints it, a script writes it) is not told from a build's output and is left
        out.
    * - Files built for the user

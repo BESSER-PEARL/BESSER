@@ -1649,7 +1649,7 @@ def build_inventory(output_dir: str, domain_model, generator_name: str) -> str:
     # top-level names: a few hundred tokens). Code files first, so a cap
     # can only ever drop assets and notes.
     files: list[tuple[int, str, str]] = []
-    for root, _dirs, filenames in walk_project(output_dir, _SNAPSHOT_SKIP_DIRS):
+    for root, _dirs, filenames in walk_project(output_dir, _SNAPSHOT_SKIP_DIRS, written_only=True):
         for f in filenames:
             ext = os.path.splitext(f)[1].lower()
             if f.startswith(".besser_") or f in _SNAPSHOT_SKIP_NAMES:

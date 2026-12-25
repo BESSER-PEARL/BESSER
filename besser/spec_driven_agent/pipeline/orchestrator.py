@@ -62,7 +62,7 @@ from besser.spec_driven_agent.planning.model_rules import (
     is_dropped_by_model_change,
 )
 from besser.spec_driven_agent.planning.user_request import user_request
-from besser.spec_driven_agent.run_recap import load_recipe, request_text
+from besser.spec_driven_agent.run_recap import request_text
 from besser.spec_driven_agent.outcome import RunOutcome, StopReason
 from besser.spec_driven_agent.planning.specification import validate_specification
 from besser.spec_driven_agent.agent.history_eviction import (
@@ -277,6 +277,7 @@ from besser.spec_driven_agent.state.project_files import (
     record_project_files,
     shell_written_paths,
     walk_project,
+    written_by_earlier_runs,
 )
 from besser.spec_driven_agent.state.recipe_size import bounded_recipe
 from besser.spec_driven_agent.state.tracing import (
@@ -7584,11 +7585,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         installed, app, certain = split_installed(load_start_state(self.output_dir))
         if not installed:
             return ()
-        recipe = load_recipe(self.output_dir)
-        files = recipe.get("output_files") if isinstance(recipe, dict) else None
-        # Written by a write tool, so the app's own, when the seed's recipe still says so.
-        app |= {entry["path"] for entry in (files if isinstance(files, list) else ())
-                if isinstance(entry, dict) and entry.get("llm_modified") and isinstance(entry.get("path"), str)}
+        app |= written_by_earlier_runs(self.output_dir)  # the app's own, when the seed's recipe still says so
         # Uncertain, only their number tells: the write tools do not write that many files, and a
         # folder can be large by a person's images or the app's media beside a few files of the agent.
         enough = 1 if certain else LARGE_FOLDER_FILES + 1

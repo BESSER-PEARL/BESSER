@@ -1878,7 +1878,8 @@ def _provided_by_generated_code(paths: list[str], output_dir: str) -> list[str]:
                 f"on every route that reads them: {', '.join(names)}."
                 for rel, names in enforced_invariants(output_dir, paths).items()]
     provided += ["  - A request the backend refuses (a 4xx answer with a `detail`) is shown to the user "
-                 f"as that message by the generated forms, tables and method buttons ({rel})."
+                 f"as that message by the generated forms, tables and method buttons ({rel}): the `detail` "
+                 "is all the user reads, so it names what was refused and why (which record, which values)."
                  for rel in paths if rel.endswith("src/components/runtime/errorText.ts")]
     if not provided:
         return []

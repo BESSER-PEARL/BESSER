@@ -85,6 +85,10 @@ def test_the_generated_screens_are_said_to_show_what_the_backend_refuses(tmp_pat
 
     assert inventory.startswith(HEADER)
     assert "is shown to the user as that message" in inventory
+    # Real runs with the block wrote shorter refusals than runs without it ("already booked for an
+    # overlapping time" against "Machine 'Lathe' is already booked from ... to ..."): the planner no
+    # longer asked for a message "so the user sees why". The block now says what the message is for.
+    assert "it names what was refused and why (which record, which values)" in inventory
     assert "(web_app/frontend/src/components/runtime/errorText.ts)" in inventory
 
 

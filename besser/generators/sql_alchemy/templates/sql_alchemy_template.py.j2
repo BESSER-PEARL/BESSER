@@ -254,7 +254,7 @@ class {{ class.name }}(
     {%- for parent in sort(class.parents()) %}
     {%- if parent.name not in concrete_parents %}
     {%- set key_column, key_type = table_keys[parent.name] %}
-    id: Mapped_[{{ helper.mapped_type(key_type) }}] = mapped_column(ForeignKey_("{{ parent.name.lower() }}.{{ key_column | column }}"), primary_key=True)
+    id: Mapped_[{{ helper.mapped_type(key_type) }}] = mapped_column(ForeignKey_("{{ parent.name.lower() }}.{{ key_column | column }}"{{ on_delete_of_parent(parent) }}), primary_key=True)
     {%- endif %}
     {%- endfor %}
     {%- if (class.parents() | rejectattr("name", "in", concrete_parents) | list | length == 0) 

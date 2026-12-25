@@ -1,3 +1,4 @@
+import contextlib
 import re
 import os
 import sqlite3
@@ -5,7 +6,7 @@ import pytest
 from besser.generators.sql import SQLGenerator
 from besser.BUML.metamodel.structural import (
     Class, DomainModel, DateType, DateTimeType, TimeType, StringType, IntegerType, BooleanType, Constraint,
-    Property, BinaryAssociation, Multiplicity, Enumeration, EnumerationLiteral
+    Property, BinaryAssociation, Generalization, Multiplicity, Enumeration, EnumerationLiteral
 )
 
 
@@ -1009,6 +1010,34 @@ def test_the_parts_of_a_composition_are_deleted_with_their_whole(tmp_path, diale
     SQLGenerator(_order_with_lines(is_composite), output_dir=str(tmp_path), sql_dialect=dialect).generate()
     ddl = (tmp_path / f"tables_{dialect}.sql").read_text(encoding="utf-8")
     assert ("ON DELETE CASCADE" in ddl) == cascades
+
+
+def test_a_part_of_a_subclass_is_deleted_with_its_whole(tmp_path):
+    """The key of the subclass to its parent kept the row, and the whole could not be deleted."""
+    folder, doc, memo, note = (Class(name, attributes={Property("name", StringType)} if name != "Memo" else set())
+                               for name in ("Folder", "Doc", "Memo", "Note"))
+    holds = BinaryAssociation("holds", ends={Property("folder", folder, is_composite=True),
+                                             Property("docs", doc, multiplicity=Multiplicity(0, "*"))})
+    model = DomainModel("Files", types={folder, doc, memo, note}, associations={holds}, generalizations={
+        Generalization(general=doc, specific=memo), Generalization(general=memo, specific=note)})
+    SQLGenerator(model, output_dir=str(tmp_path)).generate()
+    with contextlib.closing(sqlite3.connect(":memory:")) as database:
+        database.executescript("PRAGMA foreign_keys = ON;" + (tmp_path / "tables_sqlite.sql").read_text(encoding="utf-8"))
+        database.executescript("""
+            INSERT INTO folder (id, name) VALUES (1, 'f');
+            INSERT INTO doc (id, name, folder_id, type_spec) VALUES (1, 'd', 1, 'note');
+            INSERT INTO memo (id, type_spec) VALUES (1, 'note');
+            INSERT INTO note (id, name) VALUES (1, 'n');
+            DELETE FROM folder;""")
+        assert [database.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in ("doc", "memo", "note")] \
+            == [0, 0, 0]
+
+
+def test_the_key_of_a_subclass_that_is_no_part_stays_as_it_was(tmp_path):
+    doc, memo = Class("Doc", attributes={Property("name", StringType)}), Class("Memo")
+    model = DomainModel("Files", types={doc, memo}, generalizations={Generalization(general=doc, specific=memo)})
+    SQLGenerator(model, output_dir=str(tmp_path)).generate()
+    assert "CASCADE" not in (tmp_path / "tables_sqlite.sql").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("dialect", ["sqlite", "mssql", "oracle"])

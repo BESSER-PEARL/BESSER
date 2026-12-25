@@ -8,6 +8,7 @@ import pytest
 from besser.BUML.metamodel.structural import Class, DomainModel
 from besser.spec_driven_agent.agent.design_system import design_system_section
 from besser.spec_driven_agent.agent.prompt_builder import build_endpoint_manifest
+from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
 from besser.spec_driven_agent.repair.scaffold_repair import _dockerignore_for
@@ -54,6 +55,25 @@ def test_the_whole_check_of_a_project(tmp_path, assert_scales_linearly, name, he
         return orchestrator._collect_validation_issues
 
     assert_scales_linearly(check, 12_000, repeats=1)
+
+
+def test_an_edit_of_a_file_with_mixed_line_endings(tmp_path, assert_scales_linearly):
+    made = iter(range(10_000))
+
+    def make(size):
+        workspace = tmp_path / str(next(made))
+        workspace.mkdir()
+        (workspace / "a.yml").write_bytes(b"first: 1\n" + b"\n" * size + b"last: 1\r\n")
+        executor = ToolExecutor(workspace=str(workspace))
+        executor.execute_typed("read_file", {"path": "a.yml"})
+
+        def work():
+            result = executor.execute_typed(
+                "modify_file", {"path": "a.yml", "old_text": "last: 1", "new_text": "last: 2"}).payload
+            assert "error" not in result, result
+        return work
+
+    assert_scales_linearly(make, 500, repeats=1)
 
 
 def _stylesheet(tmp_path, tail):

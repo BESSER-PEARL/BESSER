@@ -436,11 +436,12 @@ class GitHubService:
             )
             return response.status_code == 204
 
-    async def _holds_lf(self, owner: str, repo_name: str, path: str, ref: str) -> bool:
-        """Whether the repository holds the text file ``path`` with LF line endings.
+    async def _stores_as_lf(self, owner: str, repo_name: str, path: str, ref: str, received: Optional[str]) -> bool:
+        """Whether the text file ``path``, now with CRLF line endings, goes back into the repository with LF.
 
         A repo can mark a path ``eol=crlf`` in ``.gitattributes``: its archive, which a run
         starts from, then has CRLF, and git stores the file with LF again on commit.
+        A run that ``received`` (its ``content_hash``) the LF text itself has converted the file: that is a change.
         """
         try:
             held = await self.get_file_content(owner, repo_name, path, ref=ref)
@@ -449,7 +450,7 @@ class GitHubService:
                            repo_name, exc_info=True)
             return False
         content = (held or {}).get("content") or ""
-        return "\n" in content and "\r\n" not in content
+        return "\n" in content and "\r\n" not in content and content_hash(content.encode("utf-8")) != received
 
     async def push_directory_to_repo(
         self,
@@ -534,7 +535,7 @@ class GitHubService:
                 unchanged = same_model_file(current and current.get("content"), content)
             text = _as_text(content)
             if (not unchanged and old and text is not None and b"\r\n" in content
-                    and await self._holds_lf(owner, repo_name, path, parent_sha)):
+                    and await self._stores_as_lf(owner, repo_name, path, parent_sha, base_hashes.get(path))):
                 content = lf(content)
                 text = _as_text(content)
                 unchanged = old["sha"] == git_blob_sha(content)

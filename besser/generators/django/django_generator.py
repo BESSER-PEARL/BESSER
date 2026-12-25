@@ -76,15 +76,34 @@ def _is_only_reverse(end: Property) -> bool:
                                                    -other.multiplicity.min, other.name))
 
 
-def _parent_links(cls: Class) -> list[tuple[str, Class]]:
-    """The name of each link to a parent that the model of ``cls`` writes itself, and that parent.
+def _shares_a_child(cls: Class) -> bool:
+    """Whether a class that extends ``cls`` has several parents. Each of them gives it its key, so the keys need
+    different names: Django calls them all ``id``, or ``vehicle_ptr`` when the parents extend ``Vehicle``."""
+    return any(len(child.parents()) > 1 for child in cls.all_specializations())
+
+
+def _own_key(cls: Class) -> str | None:
+    """The name of the key that the model of ``cls`` writes itself instead of Django's ``id``."""
+    if cls.parents() or not _shares_a_child(cls) or any(attribute.is_id for attribute in cls.attributes):
+        return None
+    return unused_name(f"{cls.name.lower()}_id", _member_names(cls))
+
+
+def _parent_links(cls: Class) -> list[tuple[str, Class, bool]]:
+    """The links to its parents that the model of ``cls`` writes itself: the name, the parent, and whether the parent
+    has its reverse.
 
     Django adds the link, and gives the parent the lower-case name of ``cls`` as an attribute (``person.student``). It
     refuses the model when a member of the parent, or of a class that extends it, has that name.
     """
-    return [(unused_name(f"{parent.name.lower()}_ptr", _member_names(parent)), parent)
-            for parent in sorted(cls.parents(), key=lambda parent: parent.name)
-            if cls.name.lower() in _member_names(parent)]
+    links = []
+    for parent in sorted(cls.parents(), key=lambda parent: parent.name):
+        members, shared = _member_names(parent), _shares_a_child(cls)
+        has_reverse = cls.name.lower() not in members
+        if shared or not has_reverse:
+            prefix = f"{cls.name.lower()}_" if shared else ""
+            links.append((unused_name(f"{prefix}{parent.name.lower()}_ptr", members), parent, has_reverse))
+    return links
 
 
 def _label_attribute(cls: Class) -> str | None:
@@ -179,7 +198,7 @@ class DjangoGenerator(GeneratorInterface):
         self.env.globals.update(TEMPORAL_TYPES=TEMPORAL_TYPES, field_class=_field_class,
                                 temporal_literal=_temporal_literal, has_temporal_default=_has_temporal_default,
                                 signature_types=_signature_types, label_attribute=_label_attribute,
-                                parent_links=_parent_links)
+                                parent_links=_parent_links, own_key=_own_key)
         register_default_literals(self.env)
         # Register custom Jinja2 tests once for all methods
         self.env.tests['is_Button'] = self.is_button

@@ -275,6 +275,10 @@ multi-table inheritance). A person that is a student is ``person.student``. When
 class that extends it, has the name ``student`` already, Django would refuse the model: the link is then written with
 ``related_name='+'`` and there is no ``person.student``; use ``Student.objects.get(pk=person.pk)``.
 
+A class may extend several others. Its parents then have keys of different names, because a class cannot inherit two of
+the same: ``floating_id`` instead of ``id``, and ``floating_vehicle_ptr`` for the link to ``Vehicle`` when both parents
+extend it. A boat that is ``Floating`` and ``Motorized`` is one vehicle.
+
 Association Classes
 -------------------
 

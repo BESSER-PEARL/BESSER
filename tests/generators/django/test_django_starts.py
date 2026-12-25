@@ -60,6 +60,27 @@ def test_the_parent_link_is_written_only_where_its_name_is_taken(tmp_path):
     assert "person_ptr = models.OneToOneField(" in source.split("class Address(Person)")[1].split("\nclass ")[0]
 
 
+@pytest.mark.parametrize("common", [True, False])
+def test_a_class_with_two_parents(run_site, common):
+    """Django gave both parents a key of the same name, and refused the class."""
+    vehicle = _class("Vehicle")
+    floating, motorized, boat = (Class(name, attributes={Property(attribute, StringType)}) for name, attribute in (
+        ("Floating", "draft"), ("Motorized", "power"), ("Boat", "sails")))
+    if not common:
+        floating.attributes = {*floating.attributes, Property("name", StringType)}
+    parents = [(floating, vehicle), (motorized, vehicle)] if common else []
+    model = _model(vehicle, floating, motorized, boat, extends=[*parents, (boat, floating), (boat, motorized)])
+    assert run_site(model, """
+values = {"draft": "1", "power": "2", "sails": "3"}
+saved = [post("boat/add/", name="Ann", **values)]
+boat = Boat.objects.get()
+saved.append(post(f"boat/{boat.pk}/change/", name="Bea", **values))
+boat.refresh_from_db()
+print(json.dumps([saved, boat.name, Floating.objects.get().boat.power, Motorized.objects.get().boat.draft,
+                  Vehicle.objects.count()]))
+""") == [[302, 302], "Bea", "2", "1", int(common)]
+
+
 # ── compositions ──────────────────────────────────────────────────────────
 
 

@@ -265,7 +265,9 @@ async def lifespan(app: FastAPI):
         name="spec-driven-registry-sweeper",
     )
     durable_run_sweeper = asyncio.create_task(
-        runtime.durable_runs.periodic_sweep(get_settings().llm_download_ttl_seconds),
+        # A run's record stays as long as its download.
+        runtime.durable_runs.periodic_sweep(
+            get_settings().llm_download_ttl_seconds, record_ttl_seconds=get_settings().llm_archive_ttl_seconds),
         name="spec-driven-durable-run-sweeper",
     )
     # A run's owner record (its principal's hash) goes with its download (decision D10).

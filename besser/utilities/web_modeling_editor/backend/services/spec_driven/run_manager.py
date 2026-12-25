@@ -683,15 +683,16 @@ class SqliteRunEventStore:
             )
         return events
 
-    def sweep_expired(self, ttl_seconds: int) -> int:
+    def sweep_expired(self, ttl_seconds: int, record_ttl_seconds: int = 0) -> int:
         """Delete the events of finished runs idle longer than ``ttl_seconds``; return how many runs.
 
         The small run row (with ``last_sequence``) stays until no workspace of
-        the run can still be resumed, so a later resume keeps numbering.
+        the run can still be resumed, so a later resume keeps numbering, and at
+        least ``record_ttl_seconds``.
         """
         now = time.time()
         events_cutoff = now - max(1, ttl_seconds)
-        record_cutoff = now - max(ttl_seconds, _RUN_RECORD_RETENTION_SECONDS)
+        record_cutoff = now - max(ttl_seconds, record_ttl_seconds, _RUN_RECORD_RETENTION_SECONDS)
         with self._lock, self._conn:
             expired = """
                 SELECT run_id FROM spec_runs
@@ -1242,6 +1243,7 @@ class DurableRunManager:
         self,
         ttl_seconds: int,
         interval_seconds: int = 60,
+        record_ttl_seconds: int = 0,
     ) -> None:
         """Run ``sweep_expired`` every ``interval_seconds`` until cancelled."""
         while True:
@@ -1252,7 +1254,7 @@ class DurableRunManager:
             try:
                 # Off the loop: the store's lock and ``check_same_thread=False``
                 # connection make it safe, and a slow disk must not stall requests.
-                removed = await asyncio.to_thread(self.store.sweep_expired, ttl_seconds)
+                removed = await asyncio.to_thread(self.store.sweep_expired, ttl_seconds, record_ttl_seconds)
             except Exception:
                 # A transient SQLite failure must not permanently disable TTL
                 # cleanup for the lifetime of the backend process.

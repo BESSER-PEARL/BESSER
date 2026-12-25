@@ -222,7 +222,13 @@ The three phases
    TypeScript file's exported functions, constants, classes, interfaces, types
    and enumerations (up to ten, interfaces and types last), and the fields of
    its ``...Props`` and ``...Options`` interfaces, so a generated component is
-   configured rather than read whole.
+   configured rather than read whole. It opens with what the generated code
+   already does, read from the generated files, so that neither the planner
+   nor the agent sets out to add or to check it: the model's invariants that
+   the generated request schemas enforce (one validator each in
+   ``pydantic_classes.py``), and that the generated forms, tables and method
+   buttons show the message of a request the backend refuses
+   (``errorText.ts``). A scaffold with neither says nothing.
    The relationship
    mutation coverage block is left out only when the requirements ledger is
    known to be empty and the model has no constraint. The shell is
@@ -470,7 +476,9 @@ reading a trace and wondering why a run did what it did.
        closed with no check and no evidence. An item the agent closed on source
        its own ``validate_app`` or ``test_api`` had just passed, or that such a
        check passed after it closed, is verified and not in that line, unless
-       the agent edited the source afterwards and no check passed again.
+       the agent edited the source afterwards and no check passed again. The
+       harness's replay of the agent's own workflows on the changed source
+       counts as that check when all of them pass.
        The items the model added itself with ``add`` get a line of their own,
        apart from the planned changes.
    * - Per-write diagnostics

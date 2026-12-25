@@ -4266,6 +4266,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     "if another scenario replaced it, retire it with test_api(action='retire', "
                     f"scenario_id={scenario_id!r}, correction_reason=...)."
                 )
+        if self._api_scenarios and all(record["revision"] == revision and record["report"].get("status") == "passed"
+                                       for record in self._api_scenarios.values()):
+            # The agent's own workflows, all passing on the source as it is: the check a rerun would be.
+            self.executor.record_passing_check()
         return issues
 
     def _repair_build_configuration(self) -> None:

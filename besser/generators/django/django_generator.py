@@ -104,15 +104,23 @@ def _is_only_reverse(end: Property) -> bool:
                                                    -other.multiplicity.min, other.name))
 
 
-def _shares_a_child(cls: Class) -> bool:
-    """Whether a class that extends ``cls`` has several parents. Each of them gives it its key, so the keys need
-    different names: Django calls them all ``id``, or ``vehicle_ptr`` when the parents extend ``Vehicle``."""
-    return any(len(child.parents()) > 1 for child in cls.all_specializations())
+def _meets(cls: Class, has_same_name) -> bool:
+    """Whether a class extends ``cls`` together with a class whose key ``has_same_name``. Django gives a class the
+    fields of all its ancestors and refuses two of one name. Only these keys get another name, because a key that is
+    renamed cuts the records of an existing database from their links."""
+    return any(has_same_name(other) for child in cls.all_specializations()
+               for other in (child, *child.all_parents()) if other is not cls)
+
+
+def _has_id(cls: Class) -> bool:
+    """Whether the key of ``cls`` is called ``id``: the one that Django adds, or an identifier of that name."""
+    keys = [attribute.name for attribute in cls.attributes if attribute.is_id]
+    return "id" in keys if keys else not cls.parents()
 
 
 def _own_key(cls: Class) -> str | None:
     """The name of the key that the model of ``cls`` writes itself instead of Django's ``id``."""
-    if cls.parents() or not _shares_a_child(cls) or any(attribute.is_id for attribute in cls.attributes):
+    if cls.parents() or any(attribute.is_id for attribute in cls.attributes) or not _meets(cls, _has_id):
         return None
     return unused_name(f"{cls.name.lower()}_id", _member_names(cls))
 
@@ -126,7 +134,8 @@ def _parent_links(cls: Class) -> list[tuple[str, Class, bool]]:
     """
     links = []
     for parent in sorted(cls.parents(), key=lambda parent: parent.name):
-        members, shared = _member_names(parent), _shares_a_child(cls)
+        members = _member_names(parent)
+        shared = _meets(cls, lambda other, parent=parent: parent in other.parents())
         has_reverse = cls.name.lower() not in members and not _is_model_member(cls.name.lower())
         if shared or not has_reverse:
             prefix = f"{cls.name.lower()}_" if shared else ""

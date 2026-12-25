@@ -82,6 +82,25 @@ print(json.dumps([saved, boat.name, Floating.objects.get().boat.power, Motorized
 """) == [[302, 302], "Bea", "2", "1", int(common)]
 
 
+@pytest.mark.parametrize("common", [True, False])
+def test_the_key_keeps_its_name_when_the_parents_have_different_ones(run_site, common):
+    """Such a project started before. With another name for the key, its data could not be migrated."""
+    vehicle = _class("Vehicle")
+    engine = Class("Engine", attributes={Property("code", StringType, is_id=True)})
+    floating, boat = (Class(name, attributes={Property(attribute, StringType)})
+                      for name, attribute in (("Floating", "draft"), ("Boat", "sails")))
+    model = _model(vehicle, floating, engine, boat, extends=[
+        *([(floating, vehicle)] if common else []), (boat, floating), (boat, engine)])
+    name = ', name="Ann"' if common else ""
+    assert run_site(model, f"""
+saved = [post("boat/add/", code="c", draft="1", sails="2"{name})]
+boat = Boat.objects.get()
+saved.append(post(f"boat/{{boat.pk}}/change/", code="c", draft="1", sails="3"{name}))
+boat.refresh_from_db()
+print(json.dumps([saved, boat.sails, Floating.objects.get().boat.pk == boat.pk, Floating._meta.pk.name]))
+""") == [[302, 302], "3", True, "vehicle_ptr" if common else "id"]
+
+
 # ── compositions ──────────────────────────────────────────────────────────
 
 

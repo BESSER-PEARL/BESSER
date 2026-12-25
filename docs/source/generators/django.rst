@@ -292,16 +292,20 @@ multi-table inheritance). A person that is a student is ``person.student``. When
 class that extends it, has the name ``student`` already, Django would refuse the model: the link is then written with
 ``related_name='+'`` and there is no ``person.student``; use ``Student.objects.get(pk=person.pk)``.
 
-A class may extend several others. Its parents then have keys of different names, because a class cannot inherit two of
-the same: ``floating_id`` instead of ``id``, and ``floating_vehicle_ptr`` for the link to ``Vehicle`` when both parents
+A class may extend several others. It cannot inherit two keys of the same name, so parents whose keys would have one get
+others: ``floating_id`` instead of ``id``, and ``floating_vehicle_ptr`` for the link to ``Vehicle`` when both parents
 extend it. A boat that is ``Floating`` and ``Motorized`` is one vehicle.
+
+.. warning::
+   When you add such a class to a project with data, the keys of its parents may be renamed, and ``makemigrations`` and
+   ``migrate`` do not carry the existing records over: write that migration yourself.
 
 Methods
 -------
 
 A method with code is copied to the model. One without code gets a body when its name and the attributes say what it does
 (``get_name``, ``set_name``), else it raises ``NotImplementedError``. Methods that every Django model has, such as
-``save()``, ``delete()`` and ``clean()``, are left to Django when they have no code.
+``save()``, ``delete()`` and ``clean()``, are left to Django when they have no code; ``__str__`` returns the attributes.
 
 Association Classes
 -------------------

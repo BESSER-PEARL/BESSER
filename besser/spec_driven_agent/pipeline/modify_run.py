@@ -13,13 +13,16 @@ Mixed into ``LLMOrchestrator``; all run state is reached through ``self``.
 from __future__ import annotations
 
 import dataclasses
+import importlib.util
 import json
 import logging
 import os
 import posixpath
 import re
+import tempfile
 import time
 from collections import Counter
+from pathlib import Path
 
 from besser.llm.retry import is_quota_exhausted, is_rate_limit, status_code
 from besser.spec_driven_agent.agent.prompt_builder import build_inventory
@@ -101,6 +104,8 @@ from besser.spec_driven_agent.state.tracing import (
 )
 from besser.spec_driven_agent.validation.issues import (
     OPEN_SINCE_PREVIOUS,
+    RECORDS_DO_NOT_FIT,
+    RECORDS_NEED_THE_USER,
     SEED_REGRESSION,
     ValidationIssue,
     _check_did_not_run,
@@ -145,6 +150,7 @@ MODEL_SYNC_NOT_COVERED = ("removals", "renames", "type_changes", "changes_to_exi
 _MODEL_SYNC_DELTAS = {"new_enumerations": "added_enumerations", "new_classes": "added_classes",
                       "new_attributes": "added_attributes", "new_literals": "added_literals",
                       "new_associations": "added_associations", "optionality_changes": "changed_optionality"}
+_MODEL_SYNC_FLAGS = ("optional", "derived", "navigable", "required_by_user")
 # What ``model_sync.left_out`` keeps of an element's name (the LLM's text, unbounded) and of its type.
 _LEFT_OUT_CHARS = 120
 _LEFT_OUT_TYPE_CHARS = 80
@@ -152,6 +158,18 @@ _METAMODEL_REFUSED = "the metamodel refused it"
 _NAME_TAKEN = "the generated id, the class, a parent or a child already holds that name"
 # An association end's multiplicity as the answer writes it: ``1``, ``0..1``, ``0..*``, ``*``, ``2..5``.
 _MULTIPLICITY = re.compile(r"(\d+)(?:\.\.(\d+|\*))?|\*")
+
+
+def _with_booleans(answer):
+    """The model-sync answer with its true-or-false fields as booleans: MiniMax sends them as text, and "true" was read
+    as not set. Any other value stays, to be refused where it is read."""
+    if isinstance(answer, list):
+        return [_with_booleans(value) for value in answer]
+    if not isinstance(answer, dict):
+        return answer
+    words = {"true": True, "false": False}
+    return {key: words.get(value.strip().lower(), value) if key in _MODEL_SYNC_FLAGS and isinstance(value, str)
+            else _with_booleans(value) for key, value in answer.items()}
 
 
 def _type_not_held(type_name) -> str:
@@ -193,8 +211,10 @@ def model_sync_record(status: str, reason: str | None, added: dict[str, list[str
     ``Enumeration.LITERAL``, ``added_associations``: the association's name, ``changed_optionality``:
     ``Class.attribute: optional`` or ``Class.attribute: required``).
     Only when not empty, ``extra`` adds ``left_out`` (``{"element", "reason"}`` of each proposed
-    element the run did not add) and ``kept_from_earlier_runs`` (the names of the stored model the
-    request's model lacked and the run kept, see ``earlier_sync_elements``)."""
+    element the run did not add), ``kept_from_earlier_runs`` (the names of the stored model the
+    request's model lacked and the run kept, see ``earlier_sync_elements``), ``without_value``
+    (``Class.attribute`` or ``Class.end`` the user wants in every record, which the records that exist lack) and
+    ``made_optional`` (the additions the answer did not call optional, which the run made so for those records)."""
     return {"status": status, "reason": reason,
             **{key: list((added or {}).get(key) or []) for key in _MODEL_SYNC_DELTAS.values()},
             "not_covered": list(MODEL_SYNC_NOT_COVERED), **extra}
@@ -799,13 +819,22 @@ class ModifyRunMixin:
         from besser.spec_driven_agent.validation.api_probe import probe_api_scenario
 
         failures = {}
+        models = self._database_models()
+        data = tempfile.TemporaryDirectory(prefix="besser_previous_data_") if models else None
         for workflow in self._seed_workflows:
             if workflow["status"] != "passed":
                 continue
             if not self._checks_allowed():
                 break
-            requests = workflow["scenario"]["requests"]
-            report = probe_api_scenario(self.output_dir, requests, backend=workflow["scenario"].get("backend"))
+            requests, backend = workflow["scenario"]["requests"], workflow["scenario"].get("backend")
+            keep = data and not self._previous_records and os.path.join(data.name, "records.db")
+            report = probe_api_scenario(self.output_dir, requests, backend=backend,
+                                        **({"keep_database": keep} if keep else {}))
+            created = {request["path"] for request in requests if str(request.get("method")).upper() == "POST"
+                       and "{" not in request["path"]}
+            if keep and report.get("status") == "passed" and created and os.path.isfile(keep):
+                self._previous_records = {"folder": data, "database": keep, "models": models, "backend": backend,
+                                          "requests": [{"method": "GET", "path": path} for path in sorted(created)]}
             first = _first_failing(requests, report)
             if report.get("boot") != "ok":
                 logger.info("Modify run: API workflow %r could not run on the previous version (%s): "
@@ -869,7 +898,60 @@ class ModifyRunMixin:
         """The Phase 3 sweep's replay of the previous version's workflows on the tree ``issues``
         describe: a regression, a blocker the fix attempts work on, for each one that fails."""
         return [self._seed_regression(workflow, report)
-                for outcome, workflow, report, _ in self._seed_workflow_replays(issues) if outcome == "failed"]
+                for outcome, workflow, report, _ in self._seed_workflow_replays(issues) if outcome == "failed"
+                ] + self._previous_records_issues(issues)
+
+    def _database_models(self) -> bytes | None:
+        """The generated backend's ``sql_alchemy.py``, which says what its database holds; None without one."""
+        backend = find_backend(self.output_dir)
+        try:
+            return backend and Path(self.output_dir, backend, "sql_alchemy.py").read_bytes()
+        except OSError:
+            return None
+
+    def _previous_records_issues(self, issues: list) -> list[str]:
+        """A regression when the app does not start on, or cannot list, the records that a workflow saved with
+        the previous version (``_replay_on_previous_version``), although this run changed the database models. A
+        warning when the app leaves a decision to the user (a rename, another type): that is no defect.
+
+        Every other check starts on an empty database: an edit that made each request on a changed class answer
+        500 on the user's data ended "completed" (25 December 2026). Not checked when the user wants a value in every
+        record (``_without_value``: the app then says so and stops), nor without the Alembic the app needs."""
+        from besser.spec_driven_agent.validation.api_probe import DID_NOT_RUN_BOOTS, probe_api_scenario
+
+        previous, backend = self._previous_records, find_backend(self.output_dir)
+        if (previous is None or backend is None or self._without_value() or self._database_models() == previous["models"]
+                or ("runtime", "") in hidden_families(issues) or importlib.util.find_spec("alembic") is None):
+            return []
+        key = (self._workspace_revision(), "records of the previous version")
+        report = self._seed_replay_reports.get(key)
+        if report is None:
+            if not self._checks_allowed():
+                return []
+            report = self._seed_replay_reports[key] = probe_api_scenario(
+                self.output_dir, previous["requests"], backend=previous["backend"], database=previous["database"])
+        if report.get("boot") in (*DID_NOT_RUN_BOOTS, "not_started"):
+            return []
+        failed = [f"GET {response.get('path')} answers {response['status']}: {json.dumps(response.get('json'))}"
+                  for response in report.get("responses") or [] if (response.get("status") or 0) >= 500]
+        error = report.get("error") or "" if report.get("boot") != "ok" else "; ".join(failed)
+        # The list of differences in the refusal of database_update.py; a missing value is one the code can solve.
+        decisions = [line[4:] for line in error.splitlines() if line.startswith("  - ")]
+        if decisions and not any(" no value for " in decision for decision in decisions):
+            return [f"{RECORDS_NEED_THE_USER}on a database of the previous version, the app changes nothing and does "
+                    f"not start until you decide: {' '.join(decisions)}"]
+        detail = " ".join(error.split())
+        if not detail:
+            return []
+        if not os.path.isfile(os.path.join(self.output_dir, backend, "database_update.py")):
+            return [f"{RECORDS_NEED_THE_USER}the app does not work with a database of its previous version: an earlier "
+                    "version of BESSER generated it, and it does not change its database. Generate it again, or add "
+                    "the new columns to the database yourself."]
+        return [f"{SEED_REGRESSION}{RECORDS_DO_NOT_FIT}: {detail[:_SEED_REGRESSION_DETAIL_CHARS]}. Records that exist "
+                "have no value for what this run added: make it optional or give it a default value in sql_alchemy.py "
+                "and pydantic_classes.py. database_update.py then changes the database when the app starts"
+                + ("." if self._updates_its_database() else
+                   ", but database.py does not use it: let init_db() call its fit_database(engine, Base).")]
 
     def _replay_seed_workflows(self) -> None:
         """After Phase 3, the previous version's workflows on the delivered tree
@@ -901,6 +983,10 @@ class ModifyRunMixin:
                 logger.warning("Modify run: %s", message[:300])
                 self._validation_issues.append(_classify_issue(message))
                 self._trace.write(EVENT_VALIDATION_ISSUE, phase="seed_workflow_replay", message=message[:1000])
+        for message in self._previous_records_issues(self._validation_issues):
+            if message not in reported:
+                self._validation_issues.append(_classify_issue(message))
+                self._trace.write(EVENT_VALIDATION_ISSUE, phase="previous_records", message=message[:1000])
         self._settle_creates_replayed()
 
     def _settle_creates_replayed(self) -> None:
@@ -1100,7 +1186,39 @@ class ModifyRunMixin:
                          + followed)
         if self._screens:
             notes.append(self._screens.note())
+        notes.append(self._saved_records_note())
         return "\n".join(note for note in notes if note)
+
+    def _saved_records_note(self) -> str:
+        """What becomes of the records of the app when the model changed, where the generated backend changes
+        its database itself: runs wrote a migration by hand, or told the user to delete the database."""
+        change = getattr(self, "_model_change", None)
+        if not ((change is not None and change.changes) or self._model_sync_deltas) or not self._updates_its_database():
+            return ""
+        note = ("When the app starts, its database_update.py brings an existing database to the model and keeps the "
+                "records. Write no migration, and tell the user neither to run a command nor to delete the database.")
+        if required := self._without_value():
+            note += (f" Exception: {', '.join(required)} must have a value in every record, and the records that exist "
+                     "have none. The app does not start on a database with such records until the model gives it a "
+                     "default value or makes it optional. Say this in your last message, and do not work around it.")
+        return note
+
+    def _updates_its_database(self) -> bool:
+        """Whether the backend brings an existing database to its model when it starts. An app that an earlier
+        version of BESSER generated, or whose edited ``database.py`` was kept, does not."""
+        backend = find_backend(self.output_dir)
+        try:
+            return backend is not None and "database_update" in Path(
+                self.output_dir, backend, "database.py").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+
+    def _without_value(self) -> list[str]:
+        """What the user's own model change (``newly_required``) or this request made every record need, which the
+        records that exist lack."""
+        change = getattr(self, "_model_change", None)
+        return list(dict.fromkeys([label for label, *_ in (newly_required(change, self.domain_model) if change else ())]
+                                  + (self._model_sync.get("without_value") or [])))
 
     def _model_sync_note(self) -> str:
         """Each element model sync added or changed (``model_sync``), with its flags, literals or ends,
@@ -2038,8 +2156,14 @@ class ModifyRunMixin:
             logger.warning("modify: the model-sync answer called no tool; proceeding without model sync")
             self._model_sync = model_sync_record("failed", "no_answer")
             return
+        existing = {c.name for c in self.domain_model.get_classes()}
+        weakened = self._make_additions_optional(deltas, existing)
         added_names = self._apply_model_deltas(deltas)
         left_out = {"left_out": self._model_sync_left_out} if self._model_sync_left_out else {}
+        if made_optional := self._made_optional(added_names, weakened):
+            left_out["made_optional"] = made_optional
+        if without_value := self._required_of_existing_records(added_names, existing):
+            left_out["without_value"] = without_value
         if not any(added_names.values()):
             self._model_sync = model_sync_record(
                 "empty", "all_left_out" if left_out else "no_new_elements", **left_out)
@@ -2057,16 +2181,65 @@ class ModifyRunMixin:
         if not self._export_updated_model():
             self._model_sync = model_sync_record("failed", "serialise_failed", added_names, **left_out)
 
+    @staticmethod
+    def _make_additions_optional(deltas: dict, existing: set[str]) -> set[tuple[str, str]]:
+        """Make what the answer adds to a class the model holds optional, in place, unless it says the user
+        wants it in every record (``required_by_user``). Returns the (class, name) of each addition it changed.
+
+        The records that exist have no value for it, so an app that requires it cannot start on their
+        database. Two runs of "add a due date and a list of overdue loans" (25 December 2026) answered
+        ``Loan.dueDate`` without ``optional``, and it became required. A derived attribute is left as it is: the
+        generated column holds a zero or nothing until the server computes it."""
+        weakened = set()
+        for spec in deltas.get("new_attributes") or []:
+            if (isinstance(spec, dict) and spec.get("class") in existing and spec.get("derived") is not True
+                    and spec.get("optional", False) is False and spec.get("required_by_user") is not True):
+                spec["optional"] = True
+                weakened.add((spec["class"], str(spec.get("name"))))
+        for spec in deltas.get("new_associations") or []:
+            ends = spec.get("ends") if isinstance(spec, dict) else None
+            for end in ends if isinstance(ends, list) else []:
+                if (isinstance(end, dict) and end.get("class") in existing
+                        and end.get("required_by_user") is not True
+                        and (multiplicity := _multiplicity(end.get("multiplicity"))) and multiplicity.min >= 1):
+                    end["multiplicity"] = "0.." + multiplicity_label(multiplicity).rpartition("..")[2]
+                    weakened.add((end["class"], str(end.get("name"))))
+        return weakened
+
+    def _made_optional(self, added: dict[str, list[str]], weakened: set[tuple[str, str]]) -> list[str]:
+        """The names (``Class.attribute``, ``Class.end``) of the additions that ``_make_additions_optional`` changed and
+        model sync applied (``added``, its names)."""
+        associations = {a.name: a for a in self.domain_model.associations}
+        ends = [f"{holder}.{end.name}" for name in added["added_associations"]
+                for holder, end in association_ends(associations[name])]
+        names = {f"{owner}.{name}" for owner, name in weakened}
+        return [name for name in [*added["added_attributes"], *ends] if name in names]
+
+    def _required_of_existing_records(self, added: dict[str, list[str]], existing: set[str]) -> list[str]:
+        """What model sync (``added``, its names) made every record of the ``existing`` classes need."""
+        names = [name.removesuffix(": required") for name in added["changed_optionality"]
+                 if name.endswith(": required")]
+        for name in added["added_attributes"]:
+            owner, _, attribute = name.partition(".")
+            found = next(a for a in self.domain_model.get_class_by_name(owner).attributes if a.name == attribute)
+            if owner in existing and not found.is_optional and not found.is_derived:
+                names.append(name)
+        associations = {a.name: a for a in self.domain_model.associations}
+        return names + [f"{holder}.{end.name}" for name in added["added_associations"]
+                        for holder, end in association_ends(associations[name])
+                        if holder in existing and end.multiplicity.min >= 1]
+
     def _request_model_deltas(self, instructions: str) -> dict | None:
         """Structured LLM call returning the model elements the edit adds or changes.
 
         Uses the same forced-tool structured-prediction infra as
         ``_select_generator_structured``. Returns each list of ``_MODEL_SYNC_DELTAS`` (possibly empty):
         ``new_enumerations`` ``[{"name", "literals": [str]}]``, ``new_classes`` ``[{"name", "attributes":
-        [attribute]}]``, ``new_attributes`` ``[{"class", **attribute}]`` (an attribute: ``{"name", "type",
-        "optional"?, "derived"?}``), ``new_literals`` ``[{"enumeration", "literals": [str]}]``,
-        ``new_associations`` ``[{"ends": [{"class", "name", "multiplicity", "navigable"?}] * 2}]`` and
-        ``optionality_changes`` ``[{"class", "name", "optional"}]``; or None when the answer called no tool.
+        [attribute]}]``, ``new_attributes`` ``[{"class", **attribute, "required_by_user"?}]`` (an attribute:
+        ``{"name", "type", "optional"?, "derived"?}``), ``new_literals`` ``[{"enumeration", "literals": [str]}]``,
+        ``new_associations`` ``[{"ends": [{"class", "name", "multiplicity", "navigable"?, "required_by_user"?}]
+        * 2}]`` and ``optionality_changes`` ``[{"class", "name", "optional"}]``; or None when the answer called no
+        tool.
         """
         string, boolean = {"type": "string"}, {"type": "boolean"}
         names = {"type": "array", "items": string}
@@ -2076,7 +2249,8 @@ class ModifyRunMixin:
             "required": ["name", "type"],
         }
         end = {"type": "object",
-               "properties": {"class": string, "name": string, "multiplicity": string, "navigable": boolean},
+               "properties": {"class": string, "name": string, "multiplicity": string, "navigable": boolean,
+                              "required_by_user": boolean},
                "required": ["class", "name", "multiplicity"]}
         delta_tool = {
             "name": "derive_model_deltas",
@@ -2107,7 +2281,8 @@ class ModifyRunMixin:
                     "new_attributes": {
                         "type": "array",
                         "description": "New attributes of EXISTING classes.",
-                        "items": {**attribute, "properties": {"class": string, **attribute["properties"]},
+                        "items": {**attribute, "properties": {"class": string, **attribute["properties"],
+                                                              "required_by_user": boolean},
                                   "required": ["class", "name", "type"]},
                     },
                     "new_literals": {
@@ -2154,7 +2329,9 @@ class ModifyRunMixin:
             "float, bool, date, datetime, time, or the name of an enumeration of the model or of "
             "new_enumerations; leave out a field of any other type (a link to a class is an association). "
             "Set optional true when the conversation says a record may lack the value; set derived true "
-            "when the server computes it and clients never send it.\n"
+            "when the server computes it and clients never send it. The records that exist have no value for "
+            "a new attribute, so it becomes optional, unless required_by_user is true: set that only when "
+            "the user says every record must have it.\n"
             "- new_literals: new values of EXISTING enumerations, only values the conversation "
             "names; never invent one to reach a count.\n"
             "- new_associations: new links between two classes of the model or of new_classes, each with "
@@ -2162,7 +2339,9 @@ class ModifyRunMixin:
             "the class of the other end through name, and how many of them: 1, 0..1, 0..* or 1..*. "
             "\"a deal line belongs to exactly one deal (lineDeal); a deal has many lines\" is the ends "
             "{DealLine, lineDeal, 1} and {Deal, lines, 0..*}. Set navigable false on an end only when "
-            "the conversation says that class must not reach the other.\n"
+            "the conversation says that class must not reach the other. An end of 1 or 1..* on an EXISTING "
+            "class becomes 0..1 or 0..*, unless its required_by_user is true: set that only when the user "
+            "says every record of that class must have the link.\n"
             "- optionality_changes: EXISTING attributes that become optional (optional true) or required "
             "(optional false). Only optionality: a type change, a rename or a removal is not yours, leave "
             "it out.\n"
@@ -2201,7 +2380,7 @@ class ModifyRunMixin:
             )
             payload = payload if isinstance(payload, dict) else {}
             if any(isinstance(payload.get(key), list) for key in _MODEL_SYNC_DELTAS):
-                return {key: payload[key] if isinstance(payload.get(key), list) else []
+                return {key: _with_booleans(payload[key]) if isinstance(payload.get(key), list) else []
                         for key in _MODEL_SYNC_DELTAS}
         return None
 

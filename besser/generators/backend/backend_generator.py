@@ -13,7 +13,9 @@ from besser.generators import GeneratorInterface
 from besser.generators.generated_header import README_MARKER, find_readme
 from besser.generators.generator_interface import require_database_file_name, require_valid_identifiers
 from besser.generators.rest_api import RESTAPIGenerator
-from besser.generators.rest_api.rest_api_generator import BACKEND_HTTP_METHODS, supported_http_methods
+from besser.generators.rest_api.rest_api_generator import (
+    ALEMBIC_REQUIREMENT, BACKEND_HTTP_METHODS, supported_http_methods,
+)
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
 from besser.generators.pydantic_classes import PydanticGenerator
 from besser.generators.backend.api_contract import build_api_contract, render_api_markdown
@@ -178,10 +180,10 @@ class BackendGenerator(GeneratorInterface):
 
         # requirements.txt is shared boilerplate with the standalone REST API
         # generator; reuse it instead of duplicating the dependency list here.
-        RESTAPIGenerator(model=self.model, output_dir=backend_folder_path).generate_requirements(
+        RESTAPIGenerator(model=self.model, backend=True, output_dir=backend_folder_path).generate_requirements(
             extra=ACCOUNTS_REQUIREMENTS if self.accounts else ())
 
-        # main_api.py (slim app + router includes) + database.py + bal_stdlib.py
+        # main_api.py (slim app + router includes) + database.py + database_update.py + bal_stdlib.py
         # + routers/<class>.py, one router per resource.
         generate_modular_api(
             model=model,
@@ -304,7 +306,7 @@ class BackendGenerator(GeneratorInterface):
         WORKDIR /app
 
         COPY main_api.py extensions.py* /app/
-        {accounts_copy}COPY database.py /app
+        {accounts_copy}COPY database.py database_update.py /app/
         COPY bal_stdlib.py /app
         COPY pydantic_classes.py /app
         COPY sql_alchemy.py /app
@@ -315,6 +317,7 @@ class BackendGenerator(GeneratorInterface):
         RUN pip install pydantic==2.6.3
         RUN pip install uvicorn==0.28.0
         RUN pip install SQLAlchemy==2.0.29
+        RUN pip install "{ALEMBIC_REQUIREMENT}"
         RUN pip install httpx==0.27.0
         {accounts_install}{nn_lines}
 

@@ -290,7 +290,8 @@ def test_elements_kept_from_earlier_runs_keep_their_place_in_the_generated_files
     assert sorted(orch._kept_from_earlier_runs) == ["Book.alpha", "Book.zeta", "Genre.ATLAS", "Genre.ZINE",
                                                      "Product"]
     expected_model = _model(stored_diagram)
-    expected_model.get_class_by_name("Library").add_attribute(Property(name="city", type=StringType))
+    expected_model.get_class_by_name("Library").add_attribute(
+        Property(name="city", type=StringType, is_optional=True))
     expected, error = regeneration_module._generate(GENERATOR, expected_model, OUT_DIR)
     assert not error
     moved = sorted(rel for rel in expected if (app / rel).read_bytes() != expected[rel])
@@ -359,7 +360,8 @@ def test_wider_elements_kept_from_earlier_runs_keep_their_place_in_the_generated
         "Review_Book"]
     assert orch._regeneration is not None and orch._regeneration.to_update == []
     expected_model = _model(stored_diagram)
-    expected_model.get_class_by_name("Library").add_attribute(Property(name="city", type=StringType))
+    expected_model.get_class_by_name("Library").add_attribute(
+        Property(name="city", type=StringType, is_optional=True))
     expected, error = regeneration_module._generate(GENERATOR, expected_model, OUT_DIR)
     assert not error
     moved = sorted(rel for rel in expected if (app / rel).read_bytes() != expected[rel])
@@ -507,8 +509,8 @@ def test_the_agent_is_not_told_the_code_is_written_where_regeneration_kept_an_ed
     assert [update.path for update in orch._regeneration.to_update] == [f"{OUT_DIR}/sql_alchemy.py"]
     synced = orch._inventory.split("## Regenerated files\n", 1)[1].splitlines()[0]
     assert synced == (
-        "Model sync added to the class model from this request: Library.city. BESSER regenerated their code "
-        "from the model (database model, API schemas and routes, in the files below): do not write it again, "
+        "Model sync added to the class model from this request: Library.city (optional). BESSER regenerated their "
+        "code from the model (database model, API schemas and routes, in the files below): do not write it again, "
         "except in the edited files below that were kept as they are, where you apply the change yourself.")
 
 

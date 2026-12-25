@@ -248,6 +248,11 @@ def _end(cls, name, multiplicity="0..1", **more):
     return {"class": cls, "name": name, "multiplicity": multiplicity, **more}
 
 
+def _asked(cls, name, multiplicity="1", **more):
+    """An end the user wants in every record of ``cls``."""
+    return _end(cls, name, multiplicity, required_by_user=True, **more)
+
+
 @pytest.mark.parametrize("ends, reason", [
     ([_end("Ghost", "deal"), _end("Deal", "ghosts", "0..*")], "the model has no class 'Ghost'"),
     ([_end("DealStage", "deal"), _end("Deal", "stages", "0..*")], "the model has no class 'DealStage'"),
@@ -268,7 +273,7 @@ def _end(cls, name, multiplicity="0..1", **more):
     ([_end("Contact", "deal", "0..0"), _end("Deal", "contacts", "0..*")], "Contact.deal: multiplicity '0..0'"),
     ([_end("Contact", "deal", "many"), _end("Deal", "contacts", "0..*")], "Contact.deal: multiplicity 'many'"),
     ([_end("Contact", "deal", 1), _end("Deal", "contacts", "0..*")], "Contact.deal: multiplicity 1"),
-    ([_end("Contact", "deal", "1"), _end("Deal", "contacts", "1..*")],
+    ([_asked("Contact", "deal", "1"), _asked("Deal", "contacts", "1..*")],
      "both ends are mandatory, so neither record could be created first"),
     ([_end("Contact", "deal", navigable=False), _end("Deal", "contacts", "0..*", navigable=False)],
      "neither end is navigable"),
@@ -277,11 +282,11 @@ def _end(cls, name, multiplicity="0..1", **more):
     # Review: the generated app could create no Contact. A mandatory self link needs a Contact that
     # exists first (Create requires ``mentor``, and no id is found); a mandatory end that is not
     # navigable gets a NOT NULL key column and no Create field (every create fails, 409).
-    ([_end("Contact", "mentor", "1"), _end("Contact", "mentees", "0..*")],
+    ([_asked("Contact", "mentor", "1"), _end("Contact", "mentees", "0..*")],
      "a Contact could never be created first: its mandatory links lead back to Contact"),
-    ([_end("Contact", "deal", "1", navigable=False), _end("Deal", "contacts", "0..*")],
+    ([_asked("Contact", "deal", "1", navigable=False), _end("Deal", "contacts", "0..*")],
      "Contact.deal: a mandatory end must be navigable"),
-    ([_end("Contact", "deals", "1..*", navigable=False), _end("Deal", "contact", "0..1")],
+    ([_asked("Contact", "deals", "1..*", navigable=False), _end("Deal", "contact", "0..1")],
      "Contact.deals: a mandatory end must be navigable"),
     ([_end("Contact", "deal")], "an association has exactly two ends"),
     ([_end("Contact", "deal"), _end("Deal", "contacts"), _end("Company", "x")], "an association has exactly two ends"),
@@ -301,8 +306,8 @@ def test_an_association_closing_a_cycle_of_mandatory_links_is_left_out(tmp_path)
     """Review: each association alone lets one record be created first, the two together do not (a
     Contact needs its Company, the Company its key Contact). The first one added stays."""
     orch = _sync(tmp_path, new_associations=[
-        {"ends": [_end("Contact", "employerCo", "1"), _end("Company", "staff", "0..*")]},
-        {"ends": [_end("Company", "keyContact", "1"), _end("Contact", "keyFor", "0..*")]}])
+        {"ends": [_asked("Contact", "employerCo", "1"), _end("Company", "staff", "0..*")]},
+        {"ends": [_asked("Company", "keyContact", "1"), _end("Contact", "keyFor", "0..*")]}])
 
     assert orch._model_sync["added_associations"] == ["Contact_Company"]
     assert _left_out(orch) == {"Company.keyContact - Contact.keyFor": (
@@ -312,8 +317,8 @@ def test_an_association_closing_a_cycle_of_mandatory_links_is_left_out(tmp_path)
 def test_mandatory_links_without_a_cycle_are_added(tmp_path):
     """The live i02 shape: a deal line needs its deal and its product, neither needs a line."""
     orch = _sync(tmp_path, new_associations=[
-        {"ends": [_end("Contact", "employerCo", "1"), _end("Company", "staff", "0..*")]},
-        {"ends": [_end("Deal", "owner", "1"), _end("Contact", "owned", "0..*")]},
+        {"ends": [_asked("Contact", "employerCo", "1"), _end("Company", "staff", "0..*")]},
+        {"ends": [_asked("Deal", "owner", "1"), _end("Contact", "owned", "0..*")]},
         {"ends": [_end("Contact", "mentor", "0..1"), _end("Contact", "mentees", "0..*")]}])
 
     assert orch._model_sync["added_associations"] == ["Contact_Company", "Deal_Contact", "Contact_Contact"]
@@ -547,3 +552,85 @@ def test_a_star_multiplicity_is_zero_or_more(tmp_path):
     orch = _sync(tmp_path, new_associations=[{"ends": [_end("Contact", "deal", "0..1"),
                                                        _end("Deal", "contacts", "*")]}])
     assert _ends(orch.domain_model, "Deal")["contacts"] == ("Contact", 0, 9999, True)
+
+
+# -- the records that exist have no value for what is added to their class ---------------------------
+
+
+def test_an_addition_to_a_class_that_exists_is_optional(tmp_path):
+    """"add a due date and a list of overdue loans" was answered with Loan.dueDate and no flag. It became
+    required, and the edited app could not read one loan of the database it had."""
+    orch = _sync(tmp_path, new_attributes=[{"class": "Deal", "name": "dueDate", "type": "date"},
+                                           {"class": "Deal", "name": "note", "type": "str", "optional": False}],
+                 new_classes=[{"name": "Branch", "attributes": [{"name": "city", "type": "str"}]}],
+                 new_associations=[{"ends": [_end("Deal", "branch", "1"), _end("Branch", "branchDeals", "0..*")]},
+                                   {"ends": [_end("Contact", "visits", "1..*"), _end("Branch", "visitors", "1..3")]}])
+
+    model = orch.domain_model
+    assert _attribute(model, "Deal", "dueDate").is_optional and _attribute(model, "Deal", "note").is_optional
+    assert _ends(model, "Deal")["branch"] == ("Branch", 0, 1, True)
+    assert _ends(model, "Contact")["visits"] == ("Branch", 0, 9999, True)
+    # A class that is new has no records.
+    assert not _attribute(model, "Branch", "city").is_optional
+    assert _ends(model, "Branch")["visitors"] == ("Contact", 1, 3, True)
+    assert not _left_out(orch) and "without_value" not in orch._model_sync
+    # The person is told: their diagram says optional where they may have meant required.
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import run_changes
+
+    names = ["Deal.dueDate", "Deal.note", "Deal.branch", "Contact.visits"]
+    assert orch._model_sync["made_optional"] == names
+    said = run_changes({"model_sync": orch._model_sync})["modelChanges"]
+    assert [line.partition(" is optional, as the records you have hold no value for it")[0] for line in said
+            if "make it required in the class diagram" in line] == names
+
+
+def test_what_the_answer_calls_optional_is_not_said_to_be_made_so(tmp_path):
+    orch = _sync(tmp_path, new_attributes=[{"class": "Deal", "name": "dueDate", "type": "date", "optional": True}])
+    assert "made_optional" not in orch._model_sync
+
+
+@pytest.mark.parametrize("wanted", ["true", "True"])
+def test_a_true_or_false_sent_as_text_counts(tmp_path, wanted):
+    """MiniMax sends booleans as text: what the user wanted in every record became optional, and nobody was told."""
+    orch = _sync(tmp_path, new_classes=[{"name": "Branch", "attributes": [
+                     {"name": "city", "type": "str", "optional": "false"}]}],
+                 new_attributes=[{"class": "Deal", "name": "dueDate", "type": "date", "required_by_user": wanted},
+                                 {"class": "Deal", "name": "note", "type": "str", "optional": wanted}],
+                 new_associations=[{"ends": [_end("Deal", "branch", "1", required_by_user=wanted),
+                                             _end("Branch", "branchDeals", "0..*", navigable=wanted)]}])
+    model = orch.domain_model
+    assert not _left_out(orch) and "made_optional" not in orch._model_sync
+    assert not _attribute(model, "Deal", "dueDate").is_optional and _attribute(model, "Deal", "note").is_optional
+    assert not _attribute(model, "Branch", "city").is_optional
+    assert _ends(model, "Deal")["branch"] == ("Branch", 1, 1, True)
+
+
+def test_what_the_user_wants_in_every_record_is_required_and_said(tmp_path):
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import run_changes
+
+    orch = _sync(tmp_path, new_classes=[{"name": "Branch", "attributes": [{"name": "city", "type": "str"}]}],
+                 new_attributes=[{"class": "Deal", "name": "dueDate", "type": "date", "required_by_user": True}],
+                 new_associations=[{"ends": [_end("Deal", "branch", "1", required_by_user=True),
+                                             _end("Branch", "branchDeals", "0..*")]}])
+
+    assert not _attribute(orch.domain_model, "Deal", "dueDate").is_optional
+    assert _ends(orch.domain_model, "Deal")["branch"] == ("Branch", 1, 1, True)
+    assert orch._model_sync["without_value"] == ["Deal.dueDate", "Deal.branch"]
+    assert ("Deal.dueDate is required: the app does not start on saved records without a value for it, until it has a "
+            "default value or is optional") in run_changes({"model_sync": orch._model_sync})["modelChanges"]
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_the_agent_is_told_that_the_app_changes_its_database_itself(tmp_path, required):
+    """One run wrote its own migration, another told the user to run a command or delete the database."""
+    orch = _sync(tmp_path, new_attributes=[
+        {"class": "Deal", "name": "dueDate", "type": "date", "required_by_user": required}])
+    assert orch._saved_records_note() == ""  # no generated backend
+
+    (tmp_path / "backend").mkdir()
+    for name in ("main_api.py", "sql_alchemy.py", "database_update.py"):
+        (tmp_path / "backend" / name).write_text("", encoding="utf-8")
+    (tmp_path / "backend" / "database.py").write_text("from database_update import fit_database", encoding="utf-8")
+    note = orch._regeneration_note()
+    assert "Write no migration, and tell the user neither to run a command nor to delete the database." in note
+    assert ("Exception: Deal.dueDate must have a value in every record" in note) is required

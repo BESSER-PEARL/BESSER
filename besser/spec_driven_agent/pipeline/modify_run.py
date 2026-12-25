@@ -456,6 +456,12 @@ class ModifyRunMixin:
         # generator name for its framing line).
         self._seed_generator_files_from_recipe()
         self._seed_workflows = load_workflows(self.output_dir)
+        # The previous version is replayed with its packages, as the changed tree will be: a
+        # backend that cannot import one is no control, and every later failure reads as a regression.
+        installed = None
+        if self.enable_import_smoke_check and any(w["status"] == "passed" for w in self._seed_workflows):
+            installed = self._backend_requirements()
+            self._install_backend_requirements()
         # Before the model sync and regeneration change the tree.
         self._seed_control_failures = self._replay_on_previous_version()
         # One routing call: does the request change the target, does it report a failure.
@@ -494,7 +500,9 @@ class ModifyRunMixin:
         # Before the inventory, so Phase 2 sees the regenerated files.
         self._regenerate_generated_files()
         self._generate_new_screens()
-        self._install_backend_requirements()
+        if installed != self._backend_requirements():  # not twice for the same files
+            self._requirements_not_installed = None
+            self._install_backend_requirements()
         self._install_scaffold_frontend_dependencies(require_sandbox=True)
 
         self._inventory = build_inventory(
@@ -767,6 +775,21 @@ class ModifyRunMixin:
             self._seed_replay_reports[key] = report
             replays.append((outcome, workflow, report, why))
         return replays
+
+    def _backend_requirements(self) -> dict[str, str]:
+        """``{backend folder: its requirements.txt}`` of the backends ``_install_backend_requirements`` installs."""
+        try:
+            backends = self._probeable_backends()
+        except Exception:
+            return {}
+        found = {}
+        for folder in backends:
+            try:
+                with open(os.path.join(folder, "requirements.txt"), encoding="utf-8") as handle:
+                    found[folder] = handle.read()
+            except (OSError, UnicodeDecodeError):
+                continue
+        return found
 
     def _replay_on_previous_version(self) -> dict[str, dict]:
         """Each workflow that passed on the previous version, run on that version's tree as this run

@@ -34,7 +34,7 @@ const extractRows = (data: any) => data;
 const useParams = () => ({});
 const useRecord = (): any => ({ status: "none", record: null });
 let version = 0;
-const useDataVersion = () => version;
+const useDataVersion = () => version, currentDataVersion = () => version;
 type OpenRecord = any; type KeptValue = any; const keptPayload: any = null;
 const cells: any[] = []; let cell = 0; let changed = false;
 const useState = <T>(start: T): [T, (next: any) => void] => {
@@ -66,10 +66,13 @@ const seen = (result: any) => [result.rows?.length ?? null, result.part?.total ?
 
 @pytest.fixture
 def records(build_app, run_ts, ts_modules):
-    source = ts_modules(build_app(CLASSES, {"Tasks": [_table()]}), "components/runtime/useRecords.ts")
+    app = build_app(CLASSES, {"Tasks": [_table()]})
+    source = ts_modules(app, "components/runtime/useRecords.ts")
+    loader = app.file("components", "runtime", "loadRows.ts")
+    counting = loader[loader.index("const loading = "):loader.index("/** The records a chart")]
 
     def run(script, count=RECORDS):
-        return run_ts(_HOST.replace("RECORDS", str(count)) + source.replace("export ", "") + script)
+        return run_ts(_HOST.replace("RECORDS", str(count)) + (counting + source).replace("export ", "") + script)
 
     return run
 
@@ -111,10 +114,11 @@ def test_a_reload_that_fails_keeps_the_records(records):
   down = true; version = 1;
   const failed = await render();
   down = false; failed.retry();
-  console.log(JSON.stringify([loaded, seen(failed), seen(await render())]));
+  console.log(JSON.stringify([loaded, [...seen(failed), failed.part.failed], seen(await render())]));
 })();""")
     assert loaded == back == [200, RECORDS, False]
-    assert failed == [200, RECORDS, True]
+    # The table says it too: a search that waits for the other rows would wait for ever
+    assert failed == [200, RECORDS, True, True]
 
 
 def test_the_table_stays_with_its_form_when_a_reload_fails(build_app):
@@ -154,20 +158,23 @@ def test_only_a_plain_list_starts_with_a_part(build_app, run_ts, binding, option
     ("currentPage = 19;", None),
     ("currentPage = 20;", "more"),
     ("currentPage = 20; part = undefined;", None),
+    ("pageSize = 500;", "more"),  # the first page is longer than the first part
+    ("currentPage = 41; pageSize = 5; part.total = 205;", "more"),
+    ("currentPage = 39; pageSize = 5; part.total = 200;", None),
 ])
 def test_the_table_asks_for_the_records_it_needs(build_app, run_ts, state, asks):
     table = build_app(CLASSES, {"Tasks": [_table()]}).file("components", "table", "TableComponent.tsx")
     begin = table.index("  const needsAll = ")
     decision = table[begin:table.index("\n  }, [needsAll", begin)]
     assert run_ts("""
-let searchText = "", chosenOrder: any = null, columnFilters: any = {}, csvAsked = false, saved: any = null, currentPage = 1;
+let searchText = "", chosenOrder: any = null, columnFilters: any = {}, csvAsked = false, saved: any = null, currentPage = 1, pageSize = 10;
 let asked: string | null = null;
 let part: any = { total: 1500, more: () => { asked = "more"; }, all: () => { asked = "all"; } };
-const pageSize = 10, totalPages = 150, rowIdentity = ["id"];
+const rowIdentity = ["id"];
 const normalizedRows = Array.from({ length: 200 }, (_, index) => ({ id: index + 1 }));
 const getRowKey = (row: any, _keys: any) => String(row.id);
 const useEffect = (run: () => void) => run();
-""" + state + "\n" + decision + "\n});\nconsole.log(JSON.stringify(asked));") == asks
+""" + state + "\nconst rowTotal = part?.total ?? normalizedRows.length;\n" + decision + "\n});\nconsole.log(JSON.stringify(asked));") == asks
 
 
 def test_a_record_page_loads_only_the_records_it_shows(build_app, run_ts):
@@ -266,3 +273,97 @@ def test_every_way_out_of_the_dialog_asks_before_it_drops_what_was_typed(build_a
     cancel = table[:table.index(">Cancel</button>")].rsplit("<button", 1)[1]
     assert "onClick={closeAfterAsking}" in cancel
     assert "console.log" not in table
+
+
+# The block and its table in one place, as React runs them: both render, then the effects of the table, then those of the
+# block, until nothing changes and no request is open
+_PAGE = """
+const all = Array.from({ length: 1500 }, (_, index) => ({ id: index + 1, title: `Task ${index + 1}` }));
+let down = false, open = 0;
+const API_BASE_URL = "", apiUrl = (path: string) => path, axios: any = null;
+const apiRequest = async (_method: string, path: string, { query = {} as any } = {}): Promise<any> => {
+  open++;
+  await new Promise((done) => setTimeout(done, 2));
+  open--;
+  if (down) throw new Error("no answer");
+  return path.endsWith("/count/") ? { count: all.length } : all.slice(0, query.limit ?? all.length);
+};
+const useParams = () => ({}), useRecord = (): any => ({ status: "none", record: null });
+const useDataVersion = () => 0, currentDataVersion = () => 0;
+const useTableContext = () => context, context = { selectedRows: {}, setSelectedRow: () => {}, registerTableActions: () => {} };
+const useInRouterContext = () => false, useNavigate = () => undefined, useDialog = () => ({ current: null });
+const files: Blob[] = [];
+URL.createObjectURL = (file: any) => { files.push(file); return ""; }; URL.revokeObjectURL = () => {};
+const document: any = { createElement: () => ({ click: () => {} }), getElementById: () => null };
+console.error = () => {};
+let cells: any[] = [], cell = 0, changed = false, effects: (() => void)[] = [];
+const kept = (deps: any[] | undefined, before: any) => before && deps && deps.every((dep, at) => Object.is(dep, before.deps[at]));
+const useState = (start?: any): any => {
+  const own = cells, at = cell++;
+  if (!(at in own)) own[at] = typeof start === "function" ? start() : start;
+  return [own[at], (next: any) => {
+    const value = typeof next === "function" ? next(own[at]) : next;
+    if (!Object.is(value, own[at])) { own[at] = value; changed = true; }
+  }];
+};
+const useRef = (start?: any) => useState({ current: start })[0];
+const useMemo = (make: () => any, deps: any[]) => {
+  const at = cell++;
+  if (!kept(deps, cells[at])) cells[at] = { deps, value: make() };
+  return cells[at].value;
+};
+const useEffect = (run: () => any, deps?: any[]) => {
+  const own = cells, at = cell++, before = own[at];
+  if (!kept(deps, before)) effects.push(() => { before?.stop?.(); own[at] = { deps, stop: run() }; });
+};
+const useLayoutEffect = useEffect;
+"""
+
+
+@pytest.mark.parametrize("rows_per_page", [10, 500])
+def test_the_table_keeps_its_place_and_its_file_while_the_list_arrives(build_app, run_ts, ts_modules, rows_per_page):
+    """The rest of a list reached the table one render after the news that it was complete: the CSV file had only the
+    first 200 of 1,500 records, and the table turned back to its first page."""
+    app = build_app(CLASSES, {"Tasks": [_table()]})
+    modules = ts_modules(app, "components/runtime/bindingData.ts", "components/runtime/humanize.ts",
+                         "components/table/tableData.ts", "components/runtime/loadRows.ts", "components/runtime/useRecords.ts")
+    table = re.sub(r"^import\b[^;]*;$", "", app.file("components", "table", "TableComponent.tsx"), flags=re.M)
+    pages = table.index("  const visibleRows = useMemo(")
+    csv = table.index("  // The rows the filters keep, on every page")
+    csv_end = "  }, [csvAsked, part]);\n"
+    # All of the component but its markup, which Node.js cannot read
+    logic = (table[:table.index("resolvedOptions.showPagination]);\n", pages)] + "resolvedOptions.showPagination]);\n"
+             + table[csv:table.index(csv_end, csv)] + csv_end)
+    result = run_ts(_PAGE + modules.replace("export ", "") + logic.replace("export ", "") + """
+  return { visibleRows, currentPage, needsAll, setCurrentPage, setSearchText, setCsvAsked };
+};
+const dataBinding = { entity: "Task", endpoint: "/task/" };
+const options = { rowsPerPage: ROWS, columns: [{ field: "title", label: "Title", type: "str" }] };
+const block: any[] = [], own: any[] = [];
+const render = async () => {
+  let shown: any;
+  for (;;) {
+    changed = false; effects = [];
+    cells = block; cell = 0;
+    const { rows, part } = useRecords(dataBinding, false, true);
+    const ofBlock = effects; effects = [];
+    if (rows) {
+      cells = own; cell = 0;
+      shown = (TableComponent as any)({ id: "tasks", data: rows, part, liveData: true, options, dataBinding });
+    }
+    [...effects, ...ofBlock].forEach((run) => run());
+    if (changed) continue;
+    if (!open) return shown;
+    await new Promise((done) => setTimeout(done, 1));
+  }
+};
+const seen = ({ currentPage, visibleRows }: any) => [currentPage, visibleRows[0]?.id ?? null, visibleRows.length];
+(async () => {
+  const steps = [seen(await render())];
+  for (const page of [2, 3]) { (await render()).setCurrentPage(page); steps.push(seen(await render())); }
+  (await render()).setCsvAsked(true);
+  steps.push(seen(await render()));
+  console.log(JSON.stringify([steps, await Promise.all(files.map(async (file) => (await file.text()).trim().split("\\n").length))]));
+})();""".replace("ROWS", str(rows_per_page)))
+    places = [[page, (page - 1) * rows_per_page + 1, rows_per_page] for page in (1, 2, 3)]
+    assert result == [[*places, places[-1]], [1501]]  # one file: a line for each record, after that of the columns

@@ -40,7 +40,7 @@ const loadOnce = (path: string, query?: Record<string, string>): Promise<unknown
 };
 
 /** How many records a class has; undefined when the backend does not tell. */
-const loadCount = (endpoint: string): Promise<number | undefined> =>
+export const loadCount = (endpoint: string): Promise<number | undefined> =>
   loadOnce(`${endpoint}count/`).then((answer: any) => answer?.count, () => undefined);
 
 /** The records a chart or metric card is about. */

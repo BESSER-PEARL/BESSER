@@ -13,7 +13,7 @@ import { type FieldFormat, FieldValue } from "../runtime/FieldValue";
 import { formatValue, humanize } from "../runtime/humanize";
 import { nameRecords, recordDetails, recordName, type ShownValue } from "../runtime/recordName";
 import { recordPath, recordQuery, savedRecord } from "../runtime/recordPath";
-import { LOADING_TEXT } from "../runtime/DataMessage";
+import { FAILED_TEXT, LOADING_TEXT } from "../runtime/DataMessage";
 import { SearchSelect } from "../runtime/SearchSelect";
 import { LongText } from "../runtime/LongText";
 import { SideScroll } from "../runtime/SideScroll";
@@ -209,8 +209,10 @@ export const TableComponent: React.FC<Props> = ({
   relation,
   extraColumns,
 }) => {
-  // Local state for table data
-  const [tableData, setTableData] = useState<any[]>(data ?? []);
+  // The rows the table loaded itself. Those the caller keeps up to date are read as they are given: a copy would come one
+  // render after `part`, which would then be gone while the table still has only the first rows.
+  const [ownData, setTableData] = useState<any[]>(data ?? []);
+  const tableData = liveData && data ? data : ownData;
   const { selectedRows, setSelectedRow, registerTableActions } = useTableContext();
   const selectedRow = selectedRows[id];
   const rowKeyFields: string[] | undefined = dataBinding?.row_key_fields ?? dataBinding?.rowKeyFields;
@@ -826,7 +828,7 @@ export const TableComponent: React.FC<Props> = ({
     || Object.values(columnFilters).some(Boolean)
     || (Boolean(saved?.loaded) && saved?.rowKey !== undefined
       && !normalizedRows.some((row) => getRowKey(row, rowIdentity) === saved.rowKey)));
-  const nextIsMissing = Boolean(part) && currentPage < totalPages && (currentPage + 1) * pageSize > normalizedRows.length;
+  const nextIsMissing = Boolean(part) && Math.min((currentPage + 1) * pageSize, rowTotal) > normalizedRows.length;
   useEffect(() => {
     if (needsAll) part?.all();
     else if (nextIsMissing) part?.more();
@@ -1992,7 +1994,7 @@ export const TableComponent: React.FC<Props> = ({
               {filteredRows.length === 0 && (
                 <tr>
                   <td colSpan={columnCount} style={{ padding: "24px", textAlign: "center", color: "var(--ds-muted, var(--bsr-muted, #64748b))" }}>
-                    {part ? `${LOADING_TEXT} ` : `No ${entityLabel.toLowerCase() || "row"} matches the ${searchText ? "search" : "filters"}. `}
+                    {part ? `${part.failed ? FAILED_TEXT : LOADING_TEXT} ` : `No ${entityLabel.toLowerCase() || "row"} matches the ${searchText ? "search" : "filters"}. `}
                     <button
                       type="button"
                       onClick={clearFilters}
@@ -2135,7 +2137,7 @@ export const TableComponent: React.FC<Props> = ({
           }}
         >
           <span role="status">
-            {needsAll ? `Loading all ${rowTotal} rows…` : `Showing ${visibleRows.length} of ${rowTotal} rows`}
+            {needsAll ? `${part?.failed ? "Could not load" : "Loading"} all ${rowTotal} rows${part?.failed ? "" : "…"}` : `Showing ${visibleRows.length} of ${rowTotal} rows`}
             {!part && filteredRows.length < normalizedRows.length && (
               <span style={{ color: "var(--bsr-accent, var(--ds-primary, #2563eb))", marginLeft: "4px" }}>
                 (filtered from {normalizedRows.length})

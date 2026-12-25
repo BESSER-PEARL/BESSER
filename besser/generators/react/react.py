@@ -58,7 +58,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
                  built_with_besser: bool = True,
                  read_aloud_audio: bool = False, openai_api_key: str = None,
                  read_aloud_budget: ReadAloudBudget = None, list_search: bool = False,
-                 accounts: bool = False):
+                 accounts: bool = False, chats: Dict[str, str | None] = None):
         """
         ``read_aloud_audio``: synthesize the audio of read-aloud texts while generating (the one
         step that calls an external service); off by default. When on and no TTS key is
@@ -68,6 +68,8 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         ``list_search``: whether the backend is generated with it (the types of the API client).
         ``accounts``: people sign in before they see the app (``src/accounts``), for a backend generated with
         ``accounts``, which answers only them.
+        ``chats``: by the ``agent_name`` of a chat (``""`` without one), why it has no agent to talk to, which the
+        chat then shows instead of connecting. A chat with ``None``, or not in here, connects.
         """
         super().__init__(model, output_dir)
         self.read_aloud_audio = read_aloud_audio
@@ -80,6 +82,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         # A small "Built with BESSER" link at the foot of the app
         self.built_with_besser = built_with_besser
         self.accounts = accounts
+        self.chats = dict(chats or {})
         templates_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
         self.env = traced_environment(
             templates_path,
@@ -105,6 +108,9 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         context = self._build_generation_context()
         context.update(self._api_context)
         used_component_types = self._get_used_component_types()
+        context["chats_without_agent"] = {name: why for name, why in self.chats.items() if why}
+        context["a_chat_connects"] = ("AgentComponent" in used_component_types
+                                      and (not self.chats or None in self.chats.values()))
 
         # Files that depend on the styles of the elements the pages render: written after the pages.
         style_files = ("index.css.j2", "design.css.j2", "index.tsx.j2")

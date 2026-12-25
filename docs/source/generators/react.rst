@@ -331,6 +331,11 @@ The same holds for an input the user did not touch: the form compares what each 
 with what it submitted at the start, and sends the stored value for an equal one. A control cannot
 always show what is stored (a file, a slider without a value, a choice that is no longer in the list).
 
+A mandatory link that can wait (see :ref:`links that can wait <links-that-can-wait>`) is marked "can be added later"
+in a form that adds a record and in one that changes a record without it; once the record has the link, the form asks
+for one. A form in which the design has no input for a missing link says so in a line above its button ("Still to add:
+booking."). After a save the message names the links the record still misses, also after a ``success_message``.
+
 A new record often needs related records (an order line must reference its order, a book
 needs an author). For each such association end that no input of the form supplies, a new
 record's form gets a ``LookupSelect``: the dropdown of the related class's records that sends

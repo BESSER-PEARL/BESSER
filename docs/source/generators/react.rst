@@ -152,7 +152,13 @@ Dynamic data tables with:
   filter joins conditions with ``and``, and a condition may stand in parentheses;
   there is no ``or``. A condition on a to-many relation (``tags.title = 'urgent'``) holds when any
   related record matches, and ``!=`` when none does. Times are compared with or
-  without their seconds
+  without their seconds. A date can be compared with ``today``, and with a day so many
+  days before or after it: ``due_on < 'today'`` (overdue), ``starts_on >= 'today' and
+  starts_on <= 'today+7'`` (the next seven days), ``paid_on >= 'today-30'``. The day is the
+  one of the calendar where the app is used, taken each time the rows are filtered; a text
+  attribute that holds the word ``today`` is still compared as text. A date with a time is
+  compared with a day, relative or fixed, as with the whole day: it *is* that day from
+  midnight to midnight local time, and is *after* it from the next midnight on
 - Opt-in options a page can pass in ``options``: ``rowLink`` (a route a row
   click opens, each ``{field}`` replaced by the row's value), ``initialFilters``
   (column filter values to start with), ``emptyText`` (the empty state's text)

@@ -244,6 +244,12 @@ records by its ``label_field`` and aggregates each group. In the editor JSON it
 is the ``aggregation`` attribute of the metric card, of a chart series, or of
 the chart (for all its series).
 
+``DataBinding.filter_expression`` keeps only the records that meet its conditions, joined with
+``and``: ``status = 'open' and total > 100``. The value of a condition on a date or date-time
+attribute may be ``today``, ``today-7`` or ``today+30`` instead of a fixed date: the day so many
+days from the day the app is used (``due_on < 'today'``). It holds for every component that has
+a filter: tables, card lists, metric cards and chart series.
+
 A series whose ``label_field`` is a date may set ``group_by`` on its binding to
 ``"day"``, ``"week"``, ``"month"`` or ``"year"`` (``group-by`` in the editor JSON).
 The colours of the labels of a pie or radial bar chart are the comma-separated

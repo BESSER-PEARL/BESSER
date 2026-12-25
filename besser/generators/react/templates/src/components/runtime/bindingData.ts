@@ -251,6 +251,36 @@ const TIME_PATTERN = /^\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/;
 const parseDateOrTime = (text: string): number | null =>
   parseIsoDate(TIME_PATTERN.test(text) ? `1970-01-01T${text}` : text);
 
+// "today", "today-7", "today+30": the day so many days from today, which a condition on a date can name.
+const RELATIVE_DAY = /^today(?:\s*([+-])\s*(\d+))?$/i;
+
+/** The calendar day a relative day stands for, as the API writes a date ("2026-12-25"); any other value as it is. */
+export const resolveDay = (value: any, now: Date = new Date()): any => {
+  const named = typeof value === "string" ? RELATIVE_DAY.exec(value.trim()) : null;
+  if (!named) return value;
+  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + Number(`${named[1] ?? "+"}${named[2] ?? 0}`));
+  const two = (part: number) => String(part).padStart(2, "0");
+  return `${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}`;
+};
+
+// A day alone ("2026-12-25"). A date with a time is compared with it as with the whole day, of the calendar where
+// the app is used: it "is" that day from midnight to midnight, and is "after" it from the next midnight on.
+const BARE_DAY = /^\d{4}-\d{2}-\d{2}$/;
+const isBareDay = (value: any): value is string => typeof value === "string" && BARE_DAY.test(value.trim());
+const hasTime = (value: any): value is string =>
+  typeof value === "string" && value.includes("T") && parseIsoDate(value.trim()) !== null;
+
+/** The first moment, in local time, of the day `days` after a bare day. */
+const dayStart = (day: string, days = 0): number => {
+  const [year, month, date] = day.trim().split("-").map(Number);
+  return new Date(year, month - 1, date + days).getTime();
+};
+
+const isWithinDay = (moment: string, day: string): boolean => {
+  const at = parseIsoDate(moment.trim())!;
+  return at >= dayStart(day) && at < dayStart(day, 1);
+};
+
 const toNumberOrDate = (value: any): number | null => {
   if (value === null || value === undefined) return null;
   if (typeof value === "number" && !Number.isNaN(value)) return value;
@@ -278,6 +308,8 @@ const normalizeForEquality = (value: any): any => {
 };
 
 const valuesEqual = (left: any, right: any): boolean => {
+  if (isBareDay(right) && hasTime(left)) return isWithinDay(left, right);
+  if (isBareDay(left) && hasTime(right)) return isWithinDay(right, left);
   const normalizedLeft = normalizeForEquality(left);
   const normalizedRight = normalizeForEquality(right);
   return normalizedLeft === normalizedRight;
@@ -298,7 +330,10 @@ const conditionValues = (item: any, path: string): any[] =>
 // Any of the values may match; "is not" and "not in" ask that none does.
 const evaluateCondition = (item: any, condition: FilterCondition): boolean => {
   const actual = conditionValues(item, condition.field);
-  const expected = condition.value;
+  // Only a date is compared with a day: a note that says "today" is still found by that word
+  const dated = actual.some((value) => typeof value === "string" && parseIsoDate(value.trim()) !== null);
+  const expected = !dated ? condition.value
+    : Array.isArray(condition.value) ? condition.value.map((value) => resolveDay(value)) : resolveDay(condition.value);
 
   switch (condition.op) {
     case "eq":
@@ -322,6 +357,12 @@ const evaluateCondition = (item: any, condition: FilterCondition): boolean => {
     case "lt":
     case "lte": {
       return actual.some((value) => {
+        if (hasTime(value) && isBareDay(expected)) {
+          const at = parseIsoDate(value.trim())!;
+          if (condition.op === "gt") return at >= dayStart(expected, 1);
+          if (condition.op === "gte") return at >= dayStart(expected);
+          return condition.op === "lt" ? at < dayStart(expected) : at < dayStart(expected, 1);
+        }
         const left = toNumberOrDate(value);
         const right = toNumberOrDate(expected);
         if (left === null || right === null) return false;

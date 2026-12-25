@@ -950,11 +950,12 @@ keys, always in this order:
   app, as ``{"check", "reason", "configured_off"}`` with a fixed reason:
   ``requirements`` (not checked against the request), ``runtime`` (never
   started), ``records`` (no record could be created through the API) or
-  ``build`` (the frontend was never built). ``configured_off`` is true when the
+  ``build`` (the frontend was never built; a ``package.json`` with no web page, such as an
+  Express server's, is no frontend). ``configured_off`` is true when the
   server has that check switched off; such an entry is a property of the server
   and changes neither the outcome nor the ``stop_message``. Compiled sources that
   nothing on the server compiled (a language it has no compiler for, such as Dart,
-  or Java whose dependencies ``javac`` cannot see) are one such ``build`` entry, for
+  or a project whose dependencies its compiler cannot see) are one such ``build`` entry, for
   example ``nothing on this server compiled its Dart code``; their finding also counts
   in the done event's ``notConfirmedCount``, and ``build`` is in its ``checksOff``. ``runtime`` with the
   reason ``no check can start this kind of backend`` (a server no check starts, see

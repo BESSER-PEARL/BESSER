@@ -205,7 +205,7 @@ def test_collect_cargo_issues_reports_not_run_when_binary_missing(tmp_path) -> N
     orch = _build_orchestrator(tmp_path)
     with patch("besser.spec_driven_agent.pipeline.orchestrator.shutil.which", return_value=None):
         findings = orch._collect_cargo_issues()
-    assert len(findings) == 1 and "cargo check did not run" in findings[0]
+    assert len(findings) == 1 and "the Rust compiler did not run" in findings[0]
     assert _classify_issue(findings[0]).severity == "warning"
 
 
@@ -217,7 +217,7 @@ def test_collect_kotlinc_issues_reports_not_run_when_binary_missing(tmp_path) ->
     orch = _build_orchestrator(tmp_path)
     with patch("besser.spec_driven_agent.pipeline.orchestrator.shutil.which", return_value=None):
         findings = orch._collect_kotlinc_issues()
-    assert len(findings) == 1 and "kotlinc did not run" in findings[0]
+    assert len(findings) == 1 and "the Kotlin compiler did not run" in findings[0]
     assert _classify_issue(findings[0]).severity == "warning"
 
 

@@ -193,7 +193,7 @@ from besser.spec_driven_agent.validation.docker_context import (
     dockerfile_copy_issues,
     missing_copy_manifests,
 )
-from besser.spec_driven_agent.validation.frontend_build import install_markers
+from besser.spec_driven_agent.validation.frontend_build import install_markers, is_web_app_manifest
 from besser.spec_driven_agent.validation.model_conformance import model_drift, model_elements_not_in_code
 from besser.spec_driven_agent.validation.python_imports import (
     _declared_dependency_roots as _declared_dependency_roots,
@@ -4756,6 +4756,32 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 return True
         return False
 
+    def _has_pages(self) -> bool:
+        """Frontend files, or pages in a language the checks do not read (ERB, Razor, ...)."""
+        from besser.spec_driven_agent.validation.acceptance import holds_unread_pages
+
+        return self._has_frontend_files() or holds_unread_pages(self.output_dir)
+
+    def _missing_pages_would_show(self) -> bool:
+        """Whether no pages found means none exist: the stack names a script frontend, or the backend
+        is one the checks read. Another stack may draw its pages in code or in an unknown format."""
+        stack = self._unsupported_stack or ""
+        if routed_frontend_framework(stack) or "react" in stack.lower() or self._scaffold_family():
+            return True
+        try:
+            return bool(build_endpoint_manifest(self.output_dir) or self._django_projects()
+                        or not self._workspace_file_list())
+        except Exception:
+            return True
+
+    def _frontend_written(self) -> bool:
+        """The verifier of a frontend item; raises when it cannot tell, which is no failed check."""
+        if self._has_pages():
+            return True
+        if self._missing_pages_would_show():
+            return False
+        raise RuntimeError("no check here reads this stack's pages")
+
     _FRONTEND_CHECKLIST_TASK = (
         "Create the React frontend (none exists yet) — write these files "
         "with write_file: frontend/package.json (react, react-dom, "
@@ -4798,15 +4824,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "the backend routes), and per entity a list page with a table plus working "
             f"Create/Edit/Delete wired to the API. {self._FRONTEND_TASK_FILES_CLAUSE}")
 
-    def _routed_entity_pages(self, cell: str = "page") -> dict[str, bool]:
-        """{class: its acceptance-matrix ``cell`` (``page``, or ``screen``) holds} for each model class
+    def _routed_entity_pages(self, cell: str = "page") -> dict[str, bool | str | None]:
+        """{class: its acceptance-matrix ``cell`` (``page``, or ``screen``)} for each model class
         with a backend route, association classes left out: they are edited inline."""
         from besser.BUML.metamodel.structural import AssociationClass
         from besser.spec_driven_agent.validation.acceptance import build_acceptance_matrix
 
         linked = {cls.name for cls in self.domain_model.get_classes() if isinstance(cls, AssociationClass)}
         matrix = build_acceptance_matrix(self.output_dir, self.domain_model, screens=cell == "screen") or {}
-        return {cls: cells.get(cell) is True for cls, cells in sorted(matrix.items())
+        return {cls: cells.get(cell) for cls, cells in sorted(matrix.items())
                 if cells.get("route") and cls not in linked}
 
     def _frontend_checklist_task(self) -> dict:
@@ -4820,7 +4846,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # Only a routed stack naming a script framework other than React rules out server templates as its pages.
             return {"text": self._frontend_task_text(), "verify": self._has_script_frontend_files
                     if routed_frontend_framework(self._unsupported_stack) not in ("", "React")
-                    else self._has_frontend_files}
+                    else self._frontend_written}
         text = self._frontend_task_text().replace(self._FRONTEND_TASK_FILES_CLAUSE, (
             f"Build a screen for each class with backend routes ({', '.join(routed)}) unless the request "
             "scopes the UI to fewer screens, in which case the request wins."))
@@ -4847,15 +4873,20 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         """Frontend files exist, at least one routed class has a screen (a component named
         for it, or a generic one its metadata drives: a file that only links to or names
         the class is none), and the app renders a route that can serve home (files alone,
-        if no class is routed).
+        if no class is routed or the matrix does not read the app's pages).
 
         The route check: an ``entities.js`` naming every class marks each one as a
         page in the matrix, before any screen exists (r10-p81, r11-p81).
         """
-        if not self._has_frontend_files():
+        from besser.spec_driven_agent.validation.acceptance import NOT_READ
+
+        # A routed stack naming a script framework rules out server templates as its pages.
+        if not (self._has_script_frontend_files() if routed_frontend_framework(self._unsupported_stack)
+                else self._has_pages()):
             return False
         screens = self._routed_entity_pages("screen")
-        return not screens or (any(screens.values()) and self._frontend_route_serves_home())
+        return (not screens or NOT_READ in screens.values()
+                or (True in screens.values() and self._frontend_route_serves_home()))
 
     def _frontend_route_serves_home(self) -> bool:
         """``frontend_contract``'s home-route signal: a route that is an index, "/" or computed."""
@@ -4910,7 +4941,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         gate, which is enforcement, not prose.
         """
         tasks: list = []
-        if self._asks_for_frontend() and not self._has_frontend_files():
+        if self._asks_for_frontend() and not self._has_pages():
             # Cheat-proof: done is refused until the frontend exists.
             tasks.append(self._frontend_checklist_task())
         if not self._modify_mode and agent_data_requirement(self._app_agent(), self.domain_model):
@@ -5171,11 +5202,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         Otherwise 'build a hotel reservation web app' can ship an API-only
         tree — presence of a backend reads as success.
         Fires only when the request asks for a UI (``_asks_for_frontend``)
-        AND the workspace holds not a single frontend artifact
-        (js/ts/tsx/jsx/html or a package.json).
+        AND the workspace holds no page at all (``_has_pages``). On a stack whose
+        pages may be in a form nothing here reads, that is a check that did not run.
         """
-        if not self._asks_for_frontend() or self._has_frontend_files():
+        if not self._asks_for_frontend() or self._has_pages():
             return []
+        if not self._missing_pages_would_show():
+            return [_check_did_not_run("the missing-frontend check", "no check here reads this stack's pages")]
         return [
             "frontend contract: the instructions request a web app / "
             "frontend, but the output contains no frontend files at all "
@@ -7400,7 +7433,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             elif not booted and self._django_started():
                 gaps.append(("records", RECORDS_NOT_CHECKABLE, True))
         if (self._checks_that_ran()["frontend_build"] == "not_run"
-                and any(rel.rpartition("/")[2] == "package.json" for rel in self._workspace_file_list())):
+                and any(rel.rpartition("/")[2] == "package.json"
+                        and is_web_app_manifest(os.path.join(self.output_dir, rel))
+                        for rel in self._workspace_file_list())):
             if not (self.enable_toolchain_validation and self.allow_shell_tools):
                 gaps.append(("build", "the build check is off on this server", True))
             else:
@@ -7885,7 +7920,7 @@ def _bounded_history_entry(entry: dict) -> dict:
 # Frontend source larger than this is a bundle, not a screen (frontend_contract's cap).
 _FRONTEND_SOURCE_MAX_BYTES = 1_000_000
 # Sources of a single-page app; a server's page templates are not among them.
-_SCRIPT_FRONTEND_EXTS = (".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte")
+_SCRIPT_FRONTEND_EXTS = (".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".razor")
 
 # validate_app's marker for a static frontend warning: reported, never refused.
 _ADVISORY_PREFIX = "advisory, not a blocker: "

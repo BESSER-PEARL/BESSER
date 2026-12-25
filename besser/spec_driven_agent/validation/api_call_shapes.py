@@ -34,6 +34,7 @@ from besser.spec_driven_agent.validation.endpoint_coherence import (
     _ROUTE_VALUE_RE,
     _calls_in_file,
     _parse_manifest,
+    client_names_in,
     typed_client_functions,
 )
 from besser.spec_driven_agent.validation.frontend_schema import (
@@ -655,11 +656,13 @@ def collect_api_call_diagnostics(workspace, changed_path=None, content=None) -> 
                                     r"|defaults\s*\.\s*transformResponse", text) for _, text in frontend)
     axios_bodies = not any(re.search(r"interceptors\s*\.\s*request\s*\.\s*use|defaults\s*\.\s*transformRequest",
                                      text) for _, text in frontend)
-    instances, helpers = _instances(dict(frontend)), _helpers(dict(frontend))
+    files = dict(frontend)
+    instances, helpers = _instances(files), _helpers(files)
     findings, seen = [], set()
     for path, text in frontend:
         calls = _calls_in_file(path, text, ("axios", *sorted(instances.get(path, ()))),
-                               tuple(sorted(helpers.get(path, ()))), typed)
+                               tuple(sorted(helpers.get(path, ()))),
+                               client_names_in(path, files, typed))
         if not calls:
             continue
         blanked = _blank(text)

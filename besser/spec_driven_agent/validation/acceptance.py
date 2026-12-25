@@ -62,7 +62,8 @@ _PAGE_MARKUP_RE = re.compile(
 # Files that are no unread page: those read here or by another check, sources that hold markup
 # only in their strings, documents and data.
 _NOT_UNREAD_PAGES = _FRONTEND_EXTS + _TEMPLATE_EXTS + tuple(_UNCOMPILED_LANGUAGES) + (
-    ".py", ".rb", ".md", ".rst", ".txt", ".xml", ".svg", ".json", ".ipynb", ".snap")
+    ".py", ".rb", ".md", ".rst", ".txt", ".xml", ".svg", ".json", ".ipynb", ".snap",
+    ".yaml", ".yml", ".mjml", ".patch", ".diff")
 _POST_FORM_RE = re.compile(r"<form\b[^>]*\bmethod\s*=\s*[\"']?post\b[^>]*", re.IGNORECASE)
 # Cell values: what the check could not read, and a create it saw but could not attribute.
 NOT_READ = "not read"

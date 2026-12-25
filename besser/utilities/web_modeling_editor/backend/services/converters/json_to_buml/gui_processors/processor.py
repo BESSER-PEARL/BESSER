@@ -999,6 +999,11 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
                     bound.data_binding.context_end = end
                 else:
                     # The end or the class was renamed or deleted: every record would look as if it belonged to the open one
+                    if bound is not element:
+                        logger.warning("The series %r of the chart %r shows nothing: the chart is kept to the %r of "
+                                       "the open record, which do not lead to %s.",
+                                       bound.label or bound.name, element.name, end_name,
+                                       bound.data_binding.domain_concept.name)
                     bound.data_binding = None
             if isinstance(element, ViewContainer):
                 resolve_record_references(element.view_elements, record_class, lost_class)

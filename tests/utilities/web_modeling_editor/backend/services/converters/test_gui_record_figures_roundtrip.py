@@ -1,6 +1,7 @@
 """A chart's "Which records" (``context-end``) is the ``context_end`` of each of its series: it survives
 editor JSON -> GUIModel -> Python code -> editor JSON, and a chart without it gains nothing."""
 import json
+import logging
 
 from besser.BUML.metamodel.gui import GUIModel
 from besser.utilities.buml_code_builder.project_builder import project_to_code
@@ -123,6 +124,38 @@ def test_it_survives_python_code(tmp_path):
 
     ends = _ends(_read(gui, class_diagram))
     assert (ends["of-project"], ends["all"]) == (["tasks", "tasks"], [None])
+
+
+def test_a_chart_whose_relation_is_gone_is_not_shown_all_records_after_an_export(caplog):
+    """The chart of a project page was kept to "chores", which the class diagram does not have: it showed nothing.
+    The export dropped the choice, and the import after it bound the chart to every task."""
+    gone = json.loads(json.dumps(PROJECT))
+    gone["pages"][0]["frames"][0]["component"]["components"][0]["attributes"]["context-end"] = "chores"
+    gui_model = _read(gone)
+    assert _ends(gui_model)["of-project"] == ["-", "-"]
+
+    exported = json.loads(json.dumps(_serialize_gui_model(gui_model)))
+
+    assert _stored(exported)["of-project"]["context-end"] == "chores"
+    assert _ends(_read({"styles": [], "pages": exported["pages"]}))["of-project"] == ["-", "-"]
+
+
+def test_a_series_that_the_relation_does_not_reach_is_named(caplog):
+    with caplog.at_level(logging.WARNING):
+        _read(PROJECT)
+
+    assert any("The series 'Series 1' of the chart" in message and "Person" in message
+               for message in caplog.messages), caplog.messages
+
+
+def test_series_kept_to_different_records_are_named_on_export(caplog):
+    gui_model = _read(PROJECT)
+    _charts(gui_model)["of-project"].series[1].data_binding.context_end = None
+    with caplog.at_level(logging.WARNING):
+        stored = _stored(_serialize_gui_model(gui_model))
+
+    assert stored["of-project"]["context-end"] == "tasks"
+    assert any("are kept to different records (tasks, or all)" in message for message in caplog.messages), caplog.messages
 
 
 def test_a_model_changed_in_python_wins_over_the_stored_setting():

@@ -404,13 +404,14 @@ def _placement_advice(task: str, target: str) -> str:
             "This rule reads related rows, so it CANNOT run in a Pydantic "
             "validator - that sees only the request payload, where a "
             "relationship is an id or a link object, not the related row. "
-            "Enforce it in the router handler that performs the operation, "
-            "after loading the related rows through the database session, and "
-            "reject the request there."
+            "Enforce it in the place the inventory names for rules on records, "
+            "else in the router handler that performs the operation, after loading "
+            "the related rows through the database session, and reject the request there."
         )
     return (f"Implement this in the generated code: {target} for a field or "
-            "shape constraint, or the router handler that performs the "
-            "operation when the rule needs data beyond the request payload.")
+            "shape constraint; when the rule needs data beyond the request payload, "
+            "the place the inventory names for rules on records, else the router "
+            "handler that performs the operation.")
 
 
 def _note_action_placement(tasks: list[str], endpoints: list[ActionEndpoint]) -> list[str]:

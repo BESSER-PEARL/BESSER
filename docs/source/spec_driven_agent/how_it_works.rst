@@ -231,7 +231,9 @@ The three phases
    TypeScript file's exported functions, constants, classes, interfaces, types
    and enumerations (up to ten, interfaces and types last), and the fields of
    its ``...Props`` and ``...Options`` interfaces, so a generated component is
-   configured rather than read whole.
+   configured rather than read whole. For a backend that loads ``extensions.py``
+   it starts with where a rule on records belongs: in a listener there, which
+   every route runs, not in the routers (see :doc:`../generators/backend`).
    The relationship
    mutation coverage block is left out only when the requirements ledger is
    known to be empty and the model has no constraint. The shell is

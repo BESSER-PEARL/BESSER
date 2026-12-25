@@ -65,7 +65,9 @@ def test_a_relationship_spanning_rule_is_seeded_with_its_placement(tmp_path):
     text = seeds[0]
     assert "guestsWithinCapacity" in text
     assert "self.rooms->collect(capacity)->sum()" in text
-    assert "routers/booking.py" in text
+    # The one place every route runs, not the routes of the rule's own class.
+    assert "extensions.py, in listeners on Booking and on each class whose change can break it" in text
+    assert "routers/" not in text
     assert "HTTP 400" in text
 
 
@@ -145,7 +147,7 @@ def test_the_minimum_half_of_an_and_rule_is_reported_and_the_rest_enforced(tmp_p
     enforce, report = seeds
     assert enforce.startswith("Enforce the modeled rule 'books_at_least_1'")
     assert "OCL: self.books->forAll(b | b.title <> '') (the rest of the rule" in enforce
-    assert "create and update endpoints of routers/library.py" in enforce and "HTTP 400" in enforce
+    assert "extensions.py, in listeners on Library" in enforce and "HTTP 400" in enforce
     assert report.startswith("Report the modeled rule 'books_at_least_1'")
 
 

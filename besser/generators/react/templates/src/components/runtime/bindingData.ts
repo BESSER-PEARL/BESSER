@@ -18,7 +18,7 @@ export const getNestedValue = (obj: any, path: string): any => {
   return value;
 };
 
-type FilterOperator = "eq" | "neq" | "gt" | "gte" | "lt" | "lte" | "contains" | "in" | "notin";
+type FilterOperator = "eq" | "neq" | "gt" | "gte" | "lt" | "lte" | "contains" | "in" | "notin" | "any";
 
 interface FilterCondition {
   field: string;
@@ -162,7 +162,20 @@ const parseConditionString = (expr: string): FilterCondition | null => {
   return { field, op, value: op === "in" || op === "notin" ? parseList(value) : parseScalar(value) };
 };
 
+const isReadable = ({ op, value }: FilterCondition): boolean => !(op === "in" && Array.isArray(value) && value.length === 0);
+
+// "a = 1 or b = 2" is one condition that any of its groups can meet; "title = War or Peace" is a value with a word in it.
+const parseAlternatives = (raw: string): FilterCondition | null => {
+  const sides = splitOutsideValues(raw, /\|\||\bor\b/gi);
+  if (sides.length < 2) return null;
+  const groups = sides.map(parseExpressionConditions);
+  const areConditions = groups.every((group) => group.length > 0 && group.every(isReadable));
+  return areConditions ? { field: "or", op: "any", value: groups } : null;
+};
+
 const parseExpressionConditions = (raw: string): FilterCondition[] => {
+  const alternatives = parseAlternatives(raw);
+  if (alternatives) return [alternatives];
   const parts = splitOutsideValues(raw, /&&|\band\b|;|,/gi)
     .map((part) => part.trim())
     .filter(Boolean);
@@ -189,6 +202,9 @@ const buildQueryParams = (conditions: FilterCondition[]): Record<string, string>
   });
   return params;
 };
+
+const readsNestedField = ({ field, op, value }: FilterCondition): boolean =>
+  op === "any" ? value.flat().some(readsNestedField) : isNestedField(field);
 
 export const parseFilterExpression = (filter: unknown): ParsedFilter | null => {
   const normalized = normalizeFilterInput(filter);
@@ -219,7 +235,7 @@ export const parseFilterExpression = (filter: unknown): ParsedFilter | null => {
   conditions = conditions.filter((cond) => !!cond.field);
   if (!conditions.length) return null;
 
-  const hasNestedFields = conditions.some((cond) => isNestedField(cond.field));
+  const hasNestedFields = conditions.some(readsNestedField);
   const serverCompatible =
     conditions.every((cond) => cond.op === "eq") &&
     !hasNestedFields &&
@@ -329,6 +345,9 @@ const conditionValues = (item: any, path: string): any[] =>
 
 // Any of the values may match; "is not" and "not in" ask that none does.
 const evaluateCondition = (item: any, condition: FilterCondition): boolean => {
+  if (condition.op === "any") {
+    return condition.value.some((group: FilterCondition[]) => group.every((one) => evaluateCondition(item, one)));
+  }
   const actual = conditionValues(item, condition.field);
   // Only a date is compared with a day: a note that says "today" is still found by that word
   const dated = actual.some((value) => typeof value === "string" && parseIsoDate(value.trim()) !== null);

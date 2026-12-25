@@ -29,6 +29,8 @@ _REDRAWN = (f'<div id="menu">{_MENU}</div><script>addEventListener("resize", () 
             '{ document.getElementById("menu").innerHTML = "<button>Menu</button>"; }, 250));</script>')
 _DRAWER = _FITS + ('<aside style="position:fixed;top:0;right:0;width:200px;transform:translateX(100%)">'
                    "<button>Close</button></aside>")
+_SLIDES = _FITS + ('<div style="overflow:hidden"><div style="display:flex;transform:translateX(0)">' + "".join(
+    f'<div style="flex:none;width:100%"><button>Slide {number}</button></div>' for number in (1, 2)) + "</div></div>")
 
 
 def _app(root, pages: dict[str, str]):
@@ -72,9 +74,19 @@ def test_controls_outside_a_phones_window_are_named_with_their_pages(tmp_path, m
 
 
 @needs_browser
+def test_a_page_area_that_scrolls_or_cuts_off_does_not_hide_the_defect(tmp_path, monkeypatch):
+    pages = {"/": f'<main style="overflow-y:auto"><h1>Books</h1>{_TABLE}</main>',
+             "/cut": f'<div style="overflow-x:hidden">{_TABLE}</div>'}
+
+    [finding] = _findings(_app(tmp_path, pages), monkeypatch)
+
+    assert "'Edit', 'Delete' on every page (2)" in finding
+
+
+@needs_browser
 def test_a_page_a_phone_can_use_is_not_reported(tmp_path, monkeypatch):
     pages = {"/": _FITS, "/boxed": f'<div style="overflow-x:auto">{_TABLE}</div>', "/drawer": _DRAWER,
-             "/redrawn": _REDRAWN, "/text": '<div style="width:600px">A wide picture, and no control</div>'}
+             "/slides": _SLIDES, "/redrawn": _REDRAWN, "/text": '<div style="width:600px">A wide picture, and no control</div>'}
 
     assert _findings(_app(tmp_path, pages), monkeypatch) == []
 

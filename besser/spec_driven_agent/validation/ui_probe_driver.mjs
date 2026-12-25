@@ -68,20 +68,23 @@ const RENDERED_JS = (markers) => `(() => {
   };
 })()`;
 
-// The controls whose larger part lies right of the window's edge. One inside a box that scrolls sideways or
-// cuts off what sticks out of it (a wide table's wrapper) is not meant, nor one in a fixed element that is
-// itself outside, a closed drawer.
+// The controls whose larger part lies right of the window's edge. Not meant: one in a box of its own that scrolls
+// sideways (a wide table's; an area with the page's h1 is the page itself, which scrolls only by accident), and
+// one put outside on purpose, a closed drawer or a carousel's next slide.
 const OFF_SCREEN_JS = `(() => {
   const width = document.documentElement.clientWidth;
   const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
-  const contained = (el) => {
+  const outside = (el) => {
+    let placed = false;
     for (let box = el; box && box !== document.body; box = box.parentElement) {
       const style = getComputedStyle(box);
       const { left, right } = box.getBoundingClientRect();
-      if (style.position === "fixed") return left >= width - 1;
-      if (box !== el && style.overflowX !== "visible" && right <= width + 1) return true;
+      if (box !== el && style.overflowX !== "visible" && right <= width + 1
+        && (/auto|scroll/.test(style.overflowX) ? !box.matches("main") && !box.querySelector("h1") : placed)) return false;
+      if (style.position === "fixed") return left < width - 1;
+      placed ||= style.position === "absolute" || style.transform !== "none";
     }
-    return false;
+    return true;
   };
   const name = (el) => [el.getAttribute("aria-label"), el.labels?.[0]?.innerText, el.innerText, el.title,
     el.placeholder, el.name, el.type === "submit" && el.value, el.tagName.toLowerCase()]
@@ -89,7 +92,7 @@ const OFF_SCREEN_JS = `(() => {
   const off = Array.from(document.querySelectorAll("a[href], button, input, select, textarea, [role=button]"))
     .filter((el) => {
       const box = el.getBoundingClientRect();
-      return box.width > 1 && box.height > 1 && (box.left + box.right) / 2 > width && shown(el) && !contained(el);
+      return box.width > 1 && box.height > 1 && (box.left + box.right) / 2 > width && shown(el) && outside(el);
     });
   return { controls: [...new Set(off.map(name))].slice(0, 20),
     wider: Math.max(0, document.documentElement.scrollWidth - width) };

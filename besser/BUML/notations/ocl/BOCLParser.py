@@ -103,7 +103,7 @@ def serializedATN():
         422,3,38,19,11,208,209,10,9,0,0,209,210,7,8,0,0,210,422,3,38,19,
         10,211,212,10,8,0,0,212,213,7,9,0,0,213,422,3,38,19,9,214,215,10,
         7,0,0,215,216,5,14,0,0,216,422,3,38,19,8,217,218,10,6,0,0,218,219,
-        5,17,0,0,219,422,3,38,19,7,220,221,10,5,0,0,221,222,5,15,0,0,222,
+        5,15,0,0,219,422,3,38,19,7,220,221,10,5,0,0,221,222,5,17,0,0,222,
         422,3,38,19,6,223,224,10,4,0,0,224,225,5,18,0,0,225,422,3,38,19,
         5,226,227,10,42,0,0,227,228,5,61,0,0,228,229,5,28,0,0,229,230,5,
         62,0,0,230,422,5,63,0,0,231,232,10,41,0,0,232,233,5,61,0,0,233,234,
@@ -3066,27 +3066,27 @@ class BOCLParser ( Parser ):
                         pass
 
                     elif la_ == 6:
-                        localctx = BOCLParser.XorExprContext(self, BOCLParser.ExpressionContext(self, _parentctx, _parentState))
+                        localctx = BOCLParser.OrExprContext(self, BOCLParser.ExpressionContext(self, _parentctx, _parentState))
                         self.pushNewRecursionContext(localctx, _startState, self.RULE_expression)
                         self.state = 217
                         if not self.precpred(self._ctx, 6):
                             from antlr4.error.Errors import FailedPredicateException
                             raise FailedPredicateException(self, "self.precpred(self._ctx, 6)")
                         self.state = 218
-                        self.match(BOCLParser.XOR)
+                        self.match(BOCLParser.OR)
                         self.state = 219
                         self.expression(7)
                         pass
 
                     elif la_ == 7:
-                        localctx = BOCLParser.OrExprContext(self, BOCLParser.ExpressionContext(self, _parentctx, _parentState))
+                        localctx = BOCLParser.XorExprContext(self, BOCLParser.ExpressionContext(self, _parentctx, _parentState))
                         self.pushNewRecursionContext(localctx, _startState, self.RULE_expression)
                         self.state = 220
                         if not self.precpred(self._ctx, 5):
                             from antlr4.error.Errors import FailedPredicateException
                             raise FailedPredicateException(self, "self.precpred(self._ctx, 5)")
                         self.state = 221
-                        self.match(BOCLParser.OR)
+                        self.match(BOCLParser.XOR)
                         self.state = 222
                         self.expression(6)
                         pass

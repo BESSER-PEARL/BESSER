@@ -780,7 +780,7 @@ with ``422`` naming the attribute.
 Model Rules Across Associations
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-An OCL invariant that compares attributes of one record becomes a validator in ``pydantic_classes.py`` (see
+An OCL invariant that compares attributes of one record, and does not compute with decimals, becomes a validator in ``pydantic_classes.py`` (see
 :doc:`pydantic`), and so does the value range (``min_value`` / ``max_value``) of an ``int`` or ``float``
 attribute, which the API refuses with HTTP 422 when a value falls outside it (``null`` on an optional attribute is
 accepted). The ``max_length`` of a ``str`` attribute is enforced by the same schemas
@@ -793,6 +793,9 @@ instead, and refuses a change that breaks it with HTTP 422 naming the rule:
        self.request->isEmpty() or self.request.labels->includes(self.label)
    context Request inv OneResultPerLabel:
        self.results->isUnique(label)
+
+A rule of a subclass that reads something it inherits is checked at both places: the endpoints of the parent class
+change the record too.
 
 It checks the records the request changed and the records directly linked to them, so a change to a
 request's labels also re-checks that request's results. A record that already breaks a rule (for example

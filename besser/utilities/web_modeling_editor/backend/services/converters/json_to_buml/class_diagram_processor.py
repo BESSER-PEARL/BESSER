@@ -29,7 +29,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.parsers im
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
     absolute_bounds, node_data,
 )
-from besser.utilities.web_modeling_editor.backend.constants.constants import VISIBILITY_MAP
+from besser.utilities.web_modeling_editor.backend.constants.constants import VALID_PRIMITIVE_TYPES, VISIBILITY_MAP
 from besser.BUML.notations.ocl.api import blank_comments
 from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
 from besser.utilities.utils import parse_iso_timestamp
@@ -430,6 +430,8 @@ def _process_classes(
                     if written.left_out:
                         reason = (f"The attribute '{written.left_out} {written.name}' of '{class_name}' is read as "
                                   f"'{written.name}': a name has no spaces, write '{written.left_out}_{written.name}'")
+                        if written.left_out in type_lookup or written.left_out.lower() in VALID_PRIMITIVE_TYPES:
+                            reason += f", or '{written.name}: {written.left_out}' if '{written.left_out}' is its type"
                         logger.warning(reason)
                         all_warnings.append(ValidationIssue(reason, *row_ids))
                     if attr_type is None or ":" in name:

@@ -33,7 +33,7 @@ from besser.BUML.metamodel.ocl.ocl import (
 from besser.BUML.metamodel.structural import Class, DomainModel, Enumeration, Property
 from besser.BUML.notations.ocl.api import blank_comments, parse_ocl
 from besser.BUML.notations.ocl.visitor import linked_ends
-from besser.generators.pydantic_classes.ocl_utils import parse_ocl_constraint, unescape_ocl_string
+from besser.generators.pydantic_classes.ocl_utils import parse_ocl_constraint, rule_attributes, unescape_ocl_string
 from besser.generators.structural_utils import is_shadowed_by_association_end
 from besser.generators.sql_alchemy.sql_alchemy_generator import orm_attribute_names
 
@@ -111,8 +111,9 @@ def collect_invariants(model: DomainModel) -> List[Dict[str, str]]:
     """The invariants of ``model`` the backend enforces at commit, ordered by name.
 
     Each is ``{"class_name", "name", "expression", "python"}``: ``python`` is an expression over
-    ``obj``, a record of ``class_name`` (or of a subclass), true when the rule holds. Only rules
-    the Pydantic schemas skip are included, so no rule is checked twice.
+    ``obj``, a record of ``class_name`` (or of a subclass), true when the rule holds. The rules are
+    those the Pydantic schemas skip, and those that read an inherited attribute or end: the endpoints
+    of the parent class change it too, with a schema that does not know the rule.
     """
     invariants = []
     for constraint in sorted(model.constraints, key=lambda c: c.name or ""):
@@ -121,7 +122,7 @@ def collect_invariants(model: DomainModel) -> List[Dict[str, str]]:
         if not _INVARIANT_HEADER.match(blank_comments(constraint.expression or "")):
             continue
         parsed = parse_ocl_constraint(constraint, model)
-        if not (parsed and parsed.get("skipped")):
+        if not (parsed and parsed.get("skipped")) and not _reads_inherited(constraint.context, parsed):
             continue
         python = translate_invariant(constraint, model)
         if python is not None:
@@ -132,6 +133,12 @@ def collect_invariants(model: DomainModel) -> List[Dict[str, str]]:
                 "python": python,
             })
     return invariants
+
+
+def _reads_inherited(context: Class, parsed) -> bool:
+    inherited = {feature.name for parent in context.all_parents()
+                 for feature in (*parent.attributes, *parent.association_ends())}
+    return bool(parsed) and not inherited.isdisjoint(rule_attributes(parsed))
 
 
 def translate_invariant(constraint, model: DomainModel) -> Optional[str]:
@@ -293,7 +300,7 @@ class _Translator:
         code, kind, _ = step
         if kind not in kinds:
             raise _Unsupported(f"a {kind} where a {' or '.join(kinds)} is needed")
-        return f"_val({code})" if code.startswith(("_nav(", "_literal(")) or code.isidentifier() else code
+        return f"_val({code})" if _may_be_empty(code) else code
 
     @staticmethod
     def _items(step: _Step) -> Tuple[str, object]:
@@ -495,7 +502,8 @@ class _Translator:
         elif len(kinds) > 1 or not (left_kind in _SCALARS - {"enum"} or equality and left_kind in ("obj", "enum")):
             raise _Unsupported(f"comparison of {left_kind} and {right_kind}")
         elif left_kind == "num":  # a computed 0.1 + 0.2 equals 0.3
-            left, right = (f"round({code}, 9)" if _is_computed(a) else code for code, a in zip((left, right), operands))
+            left, right = (f"round({self._present((code, 'num', None), 'num')}, 9)" if _is_computed(a) else code
+                           for code, a in zip((left, right), operands))
         if equality:
             return f"({left} {_COMPARISONS[op]} {right})", "bool", None
         if left_kind == right_kind == "num" and _is_upper_bound(op, *operands):
@@ -643,6 +651,16 @@ class _PlainPython(ast.NodeTransformer):
 
 def _name(dotted: str) -> ast.expr:
     return ast.parse(dotted, mode="eval").body
+
+
+def _may_be_empty(code: str) -> bool:
+    """Whether a translated value can be None: an attribute, an element of a collection, a variable or an ``if``."""
+    node = ast.parse(code, mode="eval").body
+    return isinstance(node, (ast.Name, ast.IfExp)) or any(_calls(node, name) for name in ("_nav", "_literal", "_at"))
+
+
+def _calls(node: ast.AST, name: str) -> bool:
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == name
 
 
 def _is_computed(node) -> bool:

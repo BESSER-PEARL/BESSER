@@ -40,7 +40,9 @@ def _attribute(row):
     ("- price : Decimal", ("price", "float", "private")),
     ("+ email: str [0..1]", ("email", "str", "public", {"is_optional": True})),
     ("int age", ("age", "int", "public")),
-    ("- Genre kind [0..1]", ("kind", "Genre", "private", {"is_optional": True})),
+    ("long description", ("description", "str", "public")), ("time zone", ("zone", "str", "public")),
+    ("Book title", ("title", "str", "public")),
+    ("- Genre kind [0..1]", ("kind", "str", "private", {"is_optional": True})),
     ("title [0..1]", ("title", "str", "public", {"is_optional": True})),
     ("email: String?", ("email", "str", "public", {"is_optional": True})),
     ("status: Genre = SF", ("status", "Genre", "public", {"default": "SF"})),
@@ -75,6 +77,8 @@ def test_an_attribute_that_cannot_be_read_says_what_to_write(text, message):
     ("m(a: str = 'f(b')", ("public", "m", [("a", "str", "f(b")], None)),
     ("- m(b: Book) -> Integer", ("private", "m", [("b", "Book", None)], "int")),
     ("+ m(): void", ("public", "m", [], None)),
+    ("m() {query}", ("public", "m", [], None)), ("m() // a note (old)", ("public", "m", [], None)),
+    ("m(a: int): Book {query}", ("public", "m", [("a", "int", None)], "Book")), ("m() int", ("public", "m", [], None)),
 ])
 def test_a_method_signature_is_read_whole(text, expected):
     visibility, name, parameters, return_type = parse_method(text, type_lookup=dict.fromkeys(TYPES))
@@ -85,7 +89,6 @@ def test_a_method_signature_is_read_whole(text, expected):
     ("m(", r"no closing '\)': write 'name\(parameter: type\): type'"),
     ("m(a: Bok)", "Invalid type 'Bok' for the parameter 'a' of the method 'm': did you mean 'Book'"),
     ("m(): Unknown", "Invalid return type 'Unknown' for the method 'm'"),
-    ("m() int", "Cannot read 'int' after the parameters"),
 ])
 def test_a_method_that_cannot_be_read_says_what_to_write(text, message):
     with pytest.raises(ValueError, match=message):
@@ -124,6 +127,13 @@ def test_an_error_names_the_element_it_is_about(diagram, ids):
     with pytest.raises((ValueError, ConversionError)) as raised:
         process_class_diagram(diagram)
     assert raised.value.element_ids == ids
+
+
+def test_a_saved_diagram_with_text_that_has_no_place_opens():
+    model = process_class_diagram(_diagram([{"id": "a1", "name": "long description"}], [{"id": "m1", "name": "run() {query}"}]))
+    book = model.get_class_by_name("Book")
+    assert [(a.name, a.type.name) for a in book.attributes] == [("description", "str")]
+    assert [m.name for m in book.methods] == ["run"]
 
 
 def test_random_attributes_and_methods_survive_their_uml_notation():

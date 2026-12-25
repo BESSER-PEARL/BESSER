@@ -222,6 +222,9 @@ def _parse_text(constraint, domain_model, text_enumerations: bool) -> Optional[D
     if _compares_typed_text(constraint.context, result, body, text_enumerations):
         return {'skipped': True, 'reason': "it compares an enumeration, date or time with text"}
 
+    if _compares_computed_decimals(constraint.context, result):
+        return {'skipped': True, 'reason': "it compares the result of a computation with decimals"}
+
     return _finalize_result(result, constraint_name)
 
 
@@ -232,6 +235,23 @@ def _compares_typed_text(context, result: Dict[str, Any], body: str, text_enumer
     return _STRING_LITERAL.search(body) is not None and any(
         isinstance(types.get(name), Enumeration) and not text_enumerations or getattr(types.get(name), "name", "") in ("date", "datetime", "time")
         for name in rule_attributes(result))
+
+
+def _compares_computed_decimals(context, result: Dict[str, Any]) -> bool:
+    """Whether a comparison has arithmetic with decimals on a side: Python's is exact, and 1.1 * 100 is not 110."""
+    try:
+        tree = ast.parse(result.get('model_expression') or result.get('python_expression') or "", mode='eval')
+    except SyntaxError:  # no expression, or one _finalize_result refuses
+        return False
+    decimals = {attribute.name for attribute in context.all_attributes()
+                if getattr(attribute.type, "name", "") == "float"}
+    if result.get('property') in decimals:
+        decimals.add('v')  # what a field validator calls its attribute
+    return any(
+        any(isinstance(node, ast.BinOp) for node in ast.walk(comparison))
+        and any(isinstance(node, ast.Div) or isinstance(node, ast.Constant) and isinstance(node.value, float)
+                or getattr(node, "attr", getattr(node, "id", None)) in decimals for node in ast.walk(comparison))
+        for comparison in ast.walk(tree) if isinstance(comparison, ast.Compare))
 
 
 def get_constraints_for_class(

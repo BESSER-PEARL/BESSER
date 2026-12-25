@@ -13,7 +13,7 @@ result per label), where both were shipped as TODOs:
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, Constraint, DomainModel, IntegerType, Multiplicity, Property, StringType,
+    BinaryAssociation, Class, Constraint, DomainModel, Generalization, IntegerType, Multiplicity, Property, StringType,
 )
 from besser.generators.backend.ocl_invariants import collect_invariants
 
@@ -354,3 +354,56 @@ def test_a_computation_on_a_related_record_is_checked_on_that_record(run_generat
                           for parent in parents]))
     """)
     assert seen == [200, 422]
+
+
+def _team_model(context, rule):
+    """People, some of them employees, in teams: a many-to-many association and a subclass."""
+    person = Class("Person", {Property("name", StringType), Property("age", IntegerType)})
+    employee, team = Class("Employee", {Property("salary", IntegerType)}), Class("Team", {Property("name", StringType)})
+    many = Multiplicity(0, "*")
+    classes = {cls.name: cls for cls in (person, employee, team)}
+    return DomainModel(
+        "Org", types=set(classes.values()), generalizations={Generalization(person, employee)},
+        associations={BinaryAssociation("member_of", {Property("teams", team, multiplicity=many),
+                                                      Property("members", person, multiplicity=many)})},
+        constraints={Constraint("Rule", classes[context], f"context {context} inv Rule: {rule}", "OCL")})
+
+
+@pytest.mark.parametrize("rule", [
+    "self.members->collect(m | m.age)->first() * 2 > 60",
+    "(if self.members->isEmpty() then null else self.members.age->max() endif) * 2 > 60",
+    "(if self.members->isEmpty() then null else self.members.age->max() * 2 endif) > 60",
+])
+def test_an_operation_on_an_element_that_is_not_there_leaves_the_rule_undefined(rule, run_generated_backend):
+    answers = run_generated_backend(_team_model("Team", rule), """
+young, old = (client.post("/person/", json={"name": "P", "age": age}).json()["person"]["id"] for age in (20, 40))
+print(json.dumps([client.post("/team/", json={"name": "T", "members": members}).status_code
+                  for members in ([], [old], [young])]))
+""")
+    assert answers == [200, 200, 422]
+
+
+def test_a_link_taken_away_from_the_other_side_is_checked(run_generated_backend):
+    model = _team_model("Team", "self.members->exists(m | m.age > 30) or self.members->isEmpty()")
+    answers = run_generated_backend(model, """
+young, old = (client.post("/person/", json={"name": "P", "age": age}).json()["person"]["id"] for age in (20, 40))
+team = client.post("/team/", json={"name": "T", "members": [young, old]}).json()["team"]["id"]
+answers = [client.put(f"/person/{old}/", json={"name": "P", "age": 40, "teams": []}),
+           client.delete(f"/person/{old}/teams/{team}/"),
+           client.put(f"/person/{young}/", json={"name": "P", "age": 20, "teams": []}),
+           client.put(f"/person/{old}/", json={"name": "P", "age": 40, "teams": []})]
+print(json.dumps([answer.status_code for answer in answers]))
+""")
+    assert answers == [422, 422, 200, 200]
+
+
+def test_a_rule_of_a_subclass_holds_for_a_change_through_its_parent(run_generated_backend):
+    answers = run_generated_backend(_team_model("Employee", "self.age >= 18 and self.salary >= 0"), """
+employee = client.post("/employee/", json={"name": "E", "age": 30, "salary": 1}).json()["employee"]["id"]
+answers = [client.put(f"/person/{employee}/", json={"name": "E", "age": 17}),
+           client.put(f"/person/{employee}/", json={"name": "E", "age": 19}),
+           client.post("/employee/", json={"name": "F", "age": 17, "salary": 1}),
+           client.post("/person/", json={"name": "G", "age": 17})]
+print(json.dumps([answer.status_code for answer in answers]))
+""")
+    assert answers == [422, 200, 422, 200]

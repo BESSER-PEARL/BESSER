@@ -22,8 +22,8 @@ from besser.BUML.metamodel.ocl.ocl import (
 # Precedence — higher binds tighter.
 _PREC_TOP = 0
 _PREC_IMPLIES = 10
-_PREC_OR = 20
-_PREC_XOR = 30
+_PREC_XOR = 20
+_PREC_OR = 30
 _PREC_AND = 40
 _PREC_EQUAL = 45
 _PREC_COMP = 50

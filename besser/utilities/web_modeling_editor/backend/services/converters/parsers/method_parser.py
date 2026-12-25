@@ -62,12 +62,14 @@ def parse_method(method_str, domain_model=None, type_lookup=None):
         if param.strip():
             parameters.append(_parse_parameter(param.strip(), method_name, user_types))
 
-    # ": type" as in UML, or "-> type" as in Python.
-    declared = re.fullmatch(r"(?:(?::|->)(?P<type>.*))?", rest[0].strip(), re.DOTALL)
-    if declared is None:
-        raise ValueError(f"Cannot read '{rest[0].strip()}' after the parameters of the method '{method_name}': "
-                         f"write {_NOTATION}")
-    return_text = (declared.group("type") or "").strip()
+    # ": type" as in UML, or "-> type" as in Python. A property ({query}), a comment or another text has no
+    # place in the model: it is left out, so that a model saved with one still opens.
+    after = re.sub(r"\s*(\{[^{}]*\}|//.*)$", "", rest[0].strip())
+    declared = re.fullmatch(r"(?::|->)(.*)", after, re.DOTALL)
+    if after and declared is None:
+        logger.warning("The text '%s' after the parameters of the method '%s' is left out: write %s",
+                       after, method_name, _NOTATION)
+    return_text = declared.group(1).strip() if declared else ""
     return_type = None
     if not return_text:  # "int size()"
         return_type, method_name = type_before_name(re.sub(r"^void\s+", "", method_name), user_types)

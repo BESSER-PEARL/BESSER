@@ -11,7 +11,7 @@ import pytest
 
 from besser.BUML.metamodel.structural import (
     AnyType, AssociationClass, BinaryAssociation, BooleanType, Class, DateTimeType, DateType, DomainModel, Enumeration,
-    EnumerationLiteral, Generalization, IntegerType, Multiplicity, Property, StringType, TimeDeltaType,
+    EnumerationLiteral, FloatType, Generalization, IntegerType, Multiplicity, Property, StringType, TimeDeltaType,
     TimeType,
 )
 from besser.generators.backend import BackendGenerator
@@ -153,6 +153,39 @@ def _parameters(client, contract):
     return {route["path"]: (sorted(p["name"] for p in paths[route["path"]]["get"].get("parameters", [])),
                             sorted(query["name"] for query in route["query"]))
             for route in contract["routes"] if route["op"] in ("page", "search") and route["group"] == "crud"}
+
+
+def test_list_search_finds_a_text_in_any_attribute_and_numbers_in_a_range(tmp_path):
+    thing = Class("Thing", attributes={Property("title", StringType), Property("passwordHash", StringType)})
+    offer = Class("Offer", attributes={
+        Property("place", StringType, is_optional=True), Property("price", FloatType), Property("seats", IntegerType)})
+    # Its own attribute keeps the name, and so does the end of a range
+    note = Class("Note", attributes={
+        Property("search", StringType), Property("body", StringType), Property("size", IntegerType),
+        Property("size_from", IntegerType)})
+    model = DomainModel("Offers", types={thing, offer, note}, generalizations={Generalization(thing, offer)})
+    BackendGenerator(model, output_dir=str(tmp_path), tests=True, list_search=True).generate()
+    contract = json.loads((tmp_path / "api_contract.json").read_text(encoding="utf-8"))
+    with booted(tmp_path) as (client, _):
+        for title, place, price, seats in [("Bus to Metz", "Arlon", 5, 40), ("Arlon tour", None, 12.5, 8), ("Boat", "Trier", 30, 8)]:
+            answer = client.post("/offer/", json={
+                "title": title, "passwordHash": "arlon", "place": place, "price": price, "seats": seats})
+            assert answer.status_code == 200, answer.text
+        for route in ("/offer/search/", "/offer/paginated/"):
+            # The stored secret holds the text too, and is not searched
+            assert _ids(client, route, search="ARLON") == [1, 2]
+            assert _ids(client, route, search="arlon", price_from=10) == [2]
+            assert _ids(client, route, price_from=5, price_to=12.5) == [1, 2]
+            assert _ids(client, route, seats_to=8) == [2, 3]
+        assert client.get("/offer/search/", params={"price_from": "x"}).status_code == 422
+        parameters = _parameters(client, contract)
+    assert all(app == described for app, described in parameters.values())
+    assert parameters["/note/search/"][0] == ["body", "search", "size", "size_from", "size_from_from", "size_from_to", "size_to"]
+
+
+def test_without_list_search_there_is_none(client):
+    paths = client.get("/openapi.json").json()["paths"]
+    assert "search" not in {parameter["name"] for route in ROUTES for parameter in paths[route]["get"]["parameters"]}
 
 
 def test_names_the_route_uses_itself(tmp_path):

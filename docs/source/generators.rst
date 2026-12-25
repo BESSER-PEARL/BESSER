@@ -212,6 +212,16 @@ Generate database schemas, APIs, and data formats:
    generators/rdf
    generators/terraform
 
+Options
+-------
+
+What you can choose for each generator, in the editor, in Python and on the command line:
+
+.. toctree::
+   :maxdepth: 1
+
+   generators/options
+
 Regenerating After a Model Change
 ---------------------------------
 

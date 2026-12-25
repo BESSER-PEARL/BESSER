@@ -37,7 +37,7 @@ Additional infrastructure:
   ``LegacyDiagramFormatError`` (a diagram in the legacy v3 editor format, see `Diagram JSON Format`_) is a
   ``ConversionError`` and maps to HTTP 400.
 - **Request validation (422)** -- ``backend.py`` replaces FastAPI's handler: each ``detail`` entry keeps ``type``, ``loc`` and ``msg`` but drops pydantic's ``input`` and ``ctx``, since a failing model validator puts the whole request body there, API keys included.
-- **``services/generation/``** -- Generator dispatch behind ``/generate-output`` and ``/generate-output-from-project``: ``dispatch.py`` picks the path from the generator's registry entry (``category``, ``required_diagram_type``, ``output_type``; ``needs_beyond_one_diagram`` refuses a generator one diagram cannot feed; generators with request options have a builder in ``_CLASS_DIAGRAM_BUILDERS``, which maps the request config to the generator's options) and builds it through ``besser.generators.runner.build_generator``, the calling contract shared with the :doc:`besser command <cli>`, ``agents.py`` generates agents (BAF), ``downloads.py`` packs the output as a ``GeneratedOutput`` (a ZIP with its provenance file, or one file with its version comment, carrying the traces the generators recorded by path in the download), which the router sends as the download. Every path returns a ``Generation``: that download and the diagrams it was generated from (``DiagramRead``), which the traced endpoints turn into the trace of the run
+- **``services/generation/``** -- Generator dispatch behind ``/generate-output`` and ``/generate-output-from-project``: ``dispatch.py`` picks the path from the generator's registry entry (``category``, ``required_diagram_type``, ``output_type``; ``needs_beyond_one_diagram`` refuses a generator one diagram cannot feed; ``options.py`` reads the generator's options from the request config, by what its registry entry declares) and builds it through ``besser.generators.runner.build_generator``, the calling contract shared with the :doc:`besser command <cli>`, ``agents.py`` generates agents (BAF), ``downloads.py`` packs the output as a ``GeneratedOutput`` (a ZIP with its provenance file, or one file with its version comment, carrying the traces the generators recorded by path in the download), which the router sends as the download. Every path returns a ``Generation``: that download and the diagrams it was generated from (``DiagramRead``), which the traced endpoints turn into the trace of the run
 - **``services/kg/``** -- The machinery behind the Knowledge Graph endpoints: ``payloads.py`` (parsing a KG diagram from a request, the ``kgSignature`` check, report-to-response mapping), ``decisions.py`` (applying Refine-KG decisions), ``llm.py`` (reaching the user's own LLM provider under one request deadline) and ``validation.py`` (the consistency check under its concurrency cap, and the KG findings of ``/validate-diagram``)
 - **``services/traceability/``** -- ``traced_generation.py``: runs a generation through ``services/generation`` (the same path as the plain endpoints) and builds the trace fragment of the run from its ``Generation`` with ``besser.utilities.generation_trace``
 - **``services/spec_driven/``** -- The machinery behind the Spec-Driven Agent: ``runner.py`` (drives a run and emits SSE), ``run_manager.py`` (durable ownership, SQLite-backed event store, replay), ``runtime.py`` (the per-app state of the runs, see `Runtime State`_), ``model_assembly.py`` (project payload to B-UML models), ``preview.py`` (pre-flight plan, no LLM call), ``github_sync.py`` (a run pushed to GitHub, a GitHub repo imported as a run), ``sse_events.py`` (the typed event schema), ``telemetry.py``, ``incidents.py``. Frames, packaged workspaces and repo writes are redacted by ``besser.utilities.secret_redaction``
@@ -661,6 +661,7 @@ so the paths below are complete as written:
 Code Generation
 ^^^^^^^^^^^^^^^
 
+- ``GET /generators`` -- Every generator with the options it takes: name, label, one sentence, type, allowed values, default, and what it needs from the model (see :doc:`generators/options`)
 - ``POST /generate-output`` -- Single diagram to code generation
 - ``POST /generate-output-from-project`` -- Multi-diagram project generation (e.g., WebApp needs ClassDiagram + GUINoCodeDiagram)
 
@@ -1538,7 +1539,13 @@ Generator Configuration
 -----------------------
 
 Each generator can receive configuration options via the ``config`` field in the
-request body:
+request body. The options of a generator, by the names a request uses, are in
+:doc:`generators/options`; ``GET /generators`` returns the same list. A value the option does not
+take is refused with 400; a key that is no option of the generator is skipped. ``dialect`` (SQL) and
+``backend`` (Qiskit) are still accepted for ``sql_dialect`` and ``backend_type``. An option left out
+or empty has its default; an empty ``user_root`` (Supabase) leaves the sign-in rules out.
+
+An agent takes a configuration of its own:
 
 .. list-table::
    :header-rows: 1
@@ -1546,17 +1553,6 @@ request body:
 
    * - Generator
      - Configuration Options
-   * - **Django**
-     - ``project_name``, ``app_name``, ``containerization`` (bool)
-   * - **SQL**
-     - ``dialect`` (sqlite, postgresql, mysql, mssql, mariadb, oracle)
-   * - **SQLAlchemy**
-     - ``dbms`` (sqlite, postgresql, mysql, mssql, mariadb, oracle)
-   * - **JSON Schema**
-     - ``mode`` (regular, smart_data)
-   * - **Qiskit**
-     - ``provider`` (ibm, default; quobly), ``backend`` (aer_simulator, fake_backend, ibm_quantum; quobly takes
-       the first two), ``shots``
    * - **Agent**
      - ``openai_api_key``, ``languages``, ``variations``, ``configurations``,
        ``personalizationMapping`` — see

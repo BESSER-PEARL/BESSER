@@ -153,3 +153,5 @@ def test_only_the_routes_of_the_http_methods_are_listed(tmp_path, http_methods):
     for number, model in enumerate((shelf, _shapes_model(), _relationships_model())):
         listed = {route for cls in model.get_classes() for route in class_endpoints(cls, model, http_methods)}
         assert listed == _generated(model, tmp_path / str(number), http_methods=http_methods)
+        # Creating brings no route that deletes records, and deleting brings the one for many
+        assert ("DELETE" in http_methods) == any(route.startswith("DELETE") and route.endswith("/bulk/") for route in listed)

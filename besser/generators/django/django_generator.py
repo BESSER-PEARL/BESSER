@@ -3,6 +3,7 @@ This module generates Django code using Jinja2 templates based on BUML models.
 """
 import copy
 import importlib.util
+import keyword
 import logging
 import os
 import re
@@ -46,6 +47,20 @@ _FIELD_CLASSES = {
 
 #: Attributes that say what a record is, best first: ``__str__`` returns one of them.
 _LABEL_NAMES = ("name", "title", "label", "email")
+
+
+def _check_names(project_name: str, app_name: str) -> None:
+    """Refuse names Django cannot create a project and an app from.
+
+    Raises:
+        ValueError: Saying which name to change.
+    """
+    for kind, name in (("project", project_name), ("app", app_name)):
+        if not name.isidentifier() or keyword.iskeyword(name):
+            raise ValueError(f"The Django {kind} cannot be named {name!r}. Use letters, digits and underscores, "
+                             "start with a letter, and avoid the words Python reserves, for example 'class'.")
+    if project_name == app_name:
+        raise ValueError(f"The Django project and its app cannot both be named {app_name!r}.")
 
 
 def _field_renames(model: DomainModel) -> dict[str, str]:
@@ -149,6 +164,7 @@ class DjangoGenerator(GeneratorInterface):
                  gui_model: GUIModel = None, containerization: bool = False,
                  module: Module = None, output_dir: str = None):
         super().__init__(model, output_dir)
+        _check_names(project_name, app_name)
         self.project_name: str = project_name
         self.app_name: str = app_name
         self.containerization: bool = containerization
@@ -1024,10 +1040,10 @@ JAZZMIN_SETTINGS = {{
             from besser.generators.settings import subprocess_timeout  # pydantic-settings is slow to load
 
             subprocess.run([sys.executable, '-P', '-m', 'django', 'startproject', self.project_name],
-                           cwd=base_dir, check=True, env=subprocess_env,
+                           cwd=base_dir, check=True, env=subprocess_env, stderr=subprocess.PIPE, text=True,
                            timeout=subprocess_timeout())
             subprocess.run([sys.executable, 'manage.py', 'startapp',
-                                self.app_name], cwd=project_dir, check=True,
+                                self.app_name], cwd=project_dir, check=True, stderr=subprocess.PIPE, text=True,
                            env=subprocess_env, timeout=subprocess_timeout())
 
             # Step 2: Update settings.py
@@ -1068,6 +1084,9 @@ JAZZMIN_SETTINGS = {{
             logger.info("Django project generation completed successfully!")
 
         except subprocess.CalledProcessError as e:
+            refusal = re.search(r"CommandError: (.+)", e.stderr or "")
+            if refusal:  # e.g. the name of an installed Python module
+                raise ValueError(f"Django refused the project or app name: {refusal[1]}") from e
             # Re-raised so callers never package a half-written project as success.
             logger.error("Error during project generation: %s", e)
             raise

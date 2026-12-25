@@ -25,6 +25,7 @@ from besser.generators.agents.agent_personalization import DEFAULT_OPENAI_MODEL,
 # Backend models
 from besser.utilities.web_modeling_editor.backend.models import (
     DiagramInput,
+    GeneratorOptionsResponse,
     ProjectInput,
 )
 
@@ -34,6 +35,7 @@ from besser.utilities.web_modeling_editor.backend.services.generation import (
     generate_from_diagram,
     generate_from_project,
 )
+from besser.utilities.web_modeling_editor.backend.services.generation.options import offered_options
 from besser.utilities.web_modeling_editor.backend.services.utils.content_disposition import attachment
 from besser.utilities.web_modeling_editor.backend.services.utils.agent_generation_utils import (
     extract_openai_api_key,
@@ -91,6 +93,15 @@ def _require_github_session(github_sessions: GitHubSessions, github_session: Opt
 def _utc_now_iso() -> str:
     """Return the current UTC time as an ISO-8601 string."""
     return datetime.now(timezone.utc).isoformat()
+
+
+@router.get("/generators", response_model=GeneratorOptionsResponse)
+def list_generator_options():
+    """List the generators with the options each one takes.
+
+    An option is sent by its name in the ``config`` of a generation request.
+    """
+    return {"generators": offered_options()}
 
 
 @router.post("/recommend-agent-config-llm")

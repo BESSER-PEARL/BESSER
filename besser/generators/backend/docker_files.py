@@ -14,7 +14,7 @@ def generate_dockerfile(path: str, include_nn: bool = False):
     nn_copy = f"COPY nn_runtime.py ./\nCOPY {NN_PACKAGE}/ ./{NN_PACKAGE}/\n" if include_nn else ""
     nn_requirement = f"{TORCH_REQUIREMENT}\n" if include_nn else ""
     with open(path + '/Dockerfile', 'w') as dockerfile:
-        dockerfile.write('''FROM python:3.9-slim
+        dockerfile.write('''FROM python:3.11-slim
 
 # Set working directory
 WORKDIR /app

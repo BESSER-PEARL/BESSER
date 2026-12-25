@@ -42,6 +42,9 @@ and ``bool`` are ``int``, ``float`` and ``boolean``, ``date``, ``datetime`` and 
 ``LocalDateTime`` and ``LocalTime``, ``timedelta`` is ``Duration`` and ``any`` is ``Object``. The constructor of a
 subclass takes its own attributes and then those of all its ancestors, which it passes to ``super(...)``.
 
+An operation with the name and the parameter types of an accessor (``getName()``) is that accessor and is written once.
+A class with several parents stops the generation with a message, as a Java class extends one.
+
 An attribute or association end named like a Java keyword gets a trailing underscore, and its accessors keep the name of
 the model (``new`` is the field ``new_``, read with ``getNew()``). One named ``class`` is refused when its getter would
 be the ``getClass()`` every Java object already has. Every other name is written as it is, also that of a parameter of

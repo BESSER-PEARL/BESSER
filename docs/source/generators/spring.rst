@@ -135,6 +135,10 @@ depends on how the method is implemented in the model:
   ``// TODO`` where the transition enters the state. A method that returns a value returns
   ``null`` after the transition.
 
+An operation with the name and the parameter types of a getter or setter of the entity is left out, with a warning when
+it has a body: the accessor keeps the value and its JSON name. A class with several parents extends the first by name,
+with a warning that names the others.
+
 A method that throws or fires a transition is marked ``@JsonIgnore``, so that serializing the
 entity in a REST response never calls it, whatever its name.
 

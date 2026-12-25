@@ -317,7 +317,10 @@ class SpringEntityGenerator(SpringSubGenerator):
             self._get_specific_imports_for_class(cls, relations)
         )
         parents = sorted(cls.parents(), key=lambda parent: parent.name)
-        methods: List[dict] = self._prepare_methods(cls)
+        if len(parents) > 1:
+            self.warn(f"{cls.name} extends {parents[0].name} only: a Java class has one parent. The attributes, "
+                      f"links and methods of {' and '.join(parent.name for parent in parents[1:])} are left out")
+        methods: List[dict] = self._without_accessors(cls, self._prepare_methods(cls), attributes, relations, linked)
         machines: List[dict] = [method["machine"] for method in methods if method["machine"]]
         if machines:
             imports |= {"jakarta.persistence.Column", "jakarta.persistence.EnumType", "jakarta.persistence.Enumerated"}
@@ -416,6 +419,20 @@ class SpringEntityGenerator(SpringSubGenerator):
             })
 
         return methods
+
+    def _without_accessors(self, cls: Class, methods: List[dict], *members: List[dict]) -> List[dict]:
+        """``methods`` without those the entity has already as the getter or setter of one of ``members``: Java
+        refuses two methods with one name and the same parameter types."""
+        accessors = {accessor for group in members for member in group
+                     for accessor in ((f"get{member['accessor']}",), (f"set{member['accessor']}", member["type"]))}
+        kept = []
+        for method in methods:
+            if (method["name"], *(parameter["type"] for parameter in method["parameters"])) not in accessors:
+                kept.append(method)
+            elif method["code"] or method["unsupported"] or method["machine"]:
+                self.warn(f"{cls.name}.{method['name']}(): its body in the model is left out, the entity has the "
+                          "generated accessor of that name")
+        return kept
 
     def _untranslated_body(self, method: Method) -> str | None:
         """str | None: Why the method's body in the model cannot become Java, or None when it can.

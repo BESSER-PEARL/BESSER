@@ -3,13 +3,14 @@
 The stand-ins have the signatures the templates need and do nothing: no library is downloaded.
 """
 
+import re
 import subprocess
 
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, DateType, DomainModel, Enumeration, EnumerationLiteral, FloatType, IntegerType,
-    Multiplicity, Property, StringType, TimeDeltaType,
+    BinaryAssociation, Class, DateType, DomainModel, Enumeration, EnumerationLiteral, FloatType, Generalization,
+    IntegerType, Method, Multiplicity, Parameter, Property, StringType, TimeDeltaType,
 )
 from besser.generators.spring import SpringBackendGenerator
 
@@ -111,3 +112,26 @@ def test_an_enumeration_called_like_a_library_type(compile_project):
     entity = compile_project(DomainModel("Shop", types={duration, kind, visit}))("Visit")
     assert "Duration size = Duration.LONG;" in entity
     assert "java.time.Duration lasts = java.time.Duration.ofSeconds(5400);" in entity
+
+
+def test_an_operation_that_is_an_accessor_is_written_once(compile_project):
+    """The accessor stays: an operation without a body would lose the value, and its name is that of the JSON."""
+    account = _class("Account", Property("name", StringType), methods={
+        Method("getName", type=StringType), Method("setName", parameters=[Parameter("value", StringType)]),
+        Method("getTasks", type=StringType)})
+    task = _class("Task")
+    entity = compile_project(DomainModel("Shop", types={account, task}, associations={_list_of(account, task)}))("Account")
+    assert re.findall(r"public (\S+) (get\w+)\(", entity) == [
+        ("Integer", "getId"), ("String", "getName"), ("List<Task>", "getTasks")]
+    assert "return this.name;" in entity
+
+
+def test_what_is_left_out_is_in_the_warnings(tmp_path):
+    boat, car = _class("Boat"), Class("Car", {Property("doors", IntegerType)})
+    amphi = Class("Amphi", {Property("name", StringType)}, methods={
+        Method("getName", type=StringType, code="return this.name.trim();")})
+    SpringBackendGenerator(DomainModel("Shop", types={boat, car, amphi}, generalizations={
+        Generalization(general=parent, specific=amphi) for parent in (boat, car)}), output_dir=str(tmp_path)).generate()
+    warnings = (tmp_path / "GENERATION_WARNINGS.md").read_text(encoding="utf-8")
+    assert "Amphi.getName(): its body in the model is left out" in warnings
+    assert "Amphi extends Boat only" in warnings and "Car are left out" in warnings

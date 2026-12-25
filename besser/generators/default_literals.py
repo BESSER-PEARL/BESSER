@@ -109,7 +109,7 @@ def temporal_default(raw: Any, type_name: str) -> date | datetime | time | None:
         return None
 
 
-def _enum_member(raw: Any, enum_name: str, *, members: Any = None, owner: str = "") -> str:
+def enum_member(raw: Any, enum_name: str, *, members: Any = None, owner: str = "") -> str:
     """Return the member named by an enum default, after checking it is a bare identifier and a known member."""
     where = f" for {owner}" if owner else ""
     member = str(raw).strip()
@@ -140,7 +140,7 @@ def enum_default(raw: Any, enum_name: str, *, members: Any = None,
     Without the identifier check the member name is another injection point:
     the template emits ``{{ type.name }}.{{ default_value }}`` verbatim.
     """
-    member = _enum_member(raw, enum_name, members=members, owner=owner)
+    member = enum_member(raw, enum_name, members=members, owner=owner)
     if keyword.iskeyword(member):
         return f'{enum_name}["{member}"]'
     return f"{enum_name}.{member}"
@@ -176,7 +176,7 @@ def server_default(raw: Any, type_name: str, *, dbms: str, owner: str = "", memb
         return None
 
     if members is not None:
-        return repr(_enum_member(raw, type_name, members=members, owner=owner))
+        return repr(enum_member(raw, type_name, members=members, owner=owner))
     if name in ("str", "string"):
         # In parentheses: MySQL takes no other default for a TEXT column, and every database takes this one.
         return f"_sa_Grouping(_sa_literal({str(raw)!r}))"

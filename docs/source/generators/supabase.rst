@@ -87,6 +87,15 @@ Three terms used throughout:
 A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) becomes ``VARCHAR(n)``;
 without one it stays ``TEXT``.
 
+The rules of the class diagram are part of the tables, as the browser writes to them directly:
+
+- The **default** of an attribute is the ``DEFAULT`` of its column. A date and time without a time zone is in UTC. A
+  default that is no value of the type stops the generation; "now" for a date gives a warning and no ``DEFAULT``.
+- A **value range** (``min_value``, ``max_value``) is a ``CHECK``.
+- An **external id** is ``UNIQUE``, and several of one class are unique together. In a per-user table each user has
+  values of their own (``UNIQUE ("user_id", "ref")``): two users can both store an order ``A-1``.
+- The foreign key of a **one-to-one** association is ``UNIQUE``.
+
 **For the user-root class:**
 
 - Its ``is_id`` attribute, under its own name, as ``UUID PRIMARY KEY REFERENCES
@@ -129,6 +138,10 @@ without one it stays ``TEXT``.
   (so table order doesn't matter), plus a ``CREATE INDEX IF NOT EXISTS`` for
   the FK column. FKs pointing **at** the user-root are suppressed -- the
   denormalized ``user_id`` covers them.
+- What deleting the referenced row does: it deletes the parts of a composition
+  (``ON DELETE CASCADE``), empties an optional reference (``ON DELETE SET NULL``),
+  and is refused while a required one points at the row. Deleting an account still
+  deletes all rows of that user.
 
 **For each M:N association:**
 
@@ -252,7 +265,7 @@ A single ``<timestamp>_<slug>.sql`` file with sections in this order:
    applicable
 5. ``handle_new_user`` function + trigger on ``auth.users``
 6. Association FKs via ``ALTER TABLE``, each followed by an index on the FK
-   column
+   column (that of a one-to-one association has the index of its ``UNIQUE``)
 
 .. _supabase-shared-tables:
 
@@ -395,9 +408,13 @@ Known limitations
    ``ALTER PUBLICATION supabase_realtime ADD TABLE public."<table>";``
    manually after generation.
 
-9. **``ON DELETE CASCADE`` on every FK.** Ownership cascades are correct;
-   non-ownership cascades (e.g., deleting a parent record wipes children
-   that merely reference it) may be more aggressive than intended.
+9. **OCL constraints are not enforced.** Only the value range of an attribute is.
+   Add a ``CHECK`` or a trigger by hand for other rules.
+
+10. **A table that exists keeps its columns.** Defaults, checks, unique keys and
+    delete rules are only in the tables and foreign keys the file creates. Change
+    an older table in a migration of your own, for example
+    ``ALTER TABLE public."review" ADD CHECK ("stars" BETWEEN 1 AND 5);``.
 
 .. _supabase-existing-tables:
 

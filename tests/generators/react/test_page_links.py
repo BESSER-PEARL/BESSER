@@ -52,7 +52,7 @@ def test_a_link_to_a_page_route_uses_the_router(build_app, jsx):
     assert 'import { useNavigate } from "react-router-dom";' in page
     anchor = jsx(page, "a")
     assert 'href="/order-list"' in anchor
-    assert 'e.preventDefault(); navigate("/order-list"); }}' in anchor
+    assert 'onClick={onPlainClick(() => navigate("/order-list"))}' in anchor
 
 
 def test_navigate_to_names_the_page_whatever_the_href(build_app, jsx):
@@ -122,7 +122,7 @@ def test_menu_items_to_pages_use_the_router(build_app):
     shown = [entry.split("</a>")[0].rsplit(">", 1)[1] for entry in page.split("<li")[1:]]
     assert shown == ['{"Home"}', '{"Orders"}', '{"Home"}', '{"Later"}', '{"Help"}']
     assert page.count('href="/home"') == 2 and '<a>{"Later"}</a>' in page
-    assert 'href="/order-list" onClick={(e) => {' in page and 'e.preventDefault(); navigate("/order-list"); }}' in page
+    assert 'href="/order-list" onClick={onPlainClick(() => navigate("/order-list"))}' in page
     assert '<a href="https://example.org/help">' in page
 
 
@@ -132,10 +132,11 @@ def test_a_modified_click_on_a_page_link_is_left_to_the_browser(build_app):
     app = build_app(CLASSES, _pages(_anchor("See orders", href="/order-list"), menu))
     page = app.page("Home")
 
-    plain_click_only = "if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; "
-    handler = f'(e) => {{ {plain_click_only}e.preventDefault(); navigate("/order-list"); }}'
-    assert page.count("onClick={" + handler + "}") == 2
-    assert page.count("e.preventDefault(); navigate(") == 2
+    assert page.count('onClick={onPlainClick(() => navigate("/order-list"))}') == 2
+    assert page.count("navigate(") == 2 and 'from "../components/runtime/onPlainClick"' in page
+    handler = app.file("components", "runtime", "onPlainClick.ts")
+    left_to_the_browser = "if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;"
+    assert handler.index(left_to_the_browser) < handler.index("event.preventDefault();") < handler.index("  open();")
 
 
 def _text_anchor(text, **attributes):
@@ -246,14 +247,25 @@ def _screen_menu(current):
 
 def test_each_page_marks_its_own_link_in_the_menu(build_app):
     """A menu copied from another page came with the mark of that page."""
-    app = build_app(CLASSES, {"Books": [_screen_menu("Books"), _anchor("All books", href="/books")],
-                              "Authors": [_screen_menu("Books")]})
+    other = _screen_menu("Books")
+    other["components"][0]["components"][0]["content"] = "Another shop"  # so that each page keeps its own
+    for menu in (other, _screen_menu("Books")):
+        app = build_app(CLASSES, {"Books": [_screen_menu("Books"), _anchor("All books", href="/books")],
+                                  "Authors": [menu]})
+        for name, route in (("Books", "/books"), ("Authors", "/authors")):
+            page = app.page(name)
+            marked = [line for line in page.splitlines() if "aria-current" in line or "screen-link-current" in line]
+            if menu is other:
+                assert len(marked) == 1 and f'href="{route}"' in marked[0], page
+                assert 'aria-current="page"' in marked[0] and "screen-link-current" in marked[0]
+            else:
+                assert not marked and f'<Navigation current="{route}" />' in page
 
-    for name, route in (("Books", "/books"), ("Authors", "/authors")):
-        page = app.page(name)
-        marked = [line for line in page.splitlines() if "aria-current" in line or "screen-link-current" in line]
-        assert len(marked) == 1 and f'href="{route}"' in marked[0], page
-        assert '"aria-current": "page"' in marked[0] and "screen-link-current" in marked[0]
+    shared = app.file("components", "Navigation.tsx")
+    for route in ("/books", "/authors"):
+        link = next(line for line in shared.splitlines() if f'href="{route}"' in line)
+        assert f'aria-current={{current === "{route}" ? "page" : undefined}}' in link
+        assert f'className={{current === "{route}" ? "screen-link screen-link-current" : "screen-link"}}' in link
 
 
 @pytest.mark.parametrize("kind", ["menu", "default"], ids=["menu", "bar of links"])
@@ -264,6 +276,9 @@ def test_a_menu_of_links_marks_the_open_page(build_app, jsx, kind):
 
     for name, route in (("Home", "/home"), ("OrderList", "/order-list")):
         page = app.page(name)
+        if "<Navigation" in page:
+            assert f'<Navigation current="{route}" />' in page
+            continue
         assert page.count("aria-current") == 1
         assert f'href="{route}"' in jsx(page, "a", contains="aria-current")
 

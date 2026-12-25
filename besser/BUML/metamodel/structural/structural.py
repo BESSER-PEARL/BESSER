@@ -2843,6 +2843,7 @@ class DomainModel(Model):
         self._validate_empty_enumerations(warnings)
         self._validate_class_typed_attributes(warnings)
         self._validate_multi_valued_attributes(warnings)
+        self._validate_associations_of_many_ends(warnings)
         self._validate_range_defaults(warnings)
         self._validate_length_defaults(warnings)
         self._validate_isolated_classes(warnings)
@@ -3456,8 +3457,7 @@ class DomainModel(Model):
     def _validate_multi_valued_attributes(self, warnings: list[str]):
         """Warn about an attribute that holds several values (``tags: str [0..*]``).
 
-        Legal UML, but the generators map an attribute to one column or field:
-        only the JSON Schema and Spring generators write a list.
+        Legal UML, but the Java, Supabase and Flutter generators write a field or column for one value.
         """
         for cls in sorted(self.get_classes(), key=lambda c: c.name):
             for attr in sorted(cls.attributes, key=lambda a: a.name):
@@ -3465,11 +3465,22 @@ class DomainModel(Model):
                 if attr.multiplicity.max > 1 and not isinstance(attr.type, Class):
                     warnings.append(ValidationIssue(
                         f"Multi-valued attribute: attribute '{attr.name}' of class '{cls.name}' holds several "
-                        f"values, and most generators store one (the backend, SQLAlchemy, Pydantic, Python and "
-                        f"Java ones do). Replace it with a class for the value and an association from "
-                        f"'{cls.name}' to it.",
+                        f"values, and the Java, Supabase and Flutter generators store one. For these, replace it "
+                        f"with a class for the value and an association from '{cls.name}' to it.",
                         attr, cls,
                     ))
+
+    def _validate_associations_of_many_ends(self, warnings: list[str]):
+        """Warn about an association with three or more ends: the generators write those with two."""
+        for association in sorted(self.associations, key=lambda a: a.name):
+            if len(association.ends) > 2:
+                names = ", ".join(f"'{name}'" for name in sorted(end.type.name for end in association.ends))
+                warnings.append(ValidationIssue(
+                    f"Association with {len(association.ends)} ends: '{association.name}' links {names}, and the "
+                    f"generated code leaves it out: generators write associations with two ends. Replace it with a "
+                    f"class for the link and an association from it to each of the others.",
+                    association,
+                ))
 
     def _validate_isolated_classes(self, warnings: list[str]):
         """Warn about a class with no attributes, methods, associations or generalizations.

@@ -157,6 +157,13 @@ Kotlin, Next.js) — use the :doc:`Spec-Driven Agent <spec_driven_agent/index>`
 instead. It runs keyless on the free tier where the deployment offers one, or with your
 own API key.
 
+Which concepts of a class diagram each generator supports is in this table:
+
+.. toctree::
+   :maxdepth: 1
+
+   generators/class_diagram_support
+
 Web Application
 ---------------
 

@@ -50,6 +50,7 @@ from besser.BUML.metamodel.gui.events_actions import (
 from besser.BUML.metamodel.structural import Association, AssociationClass, Class, Enumeration, Property
 from besser.generators.backend.api_generator import sent_parameters
 from besser.generators.backend.endpoints import searchable_attributes
+from besser.generators.attribute_defaults import default_values
 from besser.generators.structural_utils import (
     display_attribute,
     end_key,
@@ -59,6 +60,7 @@ from besser.generators.structural_utils import (
     heading_attribute,
     is_alternate_key,
     is_linked_end,
+    is_many_valued,
     is_password_field,
     is_server_owned_attribute,
     key_attribute,
@@ -156,6 +158,13 @@ def _default_text(value: Any) -> Any:
     return getattr(value, "name", None) or str(value)
 
 
+def _default_of(attribute: Property) -> Any:
+    """The default of an attribute as an input holds it: several values are one text ("a, b")."""
+    if is_many_valued(attribute):
+        return ", ".join(str(_default_text(value)) for value in default_values(attribute)) or None
+    return _default_text(attribute.default_value)
+
+
 def _validation_rules(rules: Optional[str]) -> Dict[str, str]:
     """``InputField.validationRules`` by rule name; the pattern may itself hold commas."""
     parts = re.split(r",(?=(?:required|pattern|min|max|minlength|maxlength)(?:[:,]|$))", rules or "")
@@ -212,6 +221,8 @@ class GuiSerializationMixin:
             "model": self.gui_model,
             "components_json": self._to_pretty_json(components_payload),
             "styles_json": self._to_pretty_json(styles_payload),
+            "many_valued": any(is_many_valued(attribute) for cls in self.model.get_classes()
+                               for attribute in cls.attributes),
             "main_page_id": meta.get("main_page_id"),
             "main_page_name": meta.get("main_page_name"),
             "pages_meta": meta.get("pages", []),
@@ -821,6 +832,9 @@ class GuiSerializationMixin:
                         if multiplicity and getattr(multiplicity, "min", 0) > 0:
                             column_dict["required"] = True
 
+                    if is_many_valued(attr):
+                        # An empty box of several values is an empty list
+                        column_dict.update(type="list", nullable=False, defaultValue=_default_of(attr))
                     column_dict.update(_value_range_keys(attr))
                     form_columns.append(column_dict)
 
@@ -1293,7 +1307,7 @@ class GuiSerializationMixin:
         is_bool = type_name in ("bool", "boolean")
         many = None
         several = input_field.field_type in _MULTIPLE_CHOICE or input_field.multiple  # Several files
-        if attribute.multiplicity.max > 1:
+        if is_many_valued(attribute):
             many = "list"
         elif several and type_name == "str":
             many = "text"
@@ -1310,7 +1324,7 @@ class GuiSerializationMixin:
             "nullable": attribute.is_optional or None,
             "many": many,
             "range": _value_range_keys(attribute),
-            "default": _default_text(attribute.default_value),
+            "default": _default_of(attribute),
         })
 
     @staticmethod
@@ -2161,6 +2175,8 @@ class GuiSerializationMixin:
                 if multiplicity and getattr(multiplicity, "min", 0) > 0:
                     required = True
             field_dict["required"] = required
+            if is_many_valued(attr):
+                field_dict["type"] = "list"
             if attr.is_optional and not attr.is_id:
                 field_dict["nullable"] = True
 

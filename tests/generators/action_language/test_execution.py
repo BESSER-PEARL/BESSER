@@ -173,13 +173,7 @@ def test_a_loop_over_a_number_is_refused():
         run("for (x in this.n) { y = x; } return 0;")
 
 
-@pytest.mark.parametrize("body, reason", [
-    ("for (x in this.tags) { y = x; } return 0;", "Iterator over a non-sequence type"),
-    ("return this.tags.size();", "No method named size for instances of type str"),
-])
-def test_an_attribute_with_several_values_is_no_sequence(body, reason):
-    """The backend stores one value for it, so the loop visited the characters of that text."""
+@pytest.mark.parametrize("body", ["n = 0; for (x in this.tags) { n = n + 1; } return n;", "return this.tags.size();"])
+def test_an_attribute_with_several_values_is_a_sequence(body):
     tagged = Class("Tagged", {Property("tags", StringType, multiplicity=Multiplicity(0, "*"))})
-    code = "def f() -> int { %s }" % body
-    with pytest.raises(ValueError, match=reason):
-        bal_to_rest(parse_bal(DomainModel("M", types={tagged}), tagged, code), "Tagged")
+    bal_to_rest(parse_bal(DomainModel("M", types={tagged}), tagged, "def f() -> int { %s }" % body), "Tagged")

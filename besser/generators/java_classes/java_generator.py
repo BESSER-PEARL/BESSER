@@ -55,16 +55,12 @@ def _require_usable_getters(model: DomainModel) -> None:
 
 
 def _require_one_parent(model: DomainModel) -> None:
-    """Refuse a class with several parents, which no Java class can have.
-
-    Raises:
-        UnusableModelError: With every such class and what to change, one per line.
-    """
+    """Refuse a class with several parents: ``extends A, B`` does not compile."""
     problems = [f"Class '{cls.name}' specializes {' and '.join(repr(parent.name) for parent in _parents(cls))}, and a "
                 "Java class can only extend one of them. Keep one generalization and make the others associations."
                 for cls in sorted(model.get_classes(), key=lambda cls: cls.name) if len(cls.parents()) > 1]
     if problems:
-        raise UnusableModelError("Cannot generate Java classes for this model:\n" + "\n".join(problems))
+        raise UnusableModelError("\n".join(problems))
 
 
 @lru_cache(maxsize=1)

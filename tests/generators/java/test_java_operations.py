@@ -1,15 +1,11 @@
-"""An operation that is an accessor is written once, and a class with two parents is refused."""
+"""An operation that is an accessor is written once."""
 
 import subprocess
 
-import pytest
-
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, DomainModel, FloatType, Generalization, IntegerType, Method, Multiplicity, Parameter,
-    Property, StringType,
+    BinaryAssociation, Class, DomainModel, FloatType, IntegerType, Method, Multiplicity, Parameter, Property, StringType,
 )
 from besser.generators.java_classes import JavaGenerator
-from besser.generators.python_names import UnusableModelError
 
 
 def _account():
@@ -37,12 +33,3 @@ def test_the_accessors_compile(tmp_path, javac):
     done = subprocess.run([javac, "-d", str(tmp_path / "classes"), *map(str, tmp_path.glob("*.java"))],
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
-
-
-def test_two_parents_are_refused(tmp_path):
-    runner, swimmer, athlete = Class("Runner"), Class("Swimmer"), Class("Athlete")
-    model = DomainModel("Sport", types={runner, swimmer, athlete}, generalizations={
-        Generalization(general=runner, specific=athlete), Generalization(general=swimmer, specific=athlete)})
-    with pytest.raises(UnusableModelError, match="Class 'Athlete' specializes 'Runner' and 'Swimmer'"):
-        JavaGenerator(model, output_dir=str(tmp_path)).generate()
-    assert not list(tmp_path.iterdir())

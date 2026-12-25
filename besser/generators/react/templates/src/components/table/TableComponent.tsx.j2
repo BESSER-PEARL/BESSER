@@ -533,6 +533,11 @@ export const TableComponent: React.FC<Props> = ({
       if (type === 'bool' || type === 'boolean') return false;
       return field.nullable ? null : undefined; // undefined is not sent: the backend applies its default
     }
+{% if many_valued %}
+    if (type === 'list') {
+      return Array.isArray(value) ? value : String(value).split(',').map(item => item.trim()).filter(Boolean);
+    }
+{% endif %}
     if (type === 'int') {
       const intValue = parseInt(value, 10);
       return isNaN(intValue) ? 0 : intValue;
@@ -1779,7 +1784,11 @@ export const TableComponent: React.FC<Props> = ({
                         max={col.type === 'int' || col.type === 'float' ? col.maxValue : undefined}
                         value={formValues[col.field] ?? ""}
                         onChange={e => setFormValues(fv => ({ ...fv, [col.field]: e.target.value }))}
+{% if many_valued %}
+                        placeholder={col.type === 'list' ? (col.options?.join(', ') ?? 'item1, item2, item3') : ''}
+{% else %}
                         placeholder={col.type === 'list' ? 'item1, item2, item3' : ''}
+{% endif %}
                         style={{
                           padding: "8px 12px",
                           borderRadius: "6px",

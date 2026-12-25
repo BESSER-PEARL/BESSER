@@ -59,6 +59,7 @@ from besser.generators.structural_utils import (
     get_demanded_ends,
     get_foreign_keys,
     get_pk_py_types,
+    is_many_valued,
     key_attribute,
     NAME_WORDS_PATTERN,
     PASSWORD_TRAILING_WORDS,
@@ -220,7 +221,7 @@ def get_association_classes(model: DomainModel) -> Dict[str, dict]:
                 {
                     "name": attribute.name,
                     "type_name": attribute.type.name,
-                    "is_enum": attribute.type.__class__.__name__ == "Enumeration",
+                    "is_enum": attribute.type.__class__.__name__ == "Enumeration" and not is_many_valued(attribute),
                     "is_id": attribute.is_id,
                     "is_optional": attribute.is_optional,
                     "is_required": not attribute.is_optional and attribute.default_value is None,
@@ -426,6 +427,7 @@ def generate_modular_api(
     env.filters['method_body'] = method_body
     env.filters['sent_parameters'] = sent_parameters
     env.tests['class_level'] = is_class_level
+    env.tests['many_valued'] = lambda attribute: not isinstance(attribute, dict) and is_many_valued(attribute)
     env.tests['reserved_word'] = is_reserved_word
     env.globals['method_route_code'] = lambda cls, method: method_route_code(model, cls, method, nn_modules)
 

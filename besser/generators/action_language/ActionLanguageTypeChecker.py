@@ -440,9 +440,7 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
             return NoType()
 
         field_type = _action_type(node.field.type)
-        # an attribute is stored as one value, whatever its multiplicity
-        many = isinstance(node.field.type, Class) and node.field.multiplicity.max > 1
-        return SequenceType(field_type) if many else field_type
+        return SequenceType(field_type) if node.field.multiplicity.max > 1 else field_type
 
     def visit_ArrayAccess(self, node: ArrayAccess, context: TypeCheckingContext) -> Type:
         receiver = node.receiver.accept(self, context)

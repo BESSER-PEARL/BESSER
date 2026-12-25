@@ -11,7 +11,7 @@ import subprocess
 import sys
 from besser.BUML.metamodel.gui import GUIModel, Module, Button, DataList, DataSourceElement
 from besser.BUML.metamodel.structural import (
-    AssociationClass, Class, DomainModel, Enumeration, PrimitiveDataType, Property,
+    AssociationClass, Class, DomainModel, Enumeration, PrimitiveDataType, Property, UNLIMITED_MAX_MULTIPLICITY,
 )
 from besser.generators.association_classes import (
     class_links, linked_rows, unused_name, with_association_class_links,
@@ -23,7 +23,7 @@ from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
 from besser.generators.python_names import _rename_in_code, free_name, is_reserved_word
 from besser.generators.sql_alchemy.ocl_check_constraints import constraint_name, get_unique_invariants
-from besser.generators.structural_utils import external_id_key, normalize_method_code
+from besser.generators.structural_utils import external_id_key, is_many_valued, normalize_method_code
 from besser.utilities import sort_by_timestamp
 from besser.utilities.generation_trace import traced_environment, trace_source
 from besser.utilities.subprocess_env import safe_subprocess_env
@@ -69,7 +69,7 @@ def _label_attribute(cls: Class) -> str | None:
     """The attribute ``__str__`` returns when ``cls`` has no external id: a well-known one, own or inherited, else the
     first of its own."""
     attributes = [attribute for attribute in sort_by_timestamp(cls.all_attributes())
-                  if isinstance(attribute.type, PrimitiveDataType)]
+                  if isinstance(attribute.type, PrimitiveDataType) and not is_many_valued(attribute)]
     known = [attribute for name in _LABEL_NAMES for attribute in attributes if attribute.name.lower() == name]
     own = [attribute for attribute in attributes if attribute in cls.attributes]
     return next((attribute.name for attribute in known + own), None)
@@ -108,8 +108,19 @@ def _has_field_default(attribute: Property) -> bool:
     return has_default(attribute) and attribute.multiplicity.max <= 1
 
 
+def _list_default_name(attribute: Property) -> str:
+    """The function that returns the default of an attribute of several values: Django takes no list as one."""
+    return f"_{attribute.owner.name}_{attribute.name}_default".lower()
+
+
+def _needs_own_key(cls: Class) -> bool:
+    """Whether the key of ``cls`` must not be Django's ``id``: a class that also has another parent inherits it."""
+    return (not cls.parents() and not any(attribute.is_id for attribute in cls.attributes)
+            and any(len(child.parents()) > 1 for child in cls.all_specializations()))
+
+
 def _has_temporal_default(model: DomainModel) -> bool:
-    return any(attribute.type.name in TEMPORAL_TYPES and _has_field_default(attribute)
+    return any(attribute.type.name in TEMPORAL_TYPES and has_default(attribute)
                for cls in model.get_classes() for attribute in cls.attributes)
 
 
@@ -156,7 +167,9 @@ class DjangoGenerator(GeneratorInterface):
                                 linked_rows=linked_rows, unused_name=unused_name)
         self.env.globals.update(TEMPORAL_TYPES=TEMPORAL_TYPES, field_class=_field_class,
                                 temporal_literal=_temporal_literal, has_temporal_default=_has_temporal_default,
-                                signature_types=_signature_types, label_attribute=_label_attribute)
+                                signature_types=_signature_types, label_attribute=_label_attribute,
+                                list_default_name=_list_default_name, needs_own_key=_needs_own_key,
+                                UNLIMITED=UNLIMITED_MAX_MULTIPLICITY)
         register_default_literals(self.env)
         # Register custom Jinja2 tests once for all methods
         self.env.tests['is_Button'] = self.is_button
@@ -165,6 +178,7 @@ class DjangoGenerator(GeneratorInterface):
         self.env.tests['is_primitive_data_type'] = self.is_primitive_data_type
         self.env.tests['is_enumeration'] = self.is_enumeration
         self.env.tests['has_field_default'] = _has_field_default
+        self.env.tests['many_valued'] = is_many_valued
 
     def _linked_model(self) -> DomainModel:
         """The model with the foreign keys of its association classes and the field names of ``_field_renames``. The GUI
@@ -388,12 +402,6 @@ class DjangoGenerator(GeneratorInterface):
                 else:
                     many_to_many[association.name] = ends[0].type.name
 
-        for cls in model.classes_sorted_by_inheritance():
-            for attribute in sort_by_timestamp(cls.attributes):
-                if has_default(attribute) and not _has_field_default(attribute):
-                    logger.warning("%s.%s holds several values and its Django field one: its default is left out.",
-                                   cls.name, attribute.name)
-
         file_path = os.path.join(self._app_dir(), "models.py")
         template = self.env.get_template('models.py.j2')
 
@@ -407,6 +415,8 @@ class DjangoGenerator(GeneratorInterface):
 
         external_id_keys = self.get_external_id_keys(model, self.fkeys, self.one_to_one)
         generated_code = template.render(model=model,
+                                         lists=[attribute for cls in model.get_classes()
+                                                for attribute in cls.attributes if is_many_valued(attribute)],
                                          through=self.through,
                                          link_keys=self.get_link_keys(model, external_id_keys),
                                          sort_by_timestamp=sort_by_timestamp,
@@ -427,7 +437,8 @@ class DjangoGenerator(GeneratorInterface):
             return free_name(name, type_names) if name in type_names else name
 
         def is_text(attribute: Property) -> bool:
-            return isinstance(attribute.type, PrimitiveDataType) and attribute.type.name == "str"
+            return (isinstance(attribute.type, PrimitiveDataType) and attribute.type.name == "str"
+                    and not is_many_valued(attribute))
 
         def searchable_links(cls: Class) -> list[str]:
             # Django refuses the search of a class that is not registered or has no search_fields.
@@ -456,8 +467,9 @@ class DjangoGenerator(GeneratorInterface):
                     "list_display": [attribute.name for attribute in attributes],
                     "search_fields": [attribute.name for attribute in attributes if is_text(attribute)],
                     "list_filter": [attribute.name for attribute in attributes
-                                    if isinstance(attribute.type, Enumeration)
-                                    or attribute.type.name in ("bool", "date", "datetime")],
+                                    if not is_many_valued(attribute)
+                                    and (isinstance(attribute.type, Enumeration)
+                                         or attribute.type.name in ("bool", "date", "datetime"))],
                     "autocomplete_fields": searchable_links(cls),
                 },
                 "actions": list(actions.values()),

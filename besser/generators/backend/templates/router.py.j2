@@ -12,9 +12,9 @@
 {{ not is_server_owned_attribute(attr) and not is_shadowed_by_association_end(attr) }}
 {%- endmacro -%}
 {#- An enum attribute's member name, as SQLAlchemy's Enum column binds it. An
-    optional enum left empty arrives as None, and None.name is a 500. -#}
+    optional enum left empty arrives as None, and None.name is a 500. The column of several values reads members. -#}
 {%- macro _enum_name(expr, attr) -%}
-{%- if attr.is_optional -%}({{ expr }}.name if {{ expr }} is not None else None){%- else -%}{{ expr }}.name{%- endif -%}
+{%- if attr is many_valued -%}{{ expr }}{%- elif attr.is_optional -%}({{ expr }}.name if {{ expr }} is not None else None){%- else -%}{{ expr }}.name{%- endif -%}
 {%- endmacro -%}
 {#- `type`, that of a key: a whole number is held to what a column stores #}
 {%- macro bounded(type) -%}{{ ('Int64' | own) if type == 'int' else type }}{%- endmacro -%}
@@ -407,7 +407,7 @@ def get_count_{{ class.name | lower}}(database: Session = Depends(get_db)) -> di
 {% set filter_types = {'str': 'str' | own, 'string': 'str' | own, 'int': 'Int64' | own, 'integer': 'Int64' | own, 'float': 'FiniteFloat' | own, 'bool': 'bool' | own, 'boolean': 'bool' | own} %}
 {% set attribute_names = class.all_attributes() | map(attribute='name') | map('model_name') | list %}
 {% for owner in all_parents + [class] %}
-{% for attribute in owner.attributes | sort(attribute='name') if not is_secret_attribute(attribute) and not attribute.is_derived and not is_shadowed_by_association_end(attribute) and attribute.name not in lists.names %}
+{% for attribute in owner.attributes | sort(attribute='name') if not is_secret_attribute(attribute) and not attribute.is_derived and attribute is not many_valued and not is_shadowed_by_association_end(attribute) and attribute.name not in lists.names %}
     {% do lists.names.append(attribute.name) %}
     {% set shown = attribute.name | model_name %}
     {% set column = class.name ~ '.' ~ (attribute.name | orm) %}

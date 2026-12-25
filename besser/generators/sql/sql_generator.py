@@ -156,7 +156,7 @@ sql_file_path = os.path.join(current_directory, "tables_DIALECT_PLACEHOLDER.sql"
 
 ddl_statements = []
 
-# --- Emit ENUM types: PostgreSQL only; other dialects render enums inline (Oracle via CHECK) ---
+# --- Emit ENUM types: PostgreSQL only; MySQL and MariaDB render enums inline, the others get a CHECK ---
 if 'DIALECT_PLACEHOLDER'.lower() == 'postgresql':
     for table in Base.metadata.tables.values():
         for col in table.columns:
@@ -168,7 +168,7 @@ if 'DIALECT_PLACEHOLDER'.lower() == 'postgresql':
                     ddl_statements.append(f"CREATE TYPE {enum_name} AS ENUM ({', '.join(enum_values)})")
 
 for table in Base.metadata.sorted_tables:
-    if 'DIALECT_PLACEHOLDER' == 'oracle':  # it has no type for an enumeration
+    if 'DIALECT_PLACEHOLDER' in ('sqlite', 'mssql', 'oracle'):  # they have no type for an enumeration
         for col in table.columns:
             enum_class = getattr(col.type, 'enum_class', None)
             if enum_class:

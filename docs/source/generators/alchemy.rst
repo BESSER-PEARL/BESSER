@@ -34,6 +34,11 @@ A ``float`` attribute keeps all digits of a Python ``float``: the column is ``DO
 ``FLOAT`` rounds ``199999.99`` to ``200000``. ``create_all`` does not change a column that exists:
 ``ALTER TABLE bill MODIFY total DOUBLE NOT NULL;``.
 
+An attribute with several values (``tags: str [0..*]``) is one ``Text`` column with a JSON list. In Python it is a list,
+and a change inside it (``post.tags.append("new")``) is saved. How many values it holds is not checked here; the
+:doc:`backend` does. A column that an earlier version made for one value is read as a list with that value on SQLite; on
+the other databases, change a column of another type, such as ``INTEGER``, to text yourself.
+
 The primary key of a table is the ``is_id`` attribute of its class, else an attribute named ``id``, else a
 surrogate integer ``id``. An abstract class without parents or associations has no table: its columns are
 copied into the table of each direct subclass, and it is read as the union of these tables, which therefore

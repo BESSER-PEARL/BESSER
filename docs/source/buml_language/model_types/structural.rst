@@ -357,6 +357,14 @@ Each message says what is wrong, why it breaks generation, and how to fix it.
      - warning
      - Class-typed attribute: attribute 'writer' of class 'Book' has the class 'Author' as its
        type. … Replace the attribute with an association.
+   * - Attribute with several values
+     - warning
+     - Multi-valued attribute: attribute 'tags' of class 'Post' holds several values, and the Java,
+       Supabase and Flutter generators store one.
+   * - Association with three or more ends
+     - warning
+     - Association with 3 ends: 'visit' links 'Doctor', 'Patient', 'Room', and the generated code
+       leaves it out. … Replace it with a class for the link and an association to each of the others.
    * - Isolated class
      - warning
      - Isolated class: 'Empty' has no attributes, methods, associations or generalizations.

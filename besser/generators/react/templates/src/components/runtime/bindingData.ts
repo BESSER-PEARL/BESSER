@@ -124,7 +124,7 @@ const parseFilterObject = (obj: any): FilterCondition[] => {
 
 const isLikelyQueryString = (raw: string): boolean => {
   if (!raw.includes("=") || raw.startsWith("(")) return false;
-  if (/==|!=|>=|<=|>|<|~/.test(raw)) return false;
+  if (/==|!=|>=|<=|>|<|~|\|\|/.test(raw)) return false;
   if (/\s/.test(raw)) return false;
   return true;
 };
@@ -164,31 +164,29 @@ const parseConditionString = (expr: string): FilterCondition | null => {
 
 const isReadable = ({ op, value }: FilterCondition): boolean => !(op === "in" && Array.isArray(value) && value.length === 0);
 
-// "a = 1 or b = 2" is one condition that any of its groups can meet; "title = War or Peace" is a value with a word in it.
-const parseAlternatives = (raw: string): FilterCondition | null => {
-  const sides = splitOutsideValues(raw, /\|\||\bor\b/gi);
-  if (sides.length < 2) return null;
-  const groups = sides.map(parseExpressionConditions);
-  const areConditions = groups.every((group) => group.length > 0 && group.every(isReadable));
-  return areConditions ? { field: "or", op: "any", value: groups } : null;
+interface ReadExpression {
+  conditions: FilterCondition[];
+  /** Every part of the text is a condition; one that is not is left out of `conditions`. */
+  isWhole: boolean;
+}
+
+const readCondition = (part: string): ReadExpression => {
+  const condition = parseConditionString(part);
+  return condition ? { conditions: [condition], isWhole: isReadable(condition) } : { conditions: [], isWhole: false };
 };
 
-const parseExpressionConditions = (raw: string): FilterCondition[] => {
-  const alternatives = parseAlternatives(raw);
-  if (alternatives) return [alternatives];
+// "a = 1 or b = 2" is one condition that any of its groups can meet; "title = War or Peace" is a value with a word in it.
+const readExpression = (raw: string): ReadExpression => {
+  const sides = splitOutsideValues(raw, /\|\||\bor\b/gi);
+  const groups = sides.length > 1 ? sides.map(readExpression) : [];
+  if (groups.length > 0 && groups.every(({ isWhole }) => isWhole)) {
+    return { conditions: [{ field: "or", op: "any", value: groups.map(({ conditions }) => conditions) }], isWhole: true };
+  }
   const parts = splitOutsideValues(raw, /&&|\band\b|;|,/gi)
     .map((part) => part.trim())
-    .filter(Boolean);
-  const conditions: FilterCondition[] = [];
-  parts.forEach((part) => {
-    if (part.startsWith("(") && /^_+$/.test(maskValues(part))) {
-      conditions.push(...parseExpressionConditions(part.slice(1, -1)));
-      return;
-    }
-    const condition = parseConditionString(part);
-    if (condition) conditions.push(condition);
-  });
-  return conditions;
+    .filter(Boolean)
+    .map((part) => (part.startsWith("(") && /^_+$/.test(maskValues(part)) ? readExpression(part.slice(1, -1)) : readCondition(part)));
+  return { conditions: parts.flatMap(({ conditions }) => conditions), isWhole: parts.length > 0 && parts.every(({ isWhole }) => isWhole) };
 };
 
 const buildQueryParams = (conditions: FilterCondition[]): Record<string, string> => {
@@ -226,7 +224,7 @@ export const parseFilterExpression = (filter: unknown): ParsedFilter | null => {
       conditions = parseQueryString(raw);
     }
     if (!conditions.length) {
-      conditions = parseExpressionConditions(raw);
+      conditions = readExpression(raw).conditions;
     }
   } else {
     conditions = parseFilterObject(normalized);

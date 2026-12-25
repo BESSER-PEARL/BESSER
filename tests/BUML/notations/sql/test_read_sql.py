@@ -237,7 +237,8 @@ def test_a_later_statement_that_is_not_applied_is_named(statement, message):
 UP = "CREATE TABLE users (id int PRIMARY KEY);\nCREATE TABLE posts (id int PRIMARY KEY, author int REFERENCES users);\n"
 
 
-@pytest.mark.parametrize("up, down", [("-- +goose Up", "-- +goose Down"), ("-- migrate:up", "-- migrate:down")])
+@pytest.mark.parametrize("up, down", [("-- +goose Up", "-- +goose Down"), ("-- migrate:up", "-- migrate:down"),
+                                      ("-- +migrate Up", "-- +migrate Down")])
 @pytest.mark.parametrize("undo", ["DROP TABLE posts; DROP TABLE users;", "DROP TABLE posts;",
                                   "ALTER TABLE posts DROP COLUMN author;"])
 def test_the_part_of_a_migration_that_undoes_it_is_not_read(up, down, undo):

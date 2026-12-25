@@ -28,9 +28,9 @@ _DIALECTS = {"postgres": "PostgreSQL", "mysql": "MySQL", "tsql": "SQL Server", "
 _COMPARED_STATEMENTS = 60
 #: How many words are taken off the end of a part that cannot be read, to read what is before them.
 _MAX_TRIES = 40
-#: The comment that starts a direction of a migration file of goose (``-- +goose Down``) or dbmate
-#: (``-- migrate:down``).
-_DIRECTION = re.compile(r"\s*--\s*(?:\+goose\s+|migrate:)(up|down)\b", re.IGNORECASE)
+#: The comment that starts a direction of a migration file of goose (``-- +goose Down``), sql-migrate
+#: (``-- +migrate Down``) or dbmate (``-- migrate:down``).
+_DIRECTION = re.compile(r"\s*--\s*(?:\+(?:goose|migrate)\s+|migrate:)(up|down)\b", re.IGNORECASE)
 #: A call of SQL Server's procedure that renames. The text is matched: after EXEC some dialects keep it as one word.
 _SP_RENAME = re.compile(r"(?:exec(?:ute)?\s+)?(?:\[?\w*\]?\.)*\[?sp_rename\b", re.IGNORECASE)
 _BRACKETS = {TokenType.R_PAREN: 1, TokenType.L_PAREN: -1}

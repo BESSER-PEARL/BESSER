@@ -1,21 +1,23 @@
-import React, { CSSProperties, useEffect, useMemo, useState } from "react";
-import { BarChartComponent } from "../charts/BarChartComponent";
+import React, { CSSProperties, lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { TEXT_COLOR } from "../charts/chartTheme";
-import { LineChartComponent } from "../charts/LineChartComponent";
-import { PieChartComponent } from "../charts/PieChartComponent";
-import { RadarChartComponent } from "../charts/RadarChartComponent";
-import { RadialBarChartComponent } from "../charts/RadialBarChartComponent";
 import { chartRows, ChartSeries, contentName, isUnnamed } from "./chartData";
 import { DataMessage, EMPTY_TEXT, FAILED_TEXT, LOADING_TEXT, UNBOUND_TEXT } from "./DataMessage";
 import { useDataVersion } from "./dataVersion";
 import { loadRows } from "./loadRows";
 
+// The chart library is half of the app: a page loads it when it shows a chart. When that fails (no connection, or the
+// app was built anew since the page was opened), the page stays and offers to load itself again.
+const onDemand = (load: () => Promise<React.ComponentType<any>>) => lazy(() => load().then(
+  (component) => ({ default: component }),
+  () => ({ default: () => <DataMessage text="Could not load the chart" onRetry={() => window.location.reload()} /> }),
+));
+
 const CHARTS = {
-  "bar-chart": BarChartComponent,
-  "line-chart": LineChartComponent,
-  "pie-chart": PieChartComponent,
-  "radar-chart": RadarChartComponent,
-  "radial-bar-chart": RadialBarChartComponent,
+  "bar-chart": onDemand(() => import("../charts/BarChartComponent").then((file) => file.BarChartComponent)),
+  "line-chart": onDemand(() => import("../charts/LineChartComponent").then((file) => file.LineChartComponent)),
+  "pie-chart": onDemand(() => import("../charts/PieChartComponent").then((file) => file.PieChartComponent)),
+  "radar-chart": onDemand(() => import("../charts/RadarChartComponent").then((file) => file.RadarChartComponent)),
+  "radial-bar-chart": onDemand(() => import("../charts/RadialBarChartComponent").then((file) => file.RadialBarChartComponent)),
 };
 
 export interface ChartBlockProps {
@@ -94,24 +96,25 @@ export const ChartBlock: React.FC<ChartBlockProps> = (props) => {
   );
   const retry = () => setAttempt((last) => last + 1);
 
-  if (!data.length) {
-    const text = !bound.length ? UNBOUND_TEXT : loading ? LOADING_TEXT : failed ? FAILED_TEXT : EMPTY_TEXT;
-    return (
-      <div
-        id={id}
-        className={className ? `bsr-runtime ${className}` : "bsr-runtime"}
-        style={{
-          width: "100%", minHeight: "400px", color: TEXT_COLOR, ...styles, display: "flex", flexDirection: "column",
-          // No chart will come here: only the message takes room
-          ...(!bound.length && { height: "auto", minHeight: 0 }),
-        }}
-      >
-        {title && <h3 style={{ textAlign: "center", margin: "0 0 10px", fontSize: "1.17em", lineHeight: 1.5, fontWeight: "bold" }}>{title}</h3>}
-        <div style={{ margin: "auto" }}>
-          <DataMessage text={text} onRetry={text === FAILED_TEXT ? retry : undefined} />
-        </div>
+  const messageInPlace = (text: string) => (
+    <div
+      id={id}
+      className={className ? `bsr-runtime ${className}` : "bsr-runtime"}
+      style={{
+        width: "100%", minHeight: "400px", color: TEXT_COLOR, ...styles, display: "flex", flexDirection: "column",
+        // No chart will come here: only the message takes room
+        ...(!bound.length && { height: "auto", minHeight: 0 }),
+      }}
+    >
+      {title && <h3 style={{ textAlign: "center", margin: "0 0 10px", fontSize: "1.17em", lineHeight: 1.5, fontWeight: "bold" }}>{title}</h3>}
+      <div style={{ margin: "auto" }}>
+        <DataMessage text={text} onRetry={text === FAILED_TEXT ? retry : undefined} />
       </div>
-    );
+    </div>
+  );
+
+  if (!data.length) {
+    return messageInPlace(!bound.length ? UNBOUND_TEXT : loading ? LOADING_TEXT : failed ? FAILED_TEXT : EMPTY_TEXT);
   }
 
   // One series that nobody named: a legend would say nothing, and the tooltip says what the numbers are.
@@ -120,23 +123,25 @@ export const ChartBlock: React.FC<ChartBlockProps> = (props) => {
   const Chart = CHARTS[chartType];
   if (!Chart) return null;
   return (
-    <Chart
-      id={id}
-      title={title}
-      color={color}
-      data={data}
-      series={unnamed ? [{ ...bound[0], label: contentName(bound[0]) }] : bound}
-      labelField="name"
-      dataField={bound[0].name}
-      options={unnamed && !byLabel ? { ...chart, showLegend: false } : chart || {}}
-      styles={styles}
-      className={className}
-    >
-      {failed && !loading && (
-        <div style={{ textAlign: "center" }}>
-          <DataMessage text={FAILED_TEXT} onRetry={retry} />
-        </div>
-      )}
-    </Chart>
+    <Suspense fallback={messageInPlace(LOADING_TEXT)}>
+      <Chart
+        id={id}
+        title={title}
+        color={color}
+        data={data}
+        series={unnamed ? [{ ...bound[0], label: contentName(bound[0]) }] : bound}
+        labelField="name"
+        dataField={bound[0].name}
+        options={unnamed && !byLabel ? { ...chart, showLegend: false } : chart || {}}
+        styles={styles}
+        className={className}
+      >
+        {failed && !loading && (
+          <div style={{ textAlign: "center" }}>
+            <DataMessage text={FAILED_TEXT} onRetry={retry} />
+          </div>
+        )}
+      </Chart>
+    </Suspense>
   );
 };

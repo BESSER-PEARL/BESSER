@@ -132,3 +132,14 @@ def test_a_foreign_key_has_an_index(tmp_path):
     unique = {line.strip().split(":")[0] for line in lines if "unique=True" in line}
     assert indexed == {"city_id", "customer_id", "boss_id", "students_id", 'Column_("tags"'}
     assert keys - indexed - unique == {"courses_id", 'Column_("tagged"'}
+
+
+def test_the_list_of_a_class_with_a_secret_key_has_no_order_and_no_offset_of_its_own(tmp_path):
+    """The order would tell how the secrets compare, and SQL Server refuses an offset without an order."""
+    from besser.generators.backend import BackendGenerator
+
+    key = Class("Session", attributes={Property("access_token", StringType, is_id=True), Property("name", StringType)})
+    BackendGenerator(DomainModel("Safe", types={key}), output_dir=str(tmp_path)).generate()
+    router = next(tmp_path.rglob("routers/session.py")).read_text(encoding="utf-8")
+    listing = router[router.index("def get_all_session("):router.index("def get_count_session(")]
+    assert "order_by" not in listing and "query.offset(skip or None).limit(limit)" in listing

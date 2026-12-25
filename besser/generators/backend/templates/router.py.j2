@@ -299,8 +299,11 @@ def get_all_{{ class.name | lower}}(detailed: bool = False, skip: Skip = 0, limi
     if ids:
         query = query.filter({{ class.name }}.{{ pk }}.in_(ids))
     {% endif %}
+    {% if list_order.by %}
     # Ordered by the key: the parts of the list (skip, limit) fit together, and a record that is saved keeps its place
-    query = query.order_by({{ list_order.by | join(', ') }}).offset(skip).limit(limit)
+    query = query.order_by({{ list_order.by | join(', ') }})
+    {% endif %}
+    query = query.offset(skip or None).limit(limit)
     {% if detailed_one or ns.end_name_multiple or ns.one_to_many or ns.assoc_links %}
     # Use detailed=true to get entities with eagerly loaded relationships (for tables with lookup columns)
     if detailed:

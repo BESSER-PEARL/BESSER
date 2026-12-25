@@ -924,6 +924,14 @@ export const TableComponent: React.FC<Props> = ({
     return details ? `${called} (${details})` : called;
   };
 
+  // Asked before a row goes, by its bin icon and by a Delete button of the page
+  const removeQuestion = (row: any): string => {
+    const name = entityLabel.toLowerCase() || "row";
+    return relation?.removePath
+      ? `Take this ${name} off the list? The ${name} itself is kept.`
+      : `Delete ${describeRow(row)}? This cannot be undone.`;
+  };
+
   // The names of a row and of the records it is related to, by what the API calls them ("PurchaseOrder 1")
   const recordNames = (row: any): Record<string, string> => {
     const names: Record<string, string> = {};
@@ -1047,6 +1055,7 @@ export const TableComponent: React.FC<Props> = ({
     },
     remove: deleteRow,
     describe: describeRow,
+    removeQuestion,
   }));
 
   return (
@@ -2041,11 +2050,7 @@ export const TableComponent: React.FC<Props> = ({
                           title="Remove"
                           aria-label={`Remove this ${entityLabel.toLowerCase() || "row"}`}
                           onClick={() => {
-                            const name = entityLabel.toLowerCase() || "row";
-                            // Same confirmation as CrudButton: a delete cannot be undone
-                            if (window.confirm(relation?.removePath
-                              ? `Take this ${name} off the list? The ${name} itself is kept.`
-                              : `Delete ${describeRow(row)}? This cannot be undone.`)) {
+                            if (window.confirm(removeQuestion(row))) {
                               deleteRow(row);
                             }
                           }}

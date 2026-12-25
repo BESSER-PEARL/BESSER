@@ -4,7 +4,26 @@ the button that submits it."""
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from besser.BUML.metamodel.gui import Button, ButtonActionType, Form, InputField, InputFieldType, Text, ViewContainer
+from besser.BUML.metamodel.structural import Enumeration
 from besser.utilities.utils import display_order_key
+
+
+# The control of an attribute by its type; any other type is typed into a text box
+_CONTROL_BY_TYPE = {
+    "int": InputFieldType.Number, "float": InputFieldType.Number, "bool": InputFieldType.Checkbox,
+    "date": InputFieldType.Date, "time": InputFieldType.Time, "datetime": InputFieldType.DateTime,
+}
+
+
+def control_for(attribute: Any) -> InputFieldType:
+    """The control that suits an attribute: a number field, a date, a tick box, a choice of the values of its
+    enumeration. Several values are typed into a text box."""
+    attribute_type = getattr(attribute, "type", None)
+    if attribute.multiplicity.max > 1:
+        return InputFieldType.Text
+    if isinstance(attribute_type, Enumeration):
+        return InputFieldType.Dropdown
+    return _CONTROL_BY_TYPE.get(getattr(attribute_type, "name", None), InputFieldType.Text)
 
 
 def elements_in_order(elements: Iterable[Any]) -> List[Any]:

@@ -851,8 +851,9 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
         )
 
     # Post-processing: Resolve Action and Button class references
-    def resolve_action_references(elements):
-        """Recursively resolve Action references (target_screen, target_class) and Button class references."""
+    def resolve_action_references(elements, screen):
+        """Recursively resolve Action references (target_screen, target_class) and Button class references
+        of the elements of ``screen``."""
         for element in elements:
             # Resolve Button class references (method_btn, entity_class, instance_source)
             if isinstance(element, Button):
@@ -877,13 +878,17 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
 
                 # Resolve instance_source (Table component reference)
                 if element.instance_source and isinstance(element.instance_source, str):
-                    # Try to find the component by ID
-                    for screen in screen_list:
-                        if hasattr(screen, 'view_elements'):
-                            component = find_component_by_id(screen.view_elements, element.instance_source)
-                            if component:
-                                element.instance_source = component
-                                break
+                    # A row is chosen on the page of the button; only "create" opens the table of another page
+                    places = screen_list if element.actionType == ButtonActionType.Create else [screen]
+                    component = next(filter(None, (
+                        find_component_by_id(place.view_elements, element.instance_source) for place in places)), None)
+                    if component is None:
+                        # Its table was deleted or replaced: the button works as one that never named a table
+                        logger.warning(
+                            "The button %r of the page %r works on the table %r, which is not there: it now takes "
+                            "the table of its class on its page, the open record, or asks for the record.",
+                            element.name, screen.description or screen.name, element.instance_source)
+                    element.instance_source = component
 
                 # Resolve target_screen for Navigate action
                 if element.targetScreen is None and element.actionType == ButtonActionType.Navigate:
@@ -924,7 +929,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
 
             # Recursively process children in containers
             if isinstance(element, ViewContainer) and hasattr(element, 'view_elements'):
-                resolve_action_references(element.view_elements)
+                resolve_action_references(element.view_elements, screen)
 
     # Every way a link may name a page: its id, route, name or screen name.
     screens_by_key: Dict[str, Screen] = {}
@@ -1010,7 +1015,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
     # Apply resolution to all screens
     for screen in screen_list:
         if hasattr(screen, 'view_elements'):
-            resolve_action_references(screen.view_elements)
+            resolve_action_references(screen.view_elements, screen)
             resolve_page_links(screen.view_elements)
             resolve_record_references(screen.view_elements, screen.record_class, screen in lost_record_screens)
     warn_unconnected_components(screen_list)

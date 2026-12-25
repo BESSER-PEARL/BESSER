@@ -258,16 +258,21 @@ endpoint and selected row:
 
 - **Create** opens the table's Add dialog (POST ``/<entity>/``).
 - **Update** opens the Edit dialog on the table's selected row (PUT).
-- **Delete** deletes the selected row (DELETE), after a confirmation prompt that names it
-  when ``confirmation_required`` is set.
+- **Delete** deletes the selected row (DELETE), always after a confirmation prompt that names it: the
+  button's own question when ``confirmation_required`` is set, otherwise the question of the row's delete icon.
 
 The table is the button's ``instance_source`` or, failing that, the table
 bound to the button's ``entity_class`` on the same screen. A create button
 with no such table on its screen navigates to the first screen that has one
 (a record page is left out: it opens only for a record) and opens its dialog there. Update and delete report "Select a row in the
 table first" when nothing is selected; the confirmation prompt comes only once
-the action can run. A CRUD button with no bound table is
-rendered as a plain button.
+the action can run. A delete button with no bound table, on the page of one record of its
+class (or of a subclass), deletes that record after the question and goes back to the page before. Any other
+CRUD button with no bound table is rendered as a plain button, which the log names.
+
+A button of a web editor project that names a table which is not on its page (the table was deleted or
+replaced; for a create button: is on no page) is read as a button without an ``instance_source``, with a
+warning in the log.
 
 FormBlock
 ^^^^^^^^^
@@ -281,6 +286,10 @@ Submitting a form bound to a class (``Form.data_binding``) POSTs ``/<class>/`` w
 value of every input bound to an attribute (typed from the attribute; an empty field is
 left out so the backend applies its default; a group of checkboxes or a multi-select
 sends every choice; a file input sends the name of the file, because the app stores no files).
+A number is sent as it was typed; a text that is no number (``1,5``, ``12 000``) is sent as it is, so that
+the backend names the field instead of a cut number being saved. In a web editor project, a plain
+``<input>`` without a ``type`` gets the control of its attribute: a number field, a date, time or date and
+time picker, a tick box, or the values of its enumeration; an input that names a ``type`` keeps it.
 Only the submit button and Enter in an input save the form, not a method button, a table or a chat
 inside it. An error names the fields by their labels. After a success the
 form opens its ``success_screen``, or shows its ``success_message`` (else "Book saved.")
@@ -291,6 +300,10 @@ An input is required when it says so or when its attribute is mandatory without 
 default (a yes/no field never is), and it shows the attribute's default. Its rows,
 length, range, step and accepted file types come from the model; without a step a
 decimal attribute takes any decimal. A colour stays empty until one is chosen.
+
+A form that creates a record and has no input for an attribute a new record is refused without (mandatory,
+without a default, not filled by the server) gets one, below the inputs that were drawn, with the control of
+the attribute's type; the log names each. A mandatory relation gets its choice of records in the same way.
 
 A form of mode ``edit`` changes the record its page shows (``useRecord`` of
 ``runtime/recordContext.tsx``): it opens with the values of the record and PUTs
@@ -580,6 +593,7 @@ Generated Structure
    │   │   │   ├── FieldValue.tsx
    │   │   │   ├── MetricCardBlock.tsx
    │   │   │   ├── CrudButton.tsx
+   │   │   │   ├── crudQuestion.ts
    │   │   │   ├── FormBlock.tsx
    │   │   │   ├── formData.ts
    │   │   │   ├── recordContext.tsx

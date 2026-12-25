@@ -31,9 +31,13 @@ const SENTENCES: [RegExp, (...parts: string[]) => string][] = [
   [/^The record refers to a record that does not exist/, () => "Another record still uses this one, or one you chose does not exist any more"],
 ];
 
+// A name of the model in any script: \w knows only the Latin letters without accents
+const anyScript = (pattern: RegExp): RegExp =>
+  new RegExp(pattern.source.replace(/\\w/g, "[\\p{L}\\p{M}\\p{N}_]"), `${pattern.flags}u`);
+
 const readable = (detail: string, status: number): string => {
   for (const [pattern, say] of SENTENCES) {
-    const match = pattern.exec(detail);
+    const match = anyScript(pattern).exec(detail);
     if (match) return sentence(say(...match.slice(1)));
   }
   // Only a conflict (409) carries words of the database; a method refuses in its own

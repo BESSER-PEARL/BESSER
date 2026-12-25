@@ -30,19 +30,29 @@ const isBool = (type?: string): boolean => ["bool", "boolean"].includes((type ||
 // What a control submits: its text, or the name of a chosen file (the app stores no files)
 const textOf = (value: FormDataEntryValue): string => (typeof value === "string" ? value : value.name);
 
+// A number as it was typed ("12", "1.5", "1e3"). A text that is none ("1,5", "12 000", "2.5" for a whole number)
+// is sent as it is, so that the server names the field: cut at the first other character it was saved as 1, 12 and 2.
+const toNumber = (text: string, whole: boolean): number | string => {
+  const typed = text.trim();
+  const number = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(typed) ? Number(typed) : NaN;
+  return Number.isFinite(number) && (!whole || Number.isInteger(number)) ? number : typed;
+};
+
 const toValue = (type: string | undefined, raw: string | undefined): any => {
   const text = raw ?? "";
   switch ((type || "str").toLowerCase()) {
     case "int":
     case "integer":
-      return parseInt(text, 10);
+      return toNumber(text, true);
     case "float":
     case "double":
     case "decimal":
-      return parseFloat(text);
+      return toNumber(text, false);
     case "bool":
     case "boolean":
-      return raw !== undefined && text !== "false";
+      // A box that is not ticked is "no" and a ticked one submits "on"; a word typed into a text box is the server's to read
+      if (raw === undefined || text === "false") return false;
+      return text === "true" || text === "on" ? true : text;
     default:
       return text;
   }
@@ -74,7 +84,7 @@ export const formPayload = (fields: FormBlockField[], data: FormData, update?: F
       continue;
     }
     const value = field.multiple === "text" ? raw.join(", ") : toValue(field.type, raw[0]);
-    if (value === "" || (typeof value === "number" && Number.isNaN(value))) {
+    if (value === "") {
       if (updating && field.nullable) payload[field.field] = null;
       continue;
     }

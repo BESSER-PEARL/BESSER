@@ -182,5 +182,5 @@ OCL constraint support details
   every emitted validator is syntax-checked before it is written. Under the
   :doc:`backend` generator, the ``database.py`` it generates checks many of these
   rules before each commit, and the comment says so instead (see "Model Rules
-  Across Associations" there). A rule that compares an enumeration, a date or a time with text
-  (``self.placed > '2026-01-01'``) is handled the same way.
+  Across Associations" there), and those of the rules on one object that the schema leaves to it, such as
+  ``self.placed > '2026-01-01'``.

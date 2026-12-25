@@ -732,6 +732,20 @@ def test_what_someone_added_to_a_table_stays(sqlite_app):
     assert "my_titles" in [row[0] for row in app.sql("SELECT name FROM sqlite_master WHERE type = 'index'")]
 
 
+def test_the_tables_of_the_accounts_are_not_said_to_be_unused(sqlite_app):
+    pytest.importorskip("argon2")
+    pytest.importorskip("limits")
+    app = sqlite_app
+    for note in ([], [text("note", is_optional=True)], []):
+        BackendGenerator(DomainModel("Shop", types={cls("Book", text("title"), *note)}), output_dir=str(app.folder),
+                         accounts=True).generate()
+        app.start()
+        app.sql("INSERT OR IGNORE INTO besser_account VALUES (1, 'ana', 'x', 'admin', '2026-01-02 03:04:05')")
+        app.start()
+        assert "besser_" not in app.log
+    assert app.sql("SELECT username FROM besser_account") == [("ana",)]
+
+
 def test_numbers_that_are_not_given_again(sqlite_app):
     """AUTOINCREMENT, in a table that someone made."""
     app = sqlite_app

@@ -458,7 +458,8 @@ Without ``DATABASE_URL`` the application keeps its data in the SQLite file ``dat
 folder it is started from. The file keeps that name when the backend is generated again. So change the model, generate
 the application over its old version (or pull it), install its packages again (``pip install -r requirements.txt``;
 ``start.py`` and ``docker compose up --build`` do it) and start it: **it changes the tables of an SQLite or PostgreSQL
-database to the new model by itself, and the records stay.** When the model did not change, nothing happens.
+database to the new model by itself, and the records stay.** When neither the model nor the version of BESSER changed,
+nothing happens. A newer version can add an index or a rule to the same model; that is done and said in the same way.
 
 .. code-block:: text
 
@@ -480,27 +481,36 @@ database to the new model by itself, and the records stay.** When the model did 
      - It is added, and empty in the records that exist. With a default value, they get that value.
    * - A new required attribute with a default value
      - It is added, and the records that exist get that value.
+   * - A whole number that is a decimal number now
+     - The column is changed.
    * - A longer text, a new value of an enumeration, an attribute or link that is optional now
      - The column is changed.
    * - An attribute or link that is required now
      - The column is changed when every record has a value. Else the application does not start.
    * - A removed attribute, link or class
-     - **Nothing is deleted.** The database keeps the values, new records are saved without them, and the log names them
-       at each start. When the attribute comes back, so do its values. The records of a removed class still hold those
-       they refer to, which then cannot be deleted.
+     - **Nothing is deleted.** The database keeps the values, and the log names them at each start. New records are saved
+       without a value, or with the default value that the attribute had. When the attribute comes back, so do its values;
+       records without one get its default value. The records of a removed class still hold those they refer to, which
+       then cannot be deleted.
+   * - A link that gives way to a new link between the same classes, for example a link to one record that becomes a link
+       to many
+     - The application does not start when records are linked: it would show them without their links. See
+       `Keeping links`_.
    * - An attribute, or an external identifier, that is unique now
      - The rule is added. While records share a value, it is not, and the log says so at each start.
    * - A new required attribute without a default value, or a new required link
      - The application does not start: nothing tells what the records should have.
    * - A renamed attribute, link or class
      - The application does not start: a database cannot tell a new name from a removal and an addition. The same goes
-       for an attribute that is removed while one of the same type is added.
+       for an attribute that is removed while one of the same type is added. If it was no rename, start the application
+       once without the new one, then add it.
    * - Another type, or a shorter text that some records do not fit
      - The application does not start.
    * - A removed value of an enumeration, or a removed subclass, that records have
      - The application does not start: it could not read these records.
    * - Another identifier, parent class or target of a link
-     - The application does not start.
+     - The application does not start, and ``besser migrate`` does not do this either. For an identifier or a parent, add
+       the changed class under another name beside the old one, enter the records there, and remove the old class later.
 
 A class without records takes any of these changes. All changes are made together or not at all, and several processes
 that start at the same time make them once.
@@ -513,13 +523,13 @@ that start at the same time make them once.
     one. Nothing was changed, and the app did not start:
       - Book.pages is new and required, and 12 records have no value for it: give it a default value, or make it optional.
     Correct the model and generate the app again, or change the database: pip install "besser[migrate]", then in
-    /home/ana/library/backend run 'besser migrate .', which asks about each point and keeps a copy of the file.
+    /home/ana/library/backend run 'besser migrate .', which asks what to do with these records and keeps a copy of the file.
     The previous version of the app still works with this database. To start with an empty one, rename the file
     ./data/Library.db.
 
 It stops because in these cases it would fail on your records or show them as if their values were gone, and records you
-add then would make it harder to go back. :doc:`besser migrate <../cli/migrate>` is the tool for them: it asks what was
-renamed and which value to use. With Docker Compose, the file is in a volume. Copy it out, migrate it, and copy it back,
+add then would make it harder to go back. The message names :doc:`besser migrate <../cli/migrate>` where it can help: it
+asks what was renamed and which value to use. Its ``--drop`` deletes values. With Docker Compose, the file is in a volume. Copy it out, migrate it, and copy it back,
 in the folder of ``docker-compose.yml``:
 
 .. code-block:: console
@@ -529,8 +539,19 @@ in the folder of ``docker-compose.yml``:
     docker compose cp backend/data/. backend:/app/data
     docker compose up --build
 
+.. _Keeping links:
+
+**Keeping links.** Say a book had one author, and has many now. The authors stay in the database, in a place that the
+application does not read any more. To keep them in the application, have both links for a while:
+
+#. Give the old link back, and add the new one with another name for its end: ``Book.author`` and ``Book.authors``.
+#. Generate and start the application, and enter the authors of each book in the new link.
+#. Remove the old link, and generate again.
+
+To go on without the old links, generate and start the application once with neither of the two, then add the new one.
+
 **Copies.** An SQLite file is copied beside itself before it is changed: ``Library.backup-1.db``, then ``-2``, and so on.
-They are never deleted, so delete those you do not need. To go back, stop the application and give the copy the name of the
+A start that was cut off and is tried again uses the copy it made. They are never deleted, so delete those you do not need. To go back, stop the application and give the copy the name of the
 file. A PostgreSQL database is not copied: make a backup of your own before you start a new version.
 
 **Other databases** (MySQL, SQL Server, Oracle) are never altered. The application starts, logs one line that says which
@@ -540,10 +561,13 @@ database. ``besser migrate --dry-run`` prints the SQL for them.
 What to know besides:
 
 * The database user needs the right to alter tables, but only when the model changed.
-* On SQLite, a changed table is copied into a new one. Indexes, triggers and views that you added stay.
+* On SQLite, a changed table is copied into a new one. Indexes, triggers and views that you added stay, and so does a
+  column with its default value.
+* What the model does not have any more is marked in the database, so that a later attribute or class is not taken for its
+  new name: by a comment in PostgreSQL. In SQLite, a comment stands in the default value of a column, and a removed class has
+  an empty view, ``loan: Not in the model any more ...``. Leave them.
 * ``CHECK`` constraints are not compared. The backend writes none: the application checks the rules of the model itself.
-* When an attribute moves to a subclass that is new, or a link to one record becomes a link to many, the old values stay
-  in their old column and are not moved.
+* When an attribute moves to a subclass that is new, the old values stay in their old column and are not moved.
 * The messages name the database, never its host, user or password.
 
 Many Requests at the Same Time

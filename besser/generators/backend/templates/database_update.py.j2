@@ -451,10 +451,14 @@ class Comparison:
         if same_parent and before == now:
             return True
         records = self.count(name)
+        gone = [table for column, (table, _) in self._targets(name).items() if column in before and table not in self.tables]
         if same_parent and now < before and not self._repeated(name, now):
             self.narrower_keys[name] = key["name"]
             return True
-        if records:
+        if records and gone:
+            self._ask(f"{self._class_of(name)} ({_records(records)}) belongs to the class {gone[0]}, which is not in the "
+                      "model any more. If that was renamed, the database has to be told, or give it its old name back.")
+        elif records:
             self._ask(f"{self._class_of(name)} has another identifier or another parent class in the model now, and "
                       f"{_records(records)} with the old one: give it the old one back. To go on with the new one, add "
                       "it as a class with another name beside the old one, start the app, enter the records there, and "
@@ -667,9 +671,11 @@ class Comparison:
                       ] if before else []
             if len(family) < 2 or family[0] is not family[1] or before[1] != target[1]:
                 earlier = f"to {self._class_of(before[0])} by its {before[1]}" if before else "to nothing before"
+                gone = before is not None and before[0] not in self.tables
                 self._ask(f"{label} refers to {self._class_of(target[0])} by its {target[1]} now, and "
-                          f"{_records(self._filled(name, column))} {earlier}: give the link a new name.",
-                          migrate_helps=False)
+                          f"{_records(self._filled(name, column))} {earlier}: " + (
+                              f"if the class {before[0]} was renamed, the database has to be told. Else " if gone else "")
+                          + "give the link a new name.", migrate_helps=gone)
         return f"{label} refers to {self._class_of(target[0])} now"
 
     def _compare_literals(self, name):

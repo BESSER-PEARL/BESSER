@@ -226,7 +226,8 @@ outline under an ``[outline of all N lines]`` line when there is one, and
 a ``[hint: ...]`` line when there is a hint. Inside a JSON string every quote,
 backslash and line break of the file was escaped, about 12% more tokens on
 generated code. Errors and the ``unchanged`` stub stay JSON. ``list_files`` returns one ``<path> <size>`` line per
-file, skipping installed dependencies, build output and any directory holding
+file, skipping installed dependencies, build output (not the project's own source
+in a folder named ``build``, ``dist`` or ``target``) and any directory holding
 a ``pyvenv.cfg`` (a virtualenv, whatever its name; it is named under
 ``not_listed``). Past 300 files it lists source files first and ends with a
 ``... N more files not listed`` line counting the rest per directory.

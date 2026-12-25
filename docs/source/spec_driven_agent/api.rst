@@ -110,7 +110,7 @@ Endpoints
        ``.env`` files) are left as they are. A file the app's own
        ``.gitignore`` files exclude is sent only when the repository already
        tracks it, as ``git add`` does, or when it is a built file the app's
-       code opens. ``warnings`` names each file over GitHub's 100 MB,
+       code opens or the project's own source in a folder named as a build's. ``warnings`` names each file over GitHub's 100 MB,
        which is left out. ``deploy_config.owner`` is the
        owner of an existing repo (an organization or another user; the
        signed-in user when omitted). ``deploy_config.base_commit_sha``

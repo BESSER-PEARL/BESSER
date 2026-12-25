@@ -113,6 +113,7 @@ from besser.spec_driven_agent.run_report import RECIPE_FILENAME
 from besser.spec_driven_agent.state.agent_trace import TRACE_DIRNAME, record_generated_files
 from besser.spec_driven_agent.state.checkpoint import CHECKPOINT_FILENAME
 from besser.spec_driven_agent.state.generator_output import store_written_files
+from besser.spec_driven_agent.state.project_files import walk_project
 from besser.spec_driven_agent.state.trace_model import generator_output_record
 from besser.spec_driven_agent.validation import frontend_source
 from besser.spec_driven_agent.validation.frontend_resolution import _strip_comments
@@ -2474,8 +2475,7 @@ class ToolExecutor:
         from besser.spec_driven_agent.agent.prompt_builder import _SNAPSHOT_SKIP_DIRS
 
         files = []
-        for root, dirs, filenames in walk_plain(directory):
-            dirs[:] = [d for d in dirs if d not in _SNAPSHOT_SKIP_DIRS]
+        for root, dirs, filenames in walk_project(directory, _SNAPSHOT_SKIP_DIRS, self.workspace):
             venvs = [d for d in dirs if os.path.isfile(os.path.join(root, d, "pyvenv.cfg"))]
             if venvs:
                 dirs[:] = [d for d in dirs if d not in venvs]
@@ -4348,8 +4348,7 @@ class ToolExecutor:
                 yield single_file, rel_path
                 return
 
-            for root, dirs, filenames in walk_plain(walk_root):
-                dirs[:] = [name for name in dirs if name not in _UNSEARCHED_DIRS]
+            for root, dirs, filenames in walk_project(walk_root, _UNSEARCHED_DIRS, self.workspace):
                 dirs.sort(key=lambda name: name == COMMAND_OUTPUT_DIR)
                 for fname in filenames:
                     if not fnmatch.fnmatch(fname, file_glob):

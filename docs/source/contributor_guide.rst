@@ -324,20 +324,19 @@ the full picture.
 Testing and Quality Checks
 --------------------------
 
-Run the full suite before pushing, scoped to ``tests/``:
-
-.. code-block:: bash
-
-   python -m pytest tests/
-
-CI runs ``python -m pytest tests/ -n auto -q --tb=short``; ``-n auto`` is pytest-xdist (in the ``dev`` extra) with one worker per core.
-
-While iterating, target the area you are changing:
+Run the tests of the area you changed before pushing; they mirror the source tree:
 
 .. code-block:: bash
 
    python -m pytest tests/generators -k sqlalchemy
    python -m pytest tests/BUML/metamodel/structural -k library
+
+CI runs the full suite for every pull request, on several runners at once. On one machine it takes
+about an hour with four workers (``-n auto`` is pytest-xdist, in the ``dev`` extra, with one worker per core):
+
+.. code-block:: bash
+
+   python -m pytest tests/ -n auto --dist loadfile -q --tb=short
 
 If ``openpyxl`` is not installed, skip the module that imports it so collection
 does not fail:

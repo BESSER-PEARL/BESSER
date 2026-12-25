@@ -5166,7 +5166,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         and leaves a NOTE in the schema (pydantic_classes_template.py.j2). The
         rule is the user's own words in the model, so it is checklist work,
         not a comment that can be shipped unimplemented. FastAPI scaffolds
-        only - the placement names a router file.
+        only - the placement names one of their files.
         """
         if self._scaffold_family() != "fastapi" or self.domain_model is None:
             return []
@@ -5183,6 +5183,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                                  | {constraint.name for constraint, _ in
                                     SQLAlchemyGenerator(self.domain_model).get_unique_invariants()})
         modules = router_modules(self.domain_model)
+        # Where database.py has the session events, extensions.py is run by every route (RULES_PLACE).
+        in_one_place = self._generator_used in self._COMMIT_CHECKING_GENERATORS
         tasks: list[str] = []
         for constraint in list(getattr(self.domain_model, "constraints", None) or []):
             context = getattr(constraint, "context", None)
@@ -5211,9 +5213,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     f"Enforce the modeled rule '{constraint.name}' of {cls} - OCL: "
                     f"{enforced}. The generators could not express it "
                     "(it spans relationships), so nothing enforces it yet: implement "
-                    f"the check in the create and update endpoints of routers/{modules[cls]}.py "
-                    "and in every modeled method that changes the values involved, and "
-                    "refuse a violating request with HTTP 400 naming the rule."
+                    + (f"it in extensions.py, in listeners on {cls} and on each class whose change can break it, "
+                       if in_one_place else
+                       f"the check in the create and update endpoints of routers/{modules[cls]}.py "
+                       "and in every modeled method that changes the values involved, ")
+                    + "and refuse a violating request with HTTP 400 naming the rule."
                 )
             if deferred is not None:
                 # Refused at creation, the record could never be created; refused

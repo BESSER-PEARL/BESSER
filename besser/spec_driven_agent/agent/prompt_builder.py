@@ -1756,6 +1756,17 @@ def recap_inventory(inventory: str, named: str) -> str:
 _CRUD_GENERATORS = ("generate_fastapi_backend", "generate_web_app", "generate_rest_api", "generate_django")
 
 
+# Where the generated backend runs a rule for every route (docs/source/generators/backend.rst, "Rules on a
+# record"). Near the top of the inventory, which the planner reads cut to its first characters.
+RULES_PLACE = (
+    "Rules on records belong in extensions.py beside main_api.py (loaded at start, never regenerated), not in "
+    "routers: before_insert and before_update listeners on the class (propagate=True for its subclasses) that raise "
+    "HTTPException. Every route that writes the record or its link, from either side, runs them. A many-to-many "
+    "link is no record: check it in a before_commit listener on database.SessionLocal."
+)
+_LOADS_EXTENSIONS = 'import_module("extensions")'
+
+
 def build_inventory(output_dir: str, domain_model, generator_name: str | None) -> str:
     """
     Describe what the generator produced -- for the LLM's context.
@@ -1779,6 +1790,7 @@ def build_inventory(output_dir: str, domain_model, generator_name: str | None) -
     # top-level names: a few hundred tokens). Code files first, so a cap
     # can only ever drop assets and notes.
     files: list[tuple[int, str, str]] = []
+    loads_extensions = False
     for root, _dirs, filenames in walk_project(output_dir, _SNAPSHOT_SKIP_DIRS):
         for f in filenames:
             ext = os.path.splitext(f)[1].lower()
@@ -1789,6 +1801,9 @@ def build_inventory(output_dir: str, domain_model, generator_name: str | None) -
             full = os.path.join(root, f)
             rel = os.path.relpath(full, output_dir).replace(chr(92), '/')
             size = os.path.getsize(full)
+            if f == "main_api.py":
+                with open(full, encoding="utf-8", errors="ignore") as source:
+                    loads_extensions |= _LOADS_EXTENSIONS in source.read()
             symbols = _symbol_map(full)
             files.append((
                 0 if ext in _SYMBOL_PATTERNS else 1,
@@ -1799,6 +1814,8 @@ def build_inventory(output_dir: str, domain_model, generator_name: str | None) -
 
     lines = [f"Generator `{generator_name}` produced {len(files)} files:" if generator_name
              else f"The existing project has {len(files)} files:"]
+    if loads_extensions:
+        lines.insert(0, RULES_PLACE)
     for _, _, entry in files[:_INVENTORY_MAX_FILES]:
         lines.append(f"  - {entry}")
     if len(files) > _INVENTORY_MAX_FILES:

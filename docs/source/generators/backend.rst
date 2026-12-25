@@ -346,7 +346,25 @@ the generated ``Dockerfile`` copies ``extensions.py`` into the image when it exi
   A link of a **many-to-many** association belongs to no class: adding or removing one runs no listener of the
   two records (only a ``PUT`` runs ``before_update`` of the record it is sent to). Write a rule on such links as an
   OCL constraint (``self.items->size() <= 3``), which is checked whenever a change is committed, from both
-  sides. The links of an association class are records of that class, with its listeners.
+  sides. For one that OCL cannot state, listen to ``before_commit`` of the session, which every route passes:
+
+  .. code-block:: python
+
+      from fastapi import HTTPException
+      from sqlalchemy import event, func, select
+
+      from database import SessionLocal
+      from sql_alchemy import booking_tags
+
+
+      @event.listens_for(SessionLocal, "before_commit")
+      def at_most_two_tags(session):
+          session.flush()
+          bookings = select(booking_tags.c.tagged).group_by(booking_tags.c.tagged).having(func.count() > 2)
+          if session.execute(bookings).first():
+              raise HTTPException(status_code=422, detail="A booking has two tags at most")
+
+  The links of an association class are records of that class, with its listeners.
 
 - **Configuration and secrets**: read them from environment variables (``os.environ``) instead of writing them
   into code. The generated code already reads ``DATABASE_URL`` and ``PORT`` this way. With Docker, pass them at

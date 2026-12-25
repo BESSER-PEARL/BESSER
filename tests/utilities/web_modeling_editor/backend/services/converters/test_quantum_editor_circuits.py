@@ -212,6 +212,7 @@ def test_the_metadata_of_a_replaced_gate_is_ignored():
     ([{"type": "H"}, 1], {}, "Column 1, wire 1"),
     ([1, None], {}, "Column 1, wire 2"),
     (["RXX", 1], {}, "RXX gate in column 1, wire 1"),
+    (["RXX(0.5)", 1], {}, r"RXX\(0.5\) gate in column 1, wire 1"),
     (["Swap"], {}, "Swap gate in column 1, wire 1"),
     (["Swap", "H"], {}, "Swap gate in column 1, wire 1"),
     (["QFT", 1], {"0_0": {"type": "QFT", "height": 3 * 10 ** 5}}, "height 300000"),
@@ -394,12 +395,13 @@ def test_the_generated_script_defines_what_it_uses(name, tmp_path):
 
 @pytest.mark.parametrize("name", ALL_CIRCUITS)
 def test_the_generated_script_runs(name, tmp_path):
-    """Adders without their second register, placeholders under controls and the like stopped the script."""
+    """Adders without their second register, placeholders under controls and the like stopped the script, and so did
+    the editor's Empty Circuit."""
     code = _generate(_circuit(ALL_CIRCUITS[name]), tmp_path)
     if ALL_CIRCUITS[name]["cols"] and "measure" not in code:
         code = code.replace("# Draw\n", "qc.measure_all()\n# Draw\n")
-    if ALL_CIRCUITS[name]["cols"]:
-        assert sum(_run(code)["counts"].values()) == 1024
+    counts = _run(code).get("counts", {})
+    assert sum(counts.values()) == (1024 if ALL_CIRCUITS[name]["cols"] else 0)
 
 
 @pytest.mark.parametrize("operation", _example_operations(), ids=lambda op: type(op).__name__)

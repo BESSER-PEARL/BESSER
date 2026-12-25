@@ -12,6 +12,7 @@ from besser.BUML.metamodel.quantum.quantum import (
     ParametricGate, OrderGate, ScalarGate, FunctionGate,
     RXXGate, RZZGate, RZXGate, RYYGate, BellGate, iSwapGate, SqrtSwapGate, PhaseGate
 )
+import logging
 import math
 import re
 
@@ -20,11 +21,14 @@ from besser.utilities.web_modeling_editor.backend.services.converters.quantum_sy
     EDITOR_GATES,
     editor_gate_type,
     editor_symbol,
+    has_unread_angle,
     split_rotation,
 )
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 
 from .utils import sanitize_name
+
+logger = logging.getLogger(__name__)
 
 # Gates between two wires, written as one cell on each of them (the editor writes a Swap as one cell and its height).
 _TWO_WIRE_GATES = {
@@ -38,6 +42,10 @@ _TWO_WIRE_GATES = {
     "SqrtSwap": SqrtSwapGate, "SQRT_SWAP": SqrtSwapGate,
 }
 
+
+# The two-wire gates that need a second wire: a name, with or without a plain number. With any other angle, such as
+# ``RXX(pi/2)`` or ``RXX(.5)``, one cell was a custom gate before the angle was read, and saved circuits still open.
+_PLAIN_TWO_WIRE = re.compile(r"\w+(?:\(-?\d+(?:\.\d+)?(?:e[-+]?\d+)?\))?")
 
 # The editor adds wires for a gate that needs more than there are, up to this many.
 _EDITOR_WIRES = 16
@@ -122,7 +130,8 @@ def _gate_wires(symbol, wire, height, col, num_qubits, col_idx):
 
 
 def _wire_pairs(gate_class, cells, heights, col, num_qubits, col_idx):
-    """The two wires of each two-wire gate of a column. ``cells`` lists the wires that hold its symbol."""
+    """The two wires of each two-wire gate of a column, the same one twice for a custom gate. ``cells`` lists the wires
+    that hold its symbol."""
     pairs, unpaired = [], []
     for wire in cells:
         height = heights.get((col_idx, wire))
@@ -135,6 +144,8 @@ def _wire_pairs(gate_class, cells, heights, col, num_qubits, col_idx):
         # A circuit saved without heights: the editor shows a Swap on its wire and the next one.
         pairs.append((unpaired[-1], unpaired[-1] + (1 if gate_class is SwapGate else 0)))
     for first, second in pairs:
+        if first == second and not _PLAIN_TWO_WIRE.fullmatch(col[first]):
+            continue
         if first == second or (second not in cells and not _is_free(col, second, num_qubits)):
             raise ConversionError(
                 f"The {col[first]} gate in {_cell(col_idx, first)} has no second wire.")
@@ -229,7 +240,10 @@ def process_quantum_diagram(json_data):
 
         for (gate_class, theta), cells in two_wire_cells.items():
             for first, second in _wire_pairs(gate_class, cells, heights, col, num_qubits, col_idx):
-                add_gate(_two_wire_gate(gate_class, first, second, theta, controls), col_idx, first)
+                if first == second:
+                    col_gates[first] = col[first]
+                else:
+                    add_gate(_two_wire_gate(gate_class, first, second, theta, controls), col_idx, first)
 
         # Track qubits already processed (for multi-qubit custom gates)
         processed_qubits = set()
@@ -447,7 +461,8 @@ def _create_gate(symbol, wires, controls):
     """The gate a symbol stands for, over ``wires``; a symbol that is no gate's is the name of a custom gate."""
     if re.fullmatch(r"<<\d+", symbol):
         symbol = 'INTERLEAVE'  # how the editor saved both Interleave and Deinterleave
-    symbol, angle = split_rotation(editor_gate_type(symbol))
+    whole_symbol = editor_gate_type(symbol)
+    symbol, angle = split_rotation(whole_symbol)
     target_qubit = wires[0]
     control_qubits = [c[0] for c in controls] if controls else []
     control_states = [c[1] for c in controls] if controls else []
@@ -501,6 +516,10 @@ def _create_gate(symbol, wires, controls):
         return TimeDependentGate('Y_FUNC', wires, 'f(t)', control_qubits, control_states)
     if symbol in ('X_FUNC_T', 'RX_FUNC_T', 'X(f(t))', 'Rx(f(t))'):
         return TimeDependentGate('X_FUNC', wires, 'f(t)', control_qubits, control_states)
+
+    if has_unread_angle(symbol):
+        logger.warning("The angle of the gate %r on wire %d cannot be read and is left out: write it with numbers and "
+                       "pi, as in Rx(3*pi/4).", symbol, target_qubit + 1)
 
     # === Parametric Rotations ===
     if symbol.startswith('Rx') or symbol == 'X_POW':
@@ -691,4 +710,6 @@ def _create_gate(symbol, wires, controls):
         return SpacerGate(wires)
 
     # === Custom/Unknown - fallback ===
-    return CustomGate(sanitize_name(symbol), wires, control_qubits=control_qubits, control_states=control_states)
+    if symbol in _TWO_WIRE_GATES:
+        logger.warning("The gate %r on wire %d has no second wire and does nothing.", whole_symbol, target_qubit + 1)
+    return CustomGate(sanitize_name(whole_symbol), wires, control_qubits=control_qubits, control_states=control_states)

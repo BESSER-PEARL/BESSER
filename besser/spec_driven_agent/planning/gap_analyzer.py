@@ -47,6 +47,7 @@ import re
 from typing import Any, Callable
 
 from besser.spec_driven_agent.agent.compaction import fitted_output
+from besser.spec_driven_agent.agent.model_inspection import model_recap
 from besser.spec_driven_agent.planning.action_inventory import ActionEndpoint, format_action_inventory
 from besser.spec_driven_agent.model_serializer import ordered_literals, serialize_domain_model
 from besser.spec_driven_agent.planning.target import OTHER, Target
@@ -1633,6 +1634,18 @@ def _planner_conversion_issue(issue: Any) -> Any:
     return compact
 
 
+_LEFT_OUT_NOTE = ("Shortened for length. Left out here, but in the model and known to the coding agent: {}. "
+                  "Never plan a task because one of these is missing here.")
+
+
+def _class_line(cls: dict[str, Any]) -> str:
+    """One class in one line: ``Order (of places): placed_on date, total float; methods: cancel, pay``."""
+    link = f" (of {cls['association']})" if cls.get("association") else ""
+    attributes = ", ".join(f"{a['name']} {a.get('type')}" for a in cls.get("attributes") or [])
+    methods = "; methods: " + ", ".join(cls["methods"]) if cls.get("methods") else ""
+    return f"{cls['name']}{link}: {attributes}{methods}"
+
+
 def _safe_serialize_model(domain_model) -> str:
     """Best-effort JSON dump of the domain model.
 
@@ -1642,9 +1655,9 @@ def _safe_serialize_model(domain_model) -> str:
 
     Whatever happens, the returned string is ALWAYS valid JSON: when the
     full payload exceeds the budget it is pruned progressively
-    (inherited members → methods → attribute detail → bare class names)
-    with an explicit ``"__truncated__": true`` marker, never raw-clipped
-    into broken syntax.
+    (inherited members → method detail → attribute detail → a recap naming every
+    element → bare class names) with an explicit ``"__truncated__": true`` marker
+    and a note of what was left out, never raw-clipped into broken syntax.
     """
     if domain_model is None:
         return "null"
@@ -1674,49 +1687,53 @@ def _safe_serialize_model(domain_model) -> str:
     if len(serialized) <= _MAX_MODEL_JSON_CHARS:
         return serialized
 
-    # Pruning step 1: drop inherited_* keys (the bulkiest part).
-    pruned: dict[str, Any] = dict(data)
-    pruned["__truncated__"] = True
-    for cls in pruned.get("classes", []):
-        if isinstance(cls, dict):
-            cls.pop("inherited_attributes", None)
-            cls.pop("inherited_methods", None)
-    serialized = _dump(pruned)
+    # What goes first is what costs the plan least. A name goes last: the planner asks for a task
+    # for whatever the request names and the model does not.
+    classes = [*data.get("classes", []), *data.get("association_classes", [])]
+
+    def _shortened(payload: dict[str, Any], left_out: str) -> str:
+        return _dump({"__truncated__": True, "__left_out__": _LEFT_OUT_NOTE.format(left_out), **payload})
+
+    for cls in classes:
+        cls.pop("inherited_attributes", None)
+        cls.pop("inherited_methods", None)
+    serialized = _shortened(data, "inherited members")
     if len(serialized) <= _MAX_MODEL_JSON_CHARS:
         return serialized
 
-    # Pruning step 2: drop methods entirely.
-    for cls in pruned.get("classes", []):
-        if isinstance(cls, dict):
-            cls.pop("methods", None)
-    serialized = _dump(pruned)
+    for cls in classes:
+        if cls.get("methods"):
+            cls["methods"] = [method["name"] for method in cls["methods"]]
+    serialized = _shortened(data, "inherited members and all of a method but its name")
     if len(serialized) <= _MAX_MODEL_JSON_CHARS:
         return serialized
 
-    # Pruning step 3: reduce attributes to name + type.
-    for cls in pruned.get("classes", []):
-        if not isinstance(cls, dict):
-            continue
-        attrs = cls.get("attributes")
-        if isinstance(attrs, list):
-            cls["attributes"] = [
-                {"name": a.get("name"), "type": a.get("type")}
-                if isinstance(a, dict) else a
-                for a in attrs
-            ]
-    serialized = _dump(pruned)
+    for cls in classes:
+        if cls.get("attributes"):
+            cls["attributes"] = [{"name": a["name"], "type": a.get("type")} for a in cls["attributes"]]
+    details = "inherited members and all of a method and an attribute but its name and type"
+    serialized = _shortened(data, details)
     if len(serialized) <= _MAX_MODEL_JSON_CHARS:
         return serialized
+
+    recap = model_recap(data, set())
+    recap.update({key: data[key] for key in ("constraints", "conversion_issues") if data.get(key)})
+    recap.pop("association_classes", None)
+    recap["classes"] = [_class_line(cls) for cls in classes]
+    rules = {"constraints": [".".join(filter(None, (rule.get("context"), rule["name"])))
+                             for rule in data["constraints"]]} if data.get("constraints") else {}
+    names = {"classes": [cls["name"] for cls in classes]}
+    for payload, left_out in (
+            (recap, details),
+            ({**recap, **rules}, f"{details}, and all of a rule but its name"),
+            ({**recap, **rules, **names}, "attributes, methods, and all of a rule but its name")):
+        serialized = _shortened(payload, left_out)
+        if len(serialized) <= _MAX_MODEL_JSON_CHARS:
+            return serialized
 
     # Last resort: bare class names — still valid JSON, never a raw clip.
-    try:
-        names = [
-            cls.get("name") for cls in pruned.get("classes", [])
-            if isinstance(cls, dict) and cls.get("name")
-        ]
-    except Exception:
-        names = []
-    fallback = {"classes": [{"name": n} for n in names], "__truncated__": True}
+    fallback = {"classes": [{"name": cls["name"]} for cls in classes], "__truncated__": True,
+                "__left_out__": _LEFT_OUT_NOTE.format("everything but the names of the classes")}
     # Explicit model-loss diagnostics are obligations, not expendable summary.
     # Preserve them even when that means exceeding the model-summary budget.
     if data.get("conversion_issues"):

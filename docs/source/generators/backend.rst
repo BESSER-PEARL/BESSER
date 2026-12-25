@@ -846,6 +846,10 @@ Parameters are passed as a JSON body:
         }
     }
 
+A parameter of type ``int``, ``float`` or ``bool`` is converted as a field of a create request is (``"3"`` is
+``3``, ``"false"`` is false); a value that is no such number or yes/no answers ``422`` with the parameter's
+name. A parameter left out reaches the method as ``None``, or as its default.
+
 **Response Format:**
 
 The method execution returns a structured response:

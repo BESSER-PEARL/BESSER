@@ -121,10 +121,17 @@ def read_drawio(text: str) -> tuple[DomainModel, list[str]]:
     diagram = [line for page in pages for line in (*page.classes(), *page.links())]
     if not diagram:
         raise DrawIOError("No class was found in the drawing: classes are drawn with the shapes of the UML library.")
-    model, messages = read_plantuml_leniently("\n".join(["@startuml", *diagram, "@enduml"]))
-    # The lines are those of the text written here, which nobody sees.
-    said = [re.sub(r"\s*\(line \d+\)|\bline \d+(?:, column \d+)?: ?", "", message) for message in messages]
-    return model, left_out.messages() + said
+    try:
+        model, messages = read_plantuml_leniently("\n".join(["@startuml", *diagram, "@enduml"]),
+                                                   unknown_types_as_text=True)
+    except ValueError as exc:
+        raise DrawIOError(f"No class of the drawing can be read: {_without_lines(str(exc))}") from exc
+    return model, left_out.messages() + [_without_lines(message) for message in messages]
+
+
+def _without_lines(message: str) -> str:
+    """A message of the PlantUML reader without the lines it names: those of a text written here, which nobody sees."""
+    return re.sub(r"\s*\((?:with its block, up to )?line \d+\)|\bline \d+(?:, column \d+)?: ?", "", message)
 
 
 # -- the file ---------------------------------------------------------------------------------------------------

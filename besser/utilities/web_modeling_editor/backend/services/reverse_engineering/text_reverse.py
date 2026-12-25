@@ -47,7 +47,7 @@ def _read_sql(text: str, name: str) -> tuple[DomainModel, list[str]]:
 def _read_plantuml(text: str, _name: str) -> tuple[DomainModel, list[str]]:
     from besser.BUML.notations.structuralPlantUML import read_plantuml_leniently
 
-    return read_plantuml_leniently(text)
+    return read_plantuml_leniently(text, unknown_types_as_text=True)
 
 
 def _read_drawio(text: str, _name: str) -> tuple[DomainModel, list[str]]:
@@ -133,7 +133,8 @@ def _read(text: str, filename: str) -> dict:
         return {"error": str(exc)}
     if not (model.get_classes() or model.get_enumerations()):
         return {"error": "The file holds no class."}
-    return {"model": {**class_buml_to_json(model), "type": "ClassDiagram"}, "left_out": left_out}
+    return {"model": {**class_buml_to_json(model), "type": "ClassDiagram"},
+            "left_out": [message[:1].upper() + message[1:] for message in left_out]}
 
 
 if __name__ == "__main__":

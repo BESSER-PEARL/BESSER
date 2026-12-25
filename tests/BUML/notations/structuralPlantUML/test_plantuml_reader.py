@@ -586,12 +586,11 @@ enum Empty {}}
 
     assert {cls.name for cls in model.get_classes()} == {"Book", "Author", "Missing"}
     assert [(attribute.name, attribute.type.name) for attribute in model.get_class_by_name("Book").attributes] == [
-        ("title", "str"), ("id", "str")]
-    assert "the type 'UUID' of Book.id is not in the diagram, read as text (line 8)" in messages
+        ("title", "str")]
     assert [method.name for method in model.get_class_by_name("Book").methods] == ["open"]
     assert [association.name for association in model.associations] == ["writes"]
     left_out = [message for message in messages if message.startswith("left out, ")]
-    assert [int(message.split()[3].rstrip(":,")) for message in left_out] == [2, 7, 9, 13, 15, 19, 22, 23]
+    assert [int(message.split()[3].rstrip(":,")) for message in left_out] == [2, 7, 8, 9, 13, 15, 19, 22, 23]
     assert left_out[0] == "left out, line 2: 'class com.shop.Order {' is not read (with its block, up to line 4)"
     path = tmp_path / "model.puml"
     path.write_text(text, encoding="utf-8")
@@ -645,3 +644,13 @@ def test_a_lenient_reading_of_nothing_is_an_error(text, message):
         read_plantuml_leniently(text)
 
     assert str(error.value).startswith(message)
+
+
+def test_an_unknown_type_is_text_for_the_reader_that_asks_for_it():
+    text = "@startuml\nclass Book {\n title: str\n id: UUID\n}\n@enduml"
+
+    model, messages = read_plantuml_leniently(text, unknown_types_as_text=True)
+
+    assert {attribute.name: attribute.type.name for attribute in model.get_class_by_name("Book").attributes} == {
+        "title": "str", "id": "str"}
+    assert messages == ["the type 'UUID' of Book.id is not in the diagram, read as text (line 4)"]

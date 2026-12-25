@@ -67,14 +67,15 @@ def _text_of(path: str) -> str:
         raise PlantUMLError("the file is not UTF-8 text: save it with that encoding") from exc
 
 
-def read_plantuml_leniently(text: str) -> tuple[DomainModel, list[str]]:
+def read_plantuml_leniently(text: str, unknown_types_as_text: bool = False) -> tuple[DomainModel, list[str]]:
     """Read what can be read of a PlantUML class diagram its user did not write, such as a language model's answer.
 
-    A line that cannot be read is left out, with its block when it opens one (``class a.B {``). A type that is not in
-    the diagram is read as text.
+    A line that cannot be read is left out, with its block when it opens one (``class a.B {``).
 
     Args:
         text (str): The PlantUML code.
+        unknown_types_as_text (bool): Keep an attribute whose type is not in the diagram, as text, with a message.
+            Otherwise its line is left out.
 
     Returns:
         The B-UML model, and the messages of :func:`read_plantuml`, after one for each line left out.
@@ -88,7 +89,7 @@ def read_plantuml_leniently(text: str) -> tuple[DomainModel, list[str]]:
         try:
             source = normalize("\n".join(lines), pass_unknown_on=False)
             unclosed, source.unclosed = source.unclosed, None
-            source.unknown_types_as_text = True
+            source.unknown_types_as_text = unknown_types_as_text
             model, messages = _read(source)
             break
         except PlantUMLError as exc:

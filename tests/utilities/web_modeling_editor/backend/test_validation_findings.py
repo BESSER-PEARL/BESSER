@@ -251,14 +251,14 @@ def _errors(body):
 
 def test_all_problems_of_a_first_drawing_come_together_each_at_its_element(validate):
     body = validate(_class_diagram(
-        _class("c1", "Member", [("a1", "email", "text"), ("a2", "level", "Levl"), ("a3", "name", "str")]),
+        _class("c1", "Member", [("a1", "email", "picture"), ("a2", "level", "Levl"), ("a3", "name", "str")]),
         _class("c2", "Team", [("a4", "name", "str"), ("a5", "name", "str")]),
         _class("e1", "Level", [("l1", "18plus", ""), ("l2", "adult", ""), ("l3", "adult", "")], "enumeration"),
         edges=[_line("r1", "c1", "c2", name="plays in"), _line("r2", "c2", "c1", sourceMultiplicity="many")],
     ))
     errors = _errors(body)
     assert set(errors) == {("a1", "c1"), ("a2", "c1"), ("a5", "c2"), ("l1", "e1"), ("l3", "e1"), ("r1",), ("r2",)}
-    assert errors["a1", "c1"].startswith("Unknown type 'text' of attribute 'Member.email'")
+    assert errors["a1", "c1"].startswith("Unknown type 'picture' of attribute 'Member.email'")
     assert "did you mean 'Level'?" in errors["a2", "c1"]
     assert errors["r1",].startswith("Relationship between 'Member' and 'Team': 'plays in' is invalid.")
     assert errors["r2",].startswith("Relationship between 'Team' and 'Member': ")
@@ -276,9 +276,9 @@ def test_what_refers_to_a_refused_class_is_no_second_problem(validate):
 
 
 def test_generation_answers_with_the_same_list(client):
-    diagram = _class_diagram(_class("c1", "Member", [("a1", "email", "text"), ("a2", "photo", "image")]))
+    diagram = _class_diagram(_class("c1", "Member", [("a1", "email", "picture"), ("a2", "photo", "image")]))
     response = client.post("/besser_api/generate-output", json={**diagram, "generator": "python"})
     assert response.status_code == 400
     lines = response.json()["detail"].splitlines()
     assert [line.split(":")[0] for line in lines] == [
-        "Unknown type 'text' of attribute 'Member.email'", "Unknown type 'image' of attribute 'Member.photo'"]
+        "Unknown type 'picture' of attribute 'Member.email'", "Unknown type 'image' of attribute 'Member.photo'"]

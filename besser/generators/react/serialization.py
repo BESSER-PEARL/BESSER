@@ -850,6 +850,12 @@ class GuiSerializationMixin:
                         column["fixed"] = True  # The edit dialog shows it, the add dialog asks for it
 
             if form_columns:
+                # An empty table names the page to go to first, when a new record needs a record of another class
+                for column in form_columns:
+                    listed = self._list_screen(column.get("entity")) if column.get("required") else None
+                    if listed is not None:
+                        column["listPath"] = listed.route_path or page_route(listed.name)
+                        column["listName"] = listed.description or self._humanize(listed.name)
                 node["chart"]["formColumns"] = form_columns
             if domain_concept is not None and domain_concept.is_abstract:
                 node["chart"]["canCreate"] = False  # its records are made as one of its subclasses
@@ -1442,6 +1448,13 @@ class GuiSerializationMixin:
         """(screen, table) for every table of the GUI model, in page order."""
         return [(screen, table) for module in self._sorted_by_name(self.gui_model.modules)
                 for screen in self._sorted_by_name(module.screens) for table in self._elements_of(screen, Table)]
+
+    def _list_screen(self, class_name: Optional[str]) -> Optional[Any]:
+        """The first screen that lists all records of the class called ``class_name`` in a table; a record page shows
+        the records of one record only."""
+        return next((screen for screen, table in self._tables_by_screen()
+                     if class_name and screen.record_class is None and table.data_binding is not None
+                     and getattr(table.data_binding.domain_concept, "name", None) == class_name), None)
 
     def _class_of_table(self, source: Any) -> Optional[Class]:
         """The class a table shows, found by the table itself or its id."""

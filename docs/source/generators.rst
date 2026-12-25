@@ -149,7 +149,7 @@ From other models
      - ``qiskit``
    * - :doc:`Docker Compose <generators/docker_compose>`
      - A Compose file, from a deployment diagram
-     - –
+     - Generate Docker Compose
      - ``docker_compose``
    * - :doc:`Terraform <generators/terraform>`
      - Infrastructure for AWS or Google Cloud, from a deployment model

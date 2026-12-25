@@ -1,18 +1,58 @@
 BESSER Agentic Framework (BAF) Generator
 ========================================
 
-The BAF generator produces a BAF Agent based on a given B-UML agent model.
-Let's generate the agent for Greetings Agent defined in :doc:`../buml_language/model_types/agent`. You should create a ``BAFGenerator`` object, provide the agent model, and use the ``generate`` method as follows:
+A chatbot or agent for an :doc:`agent model <../buml_language/model_types/agent>`, written in Python for the
+`BESSER Agentic Framework <https://besser-agentic-framework.readthedocs.io/latest/>`_ (BAF).
+
+What you get
+------------
+
+A script with the states, intents and answers of the agent, its settings in ``config.yaml``, and a ``readme.txt`` that says how to
+install and start it. People talk to the agent on a chat page in the browser.
 
 .. code-block:: python
-    
+    :caption: output/Greeter.py
+
+    hello = agent.new_intent('hello', [
+        'Hi',
+        'Hello',
+        ])
+
+`The files`_ lists everything it can write.
+
+Smallest example
+----------------
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.state_machine import Body
+    from besser.BUML.metamodel.state_machine.agent import Agent
     from besser.generators.agents.baf_generator import BAFGenerator
 
-    generator: BAFGenerator = BAFGenerator(model=agent)
-    generator.generate()
+    agent = Agent("Greeter")
+    hello = agent.new_intent("hello", ["Hi", "Hello"])
+    waiting = agent.new_state("waiting", initial=True)
+    greeting = agent.new_state("greeting")
+    waiting.when_intent_matched(hello).go_to(greeting)
 
-Optional constructor parameters:
+    def greet(session):
+        session.reply("Hello! How are you?")
 
+    greeting.set_body(Body("greet", greet))
+    greeting.go_to(waiting)
+
+    BAFGenerator(agent).generate()
+
+Save it as a file and run that, because the generator reads the source of ``greet``. The agent recognises the greeting with a
+small classifier that needs PyTorch, unless the model names an LLM. ``readme.txt`` has the commands.
+
+:doc:`../examples/agent` is a larger example. In the editor, open an agent diagram and choose **Generate > BESSER
+Agent**. In a terminal: ``besser generate agent model.py -o out``.
+
+Options
+-------
+
+- ``model``: the agent.
 - ``output_dir``: Output directory (default: ``output/`` in the current directory).
 - ``config_path``: Path to a **JSON** configuration file for the agent. It is read with
   ``json.load``, so a YAML file will fail to parse.
@@ -55,6 +95,17 @@ Optional constructor parameters:
     ``..`` segments, or with no relative part at all (e.g. ``/``), raises
     ``ValueError`` because it would point outside the output folder.
 
+What it does not do
+-------------------
+
+- **Start the agent.** Install BAF and run the script, as ``readme.txt`` says.
+- **Bring an API key.** An agent that uses an LLM of a provider needs your key in ``config.yaml``.
+- **Connect to your data by itself.** ``db1`` in ``config.yaml`` has placeholders to fill in. In a web application, the
+  :doc:`full_web_app` generator connects the agent to the database of the app.
+
+The files
+---------
+
 The generated files land in the ``<<current_directory>>/output`` folder:
 
 - ``<AgentName>.py``: the agent script, named after the agent model — not ``agent.py``.
@@ -72,8 +123,6 @@ The generated files land in the ``<<current_directory>>/output`` folder:
 - ``personalized_agent_model.py`` / ``personalized_agent_model.json``: the
   personalized agent model, written alongside the others only when a
   personalization config is supplied and the mode is not ``CODE_ONLY``.
-
-Check out the BAF documentation for more details on how to use the generated agent: `BESSER Agentic Framework Documentation <https://besser-agentic-framework.readthedocs.io/latest/>`_.
 
 Checks before the agent is returned
 -----------------------------------

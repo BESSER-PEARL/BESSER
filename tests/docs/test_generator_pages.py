@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PAGES = ROOT / "docs" / "source" / "generators"
 ORDER = ["What you get", "Smallest example", "Options", "What it does not do"]
 NAMES = ["python", "java", "pydantic", "sql", "alchemy", "supabase", "json_schema", "rdf", "test_case", "rest_api", "backend",
-         "spring", "flutter", "django/django_admin_panel", "react", "full_web_app"]
+         "spring", "flutter", "django/django_admin_panel", "react", "full_web_app", "json_object", "bpmn", "pytorch", "tensorflow",
+         "qiskit", "baf", "docker_compose"]
 
 
 def _sections(text):
@@ -33,7 +34,8 @@ def test_the_smallest_example_writes_what_the_page_shows(name, tmp_path):
     assert list(sections)[:4] == ORDER
 
     _, example = next(_blocks(sections["Smallest example"]))
-    run = subprocess.run([sys.executable, "-c", example], cwd=tmp_path, capture_output=True, text=True, check=False,
+    (tmp_path / "example.py").write_text(example, encoding="utf-8")
+    run = subprocess.run([sys.executable, "example.py"], cwd=tmp_path, capture_output=True, text=True, check=False,
                          env={**os.environ, "PYTHONPATH": str(ROOT)})
     assert run.returncode == 0, run.stderr
 

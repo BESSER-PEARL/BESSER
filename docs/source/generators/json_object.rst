@@ -1,21 +1,28 @@
 JSON Object Generator
 =====================
 
-The JSON Object generator serialises an :doc:`object model
-<../buml_language/model_types/object>` — the *instances* of your classes, not
-the classes themselves — into a single JSON document. Use it to export a
-concrete system state for fixtures, seed data, test payloads, or to hand a
-worked example of your model to another tool.
+The objects of an :doc:`object model <../buml_language/model_types/object>` as a JSON file, for test data, a first set of records or an example
+for another tool. The :doc:`json_schema` describes the shape of such data; this one writes the data.
 
-It is the instance-level counterpart of the :doc:`JSON Schema generator
-<json_schema>`: JSON Schema describes the shape your data must have, the JSON
-Object generator emits data that has that shape.
+What you get
+------------
 
-Usage
------
+One file, named after the object model, with a flat list of objects and the links between them.
 
-Create a ``JSONObjectGenerator``, pass the ``ObjectModel``, and call
-``generate``:
+.. code-block:: json
+    :force:
+    :caption: output/LibraryObjects.json
+
+    {
+      "id": "alice",
+      "class": "Author",
+      "attributes": {
+        "name": "Alice",
+        "age": 30
+      },
+
+Smallest example
+----------------
 
 .. code-block:: python
 
@@ -69,18 +76,22 @@ Create a ``JSONObjectGenerator``, pass the ``ObjectModel``, and call
     object_model = ObjectModel(name="LibraryObjects", objects={alice, book1})
 
     # --- Generate ---------------------------------------------------------
-    generator = JSONObjectGenerator(model=object_model)
-    generator.generate()
+    JSONObjectGenerator(object_model).generate()
 
-Constructor parameters:
+In the editor, open an object diagram and choose **Generate >
+Data > JSON Object Export**, which downloads ``object_model.json``. In a terminal: ``besser generate jsonobject model.py -o out``.
 
-- ``model``: the ``ObjectModel`` to serialise. Passing anything else raises
-  ``TypeError`` — this generator does not accept a ``DomainModel``.
-- ``output_dir``: output directory (default: ``<<current_directory>>/output``).
+Options
+-------
 
-The output file is named after the object model, with spaces replaced by
-underscores: the example above writes ``LibraryObjects.json``. A model with no
-name falls back to ``object_model.json``.
+- ``model``: the object model. A class diagram raises ``TypeError``.
+- ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
+
+What it does not do
+-------------------
+
+- **Nest objects.** A link is the ``id`` of the other object, so objects that refer to each other in a circle are no problem.
+- **Check the objects.** Run ``besser validate``, or **Quality Check** in the editor, before you generate.
 
 Output format
 -------------
@@ -164,13 +175,6 @@ Attribute values are converted to JSON-native types:
 
 Output is written with ``indent=2`` and ``ensure_ascii=False``, so non-ASCII
 text stays readable rather than being escaped.
-
-Using it from the Web Modeling Editor
--------------------------------------
-
-The generator is registered as ``jsonobject`` in the editor's generator
-registry. It reads the project's object diagram rather than the class diagram,
-and the editor downloads the result as ``object_model.json``.
 
 Trace Links
 -----------

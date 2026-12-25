@@ -774,9 +774,10 @@ _DEFAULT_CHECKS = {
     "datetime": (_is_iso_default(datetime), "a datetime in ISO form (2026-01-31T08:30)"),
     "time": (_is_iso_default(_time), "a time in ISO form (08:30)"),
 }
-_DEFAULT_REFUSED = "The Pydantic, SQLAlchemy, SQL and JSON Schema generators refuse the model."
-_DEFAULT_KEPT = ("The JSON Schema generator refuses the model, and the generated Pydantic and SQLAlchemy code "
-                 "keeps the text as the default.")
+_DEFAULT_REFUSED = ("The FastAPI backend, Django, SQLAlchemy, SQL, Pydantic, REST API, JSON Schema and Spring "
+                    "generators refuse the model.")
+_DEFAULT_KEPT = ("The JSON Schema and Spring generators refuse the model, and the generated Pydantic and "
+                 "SQLAlchemy code keeps the text as the default.")
 
 
 def _check_max_length(attr_name: str, type_: Any, max_length: Any) -> int:
@@ -3373,15 +3374,17 @@ class DomainModel(Model):
         for label, name, elements in self._code_names():
             if keyword.iskeyword(name) and not label.startswith("Many-to-many association") \
                     and elements[0] not in linked:
+                suggestion = f"{name}_"
                 if isinstance(elements[0], (Class, Enumeration)):
                     generators = "The Python generators (SQLAlchemy, FastAPI backend, Django, Pydantic)"
                 elif isinstance(elements[0], (Property, Association)):
                     generators = "The Django generator"
+                    suggestion = f"{name}_value"  # Django refuses a field name that ends with an underscore
                 else:
                     generators = "The Django and Python class generators"
                 warnings.append(ValidationIssue(
                     f"Python keyword name: {label} is the Python keyword '{name}'. {generators} "
-                    f"cannot use it: the generated code would not run. Rename it, e.g. '{name}_' or a more "
+                    f"cannot use it: the generated code would not run. Rename it, e.g. '{suggestion}' or a more "
                     f"specific name.",
                     *elements,
                 ))

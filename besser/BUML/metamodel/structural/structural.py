@@ -3687,8 +3687,8 @@ class DomainModel(Model):
             warnings.append(ValidationIssue(
                 f"Association outside the model: association '{association.name}' links {listed} but is not "
                 f"in the domain model '{self.name}'. The Python, Java, Pydantic, JSON Schema and REST API "
-                f"generators generate it, the RDF and Supabase ones leave it out, and the SQLAlchemy generator "
-                f"stops on it. Add it with add_association(), or build the class again without it.",
+                f"generators generate it, the RDF and Supabase ones leave it out, and the SQLAlchemy and "
+                f"backend generators stop on it. Add it with add_association(), or build the class again without it.",
                 association, *linked,
             ))
         seen = set()

@@ -15,9 +15,9 @@ from besser.BUML.metamodel.structural import (
     DomainModel, Enumeration, EnumerationLiteral, FloatType, Generalization, IntegerType, Metadata,
     Method, Multiplicity, Package, Parameter, Property, StringType, TimeDeltaType, TimeType,
 )
+from tests.generators.conformance.app import App
 
-
-Check = Callable[["App"], bool]
+Check = Callable[[App], bool]
 
 
 @dataclass(frozen=True)

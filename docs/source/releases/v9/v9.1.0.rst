@@ -82,7 +82,8 @@ An app you generated keeps its code until you generate it again. Only the first 
    * An OCL constraint with a ``--`` comment was skipped by the generated backend. It is enforced now, so a request that
      breaks it is refused.
    * An attribute with several values (``0..*``) gives a validation warning: the Java, Supabase and Flutter generators
-     store one value. The others hold a list, see :ref:`v910-several-values`.
+     store one value. The others hold a list, see
+     :ref:`the changes for such attributes <v910-several-values>`.
    * An association with three or more ends gives a validation warning, because every generator leaves it out.
    * An abstract class cannot be created in the generated Python classes, in a standalone Pydantic file and in Java.
    * A standalone Pydantic file refuses more links than an end allows. Constructors of the Python classes take the

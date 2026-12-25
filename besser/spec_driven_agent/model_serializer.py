@@ -206,18 +206,6 @@ def _method_entry(method) -> dict[str, Any]:
     return entry
 
 
-def _find_attribute_owner(attr, cls) -> str:
-    """Walk the class's ancestors to find which one declares ``attr``."""
-    try:
-        ancestors = cls.all_parents()
-    except Exception:
-        return ""
-    for parent in ancestors:
-        if attr in getattr(parent, "attributes", set()):
-            return parent.name
-    return ""
-
-
 def _collect_inherited_methods(cls) -> list:
     """Return ``[(method, owner_name), …]`` for methods from ancestors.
 
@@ -291,7 +279,7 @@ def serialize_domain_model(model: DomainModel) -> dict[str, Any]:
             inherited_attrs = set()
         if inherited_attrs:
             cls_data["inherited_attributes"] = [
-                {**_attribute_entry(a), "from": _find_attribute_owner(a, cls)}
+                {**_attribute_entry(a), "from": getattr(a.owner, "name", "")}
                 for a in sorted(inherited_attrs, key=lambda a: a.name)
             ]
 

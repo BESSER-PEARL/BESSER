@@ -138,12 +138,9 @@ def build_data_contract(domain_model) -> DataContract | None:
     for cls in classes:
         declared_keys[cls.name] = frozenset(
             a.name for a in cls.all_attributes() if a.is_id)
-        for attr in getattr(cls, "attributes", []) or []:
-            if getattr(attr, "is_id", False):
-                attr_type = getattr(attr, "type", None)
-                type_name = getattr(attr_type, "name", "") or ""
-                pk_types[cls.name] = (attr.name, type_name)
-                break
+        identifier = cls.id_attribute()
+        if identifier is not None:
+            pk_types[cls.name] = (identifier.name, getattr(identifier.type, "name", "") or "")
         # Method names may carry the signature ("renew()"); the route uses
         # the bare name, same as the backend template's clean_method_name.
         # Count only parameters the CALLER must supply. A parameter with a
@@ -168,16 +165,7 @@ def build_data_contract(domain_model) -> DataContract | None:
 
 def _model_member_names(cls) -> set:
     """Every name the model itself puts on ``cls`` (own + inherited)."""
-    names: set = set()
-    for attribute in getattr(cls, "attributes", None) or []:
-        name = getattr(attribute, "name", None)
-        if name:
-            names.add(str(name))
-    try:
-        for attribute in cls.inherited_attributes() or []:
-            names.add(str(attribute.name))
-    except Exception:
-        pass
+    names: set = {attribute.name for attribute in cls.all_attributes()}
     for method in getattr(cls, "methods", None) or []:
         name = getattr(method, "name", None)
         if name:

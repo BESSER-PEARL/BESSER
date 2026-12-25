@@ -55,6 +55,8 @@ def test_a_generalization_that_was_never_added_to_the_model():
     Generalization(general=model.get_class_by_name("Product"), specific=model.get_class_by_name("Tag"))
     found = _warnings(model, "Generalization outside the model")
     assert len(found) == 1 and "'Tag' specializes 'Product'" in found[0]
+    assert found[0].endswith("Add it with add_generalization(), and 'Product' with add_type() if the model "
+                             "does not hold it.")
 
 
 def test_an_association_class_whose_association_was_removed():
@@ -62,6 +64,7 @@ def test_an_association_class_whose_association_was_removed():
     model.remove_association(next(iter(model.associations)))
     found = _warnings(model, "Association class without its association")
     assert len(found) == 1 and "'Line' is built on association 'bought'" in found[0]
+    assert found[0].endswith("Add the association back with add_association(), or remove 'Line'.")
 
 
 def test_one_class_copied_into_the_model_keeps_links_the_model_does_not_hold():
@@ -106,6 +109,29 @@ def test_a_removed_association_that_a_later_edit_puts_back_on_its_classes():
     next(end for end in tagged.ends if end.name == "orders").type = model.get_class_by_name("Product")
     found = _warnings(model, "Association outside the model")
     assert len(found) == 1 and "association 'tagged' links 'Product' and 'Tag'" in found[0]
+
+
+def test_a_method_typed_by_a_hidden_class_is_not_reported():
+    """The editor's "..." class is left out of validation; a method that names it is no finding."""
+    model = _model()
+    hidden = Class(name="...")
+    model.add_type(hidden)
+    model.get_class_by_name("Order").add_method(Method(name="peek", parameters=[Parameter(name="at", type=hidden)]))
+    assert _warnings(model, "Method type outside the model") == []
+
+
+def test_the_elements_of_a_duplicate_name_come_in_the_order_of_their_ids():
+    model = _model()
+    first, second = Property(name="code", type=StringType), Property(name="label", type=StringType)
+    tag = model.get_class_by_name("Tag")
+    tag.add_attribute(first)
+    first.id, second.id, tag.id = "b", "a", "tag"
+    for attribute in tag.attributes:
+        if attribute.name == "label" and attribute is not second:
+            attribute.name = "code"
+            attribute.id = "a"
+    [error] = model.validate(raise_exception=False)["errors"]
+    assert error.element_ids == ("a", "b", "tag")
 
 
 def test_a_method_typed_by_elements_of_the_model_is_fine():

@@ -172,7 +172,8 @@ that was already broken is never refused, so it can be repaired.
   not UTF-8) is not a lint finding: it is reported as ``validation: ruff did not
   run (it could not read N file(s), first: …)``, so the result does not claim the
   file was linted.
-- Optionally ``tsc --noEmit``, ``cargo check``, ``kotlinc`` and ``javac``, per project.
+- Optionally ``tsc --noEmit``, ``cargo check``, ``kotlinc``, ``javac`` and ``go vet``, per
+  project (one table, ``COMPILERS`` in ``validation/issues.py``).
   ``javac`` type-checks each Java module (the folder of a ``pom.xml`` or Gradle build
   file, else the workspace) when it is on ``PATH``, with no annotation processing,
   an empty class path and a 120 s cap; it writes no class file into the workspace.
@@ -180,7 +181,9 @@ that was already broken is never refused, so it can be repaired.
   not declare (a Maven or Gradle dependency, which the build server does not have),
   or whose ``module-info.java`` requires a module the JDK does not ship (JavaFX, for
   example), is not compiled, never a blocker: it is reported like a language with no compiler
-  (below), and so is a ``javac`` that times out or cannot start.
+  (below), and so is any of these compilers but ``tsc`` that times out, cannot start or
+  cannot fetch the project's dependencies. ``kotlinc`` compiles ``src/main/kotlin`` of a
+  Gradle or Maven module; Kotlin in another layout is reported the same way.
 
 Every import a generated frontend makes is resolved against the files it
 actually ships, with no install, no bundler and no shell, so this runs in every
@@ -1045,11 +1048,11 @@ Findings are classified into three severities:
        ``requirement partial:``, ``requirement unsupported:``,
        ``action contract:``, ``task incomplete:``, ``verification setup:``
        (dependencies a permitted install would provide), ``tsc [``,
-       ``cargo [``, ``kotlinc [``, ``javac [`` and ``frontend build [``. These drive the
+       ``cargo [``, ``kotlinc [``, ``javac [``, ``go [`` and ``frontend build [``. These drive the
        auto-fix loop.
    * - ``style``
      - The ``(+N more ... truncated)`` notes of ``ruff``, ``tsc``, ``cargo``,
-       ``kotlinc`` and ``javac``, which are counts, not defects. The lint selects no
+       ``kotlinc``, ``javac`` and ``go``, which are counts, not defects. The lint selects no
        cosmetic rule, so no ``ruff`` finding is ``style``.
    * - ``warning``
      - Every other prefix the classifier knows (``KNOWN_FINDING_PREFIXES`` in
@@ -1417,7 +1420,8 @@ that edited the tree is kept only if all of these hold:
    stopped hides its verdicts, and so does a requirement extraction that failed
    (it is retried once, on a later round), missing
    dependencies or a check that did not run hide ``tsc`` and the frontend build
-   of that project, ``tsc`` errors hide its build, and a syntax error hides the
+   of that project, and each other compiler the same way (one that read the code and
+   lacked only the project's packages hides nothing: a new syntax error is new), ``tsc`` errors hide its build, and a syntax error hides the
    lint of its file. The families are one table in ``validation/issues.py``; a
    finding of no family always counts.
 3. The blocker count, leaving out the added findings of those hidden families,
@@ -1979,15 +1983,15 @@ broken artifact as a green success is worse than spending a few more turns.
    Every compiled language that nothing here compiles is a finding that is not
    confirmed, for example ``validation unverified: the Dart compiler did not run
    completely (the build server has no Dart toolchain; 12 file(s) were not
-   compiled)``: Dart, C#, Swift, Go, C/C++, Objective-C, GDScript and Scala
-   always, and Rust, Kotlin and Java when toolchain validation is off (Java too
-   when ``javac`` could not compile it, above). It counts in ``notConfirmedCount``,
+   compiled)``: Dart, C#, Swift, C/C++, Objective-C, GDScript and Scala
+   always, and Rust, Kotlin, Java and Go when toolchain validation is off or their
+   compiler could not compile them (above; the note then names the projects:
+   ``the Rust compiler [api] did not run``). It counts in ``notConfirmedCount``,
    and the run gets one ``build`` gap the server sets (``nothing on this server
    compiled its Dart code``, in ``checksOff``), so a run with nothing else open
    still ends ``completed``. It keeps no checkpoint: a resume cannot install a
    compiler. An Android Kotlin module is never compiled with bare ``kotlinc``,
-   which has no Android SDK; it reports as ``validation: kotlinc [...] did not
-   run``.
+   which has no Android SDK; every Kotlin module left out is in one such note.
 
    For the same reason the acceptance matrix's ``route`` cell is *unmeasured*,
    not *missing*, on stacks its route parser does not read. That parser

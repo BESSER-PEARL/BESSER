@@ -240,9 +240,10 @@ filters by enumerations, booleans and dates. A link to one object is a field tha
 an association class are edited inside the two objects they link. A class that is abstract in the model has a table but
 no list of its own: a person is created as a member or as a coach.
 
-A method that can be called without a value is an action of the list. It is called on each selected record, which is then
-saved, and the message shows what it returned. When it fails, or the database refuses the record, nothing of that record
-is saved.
+A method that can be called without a value is an action of the list. It is called on each selected record, and the
+message shows what it returned. What it changed on the record is saved, unless the method wrote that record to the
+database itself. A selected record that an earlier call deleted is skipped. When the method fails, or the database
+refuses the record, nothing of that call is saved.
 
 The identifier of a record that exists cannot be changed, because Django would save a second record: delete the record
 and add it again.

@@ -93,3 +93,34 @@ print(json.dumps([act("total", cup)[0], seen,
         [["Error executing refuse on pen: no"], [["cup", 0], ["pen", 5]]],
         [["Successfully executed retire() on 1 item(s)"], [["cup", 0]]]],
         [f"item_{name}_action" for name in ("clear", "grow", "refuse", "retire", "total")]]
+
+
+def test_a_method_called_from_the_admin_that_writes_records_itself(run_site):
+    """The copy that was read before the call was saved after it: an addition in the database was made twice or undone,
+    the total of a parent was reset by its own turn, and a deleted record came back."""
+    codes = {
+        "add": "self.stock = models.F('stock') + 1\n    self.save()",
+        "add_unsaved": "self.stock = models.F('stock') + 1",
+        "add_by_query": "type(self).objects.filter(pk=self.pk).update(stock=models.F('stock') + 1)",
+        "add_to_parent": "if self.parent:\n        self.parent.stock += self.stock\n        self.parent.save()",
+        "merge": "type(self).objects.filter(name=self.name).exclude(pk=self.pk).delete()",
+        "duplicate": "self.pk = None\n    self.save()"}
+    item = Class("Item", attributes={Property("name", StringType), Property("stock", IntegerType)},
+                 methods={Method(name, code=f"def {name}(self):\n    {code}") for name, code in codes.items()})
+    tree = BinaryAssociation("tree", ends={Property("parent", item, multiplicity=Multiplicity(0, 1)),
+                                           Property("children", item, multiplicity=Multiplicity(0, "*"))})
+    assert run_site(DomainModel("Shop", types={item}, associations={tree}), """
+def act(name, *stocks):
+    Item.objects.all().delete()
+    for record, stock in stocks:
+        parent = Item.objects.filter(name="top").first() if record == "child" else None
+        Item.objects.create(name=record, stock=stock, parent=parent)
+    said = messages("item/", action=f"item_{name}_action", _selected_action=[item.pk for item in Item.objects.all()])
+    return [said[0].split(" on ")[1], sorted(Item.objects.values_list("name", "stock"))]
+
+print(json.dumps([act("add", ("a", 4)), act("add_unsaved", ("a", 4)), act("add_by_query", ("a", 4)),
+                  act("add_to_parent", ("top", 0), ("child", 5), ("child", 5)),
+                  act("merge", ("a", 1), ("a", 1), ("b", 1)), act("duplicate", ("a", 4))]))
+""") == [["1 item(s)", [["a", 5]]], ["1 item(s)", [["a", 5]]], ["1 item(s)", [["a", 5]]],
+         ["3 item(s)", [["child", 5], ["child", 5], ["top", 10]]], ["2 item(s)", [["a", 1], ["b", 1]]],
+         ["1 item(s)", [["a", 4], ["a", 4]]]]

@@ -42,7 +42,8 @@ class UpstreamError(BesserError):
     """Raised when an external service the backend calls on the user's behalf fails.
 
     ``status_code`` is the HTTP status the endpoint answers with: 401 (it does not know the
-    user), 404 (the resource does not exist there), 413 (its answer is too large), 500 (it
+    user), 404 (the resource does not exist there), 413 (its answer is too large),
+    422 (it would publish what cannot be kept there), 500 (it
     accepted the request but did not carry it out), 502 (it failed), 503 (this server is busy)
     or 504 (it took too long).
     """

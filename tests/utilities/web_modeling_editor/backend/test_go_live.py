@@ -335,6 +335,21 @@ def test_an_agent_push_keeps_the_live_apps_deploy_files(monkeypatch, tmp_path):
     assert "room-booking-backend-fed456" in fake.files["web_app/frontend/.env.production"]
 
 
+@pytest.mark.parametrize("render_yaml, status", [
+    (render_blueprint.MANAGED_MARKER + "\nservices: []\n", 422), ("services: []\n", 200), (None, 200)])
+def test_an_app_with_accounts_is_not_pushed_over_a_live_one(monkeypatch, tmp_path, render_yaml, status):
+    """Render publishes each push, and its database starts empty: the next to open the app became its administrator."""
+    _write(str(tmp_path / "run"), "web_app/backend/accounts.py", "TABLE = 'besser_account'\n")
+    fake = _PushGitHub(render_yaml)
+
+    r = _push_run(monkeypatch, tmp_path, fake)
+
+    assert r.status_code == status, r.text
+    assert (fake.files is None) == (status == 422)
+    if status == 422:
+        assert "Nothing was pushed" in r.json()["detail"] and "save it to a new repository" in r.json()["detail"]
+
+
 def test_an_agent_push_leaves_a_repo_that_never_went_live_alone(monkeypatch, tmp_path):
     fake = _PushGitHub(render_yaml="services: []\n")  # not BESSER's
 

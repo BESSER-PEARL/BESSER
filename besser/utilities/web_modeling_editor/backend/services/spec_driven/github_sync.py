@@ -680,12 +680,16 @@ async def _refresh_deploy_files(github, owner: str, repo: str, branch: str, work
 
 
 def _write_deploy_files(workdir: str, owner: str, repo: str, text: str) -> list[str]:
-    """Write the deploy files that follow the repo's render.yaml ``text``; returns warnings for the user."""
+    """Write the deploy files that follow the repo's render.yaml ``text``; returns warnings for the user.
+    An app with accounts is refused."""
     try:
         layout = render_blueprint.detect_layout(workdir)
         files, _ = render_blueprint.deploy_files(layout, repo, render_blueprint.existing_suffix(text))
         warnings = list(layout.warnings)
     except render_blueprint.LayoutRefused as refused:
+        if refused.reason == "accounts":  # Render would publish the push, and the next stranger could take the app over
+            raise UpstreamError(f"Nothing was pushed: this repository is online on Render. {refused} "
+                                "To keep the code on GitHub, save it to a new repository.", status_code=422) from refused
         logger.warning("Pushed app in %s/%s no longer deploys as before: %s", owner, repo, refused)
         files = {"render.yaml": text}
         warnings = [f"This app can no longer be deployed as before. {refused} The previous deploy settings were kept."]

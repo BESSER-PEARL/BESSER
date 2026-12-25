@@ -64,7 +64,7 @@ def parse_method(method_str, domain_model=None, type_lookup=None):
 
     # ": type" as in UML, or "-> type" as in Python. A property ({query}), a comment or another text has no
     # place in the model: it is left out, so that a model saved with one still opens.
-    after = re.sub(r"\s*(\{[^{}]*\}|//.*)$", "", rest[0].strip())
+    after = _without_last_note(rest[0].strip())
     declared = re.fullmatch(r"(?::|->)(.*)", after, re.DOTALL)
     if after and declared is None:
         logger.warning("The text '%s' after the parameters of the method '%s' is left out: write %s",
@@ -79,6 +79,18 @@ def parse_method(method_str, domain_model=None, type_lookup=None):
         except ValueError as e:
             raise ValueError(f"Invalid return type '{return_text}' for the method '{method_name}': {e}") from e
     return visibility, method_name, parameters, return_type
+
+
+def _without_last_note(text: str) -> str:
+    """``text`` without the ``{property}`` or the ``// comment`` at its end."""
+    starts = []
+    comment = text.find("//", text.rfind("\n") + 1)
+    if comment >= 0:
+        starts.append(comment)
+    opening = text.rfind("{")
+    if text.endswith("}") and opening >= 0 and text.find("}", opening) == len(text) - 1:
+        starts.append(opening)
+    return text[:min(starts)].rstrip() if starts else text
 
 
 def _parse_parameter(param: str, method_name: str, user_types) -> dict:

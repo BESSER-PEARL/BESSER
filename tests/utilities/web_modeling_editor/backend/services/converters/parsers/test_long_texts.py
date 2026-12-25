@@ -3,6 +3,7 @@ import time
 
 import pytest
 
+from besser.utilities.web_modeling_editor.backend.services.converters.parsers.method_parser import parse_method
 from besser.utilities.web_modeling_editor.backend.services.converters.parsers.multiplicity_parser import parse_multiplicity
 from besser.utilities.web_modeling_editor.backend.services.converters.parsers.ocl_parser import _header_error
 from besser.utilities.web_modeling_editor.backend.services.converters.parsers.text_parser import (
@@ -30,6 +31,9 @@ LONG = 100_000
     (_header_error, "context " + "a::" * LONG),
     (_header_error, "context a" + " " * LONG + "::"),
     (_header_error, "inv" + " " * LONG),
+    (parse_method, "size()" + " a" + " " * LONG + "b"),
+    (parse_method, "size() " + "{" * LONG),
+    (parse_method, "size() " + "//\n" * LONG + "b"),
 ])
 def test_a_long_text_made_to_be_slow_is_read_at_once(read, text):
     started = time.perf_counter()
@@ -63,6 +67,11 @@ def test_quotes_and_brackets_keep_a_separator(text, parts):
 ])
 def test_a_header_that_cannot_be_read_is_explained(text, answer):
     assert answer in _header_error(text)
+
+
+@pytest.mark.parametrize("note", ["", " {query}", "  // counts them", " // see {query}"])
+def test_a_note_after_a_method_is_left_out(note):
+    assert parse_method("size(): int" + note)[1:] == ("size", [], "int")
 
 
 @pytest.mark.parametrize("text", ["List<Book>", "list [Book]", "Book[]", "Book[0..*]"])

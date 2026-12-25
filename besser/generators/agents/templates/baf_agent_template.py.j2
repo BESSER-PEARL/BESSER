@@ -541,6 +541,7 @@ from baf.library.entity.base_entities import {{ entity.name }}
 ##############################
 # INTENTS
 ##############################
+{% set named = namespace(by_words=[]) %}
 {% macro render_intents(agent_model, suffix=None) %}
 {% if agent_model and agent_model.intents %}
 {% set suffix_part = '_' ~ suffix if suffix else '' %}
@@ -553,6 +554,9 @@ from baf.library.entity.base_entities import {{ entity.name }}
     {% endfor %}
     {% for phrase in intents_known_by_name.get(intent.name, []) if not has_phrase(intent) %}
     '{{ phrase | py_str }}',  # the intent has no training phrase, and the classical classifier needs one
+    {% if loop.index == 2 %}
+    {% set named.by_words = named.by_words + [intent_name] %}
+    {% endif %}
     {% endfor %}
     ]{% if intent.description %},
     description='{{ intent.description | py_str }}'
@@ -1116,7 +1120,7 @@ def {{ fallback_name }}(session: Session):
 {% endif %}
 {% set fallback_function = fallback_has_custom_ns.func_name if fallback_has_custom_ns.value and fallback_has_custom_ns.func_name else fallback_name %}
 {% if api_key_places and agent.llms | length > 1 and llms_asked(state.fallback_body) %}
-{{ fallback_function }}._llms = [{{ llms_asked(state.fallback_body) | join(', ') }}]  # it answers when one of them can: see _unless_unread
+{{ fallback_function }}._llms = [{{ llms_asked(state.fallback_body) | join(', ') }}]  # the LLMs it asks: see _unless_unread
 {% endif %}
 {{ state_name }}.set_fallback_body({{ fallback_function }})
 {% endtrace %}
@@ -1220,6 +1224,38 @@ for _state in agent.states:
 {% if a2a %}
 {% include 'baf_a2a_runtime.py.j2' %}
 {% include 'baf_a2a_bindings.py.j2' %}
+{% endif %}
+{% if named.by_words %}
+def _leave_to_other_intents(names):
+    """Takes the words of its name, the last phrase, from each intent in ``names`` when the classical classifier reads
+    them like a phrase of another intent of a state. It compares words without their endings, and the first intent of
+    the state with the phrase gets the message."""
+    from builtins import any, isinstance
+    from baf import nlp
+    from baf.nlp.preprocessing.pipelines import lang_map
+    from baf.nlp.preprocessing.text_preprocessing import tokenize
+
+    # BAF does the same when it starts: config.yaml can say 'german' for 'de'.
+    language = agent.get_property(nlp.NLP_LANGUAGE)
+    language = {name: code for code, name in lang_map.items()}.get(language, language)
+    agent.set_property(nlp.NLP_LANGUAGE, language)
+    read = {}
+    for intent in agent.intents:
+        intent.process_training_sentences(agent.nlp_engine)
+        read[intent.name] = [tokenize(phrase, language) for phrase in intent.processed_training_sentences]
+    taken = []
+    for state in agent.states:
+        if isinstance(state.ic_config, SimpleIntentClassifierConfiguration):
+            awaited = [*state.intents, *(intent for _, intent in agent.global_initial_states)]
+            taken += [intent.name for intent in awaited if intent.name in names and any(
+                read[intent.name][-1] in read[other.name] for other in awaited if other.name != intent.name)]
+    for intent in agent.intents:
+        if intent.name in taken:
+            intent.training_sentences.pop()
+
+
+_leave_to_other_intents({{ named.by_words | python_repr }})
+
 {% endif %}
 # RUN APPLICATION
 

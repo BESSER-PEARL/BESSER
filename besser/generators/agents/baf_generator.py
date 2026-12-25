@@ -3,7 +3,6 @@ import copy
 import logging
 import os
 import textwrap
-from collections import defaultdict
 from enum import Enum
 from typing import Optional
 
@@ -501,23 +500,11 @@ def _has_phrase(intent: Intent) -> bool:
     return any(str(sentence).strip() for sentence in intent.training_sentences)
 
 
-def _phrases_from_names(awaited: list[list[Intent]]) -> dict[str, list[str]]:
-    """The phrases for each intent without one, by its name: the name and the words in it, ``Say_goodbye`` and
-    ``Say goodbye``. ``awaited`` has the intents that each state waits for: words that are a phrase of another intent
-    there stay with that one."""
-    def words(text) -> tuple[str, ...]:  # what the classifier compares
-        return tuple(re.findall(r'\w+', str(text).lower()))
-
-    taken = set()
-    for intents in awaited:
-        said = defaultdict(set)
-        for intent in intents:
-            for sentence in intent.training_sentences:
-                said[words(sentence)].add(intent.name)
-        taken |= {intent.name for intent in intents if said[words(readable_name(intent.name))] - {intent.name}}
-    names = sorted({intent.name for intents in awaited for intent in intents if not _has_phrase(intent)})
-    return {name: [name] if name in taken else list(dict.fromkeys([name, readable_name(name) or name]))
-            for name in names}
+def _phrases_from_names(intents: list[Intent]) -> dict[str, list[str]]:
+    """The phrases for each of ``intents`` without one, by its name: the name and the words in it, ``Say_goodbye`` and
+    ``Say goodbye``. The generated agent leaves out words that BAF reads like a phrase of another intent."""
+    return {name: list(dict.fromkeys([name, readable_name(name) or name]))
+            for name in sorted({intent.name for intent in intents if not _has_phrase(intent)})}
 
 
 def _conditions(transition: Transition) -> list[Condition]:
@@ -738,23 +725,25 @@ class BAFGenerator(GeneratorInterface):
         variants = (mapping.get('agent_model', mapping.get('model')) for mapping in mappings or [])
         return [self.model, *(variant for variant in variants if variant)]
 
-    def _intents_of_classical_ic(self, ic_llm_name: str) -> list[list[Intent]]:
-        """The intents that each state with the classical classifier, which learns from their training phrases, waits for.
+    def _intents_of_classical_ic(self, ic_llm_name: str) -> list[Intent]:
+        """The intents that a state with the classical classifier, which learns from their training phrases, waits for.
 
         An intent that another agent sends (A2A) is left out: BAF never classifies it.
         """
         received = _received_intents((self.a2a_descriptor or {}).get('inbound_edges', []))
         with_global_intents = self._states_with_global_intents()
         global_intents = [intent for _, intent in self.model.global_initial_states]
-        awaited = [global_intents] if None in with_global_intents and self._uses_classical_ic(ic_llm_name) else []
+        awaited = list(global_intents) if None in with_global_intents and self._uses_classical_ic(ic_llm_name) else []
         for state in (state for agent in self._agent_and_variants() for state in agent.states):
             if self._uses_classical_ic(ic_llm_name, state):
-                awaited.append([
+                awaited += [
                     condition.intent for transition in state.transitions for condition in _conditions(transition)
                     if isinstance(condition, IntentMatcher) and condition.intent.name != 'fallback_intent'
                     and (state.name, transition.dest.name, condition.intent.name) not in received
-                ] + (global_intents if any(state is other for other in with_global_intents) else []))
-        return [intents for intents in awaited if intents]
+                ]
+                if any(state is other for other in with_global_intents):
+                    awaited += global_intents
+        return awaited
 
     def _states_with_global_intents(self) -> list[Optional[AgentState]]:
         """The states to which BAF adds the global intents when the agent starts, None for the one that routes to the

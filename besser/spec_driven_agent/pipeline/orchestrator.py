@@ -4548,7 +4548,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         if (self._scaffold_family() or self._generator_used in self._STACK_PART_GENERATORS
                 or find_backend(self.output_dir)):
             return True
-        if self._modify_mode or self._generator_used or self._unsupported_stack:
+        # A modified project with no recorded target is one no BESSER run built.
+        if (self._generator_used or self._unsupported_stack
+                or (self._modify_mode and self._seed_target is None)):
             return False
         return self.target is None or self.target.kind != OTHER
 

@@ -39,13 +39,13 @@ def _list_bounds(attribute: Property) -> str:
                       *([f"max_length={most}"] if most < UNLIMITED_MAX_MULTIPLICITY else [])])
 
 
-def _bounded_ends(cls: Class, least_too: Callable[[Property], bool]) -> list[tuple[str, int, int | None]]:
+def _bounded_ends(cls: Class, least_too: Callable[[Property], bool], most_too: bool = True) -> list[tuple[str, int, int | None]]:
     """The lists of linked records of ``cls`` that its association ends limit, as ``(name, least, most)``. ``most`` is
-    None without a limit. ``least`` counts only for an end that passes ``least_too``."""
+    None without a limit. ``least`` counts only for an end that passes ``least_too``, ``most`` with ``most_too``."""
     ends = []
     for end in sorted(cls.association_ends(), key=lambda end: end.name):
         least = end.multiplicity.min if least_too(end) else 0
-        most = end.multiplicity.max if end.multiplicity.max < UNLIMITED_MAX_MULTIPLICITY else None
+        most = end.multiplicity.max if most_too and end.multiplicity.max < UNLIMITED_MAX_MULTIPLICITY else None
         if end.multiplicity.max > 1 and (least or most):
             ends.append((end.name, least, most))
     return ends
@@ -143,9 +143,10 @@ class PydanticGenerator(GeneratorInterface):
         demanded = get_demanded_ends(self.domain_model)
         env.tests["demanded"] = lambda end: end_key(end) in demanded
         # The router of a backend counts the least, with the links the record has already. Of two classes that need
-        # each other one has to be made first.
+        # each other one has to be made first. Its database.py counts the most, from both sides of a link.
         env.globals["bounded_ends"] = lambda cls: _bounded_ends(
-            cls, lambda end: not self.backend and end.opposite_end() and end.opposite_end().multiplicity.min == 0)
+            cls, lambda end: not self.backend and end.opposite_end() and end.opposite_end().multiplicity.min == 0,
+            most_too=not self.rules_checked_at_commit)
         register_default_literals(env)
         # Use DomainModel's built-in method to sort classes by inheritance (parents before children)
         sorted_classes = self.domain_model.classes_sorted_by_inheritance()

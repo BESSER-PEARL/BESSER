@@ -68,7 +68,7 @@ An app you generated keeps its code until you generate it again. Only the first 
    * **A model name with a slash** (``Orders/Invoices``), by the backend, the web app and SQLAlchemy for SQLite: the
      database file is named after the model.
    * **A default value that does not fit its type**, such as ``now`` for a ``datetime`` or ``5.5`` for an ``int``, by the
-     Django, Spring and JSON Schema generators. SQL leaves out such a default of a date or time, with a warning.
+     Python, Django, Spring and JSON Schema generators. SQL leaves out such a default of a date or time, with a warning.
    * **Java:** an attribute or association end named ``class`` whose getter would be ``getClass()``, which every Java
      object already has, and a class with two parents.
    * **State machines:** two transitions without an event or a guard from one state are a validation error.
@@ -86,10 +86,12 @@ An app you generated keeps its code until you generate it again. Only the first 
      :ref:`the changes for such attributes <v910-several-values>`.
    * An association with three or more ends gives a validation warning, because every generator leaves it out.
    * An abstract class cannot be created in the generated Python classes, in a standalone Pydantic file and in Java.
-   * A standalone Pydantic file refuses more links than an end allows. Constructors of the Python classes take the
+   * The FastAPI backend refuses more links than an end allows (``0..2``), from whichever side they are made. A record that
+     has more already can still be changed, as long as it gets no further link. A standalone Pydantic file refuses a list
+     that is too long. Constructors of the Python classes take the
      mandatory values first, so check calls that pass values by position.
    * A SQL script checks the values of an enumeration in SQLite and SQL Server too, and deletes the parts of a
-     composition with their whole.
+     composition with their whole, except in SQL Server.
 
 .. _v910-several-values:
 
@@ -99,7 +101,8 @@ An app you generated keeps its code until you generate it again. Only the first 
    An attribute such as ``tags: str [0..*]`` was one value in the generated code. It is a list now in the Python classes,
    Pydantic, SQLAlchemy, the FastAPI backend, Django and the web app, where the form takes the values with commas between
    them. The database keeps the list as text. SQLAlchemy reads a value saved before as a list of one. In PostgreSQL and
-   MySQL, change the column to ``TEXT`` first if it was a number or a date:
+   MySQL, change the column to ``TEXT`` first unless it is that already: a number, a date, an enumeration or a text with a
+   maximum length has no room for a list. These statements were not tried on every type of column:
 
    .. code-block:: sql
 
@@ -107,6 +110,13 @@ An app you generated keeps its code until you generate it again. Only the first 
       ALTER TABLE post MODIFY sizes TEXT;             -- MySQL, MariaDB
 
    Django writes the migration with ``makemigrations``. Its column is JSON, so values saved before need converting first.
+
+   * **Filters of the API:** ``?tags=red`` finds the records with ``red`` in one of their values, and a number, date or
+     enumeration those that hold it. A range (``days_from``) of such an attribute answers 400.
+   * **OCL:** a rule that reads the attribute as one value (``self.sizes > 0``) is not checked any more. The generated code
+     names it in a comment. Write ``self.sizes->forAll(s | s > 0)``, which the FastAPI backend checks.
+   * **BESSER Action Language:** a method that uses the attribute as one value (``this.sizes + 1``) is refused.
+
    Which concepts each generator supports is in :doc:`../../generators/class_diagram_support`.
 
 The ``besser`` command
@@ -525,6 +535,8 @@ Check your methods that combine these operators without parentheses, because the
 
 These methods are refused with a message now:
 
+* A method that uses an attribute with several values as one value: see
+  :ref:`the changes for such attributes <v910-several-values>`.
 * ``!x == y`` when ``x`` is not a boolean: write ``!(x == y)``.
 * A method declared ``int`` that returns ``this.price % 100`` of a ``float`` price: declare ``float``.
 * Code with a syntax error. The message has the method, the line and the column. Some errors were repaired silently before,
@@ -640,6 +652,10 @@ a getter, gives code that compiles. A ``float`` attribute is a 64-bit ``double``
 
 **Spring.** Reading a record with links in both directions answers with it and its direct links; it failed before. A record
 without a required link is refused.
+
+**RDF.** The property of a one-to-many association points from the class that has the end to the class at the end; its
+domain and range were the other way round. The range of an enumeration attribute is the enumeration, no longer a type of
+XML Schema that does not exist. Check queries that rely on the earlier vocabulary.
 
 **Smart Data models.** The schema of a class has the attributes and links of its parents, and its examples are valid.
 

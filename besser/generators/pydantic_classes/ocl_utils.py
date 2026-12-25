@@ -200,6 +200,7 @@ def _parse_text(constraint, domain_model, text_enumerations: bool) -> Optional[D
     if not body or _is_untranslatable(body):
         return {'skipped': True}
 
+    from besser.generators.structural_utils import is_many_valued  # it imports this package
     result = _fallback_parse(expression)
 
     if result is None:
@@ -218,6 +219,11 @@ def _parse_text(constraint, domain_model, text_enumerations: bool) -> Optional[D
         reason = f"'{context.name}' has no attribute or association end '{unknown[0]}'"
         logger.warning("OCL constraint '%s' is not enforced: %s", constraint_name, reason)
         return {'skipped': True, 'reason': reason}
+
+    several = sorted(rule_attributes(result) & {attribute.name for attribute in context.all_attributes()
+                                                if is_many_valued(attribute)})
+    if several:
+        return {'skipped': True, 'reason': f"'{several[0]}' holds several values, and the rule treats it as one"}
 
     if _compares_typed_text(constraint.context, result, body, text_enumerations):
         return {'skipped': True, 'reason': "it compares an enumeration, date or time with text"}

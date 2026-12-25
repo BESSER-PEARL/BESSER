@@ -67,6 +67,10 @@ class _ListField(models.JSONField):
     def save_form_data(self, instance, data):
         super().save_form_data(instance, [] if data is None else data)  # an emptied input
 
+
+# An attribute of the model may be called "list".
+_empty_list = list
+
 {% endif %}
 
 {# Enumeration definition -#}

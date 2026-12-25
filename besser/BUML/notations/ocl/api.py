@@ -36,7 +36,8 @@ _STRING_OR_COMMENT_RE = re.compile(r"'(?:[^'\\\r\n]|\\.)*(?:(')|\\?)|--[^\r\n]*"
 
 
 def parse_ocl(text: str, model: DomainModel,
-              context_class: Class = None) -> OCLConstraint:
+              context_class: Class = None,
+              visitor_class: type[WrappingVisitor] = WrappingVisitor) -> OCLConstraint:
     """Parse an OCL constraint string into a fresh AST.
 
     Args:
@@ -46,6 +47,7 @@ def parse_ocl(text: str, model: DomainModel,
         context_class: Optional explicit context :class:`Class`. If omitted,
             the class is parsed from the ``context X inv|pre|post|init`` header
             and resolved against ``model.types``.
+        visitor_class: The visitor that builds the AST.
 
     Returns:
         An :class:`OCLConstraint` whose ``expression`` is the parsed AST and
@@ -77,7 +79,7 @@ def parse_ocl(text: str, model: DomainModel,
             "The text holds several invariants; parse each 'inv' with its own 'context <ClassName>' header"
         ])
 
-    visitor = WrappingVisitor(model, None, context_class)
+    visitor = visitor_class(model, None, context_class)
     expression = visitor.visit(tree)
     if isinstance(expression, Property):
         # ``inv: active`` is ``self.active`` with an implicit ``self``.

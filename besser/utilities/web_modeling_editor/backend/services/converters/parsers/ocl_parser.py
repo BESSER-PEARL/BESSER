@@ -35,6 +35,7 @@ from besser.BUML.notations.ocl.api import (
     blank_comments, parse_ocl, split_invariants, with_comment_lines_above,
 )
 from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
+from besser.BUML.notations.ocl.wrapping_visitor import WrappingVisitor
 
 
 _KIND_FROM_KW = {"inv": "invariant", "pre": "precondition", "post": "postcondition"}
@@ -171,6 +172,7 @@ def _extract_inline_description(block: str) -> tuple[str, str]:
 def parse_constraint_text(
     text: str,
     domain_model: DomainModel,
+    visitor_class: type[WrappingVisitor] = WrappingVisitor,
 ) -> tuple[str, OCLConstraint, Optional[str], Optional[str]]:
     """Parse one OCL block and report enough routing context to attach it.
 
@@ -219,7 +221,7 @@ def parse_constraint_text(
     if context_class is None:
         raise UnknownClassError(class_name)
 
-    constraint = parse_ocl(text, domain_model, context_class=context_class)
+    constraint = parse_ocl(text, domain_model, context_class=context_class, visitor_class=visitor_class)
     # Store the full canonical OCL text on ``constraint.expression``.
     # Without this override the value would be the AST pretty-printed to
     # body-only ("self.pages > 10"), which forces every downstream consumer
@@ -233,6 +235,18 @@ def parse_constraint_text(
     return kind, constraint, class_name, method_name
 
 
+def split_blocks(ocl_text: str) -> list[str]:
+    """The constraints of a textarea blob, one text per ``context`` block or ``inv``."""
+    starts = [
+        with_comment_lines_above(ocl_text, match.start())
+        for match in re.finditer(r"(?i)\bcontext\b", blank_comments(ocl_text))
+    ]
+    return [
+        block.strip() for start, end in zip(starts, [*starts[1:], len(ocl_text)])
+        for block in split_invariants(ocl_text[start:end])
+    ]
+
+
 def process_ocl_constraints(
     ocl_text: str,
     domain_model: DomainModel,
@@ -241,6 +255,7 @@ def process_ocl_constraints(
     *,
     issues: Optional[list[dict]] = None,
     source_blocks: Optional[dict[int, dict]] = None,
+    visitor_class: type[WrappingVisitor] = WrappingVisitor,
 ) -> tuple[list[tuple[str, OCLConstraint, Optional[str], Optional[str]]], list[str]]:
     """Split a textarea blob on ``context`` boundaries and parse each block.
 
@@ -270,18 +285,9 @@ def process_ocl_constraints(
     routing: list[tuple[str, OCLConstraint, Optional[str], Optional[str]]] = []
     warnings: list[str] = []
 
-    starts = [
-        with_comment_lines_above(ocl_text, match.start())
-        for match in re.finditer(r"(?i)\bcontext\b", blank_comments(ocl_text))
-    ]
-    blocks = [
-        block for start, end in zip(starts, [*starts[1:], len(ocl_text)])
-        for block in split_invariants(ocl_text[start:end])
-    ]
     block_idx = 0
 
-    for block in blocks:
-        block = block.strip()
+    for block in split_blocks(ocl_text):
         # Before the newlines go: a ``--`` comment ends at its line. On one
         # line it has to follow the rule, or it would comment the rule out.
         cleaned_block, inline_description = _extract_inline_description(block)
@@ -299,7 +305,9 @@ def process_ocl_constraints(
         }
 
         try:
-            kind, constraint, class_name, method_name = parse_constraint_text(line_for_parse, domain_model)
+            kind, constraint, class_name, method_name = parse_constraint_text(
+                line_for_parse, domain_model, visitor_class,
+            )
         except BOCLSyntaxError as e:
             reason = f"Warning: Invalid OCL syntax in '{line_for_parse}': {e}"
             suggestion = _suggest_property_fix(domain_model, details.get("context"), str(e))

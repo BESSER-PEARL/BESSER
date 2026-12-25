@@ -127,6 +127,40 @@ class ValidationResponse(ResponseModel):
     findings: List[ValidationFinding] = []
 
 
+class IncrementalPreanalysisItem(ResponseModel):
+    """Events that may violate one invariant, addressed to its editor box."""
+    name: str
+    elementId: Optional[str] = None
+    source: Optional[str] = None
+    warnings: List[str] = []
+    events: List[Dict[str, Any]] = []
+
+
+class IncrementalPreanalysisResponse(ResponseModel):
+    """On-demand chapter-4 pre-analysis of the invariants in a class diagram."""
+    constraints: List[IncrementalPreanalysisItem] = []
+    warnings: List[str] = []
+
+
+class ConstraintSimplificationItem(ResponseModel):
+    """One OCL box after chapter-3 simplification."""
+    elementId: Optional[str] = None
+    changed: bool = False
+    expression: Optional[str] = None
+    original: Optional[str] = None
+
+
+class ConstraintSimplificationResponse(ResponseModel):
+    """On-demand simplification of the invariants in a class diagram.
+
+    ``original`` is present only when the normalized expression differs from
+    the text in the box. The editor keeps that text as a comment linked to
+    the constraint.
+    """
+    constraints: List[ConstraintSimplificationItem] = []
+    warnings: List[str] = []
+
+
 class SemanticCheckEvent(BaseModel):
     """An event of the semantic check streams (``/semantic-consistency-check``, ``/generate-object-diagram``).
     The last one has ``done``; as in :class:`ValidationResponse`, ``isValid`` says whether an instance was

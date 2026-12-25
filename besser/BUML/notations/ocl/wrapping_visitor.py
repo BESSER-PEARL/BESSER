@@ -175,3 +175,26 @@ class WrappingVisitor(BOCLVisitorImpl):
         if loop.name == "closure":
             self._check_closure(loop)
         return loop
+
+
+class CollectionTypingVisitor(WrappingVisitor):
+    """``WrappingVisitor`` that also types ``->union(...)`` and the body of ``->isUnique(...)``.
+
+    Used by the constraint simplification and the incremental pre-analysis, which read those
+    types. Everything else keeps parsing with :class:`WrappingVisitor`.
+    """
+
+    def _receiver_type(self, receiver):
+        if isinstance(receiver, OperationCallExpression) and receiver.operation == "UNION":
+            return self._receiver_type(receiver.source) or self._receiver_type(receiver.arguments[0])
+        return super()._receiver_type(receiver)
+
+    def visitIsunique(self, ctx):
+        # ``isUnique(body)`` has an implicit iterator, like ``forAll(body)``.
+        source = self.visit(ctx.expression(0))
+        self._implicit_iterator_types.append(self._receiver_type(source))
+        argument = self.visit(ctx.expression(1))
+        self._implicit_iterator_types.pop()
+        call = OperationCallExpression(name="ISUNIQUE", operation="ISUNIQUE", arguments=[argument])
+        call.source = source
+        return call

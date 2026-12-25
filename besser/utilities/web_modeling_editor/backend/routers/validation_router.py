@@ -4,6 +4,7 @@ Validation Router
 Handles all diagram validation endpoints for the BESSER web modeling editor backend.
 """
 
+import asyncio
 import logging
 import re
 
@@ -15,6 +16,8 @@ from besser.utilities.web_modeling_editor.backend.models import (
     DiagramInput,
 )
 from besser.utilities.web_modeling_editor.backend.models.responses import (
+    ConstraintSimplificationResponse,
+    IncrementalPreanalysisResponse,
     ValidationResponse,
 )
 
@@ -55,6 +58,12 @@ from besser.utilities.web_modeling_editor.backend.services.validators.ocl_checke
 from besser.utilities.web_modeling_editor.backend.services.validators.alloy.semantic_consistency import (
     check_semantic_consistency,
     generate_object_diagram,
+)
+from besser.utilities.web_modeling_editor.backend.services.ocl.constraint_simplification import (
+    constraint_simplification,
+)
+from besser.utilities.web_modeling_editor.backend.services.ocl.incremental_preanalysis import (
+    incremental_preanalysis,
 )
 
 # Centralized error handling
@@ -399,6 +408,37 @@ async def _validation_result(input_data: DiagramInput, kg_slots, settings) -> di
             response["ocl_message"] = ocl_results["message"]
 
     return response
+
+
+@router.post("/ocl/incremental-preanalysis", response_model=IncrementalPreanalysisResponse)
+@handle_endpoint_errors("incremental_preanalysis")
+async def ocl_incremental_preanalysis(input_data: DiagramInput):
+    """Compute the structural events that may violate each invariant.
+
+    Class diagrams only. The computation runs when the editor asks for it.
+    Parsing and validation are unchanged.
+    """
+    return await asyncio.to_thread(incremental_preanalysis, {
+        "id": input_data.id,
+        "title": input_data.title,
+        "model": input_data.model,
+    })
+
+
+@router.post("/ocl/constraint-simplification", response_model=ConstraintSimplificationResponse)
+@handle_endpoint_errors("constraint_simplification")
+async def ocl_constraint_simplification(input_data: DiagramInput):
+    """Rewrite each invariant into chapter-3 normal form.
+
+    Class diagrams only. The editor asks for it from Generate → Constraints
+    → Constraint simplification. An unchanged expression is left as it is
+    and gets no comment.
+    """
+    return await asyncio.to_thread(constraint_simplification, {
+        "id": input_data.id,
+        "title": input_data.title,
+        "model": input_data.model,
+    })
 
 
 @router.post("/check-ocl", response_model=ValidationResponse)

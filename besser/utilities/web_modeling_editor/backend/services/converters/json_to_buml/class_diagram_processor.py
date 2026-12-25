@@ -32,6 +32,8 @@ from besser.utilities.web_modeling_editor.backend.services.converters.json_to_bu
 from besser.utilities.web_modeling_editor.backend.constants.constants import VALID_PRIMITIVE_TYPES
 from besser.BUML.notations.ocl.api import blank_comments
 from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
+from besser.BUML.notations.ocl.wrapping_visitor import WrappingVisitor
+from besser.BUML.metamodel.structural_event import event_from_dict
 from besser.utilities.utils import parse_iso_timestamp
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.utils import sanitize_name
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
@@ -1017,6 +1019,20 @@ def _ocl_box_to_full_text(
         return None
 
 
+def _restore_violating_events(row: dict, constraint: Any, domain_model: DomainModel, only_one: bool) -> None:
+    """Rebuild the links of the last pre-analysis stored on the OCL row ``constraint`` comes from.
+
+    A list computed for an older text is left out, and so is an event about an element the model
+    no longer has: the pre-analysis computes them again on demand.
+    """
+    events = row.get("violatingEvents")
+    if not isinstance(events, list) or row.get("violatingEventsSource") != row.get("expression"):
+        return
+    for event in events:
+        if isinstance(event, dict) and (only_one or event.get("constraint") == constraint.name):
+            event_from_dict(event, constraint, domain_model)
+
+
 def _process_constraints(
     nodes: list[dict],
     edges: list[dict],
@@ -1027,6 +1043,7 @@ def _process_constraints(
     *,
     diagram_id: Optional[str] = None,
     diagram_title: str = "",
+    ocl_visitor: type[WrappingVisitor] = WrappingVisitor,
 ) -> None:
     """Walk every class node's ``data.oclConstraints`` and any free-standing
     ``ClassOCLConstraint`` nodes.
@@ -1174,7 +1191,7 @@ def _process_constraints(
         try:
             routing, warnings = process_ocl_constraints(
                 text, domain_model, counter, default_description=description,
-                issues=parser_issues, source_blocks=source_blocks,
+                issues=parser_issues, source_blocks=source_blocks, visitor_class=ocl_visitor,
             )
         except (BOCLSyntaxError, ValueError) as e:
             reason = ValidationIssue(f"Warning: Error processing OCL element {row.get('id')!r}: {e}", row.get("id"))
@@ -1200,6 +1217,7 @@ def _process_constraints(
             origin = provenance(row, owner_class, source_blocks.get(id(constraint)))
             try:
                 if kind == "invariant":
+                    _restore_violating_events(row, constraint, domain_model, len(routing) == 1)
                     extra_invariants.append((constraint, origin))
                 else:
                     method = method_by_qualified_name.get((class_name, method_name)) if method_name else None
@@ -1235,9 +1253,23 @@ def _process_constraints(
         by_name[c.name] = c
     domain_model.ocl_warnings = all_warnings
     domain_model.constraints = set(by_name.values())
+    # Constraint name -> the OCL row and text it was read from, for what is written back on that row.
+    domain_model.ocl_sources = {c.name: origin for c, origin in extra_invariants if by_name[c.name] is c}
 
 
-def process_class_diagram(json_data: dict[str, Any]) -> DomainModel:
+def _add_comment(element: Any, text: str) -> None:
+    """Add the text of a linked comment to the metadata of ``element``."""
+    if not element.metadata:
+        element.metadata = Metadata(description=text)
+    elif element.metadata.description:
+        element.metadata.description += f"\n{text}"
+    else:
+        element.metadata.description = text
+
+
+def process_class_diagram(
+    json_data: dict[str, Any], ocl_visitor: type[WrappingVisitor] = WrappingVisitor,
+) -> DomainModel:
     """Process a Class Diagram in the v4 wire shape.
 
     Accepts only the v4 ``{nodes, edges}`` shape. v3-shape input is not
@@ -1289,7 +1321,7 @@ def process_class_diagram(json_data: dict[str, Any]) -> DomainModel:
     _process_constraints(
         nodes, edges, domain_model, all_warnings,
         class_id_to_class, method_id_to_method,
-        diagram_id=json_data.get("id"), diagram_title=json_data.get("title", ""),
+        diagram_id=json_data.get("id"), diagram_title=json_data.get("title", ""), ocl_visitor=ocl_visitor,
     )
 
     # Apply collected comments.
@@ -1300,25 +1332,19 @@ def process_class_diagram(json_data: dict[str, Any]) -> DomainModel:
                 linked_node = nodes_by_id.get(linked_node_id)
                 if not linked_node:
                     continue
+                if linked_node.get("type") == "ClassOCLConstraint":
+                    for constraint in domain_model.constraints:
+                        origin = domain_model.ocl_sources.get(constraint.name)
+                        if origin and origin["source"]["element_id"] == linked_node_id:
+                            _add_comment(constraint, comment_text)
+                    continue
                 linked_name = node_data(linked_node).get("name")
                 element_name = linked_name.strip() if isinstance(linked_name, str) else ""
                 type_obj = type_lookup.get(element_name)
                 if isinstance(type_obj, Class):
-                    if not type_obj.metadata:
-                        type_obj.metadata = Metadata(description=comment_text)
-                    else:
-                        if type_obj.metadata.description:
-                            type_obj.metadata.description += f"\n{comment_text}"
-                        else:
-                            type_obj.metadata.description = comment_text
+                    _add_comment(type_obj, comment_text)
         else:
-            if not domain_model.metadata:
-                domain_model.metadata = Metadata(description=comment_text)
-            else:
-                if domain_model.metadata.description:
-                    domain_model.metadata.description += f"\n{comment_text}"
-                else:
-                    domain_model.metadata.description = comment_text
+            _add_comment(domain_model, comment_text)
 
     domain_model.association_by_id = association_by_id
     # Keyed by (class_name, method_name) ->

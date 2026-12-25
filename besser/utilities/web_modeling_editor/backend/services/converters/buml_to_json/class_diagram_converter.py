@@ -50,6 +50,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_js
 from besser.utilities.web_modeling_editor.backend.services.converters.parsers.multiplicity_parser import (
     format_multiplicity_label,
 )
+from besser.BUML.metamodel import structural_event
 from besser.utilities.utils import explicit_timestamp_iso, sort_by_timestamp
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import (
     element_id_taker, generalization_layout_key, type_layout_key,
@@ -67,6 +68,12 @@ def _set_timestamp(target: dict, element, key: str = "timestamp") -> dict:
     if iso is not None:
         target[key] = iso
     return target
+
+
+_EVENT_NAMES = (
+    "ViolatingEvent", "InsertObject", "DeleteObject", "SpecializeObject", "GeneralizeObject",
+    "UpdateAttribute", "InsertLink", "DeleteLink",
+)
 
 
 def fresh_primitive_types() -> dict:
@@ -184,7 +191,11 @@ def load_buml_content(
 
         # A generator run or a print at the end of the file is skipped by the
         # loader (reported in ``warnings``); only the model is loaded.
-        local_vars = safe_load_buml(content, allowed_names, shadowable_names=extra_names, warnings=warnings)
+        # The links of an incremental pre-analysis; a class may have one of these names.
+        event_names = {name: getattr(structural_event, name) for name in _EVENT_NAMES}
+        local_vars = safe_load_buml(
+            content, allowed_names, shadowable_names={**event_names, **(extra_names or {})}, warnings=warnings,
+        )
 
         domain_name = "Imported_Domain_Model"
         domain_timestamp = None
@@ -521,6 +532,10 @@ def class_buml_to_json(domain_model):
         if getattr(c, "description", None):
             data["description"] = c.description
         _set_timestamp(data, c)
+        events = structural_event.event_payloads(c)
+        if events:
+            data["violatingEvents"] = events
+            data["violatingEventsSource"] = c.expression
         node = make_node(
             node_id=node_id,
             type_="ClassOCLConstraint",
@@ -537,6 +552,24 @@ def class_buml_to_json(domain_model):
                 source=node_id,
                 target=class_id_map[anchor_class],
                 type_="ClassOCLLink",
+                data={"points": []},
+            ))
+        if c.metadata and c.metadata.description:
+            comment = make_node(
+                node_id=new_id(),
+                type_="comment",
+                data={"name": c.metadata.description},
+                position={"x": 0, "y": 0},
+                width=160,
+                height=100,
+            )
+            nodes.append(comment)
+            auto_placed.append(comment)
+            edges.append(make_edge(
+                edge_id=new_id(),
+                source=comment["id"],
+                target=node_id,
+                type_="CommentLink",
                 data={"points": []},
             ))
 

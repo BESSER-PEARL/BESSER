@@ -85,11 +85,31 @@ def test_a_condition_in_parentheses_is_applied(kept):
         "(s=Draft)&&(n=1)": [1],
         "(s = 'x (a, b)')": [5],
         # Not part of the syntax: no row, never all of them.
-        "(n > 2) or (s = Draft)": [],
-        "(n != 2) or (s = Draft)": [],
         "not (n > 2)": [],
+        "(n > 2) or not (n = 1)": [],
     }
     assert kept(list(expected)) == expected
+
+
+def test_or_keeps_the_rows_of_either_side(kept):
+    """No row passed: the comparison was not read. "and" binds closer than "or"."""
+    expected = {
+        "(n > 3) or (s = Sold)": [3, 4, 5],
+        "s = 'Sold' or n = 1": [1, 3],
+        "n = 1 or s = Draft and n > 2": [1, 4],
+        "(n = 1 or n = 4) and t contains O'B": [4],
+        "n = 1 || n = 2": [1, 2],
+        "n = 1 or s in (Sold, OnSale) or n = 5": [1, 2, 3, 5],
+        # A word of the value, not of the filter
+        "t = 'War or Peace'": [],
+        "t contains ital or": [],
+    }
+    assert kept(list(expected)) == expected
+
+
+def test_a_value_without_quotes_can_hold_the_word_or(kept_of):
+    rows = [{"id": 1, "t": "War or Peace"}, {"id": 2, "t": "War"}]
+    assert kept_of(rows, ["t = War or Peace", "t = War or t = Peace"]) == {"t = War or Peace": [1], "t = War or t = Peace": [2]}
 
 
 def test_what_the_editor_writes_is_read_back(kept_of):

@@ -149,8 +149,8 @@ Dynamic data tables with:
   class joins, which the backend's update never changes. An edit form shows these too
 - The binding's filter (``DataBinding.filter_expression``) applied to the rows,
   as charts and metric cards apply it, also after a write reloads them. A text
-  filter joins conditions with ``and``, and a condition may stand in parentheses;
-  there is no ``or``. A condition on a to-many relation (``tags.title = 'urgent'``) holds when any
+  filter joins conditions with ``and`` and ``or`` (``and`` binds closer), and
+  parentheses group them; there is no ``not`` in front of a condition. A condition on a to-many relation (``tags.title = 'urgent'``) holds when any
   related record matches, and ``!=`` when none does. Times are compared with or
   without their seconds
 - Opt-in options a page can pass in ``options``: ``rowLink`` (a route a row

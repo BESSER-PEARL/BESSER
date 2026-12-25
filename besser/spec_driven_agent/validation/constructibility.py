@@ -105,6 +105,10 @@ _ACTIONS_ENV = "BESSER_PROBE_MODEL_ACTIONS"
 # use up the probe's own timeout. Rules past it are ``rule unverified:``.
 _RULES_ENV = "BESSER_PROBE_MODEL_RULES"
 _RULE_CHECK_SECONDS = 20
+# Values that satisfy the model's invariants (``invariant_rules.valid_values``), and the key the child
+# keeps them under in the create schema of their class, where ``_build_payload`` reads them.
+_VALUES_ENV = "BESSER_PROBE_VALID_VALUES"
+_VALID_KEY = "x-besser-valid-values"
 # Entities the MODEL marks abstract. A generated router is right to refuse to
 # instantiate one ("Person is abstract; create a Patron or Librarian
 # instead"), so POSTing to it manufactures a blocker no repair can clear.
@@ -133,17 +137,18 @@ def collect_constructibility_report(output_dir: str, domain_model=None) -> dict:
     actually did instead of matching prefixes back out of the issue strings.
     """
     from besser.spec_driven_agent.execution.process import _safe_subprocess_env
-    from besser.spec_driven_agent.validation.invariant_rules import rule_cases
+    from besser.spec_driven_agent.validation.invariant_rules import rule_cases, valid_values
 
     model_actions = _model_actions(domain_model)
     abstract = abstract_entities(domain_model)
     rules = rule_cases(domain_model)
+    values = valid_values(domain_model)
     issues: list[str] = []
     backends: list[dict] = []
     for folder in _fastapi_backends(output_dir):
         rel = os.path.relpath(folder, output_dir).replace("\\", "/")
         report = _run_probe(folder, _safe_subprocess_env(), model_actions, abstract,
-                            workspace=output_dir, rules=rules)
+                            workspace=output_dir, rules=rules, values=values)
         issues.extend(_issues_from_report(report, rel))
         backends.append({"backend": rel, **report})
     return {"issues": issues, "backends": backends}
@@ -264,11 +269,13 @@ def _fastapi_backends(output_dir: str) -> list[str]:
 def _run_probe(folder: str, env: dict, model_actions: dict | None = None,
                abstract_entities: list[str] | None = None, *,
                workspace: str | None = None, database: str | None = None,
-               timeout: float = _PROBE_TIMEOUT_SECONDS, rules: list | None = None) -> dict:
+               timeout: float = _PROBE_TIMEOUT_SECONDS, rules: list | None = None,
+               values: dict | None = None) -> dict:
     """Execute the child, sandboxed with no network, on a scratch copy of
     ``folder`` (inside the run ``workspace``); never raises. ``database``, a
     SQLite file path, keeps what the probe created for the caller. ``rules``
-    are the model's invariants to test (``invariant_rules.rule_cases``)."""
+    are the model's invariants to test (``invariant_rules.rule_cases``), ``values``
+    what satisfies them (``invariant_rules.valid_values``)."""
     from besser.spec_driven_agent.execution.process import timeout_cause
     from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
     from besser.utilities.workspace_fs import copytree_plain
@@ -281,7 +288,8 @@ def _run_probe(folder: str, env: dict, model_actions: dict | None = None,
         db_file = database or os.path.join(work, "probe.db")
         env["DATABASE_URL"] = "sqlite:///" + db_file.replace("\\", "/")
         for data, file_name, variable in ((model_actions, "model_actions.json", _ACTIONS_ENV),
-                                          (rules, "model_rules.json", _RULES_ENV)):
+                                          (rules, "model_rules.json", _RULES_ENV),
+                                          (values, "valid_values.json", _VALUES_ENV)):
             if not data:
                 continue
             data_path = os.path.join(work, file_name)
@@ -731,6 +739,8 @@ def _sample(field: str, schema: dict, day_offset: int, *,
             return (noon + _dt.timedelta(minutes=ordinal)).isoformat()
         if fmt == "time":
             return "12:00:00"
+        if fmt == "duration":
+            return "PT1H"
         if "email" in low or fmt == "email":
             return f"probe-{ordinal}-{entity.lower()}@example.com"
         if "phone" in low:
@@ -825,13 +835,24 @@ def _leaf_reference(entity: str, schema: dict, schemas: dict, orm: dict,
     return None
 
 
+def _valid_values(schema: dict, ordinal: int) -> dict:
+    """The next set of rule-abiding values of ``schema``'s class; the same ``ordinal`` gets the same set."""
+    given = schema.get(_VALID_KEY)
+    if not given:
+        return {}
+    taken = given["taken"].setdefault(ordinal, len(given["taken"]))
+    return given["sets"][taken % len(given["sets"])]
+
+
 def _build_payload(schema: dict, schemas: dict, relationships: dict, ids: dict,
                    subclasses: dict, variant: tuple, *, entity: str = "entity",
                    ordinal: int = 1, unique_fields: frozenset = frozenset()) -> tuple[dict, list]:
-    """Minimal payload: required fields only, relationships from created ids."""
+    """Minimal payload: required fields only, relationships from created ids, and for a field the
+    model's rules read a value that satisfies them."""
     props = schema.get("properties", {})
     required = [f for f in props if f in set(schema.get("required", []))]
     date_fields = [f for f in required if _resolve(props[f], schemas).get("format") in _DATE_FORMATS]
+    valid = _valid_values(schema, ordinal)
     payload: dict = {}
     unresolved: list = []
     for field in required:
@@ -871,6 +892,9 @@ def _build_payload(schema: dict, schemas: dict, relationships: dict, ids: dict,
         # as a defect.
         if variant[0] == "initial" and resolved.get("type") == "boolean":
             payload[field] = False
+            continue
+        if field in valid:
+            payload[field] = valid[field]
             continue
         offset = 1
         if field in date_fields:
@@ -2004,9 +2028,9 @@ async def _open_account_writes(app, spec: dict, schemas: dict, orm: dict, create
     return found, (member_state[0] if member_state else "")
 
 
-def _load_model_actions() -> dict:
-    """The modelled action list the parent wrote out, if it had a model."""
-    path = os.environ.get(_ACTIONS_ENV)
+def _load_from_parent(variable: str) -> dict:
+    """The object the parent wrote out for ``variable``, if it had a model."""
+    path = os.environ.get(variable)
     if not path:
         return {}
     try:
@@ -2151,6 +2175,10 @@ def _probe_cwd() -> dict:
             unprobed_creates.append({"path": path, "schema": schema_name, "tables": tables})
         else:
             skipped_non_entity.append(entity)
+    valid_values = _load_from_parent(_VALUES_ENV)
+    for entity, (_, schema_name) in creates.items():
+        if valid_values.get(entity):
+            schemas[schema_name][_VALID_KEY] = {"sets": valid_values[entity], "taken": {}}
 
     import asyncio
 
@@ -2310,7 +2338,7 @@ def _probe_cwd() -> dict:
 
             actions, action_calls, ordinal = await _probe_actions(
                 app, spec, request, read_state, schemas, orm, subclasses, unique_fields,
-                creates, entities, ids, ordinal, _load_model_actions())
+                creates, entities, ids, ordinal, _load_from_parent(_ACTIONS_ENV))
 
             async def create_fresh(table):
                 """``(id, payload)`` of a new ``table`` record, created as the probe, or None."""

@@ -407,10 +407,11 @@ def _seed(backend: str, database: str, output_dir: str, domain_model, timeout: f
     """
     from besser.spec_driven_agent.execution.process import _safe_subprocess_env
     from besser.spec_driven_agent.validation.constructibility import _model_actions, _run_probe, abstract_entities
+    from besser.spec_driven_agent.validation.invariant_rules import valid_values
 
     report = _run_probe(backend, _safe_subprocess_env(), _model_actions(domain_model),
                         abstract_entities(domain_model), workspace=output_dir, database=database,
-                        timeout=timeout)
+                        timeout=timeout, values=valid_values(domain_model))
     if report.get("boot") != "ok":
         return {}, {"*": f"the create probe could not run the app ({_first_line(report.get('error') or report.get('boot'))})"}
     created, skipped = {}, {}

@@ -332,7 +332,8 @@ Run the tests of the area you changed before pushing; they mirror the source tre
    python -m pytest tests/BUML/metamodel/structural -k library
 
 CI runs the full suite for every pull request, on several runners at once. On one machine it takes
-about an hour with four workers (``-n auto`` is pytest-xdist, in the ``dev`` extra, with one worker per core):
+about an hour with four workers (``-n auto`` is pytest-xdist, in the ``dev`` extra, with one worker per core,
+or fewer when less than 2 GB of memory is free for each):
 
 .. code-block:: bash
 

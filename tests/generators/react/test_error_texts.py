@@ -42,6 +42,10 @@ def _refused(status, detail):
     ("NOT NULL constraint failed: book.title", "This cannot be saved. Please check what you entered."),
     ("Library with ID 7 not found", "This library does not exist any more."),
     ("At least 1 Author(s) required", "Choose an author."),
+    # Names of the model in other scripts and with accents
+    ("Étudiant with ID 5 not found", "This étudiant does not exist any more."),
+    ("Человек with ID 5 not found", "This человек does not exist any more."),
+    ("Cannot delete किताब 1: लेखक 2 requires at least 1 किताब", "This किताब cannot be deleted: a लेखक has to keep its किताब."),
     ("The room is closed", "The room is closed."),
 ])
 def test_a_refusal_is_said_in_the_words_of_the_app(say, detail, sentence):

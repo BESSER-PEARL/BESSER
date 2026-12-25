@@ -5,6 +5,7 @@ Basic component parsers for GUI elements (Button, Text, Image, InputField, etc.)
 import json
 import logging
 import re
+import unicodedata
 from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -952,7 +953,10 @@ def _group_radios(inputs, captions: Dict[InputField, str]) -> set:
 
 
 def _normalized(value: Any) -> str:
-    return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
+    """A name as inputs and attributes are compared: its letters, marks and digits in any script, without case
+    (``order-date`` is ``orderDate``). Marks are kept: they are the vowels of Hindi, Thai and other scripts."""
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    return "".join(char for char in text if unicodedata.category(char)[0] in "LMN") or text
 
 
 def _input_keys(input_field) -> List[str]:
@@ -963,8 +967,15 @@ def _input_keys(input_field) -> List[str]:
 
 
 def _attribute_for(input_field, domain_class):
-    by_name = {_normalized(attr.name): attr for attr in domain_class.all_attributes()}
-    return next((by_name[key] for key in _input_keys(input_field) if key in by_name), None)
+    """The attribute an input names: by its exact name, else by the name as it is compared."""
+    attributes = sort_by_timestamp(list(domain_class.all_attributes()))
+    attrs = input_field.custom_attributes or {}
+    names = {attrs.get("data-field-name"), attrs.get("name"), input_field.name}
+    by_name: Dict[str, Any] = {}
+    for attribute in attributes:
+        by_name.setdefault(_normalized(attribute.name), attribute)
+    return next((attribute for attribute in attributes if attribute.name in names), None) or next(
+        (by_name[key] for key in _input_keys(input_field) if key in by_name), None)
 
 
 def _follow_renames(inputs, class_model) -> None:

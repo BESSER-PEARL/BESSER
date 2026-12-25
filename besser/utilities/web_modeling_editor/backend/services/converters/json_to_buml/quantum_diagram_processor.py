@@ -43,8 +43,8 @@ _TWO_WIRE_GATES = {
 }
 
 
-# The two-wire gates that need a second wire: a name, with or without a plain number. With any other angle, such as
-# ``RXX(pi/2)`` or ``RXX(.5)``, one cell was a custom gate before the angle was read, and saved circuits still open.
+# A two-wire gate whatever is stored with it: a name, with or without a plain number. ``RXX(pi/2)`` or ``RXX(.5)`` was the
+# name of a function or custom gate before its angle was read, and still is one as a function or on a single wire.
 _PLAIN_TWO_WIRE = re.compile(r"\w+(?:\(-?\d+(?:\.\d+)?(?:e[-+]?\d+)?\))?")
 
 # The editor adds wires for a gate that needs more than there are, up to this many.
@@ -80,6 +80,15 @@ def _checked_metadata(metadata, place):
     return metadata
 
 
+def _is_function(symbol, metadata):
+    return bool(symbol.startswith("__FUNC__") or metadata.get("isFunctionGate") or metadata.get("nestedCircuit"))
+
+
+def _is_two_wire(symbol, metadata):
+    return split_rotation(symbol)[0] in _TWO_WIRE_GATES and (
+        _PLAIN_TWO_WIRE.fullmatch(symbol) is not None or not _is_function(symbol, metadata))
+
+
 def _stored_heights(cols, gate_metadata, num_qubits):
     """The wires the editor saved for each gate, by (column, wire). They can reach below the last wire: the
     assistant puts a function gate of two wires on the last one."""
@@ -94,14 +103,18 @@ def _stored_heights(cols, gate_metadata, num_qubits):
                     f"{_cell(col_idx, wire).capitalize()} holds {symbol!r}, which is not a gate symbol.")
             place = _cell(col_idx, wire)
             metadata = _checked_metadata(gate_metadata.get(f"{col_idx}_{wire}"), place)
-            name = split_rotation(symbol)[0]
-            is_function = name not in _TWO_WIRE_GATES and (
-                symbol.startswith("__FUNC__") or metadata.get("isFunctionGate") or metadata.get("nestedCircuit"))
+            two_wire = _is_two_wire(symbol, metadata)
+            is_function = not two_wire and _is_function(symbol, metadata)
             # The assistant can put another gate in a cell and leave the metadata of the old one. The angle is no
-            # part of the gate's type.
-            if is_function or split_rotation(editor_symbol(metadata.get("type") or ""))[0] == name:
+            # part of the gate's type, but a height stored with another angle only counts where its wires are free.
+            stored = editor_symbol(metadata.get("type") or "")
+            if is_function or split_rotation(stored)[0] == split_rotation(symbol)[0]:
                 height = _checked_height(metadata, num_qubits - wire, place)
-                if height is not None:
+                below = range(wire + 1, wire + (height or 1))
+                if two_wire:
+                    below = below[-1:]
+                if height is not None and (is_function or stored == symbol or all(
+                        _is_free(col, other, num_qubits) for other in below)):
                     heights[col_idx, wire] = height
     return heights
 
@@ -226,7 +239,7 @@ def process_quantum_diagram(json_data):
                 controls.append((q_idx, ControlState.CONTROL))
             elif symbol == "\u25e6":  # ◦ (anti-control)
                 controls.append((q_idx, ControlState.ANTI_CONTROL))
-            elif split_rotation(symbol)[0] in _TWO_WIRE_GATES:
+            elif _is_two_wire(symbol, gate_metadata.get(f"{col_idx}_{q_idx}") or {}):
                 name, angle = split_rotation(symbol)
                 two_wire_cells.setdefault((_TWO_WIRE_GATES[name], angle), []).append(q_idx)
             else:
@@ -248,7 +261,7 @@ def process_quantum_diagram(json_data):
         # Track qubits already processed (for multi-qubit custom gates)
         processed_qubits = set()
 
-        for q_idx, symbol in col_gates.items():
+        for q_idx, symbol in sorted(col_gates.items()):
             if q_idx in processed_qubits:
                 continue  # Skip already processed qubits
 

@@ -224,6 +224,16 @@ def test_half_a_two_wire_rotation_written_by_hand_still_opens(col, metadata, wir
         True for _ in wires]
 
 
+def test_a_function_named_like_a_rotation_keeps_its_circuit():
+    """The editor reads a function by its metadata, with any label."""
+    metadata = {"type": "FUNCTION", "isFunctionGate": True, "label": "RXX(pi/2)", "height": 2,
+                "nestedCircuit": {"cols": [["H", 1], ["\u2022", "X"]]}}
+    [gate] = process_quantum_diagram({"cols": [["RXX(pi/2)", 1]], "gateMetadata": {"0_0": metadata}}).operations
+
+    assert type(gate).__name__ == "FunctionGate" and gate.target_qubits == [0, 1]
+    assert [type(nested).__name__ for nested in gate.definition.circuit.operations] == ["HadamardGate", "PauliXGate"]
+
+
 def test_the_symbol_of_a_common_angle_is_one_the_editor_shows():
     """The editor shows a symbol of more than 20 characters, such as Rx(1.5707963267948966), as an unknown gate."""
     angles = [sign * times * math.pi / over for sign in (1, -1) for times in range(1, 9) for over in (1, 2, 3, 4, 6, 8, 16)]
@@ -232,6 +242,20 @@ def test_the_symbol_of_a_common_angle_is_one_the_editor_shows():
         assert len(symbol) <= 20 and split_rotation(symbol) == ("Rx", angle)
     assert [rotation_symbol("Rx", angle) for angle in (0.5, 1.5708, 1e20, -1e-07)] == [
         "Rx(0.5)", "Rx(1.5708)", "Rx(1e+20)", "Rx(-1e-07)"]
+
+
+def test_a_height_stored_with_another_angle_counts_where_its_wires_are_free():
+    """The assistant can write the angle into a cell, put a gate below it, and leave the metadata as it was."""
+    def wires(col, height=2):
+        operations = process_quantum_diagram(
+            {"cols": [col], "gateMetadata": {"0_0": {"type": col[0].split("(")[0], "height": height}}}).operations
+        return [(type(gate).__name__, gate.target_qubits) for gate in operations]
+
+    assert wires(["RXX(pi/2)", 1]) == [("RXXGate", [0, 1])]
+    assert wires(["RXX(0.5)", "H", 1], 3) == [("RXXGate", [0, 2]), ("HadamardGate", [1])]
+    assert wires(["RXX(pi/2)", "H", 1], 3) == [("RXXGate", [0, 2]), ("HadamardGate", [1])]
+    assert wires(["RXX(pi/2)", "H"]) == [("CustomGate", [0]), ("HadamardGate", [1])]
+    assert wires(["Rx(pi/2)", "H"]) == [("RXGate", [0]), ("HadamardGate", [1])]
 
 
 def test_the_height_of_another_gate_is_still_ignored():

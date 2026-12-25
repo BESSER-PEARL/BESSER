@@ -48,7 +48,9 @@ from typing import Any, Callable
 
 from jinja2 import Environment, FileSystemLoader
 
-from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Property
+from besser.BUML.metamodel.structural import (
+    UNLIMITED_MAX_MULTIPLICITY, AssociationClass, Class, DomainModel, Enumeration, Property,
+)
 from besser.generators.backend.api_generator import get_association_classes, get_pk_names
 from besser.generators.backend.ocl_invariants import collect_invariants
 from besser.generators.pydantic_classes.ocl_utils import build_constraints_map, skip_rules_on_server_owned_attributes
@@ -794,8 +796,8 @@ def _sample(shape: _ApiShape, cls: Class) -> _Sample:
         near = next(end for end in association.ends if end is not far)
         end = {"end": name, "as": kind, "of": [by_var[target].cls.name.lower() for target in targets]}
         if kind == "id":
-            # Several objects may name the same one: seed() links to one that exists.
-            end["shared"] = near.multiplicity.max > 1
+            # Any number of objects may name the same one: seed() links to one that exists. Below a limit each gets its own.
+            end["shared"] = near.multiplicity.max >= UNLIMITED_MAX_MULTIPLICITY
         if kind == "links":
             end["with"] = [{attr: _json_value(value) for attr, value in attrs.items()} for attrs in link_values]
         ends.append(end)

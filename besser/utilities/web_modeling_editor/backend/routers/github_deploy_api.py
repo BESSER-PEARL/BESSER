@@ -376,6 +376,10 @@ async def deploy_webapp_to_github(
                 detail="GUINoCodeDiagram is required for web app deployment"
             )
 
+        web_app_options = kept_options("web_app", body.get("settings"))
+        if web_app_options["accounts"]:
+            raise HTTPException(status_code=400, detail=render_blueprint.ACCOUNTS_NOT_KEPT)
+
         # Process diagrams to BUML
         buml_model = process_class_diagram(class_diagram_data)
         gui_model = process_gui_diagram(
@@ -426,7 +430,7 @@ async def deploy_webapp_to_github(
                 # Render runs the backend and each agent as separate services with no
                 # shared disk, so the agent cannot open the backend's SQLite file.
                 link_agent_database=False,
-                **kept_options("web_app", body.get("settings")),
+                **web_app_options,
             )
             await asyncio.to_thread(generator.generate)
 
@@ -2019,13 +2023,13 @@ async def go_live(
                 )
             try:
                 layout = render_blueprint.detect_layout(checkout)
+                files, names = render_blueprint.deploy_files(
+                    layout, request.repo, render_blueprint.existing_suffix(current)
+                )
             except render_blueprint.LayoutRefused as refused:
                 raise HTTPException(
                     status_code=422, detail={"code": refused.reason, "message": str(refused)},
                 ) from refused
-            files, names = render_blueprint.deploy_files(
-                layout, request.repo, render_blueprint.existing_suffix(current)
-            )
             unchanged = all(
                 _read_text(os.path.join(checkout, *path.split("/"))) == content
                 for path, content in files.items()

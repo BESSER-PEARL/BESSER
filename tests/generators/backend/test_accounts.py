@@ -17,6 +17,7 @@ from besser.BUML.metamodel.structural import (
     Parameter, Property, StringType,
 )
 from besser.generators.backend import BackendGenerator
+from besser.generators import web_app as web_app_package
 from besser.generators.registry import get_generator
 from besser.generators.runner import GeneratorInputError, run_generator
 
@@ -126,6 +127,32 @@ def test_the_readme_tells_how_the_first_account_is_made(library_book_author_mode
 
 
 # ── on: the generated app ───────────────────────────────────────────────────
+
+
+def test_the_readme_gives_an_administrator_who_forgot_the_password_a_new_one(library_book_author_model, tmp_path):
+    """The only administrator cannot ask another one: the command of the README is run as it is written."""
+    pytest.importorskip("argon2")
+    pytest.importorskip("limits")
+    BackendGenerator(library_book_author_model, output_dir=str(tmp_path), accounts=True).generate()
+    command = re.search(r'^python -c "(.*)"$', (tmp_path / "README.md").read_text(encoding="utf-8"), re.M).group(1)
+    web_app = os.path.join(os.path.dirname(web_app_package.__file__), "templates", "README.md.j2")
+    with open(web_app, encoding="utf-8") as readme:
+        assert f'.venv/bin/python -c "{command}"' in readme.read()
+
+    def run(code: str, typed: str = "") -> str:
+        # In a session of its own there is no terminal, so getpass reads the password from the input.
+        done = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, input=typed, capture_output=True, text=True,
+                              timeout=120, start_new_session=True)
+        assert done.returncode == 0, done.stderr
+        return done.stdout
+
+    client = "from fastapi.testclient import TestClient; import main_api; client = TestClient(main_api.app); "
+    sign_in = client + "print([client.post('/auth/sign-in', json={'username': 'ada', 'password': word}).status_code " \
+                       "for word in ('first-password', 'second-password')])"
+    run(client + "client.post('/auth/sign-up', json={'username': 'ada', 'password': 'first-password'})")
+    assert "[200, 401]" in run(sign_in)
+    run(command, "Ada\nsecond-password\n")
+    assert "[401, 200]" in run(sign_in)
 
 
 def test_its_own_tests_pass_also_for_classes_named_like_accounts(tmp_path):

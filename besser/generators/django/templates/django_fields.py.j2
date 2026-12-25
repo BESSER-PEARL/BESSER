@@ -20,7 +20,7 @@
     {%- set least, most = attribute.multiplicity.min, attribute.multiplicity.max %}
     {%- set default = default_source(attribute, owner=owner, prefix="_datetime.") %}
     {%- set options = [] %}
-    {%- if default %}{% do options.append("default=" ~ list_default_name(attribute)) %}{% elif attribute.is_optional %}{% do options.append("default=list") %}{% endif %}
+    {%- if default %}{% do options.append("default=" ~ list_default_name(attribute)) %}{% elif attribute.is_optional %}{% do options.append("default=_empty_list") %}{% endif %}
     {%- if attribute.is_optional %}{% do options.append("blank=True") %}{% endif %}
     {%- do options.append("validators=[_ListOf(models." ~ field_class(attribute) ~ "(" ~ _value_options(attribute) ~ ")" ~ (", least=" ~ least if least > 1) ~ (", most=" ~ most if most < UNLIMITED) ~ ")]") %}
  _ListField({{ options | join(", ") }})

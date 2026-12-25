@@ -120,9 +120,26 @@ class _Several(_TypeDecorator):
     def _read(self, one):
         if issubclass(self.of, enum.Enum):
             return self.of[one]
+        if self.of is bool:
+            return bool(one)  # a single one was saved as 0 or 1
         if self.of is dt_timedelta:
-            return dt_timedelta(seconds=one)
+            return self._duration(one) if isinstance(one, str) else dt_timedelta(seconds=one)
         return self.of.fromisoformat(one) if hasattr(self.of, "fromisoformat") else one
+
+    @staticmethod
+    def _duration(text):
+        """A single one was saved as the moment that long after 1970, or by PostgreSQL as "2 days 01:30:00"."""
+        try:
+            return dt_datetime.fromisoformat(text) - dt_datetime(1970, 1, 1)
+        except ValueError:
+            days, _, clock = (f"{text} 00:00:00" if text.endswith(("day", "days")) else text).rpartition(" ")
+            hours, minutes, seconds = clock.lstrip("+-").split(":")
+            time = dt_timedelta(hours=int(hours), minutes=int(minutes), seconds=float(seconds))
+            return dt_timedelta(days=int(days.split()[0]) if days else 0) + (-time if clock[0] == "-" else time)
+
+
+# An attribute of the model may be called "list".
+_empty_list = list
 
 
 {% endif -%}

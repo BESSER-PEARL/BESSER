@@ -646,6 +646,10 @@ Known limits:
   a ``PUT`` of Ben with another mentor (or none) and with Cat as a mentee leaves Ann
   without one, and the answer does not say so. When one end is changed first, the
   request for the other is refused (``409``).
+* Two records that **require each other without a composition** hold each other: with an
+  order that needs at least one line, and a line that needs its order, the last line
+  cannot be deleted or moved away and the order cannot be deleted (``409``). Model the
+  order as the whole of a composition: deleting it then deletes its lines.
 * The links that others require **to an association class** are not looked at. With a
   class ``Enrollment`` between students and courses, and a teacher that needs at least
   one enrollment, deleting the last enrollment of the teacher, directly or with its

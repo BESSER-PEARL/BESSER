@@ -338,3 +338,12 @@ def test_a_rule_that_is_not_checked_is_named(caplog):
     assert "# OCL: context Order inv rule: self.code.substring(1, 1) = 'A'" in output
     assert "def clean(" not in output and "ValidationError" not in output
     assert "'rule' of Order is not checked by the Django project" in caplog.text
+
+
+def test_a_rule_that_reads_a_list_as_one_value_is_named():
+    """``clean()`` compared the list with a number, and the form raised TypeError."""
+    item = Class(name="Item", attributes={Property("sizes", IntegerType, multiplicity=Multiplicity(0, "*"))})
+    output = _render_models(DomainModel("Shop", types={item}, constraints={
+        Constraint("rule", item, "context Item inv rule: self.sizes > 0", "OCL")}))
+    assert "# Reason: 'sizes' holds several values, and the rule treats it as one" in output
+    assert "def clean(" not in output

@@ -38,6 +38,9 @@ folder and it will look as follows.
    that names none of its literals raises ``InvalidDefaultValueError`` at
    generation time. See the :doc:`release notes </releases/v8/v8.0.0>`.
 
+   A ``date``, ``datetime`` or ``time`` default that is not ISO text (``now``, ``31/01/2026``) is left out with
+   a warning in the log; see :doc:`alchemy`.
+
 With ``backend=True``, a required ``str`` attribute (one that is not optional) rejects an empty or
 whitespace-only value: each ``<Class>Create`` schema has a ``field_validator`` named
 ``validate_<Class>_text_not_blank`` for its own required ``str`` fields, and so does the

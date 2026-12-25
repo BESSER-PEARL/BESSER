@@ -92,6 +92,24 @@ def python_default(raw: Any, type_name: str, *, owner: str = "") -> str:
     return repr(text)
 
 
+def unreadable_default(attribute: Any, owner: str = "") -> bool:
+    """Whether the default of a ``date``, ``datetime`` or ``time`` attribute is text that names no such value
+    ("now", "31/01/2026").
+
+    The attribute is then generated without a default: the text is no value the column or the Pydantic field
+    can take, so every record that left the field out was refused. With ``owner`` (``Class.attribute``) the
+    log says so.
+    """
+    raw, type_name = attribute.default_value, attribute.type.name
+    if raw is None or type_name not in _TEMPORAL or temporal_default(raw, type_name) is not None:
+        return False
+    if owner:
+        logger.warning("The default %r for %s is not a %s in ISO form (such as %s): the attribute is generated "
+                       "without a default.", raw, owner, type_name,
+                       {"date": "2026-01-31", "datetime": "2026-01-31T10:30:00", "time": "10:30:00"}[type_name])
+    return True
+
+
 _TEMPORAL = {"date": date, "datetime": datetime, "time": time}
 
 
@@ -256,6 +274,7 @@ def register_default_literals(env: Environment) -> None:
     """
     env.filters["python_default"] = python_default
     env.filters["docstring_default"] = docstring_default
+    env.globals["unreadable_default"] = unreadable_default
     env.filters["locals_last"] = locals_last
     env.tests["python_keyword"] = keyword.iskeyword
     env.globals.update(python_default=python_default, enum_default=enum_default,

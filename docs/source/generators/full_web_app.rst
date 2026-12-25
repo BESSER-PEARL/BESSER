@@ -332,6 +332,10 @@ Multi-agent projects
 When you generate from the editor, every agent diagram of the project is included, and the class diagram and the GUI
 model are the ones that are open in the project.
 
+A project of the web editor can hold several diagrams of each type (see :doc:`../web_editor_backend`). The web app is
+generated from the active GUI diagram and the class diagram it refers to. When its screens have an agent component,
+every ``AgentDiagram`` of the project is generated, not only the one that the GUI diagram refers to.
+
 A project may contain several ``AgentDiagram``\ s. Each becomes one generated agent under
 ``agents/<slug>/`` in the output zip, and the web-app deploys all of them as independent
 WebSocket services.

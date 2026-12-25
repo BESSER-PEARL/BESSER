@@ -1,26 +1,64 @@
 Pydantic Classes Generator
-============================
+==========================
 
-This code generator produces Pydantic classes, which represent the entities and relationships of a B-UML model.
-These Pydantic classes can be utilized by other code generators to generate code that uses Pydantic classes, 
-such as :doc:`rest_api` and :doc:`backend`.
+`Pydantic <https://docs.pydantic.dev/>`_ classes that check data against a :doc:`class diagram
+<../buml_language/model_types/structural>`: types, required values, value ranges and OCL constraints.
 
-Let's generate the code for the Pydantic classes of our :doc:`../examples/library_example` B-UML model example. 
-You should create a ``PydanticGenerator`` object, provide the B-UML model, and use the ``generate`` method as follows:
+What you get
+------------
+
+One file, ``pydantic_classes.py``. The :doc:`rest_api` and :doc:`backend` generators use the same classes to check what a
+client sends.
 
 .. code-block:: python
-    
+    :caption: output/pydantic_classes.py
+
+    class Book(BaseModel):
+        pages: int
+        title: str
+        id: int  # id created
+
+Smallest example
+----------------
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
     from besser.generators.pydantic_classes import PydanticGenerator
-    
-    generator: PydanticGenerator = PydanticGenerator(model=library_model)
-    generator.generate()
 
-Upon executing this code, a ``pydantic_classes.py`` file containing the Pydantic models will be generated in the ``<<current_directory>>/output`` 
-folder and it will look as follows.
+    book = Class(name="Book", attributes={Property(name="title", type=StringType),
+                                          Property(name="pages", type=IntegerType)})
+    library_model = DomainModel(name="Library", types={book})
 
-.. literalinclude:: ../../../tests/BUML/metamodel/structural/library/output_backend/pydantic_classes.py
-   :language: Python
-   :linenos:
+    PydanticGenerator(library_model).generate()
+
+In the editor: **Generate > Schema > Pydantic Models**. In a terminal: ``besser generate pydantic model.py -o out``.
+
+A constraint of the model becomes a check. With ``context Book inv: self.pages > 10``, a book of 3 pages is refused with
+*pages must be > 10*: see `OCL Constraint Validation`_.
+
+Options
+-------
+
+- ``model``: the class diagram.
+- ``backend``: write ``<Class>Create`` classes for the body of an API request, without the fields the server sets. Default:
+  ``False``. See `Classes for an API`_.
+- ``nested_creations``: with ``backend=True``, a many-to-many end takes a new object as well as the id of an existing one.
+  Default: ``False``.
+- ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
+
+``rules_checked_at_commit`` is for the :doc:`backend` generator, which checks more rules itself.
+
+What it does not do
+-------------------
+
+- **Hold linked objects.** A link is the id of the other object, or a list of ids.
+- **Check rules over several objects**, such as *a library has at most 100 books*. The file has a ``# TODO`` comment instead.
+  The :doc:`backend` generator checks many of them before it saves.
+- **Store data.** See :doc:`alchemy` and :doc:`backend`.
+
+Classes for an API
+------------------
 
 .. versionchanged:: 8.0.0
    With ``backend=True``, the ``<Class>Create`` schemas no longer contain
@@ -78,18 +116,17 @@ You can define OCL constraints on your domain model classes:
 
 .. code-block:: python
 
-    from besser.BUML.metamodel.structural import Class, Constraint
+    from besser.BUML.metamodel.structural import Class, Constraint, DomainModel, IntegerType, Property
 
-    Player = Class(name="Player", attributes={...})
+    Player = Class(name="Player", attributes={Property(name="age", type=IntegerType)})
 
     age_constraint = Constraint(
         name="min_age",
         context=Player,
         expression="context Player inv: self.age > 10",
-        language="OCL"
+        language="OCL",
     )
-    
-    domain_model.constraints = {age_constraint}
+    domain_model = DomainModel(name="Club", types={Player}, constraints={age_constraint})
 
 Supported Operators
 ^^^^^^^^^^^^^^^^^^^

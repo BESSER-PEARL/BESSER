@@ -1,24 +1,71 @@
 JSON Schema Generator
 =====================
 
-The JSON Schema generator produces JSON Schema definitions based on a given B-UML model. This schema can then be used to validate JSON objects against the model's structure and constraints. The generator supports two modes: **regular** mode for standard JSON schemas and **smart data** mode for Smart Data Models compliant schemas.
+A `JSON Schema <https://json-schema.org/>`_ of a :doc:`class diagram <../buml_language/model_types/structural>`, to check
+JSON data in any language, or the files of a `Smart Data Model <https://smartdatamodels.org/>`_.
 
-Regular JSON Schema Generation
-------------------------------
-This example demonstrates how to generate a JSON Schema for a Network Data Schema model. The model describes
-typical entities found in mobile networks, such as network cells, user equipment (UE), sessions, and configuration
-parameters, along with their relationships and attributes.
+What you get
+------------
 
-To generate the JSON Schema, create a ``JSONSchemaGenerator`` object, provide the :doc:`../buml_language/model_types/structural`,
-(``network_model`` in the example) and call the ``generate`` method as shown:
+One file, ``json_schema.json``, with a definition for each class and enumeration.
 
-.. literalinclude:: ../../../examples/documentation/json_schema.py
-   :language: python
+.. code-block:: json
+    :force:
+    :caption: output/json_schema.json
 
-The ``json_schema.json`` file containing the JSON Schema will be generated in the ``<<current_directory>>/output``
-folder. This schema will include definitions for all the classes (NRCellCU, NRCellDU, BWP, UE, PDUSession, SynchronizationSignal, TDD) and enumerations (communicationType) defined in your model.
+    "Book": {
+        "allOf": [
+            {
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string"
+                    },
+                    "pages": {
+                        "type": "integer"
+                    }
+                },
+                "required": [
+                    "title",
+                    "pages"
+                ]
+            }
+        ]
+    }
 
-This schema can now be used by any JSON Schema validator to ensure that the JSON objects conform to the model's structure and constraints.
+Smallest example
+----------------
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
+    from besser.generators.json import JSONSchemaGenerator
+
+    book = Class(name="Book", attributes={Property(name="title", type=StringType),
+                                          Property(name="pages", type=IntegerType)})
+    library_model = DomainModel(name="Library", types={book})
+
+    JSONSchemaGenerator(library_model).generate()
+
+In the editor: **Generate > Schema > JSON Schema** or **Schema > Smart Data Models**. In a terminal: ``besser generate jsonschema model.py -o out``.
+
+Options
+-------
+
+- ``model``: the class diagram.
+- ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
+- ``mode``: ``regular`` (default) or ``smart_data``. See `Smart Data Models Generation`_.
+
+What it does not do
+-------------------
+
+- **Check OCL constraints.** They are not part of the schema.
+- **Require a link.** Association ends are optional whatever their multiplicity, except in an association class.
+- **Produce data.** For the objects of an object diagram, see :doc:`json_object`.
+
+From model to schema
+--------------------
+
 In the schema of a class:
 
 - **Types**: ``int``, ``float``, ``bool`` and ``str`` are ``integer``, ``number``, ``boolean`` and ``string``. The other
@@ -33,14 +80,17 @@ In the schema of a class:
   The ``date-time`` and ``time`` formats require a UTC offset: a default without one is written as UTC
   (``2024-01-31T08:30:00Z``).
 
-The OCL constraints of the model are not part of the schema.
+A larger model, of a mobile network, with a schema for seven classes:
+
+.. literalinclude:: ../../../examples/documentation/json_schema.py
+   :language: python
 
 Smart Data Models Generation
 -----------------------------
 
 The generator also supports **Smart Data Models** mode, which creates schemas compliant with the `Smart Data Models initiative <https://smartdatamodels.org/>`_. This format is particularly useful for IoT, smart cities, and data interoperability scenarios.
 
-To generate Smart Data Models compatible schemas:
+With the ``network_model`` of the example above:
 
 .. code-block:: python
     

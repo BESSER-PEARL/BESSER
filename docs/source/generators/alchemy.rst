@@ -1,26 +1,76 @@
 SQLAlchemy Generator
 ====================
 
-BESSER provides a code generator that creates `SQLAlchemy <https://www.sqlalchemy.org/>`_ models to 
-define the structure of a relational database. This structure (known as 
-`Declarative Mapping <https://docs.sqlalchemy.org/en/20/orm/mapping_styles.html#orm-declarative-mapping>`_) 
-defines the database metadata (using a Python object model) that will represent the input structural B-UML model.
+The database of a :doc:`class diagram <../buml_language/model_types/structural>` as `SQLAlchemy
+<https://www.sqlalchemy.org/>`_ classes, for Python programs that read and write it.
 
-Now, let's generate the code for SQLAlchemy of our :doc:`../examples/library_example`. 
-For this, you should create the generator, provide the :doc:`../buml_language/model_types/structural`, and use 
-the ``generate`` method as follows:
+What you get
+------------
+
+One file, ``sql_alchemy.py``: a mapped class for each class, the links between them, and the connection. Run it once and the
+tables exist.
 
 .. code-block:: python
-    
-    from besser.generators.sql_alchemy import SQLAlchemyGenerator
-    
-    generator: SQLAlchemyGenerator = SQLAlchemyGenerator(model=library_model)
-    generator.generate(dbms="sqlite")
+    :caption: output/sql_alchemy.py
 
-The ``dbms`` parameter specifies the target database management system. 
-In this example, we use ``sqlite``, but you can also specify ``postgresql``, ``mysql``, ``mssql``, ``mariadb``, or ``oracle``.
-With ``sqlite`` the generator refuses a model whose name holds a slash (``Orders/Invoices``), since the database file is
-named after the model. The other databases take such a name.
+    class Book(Base):
+        __tablename__ = "book"
+        id: Mapped_[int] = mapped_column(primary_key=True)
+        title: Mapped_[str] = mapped_column(Text_().with_variant(String_(4000), "oracle"))
+        pages: Mapped_[int] = mapped_column(Integer_)
+
+The names with an underscore, such as ``Mapped_``, are SQLAlchemy's own under a second name, so that a class of your model
+can be called ``List`` or ``Text``.
+
+Smallest example
+----------------
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
+    from besser.generators.sql_alchemy import SQLAlchemyGenerator
+
+    book = Class(name="Book", attributes={Property(name="title", type=StringType),
+                                          Property(name="pages", type=IntegerType)})
+    library_model = DomainModel(name="Library", types={book})
+
+    SQLAlchemyGenerator(library_model).generate()
+
+Then create the database:
+
+.. code-block:: bash
+
+    cd output
+    python sql_alchemy.py
+
+This makes the SQLite file ``data/Library.db``, named after the model. For another database, install its driver and set
+``DATABASE_URL``, for example ``postgresql+psycopg2://user:password@localhost/library``; the file needs no change.
+
+In the editor: **Generate > Database > SQLAlchemy DDL**. In a terminal: ``besser generate sqlalchemy model.py -o out``.
+
+Options
+-------
+
+- ``model``: the class diagram.
+- ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
+- ``dbms``: the database, ``sqlite`` (default), ``postgresql``, ``mysql``, ``mssql``, ``mariadb`` or ``oracle``. With
+  ``sqlite`` a model whose name holds a slash (``Orders/Invoices``) is refused, since the database file is named after it.
+- ``ocl_check_constraints``: write simple OCL constraints and value ranges as ``CHECK`` constraints. Default: ``False``.
+- ``api_names``: name a column the way the :doc:`backend` generator answers it when the Python name differs. Default:
+  ``False``; the backend sets it.
+
+``dbms`` and ``ocl_check_constraints`` can also be given to ``generate()``.
+
+What it does not do
+-------------------
+
+- **Change an existing database.** ``create_all`` adds missing tables, no missing columns or indexes. The :doc:`backend`
+  page explains what to do after a model change.
+- **Check every rule.** A rule over several objects is not in the file.
+- **Offer an API.** See :doc:`backend`.
+
+Tables and columns
+------------------
 
 A ``str`` attribute becomes a long-text ``Text`` column: ``TEXT`` on
 PostgreSQL and SQLite (unbounded), ``TEXT`` on MySQL and MariaDB (up to 64 KB), ``VARCHAR(max)`` on
@@ -122,15 +172,14 @@ uses that name): SQLAlchemy's declarative base keeps these names for itself (2.0
 The :doc:`backend` generator reads and writes the attribute under its mapped name and answers with
 the model's.
 
-Generated Output
-----------------
+Inheritance
+-----------
 
-The ``sql_alchemy.py`` file will be generated inside the ``<<current_directory>>/output`` 
-folder and it will look as follows.
-
-.. literalinclude:: ../../../tests/BUML/metamodel/structural/library/output/sql_alchemy.py
-   :language: python
-   :linenos:
+By default, inheritance is implemented using the `Joined Table Inheritance <https://docs.sqlalchemy.org/en/20/orm/inheritance.html#joined-table-inheritance>`_.
+Other strategies like `Concrete Table Inheritance <https://docs.sqlalchemy.org/en/20/orm/inheritance.html#concrete-table-inheritance>`_ is implemented only when you
+mark a parent class as abstract in the B-UML model, but there are limitations in Concrete inheritance, for example: the definition of relationships
+involving abstract classes are not supported. So only if the abstract class does not have relationships, it will be treated as a concrete parent class, otherwise,
+it will be treated as a parent class using Joined Table Inheritance.
 
 Trace Links
 -----------
@@ -144,32 +193,3 @@ ranges rendered from it and the template block that rendered them (``class``, ``
 owner. Recording them does not change the generated file. ``build_generation_trace`` in
 ``besser.utilities.generation_trace`` turns them into a :doc:`traceability model
 <../buml_language/model_types/traceability>`; the web editor shows them on its *Traceability* page.
-
-Creating the Database
----------------------
-
-The generated code contains the SQLAlchemy classes that represent the database metadata. If you are using SQLite as DBMS,
-you can create the database and the tables by running the file as follows:
-
-.. code-block:: bash
-
-    python sql_alchemy.py
-
-This will create a SQLite database named ``Librarymodel.db`` in the same directory where the file is executed. The database
-looks like this:
-
-.. image:: ../img/library_db.png
-   :width: 100%
-
-.. note::
-
-  Note that for DBMS different to SQLite, such as ``postgresql`` or ``mysql``, you should change the connection string in the 
-  generated code, providing the necessary information to connect to the database: username, password, host, port, and database name.
-
-.. warning::
-
-  By default, inheritance is implemented using the `Joined Table Inheritance <https://docs.sqlalchemy.org/en/20/orm/inheritance.html#joined-table-inheritance>`_.
-  Other strategies like `Concrete Table Inheritance <https://docs.sqlalchemy.org/en/20/orm/inheritance.html#concrete-table-inheritance>`_ is implemented only when you
-  mark a parent class as abstract in the B-UML model, but there are limitations in Concrete inheritance, for example: the definition of relationships
-  involving abstract classes are not supported. So only if the abstract class does not have relationships, it will be treated as a concrete parent class, otherwise,
-  it will be treated as a parent class using Joined Table Inheritance.

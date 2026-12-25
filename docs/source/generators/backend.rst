@@ -655,6 +655,11 @@ Known limits:
    link; set it from the side that holds the foreign key. Relationship fields
    are typed after the referenced primary key rather than always ``int``.
 
+   The server owns these names only where it fills the value: ``createdAt`` and ``updatedAt`` of type ``date``
+   or ``datetime`` (it writes its clock), and an ``id`` in a class without a declared primary key (it numbers
+   it). A ``createdAt`` that is a number or a text, and an ``id`` beside a declared key, are attributes like
+   any other: the client sends them.
+
    A ``default_value`` must be expressible as a literal of the attribute's
    type; otherwise generation raises ``InvalidDefaultValueError``. See the
    :doc:`release notes </releases/v8/v8.0.0>`.

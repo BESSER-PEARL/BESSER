@@ -25,7 +25,8 @@ folder and it will look as follows.
 .. versionchanged:: 8.0.0
    With ``backend=True``, the ``<Class>Create`` schemas no longer contain
    fields the server owns: an attribute named ``id`` that is not a declared
-   primary key, the ``createdAt`` / ``updatedAt`` timestamps, and attributes
+   primary key, the ``createdAt`` / ``updatedAt`` timestamps (of type ``date`` or
+   ``datetime``; one of another type is sent by the client), and attributes
    marked ``is_derived``. A declared primary key (``is_id=True``) is
    client-supplied and always stays in the schema. On the non-owning side of a
    one-to-one association the Create schema has no field for the link, and

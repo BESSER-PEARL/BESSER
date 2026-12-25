@@ -2,6 +2,7 @@ import logging
 import os
 from functools import partial
 from besser.generators.default_literals import register_default_literals, server_default
+from besser.generators.structural_utils import is_server_stamped
 from besser.BUML.metamodel.structural import AssociationClass, DomainModel, Property
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_database_file_name, require_valid_identifiers
@@ -475,6 +476,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
         # used to be interpolated raw into the generated module — which
         # SQLGenerator then EXECUTES. These emit literals, never expressions.
         register_default_literals(env)
+        env.globals['is_server_stamped'] = is_server_stamped
         # A modelled default is also written as a DEFAULT clause of the DDL, for the target database
         env.filters['server_default'] = partial(server_default, dbms=dbms)
         template = env.get_template('sql_alchemy_template.py.j2')

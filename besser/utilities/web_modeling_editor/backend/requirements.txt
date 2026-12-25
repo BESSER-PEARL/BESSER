@@ -37,6 +37,8 @@ tiktoken>=0.7,<1
 pytest>=7.4.0
 cryptography
 openpyxl >= 3.1.0
+# Reads the SQL scripts people import (besser[sql], same pin): a release can change the trees it gives.
+sqlglot==30.41.0
 openai >= 1.52.0
 # Governance DSL parser for governed merging gateways (Docker Compose swarms).
 # It depends on besser itself (besser>=6.5.2) and on

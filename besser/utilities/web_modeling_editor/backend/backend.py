@@ -83,7 +83,10 @@ from besser.utilities.web_modeling_editor.backend.dependencies import guard_serv
 from besser.utilities.web_modeling_editor.backend.services.agent_simulation import AgentSimulatorState
 from besser.utilities.web_modeling_editor.backend.services.deployment.session_store import GitHubSessions
 from besser.utilities.web_modeling_editor.backend.services.kg.validation import consistency_check_slots
-from besser.utilities.web_modeling_editor.backend.services.reverse_engineering import sdmx_import_slots
+from besser.utilities.web_modeling_editor.backend.services.reverse_engineering import (
+    sdmx_import_slots,
+    text_import_slots,
+)
 from besser.utilities.web_modeling_editor.backend.services.server_ai_key import server_ai_rate_limiter
 from besser.utilities.web_modeling_editor.backend.services.validators.alloy.semantic_consistency import (
     semantic_check_slots,
@@ -244,6 +247,7 @@ async def lifespan(app: FastAPI):
     app.state.server_ai_limiter = server_ai_rate_limiter(get_settings())
     app.state.kg_consistency_slots = consistency_check_slots()
     app.state.sdmx_import_slots = sdmx_import_slots()
+    app.state.text_import_slots = text_import_slots()
     app.state.semantic_check_slots = semantic_check_slots()
     runtime = SpecDrivenRuntime.create(get_settings())
     app.state.spec_driven = runtime
@@ -440,6 +444,7 @@ def get_api_root():
             "get_json_model": "/besser_api/get-json-model",
             "validate_diagram": "/besser_api/validate-diagram",
             "csv_to_domain_model": "/besser_api/csv-to-domain-model",
+            "text_to_domain_model": "/besser_api/text-to-domain-model",
             "get_json_model_from_image": "/besser_api/get-json-model-from-image",
             "get_json_model_from_kg": "/besser_api/get-json-model-from-kg (deprecated, use kg/import-owl + kg/to-class-diagram)",
             "knowledge_graph": "/besser_api/kg/...",

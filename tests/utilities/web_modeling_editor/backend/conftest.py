@@ -15,7 +15,10 @@ from besser.utilities.web_modeling_editor.backend.services.deployment.session_st
     SessionStore,
 )
 from besser.utilities.web_modeling_editor.backend.services.kg.validation import consistency_check_slots
-from besser.utilities.web_modeling_editor.backend.services.reverse_engineering import sdmx_import_slots
+from besser.utilities.web_modeling_editor.backend.services.reverse_engineering import (
+    sdmx_import_slots,
+    text_import_slots,
+)
 from besser.utilities.web_modeling_editor.backend.services.server_ai_key import server_ai_rate_limiter
 from besser.utilities.web_modeling_editor.backend.services.validators.alloy.semantic_consistency import (
     semantic_check_slots,
@@ -46,7 +49,7 @@ def app_state(tmp_path_factory):
 
     GitHub sign-in stores in a directory of their own (tests list ``tmp_path``),
     the agent simulator's limiter and sessions, the limiter of the server's AI
-    key, and the KG consistency, SDMX import and semantic check slots.
+    key, and the KG consistency, SDMX import, text import and semantic check slots.
     """
     state = app.state
     stores = tmp_path_factory.mktemp("github_sessions")
@@ -59,9 +62,10 @@ def app_state(tmp_path_factory):
     state.kg_consistency_slots = consistency_check_slots()
     state.sdmx_import_slots = sdmx_import_slots()
     state.semantic_check_slots = semantic_check_slots()
+    state.text_import_slots = text_import_slots()
     yield state
     for name in ("github_sessions", "agent_simulator", "server_ai_limiter", "kg_consistency_slots",
-                 "sdmx_import_slots", "semantic_check_slots"):
+                 "sdmx_import_slots", "semantic_check_slots", "text_import_slots"):
         delattr(state, name)
 
 

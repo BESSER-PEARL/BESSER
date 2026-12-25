@@ -1,0 +1,18 @@
+class Badge
+  code: str is_external_id max_length=8
+class Department
+  name: str
+class Employee extends Person
+  from: date default_value='2020-01-31'
+  contract_hours: int? min_value=1 max_value=40
+class Manager extends Employee
+  budget: float?
+class Person
+  name: str max_length=100
+  born: date?
+  created_at: datetime
+link Badge_employee: <>Employee.employee 1..1 -- Badge.badge 0..1
+link Department_head: Manager.head 0..1 -- Department.head_department 0..1
+link Department_parent_department: Department.parent_department 0..1 -- Department.parent_department_departments 0..*
+link Employee_department: Department.department 0..1 -- Employee.employees 0..*
+left out Defaults and values the database computes were left out: person.created_at

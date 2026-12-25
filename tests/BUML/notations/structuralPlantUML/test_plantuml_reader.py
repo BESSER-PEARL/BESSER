@@ -644,3 +644,13 @@ def test_a_lenient_reading_of_nothing_is_an_error(text, message):
         read_plantuml_leniently(text)
 
     assert str(error.value).startswith(message)
+
+
+def test_an_unknown_type_is_text_for_the_reader_that_asks_for_it():
+    text = "@startuml\nclass Book {\n title: str\n id: UUID\n}\n@enduml"
+
+    model, messages = read_plantuml_leniently(text, unknown_types_as_text=True)
+
+    assert {attribute.name: attribute.type.name for attribute in model.get_class_by_name("Book").attributes} == {
+        "title": "str", "id": "str"}
+    assert messages == ["the type 'UUID' of Book.id is not in the diagram, read as text (line 4)"]

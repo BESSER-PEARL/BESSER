@@ -921,6 +921,13 @@ Conversion
   A CSV file is UTF-8, with or without a byte order mark, and separated by ``,`` or by ``;``, in which case ``2,5`` is
   read as a decimal number. Columns with a blank header and cells beyond the header are ignored. A header or file name
   that is not an identifier is turned into one (``first name`` becomes ``first_name``)
+- ``POST /text-to-domain-model`` -- One file, a SQL script (``.sql``, ``.ddl``), a PlantUML class diagram (``.puml``,
+  ``.plantuml``, ``.pu``) or a draw.io class diagram (``.drawio``, ``.xml``), to domain model JSON, same response as
+  ``/csv-to-domain-model``. For a pasted text, send it as a ``.txt`` file: its content then says the format. ``warnings`` has one entry
+  (``left-out``) for each kind of thing the diagram does not hold. The file is at most 2 MB of UTF-8 or UTF-16 text. It is parsed, never
+  executed, in a process of its own that is stopped after 30 seconds and has none of the server's secrets. 400 with the
+  reason when it holds no class, 413 when it is too large, 415 for another extension, 503 when four other files are being read.
+  See :doc:`buml_language/model_building/sql_structural`.
 - ``POST /sdmx-to-domain-model`` -- The structure of an SDMX dataflow to domain model JSON, same response as ``/csv-to-domain-model``.
   Body: ``{"provider": "ecb", "dataflow": "EXR"}`` or ``{"baseUrl": "https://...", "dataflow": "AGENCY,ID,VERSION"}``
   (``agency``, ``version`` and ``modelName`` are optional; ``baseUrl`` only when ``BESSER_SDMX_ALLOW_CUSTOM_URL`` is on).

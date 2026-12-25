@@ -1,0 +1,33 @@
+class Addresses
+  street: str max_length=120
+  zip: str? max_length=10
+  country: str max_length=2 default_value='LU'
+class Customers
+  email: str is_external_id max_length=255
+  full_name: str
+  is_active: bool default_value=True
+  created_at: datetime
+class OrderItems on order_items
+  quantity: int default_value=1
+  unit_price: float
+class Orders
+  status: OrderStatus default_value='in_progress'
+  placed_on: date
+class Products
+  sku: str is_external_id max_length=32
+  name: str
+  price: float min_value=0.0
+  stock: int default_value=0 min_value=0 max_value=100000
+  size: ProductsSize?
+  tags: str?
+enum OrderStatus: new, in_progress, shipped
+enum ProductsSize: S, M, L
+link Customers_billing_address: Addresses.billing_address 1..1 -- Customers.billing_address_customers 0..*
+link Customers_shipping_address: Addresses.shipping_address 0..1 -- Customers.shipping_address_customers 0..*
+link Orders_customer: Customers.customer 1..1 -- Orders.orders 0..*
+link order_items: Orders.orders 0..* -- Products.products 0..*
+left out The database's functions, procedures and triggers were left out: line 21, line 122
+left out The database's views were left out: open_orders
+left out Defaults and values the database computes were left out: customers.created_at
+left out Types the model does not have became text: products.tags (TEXT[])
+left out Values were renamed to be names of a model: 'in progress' (in_progress)

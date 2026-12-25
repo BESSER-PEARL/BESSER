@@ -158,9 +158,9 @@ def _without_client_commands(text: str) -> tuple[str, list[int]]:
     a group of triggers and procedures was taken out.
 
     Line numbers stay. The part of a migration file that undoes it (``-- +goose Down``, ``-- migrate:down``) is not
-    read. The other lines taken out are the commands of psql (``\\connect``, and the rows after ``COPY ... FROM stdin;``),
-    ``GO`` of SQL Server's tools, and the statements between ``DELIMITER //`` and ``DELIMITER ;`` of MySQL's, which
-    are the bodies of triggers and procedures.
+    read. The other lines taken out are the commands of psql (``\\connect``, and the rows after
+    ``COPY ... FROM stdin;``), ``GO`` of SQL Server's tools, and the statements between ``DELIMITER //`` and
+    ``DELIMITER ;`` of MySQL's, which are the bodies of triggers and procedures.
     """
     lines: list[str] = []
     routines: list[int] = []

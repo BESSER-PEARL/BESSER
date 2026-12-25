@@ -103,7 +103,7 @@ GAPS = (
          "the association is left out. Replace it with a class for the link and an association to each of the others."),
     _gap("method_signature", "pydantic sqlalchemy jsonschema", "the_method_is_offered", "the method is left out."),
     _gap("invariant", "python jsonschema", "a_record_that_breaks_it_is_refused", "the rule is not checked."),
-    _gap("invariant_two_attributes", "python django jsonschema", "a_record_that_breaks_it_is_refused",
+    _gap("invariant_two_attributes", "python jsonschema", "a_record_that_breaks_it_is_refused",
          "the rule is not checked."),
     _gap("description", "python pydantic sqlalchemy sql backend django",
          "the_text_about_the_class_is_in_the_code the_text_about_the_attribute_is_in_the_code",
@@ -184,6 +184,11 @@ def page() -> str:
         lines += [""] if lines[-1] else []
     lines += [
         "Not in the Table", "----------------", "",
+        "- Two parents are tested with abstract ones. SQL refuses a class with two parents that both have a table, as",
+        "  SQLAlchemy and FastAPI do.",
+        "- SQLAlchemy checks OCL invariants and value ranges with the option ``ocl_check_constraints=True``. It is off by",
+        "  default.",
+        "- An OCL invariant or a value range on an attribute with several values is not checked as if it held one value.",
         "- An association with three or more ends is left out by every generator. ``validate()`` and the web editor warn",
         "  about it.",
         "- Whether the subclasses of a class are disjoint and complete (``GeneralizationSet``) is kept in the model, and no",

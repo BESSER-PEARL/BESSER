@@ -116,6 +116,11 @@ class WebAppGenerator(GeneratorInterface):
             for every class. Defaults to False. The React app does not read those answers.
         tests (bool, optional): Also write the backend's API tests in ``backend/tests/`` (see the
             ``tests`` option of :class:`BackendGenerator`). Defaults to False.
+        list_search (bool, optional): Passed to the :class:`BackendGenerator` of ``backend/``: its lists
+            also take a text to look for in every text attribute, and number ranges. Defaults to False.
+        accounts (bool, optional): People sign in. The backend answers only a signed-in account (see the
+            ``accounts`` option of :class:`BackendGenerator`) and the React app shows a sign-in screen, a screen
+            for the first account, an account menu and, for the administrator, the accounts. Defaults to False.
     """
 
     regenerable = True
@@ -130,9 +135,12 @@ class WebAppGenerator(GeneratorInterface):
                  agent_config_yamls=None, link_agent_database: bool = True, app_name: str = None,
                  built_with_besser: bool = True,
                  read_aloud_audio: bool = False, openai_api_key: str = None, read_aloud_budget=None,
-                 uniform_responses: bool = False, tests: bool = False):
+                 uniform_responses: bool = False, tests: bool = False, list_search: bool = False,
+                 accounts: bool = False):
         super().__init__(model, output_dir)
         self.tests = tests
+        self.list_search = list_search
+        self.accounts = accounts
         self.read_aloud_audio = read_aloud_audio
         self.openai_api_key = openai_api_key
         self.read_aloud_budget = read_aloud_budget
@@ -220,7 +228,8 @@ class WebAppGenerator(GeneratorInterface):
             self._generate_backend_dockerfile(self.env)
             self._generate_dockerignore(self.env, "backend")
             frontend_dir = os.path.join(self.output_dir, "frontend") if self.output_dir else "frontend"
-            client = ReactGenerator(self.model, None, output_dir=frontend_dir, app_name=self.app_name)
+            client = ReactGenerator(self.model, None, output_dir=frontend_dir, app_name=self.app_name,
+                                    accounts=self.accounts)
             client.generate_api_client()
             self._merge_traced_files(client, "frontend")
 
@@ -230,7 +239,8 @@ class WebAppGenerator(GeneratorInterface):
         frontend_gen = ReactGenerator(self.model, self.gui_model, output_dir=frontend_dir, app_name=self.app_name,
                                       built_with_besser=self.built_with_besser,
                                   read_aloud_audio=self.read_aloud_audio, openai_api_key=self.openai_api_key,
-                                  read_aloud_budget=self.read_aloud_budget, chats=self._chats_and_reasons())
+                                  read_aloud_budget=self.read_aloud_budget, list_search=self.list_search,
+                                  accounts=self.accounts, chats=self._chats_and_reasons())
         frontend_gen.generate()
         self._merge_traced_files(frontend_gen, "frontend")
 
@@ -240,7 +250,8 @@ class WebAppGenerator(GeneratorInterface):
         # Without a project name the backend keeps its default title, "<model name> API".
         api_title = f"{self._title()} API" if self.app_name and not is_default_name(self.app_name) else None
         backend_gen = BackendGenerator(self.model, output_dir=backend_dir, api_title=api_title,
-                                       uniform_responses=self.uniform_responses, tests=self.tests, readme=False)
+                                       uniform_responses=self.uniform_responses, tests=self.tests, readme=False,
+                                       list_search=self.list_search, accounts=self.accounts)
         backend_gen.generate()
         self._merge_traced_files(backend_gen, "backend")
 
@@ -368,6 +379,7 @@ class WebAppGenerator(GeneratorInterface):
                 title=self._title(),
                 agent_models=self.agent_models,
                 agent_ports=self._agent_ports,
+                accounts=self.accounts,
             ))
 
     def _generate_backend_dockerfile(self, env):

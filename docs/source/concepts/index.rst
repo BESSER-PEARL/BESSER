@@ -40,13 +40,10 @@ models; generating code produces an application or source files.
 Two forms of generation
 -----------------------
 
-**Deterministic generators** apply templates to models. Their output is
-repeatable and they do not need a model-provider API key.
-
-**The Spec-Driven Agent** adds LLM-authored changes to satisfy written
-requirements, including features or stacks the templates do not cover. It
-uses provider calls, has a budget, and may return incomplete output. Its
-checks provide evidence about that output rather than a deployment guarantee.
+**Generators** apply templates to a model: the same model gives the same code.
+**The Spec-Driven Agent** starts from that code and lets a language model
+write what no template covers. :doc:`../guides/choose-generator` says when to
+use which, and what each costs.
 
 The modeling assistant and the Spec-Driven Agent have different jobs: the
 assistant helps you create and edit diagrams; the Spec-Driven Agent generates

@@ -4,7 +4,9 @@ import os
 import json
 import re
 from datetime import timedelta
-from besser.BUML.metamodel.structural import DomainModel, Class, Enumeration
+from besser.BUML.metamodel.structural import (
+    BinaryAssociation, Class, DomainModel, Enumeration, Property, UNLIMITED_MAX_MULTIPLICITY,
+)
 from besser.generators import GeneratorInterface
 from besser.generators.association_classes import LinkAssociation, with_association_class_links
 from besser.generators.attribute_defaults import TEMPORAL_TYPES, default_values, has_default, temporal_default
@@ -116,6 +118,18 @@ class JSONSchemaGenerator(GeneratorInterface):
         else:
             return f"Property. Model:'{model_url}'. {attr.name} value"
 
+    def _smart_data_members(self, class_def: Class) -> tuple[list[Property], list[tuple[BinaryAssociation, Property]]]:
+        """The attributes of ``class_def``, and its links as (association, end at the other side), with those of its
+        parents. Each class has a schema of its own that no other schema extends. Those of the class itself come
+        last, so that they replace an inherited member of the same name."""
+        ancestors = class_def.all_parents()
+        lineage = [cls for cls in self.model.classes_sorted_by_inheritance() if cls in ancestors] + [class_def]
+        attributes = [attribute for cls in lineage for attribute in sort_by_timestamp(cls.attributes)]
+        links = [(association, other) for cls in lineage for association in sort_by_timestamp(self.model.associations)
+                 for end in sort_by_timestamp(association.ends) if end.type == cls
+                 for other in [other for other in association.ends if other != end][:1] if other.name]
+        return attributes, links
+
     def _prepare_smart_data_schema_for_class(self, class_def, trace: JsonTraceBuilder = None):
         """
         Prepares schema data for Smart Data format for a specific class.
@@ -139,8 +153,8 @@ class JSONSchemaGenerator(GeneratorInterface):
             "description": "Property. NGSI Entity type"
         }
 
-        # Process class attributes
-        for attr in sort_by_timestamp(class_def.attributes):
+        attributes, links = self._smart_data_members(class_def)
+        for attr in attributes:
             prop_type, prop_format = self._get_property_type(attr.type)
             prop_def = {"type": prop_type} if prop_type else {}
 
@@ -164,56 +178,23 @@ class JSONSchemaGenerator(GeneratorInterface):
 
             class_properties[attr.name] = prop_def
             if trace:
+                trace.drop_path(properties_path + (attr.name,))
                 trace.add(attr, "attribute", properties_path + (attr.name,))
 
-        # Process association ends for this class
-        for association in sort_by_timestamp(self.model.associations):
-            class_ends = [end for end in sort_by_timestamp(association.ends) if end.type == class_def]
-
-            if not class_ends:
-                continue
-
-            for class_end in class_ends:
-                other_ends = [end for end in association.ends if end != class_end]
-                if not other_ends:
-                    continue
-
-                other_end = other_ends[0]
-                prop_name = other_end.name
-
-                if not prop_name:
-                    continue
-
-                if trace:
-                    # The end replaces an attribute of the same name, and the association is what it is rendered from.
-                    path = properties_path + (prop_name,)
-                    trace.drop_path(path)
-                    trace.add(association, "association", path)
-                    trace.add(other_end, "association_end", path)
-
-                relationship_description = (
-                    f"Relationship. Model:'https://schema.org/URL'. Reference to {other_end.type.name}"
-                    if association.metadata and association.metadata.description
-                    else f"Relationship. Model:'https://schema.org/URL'. Reference to {other_end.type.name}"
-                )
-
-                relationship_def = {
-                    "description": relationship_description,
-                    "type": "string",
-                    "format": "uri"
-                }
-
-                # Handle multiplicity
-                if hasattr(other_end, 'multiplicity') and other_end.multiplicity:
-                    if other_end.multiplicity.max > 1:
-                        class_properties[prop_name] = {
-                            "type": "array",
-                            "items": relationship_def
-                        }
-                    else:
-                        class_properties[prop_name] = relationship_def
-                else:
-                    class_properties[prop_name] = relationship_def
+        for association, other_end in links:
+            if trace:
+                # The end replaces an attribute of the same name, and the association is what it is rendered from.
+                path = properties_path + (other_end.name,)
+                trace.drop_path(path)
+                trace.add(association, "association", path)
+                trace.add(other_end, "association_end", path)
+            relationship_def = {
+                "description": f"Relationship. Model:'https://schema.org/URL'. Reference to {other_end.type.name}",
+                "type": "string",
+                "format": "uri"
+            }
+            class_properties[other_end.name] = (
+                {"type": "array", "items": relationship_def} if other_end.multiplicity.max > 1 else relationship_def)
 
         # Create the complete schema structure
         schema_data = {
@@ -255,6 +236,11 @@ class JSONSchemaGenerator(GeneratorInterface):
         def ref(name):
             return {"$ref": f"#/definitions/{name}"}
 
+        def item_count(member):
+            least, most = member.multiplicity.min, member.multiplicity.max
+            return {**({"minItems": least} if least else {}),
+                    **({"maxItems": most} if most < UNLIMITED_MAX_MULTIPLICITY else {})}
+
         def class_schema(class_def):
             properties = {}
             local = []  # (element, label, path inside the class schema), traced at each place the class is dumped
@@ -283,7 +269,14 @@ class JSONSchemaGenerator(GeneratorInterface):
                 if attr.max_length is not None:
                     prop_def["maxLength"] = attr.max_length
                 if attr.multiplicity.max > 1:
-                    prop_def = {"type": "array", "items": prop_def}
+                    prop_def = {"type": "array", "items": prop_def, **item_count(attr)}
+                described = {"description": attr.metadata.description} if (
+                    attr.metadata and attr.metadata.description) else {}
+                if attr.is_read_only:
+                    described["readOnly"] = True
+                if described:
+                    # draft-07 ignores what stands beside a $ref
+                    prop_def = {**({"allOf": [prop_def]} if "$ref" in prop_def else prop_def), **described}
                 if has_default(attr):
                     if "$ref" in prop_def:
                         prop_def = {"allOf": [prop_def]}  # draft-07 ignores what stands beside a $ref
@@ -296,7 +289,7 @@ class JSONSchemaGenerator(GeneratorInterface):
                 if end.is_navigable:
                     end_def = ref(end.type.name)
                     properties[end.name] = (
-                        {"type": "array", "items": end_def} if end.multiplicity.max > 1 else end_def
+                        {"type": "array", "items": end_def, **item_count(end)} if end.multiplicity.max > 1 else end_def
                     )
                     claim(properties_path + (end.name,), (end.owner, "association"), (end, "association_end"))
                     # An end holds the whole other object, which may hold this one: it is not required.
@@ -308,7 +301,9 @@ class JSONSchemaGenerator(GeneratorInterface):
                 claim(properties_path + (child.name,))
             if trace is not None:
                 trace_by_class[class_def.name] = local
-            return {"allOf": [ref(parent.name) for parent in parents]
+            described = {"description": class_def.metadata.description} if (
+                class_def.metadata and class_def.metadata.description) else {}
+            return {**described, "allOf": [ref(parent.name) for parent in parents]
                     + [{"type": "object", "properties": properties, "required": required}]}
 
         trace_by_class = {}
@@ -483,32 +478,21 @@ class JSONSchemaGenerator(GeneratorInterface):
             "source": "https://example.org/source"
         })
 
-        # Add class attributes
-        for attr in sort_by_timestamp(class_def.attributes):
+        attributes, links = self._smart_data_members(class_def)
+        for attr in attributes:
             value = self._get_example_value_for_attribute(attr)
             example[attr.name] = [value] if attr.multiplicity.max > 1 else value
             if trace:
                 trace.drop_path((attr.name,))
                 trace.add(attr, "attribute", (attr.name,))
 
-        # Add association relationships
-        for association in sort_by_timestamp(self.model.associations):
-            class_ends = [end for end in sort_by_timestamp(association.ends) if end.type == class_def]
-            if not class_ends:
-                continue
-
-            for class_end in class_ends:
-                other_ends = [end for end in association.ends if end != class_end]
-                if not other_ends:
-                    continue
-
-                other_end = other_ends[0]
-                if other_end.name:
-                    example[other_end.name] = f"urn:ngsi-ld:{other_end.name}:{other_end.name}-01"
-                    if trace:
-                        trace.drop_path((other_end.name,))
-                        trace.add(association, "association", (other_end.name,))
-                        trace.add(other_end, "association_end", (other_end.name,))
+        for association, other_end in links:
+            reference = f"urn:ngsi-ld:{other_end.name}:{other_end.name}-01"
+            example[other_end.name] = [reference] if other_end.multiplicity.max > 1 else reference
+            if trace:
+                trace.drop_path((other_end.name,))
+                trace.add(association, "association", (other_end.name,))
+                trace.add(other_end, "association_end", (other_end.name,))
 
         return example
 
@@ -521,7 +505,7 @@ class JSONSchemaGenerator(GeneratorInterface):
                 normalized[key] = value
             else:
                 # Determine the NGSI type based on the value
-                if isinstance(value, str) and value.startswith("urn:ngsi-ld:"):
+                if _is_reference(value):
                     normalized[key] = {
                         "type": "Relationship",
                         "value": value
@@ -571,7 +555,7 @@ class JSONSchemaGenerator(GeneratorInterface):
                 normalized_jsonld[key] = value
             else:
                 # Create NGSI-LD format
-                if isinstance(value, str) and value.startswith("urn:ngsi-ld:"):
+                if _is_reference(value):
                     normalized_jsonld[key] = {
                         "type": "Relationship",
                         "object": value
@@ -624,6 +608,13 @@ class JSONSchemaGenerator(GeneratorInterface):
             lines = [lines[0]] + [pad + line for line in lines[1:]]
 
         return '\n'.join(lines)
+
+
+def _is_reference(value) -> bool:
+    """Whether an example value refers to another entity, or is a list that does."""
+    values = value if isinstance(value, list) else [value]
+    return bool(values) and all(isinstance(item, str) and item.startswith("urn:ngsi-ld:") for item in values)
+
 
 def extract_example_and_type(prop, details):
     """Infer NGSI type and value based on JSON schema, handling anyOf, array, and formats."""

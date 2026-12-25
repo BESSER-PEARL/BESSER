@@ -1,60 +1,78 @@
 React Generator
 ===============
 
-The React Generator produces a modern React frontend application from your GUI model. 
-It is used internally by the :doc:`full_web_app` generator to create the frontend.
-It is also one of the :doc:`Spec-Driven Agent's <../spec_driven_agent/index>`
-generator tools, so an agentic run can produce this frontend and then customise
-it further.
+The frontend of a web application for a :doc:`class diagram <../buml_language/model_types/structural>` and a
+:doc:`GUI model <../buml_language/model_types/gui>`, written in `React <https://react.dev/>`_ and TypeScript.
 
-Overview
---------
+What you get
+------------
 
-The React Generator creates:
+A project with a page for each screen, components for tables, forms and charts, navigation, and a typed client of the API that
+the :doc:`backend` generator writes.
 
-- **Pages**: React components for each screen in your GUI model
-- **Components**: Reusable UI components (tables, forms, charts)
-- **Contexts**: React contexts for state management
-- **Routing**: Application navigation setup
-- **API client**: a typed client of the generated backend (``src/api/generated/``)
+.. code-block:: tsx
+    :caption: output/src/pages/Books.tsx
 
-Typed API client
+    const Books: React.FC = () => {
+      return (
+        <div id="Books">
+        <TableBlock id="book_table" title="Books" options={{
+
+Smallest example
 ----------------
 
-``src/api/generated/types.ts`` and ``src/api/generated/client.ts`` are rendered from the
-same route list the :doc:`backend` writes as ``api_contract.json``, so the client calls
-exactly the routes the backend serves. Per class, an object such as ``taskApi`` has one
-function per route: ``list``, ``listDetailed`` (``?detailed=true``), ``count``, ``page``
-(``skip``/``limit``), ``search``, ``get``, ``create``, ``bulkCreate``, ``update``,
-``delete``, ``bulkDelete``, ``relations.<end>.list``/``add``/``remove`` (and ``links``
-for an association class) and ``methods.<name>``. ``apiSystem`` covers ``/``,
-``/health`` and ``/statistics``. The names ``client.ts`` fixes (``API_BASE_URL``,
-``ApiError``, ``apiRequest``, ``apiUrl``, ``apiSystem``, ``ApiPage``, ...) start with
-``api`` and never end in ``Api``, so no class's object can take one; a type ``types.ts``
-derives that is already a class or enumeration of the model gets a number
-(``TaskCreate2`` when the model has a class ``TaskCreate``).
+.. code-block:: python
 
-The client hides the backend's response wrappers: ``get``, ``create`` and ``update``
-return the record, a relation reader returns an array, and a method takes its arguments
-flat and adds the ``{"params": ...}`` body itself. ``types.ts`` states the keys a body
-writes (``TaskCreate``: the association end, such as ``project``) apart from the keys a
-record reads (``Task``: the foreign key column, such as ``project_id``), with
-enumerations as literal unions, so ``tsc`` rejects a call that guesses a key or a shape.
-Every failure is thrown as one ``ApiError`` (``status``, ``message``, ``fields``, and the
-response ``body``) for every error body the backend sends; ``status`` is ``0`` when the
-backend was not reached. Requests go through axios, so the app's ``axios.defaults`` and
-interceptors (an ``Authorization`` header, for instance) apply to every call.
+    from besser.BUML.metamodel.gui import DataBinding, FieldColumn, GUIModel, Module, Screen, Table
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
+    from besser.generators.react import ReactGenerator
 
-``API_BASE_URL`` in ``client.ts`` is the one place the backend's address is read
-(``VITE_API_URL`` when the build sets it, else port 8000 of the host the page was opened on,
-so a phone that opens the app at the computer's network address calls that computer; a
-relative one such as ``/api`` behind a same-origin proxy works too); the runtime blocks and ``MethodButton`` use it,
-and the runtime blocks' requests go through the client's ``apiRequest``, which joins it
-to the path it is given (pass a path, not a URL already joined to the base). The client assumes the backend generated with every HTTP method, as the
-:doc:`full_web_app` generator does.
+    title = Property(name="title", type=StringType)
+    pages = Property(name="pages", type=IntegerType)
+    book = Class(name="Book", attributes={title, pages})
+    library_model = DomainModel(name="Library", types={book})
 
-``ReactGenerator(model, None, output_dir).generate_api_client()`` writes only these two
-files, byte for byte as ``generate()`` writes them; it needs the domain model alone.
+    # One screen with a table of the books: their two attributes, and buttons to add, change and delete
+    table = Table(name="book_table", title="Books", action_buttons=True,
+                  columns=[FieldColumn(label="Title", field=title), FieldColumn(label="Pages", field=pages)],
+                  data_binding=DataBinding(domain_concept=book))
+    screen = Screen(name="Books", description="Books", is_main_page=True, view_elements={table})
+    library_gui = GUIModel(name="LibraryApp", package="org.example.app", versionCode="1", versionName="1.0",
+                           description="Books", modules={Module(name="main", screens={screen})})
+
+    ReactGenerator(library_model, library_gui).generate()
+
+Run ``npm install`` and ``npm run dev`` in the ``output`` folder. The pages stay empty until the API answers, so most projects
+use the :doc:`full_web_app` generator, which writes both.
+
+The editor offers this generator as a part of **Generate > Web > Web Application**. In a terminal:
+``besser generate react model.py -o out``.
+
+Options
+-------
+
+- ``model`` and ``gui_model``: the class diagram and the GUI model.
+- ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
+- ``app_name``: the name people see in the browser tab and the README. Default: the name of the class diagram, or
+  ``Generated app`` when it still has the editor's default name.
+- ``built_with_besser``: show a small "Built with BESSER" link at the foot of the app. Default: ``True``.
+- ``read_aloud_audio``, ``openai_api_key`` and ``read_aloud_budget``: recorded speech for a read-aloud button, described
+  below.
+
+What it does not do
+-------------------
+
+- **Work without the API.** It expects the routes of the :doc:`backend` generator, with every HTTP method.
+- **Create screens from your classes.** It needs a GUI model; the editor can make one for you.
+- **Sign people in.** The pages are open to everyone who can reach them.
+
+Menus that pages share
+----------------------
+
+A menu, a header or a footer that several pages show alike becomes one component (``src/components/Navigation.tsx``,
+``Header.tsx``, ``Footer.tsx``), and each page uses it: ``<Navigation current="/orders" />``, where ``current`` is the
+page whose link is marked. Copies are alike when only their ids, their names in the model or the marked link differ. One
+that has other content, another style, an id the design or a link names, or a link to the open record stays in its page.
 
 Generated Components
 --------------------
@@ -88,6 +106,11 @@ Dynamic data tables with:
   empty when a value is missing. The formula is read, never run as code
 - A search box when there is more than one page of rows (``Table.searchable``). It finds a
   number as shown and as typed: ``1393`` finds "$1,393.00"
+- A list opens with its first 200 records and the number of all: the next ones are loaded as somebody
+  pages on, and all of them by a search, a filter, an order or the CSV file. A table that starts with a filter or an
+  order, or shows the records related to the open one, reads all of its records at once
+- A table that has its rows keeps them when they cannot be loaded again, and so does a dialog that is open, with
+  what was typed in it
 - A start order (``sort_field``, ``sort_direction``) and a click on a row that opens its
   record page (``row_screen``)
 - On a record page, ``DataBinding.context_end`` keeps only the records related to the
@@ -99,6 +122,12 @@ Dynamic data tables with:
   one record (the library of a book) has an Add button only while it is empty, and the tables
   of a record that does not exist are left out
 - When the records cannot be loaded, the title stays and a button tries again
+- An empty table says what to add first: when a new record needs a record of another class (a required end
+  that cannot wait) and that class has no records yet, the table names it, as a link to the first other
+  page with a table that adds its records, or those of a subclass when no page adds them (``"listPath"``
+  and ``"listEntity"``, the class added there, of the form column). Without such a page it is named without a link.
+  The record a page is open for does not count, and a class that cannot be read is taken as one that has records. On the page of a
+  record, an empty table of related records is called by its title ("No led teams yet.")
 - Pagination
 - Colours from the theme's ``--ds-*`` variables of the design's stylesheet, also in the
   dialogs and the column filters
@@ -137,7 +166,8 @@ Dynamic data tables with:
   relationships the backend ``<Entity>Create`` schema accepts (the same rule
   as the Pydantic generator), so the non-owning side of a 1:1 association
   has no field whose value the backend would drop. A related record is named by
-  the attribute of the table's first column of that relation, a date as a person reads it.
+  the attribute of the table's first column of that relation, a date as a person reads it; one whose
+  value there is empty is named by its key (``ID: 101``).
   One record is chosen in a dropdown, which with more than ten choices is searched by typing
   (``runtime/SearchSelect.tsx``); several are ticked in a list. A mandatory end that is
   not navigable is asked for when the class stores it, since the backend refuses a record without it
@@ -149,10 +179,18 @@ Dynamic data tables with:
   class joins, which the backend's update never changes. An edit form shows these too
 - The binding's filter (``DataBinding.filter_expression``) applied to the rows,
   as charts and metric cards apply it, also after a write reloads them. A text
-  filter joins conditions with ``and``, and a condition may stand in parentheses;
-  there is no ``or``. A condition on a to-many relation (``tags.title = 'urgent'``) holds when any
+  filter joins conditions with ``and`` and ``or`` (``and`` binds closer), and
+  parentheses group them; there is no ``not`` in front of a condition. A condition on a to-many relation (``tags.title = 'urgent'``) holds when any
   related record matches, and ``!=`` when none does. Times are compared with or
-  without their seconds
+  without their seconds. A date can be compared with ``today``, and with a day so many
+  days before or after it: ``due_on < 'today'`` (overdue), ``starts_on >= 'today' and
+  starts_on <= 'today+7'`` (the next seven days), ``paid_on >= 'today-30'``. The day is the
+  one of the calendar where the app is used, taken each time the rows are filtered (a page left
+  open over midnight follows once its records are loaded again, by a write in the app or a
+  reload); a text
+  attribute that holds the word ``today`` is still compared as text. A date with a time is
+  compared with a day, relative or fixed, as with the whole day: it *is* that day from
+  midnight to midnight local time, and is *after* it from the next midnight on
 - Opt-in options a page can pass in ``options``: ``rowLink`` (a route a row
   click opens, each ``{field}`` replaced by the row's value), ``initialFilters``
   (column filter values to start with), ``emptyText`` (the empty state's text)
@@ -190,8 +228,9 @@ it (its name or title, else what labels it in a choice; a link of an association
 headed by the class and starts with the two records it joins). Without ``fields`` it shows
 all of them but passwords: names and the email first; pictures, links, creation and
 update time and ``id`` last. A related record is a link when a record page shows its class.
-Each record page loads the detailed list of its class to find its record, because the
-answer for one id has no related records: with thousands of records that takes longer.
+Each record page asks the detailed list of its class for its own record (``ids``), because the
+answer for one id has no related records; the page of a link of an association class, which has two keys,
+loads the whole list.
 When several subclasses have the id in the address and it names none (``/person/1`` without
 ``?type=staff``), the page says so and ``status`` is ``several``.
 
@@ -200,7 +239,10 @@ Card list
 
 A ``DataList`` with a ``data_binding`` becomes a ``CardListBlock``: each record as a card
 or as a row, with its title, the text below it, a badge and a picture. Filter, start
-order, related records and the click that opens a record work as in a table.
+order, related records and the click that opens a record work as in a table. With
+``DataList.searchable`` the list has a search box above its records: it looks in the title,
+the text below it and the badge as the cards show them (the search of the tables), and says
+when no record matches.
 
 MethodButton
 ^^^^^^^^^^^^
@@ -220,7 +262,9 @@ method's name made readable: ``decrease_stock`` shows as "Decrease stock". It ha
 - A refused request in a plain sentence (``runtime/errorText.ts``, as in tables and forms); a
   method modeled without an implementation (the backend answers 501) shows "This action is not
   available yet."
-- Modal stays open on error for retry
+- Modal stays open on error for retry, and keeps what was entered when it is closed. As in the table's dialog,
+  Escape closes it, Tab stays inside and the button gets the focus back (``runtime/useDialog.ts``)
+- An empty number, date or time is left out of the request, not sent as 0
 - A reload of the data shown on the page after execution (see `Data refresh`_)
 
 CrudButton
@@ -232,16 +276,21 @@ endpoint and selected row:
 
 - **Create** opens the table's Add dialog (POST ``/<entity>/``).
 - **Update** opens the Edit dialog on the table's selected row (PUT).
-- **Delete** deletes the selected row (DELETE), after a confirmation prompt that names it
-  when ``confirmation_required`` is set.
+- **Delete** deletes the selected row (DELETE), always after a confirmation prompt that names it: the
+  button's own question when ``confirmation_required`` is set, otherwise the question of the row's delete icon.
 
 The table is the button's ``instance_source`` or, failing that, the table
 bound to the button's ``entity_class`` on the same screen. A create button
 with no such table on its screen navigates to the first screen that has one
 (a record page is left out: it opens only for a record) and opens its dialog there. Update and delete report "Select a row in the
 table first" when nothing is selected; the confirmation prompt comes only once
-the action can run. A CRUD button with no bound table is
-rendered as a plain button.
+the action can run. A delete button with no bound table, on the page of one record of its
+class (or of a subclass), deletes that record after the question and goes back to the page before. Any other
+CRUD button with no bound table is rendered as a plain button, which the log names.
+
+A button of a web editor project that names a table which is not on its page (the table was deleted or
+replaced; for a create button: is on no page) is read as a button without an ``instance_source``, with a
+warning in the log.
 
 FormBlock
 ^^^^^^^^^
@@ -255,6 +304,10 @@ Submitting a form bound to a class (``Form.data_binding``) POSTs ``/<class>/`` w
 value of every input bound to an attribute (typed from the attribute; an empty field is
 left out so the backend applies its default; a group of checkboxes or a multi-select
 sends every choice; a file input sends the name of the file, because the app stores no files).
+A number is sent as it was typed; a text that is no number (``1,5``, ``12 000``) is sent as it is, so that
+the backend names the field instead of a cut number being saved. In a web editor project, a plain
+``<input>`` without a ``type`` gets the control of its attribute: a number field, a date, time or date and
+time picker, a tick box, or the values of its enumeration; an input that names a ``type`` keeps it.
 Only the submit button and Enter in an input save the form, not a method button, a table or a chat
 inside it. An error names the fields by their labels. After a success the
 form opens its ``success_screen``, or shows its ``success_message`` (else "Book saved.")
@@ -265,6 +318,10 @@ An input is required when it says so or when its attribute is mandatory without 
 default (a yes/no field never is), and it shows the attribute's default. Its rows,
 length, range, step and accepted file types come from the model; without a step a
 decimal attribute takes any decimal. A colour stays empty until one is chosen.
+
+A form that creates a record and has no input for an attribute a new record is refused without (mandatory,
+without a default, not filled by the server) gets one, below the inputs that were drawn, with the control of
+the attribute's type; the log names each. A mandatory relation gets its choice of records in the same way.
 
 A form of mode ``edit`` changes the record its page shows (``useRecord`` of
 ``runtime/recordContext.tsx``): it opens with the values of the record and PUTs
@@ -458,6 +515,11 @@ one under ``data``, ``results``, ``items``, ``records`` or ``list``) is describe
 with ``DataBinding`` in :doc:`../buml_language/model_types/gui`. Tables, maps and
 forms always use the CRUD list.
 
+On a record page, a metric card or a chart series whose binding has a ``context_end`` is
+about the records of the open record only: the total of this order's lines, the tasks of this
+project by status. They are found as a table of the page finds them (``runtime/useRecords.ts``),
+then the binding's filter is applied; until the page knows its record, nothing is counted.
+
 MapBlock
 ^^^^^^^^
 
@@ -503,33 +565,43 @@ when the GUI model contains at least one ``Map`` component:
      - ``^0.2.4``
      - TypeScript type definitions for leaflet.heat.
 
-Usage
------
+Typed API client
+----------------
 
-The React Generator is typically used via the Full Web App Generator:
+``src/api/generated/types.ts`` and ``src/api/generated/client.ts`` are rendered from the
+same route list the :doc:`backend` writes as ``api_contract.json``, so the client calls
+exactly the routes the backend serves. Per class, an object such as ``taskApi`` has one
+function per route: ``list``, ``listDetailed`` (``?detailed=true``), ``count``, ``page``
+(``skip``/``limit``), ``search``, ``get``, ``create``, ``bulkCreate``, ``update``,
+``delete``, ``bulkDelete``, ``relations.<end>.list``/``add``/``remove`` (and ``links``
+for an association class) and ``methods.<name>``. ``apiSystem`` covers ``/``,
+``/health`` and ``/statistics``. The names ``client.ts`` fixes (``API_BASE_URL``,
+``ApiError``, ``apiRequest``, ``apiUrl``, ``apiSystem``, ``ApiPage``, ...) start with
+``api`` and never end in ``Api``, so no class's object can take one; a type ``types.ts``
+derives that is already a class or enumeration of the model gets a number
+(``TaskCreate2`` when the model has a class ``TaskCreate``).
 
-.. code-block:: python
+The client hides the backend's response wrappers: ``get``, ``create`` and ``update``
+return the record, a relation reader returns an array, and a method takes its arguments
+flat and adds the ``{"params": ...}`` body itself. ``types.ts`` states the keys a body
+writes (``TaskCreate``: the association end, such as ``project``) apart from the keys a
+record reads (``Task``: the foreign key column, such as ``project_id``), with
+enumerations as literal unions, so ``tsc`` rejects a call that guesses a key or a shape.
+Every failure is thrown as one ``ApiError`` (``status``, ``message``, ``fields``, and the
+response ``body``) for every error body the backend sends; ``status`` is ``0`` when the
+backend was not reached. Requests go through axios, so the app's ``axios.defaults`` and
+interceptors (an ``Authorization`` header, for instance) apply to every call.
 
-    from besser.generators.web_app import WebAppGenerator
-    
-    gen = WebAppGenerator(domain_model, gui_model, output_dir="output")
-    gen.generate()
+``API_BASE_URL`` in ``client.ts`` is the one place the backend's address is read
+(``VITE_API_URL`` when the build sets it, else port 8000 of the host the page was opened on,
+so a phone that opens the app at the computer's network address calls that computer; a
+relative one such as ``/api`` behind a same-origin proxy works too); the runtime blocks and ``MethodButton`` use it,
+and the runtime blocks' requests go through the client's ``apiRequest``, which joins it
+to the path it is given (pass a path, not a URL already joined to the base). The client assumes the backend generated with every HTTP method, as the
+:doc:`full_web_app` generator does.
 
-Or standalone:
-
-.. code-block:: python
-
-    from besser.generators.react import ReactGenerator
-    
-    gen = ReactGenerator(domain_model, gui_model, output_dir="frontend")
-    gen.generate()
-
-Both generators take an optional ``app_name``: the application's name as its
-users see it, shown in the browser tab and the README headings (the web editor
-passes the project's name). An editor default (``New_Project``) gives way to the
-domain model's name, and a default model name to ``Generated app``. Both also
-take ``built_with_besser`` (default ``True``): a small "Built with BESSER" link
-at the foot of the app.
+``ReactGenerator(model, None, output_dir).generate_api_client()`` writes only these two
+files, byte for byte as ``generate()`` writes them; it needs the domain model alone.
 
 Generated Structure
 -------------------
@@ -554,6 +626,7 @@ Generated Structure
    │   │   │   ├── FieldValue.tsx
    │   │   │   ├── MetricCardBlock.tsx
    │   │   │   ├── CrudButton.tsx
+   │   │   │   ├── crudQuestion.ts
    │   │   │   ├── FormBlock.tsx
    │   │   │   ├── formData.ts
    │   │   │   ├── recordContext.tsx

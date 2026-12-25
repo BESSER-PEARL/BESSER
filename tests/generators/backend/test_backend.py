@@ -170,8 +170,9 @@ def test_simple_generator(simple_model, tmpdir):
     # API checks (endpoints now live in the per-resource router module)
     api_markers = [
         "@router.get(\"/name1/\"",
-        "def get_all_name1(detailed: bool = False, database: Session = Depends(get_db))",
-        "return database.query(name1).all()"
+        "def get_all_name1(detailed: bool = False, skip: Skip = 0, limit: Limit = None, "
+        "ids: Annotated[list[Int64], Query()] = None, database: Session = Depends(get_db))",
+        "return query.all()"
     ]
 
     for marker in api_markers:
@@ -432,7 +433,8 @@ def test_backend_sqlalchemy_and_main_api_share_one_database(simple_model, tmpdir
 
     url_pattern = r'os\.getenv\("DATABASE_URL",\s*"([^"]+)"\)'
     sqlalchemy_default = re.search(url_pattern, sqlalchemy_code)
-    database_default = re.search(url_pattern, database_code)
+    database_default = re.search(r'default_url = "([^"]+)"\n\s*SQLALCHEMY_DATABASE_URL = '
+                                 r'os\.getenv\("DATABASE_URL", default_url\)', database_code)
     assert sqlalchemy_default is not None, "sql_alchemy.py must read DATABASE_URL from the environment"
     assert database_default is not None, "database.py must read DATABASE_URL from the environment"
     assert sqlalchemy_default.group(1) == database_default.group(1) == "sqlite:///./data/Name.db"

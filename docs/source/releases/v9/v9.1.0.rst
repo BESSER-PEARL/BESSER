@@ -39,8 +39,8 @@ An app you generated keeps its code until you generate it again. Only the first 
 **An application you generate again**
 
 #. Generated web apps need **Node.js 22**, and ``npm run dev`` listens on the network. See :ref:`v910-web-apps`.
-#. FastAPI backend: follow :ref:`the steps for models with inheritance <v910-upgrade-inheritance>`. New foreign key
-   indexes are not added to a database that exists. See :ref:`v910-backend`.
+#. FastAPI backend: follow :ref:`the steps for models with inheritance <v910-upgrade-inheritance>`. Install the packages of
+   ``requirements.txt`` again: the backend now changes the tables of its database itself. See :ref:`v910-backend`.
 #. Screens designed in the page editor look different once generated. See :ref:`v910-gui`.
 #. A Django project in a container needs two passwords set before it starts, and one ``--build``. See
    :ref:`v910-django`.
@@ -68,9 +68,9 @@ An app you generated keeps its code until you generate it again. Only the first 
    * **A model name with a slash** (``Orders/Invoices``), by the backend, the web app and SQLAlchemy for SQLite: the
      database file is named after the model.
    * **A default value that does not fit its type**, such as ``now`` for a ``datetime`` or ``5.5`` for an ``int``, by the
-     Django, Spring and JSON Schema generators. SQL leaves out such a default of a date or time, with a warning.
+     Python, Django, Spring and JSON Schema generators. SQL leaves out such a default of a date or time, with a warning.
    * **Java:** an attribute or association end named ``class`` whose getter would be ``getClass()``, which every Java
-     object already has.
+     object already has, and a class with two parents.
    * **State machines:** two transitions without an event or a guard from one state are a validation error.
    * **Object models:** an object of an abstract class is a validation error.
    * **Agents:** a state, intent or entity whose name is no Python name, an action that names an unknown LLM, and custom
@@ -81,8 +81,43 @@ An app you generated keeps its code until you generate it again. Only the first 
 
    * An OCL constraint with a ``--`` comment was skipped by the generated backend. It is enforced now, so a request that
      breaks it is refused.
-   * An attribute with several values (``0..*``) gives a validation warning: most generators store one value. Use a class
-     and an association instead.
+   * An attribute with several values (``0..*``) gives a validation warning: the Java, Supabase and Flutter generators
+     store one value. The others hold a list, see
+     :ref:`the changes for such attributes <v910-several-values>`.
+   * An association with three or more ends gives a validation warning, because every generator leaves it out.
+   * An abstract class cannot be created in the generated Python classes, in a standalone Pydantic file and in Java.
+   * The FastAPI backend refuses more links than an end allows (``0..2``), from whichever side they are made. A record that
+     has more already can still be changed, as long as it gets no further link. A standalone Pydantic file refuses a list
+     that is too long. Constructors of the Python classes take the
+     mandatory values first, so check calls that pass values by position.
+   * A SQL script checks the values of an enumeration in SQLite and SQL Server too, and deletes the parts of a
+     composition with their whole, except in SQL Server.
+
+.. _v910-several-values:
+
+.. admonition:: Attributes with several values
+   :collapsible:
+
+   An attribute such as ``tags: str [0..*]`` was one value in the generated code. It is a list now in the Python classes,
+   Pydantic, SQLAlchemy, the FastAPI backend, Django and the web app, where the form takes the values with commas between
+   them. The database keeps the list as text. SQLAlchemy reads a value saved before as a list of one. In PostgreSQL and
+   MySQL, change the column to ``TEXT`` first unless it is that already: a number, a date, an enumeration or a text with a
+   maximum length has no room for a list. These statements were not tried on every type of column:
+
+   .. code-block:: sql
+
+      ALTER TABLE post ALTER COLUMN sizes TYPE TEXT;  -- PostgreSQL
+      ALTER TABLE post MODIFY sizes TEXT;             -- MySQL, MariaDB
+
+   Django writes the migration with ``makemigrations``. Its column is JSON, so values saved before need converting first.
+
+   * **Filters of the API:** ``?tags=red`` finds the records with ``red`` in one of their values, and a number, date or
+     enumeration those that hold it. A range (``days_from``) of such an attribute answers 400.
+   * **OCL:** a rule that reads the attribute as one value (``self.sizes > 0``) is not checked any more. The generated code
+     names it in a comment. Write ``self.sizes->forAll(s | s > 0)``, which the FastAPI backend checks.
+   * **BESSER Action Language:** a method that uses the attribute as one value (``this.sizes + 1``) is refused.
+
+   Which concepts each generator supports is in :doc:`../../generators/class_diagram_support`.
 
 The ``besser`` command
 ----------------------
@@ -288,6 +323,9 @@ Spec-Driven Agent
   :ref:`web-editor-github-coming-back`.
 * **The agent tries the forms of the app it built.** It opens the screens, fills in each form that creates a record and
   tells you when a record cannot be saved or does not appear in its list. These are warnings: they never fail a run.
+* **An edit keeps the records of your app.** What a request adds to a class that exists ("add a due date") is optional,
+  unless you say that every record must have it. The run then starts the edited app on records of the version before,
+  and reports it when that fails. On your own server, install the backend's ``requirements.txt`` again for this check.
 * When the provider starts to refuse your API key in the middle of a run, you get the files written so far.
 
 Maximum length on str attributes
@@ -388,12 +426,9 @@ Backends of models with inheritance
 
    * Only a class with its own identifier below a class with a table changes its
      database: the primary key ``(id, <identifier>)`` becomes ``id``, and
-     ``<identifier>`` gets a unique constraint. ``create_all`` does not change a
-     table that exists, so recreate it or migrate it. On PostgreSQL:
-     ``ALTER TABLE employee DROP CONSTRAINT employee_pkey, ADD PRIMARY KEY (id),
-     ADD UNIQUE (badge);`` SQLite cannot change a primary key: create the table
-     anew and copy its rows. Until then the app works as before, and linking a
-     record to that class still answers HTTP 500.
+     ``<identifier>`` gets a unique constraint. The app changes an SQLite or
+     PostgreSQL database itself when it starts, see
+     :ref:`backend-database-after-a-model-change`.
    * A client that opens records of an abstract class by id should send the
      ``type`` it got with the record. Without it, an id that one subclass alone
      has works as before.
@@ -502,6 +537,8 @@ Check your methods that combine these operators without parentheses, because the
 
 These methods are refused with a message now:
 
+* A method that uses an attribute with several values as one value: see
+  :ref:`the changes for such attributes <v910-several-values>`.
 * ``!x == y`` when ``x`` is not a boolean: write ``!(x == y)``.
 * A method declared ``int`` that returns ``this.price % 100`` of a ``float`` price: declare ``float``.
 * Code with a syntax error. The message has the method, the line and the column. Some errors were repaired silently before,
@@ -544,6 +581,13 @@ A required link to an object with the key 0 is accepted; it was refused as missi
 ``from`` and a class that is an item and contains items gave one that did not start. The routes, the JSON and the database keep the
 names of the model.
 
+**The records stay when the model changes.** Generate the backend or the web app over its old version and start it: an SQLite
+or PostgreSQL database gets the new classes, attributes and links, after a copy of the SQLite file. Nothing is deleted. When
+the records do not fit the model, for example because a new required attribute has no default value, or because a link to one
+record became a link to many, the application does not start, changes nothing and says what to do. The same goes for a
+model with another name, whose SQLite file would be a new one. Before, requests on a changed class answered 500. See
+:ref:`backend-database-after-a-model-change`.
+
 **Lists can be filtered and sorted.** ``GET /member/paginated/?sort=-since&status=ACTIVE&limit=25`` answers the 25 newest
 active members. ``/paginated/`` takes the filters of ``/search/``, and both filter by enumerations and dates too, a date
 also as a range (``since_from``, ``since_to``). Without ``sort`` the order is that of the primary key. The React client's
@@ -568,9 +612,7 @@ infinite, a page of more than 1000 records, and more than 1000 items in one bulk
      ``sort`` or an enumeration to a list was ignored before, and is obeyed now.
    * In a chart, write a filter on an enumeration as in the model: ``ACTIVE``, not ``active``.
    * The backend needs FastAPI 0.110 or newer.
-   * Foreign key columns have an index in a new database. ``create_all`` adds none to a table that exists. Without them the
-     app works as before; to add one, on PostgreSQL or SQLite:
-     ``CREATE INDEX ix_book_author_id ON book (author_id);``
+   * Foreign key columns have an index. The backend adds them to an existing SQLite or PostgreSQL database when it starts.
    * An abstract class without associations that has a text attribute named ``id``: the ``id`` column of its subclasses is
      a text now, as the API expects. It was a number, so recreate or migrate these tables.
 
@@ -604,7 +646,27 @@ Other generators
 ----------------
 
 **SQL.** The default value of an attribute is written into the script as a ``DEFAULT`` clause, so a row inserted by plain SQL
-gets it too. See :doc:`../../generators/sql`.
+gets it too, and so is an index for each foreign key. See :doc:`../../generators/sql`.
+
+**MySQL and MariaDB.** A ``float`` attribute is a ``DOUBLE`` column: ``FLOAT`` rounded ``199999.99`` to ``200000``.
+
+**Supabase.** The tables have the defaults, value ranges, external ids and one-to-one associations of the class diagram.
+Deleting a record deletes the parts of a composition only: an optional reference to it becomes empty, and a required one
+refuses the deletion. Before, every record that referred to it was deleted as well. See :doc:`../../generators/supabase`.
+
+**Java and Spring.** A class called like a library type (``Table``, ``Service``, ``List``), or with an operation called like
+a getter, gives code that compiles. A ``float`` attribute is a 64-bit ``double``.
+
+**Spring.** Reading a record with links in both directions answers with it and its direct links; it failed before. A record
+without a required link is refused.
+
+**RDF.** The property of a one-to-many association points from the class that has the end to the class at the end; its
+domain and range were the other way round. The range of an enumeration attribute is the enumeration, no longer a type of
+XML Schema that does not exist. Check queries that rely on the earlier vocabulary.
+
+**Smart Data models.** The schema of a class has the attributes and links of its parents, and its examples are valid.
+
+**Test cases.** The generated tests pass for association classes, abstract classes and associations read from one side.
 
 **Python and Java classes.** An attribute or association end named like a keyword (``from``, ``new``) gives code that
 compiles. The Python name gets an underscore (``from_``), and so does the Java field, while its accessors stay
@@ -622,7 +684,11 @@ sentence which packages to install when one is missing. The script of the CIFAR-
      the rows that exist, and the container stops until it has one: see :ref:`django_required_columns`.
    * **Spring:** a foreign key column is named after the role, not after the class: ``origin_id``, not ``airport_id``. The
      join table of a many-to-many association changes in the same way. In a database you keep, rename the columns before
-     you start the new version, for example ``ALTER TABLE flights RENAME COLUMN airport_id TO origin_id;``.
+     you start the new version, for example ``ALTER TABLE flights RENAME COLUMN airport_id TO origin_id;``. The column
+     of a required link is ``NOT NULL`` in new tables: give each record its link first. Java code of your own that reads a
+     decimal number as ``Float`` needs ``Double``.
+   * **MySQL and MariaDB:** a column that exists stays ``FLOAT``. Change it with
+     ``ALTER TABLE bill MODIFY total DOUBLE NOT NULL;``, without ``NOT NULL`` for an optional attribute.
    * **Standalone REST API:** ``POST`` and ``PUT`` refuse related records that do not exist, unless the generator runs with
      ``nested_creations=True``. The function that lists a class is named ``get_all_<class>``, so a client generated from
      the OpenAPI file has to be generated again. The paths do not change.

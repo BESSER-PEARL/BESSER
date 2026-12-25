@@ -39,8 +39,8 @@ class {{source.dataSourceClass.name[0].upper() + source.dataSourceClass.name[1:]
                        {%- set ns = namespace(end1=None, end2=None) %}
                             {%- set ends_list = association.ends | sort(attribute='name') | list %}
                             {%- if ends_list[0].type.name == ends_list[1].type.name %}
-                                {%- set ns.end1 = ends_list[1] %}
-                                {%- set ns.end2 = ends_list[0] %}
+                                {%- set ns.end1 = ends_list | select('only_reverse') | first %}
+                                {%- set ns.end2 = ends_list | reject('only_reverse') | first %}
                             {%- else %}
                             {%- for end in association.ends %}
                                {%- set ns.end1=end if end.type.name == class_obj.name else ns.end1 %}
@@ -185,8 +185,8 @@ class {{source.dataSourceClass.name[0].upper() + source.dataSourceClass.name[1:]
                       {%- set ns = namespace(end1=None, end2=None) %}
                         {%- set ends_list = association.ends | sort(attribute='name') | list %}
                         {%- if ends_list[0].type.name == ends_list[1].type.name %}
-                            {%- set ns.end1 = ends_list[1] %}
-                            {%- set ns.end2 = ends_list[0] %}
+                            {%- set ns.end1 = ends_list | select('only_reverse') | first %}
+                            {%- set ns.end2 = ends_list | reject('only_reverse') | first %}
                         {%- else %}
                         {%- for end in association.ends %}
                            {%- set ns.end1=end if end.type.name == class_obj.name else ns.end1 %}
@@ -232,7 +232,7 @@ class {{source.dataSourceClass.name[0].upper() + source.dataSourceClass.name[1:]
                        {%- for class_obj in model.classes_sorted_by_inheritance() %}
                           {%- if class_obj.name == inheritance%}
                               {#- Any other type keeps the widget Django chooses for its field. #}
-                              {%- for attr in sort_by_timestamp(class_obj.attributes) if attr.type.name in ["str", "int", "float", "date"] or attr.type is is_enumeration %}
+                              {%- for attr in sort_by_timestamp(class_obj.attributes) if attr is not many_valued and (attr.type.name in ["str", "int", "float", "date"] or attr.type is is_enumeration) %}
             '{{ attr.name }}': forms.
                                {%- if attr.type.name == "str" %}TextInput(attrs={
                 'class': (
@@ -279,7 +279,7 @@ class {{source.dataSourceClass.name[0].upper() + source.dataSourceClass.name[1:]
                 {%- if source is is_ModelElement%}
                    {%- set source_name= source.dataSourceClass%}
                    {%- set fieldsList = sort_by_timestamp(source.fields) %}
-                      {%- for field in fieldsList if field.type.name in ["str", "int", "float", "date", "bool"] or field.type is is_enumeration %}
+                      {%- for field in fieldsList if field is not many_valued and (field.type.name in ["str", "int", "float", "date", "bool"] or field.type is is_enumeration) %}
             '{{ field.name }}': forms.
                 {%- for class_obj in model.classes_sorted_by_inheritance() %}
                    {%- if class_obj.name == source.dataSourceClass.name[0].upper() + source.dataSourceClass.name[1:] %}

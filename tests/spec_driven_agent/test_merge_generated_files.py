@@ -267,17 +267,17 @@ def test_the_router_of_a_removed_class_is_deleted(app):
 
 
 @pytest.mark.parametrize("library, least, words", [
-    (None, 0, ["Least", "Optional", "Statement", "Whole"]),
+    (None, 0, ["Least", "Optional", "Statement"]),  # every backend says "a whole number" now (bal_stdlib.py)
     ("Library", 0, ["Least"]),
     ("Library", 1, ["Short"]),
 ], ids=["no links", "optional links", "required links"])
 def test_the_router_of_a_removed_class_is_deleted_when_its_name_is_no_word_of_the_code(
         tmp_path, library, least, words):
-    """A dropped file whose name another file still says is kept. That is so for a class called Order, Table or Owner,
-    whose name is a word of the generated code. The code that keeps required links adds none of these ordinary names.
+    """A dropped file whose name another file still says is kept, unless that file is what the generator writes for
+    the new model: the generated code has many ordinary words (Order, Parent, Wait) that name no class there.
 
     ``words`` are those that only the code of that app would have."""
-    names = ["Cascade", "Circle", "Direction", "Parent", "Stay", "Stuck", "Trip", "Two", "Union", "Wait", "Zip", *words]
+    names = ["Order", "Table", "Cascade", "Circle", "Direction", "Parent", "Stay", "Stuck", "Trip", "Two", "Union", "Wait", "Zip", *words]
 
     def model(*more):
         shelf = shelf_model(library=library)
@@ -298,6 +298,18 @@ def test_the_router_of_a_removed_class_is_deleted_when_its_name_is_no_word_of_th
 
     assert regeneration.kept_in_use == []
     assert sorted(regeneration.removed) == sorted(f"backend/routers/{name.lower()}.py" for name in names)
+
+
+@pytest.mark.parametrize("path", ["backend/database_update.py", "backend/reports.py"], ids=["edited", "own file"])
+def test_the_router_of_a_removed_class_stays_while_the_apps_own_code_uses_it(app, path):
+    """An edit in a generated file counts as much as a file the generator never wrote."""
+    with open(app / path, "a", encoding="utf-8") as handle:
+        handle.write("\nfrom routers import library\n")
+
+    regeneration = _regenerate(app, shelf_model(library=None))
+
+    assert "backend/routers/library.py" in regeneration.kept_in_use
+    assert (app / "backend/routers/library.py").is_file()
 
 
 def test_a_refused_delete_is_reported_and_the_rest_still_lands(app):

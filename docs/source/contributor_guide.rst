@@ -379,7 +379,7 @@ Common pages to update:
 
 * ``buml_language.rst`` — metamodel additions
 * ``generators.rst`` — new deterministic generators (the toctree **and** the
-  "Choosing a Generator" table)
+  tables)
 * ``spec_driven_agent/`` — the Spec-Driven Agent: its pipeline
   (``how_it_works.rst``), tool surface (``tools.rst``), severities
   (``validation.rst``), caps and durable runs (``runs.rst``), the REST + SSE

@@ -653,7 +653,7 @@ _JPA = {
         "ManyToOne": "boolean optional() default true;",
         "OneToMany": 'String mappedBy() default ""; CascadeType[] cascade() default {};',
     },
-    "com.fasterxml.jackson.annotation": {"JsonIgnore": ""},
+    "com.fasterxml.jackson.annotation": {"JsonIgnore": "", "JsonIgnoreProperties": "String[] value();"},
 }
 _JPA_ENUMS = {"GenerationType": "IDENTITY", "EnumType": "STRING", "CascadeType": "REMOVE"}
 

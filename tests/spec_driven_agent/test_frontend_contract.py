@@ -234,11 +234,47 @@ def test_forms_present_but_no_http_write(tmp_path):
             'function App(){return <Routes><Route path="/" element={<X/>}/></Routes>;}\n'
             "function F(){ const s = (e) => { e.preventDefault(); setName(''); };\n"
             "  return <form onSubmit={s}><input/></form>; }\n"
-        )
+        ),
+        "backend/main_api.py": "from fastapi import FastAPI\napp = FastAPI()\n",
     }
     issues = _run(tmp_path, files)
     assert any("no HTTP" in i for i in issues)
     assert all(_classify_issue(i).severity == "blocker" for i in issues)
+
+
+_LOCAL_FORM = ("export default function F() {{ const s = async (e) => {{ e.preventDefault(); {body} }};\n"
+               "  return <form onSubmit={{s}}><input/><button>Save</button></form>; }}\n")
+
+
+@pytest.mark.parametrize("body, others", [
+    ("setTotal(Number(net) * 1.17);", {}),
+    ("await db.notes.add({ text });", {"src/db.ts": "import Dexie from 'dexie';\nexport const db = new Dexie('n');\n"}),
+    ("await supabase.from('note').insert({ text });", {}),
+    ("await add({ variables: { text } });",
+     {"src/add.ts": "export const ADD = gql`mutation A($text: String!) { addNote(text: $text) { id } }`;\n",
+      "server/index.js": "const app = express();\napp.listen(4000);\n"}),
+    ("setScore(player.serve(aim));",
+     {"package.json": '{"dependencies": {"next": "15.0.0"}}', "src/app/layout.tsx": "export default () => <html/>;\n",
+      "src/verbs.ts": "export const POST = 'POST';\nexport function serve(ball) { return observe(ball); }\n"}),
+], ids=["calculator", "browser-database", "hosted-database", "graphql", "next-without-a-server"])
+def test_a_form_that_saves_without_a_rest_call_is_ok(tmp_path, body, others):
+    assert _run(tmp_path, {"src/App.tsx": _LOCAL_FORM.format(body=body), **others}) == []
+
+
+@pytest.mark.parametrize("server", [
+    {"server/index.js": "const app = express();\napp.listen(4000);\n"},
+    {"backend/src/main/java/App.java": "class App {}\n"},
+    {"src/app/api/notes/route.ts": "export async function POST(req: Request) { return Response.json({}); }\n"},
+    {"src/app/notes/route.ts": "const handler = make();\nexport { handler as POST };\n"},
+    {"pages/api/notes.js": "export default function handler(req, res) { res.json({}); }\n"},
+    {"src/routes/notes/+server.ts": "export const POST: RequestHandler = async ({ request }) => json({});\n"},
+    {"server/index.ts": "import { app } from './app';\nserve({ fetch: app.fetch, port: 3000 });\n"},
+    {"server/index.ts": "Deno.serve(handler);\n"},
+    {"worker/index.ts": "app.post('/notes', async (c) => c.json({}));\nexport default app;\n"},
+], ids=["express", "java", "next-route", "next-route-renamed", "next-pages", "sveltekit", "hono-node", "deno", "worker"])
+def test_a_form_that_never_reaches_the_apps_own_server_is_flagged(tmp_path, server):
+    [issue] = _run(tmp_path, {"src/App.tsx": _LOCAL_FORM.format(body="setRows([...rows, text]);"), **server})
+    assert "no HTTP" in issue
 
 
 def test_classify_frontend_contract_prefix_is_blocker():

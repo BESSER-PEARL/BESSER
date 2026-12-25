@@ -678,8 +678,10 @@ def _add_render(package: _Package, repo: str, in_repository: str | None) -> list
         suffix = next((match[1] for match in map(chatbot_blueprint.CHATBOT_NAME_RE.search, present) if match), None)
         chatbot_blueprint.add_chatbot_deployment_configs(package.staged, repo, agents[0].model, service_suffix=suffix)
         return ["render.yaml"]
+    suffix = next(filter(None, map(render_blueprint.existing_suffix, present)), None)
     try:
         layout = render_blueprint.detect_layout(package.staged)
+        files, _names = render_blueprint.deploy_files(layout, repo, suffix)
     except render_blueprint.LayoutRefused as refused:
         why = {
             "no_requirements": f"{refused.detail} has no requirements.txt beside it",
@@ -689,14 +691,15 @@ def _add_render(package: _Package, repo: str, in_repository: str | None) -> list
             "several_frontends": f"there are several frontends here ({refused.detail}); push the folder of one",
             "agents": "this web application has agents",
             "no_fastapi_app": f"{refused.detail} creates no FastAPI application",
+            "accounts": "people sign in to this app, and Render's free plan deletes its database, accounts included, "
+                        "each time it sleeps, restarts or is published again: run it on a server of your own, or "
+                        "generate it without the option 'accounts'",
         }.get(refused.reason, str(refused))
         raise _Refused(f"--render: {why}. {_RENDER_SUPPORTS}") from None
     for path in filter(None, (layout.backend_dir, layout.frontend_dir, layout.frontend_out)):
         if not _PLAIN_PATH_RE.fullmatch(path):
             raise _Refused(f"--render: rename the folder {path!r}: its name goes into Render's commands, and may hold "
                            "letters, digits and . _ - only")
-    suffix = next(filter(None, map(render_blueprint.existing_suffix, present)), None)
-    files, _names = render_blueprint.deploy_files(layout, repo, suffix)
     for path, content in files.items():
         package.write(path, content)
     if layout.frontend_dir is None:

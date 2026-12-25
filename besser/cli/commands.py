@@ -1906,16 +1906,17 @@ def regenerate(generator_id: str, model_path: str, output_dir: str, option_assig
 
 
 def _stale_databases(changed: Sequence[str]) -> list[str]:
-    """A warning per SQLite file left beside a backend whose tables just changed. The generated app creates
-    missing tables and never alters one, so on that file it answers 500 "Database operation failed", which
-    says nothing of the cause; the tests use a database of their own and stay green."""
+    """A warning per SQLite file left beside a backend whose tables just changed. The generated app changes it at its
+    next start and keeps the rows, or does not start when they do not fit the model, as after a rename; the tests use a
+    database of their own and stay green."""
     warnings = []
     for path in changed:
         if Path(path).name == "sql_alchemy.py":
             stale = sorted(file.as_posix() for file in Path(path).parent.glob("data/*.db") if BACKUP not in file.name)
             if stale:
-                warnings.append(f"the tables changed and {', '.join(stale)} still has the earlier ones, on which the "
-                                "backend answers 500: 'besser migrate' keeps its rows, or delete it")
+                warnings.append(f"the tables changed and {', '.join(stale)} still has the earlier ones: at its next "
+                                "start the backend changes it and keeps its rows, or stops and says why; after a "
+                                "rename, 'besser migrate' keeps its rows")
     return warnings
 
 

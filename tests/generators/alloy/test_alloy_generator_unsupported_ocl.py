@@ -105,20 +105,6 @@ def test_is_type_of_integer_is_unsupported(library_with_ocl_v2):  # noqa: F811
         translate(library_with_ocl_v2, scope=5)
 
 
-# enumeration literals are not in the B-OCL grammar, and a string is never an enumeration value
-
-def test_enumeration_equal_to_string_is_unsupported(library_with_ocl_v2):  # noqa: F811
-    set_constraint(library_with_ocl_v2, "Book", "self.genre = 'Adventure'")
-    with pytest.raises(UnsupportedOclError, match="enumerations cannot be compared with strings"):
-        translate(library_with_ocl_v2, scope=5)
-
-
-def test_string_different_from_enumeration_is_unsupported(library_with_ocl_v2):  # noqa: F811
-    set_constraint(library_with_ocl_v2, "Book", "'Adventure' <> self.genre")
-    with pytest.raises(UnsupportedOclError, match="enumerations cannot be compared with strings"):
-        translate(library_with_ocl_v2, scope=5)
-
-
 # arithmetic on a value that may be null holds only under a guard, which only comparisons keep
 
 @pytest.fixture

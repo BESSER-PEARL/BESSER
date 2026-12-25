@@ -1,6 +1,7 @@
 // Turns the records a chart is bound to into the rows it draws: { name: <label>, [series name]: <number> }.
 import { aggregate, normalizeAggregation, valuesAlong } from "./aggregate";
 import { formatValue, humanize } from "./humanize";
+import type { RecordContext } from "./useRecords";
 
 export type Period = "day" | "week" | "month" | "year";
 
@@ -24,6 +25,9 @@ export interface ChartSeries {
   aggregation?: string;
   // Puts date labels together per day, week, month or year
   groupBy?: string;
+  // On a record page: only the records related to the open one, told apart by `rowKeyFields`
+  context?: RecordContext;
+  rowKeyFields?: string[];
 }
 
 export type ChartRow = Record<string, any> & { name: string };

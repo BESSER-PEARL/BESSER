@@ -17,6 +17,9 @@ class Compiler:
     language: str  # named by ``uncompiled_sources`` when it did not run
     rerun: str  # the command that repeats the check in the project's folder
     found: str = "The code does not compile."  # its errors, said for the user
+    # What marks an error it reports before it checks types; while it reports only such errors,
+    # the others of the project are not shown (``partly_reported``).
+    syntax: str = ""
 
     @property
     def prefix(self) -> str:
@@ -30,7 +33,8 @@ class Compiler:
 
 # Every place that knows a compiler reads this table.
 COMPILERS = (
-    Compiler("tsc", "TypeScript", "npx tsc --noEmit", "The user interface does not compile."),
+    Compiler("tsc", "TypeScript", "npx tsc --noEmit", "The user interface does not compile.",
+             syntax=r"\berror TS1\d{3}:"),
     Compiler("cargo", "Rust", "cargo check"),
     Compiler("kotlinc", "Kotlin", 'kotlinc -nowarn -d /tmp/out $(find . -name "*.kt")'),
     Compiler("javac", "Java", 'javac -proc:none -nowarn -d /tmp/out $(find . -name "*.java")'),
@@ -111,6 +115,10 @@ OPEN_SINCE_PREVIOUS = "open since the previous version: "
 # A modify run's replay of a workflow that passed on the previous version and fails now, where
 # this run's request did not remove what it tests (``modify_run.py``): a blocker, repaired in Phase 3.
 SEED_REGRESSION = "regression: "
+RECORDS_DO_NOT_FIT = "the app does not work with the records that its previous version saved"
+# What only the user can solve: a decision the edited app asks before it starts on them (a rename, another type),
+# or an app of an earlier BESSER, which does not change its database. A warning.
+RECORDS_NEED_THE_USER = "saved records: "
 
 # A built file the app's code opens that the delivery does not hold
 # (``state/built_results.py``). A warning the report lists as open, never a blocker.
@@ -292,6 +300,30 @@ def hidden_families(issues: list) -> set[tuple[str, str]]:
         if _SCREENS_WITHOUT_BACKEND.match(message):
             hidden.add(("screens data", ""))
     return hidden
+
+
+def partly_reported(issues: list) -> set[tuple[str, str]]:
+    """The compiler families whose report of a project is not all it would say about the tree
+    ``issues`` (every severity) describe: cut at the collector's cap, or only errors the compiler
+    reports before it checks anything else. An error of that project that shows on a later tree
+    was there already.
+
+    For the tree before an edit only. On the tree after it, an earlier error that is no longer
+    reported is repaired: compilers report in a stable order."""
+    partial = set()
+    for compiler in COMPILERS:
+        errors: dict[str, list[str]] = {}
+        for issue in issues:
+            message = str(getattr(issue, "message", issue)).removeprefix(OPEN_SINCE_PREVIOUS)
+            project = _PROJECT_RE.match(message, len(compiler.tool) + 1) if message.startswith(compiler.prefix) else None
+            if project and _TRUNCATION_NOTE_RE.match(message):
+                partial.add((compiler.family, project.group(1)))
+            elif project:
+                errors.setdefault(project.group(1), []).append(message)
+        if compiler.syntax:
+            partial.update((compiler.family, project) for project, messages in errors.items()
+                           if all(_re.search(compiler.syntax, message) for message in messages))
+    return partial
 
 
 def judge_ran(issues: list) -> bool:
@@ -508,9 +540,12 @@ _TRUNCATION_NOTE_RE = _re.compile(
     rf"^(?:ruff|(?:{'|'.join(compiler.tool for compiler in COMPILERS)}) \[[^\]]*\]): \(\+\d+ more ")
 
 # Plain warnings: advisory checks and notes. The last rows of ``_classify_issue``.
+# The app's code holds another number of records at a link than the class diagram draws.
+DIAGRAM_LINK = "diagram link:"
 _WARNING_PREFIXES = (
-    "acceptance:", "authorization coverage:", "authorization:", "data contract (advisory):",
+    "acceptance:", "authorization coverage:", "authorization:", "data contract (advisory):", DIAGRAM_LINK,
     "endpoint coherence:", "entity coverage:", "frontend dependency:", NOT_DELIVERED.strip(), "open account writes:",
+    RECORDS_NEED_THE_USER.strip(),
     "possibly missing module:", "reported-failure:", "requirement not provable:",
     "requirement out of scope:", "screen warning:", "screens:", "tsc-advisory [", "validation:",
     # planning/requirements_ledger.py: a verdict a message retired, or the previous run left open.

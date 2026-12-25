@@ -1,5 +1,12 @@
 {% import "helpers.py.j2" as helper -%}
+{#- An attribute of several values ("tags: str [0..*]") is one column of the type _Several. -#}
+{% set ns = namespace(several=false) -%}
+{% for class in classes + asso_classes if class.attributes | select("many_valued") | list %}{% set ns.several = true %}{% endfor -%}
+{% set several = ns.several -%}
 import enum
+{%- if several %}
+import json
+{%- endif %}
 import os
 # Both spellings are bound on purpose. Generated code uses the trailing-
 # underscore aliases so a modelled class named List, Optional or DateTime
@@ -19,23 +26,34 @@ from sqlalchemy import (
 {%- if check_constraints %}
     CheckConstraint as _CheckConstraint, and_ as _sa_and, column as _sa_column,
 {%- endif %}
-    Boolean, Column, Date, DateTime, Float, ForeignKey, Integer, Interval,
+    Boolean, Column, Date, DateTime,{% if has_floats %} Double,{% endif %} Float, ForeignKey, Integer, Interval,
     PickleType, String, Table, Text, Time,
     Column as Column_, ForeignKey as ForeignKey_, Table as Table_,
     Text as Text_, Boolean as Boolean_, String as String_, Date as Date_,
-    Time as Time_, DateTime as DateTime_, Float as Float_, Integer as Integer_,
+    Time as Time_, DateTime as DateTime_,{% if not has_floats %} Float as Float_,{% endif %} Integer as Integer_,
     Interval as Interval_, PickleType as PickleType_,
 )
 {%- if classes | selectattr("is_abstract") | list | length > 0 %}
 from sqlalchemy.ext.declarative import AbstractConcreteBase
+{%- endif %}
+{%- if several %}
+from sqlalchemy.ext.mutable import MutableList as _MutableList
 {%- endif %}
 from sqlalchemy.orm import (
     column_property, DeclarativeBase, Mapped, Mapped as Mapped_, mapped_column,
     relationship{% if deep_unions.values() | selectattr("elsewhere") | list %}, Mapper as {{ mapper_name }}{% endif %}
 )
 from sqlalchemy.sql.elements import Grouping as _sa_Grouping
+{%- if several %}
+from sqlalchemy.types import TypeDecorator as _TypeDecorator
+{%- endif %}
 from datetime import datetime as dt_datetime, time as dt_time, date as dt_date, timedelta as dt_timedelta
 from uuid import uuid4 as _uuid4
+{%- if has_floats %}
+
+# FLOAT keeps 7 digits on MySQL and MariaDB, and all 15 of a Python float on the other databases.
+Float_ = Float().with_variant(Double(), "mysql", "mariadb")
+{%- endif %}
 
 
 def _new_str_id() -> str:
@@ -65,6 +83,66 @@ def _configure_sqlite_engine(engine):
                     connection.autocommit = previous_autocommit
 
 
+{% if several -%}
+class _Several(_TypeDecorator):
+    """A column that holds several values of the Python type ``of``, as the text of a JSON list."""
+
+    impl = Text
+    cache_ok = True
+
+    def __init__(self, of):
+        super().__init__()
+        self.of = of
+
+    def process_bind_param(self, value, dialect):
+        return None if value is None else json.dumps([self._written(one) for one in value], ensure_ascii=False)
+
+    def _written(self, one):
+        if issubclass(self.of, enum.Enum):
+            return self.of[getattr(one, "name", one)].name
+        if not isinstance(one, (int, float) if self.of is float else self.of):
+            raise TypeError(f"{one!r} is not of type {self.of.__name__}")
+        if isinstance(one, dt_timedelta):
+            return one.total_seconds()
+        return one.isoformat() if isinstance(one, (dt_date, dt_time)) else one
+
+    def process_result_value(self, value, dialect):
+        if value is None:
+            return []
+        try:
+            values = json.loads(value)
+        except (TypeError, ValueError):
+            values = value
+        if not isinstance(values, list):  # saved while the attribute held one value
+            values = [value if self.of is str else values]
+        return [self._read(one) for one in values]
+
+    def _read(self, one):
+        if issubclass(self.of, enum.Enum):
+            return self.of[one]
+        if self.of is bool:
+            return bool(one)  # a single one was saved as 0 or 1
+        if self.of is dt_timedelta:
+            return self._duration(one) if isinstance(one, str) else dt_timedelta(seconds=one)
+        return self.of.fromisoformat(one) if hasattr(self.of, "fromisoformat") else one
+
+    @staticmethod
+    def _duration(text):
+        """A single one was saved as the moment that long after 1970, or by PostgreSQL as "2 days 01:30:00"."""
+        try:
+            return dt_datetime.fromisoformat(text) - dt_datetime(1970, 1, 1)
+        except ValueError:
+            days, _, clock = (f"{text} 00:00:00" if text.endswith(("day", "days")) else text).rpartition(" ")
+            hours, minutes, seconds = clock.lstrip("+-").split(":")
+            time = dt_timedelta(hours=int(hours), minutes=int(minutes), seconds=float(seconds))
+            return dt_timedelta(days=int(days.split()[0]) if days else 0) + (-time if clock[0] == "-" else time)
+
+
+# An attribute of the model may be called "list".
+_empty_list = list
+
+
+{% endif -%}
 class Base(DeclarativeBase):
     pass
 {%- for association in associations|sort(attribute='name') if association.ends|length > 2 %}
@@ -176,7 +254,7 @@ class {{ class.name }}(
     {%- for parent in sort(class.parents()) %}
     {%- if parent.name not in concrete_parents %}
     {%- set key_column, key_type = table_keys[parent.name] %}
-    id: Mapped_[{{ helper.mapped_type(key_type) }}] = mapped_column(ForeignKey_("{{ parent.name.lower() }}.{{ key_column | column }}"), primary_key=True)
+    id: Mapped_[{{ helper.mapped_type(key_type) }}] = mapped_column(ForeignKey_("{{ parent.name.lower() }}.{{ key_column | column }}"{{ on_delete_of_parent(parent) }}), primary_key=True)
     {%- endif %}
     {%- endfor %}
     {%- if (class.parents() | rejectattr("name", "in", concrete_parents) | list | length == 0) 
@@ -220,7 +298,7 @@ class {{ class.name }}(
                 get_deferred_fk_associations in structural_utils.py. #}
             {%- if [class.name, end.name] == fkeys.get(end.owner.name) %}{% trace end.owner, "foreign_key" %}
             {%- set deferred = end.owner.name in deferred_fks %}
-    {{end.name}}_id: Mapped_[{% if deferred %}Optional_[{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}]{% else %}{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}{% endif %}] = mapped_column({{ helper.column_name(end.name ~ '_id') }}ForeignKey_("{{end.type.name.lower()}}.{{ids.get(end.type.name, 'id') | column}}"{% if deferred %}, use_alter=True, name="fk_{{class.name.lower()}}_{{end.name.lower()}}"{% endif %})
+    {{end.name}}_id: Mapped_[{% if deferred %}Optional_[{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}]{% else %}{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}{% endif %}] = mapped_column({{ helper.column_name(end.name ~ '_id') }}ForeignKey_("{{end.type.name.lower()}}.{{ids.get(end.type.name, 'id') | column}}"{% if deferred %}, use_alter=True, name="fk_{{class.name.lower()}}_{{end.name.lower()}}"{% endif %}{{ on_delete(end) }})
             {%- if deferred or end.multiplicity.min == 0 %}, nullable=True{%- endif %}
             {%- if ns.end_own.multiplicity.max == 1 %}, unique=True{% elif has_free_index_name(class.name.lower(), (end.name ~ '_id') | column) %}, index=True{% endif %}){% endtrace %}{% endif %}
         {%- endif %}
@@ -318,7 +396,7 @@ class {{ asso_class.name }}(Base):
     {%- for end in asso_class.association_ends()|sort(attribute='name') if end.owner.ends|length == 2 and end.owner.name != asso_class.association.name %}
         {%- if [asso_class.name, end.name] == fkeys.get(end.owner.name) %}
         {%- set deferred = end.owner.name in deferred_fks %}
-    {{ end.name }}_id: Mapped_[{% if deferred or end.multiplicity.min == 0 %}Optional_[{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}]{% else %}{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}{% endif %}] = mapped_column({{ helper.column_name(end.name ~ '_id') }}ForeignKey_("{{ end.type.name.lower() }}.{{ ids.get(end.type.name, 'id') | column }}"{% if deferred %}, use_alter=True, name="fk_{{ asso_class.name.lower() }}_{{ end.name.lower() }}"{% endif %}){% if deferred or end.multiplicity.min == 0 %}, nullable=True{% endif %}{% if has_free_index_name(asso_class.name.lower(), (end.name ~ '_id') | column) %}, index=True{% endif %})
+    {{ end.name }}_id: Mapped_[{% if deferred or end.multiplicity.min == 0 %}Optional_[{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}]{% else %}{{ helper.mapped_type(pk_types.get(end.type.name, 'int')) }}{% endif %}] = mapped_column({{ helper.column_name(end.name ~ '_id') }}ForeignKey_("{{ end.type.name.lower() }}.{{ ids.get(end.type.name, 'id') | column }}"{{ on_delete(end) }}{% if deferred %}, use_alter=True, name="fk_{{ asso_class.name.lower() }}_{{ end.name.lower() }}"{% endif %}){% if deferred or end.multiplicity.min == 0 %}, nullable=True{% endif %}{% if has_free_index_name(asso_class.name.lower(), (end.name ~ '_id') | column) %}, index=True{% endif %})
         {%- endif %}
     {%- endfor %}
     {{- helper.render_attributes(asso_class, enumerations, types, ids, sort, external_id_keys.get(asso_class.name, []), unique_attributes.get(asso_class.name, []))}}

@@ -61,6 +61,8 @@ Keep in mind that the ``containerization`` parameter in the code generator deter
 A. Running without containerization (``containerization = False``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+The ``README.md`` of the project repeats these steps.
+
 **Recommendation**: Use Python 3.12 or higher for optimal performance.
 
 In this case, you will get a Django project configured to deploy with a 
@@ -238,6 +240,14 @@ filters by enumerations, booleans and dates. A link to one object is a field tha
 an association class are edited inside the two objects they link. A class that is abstract in the model has a table but
 no list of its own: a person is created as a member or as a coach.
 
+A method that can be called without a value is an action of the list. It is called on each selected record, and the
+message shows what it returned. What it changed on the record is saved, unless the method wrote that record to the
+database itself. A selected record that an earlier call deleted is skipped. When the method fails, or the database
+refuses the record, nothing of that call is saved.
+
+The identifier of a record that exists cannot be changed, because Django would save a second record: delete the record
+and add it again.
+
 A record is shown by its external id. Without one, it is shown by its ``name``, ``title``, ``label`` or ``email``, own or
 inherited, else by its first own attribute.
 
@@ -246,9 +256,13 @@ inherited, else by its first own attribute.
 
 **Home page**
 
-If you have generated the full web app, you can also check the home page and different forms at:
+`http://localhost:8000 <http://localhost:8000>`_ leads to the admin. With a GUI model that has a ``DataList`` with a data
+source (``list_sources``) it shows the home page of the generated pages instead. For a home page of your own, add its
+path to the list in ``urls.py`` of the project.
 
-`http://localhost:8000 <http://localhost:8000>`_
+.. versionchanged:: 9.1.0
+   ``/`` was the welcome page of Django, and the admin did not save what a method changed. The whole of a composition may
+   be left out when the model says so; ``makemigrations`` makes its column nullable and needs no value.
 
 Attributes
 ----------
@@ -260,12 +274,39 @@ Each attribute becomes a model field:
   ``DurationField``, ``any`` a ``JSONField``, and an enumeration a ``CharField`` with its literals as choices.
   An attribute whose type is a class has no field: generation stops and asks for an association instead.
 - An optional attribute gets ``null=True, blank=True``, so the admin and the forms accept an empty value.
-- An attribute named like a Python keyword gets the suffix ``_field``: ``from`` is the field ``from_field``. Its column
+- An attribute whose name Python or Django keeps for itself (``from``, ``check``, ``pk``, ``objects``), or that Django
+  forbids (a last underscore, two in a row), gets the suffix ``_field``: ``from`` is the field ``from_field``. Its column
   and its label in the admin are still ``from``; the pages generated from a GUI model show ``From_field``.
+  An association end with such a name gets the prefix ``linked_``, and a literal a last underscore (``None_``); the
+  value that is stored and shown is still ``None``.
 - A default value becomes ``default=...``. A date, a time or a duration is read from its ISO text
   (``2024-01-31``, ``2024-01-31T08:30``, ``08:30``, ``P1DT2H``); a duration may also be a number of seconds or
-  ``1 day, 2:00:00``. The default of an attribute with several values is left out, with a warning in the log: the
-  field holds one value.
+  ``1 day, 2:00:00``. The default of an attribute with several values is a list.
+- An attribute with several values (``tags: str [0..*]``) is a ``JSONField`` that holds a list and checks the type and
+  the number of its values. In the admin and the forms it is entered as JSON: ``["new", "red"]``.
+
+Inheritance
+-----------
+
+Every class has a table of its own, and a subclass a one-to-one link to the record of its parent (Django's
+multi-table inheritance). A person that is a student is ``person.student``. When a member of the parent, or of another
+class that extends it, has the name ``student`` already, Django would refuse the model: the link is then written with
+``related_name='+'`` and there is no ``person.student``; use ``Student.objects.get(pk=person.pk)``.
+
+A class may extend several others. It cannot inherit two keys of the same name, so parents whose keys would have one get
+others: ``floating_id`` instead of ``id``, and ``floating_vehicle_ptr`` for the link to ``Vehicle`` when both parents
+extend it. A boat that is ``Floating`` and ``Motorized`` is one vehicle.
+
+.. warning::
+   When you add such a class to a project with data, the keys of its parents may be renamed, and ``makemigrations`` and
+   ``migrate`` do not carry the existing records over: write that migration yourself.
+
+Methods
+-------
+
+A method with code is copied to the model. One without code gets a body when its name and the attributes say what it does
+(``get_name``, ``set_name``), else it raises ``NotImplementedError``. Methods that every Django model has, such as
+``save()``, ``delete()`` and ``clean()``, are left to Django when they have no code; ``__str__`` returns the attributes.
 
 Association Classes
 -------------------
@@ -280,7 +321,7 @@ enrollments with it.
 end that holds one object has no field of its own: read ``person.jobs.first().employer``. The names follow the rules of
 the :ref:`Python classes <python_association_classes>`. When the association class has an attribute ``student_id``, which
 is also what Django calls the value of a foreign key ``student``, the foreign key is ``linked_student`` and the attribute
-keeps its column. An end called ``objects`` is ``linked_objects`` here, because Django keeps that name for the manager.
+keeps its column.
 
 .. versionchanged:: 9.1.0
    The foreign keys are new. A project with a database needs :ref:`a migration <django_association_class_migration>`.
@@ -293,6 +334,16 @@ The value range of an ``int`` or ``float`` attribute (``min_value`` / ``max_valu
 adds a validation error on the attribute when its value falls outside the range, so the admin and the
 generated forms refuse it (``full_clean()`` runs ``clean()``; ``save()`` does not call it on its own).
 A field that is ``None`` is not compared, by a range or by an invariant on one attribute.
+
+OCL Invariants
+--------------
+
+``clean()`` checks the invariants that compare the attributes of one record: with a value
+(``self.quantity > 0``), with a pattern (``self.code.matches('[A-Z]+')``), with an enumeration literal
+(``self.status <> Status::CLOSED``) or with each other (``self.shipped >= self.placed``, whose error is on the form as a
+whole), and with the operations on text, numbers and dates listed in :doc:`pydantic`. ``<Class>.allInstances()->isUnique(<attribute>)`` becomes ``unique=True`` on the field. Any other invariant is
+**not** checked: a ``TODO`` comment on its class in ``models.py`` holds the rule and the reason, and the generator logs a
+warning.
 
 Maximum Length
 --------------

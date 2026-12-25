@@ -1,19 +1,30 @@
+import asyncio
 import os
 import logging
 import re
-from fastapi import HTTPException
+import weakref
+from fastapi import Depends, HTTPException
 from fastapi.exceptions import RequestValidationError
-from sqlalchemy import create_engine, event, inspect as sa_inspect
+from sqlalchemy import create_engine, event{% if invariants or link_limits %}, inspect as sa_inspect{% endif +%}
 from sqlalchemy.orm import sessionmaker
+from database_update import fit_database, left_over, refuse_new_file  # noqa: F401 (main_api.py reads left_over)
 from sql_alchemy import Base, _configure_sqlite_engine
 {% if invariants %}
+{% if more_ocl_helpers %}
+import datetime as _datetime
+{% endif %}
 import operator
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
+{% endif %}
+{% if invariants or link_limits %}
 import sql_alchemy as _models
 {% endif %}
 
 logger = logging.getLogger(__name__)
+# The connections the pool lends at the same time. get_db lets as many requests in, see connection_slot.
+POOL_SIZE = 10
+MAX_OVERFLOW = 20
 
 ############################################
 #
@@ -21,52 +32,18 @@ logger = logging.getLogger(__name__)
 #
 ############################################
 
-# What differs between an existing database and the model, in one line with what to do; None when
-# nothing does. main_api.py repeats it in the answers to requests that fail in the database.
+# What differs between an existing database that the app does not change (see database_update.py) and the
+# model, in one line with what to do; None when nothing does. main_api.py repeats it in the answers to
+# requests that fail in the database.
 SCHEMA_MISMATCH = None
-
-
-def schema_mismatch(engine):
-    """How the tables the database already has differ from the model's, with what to do; None when they agree.
-
-    ``create_all`` adds missing tables and never alters one. After the model changed, a database made
-    from the earlier model lacks the new columns (every request on that table fails) or still requires
-    a column the model dropped (every insert fails). Column types are not compared. Nothing is changed
-    here: ``besser migrate`` changes the tables and keeps the rows, or the data is yours to delete.
-    """
-    inspector = sa_inspect(engine)
-    differences = []
-    for table in Base.metadata.sorted_tables:
-        if not inspector.has_table(table.name):
-            continue
-        existing = {column["name"]: column for column in inspector.get_columns(table.name)}
-        differences += [f"table {table.name} lacks column {column.name}"
-                        for column in table.columns if column.name not in existing]
-        differences += [f"table {table.name} still requires column {name}"
-                        for name, column in existing.items()
-                        if name not in table.columns and not column["nullable"]
-                        and column.get("default") is None and not column.get("primary_key")]
-    if not differences:
-        return None
-    # The answers to failed requests repeat this line: it names the file or the database, never
-    # the host or the credentials of DATABASE_URL.
-    if engine.url.get_backend_name() == "sqlite" and engine.url.database:
-        name = engine.url.database
-        remedy = (f"run 'besser migrate' to keep the rows, or delete the file {name} to start with an empty database "
-                  "(its data is lost)")
-    else:
-        name = f"{engine.url.get_backend_name()} database {engine.url.database or ''}".rstrip()
-        remedy = ("run the SQL that 'besser migrate --dry-run' prints, or drop those tables to have them created again "
-                  "(their data is lost)")
-    return (f"The {'database ' if name == engine.url.database else ''}{name} was created from an earlier "
-            f"version of the model: {'; '.join(differences)}. Existing tables are never altered: "
-            f"{remedy}, or alter them to match sql_alchemy.py, or set DATABASE_URL to another database, "
-            "then start the app again.")
 
 
 def init_db():
     global SCHEMA_MISMATCH
-    SQLALCHEMY_DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./data/{{name}}.db")
+    default_url = "sqlite:///./data/{{name}}.db"
+    SQLALCHEMY_DATABASE_URL = os.getenv("DATABASE_URL", default_url)
+    if SQLALCHEMY_DATABASE_URL == default_url:  # docker-compose.yml sets it too
+        refuse_new_file(default_url)
     # check_same_thread is a SQLite-only argument; do not pass it to other drivers
     connect_args = {"check_same_thread": False} if SQLALCHEMY_DATABASE_URL.startswith("sqlite") else {}
     if SQLALCHEMY_DATABASE_URL.startswith("sqlite"):
@@ -75,17 +52,16 @@ def init_db():
     engine = create_engine(
         SQLALCHEMY_DATABASE_URL,
         connect_args=connect_args,
-        pool_size=10,
-        max_overflow=20,
+        pool_size=POOL_SIZE,
+        max_overflow=MAX_OVERFLOW,
         pool_pre_ping=True,
         echo=False
     )
     _configure_sqlite_engine(engine)
     SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    SCHEMA_MISMATCH = schema_mismatch(engine)
+    SCHEMA_MISMATCH = fit_database(engine, Base)
     if SCHEMA_MISMATCH:
         logger.error(SCHEMA_MISMATCH)
-    Base.metadata.create_all(bind=engine)
     return SessionLocal
 
 # Initialize database session
@@ -102,8 +78,27 @@ def _related_records_of_new_records(session, flush_context, instances):
         session.enable_relationship_loading(record)
 
 
+_SLOTS = weakref.WeakKeyDictionary()  # per event loop: a semaphore belongs to the loop that waits on it
+
+
+async def connection_slot():
+    """Let in as many requests as the pool has connections; the others queue here, where waiting does
+    not stop the server.
+
+    A request keeps its connection until its answer is sent. One that found none free used to block
+    for it inside its ``async def`` route, on the event loop: no other request ran, also not the
+    code that gives a connection back, so the server stood still until the pool gave up.
+    """
+    loop = asyncio.get_running_loop()
+    slots = _SLOTS.get(loop)
+    if slots is None:
+        slots = _SLOTS[loop] = asyncio.Semaphore(POOL_SIZE + MAX_OVERFLOW)
+    async with slots:
+        yield
+
+
 # Dependency to get DB session
-def get_db():
+def get_db(slot=Depends(connection_slot)):
     db = SessionLocal()
     try:
         yield db
@@ -200,6 +195,107 @@ def _cmp(left, op, right):
     return _ORDER[op](left, right)
 
 
+{% if more_ocl_helpers %}
+def _val(value):
+    """``value``, which an operation needs: an empty one leaves the rule undefined."""
+    if value is None:
+        raise _Undefined
+    return value
+
+
+def _literal(value):
+    """The name of an enumeration literal, or of each of several."""
+    return [item.name for item in value] if isinstance(value, list) else getattr(value, "name", None)
+
+
+def _gather(values):
+    """The values as one list: those of a list among them each count, an empty one does not."""
+    return [item for value in values for item in _coll(value)]
+
+
+def _distinct(values):
+    kept = []
+    for value in values:
+        if value not in kept:
+            kept.append(value)
+    return kept
+
+
+def _different(values):
+    return len(_distinct(values)) == len(values)
+
+
+def _at(values, position):
+    """The value at ``position``, counted from 1, or from the end when negative; None when there is none."""
+    index = position - 1 if position > 0 else position
+    return values[index] if -len(values) <= index < len(values) else None
+
+
+def _extreme(choose, values):
+    if not values:
+        raise _Undefined
+    return choose(values)
+
+
+def _closure(records, step):
+    """The records that ``step`` reaches from ``records``, directly or through others."""
+    reached, waiting = [], _gather(step(record) for record in records)
+    while waiting:
+        record = waiting.pop()
+        if record not in reached:
+            reached.append(record)
+            waiting.extend(_coll(step(record)))
+    return reached
+
+
+def _is_kind(record, name, exactly=False):
+    classes = type(record).__mro__[:1] if exactly else type(record).__mro__
+    return any(cls.__name__ == name for cls in classes)
+
+
+def _as_kind(record, name):
+    return record if _is_kind(record, name) else None
+
+
+def _divide(left, operation, right):
+    """``/``, or OCL's ``div`` and ``mod`` of whole numbers, which round towards zero."""
+    if right == 0:
+        raise _Undefined
+    if operation == "/":
+        return left / right
+    quotient = abs(left) // abs(right) * (1 if (left < 0) == (right < 0) else -1)
+    return quotient if operation == "div" else left - quotient * right
+
+
+def _substring(text, first, last):
+    """The characters ``first`` to ``last``, counted from 1 and both included, as OCL counts them."""
+    if not 1 <= first <= last <= len(text):
+        raise _Undefined
+    return text[first - 1:last]
+
+
+def _matches(text, pattern):
+    return re.fullmatch(pattern, text) is not None
+
+
+def _now(kind, days):
+    now = _datetime.datetime.now() + _datetime.timedelta(days=days)
+    return now.date() if kind == "date" else now
+
+
+def _day(value):
+    return value.date() if isinstance(value, _datetime.datetime) else value
+
+
+def _iso(kind, text):
+    return None if text is None else getattr(_datetime, kind).fromisoformat(text)
+
+
+def _add_days(value, days):
+    return value + _datetime.timedelta(days=days)
+
+
+{% endif %}
 def _gone(record):
     state = sa_inspect(record)
     return state.deleted or state.detached or state.was_deleted
@@ -270,12 +366,37 @@ def _remember_changes(session, flush_context, instances):
         changed.extend(_neighbours(record))
 
 
+def _link_keys(table):
+    """``(class, column)`` of each side of the many-to-many ``table`` whose records a rule may be about."""
+    return {
+        (mapper.class_, column)
+        for relationship in (r for mapper in Base.registry.mappers for r in mapper.relationships)
+        if relationship.secondary is table and _related(relationship)
+        for mapper, pairs in ((relationship.parent, relationship.synchronize_pairs),
+                              (relationship.mapper, relationship.secondary_synchronize_pairs))
+        for _, column in pairs
+    }
+
+
 @event.listens_for(SessionLocal, "do_orm_execute")
 def _remember_link_writes(state):
-    """Links written with SQL statements (many-to-many) are not on any changed record: note the table."""
+    """Links written with SQL statements (many-to-many) are not on any changed record: note the table, and
+    the records on both sides of each link a statement takes away."""
     table = getattr(state.statement, "table", None)
-    if (state.is_insert or state.is_delete or state.is_update) and table is not None:
-        state.session.info.setdefault("ocl_link_tables", set()).add(table.name)
+    if not (state.is_insert or state.is_delete or state.is_update) or table is None:
+        return
+    state.session.info.setdefault("ocl_link_tables", set()).add(table.name)
+    keys = _link_keys(table)
+    if state.is_insert or not keys:
+        return
+    former = state.session.info.setdefault("ocl_former_links", set())
+    links = select(table)
+    if state.statement.whereclause is not None:
+        links = links.where(state.statement.whereclause)
+    many = isinstance(state.parameters, (list, tuple))
+    for parameters in state.parameters if many else [state.parameters or {}]:
+        for link in state.session.connection().execute(links, parameters):
+            former.update((cls, link._mapping[column]) for cls, column in keys)
 
 
 @event.listens_for(SessionLocal, "before_commit")
@@ -317,4 +438,54 @@ def _check_invariants(session):
             if not holds:
                 key = ", ".join(str(part) for part in sa_inspect(record).identity or ())
                 raise HTTPException(status_code=422, detail=f"{type(record).__name__} {key} breaks the rule {name}: {ocl}")
+{% endif %}
+{% if link_limits %}
+
+
+############################################
+#
+#   The most records a link may lead to
+#
+############################################
+
+# (the column of a link that holds the record, its class, the end, how many records it leads to at most)
+LINK_LIMITS = [
+{% for limit in link_limits %}
+    (_models.{{ limit.key }}, "{{ limit.class_name }}", "{{ limit.end }}", {{ limit.most }}),
+{% endfor %}
+]
+
+
+@event.listens_for(SessionLocal, "after_flush")
+def _remember_new_links(session, flush_context):
+    """Note each record that a written foreign key now points to."""
+    linked = session.info.setdefault("linked", set())
+    for record in [*session.new, *session.dirty]:
+        for number, (key, *_) in enumerate(LINK_LIMITS):
+            if isinstance(record, getattr(key, "class_", ())):  # a table of links has no class
+                linked.update((number, owner) for owner in sa_inspect(record).attrs[key.key].history.added or ())
+
+
+@event.listens_for(SessionLocal, "do_orm_execute")
+def _remember_new_link_rows(state):
+    """The same for a link written with an SQL statement (many-to-many)."""
+    if not state.is_insert:
+        return
+    linked = state.session.info.setdefault("linked", set())
+    values = state.statement.compile().params
+    rows = state.parameters if isinstance(state.parameters, (list, tuple)) else [state.parameters or {}]
+    for number, (key, *_) in enumerate(LINK_LIMITS):
+        if getattr(key, "table", None) is state.statement.table:
+            linked.update((number, {**values, **row}.get(key.key)) for row in rows)
+
+
+@event.listens_for(SessionLocal, "before_commit")
+def _check_link_limits(session):
+    """Refuse (HTTP 422) a commit that adds a link to a record which then has too many. One that had too many
+    before can still be changed."""
+    session.flush()
+    for number, owner in session.info.pop("linked", ()):
+        key, class_name, end, most = LINK_LIMITS[number]
+        if owner is not None and session.query(key).filter(key == owner).count() > most:
+            raise HTTPException(status_code=422, detail=f"{class_name} {owner} can have {most} {end} at most")
 {% endif %}

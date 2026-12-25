@@ -103,7 +103,7 @@ def test_the_item_carries_the_ocl_the_reason_and_where_to_put_it(tmp_path):
     # that did not resolve, so the agent can write the check against the end
     # the model actually declares.
     assert "did you mean 'self.guest'?" in task["text"]
-    assert any("router handler" in note for note in task["planning_notes"])
+    assert any("the place the inventory names for rules on records, else" in note for note in task["planning_notes"])
     # A rule navigating a collection reads related rows: never a Pydantic validator.
     overlap = next(t for t in tasks if "noOverlappingBookings" in t["text"])
     assert any("CANNOT run in a Pydantic validator" in note for note in overlap["planning_notes"])

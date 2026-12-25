@@ -160,3 +160,58 @@ def test_a_frontend_install_that_could_not_run_is_said_like_the_backends(tmp_pat
         "verification setup: frontend build [frontend] requires installed project dependencies"))]
 
     assert ("build", f"{_NOT_INSTALLED} (no sandbox)", False) in orch.verification_gaps()
+
+
+def _with_a_saved_workflow(tmp_path):
+    from besser.spec_driven_agent.state.api_workflows import save_workflows
+
+    save_workflows(str(tmp_path), [{"scenario_id": "check-in", "status": "passed", "scenario": {
+        "backend": None, "requests": [{"method": "GET", "path": "/guest/", "expected_status": 200}]}}])
+
+
+def test_the_previous_version_is_replayed_with_its_packages_installed(tmp_path, monkeypatch):
+    """The control that tells an old failure from a regression ran before the install: an app
+    that needs a package of its own could not start there, so nothing was excused."""
+    from besser.spec_driven_agent.validation import api_probe
+
+    _seeded(tmp_path)
+    _with_a_saved_workflow(tmp_path)
+    order = []
+    monkeypatch.setattr(api_probe, "probe_api_scenario",
+                        lambda *a, **k: order.append("control") or {"status": "passed", "boot": "ok", "responses": []})
+
+    _, steps = _modify(tmp_path, monkeypatch, lambda argv, **kw: order.append("install") or _installed(argv))
+
+    # The install, the control on the previous version, then the replay on the delivered tree.
+    # No second install: the requirements did not change.
+    assert order == ["install", "control", "control"]
+    assert [step[0] for step in steps] == ["install", "checks"]
+
+
+def test_requirements_the_regeneration_changed_are_installed_again(tmp_path, monkeypatch):
+    """A first install that failed does not leave its note once the second one worked."""
+    from besser.spec_driven_agent.validation import api_probe
+
+    backend = _seeded(tmp_path)
+    _with_a_saved_workflow(tmp_path)
+    monkeypatch.setattr(api_probe, "probe_api_scenario",
+                        lambda *a, **k: {"status": "passed", "boot": "ok", "responses": []})
+    installs = []
+
+    def install(argv, **kw):
+        installs.append((backend / "requirements.txt").read_text(encoding="utf-8"))
+        return subprocess.CompletedProcess(argv, len(installs) == 1, "", "no matching distribution")
+
+    orch = _orch(tmp_path, _domain(HOTEL))
+    monkeypatch.setattr(orch, "_generate_new_screens", lambda: (backend / "requirements.txt").write_text(
+        "fastapi\npasslib>=1.7\npyjwt\n", encoding="utf-8"))
+    monkeypatch.setattr(orchestrator_module, "run_confined", install)
+    for name in ("_run_phase3_validation", "_create_snapshot", "_remove_snapshot", "_validate_phase1_output"):
+        monkeypatch.setattr(orch, name, lambda *a, **k: [])
+    monkeypatch.setattr(orch, "_run_phase2", lambda instr, extra_issues=None: None)
+    monkeypatch.setattr(orch, "_save_recipe", lambda instr, elapsed: None)
+    orch.allow_shell_tools = True
+    orch.modify("Make the order list easier to read")
+
+    assert [text.count("pyjwt") for text in installs] == [0, 1]
+    assert orch._requirements_not_installed is None

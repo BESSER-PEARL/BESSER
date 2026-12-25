@@ -15,9 +15,14 @@ which would require registering a throwaway app with Django's app registry.
 import re
 import textwrap
 
+import pytest
+
 from besser.BUML.metamodel.structural import (
+    DateType,
     DomainModel,
     Class,
+    Enumeration,
+    EnumerationLiteral,
     Property,
     Constraint,
     IntegerType,
@@ -26,7 +31,7 @@ from besser.BUML.metamodel.structural import (
     StringType,
 )
 from besser.generators.django import DjangoGenerator
-from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
+from besser.generators.django.django_generator import _rules_of
 
 
 def _render_models(model: DomainModel) -> str:
@@ -38,7 +43,7 @@ def _render_models(model: DomainModel) -> str:
         gui_model=None,
         containerization=False,
     )
-    constraints_map = build_constraints_map(model)
+    constraints_map = _rules_of(model, set())
     template = gen.env.get_template("models.py.j2")
     return template.render(
         model=model,
@@ -295,3 +300,50 @@ class TestConstraintWithMethods:
         output = _render_models(self._model([Method(name="older")]))
         compile(output, "<generated>", "exec")
         assert "    def older(self):" in output
+
+
+def _order_rule(rule: str) -> DomainModel:
+    status = Enumeration("Status", {EnumerationLiteral("OPEN"), EnumerationLiteral("PAID")})
+    order = Class("Order", {Property("code", StringType), Property("status", status),
+                            Property("placed", DateType, is_optional=True),
+                            Property("shipped", DateType, is_optional=True)})
+    return DomainModel("Shop", types={order, status}, constraints={
+        Constraint("rule", order, f"context Order inv rule: {rule}", "OCL")})
+
+
+def test_a_pattern_rule_imports_what_it_calls():
+    """``clean()`` raised NameError: ``re`` was imported for ``re.match`` and the rule calls ``re.fullmatch``."""
+    output = _render_models(_order_rule("self.code.matches('[a-z]+')"))
+    assert "\nimport re\n" in output
+
+
+@pytest.mark.parametrize("rule", ["self.status = 'OPEN'", "self.status = Status::OPEN", "self.status <> Status::PAID"])
+def test_an_enumeration_is_checked(rule):
+    clean = _clean_of(_render_models(_order_rule(rule)))
+    assert _errors(clean, status="OPEN") == {}
+    assert list(_errors(clean, status="PAID")) == ["status"]
+
+
+def test_a_rule_over_two_fields_is_checked():
+    clean = _clean_of(_render_models(_order_rule("self.shipped >= self.placed")))
+    assert _errors(clean, placed=1, shipped=2) == {}
+    assert _errors(clean, placed=1, shipped=None) == {}
+    assert list(_errors(clean, placed=2, shipped=1)) == ["__all__"]
+
+
+def test_a_rule_that_is_not_checked_is_named(caplog):
+    output = _render_models(_order_rule("self.code.substring(1, 1) = 'A'"))
+    compile(output, "<generated>", "exec")
+    assert "# TODO: the OCL constraint 'rule' is NOT checked in this project." in output
+    assert "# OCL: context Order inv rule: self.code.substring(1, 1) = 'A'" in output
+    assert "def clean(" not in output and "ValidationError" not in output
+    assert "'rule' of Order is not checked by the Django project" in caplog.text
+
+
+def test_a_rule_that_reads_a_list_as_one_value_is_named():
+    """``clean()`` compared the list with a number, and the form raised TypeError."""
+    item = Class(name="Item", attributes={Property("sizes", IntegerType, multiplicity=Multiplicity(0, "*"))})
+    output = _render_models(DomainModel("Shop", types={item}, constraints={
+        Constraint("rule", item, "context Item inv rule: self.sizes > 0", "OCL")}))
+    assert "# Reason: 'sizes' holds several values, and the rule treats it as one" in output
+    assert "def clean(" not in output

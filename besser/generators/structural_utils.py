@@ -88,10 +88,27 @@ def is_secret_attribute(attribute: Property) -> bool:
     return words[-1] in _SECRET_WORDS
 
 
+def is_server_stamped(attribute: Property) -> bool:
+    """Whether ``attribute`` is a creation or update time the server can write: named ``createdAt`` or
+    ``updatedAt`` (any case, with or without ``_``) and a ``date`` or ``datetime``. The ORM writes its clock
+    into such a column; a number or a text of that name is a value like any other."""
+    return (attribute.name.lower().replace("_", "") in {"createdat", "updatedat"}
+            and attribute.type.name in ("date", "datetime"))
+
+
+def _is_surrogate_id(attribute: Property) -> bool:
+    """Whether an attribute named ``id`` is the key the server numbers: not beside a declared key."""
+    owner = attribute.owner
+    return attribute.name == "id" and not (
+        isinstance(owner, Class) and any(other.is_id for other in owner.all_attributes()))
+
+
 def is_server_owned_attribute(attribute: Property) -> bool:
     """Whether backend create/update payloads omit this generated attribute.
 
-    Covers the surrogate `id`, audit timestamps (createdAt/updatedAt), any
+    Covers what the server fills: the surrogate `id` (an `id` beside a declared
+    key is a plain attribute), audit timestamps (createdAt/updatedAt of type
+    date or datetime, see ``is_server_stamped``), any
     attribute the model marks `is_derived=True` -- a value the server computes,
     which the client must never be asked to supply on create/update -- and any
     attribute marked `is_read_only=True`: a value only the server sets (a
@@ -101,11 +118,16 @@ def is_server_owned_attribute(attribute: Property) -> bool:
     of these checks.
     """
     return not attribute.is_id and (
-        attribute.name == "id"
-        or attribute.name.lower().replace("_", "") in {"createdat", "updatedat"}
+        _is_surrogate_id(attribute)
+        or is_server_stamped(attribute)
         or attribute.is_derived
         or attribute.is_read_only
     )
+
+
+def is_many_valued(attribute: Property) -> bool:
+    """Whether ``attribute`` holds a list of values (``tags: str [0..*]``). An identifier is one value."""
+    return attribute.multiplicity.max > 1 and not attribute.is_id
 
 
 def external_id_key(cls: Class, foreign_key_ends: Collection[str] = ()) -> List[Property]:

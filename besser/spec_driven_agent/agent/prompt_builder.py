@@ -5,10 +5,13 @@ Builds the system prompt that guides the LLM's behavior during Phase 2,
 including domain model context, file inventory, and scoped task lists.
 """
 
+import ast
 import json
 import logging
 import os
 import re
+import tempfile
+from collections import Counter
 from typing import Any
 
 from besser.spec_driven_agent.validation.contract_checks import build_data_contract
@@ -28,11 +31,13 @@ from besser.spec_driven_agent.model_serializer import (
 from besser.spec_driven_agent.agent.model_inspection import model_recap
 from besser.spec_driven_agent.agent.runbook import find_backend, runbook_section
 from besser.spec_driven_agent.agent.tools import DESIGNED_PAGE_EXCEPTION, EDIT_RECOVERY_LADDER
-from besser.spec_driven_agent.planning.model_rules import converted_rule_fingerprints, is_dropped_by_model_change
+from besser.spec_driven_agent.planning.model_rules import (
+    VALIDATED_WHERE, converted_rule_fingerprints, is_dropped_by_model_change,
+)
 from besser.spec_driven_agent.planning.stack_metadata import idiom_guidance_section, routed_frontend_framework
 from besser.spec_driven_agent.providers.llm_client import SYSTEM_CACHE_SPLIT
 from besser.spec_driven_agent.repair.scaffold_repair import writes_run_instructions
-from besser.utilities.workspace_fs import walk_plain
+from besser.utilities.workspace_fs import read_plain_text, walk_plain
 from besser.spec_driven_agent.planning.target import BACKEND, OTHER, Target, gains_first_ui
 from besser.spec_driven_agent.state.project_files import walk_project
 
@@ -583,7 +588,9 @@ def build_system_prompt(
         )
         stylesheet_bullet = (
             "    - One shared stylesheet applied across the whole app (cards or clean tables,\n"
-            "      the look Rule 13 aims for), not unstyled browser-default HTML."
+            "      the look Rule 13 aims for), not unstyled browser-default HTML. It fits a\n"
+            "      phone too: rows of links, buttons and fields wrap, a wide table scrolls\n"
+            "      in a box of its own."
         )
     if not has_screens:
         styling_rule = ""
@@ -1199,7 +1206,7 @@ _INCLUDE_ROUTER_PREFIX_RE = re.compile(
 )
 _UVICORN_PORT_RE = re.compile(r"uvicorn\.run\([^)]*\bport\s*=\s*(\d+)", re.DOTALL)
 _IMPORT_ALIAS_RE = re.compile(
-    r"^\s*(?:from\s+[\w.]*\brouters\s+import\s+(?P<mod1>\w+)(?:\s+as\s+(?P<alias1>\w+))?"
+    r"^[^\S\n]*(?:from\s+[\w.]*\brouters\s+import\s+(?P<mod1>\w+)(?:\s+as\s+(?P<alias1>\w+))?"
     r"|import\s+[\w.]*routers\.(?P<mod2>\w+)(?:\s+as\s+(?P<alias2>\w+))?)",
     re.MULTILINE,
 )
@@ -1756,6 +1763,46 @@ def recap_inventory(inventory: str, named: str) -> str:
 _CRUD_GENERATORS = ("generate_fastapi_backend", "generate_web_app", "generate_rest_api", "generate_django")
 
 
+# Where the generated backend runs a rule for every route (docs/source/generators/backend.rst, "Rules on a
+# record"). Near the top of the inventory, which the planner reads cut to its first characters.
+RULES_PLACE = (
+    "Rules on records belong in extensions.py beside main_api.py (loaded at start, never regenerated), not in "
+    "routers: before_insert and before_update listeners on the class (propagate=True for its subclasses) that raise "
+    "HTTPException. Every route that writes the record or its link, from either side, runs them. A many-to-many "
+    "link is no record: check it in a before_commit listener on database.SessionLocal."
+)
+_LOADS_EXTENSIONS = 'import_module("extensions")'
+
+
+def links_skip_listeners(output_dir: str, backend: str) -> bool:
+    """Whether a router of ``backend`` (a folder of ``output_dir``) writes the key of linked records with a
+    bulk statement and does not also set it on each record: a bulk statement runs no listener, so a rule in
+    ``extensions.py`` can be got round from the other side of the link. So are the apps made with BESSER
+    up to 9.0.3; a later router sets both (``router.py.j2``)."""
+    folder = os.path.join(output_dir, backend, "routers")
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else ():
+        text = read_plain_text(os.path.join(folder, name)) if name.endswith(".py") else None
+        try:
+            tree = ast.parse(text or "")
+        except (SyntaxError, ValueError):
+            continue
+        for function in ast.walk(tree):
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            nodes = list(ast.walk(function))
+            in_bulk = Counter(
+                key.attr for node in nodes
+                if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "update"
+                and any(keyword.arg == "synchronize_session" for keyword in node.keywords)
+                and node.args and isinstance(node.args[0], ast.Dict)
+                for key in node.args[0].keys if isinstance(key, ast.Attribute))
+            on_records = Counter(target.attr for node in nodes if isinstance(node, ast.Assign)
+                                 for target in node.targets if isinstance(target, ast.Attribute))
+            if in_bulk - on_records:
+                return True
+    return False
+
+
 def build_inventory(output_dir: str, domain_model, generator_name: str | None) -> str:
     """
     Describe what the generator produced -- for the LLM's context.
@@ -1779,6 +1826,7 @@ def build_inventory(output_dir: str, domain_model, generator_name: str | None) -
     # top-level names: a few hundred tokens). Code files first, so a cap
     # can only ever drop assets and notes.
     files: list[tuple[int, str, str]] = []
+    loads_extensions = False
     for root, _dirs, filenames in walk_project(output_dir, _SNAPSHOT_SKIP_DIRS, written_only=True):
         for f in filenames:
             ext = os.path.splitext(f)[1].lower()
@@ -1789,6 +1837,10 @@ def build_inventory(output_dir: str, domain_model, generator_name: str | None) -
             full = os.path.join(root, f)
             rel = os.path.relpath(full, output_dir).replace(chr(92), '/')
             size = os.path.getsize(full)
+            if f == "main_api.py":
+                with open(full, encoding="utf-8", errors="ignore") as source:
+                    loads_extensions |= (_LOADS_EXTENSIONS in source.read()
+                                         and not links_skip_listeners(output_dir, os.path.dirname(rel)))
             symbols = _symbol_map(full)
             files.append((
                 0 if ext in _SYMBOL_PATTERNS else 1,
@@ -1797,8 +1849,13 @@ def build_inventory(output_dir: str, domain_model, generator_name: str | None) -
             ))
     files.sort()
 
-    lines = [f"Generator `{generator_name}` produced {len(files)} files:" if generator_name
-             else f"The existing project has {len(files)} files:"]
+    # First, where the planner and the agent read it before a file list that may be cut: what is
+    # there already, then where the rules still to write belong.
+    lines = _provided_by_generated_code([rel for _, rel, _ in files], output_dir, domain_model)
+    if loads_extensions:
+        lines.append(RULES_PLACE)
+    lines.append(f"Generator `{generator_name}` produced {len(files)} files:" if generator_name
+                 else f"The existing project has {len(files)} files:")
     for _, _, entry in files[:_INVENTORY_MAX_FILES]:
         lines.append(f"  - {entry}")
     if len(files) > _INVENTORY_MAX_FILES:
@@ -1845,3 +1902,76 @@ def build_inventory(output_dir: str, domain_model, generator_name: str | None) -
         )
 
     return "\n".join(lines)
+
+
+# The start of the docstring the schema template gives a validator it wrote; an invariant it could
+# not enforce is a comment there.
+_OCL_VALIDATOR_DOC = "OCL Constraint: "
+
+
+def _ocl_validators(source: str) -> dict[str, set[tuple[str, str]]]:
+    """{invariant: {(class, code of its validator)}} of a generated ``pydantic_classes.py``; the
+    validator's own name, which counts the rules of a field, is left out."""
+    found: dict[str, set[tuple[str, str]]] = {}
+    for cls in ast.parse(source).body:
+        for item in cls.body if isinstance(cls, ast.ClassDef) else ():
+            doc = ast.get_docstring(item) if isinstance(item, ast.FunctionDef) else None
+            if doc and doc.startswith(_OCL_VALIDATOR_DOC):
+                item.name = ""
+                found.setdefault(doc.removeprefix(_OCL_VALIDATOR_DOC), set()).add((cls.name, ast.dump(item)))
+    return found
+
+
+def _validators_of_model(domain_model) -> list[dict[str, set[tuple[str, str]]]]:
+    """The validators the schema generator writes for ``domain_model`` now, in the backend whose
+    ``database.py`` checks rules before a commit and in the one without it."""
+    from besser.generators.pydantic_classes import PydanticGenerator
+
+    written = []
+    for at_commit in (True, False):
+        with tempfile.TemporaryDirectory() as folder:
+            PydanticGenerator(domain_model, backend=True, output_dir=folder, rules_checked_at_commit=at_commit).generate()
+            with open(os.path.join(folder, "pydantic_classes.py"), encoding="utf-8") as handle:
+                written.append(_ocl_validators(handle.read()))
+    return written
+
+
+def enforced_invariants(output_dir: str, paths, domain_model) -> dict[str, list[str]]:
+    """{schema file: names} of the invariants of ``domain_model`` that a generated request schema validates.
+
+    A name counts only when its validators in the ``pydantic_classes.py`` are the ones the generator
+    writes for the model as it is now: a rule changed in the diagram since the file was generated, or a
+    validator someone edited, is not enforced as the model says. Without a model nothing counts."""
+    found: dict[str, list[str]] = {}
+    expected = None
+    for rel in paths:
+        if rel.rsplit("/", 1)[-1] != "pydantic_classes.py" or not getattr(domain_model, "constraints", None):
+            continue
+        try:
+            with open(os.path.join(output_dir, rel), encoding="utf-8") as handle:
+                in_file = _ocl_validators(handle.read())
+            if in_file and expected is None:
+                expected = _validators_of_model(domain_model)
+        except Exception as exc:  # an unreadable file, or a model the generator refuses
+            logger.warning("Which invariants %s enforces is not known: %s: %s", rel, type(exc).__name__, exc)
+            continue
+        names = sorted(name for name, code in in_file.items() if any(code == wanted.get(name) for wanted in expected))
+        if names:
+            found[rel] = names
+    return found
+
+
+def _provided_by_generated_code(paths: list[str], output_dir: str, domain_model) -> list[str]:
+    """What the generated code already does that a planner or an agent otherwise sets out to add
+    or to check, read from the generated files themselves. Empty when none of it is there."""
+    provided = [f"  - These invariants of the model are enforced by the generated request schemas ({rel}): "
+                f"{', '.join(names)} ({VALIDATED_WHERE})."
+                for rel, names in enforced_invariants(output_dir, paths, domain_model).items()]
+    provided += ["  - A request the backend refuses (a 4xx answer with a `detail`) is shown to the user "
+                 f"as that message by the generated forms, tables and method buttons ({rel}): the `detail` "
+                 "is all the user reads, so it names what was refused and why (which record, which values)."
+                 for rel in paths if rel.endswith("src/components/runtime/errorText.ts")]
+    if not provided:
+        return []
+    return ["Already provided by the generated code (a task that adds, shows or re-checks one of these "
+            "adds nothing):", *provided, ""]

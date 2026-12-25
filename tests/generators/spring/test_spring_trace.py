@@ -76,7 +76,7 @@ def test_entities_have_regions_for_attributes_methods_and_relationships(traced):
     assert method.owner.element_name == "Book"
 
     relationship = _named(generator, path, "relationship")["holds"]
-    assert lines[relationship.start_line - 1].strip() == "@ManyToOne"
+    assert lines[relationship.start_line - 1].strip() == "@ManyToOne(optional = false)"
     assert "library;" in lines[relationship.end_line - 1] or "Library" in lines[relationship.end_line - 1]
 
     accessors = _named(generator, path, "accessors")

@@ -1,0 +1,19 @@
+class ArchiveOrder
+  payload: str
+  archived_at: datetime
+class Customer
+  customer_no: int is_id
+  name: str max_length=80
+class Note
+  text: str?
+class Order
+  class: str? max_length=10
+  Ship_To: str?
+  warehouse_id: int?
+link Note_order: ArchiveOrder.order 1..1 -- Note.notes 0..*
+link Order_customer: Customer.customer 1..1 -- Order.orders 0..*
+link Order_replaces: Order.replaces 0..1 -- Order.replaces_orders 0..*
+left out Links to tables that are not in the script stay plain attributes: Order.warehouse_id to warehouse
+left out Types the model does not have became text: Order.id (UUID), Order.payload (JSONB)
+left out Keys the database numbers are not attributes, the generated app has its own id: Order.id
+left out Names were changed, a model has letters, digits and _ only: Order.Ship To (Ship_To)

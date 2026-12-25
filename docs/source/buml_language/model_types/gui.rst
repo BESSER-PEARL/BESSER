@@ -1,24 +1,56 @@
 GUI model
 =========
 
-This section presents the **GUI Metamodel**, which provides a framework for specifying,
-structuring, and organizing graphical user interface (GUI) components within the BESSER platform.
-The metamodel builds upon concepts inspired by the *Interaction Flow Modeling Language (IFML)*,
-ensuring interoperability with standard UI modeling tools and supporting integration with B-UML
-structural models. This new metamodel introduces a modular structure, new UI element types,
-layout and style definitions, and finer control of positioning and hierarchy.
+A GUI model describes the screens of an application and what each one shows: tables, forms, charts, texts and buttons. A
+component is bound to a class of the :doc:`structural model <structural>`, so that it shows real records.
 
-.. image:: ../../img/gui_mm.png
-  :width: 800
-  :alt: GUI metamodel
-  :align: center
+**In the web editor you do not have to start from nothing.** When a project has a class diagram and no screens, **Generate >
+Web > Web Application** offers **Create screens and generate**: a screen for each class, which you can then change.
 
-.. note::
+Smallest example
+----------------
 
-  The classes highlighted in green originate from the :doc:`structural metamodel <structural>`.
+One screen with a table of books, in Python:
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.gui import DataBinding, FieldColumn, GUIModel, Module, Screen, Table
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
+
+    title = Property(name="title", type=StringType)
+    pages = Property(name="pages", type=IntegerType)
+    book = Class(name="Book", attributes={title, pages})
+    library_model = DomainModel(name="Library", types={book})
+
+    # One screen with a table of the books: their two attributes, and buttons to add, change and delete
+    table = Table(name="book_table", title="Books", action_buttons=True,
+                  columns=[FieldColumn(label="Title", field=title), FieldColumn(label="Pages", field=pages)],
+                  data_binding=DataBinding(domain_concept=book))
+    screen = Screen(name="Books", description="Books", is_main_page=True, view_elements={table})
+    library_gui = GUIModel(name="LibraryApp", package="org.example.app", versionCode="1", versionName="1.0",
+                           description="Books", modules={Module(name="main", screens={screen})})
+
+:doc:`../../generators/full_web_app` turns the two models into a running application. ``besser init --kind gui`` writes a larger
+example, with two screens and a button between them (see :doc:`../../cli`).
+
+Supported Notations
+-------------------
+
+You can create and manipulate GUI models using:
+
+* :doc:`Coding in Python Using the B-UML python library <../model_building/buml_core>`
+* :doc:`Web Modeling Editor <../../web_editor>`
 
 Overview
 --------
+
+.. image:: ../../img/gui_mm.png
+  :width: 800
+  :alt: The classes of the GUI metamodel and how they are linked
+  :align: center
+
+The classes in green come from the :doc:`structural metamodel <structural>`. The concepts follow the *Interaction Flow Modeling
+Language (IFML)*.
 
 A **GUIModel** represents the complete user interface specification of an application.
 It is organized into **modules** and **screens**, each describing specific application areas and their visual composition.
@@ -26,6 +58,7 @@ Screens contain one or more **view containers**, which define the layout and str
 
 **1. Structural organization**
 The upper level of the metamodel defines the organization of the interface:
+
 - ``GUIModel`` contains multiple ``Modules``
 - Each ``Module`` defines several ``Screens``
 - Each ``Screen`` hosts one or more ``ViewContainers`` arranged with specific ``Layouts``
@@ -41,14 +74,6 @@ Enumerations such as ``Alignment``, ``UnitSize``, and ``PositionType`` offer sta
 **4. Interaction and behavior**
 Interactive elements—such as ``Button``, ``Form``, and ``Menu``, can be linked to application logic or data bindings.
 Attributes like ``ButtonType`` and ``ButtonActionType`` define common actions (e.g., *Submit*, *Cancel*, *Navigate*, *Edit*) in a platform-independent way.
-
-Supported Notations
--------------------
-
-You can create and manipulate GUI models using:
-
-* :doc:`Coding in Python Using the B-UML python library <../model_building/buml_core>`
-* :doc:`Web Modeling Editor <../../web_editor>`
 
 Component Types
 ---------------
@@ -159,6 +184,9 @@ A ``Screen`` with a ``record_class`` shows **one** record of that class. Its add
 to show, it is not a start page: when the editor's project marks a record page as the start
 page, the first other page is used.
 
+In this sample ``author`` and ``book`` are classes of the structural model, ``name``, ``title``, ``price`` and ``cover`` their
+attributes, and ``books`` an association end:
+
 .. code-block:: python
 
     from besser.BUML.metamodel.gui import DataBinding, DataList, RecordDetails, Screen
@@ -184,12 +212,18 @@ page, the first other page is used.
 - ``DataBinding.context_end`` is the association end that leads from the ``record_class`` of
   the page to the class of the binding: only the records related to the open record are shown.
   When the binding shows an association class (``Enrollment``), it is the end that leads to the
-  other record of its links (``courses``, on the page of a student).
+  other record of its links (``courses``, on the page of a student). The binding of a
+  ``MetricCard`` and of a chart ``Series`` takes it too: the number of books of the open author,
+  or his books per genre. In the editor JSON it is the ``context-end`` attribute of the table,
+  card list, metric card or chart (a chart's applies to each of its series); without it, all
+  records are shown, as before.
 - ``RecordDetails.fields`` lists attributes and association ends in the order they are shown;
   an empty list means every attribute of the class but passwords, and each single related record.
 - ``DataList`` with a ``data_binding`` shows records: ``layout`` is ``"cards"`` (default) or
   ``"list"``, and ``title_field``, ``subtitle_field``, ``badge_field`` and ``image_field`` name
   the attributes shown.
+- ``DataList.searchable`` (default ``False``) gives the records a search box, which looks in the
+  title, the text below it and the badge (``searchable`` in the editor JSON).
 - ``row_screen`` (``Table`` and ``DataList``) is the record page a click on a record opens.
   ``sort_field`` and ``sort_direction`` (``"asc"``, the default, or ``"desc"``) are the first sort.
 - ``Table.searchable`` (default ``True``) says whether the table has a search box.
@@ -199,8 +233,7 @@ All of it is kept by an export to Python and an import into the editor.
 Alert
 -----
 
-``Alert`` is a new ``ViewComponent`` for inline status messages — useful when agents
-generate GUIs and need to surface feedback alongside a form. It carries ``content: str``,
+``Alert`` is a ``ViewComponent`` for a status message inside a page, for example beside a form. It carries ``content: str``,
 ``severity: AlertSeverity`` (``Info`` | ``Success`` | ``Warning`` | ``Error``),
 an optional ``title``, and a ``dismissible`` flag.
 
@@ -240,6 +273,12 @@ records by its ``label_field`` and aggregates each group. In the editor JSON it
 is the ``aggregation`` attribute of the metric card, of a chart series, or of
 the chart (for all its series).
 
+``DataBinding.filter_expression`` keeps only the records that meet its conditions, joined with
+``and``: ``status = 'open' and total > 100``. The value of a condition on a date or date-time
+attribute may be ``today``, ``today-7`` or ``today+30`` instead of a fixed date: the day so many
+days from the day the app is used (``due_on < 'today'``). It holds for every component that has
+a filter: tables, card lists, metric cards and chart series.
+
 A series whose ``label_field`` is a date may set ``group_by`` on its binding to
 ``"day"``, ``"week"``, ``"month"`` or ``"year"`` (``group-by`` in the editor JSON).
 The colours of the labels of a pie or radial bar chart are the comma-separated
@@ -253,7 +292,7 @@ By default a chart or metric card reads the CRUD list of its class
 (``GET /<class>/``), so it downloads every record and aggregates in the browser.
 A ``DataBinding`` may instead name an ``endpoint`` to read from, for example an
 analytics route of the generated backend that returns the figures already
-aggregated:
+aggregated. Here ``sale`` is a class, ``region`` and ``amount`` two of its attributes:
 
 .. code-block:: python
 
@@ -431,6 +470,35 @@ The metamodel provides fine-grained control over how components are arranged and
                      ".app-btn{background:var(--ds-primary)}\n"
                      "@media (max-width:850px){.app-btn{width:100%}}\n",
       )
+
+Order of the elements on a page
+-------------------------------
+
+The elements of a screen, a container or a form are shown in the order of their ``display_order``. Those
+without one come after, in the order they were created, so a screen written in Python reads top to bottom
+as its code does. Give ``display_order`` to place an element elsewhere than where it was created.
+
+Checking the screens against the domain model
+---------------------------------------------
+
+A screen keeps the classes, attributes, association ends and methods it shows as objects, so a rename in
+the domain model needs nothing on the screens. An element that is removed from the domain model stays on
+the screen that shows it, and so does every element when the screens are used with another copy of the
+model. ``GUIModel.validate(domain_model)`` reports each such reference as a warning that names the screen,
+the component and the element:
+
+.. code-block:: python
+
+    book.attributes = book.attributes - {title}
+    gui_model.validate(domain_model)["warnings"]
+    # ["Element outside the domain model: Screen 'Books', Table 'book_list' refers to attribute 'title',
+    #   which is not in the domain model 'Library'. The generated screen shows nothing for it or asks the
+    #   API for something it does not have. Remove it from the screen, or add the element back to the
+    #   domain model."]
+
+The result has the shape of ``DomainModel.validate()`` (``success``, ``errors``, ``warnings``). Generation
+still succeeds with such a reference, so it is a warning and ``errors`` is empty. Called without a domain
+model, as ``besser validate`` calls every model, it compares nothing and returns no finding.
 
 Python Code Example
 -------------------

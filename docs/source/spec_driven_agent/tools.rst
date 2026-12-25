@@ -58,21 +58,25 @@ insertions. ``already_applied`` requires a receipt for that exact successful edi
 and an unchanged post-edit file hash. After restart, matching replacement-shaped
 content may instead produce ``possible_replay``: no write is made, but no success
 is claimed. Missing-file responses suggest existing paths without substituting
-them for the requested path.
+them for the requested path. An edit that only moves lines to another indentation
+inserts nothing, so it is applied where its old text stands exactly once.
 
-``write_file`` over an existing file requires the whole file to have been read
-(or written) this run; a rewrite from memory would drop scaffold code, and a
-landed ``modify_file`` does not count as a read. Once history eviction has
-stubbed the last whole copy of a file in the conversation, it must be read
-again before a ``write_file``. Like the other
+``write_file`` over an existing file requires the conversation to show the whole
+file (read or written) as it is on disk; a rewrite from memory would drop scaffold code, and a
+landed ``modify_file`` does not count as a read. Once history eviction or a
+compaction has removed the last whole copy of a file from the conversation, in
+the new conversation of each repair attempt, and after a command or a generator
+changed the file, it must be read again before a ``write_file``. Like the other
 editors, it refuses an edit that would make the ORM or Pydantic module
 (``sql_alchemy.py``, ``pydantic_classes.py``) fail to import; that check imports
 a scratch copy of the module's folder, so a refused edit never reaches the
 workspace, even for the length of the check. ``write_file``, ``modify_file``
 and ``replace_file_lines`` write a temp file and rename it over the target,
 with ``\n`` line endings on every host: a failure part-way leaves the old file
-whole, an existing file keeps its permissions, and nothing reading the
-workspace sees a half-written file. Only the
+whole, an existing file keeps its permissions and its line endings, and nothing reading the
+workspace sees a half-written file. A push to GitHub stores a text file with ``\n`` where the
+repository holds it so and the run received it with ``\r\n`` (``eol=crlf`` in ``.gitattributes``);
+a file that the run itself converted to ``\r\n`` is pushed with ``\r\n``. Only the
 ``N| `` line numbering that ``read_file`` displays (``7| code``, or the padded
 ``   7| code`` of the post-edit echo) is stripped from edit text, and only
 when it is uniform; a single copied numbered line is refused

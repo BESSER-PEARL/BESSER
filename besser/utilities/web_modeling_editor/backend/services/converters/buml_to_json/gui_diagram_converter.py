@@ -36,7 +36,7 @@ from besser.BUML.metamodel.gui import binding as _binding_module
 from besser.BUML.metamodel.gui import dashboard as _dashboard_module
 from besser.BUML.metamodel.gui import events_actions as _events_module
 from besser.BUML.metamodel import structural as _structural_module
-from besser.utilities.utils import sort_by_timestamp, sort_screens
+from besser.utilities.utils import display_order_key, sort_by_timestamp, sort_screens
 from besser.utilities.buml_code_builder.common import (
     bind_association_end,
     bind_class_members,
@@ -606,9 +606,8 @@ def _set_text(attrs: Dict[str, Any], key: str, value: Optional[str]) -> None:
     if value or attrs.get(key):
         _set_attribute(attrs, key, value or None)
 def _set_title(attrs: Dict[str, Any], key: str, component: Any) -> None:
-    """Write the title of a chart, table or map: its name where the model gives none. An empty title stays when
-    the model has the "Barchart" the reader gives such a chart."""
-    if component.title is None or attrs.get(key) == "" and component.title == type(component).__name__.title():
+    """Write the title of a chart, table or map: its name where the model gives none."""
+    if component.title is None:
         attrs.setdefault(key, component.name)
     else:
         attrs[key] = component.title
@@ -639,6 +638,7 @@ def _apply_card_list_attributes(card_list: DataList, attrs: Dict[str, Any]) -> N
     _apply_chart_data_binding_attributes(card_list, attrs)
     _apply_record_collection_attributes(card_list, attrs)
     attrs["layout"] = card_list.layout
+    _set_attribute(attrs, "searchable", True if card_list.searchable else None)
     if card_list.data_binding is not None:
         _set_attribute(attrs, "title-field", _element_ref(card_list.title_field))
         _set_attribute(attrs, "subtitle-field", _element_ref(card_list.subtitle_field))
@@ -708,6 +708,8 @@ def _series_entry(series: Any) -> Dict[str, Any]:
     if palette and palette != "default":
         entry["palette"] = palette.split(",")
     _apply_chart_data_binding_attributes(series, entry)
+    # "Which records" is a setting of the chart (_apply_chart_series_attributes)
+    entry.pop("context-end", None)
     return _clean_dict(entry)
 
 
@@ -767,6 +769,16 @@ def _apply_chart_series_attributes(chart: Any, attrs: Dict[str, Any]) -> None:
     entries = [_merge_series_entry(series, _series_entry(series), match)
                for series, match in zip(series_list, matches)]
     attrs["series"] = entries if isinstance(raw, list) else json.dumps(entries)
+    bound = [series.data_binding for series in series_list if series.data_binding is not None]
+    # No series is bound: the relation the chart names is gone, and the stored choice says which one it was.
+    # Without it the chart would show all records after the next import.
+    if getattr(chart, "data_binding", None) is None and bound:
+        ends = sorted({binding.context_end.name for binding in bound if binding.context_end is not None})
+        if len(ends) > 1 or (ends and any(binding.context_end is None for binding in bound)):
+            logger.warning("The series of the chart %r are kept to different records (%s, or all); the editor has "
+                           "one choice for a chart and keeps %r for all of them.",
+                           getattr(chart, "name", None), ", ".join(ends), ends[0])
+        _set_attribute(attrs, "context-end", ends[0] if ends else None)
 
 
 # Older or default-screen spellings of what _apply_button_attributes writes: the reader takes the first it finds.
@@ -932,6 +944,8 @@ def _apply_metric_card_attributes(card: MetricCard, attrs: Dict[str, Any]) -> No
     metric_title = card.metric_title if card.metric_title != "Metric Title" else None
     if metric_title or card.title:
         attrs["metric-title"] = metric_title or card.title
+    elif metric_title is not None:
+        attrs["metric-title"] = ""  # emptied: a card without a title
     attrs.setdefault("metric-title", card.metric_title or card.name)
     attrs.setdefault("format", getattr(card, "format", None) or "number")
     attrs.setdefault("value-color", getattr(card, "value_color", "#2c3e50"))
@@ -1252,13 +1266,8 @@ def _stylesheet_to_styles(
 
 
 def _sorted_elements(elements: Iterable[ViewComponent]) -> List[ViewComponent]:
-    # An element built without a display_order (None) sorts after the ordered
-    # ones; comparing None with a number raised and emptied the whole import.
-    def _key(elem):
-        order = getattr(elem, "display_order", None)
-        return (order is None, order if order is not None else 0, getattr(elem, "name", "") or "")
-
-    return sorted(elements or [], key=_key)
+    return sorted(elements or [],
+                  key=lambda element: (*display_order_key(element), getattr(element, "name", "") or ""))
 def _serialize_classes(classes: Optional[Iterable[str]]) -> Optional[List[Dict[str, Any]]]:
     if not classes:
         return None

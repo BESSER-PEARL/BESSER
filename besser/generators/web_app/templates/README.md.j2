@@ -102,6 +102,42 @@ npm install
 npm run dev
 ```
 
+{% if accounts %}
+## Accounts
+
+People sign in before they see the app. The first time you open it, it asks for a user name and a password: that
+first account is the administrator. Make it before anyone else can reach the address. Sign-up then closes: the
+administrator adds the other accounts under the name at the top right, **Manage accounts**, each with a first
+password that its owner changes under **Change password**. A member sees and changes the same data as the
+administrator; only the administrator manages accounts. A sign-in lasts 12 hours.
+
+The administrator gives a member who forgot the password a new one under **Manage accounts**. If the only administrator
+forgot it, run this in the folder `backend`, on the computer the app runs on, with the same `DATABASE_URL` if you set one.
+On Windows, write `.venv\Scripts\python` for `.venv/bin/python`; with Docker Compose, `docker compose exec backend python`.
+It asks for the user name and a new password (8 to 128 characters). The app may keep running; if it answers "Too many
+attempts", wait 15 minutes or start it again.
+
+```bash
+.venv/bin/python -c "import accounts, getpass; db = accounts._Sessions(); row = db.query(accounts._AccountRow).filter_by(username=accounts._normal_username(input('User name: '))).one(); row.password_hash = accounts._hash(getpass.getpass('New password: ')); db.commit()"
+```
+
+Before you put the app online:
+
+- Make the first account first. Until it exists, whoever opens the app can make it.
+- Serve the app and the API over HTTPS only: passwords and sessions travel in the requests.
+- Sign-in attempts are limited: 5 per user name and 60 per address in 15 minutes. Behind a reverse proxy, set the
+  backend's environment variable `FORWARDED_ALLOW_IPS` to the proxy's address, or every visitor counts as the proxy
+  and 60 attempts lock everybody out.
+- Keep the database private: it holds the password hashes (argon2), in the table `besser_account`. `besser migrate`
+  names that table and `besser_session` as not of the model and leaves them: never give it `--drop` for them.
+{% if agent_models %}
+- An agent of this app answers anyone who reaches its port, signed in or not, and can read the backend's database
+  file. Keep the agent ports closed to the outside, or run the app without an agent.
+{% endif %}
+- The API's docs stay open at `/docs`. `backend/accounts.py` is the whole mechanism: what is open
+  (`PUBLIC_ROUTES`), how long a sign-in lasts and the limits are at its top.
+
+{% endif %}
 ## Data
 
 The backend stores its data in a SQLite file under `backend/data/` (the

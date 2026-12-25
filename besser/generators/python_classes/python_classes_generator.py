@@ -9,11 +9,12 @@ from besser.BUML.metamodel.structural import Class, DomainModel, Property
 from besser.generators.association_classes import (
     LinkAssociation, class_links, link_owners, linked_rows, method_name, unused_name, with_association_class_links,
 )
+from besser.generators.attribute_defaults import default_source
 from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.python_names import _rename_in_code, annotated_type_names, free_name, is_reserved_word
-from besser.generators.structural_utils import normalize_method_code
+from besser.generators.structural_utils import is_many_valued, normalize_method_code
 from besser.utilities import sort_by_timestamp
 from besser.utilities.generation_trace import traced_environment
 
@@ -56,6 +57,16 @@ def _navigable_ends(cls: Class, inherited: bool = False) -> set[Property]:
     return {end for end in ends if end.is_navigable and not isinstance(end.owner, LinkAssociation)}
 
 
+def _may_be_left_out(attribute: Property) -> bool:
+    """Whether an object can be made without a value for ``attribute``."""
+    return attribute.is_optional or attribute.is_derived or default_source(attribute) is not None
+
+
+def _can_be_none(attribute: Property) -> bool:
+    """Whether ``attribute`` may have no value. One that holds several is an empty list then."""
+    return (attribute.is_optional or attribute.is_derived) and not is_many_valued(attribute)
+
+
 def _constructor_names(cls: Class) -> list[str]:
     """The names of the parameters of the constructor of ``cls``, passed to it by keyword."""
     linked = {link.role for link in class_links(cls, inherited=True)}
@@ -70,8 +81,10 @@ def _template_environment() -> Environment:
         os.path.abspath(__file__)), "templates")
     env = traced_environment(templates_path)
     env.globals.update(normalize_code=normalize_method_code, navigable_ends=_navigable_ends,
+                       may_be_left_out=_may_be_left_out, can_be_none=_can_be_none,
                        constructor_names=_constructor_names, class_links=class_links, linked_rows=linked_rows,
                        link_owners=link_owners, method_name=method_name, unused_name=unused_name)
+    env.tests["many_valued"] = is_many_valued
     register_default_literals(env)
     return env
 

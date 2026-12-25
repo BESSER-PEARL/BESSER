@@ -1,22 +1,27 @@
 Time-Series Forecaster Generator
 ================================
 
-The ``TimeSeriesForecasterGenerator`` turns a
-:doc:`B-UML Neural Network model <../buml_language/model_types/nn>` into a runnable **time-series
-forecaster**: one Python module that trains the network on a series, forecasts its next values,
-saves and reloads the trained weights, and scores itself against the seasonal naive forecast.
+One Python file that trains a :doc:`neural network model <../buml_language/model_types/nn>` on a series of numbers, forecasts
+its next values and says how good the forecast is.
 
-The :doc:`PyTorch generator <pytorch>` writes a network and, when the model has a ``Dataset``, a
-training script for images or a CSV with one target column. A forecaster needs more: windows over
-a series, transforms and their inverse, seeded training, a prediction function and a backtest. This
-generator adds them around the same network code: it subclasses ``PytorchGenerator`` and reuses
-its templates, so the network is written exactly as the PyTorch generator writes it.
+What you get
+------------
 
-Nothing in it is about a particular dataset: the series is given at run time, and the pipeline is
-a ``ForecastConfig``.
+``forecaster_<model name>.py``: the network, written as the :doc:`pytorch` generator writes it, with the steps around it that a
+forecast needs. `The Generated Module`_ lists them.
 
-Usage
------
+.. code-block:: python
+    :caption: output/forecaster_mlp.py
+
+    class NeuralNetwork(nn.Module):
+    ...
+    def fit(series, starts=None, log=None, seeds=None, epochs: int = EPOCHS, batch_size: int = BATCH_SIZE) -> Forecaster:
+    def backtest(values, origins, start: int = 0, log=None, seeds=None) -> dict:
+
+The series is given when you run the file, so nothing in it is about one data set.
+
+Smallest example
+----------------
 
 .. code-block:: python
 
@@ -34,35 +39,14 @@ Usage
 
     config = ForecastConfig(window=24, horizon=12, season=12, seeds=(0, 1, 2))
     TimeSeriesForecasterGenerator(model, config, output_dir="output").generate()
-    # -> output/forecaster_mlp.py
 
-Then, with ``torch`` and ``numpy`` installed:
+Then see `Use the Module`_.
 
-.. code-block:: python
+In the editor: open a neural network diagram and choose **Generate > PyTorch > Time-Series Forecaster**. In a terminal:
+``besser generate forecaster model.py -o out``.
 
-    import forecaster_mlp as fc
-
-    forecaster = fc.fit(values)                    # one series (a list of numbers) ...
-    forecaster = fc.fit([series_a, series_b])      # ... or several: one "global" model
-    fc.save(forecaster, "mlp.pt")
-    next_year = fc.load("mlp.pt").predict(values, steps=12)
-
-    forecasts = fc.backtest(values, origins=range(len(values) - 36, len(values) - 12))
-    fc.mase(values, forecasts)                     # {horizon: MASE}, 1.0 = the seasonal naive
-
-or from the command line, on a CSV with a column of values and optionally a period column:
-``YYYY-MM`` gives the position in the season of a monthly series (``season=12``), ``YYYY-Qn`` that
-of a quarterly one (``season=4``); otherwise the series is taken to start at position 0, and the
-command says so.
-
-.. code-block:: console
-
-    python forecaster_mlp.py series.csv --steps 12 --backtest 20 --save mlp.pt
-
-Parameters
-----------
-
-``TimeSeriesForecasterGenerator(model, config=None, output_dir=None, regenerate="", channel_last=False)``
+Options
+-------
 
 - **model**: the B-UML ``NN``. It needs a ``Configuration`` (epochs, batch size, optimizer,
   learning rate, weight decay) with the ``mse`` loss. ``train_data`` and ``test_data`` are not used.
@@ -112,7 +96,43 @@ Parameters
      - ``""``
      - free text copied into the module's docstring (escaped: it cannot become code)
 
-Which networks it takes
+What it does not do
+-------------------
+
+- **Promise a better forecast than a simple rule.** A small network trained on one series of a few hundred values often does no
+  better than repeating the last season (the seasonal naive forecast). Compare the two with ``backtest`` and ``mase`` before you
+  rely on it; `A Measurement`_ gives an example.
+- **Take a classifier**: an embedding or a 2D convolution first, a softmax last or the ``crossentropy`` loss is refused with
+  the reasons.
+- **Read the data sets of the model** (``train_data``, ``test_data``). You pass the series to ``fit``.
+
+Use the Module
+--------------
+
+With ``torch`` and ``numpy`` installed:
+
+.. code-block:: python
+
+    import forecaster_mlp as fc
+
+    forecaster = fc.fit(values)                    # one series (a list of numbers) ...
+    forecaster = fc.fit([series_a, series_b])      # ... or several: one "global" model
+    fc.save(forecaster, "mlp.pt")
+    next_year = fc.load("mlp.pt").predict(values, steps=12)
+
+    forecasts = fc.backtest(values, origins=range(len(values) - 36, len(values) - 12))
+    fc.mase(values, forecasts)                     # {horizon: MASE}, 1.0 = the seasonal naive
+
+or from the command line, on a CSV with a column of values and optionally a period column:
+``YYYY-MM`` gives the position in the season of a monthly series (``season=12``), ``YYYY-Qn`` that
+of a quarterly one (``season=4``); otherwise the series is taken to start at position 0, and the
+command says so.
+
+.. code-block:: console
+
+    python forecaster_mlp.py series.csv --steps 12 --backtest 20 --save mlp.pt
+
+Which Networks It Takes
 -----------------------
 
 The generator checks the model before writing anything, and lists every problem at once. The
@@ -143,7 +163,7 @@ bidirectional recurrent layers, pooling, flatten, concatenation of branches, per
 Classifiers (an embedding or a 2D convolution first, a softmax last, the ``crossentropy`` loss)
 are refused with the reasons.
 
-The generated module
+The Generated Module
 --------------------
 
 ``forecaster_<model name>.py`` holds the network class written by the PyTorch templates and:
@@ -164,16 +184,14 @@ The generated module
 
 Generation is deterministic: the same model and configuration give the same file, byte for byte.
 
-.. note::
+A Measurement
+-------------
 
-   A small network trained on a single series of a few hundred values often does no better than
-   the seasonal naive forecast: compare it with ``backtest`` and ``mase`` before relying on it. In
-   one measurement (October 2026: Luxembourg's monthly exports of goods, January 1999 to June 2026,
-   60 epochs, one seed, 12 rolling origins), the eight networks tried (two MLPs, two GRUs, an
-   LSTM, a simple RNN and two convolutional networks) all beat the seasonal naive forecast one
-   month ahead, with a MASE of 0.36 to 0.52, but none did on average over the 12 months: 0.81 to
-   1.16, against 0.72 for the seasonal naive. ``fit([...])`` trains one model on several related series; that was not
-   measured.
+In one measurement (October 2026: Luxembourg's monthly exports of goods, January 1999 to June 2026, 60 epochs, one seed, 12
+rolling origins), the eight networks tried (two MLPs, two GRUs, an LSTM, a simple RNN and two convolutional networks) all
+beat the seasonal naive forecast one month ahead, with a MASE of 0.36 to 0.52, but none did on average over the 12 months:
+0.81 to 1.16, against 0.72 for the seasonal naive. ``fit([...])`` trains one model on several related series; that was not
+measured.
 
 Web Modeling Editor
 -------------------

@@ -146,7 +146,10 @@ The three phases
    that call gives no usable list, the checklist is one general item that asks
    for the whole project. Only the
    planner's own empty list skips Phase 2: a list emptied by dropped tasks
-   runs Phase 2 from the request. The planner is sent the user's verbatim
+   runs Phase 2 from the request. A class diagram too large for the planner's
+   prompt is shortened to one line per class, with its attributes and methods, and
+   the enumerations, associations and rules; the prompt says what was left out.
+   The planner is sent the user's verbatim
    request as the request, and the modeling agent's "Assistant's notes" in a
    separate block labelled as context that is not the user's words and adds no
    task the request does not name (the requirements ledger reads the request
@@ -228,8 +231,23 @@ The three phases
    TypeScript file's exported functions, constants, classes, interfaces, types
    and enumerations (up to ten, interfaces and types last), and the fields of
    its ``...Props`` and ``...Options`` interfaces, so a generated component is
-   configured rather than read whole.
-   The relationship
+   configured rather than read whole. It opens with what the generated code
+   already does, read from the generated files, so that neither the planner
+   nor the agent sets out to add or to check it: the model's invariants that
+   the generated request schemas check on create, bulk create and update
+   (named only while the validator in ``pydantic_classes.py`` is the one the
+   model as it is now gives), and that the generated forms, tables and method
+   buttons show the message of a request the backend refuses
+   (``errorText.ts``), with a reminder that this message is all the user
+   reads. A scaffold with neither says nothing. For a backend that loads
+   ``extensions.py`` it then says, still before the list of files, where a
+   rule on records belongs: in a listener there, which every route runs, not
+   in the routers (see :doc:`../generators/backend`). It leaves that out for an
+   app whose routers still write a link only with a bulk statement, which runs
+   no listener (made with BESSER 9.0.3 or older). A planned task that
+   names one of those invariants is kept and annotated as already enforced,
+   like a task for an enumeration, an attribute or a relationship the model
+   already has. The relationship
    mutation coverage block is left out only when the requirements ledger is
    known to be empty and the model has no constraint. The shell is
    one session for the whole run: every command starts in the workspace
@@ -309,6 +327,7 @@ The run unfolds like this:
 
       main_api.py             # slim app — now wires the auth router in
       database.py             # engine / session / get_db
+      database_update.py      # keeps the records when the model changes
       sql_alchemy.py          # Book, Author, Member — from your diagram
       pydantic_classes.py
       bal_stdlib.py
@@ -415,7 +434,9 @@ reading a trace and wondering why a run did what it did.
        and replaces the pasted file bodies and workspace listings with
        references the model can re-read. When even the newest exchange holds
        more than the rejected request could, the recovery summarizes it too.
-       An unknown window keeps the configured ``max_tokens``.
+       An unknown window keeps the configured ``max_tokens``. A model that refuses
+       a request because it allows fewer output tokens is asked again once with the
+       limit its refusal names, and every later request of the run keeps to it.
    * - Truncation recovery
      - When a response is cut off at the output-token limit, the partial turn
        is discarded rather than executed — nothing lands half-written on disk —

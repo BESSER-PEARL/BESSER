@@ -12,9 +12,9 @@
 {{ not is_server_owned_attribute(attr) and not is_shadowed_by_association_end(attr) }}
 {%- endmacro -%}
 {#- An enum attribute's member name, as SQLAlchemy's Enum column binds it. An
-    optional enum left empty arrives as None, and None.name is a 500. -#}
+    optional enum left empty arrives as None, and None.name is a 500. The column of several values reads members. -#}
 {%- macro _enum_name(expr, attr) -%}
-{%- if attr.is_optional -%}({{ expr }}.name if {{ expr }} is not None else None){%- else -%}{{ expr }}.name{%- endif -%}
+{%- if attr is many_valued -%}{{ expr }}{%- elif attr.is_optional -%}({{ expr }}.name if {{ expr }} is not None else None){%- else -%}{{ expr }}.name{%- endif -%}
 {%- endmacro -%}
 {#- `type`, that of a key: a whole number is held to what a column stores #}
 {%- macro bounded(type) -%}{{ ('Int64' | own) if type == 'int' else type }}{%- endmacro -%}
@@ -74,7 +74,7 @@ if '{{ end_name }}' in {{ class.name | lower }}_data.model_fields_set and {{ cla
 {#- `values`, a dict of link attributes by model name, keyed by the names the record maps them under (see the orm filter) #}
 {% macro link_record_values(assoc_class_name, values) %}{% set renamed = {} %}{% for attribute in assoc_classes[assoc_class_name].attributes if (attribute.name | orm) != attribute.name %}{% do renamed.update({attribute.name: attribute.name | orm}) %}{% endfor %}{% if renamed %}{{ '{' }}{{ renamed }}.get(name, name): value for name, value in {{ values }}.items(){{ '}' }}{% else %}{{ values }}{% endif %}{% endmacro %}
 {# Rendered once per class. Context: class (the owning class), classes (all classes in
-   the model), http_methods, nested_creations, uniform_responses, fkeys, model, pk_types, assoc_classes,
+   the model), http_methods, nested_creations, uniform_responses, list_search, fkeys, model, pk_types, assoc_classes,
    assoc_by_association. Mirrors the per-class block that used to live inline in the
    monolithic main_api.py, with @app.* routes rewritten to @router.* and split into its
    own APIRouter file. Association-class links (e.g. Trip.seats -> Reservation rows) and
@@ -319,13 +319,34 @@ Limit = Annotated[int, Query(ge=1, le=1000)]
 {% endfor %}
 
 {% if "GET" in http_methods %}
+{# What the list is ordered by: the key, of an abstract class with the subclass, as several can have a record with it.
+   Never a stored secret: its order would tell something of it. #}
+{% set list_order = namespace(by=[class.name ~ '.' ~ pk] + ([('sa_inspect' | own) ~ '(' ~ class.name ~ ').polymorphic_on'] if kind else [])) %}
+{% if is_assoc_class %}
+    {% set list_order.by = [] %}
+    {% for end in assoc_classes[class.name].ends %}{% do list_order.by.append(class.name ~ '.' ~ end.name ~ '_id') %}{% endfor %}
+{% endif %}
+{% for attribute in class.all_attributes() if (attribute.name | orm) == pk and (is_secret_attribute(attribute) or is_password_field(attribute.name | model_name, attribute.type.name)) %}
+    {% set list_order.by = [] %}
+{% endfor %}
+{% set list_key_type = pk_types.get(class.name, 'int') %}
+{% set list_key_type = ('DurationId' | own) if list_key_type == 'timedelta' else bounded(list_key_type) %}
 @router.get("/{{ class.name | lower}}/", response_model=None, tags=["{{ class.name }}"])
-def get_all_{{ class.name | lower}}(detailed: bool = False, database: Session = Depends(get_db)) -> list:
+def get_all_{{ class.name | lower}}(detailed: bool = False, skip: Skip = 0, limit: Limit = None, {% if not is_assoc_class %}ids: {{ annotated }}[list[{{ list_key_type }}], Query()] = None, {% endif %}database: Session = Depends(get_db)) -> list:
+    query = database.query({{ class.name }})
+    {% if not is_assoc_class %}
+    if ids:
+        query = query.filter({{ class.name }}.{{ pk }}.in_(ids))
+    {% endif %}
+    {% if list_order.by %}
+    # Ordered by the key: the parts of the list (skip, limit) fit together, and a record that is saved keeps its place
+    query = query.order_by({{ list_order.by | join(', ') }})
+    {% endif %}
+    query = query.offset(skip or None).limit(limit)
     {% if detailed_one or ns.end_name_multiple or ns.one_to_many or ns.assoc_links %}
     # Use detailed=true to get entities with eagerly loaded relationships (for tables with lookup columns)
     if detailed:
         # Each relationship is read once for all the records, not once per record
-        query = database.query({{ class.name }})
         {% for x in detailed_one %}
         query = query.options(joinedload({{ class.name }}.{{ x[2] }}))
         {% endfor %}
@@ -422,9 +443,9 @@ def get_all_{{ class.name | lower}}(detailed: bool = False, database: Session = 
         return result
     else:
         # Default: return flat entities (faster for charts/widgets without lookup columns)
-        return database.query({{ class.name }}).all()
+        return query.all()
     {% else %}
-    return {{ own_records(('database' | own) ~ '.query(' ~ class.name ~ ').all()') }}
+    return {{ own_records(('query' | own) ~ '.all()') }}
     {% endif %}
 
 
@@ -437,12 +458,13 @@ def get_count_{{ class.name | lower}}(database: Session = Depends(get_db)) -> di
 
 {# What the paginated and the search route take, from the attributes of the class and its parents.
    filters: (variable, name for the client, type, column, operator); a date also as a range, unless an attribute has
-   that name. sorts: name for the client -> column. keys: the same, for what tells any two records apart.
+   that name. list_search: a number too, and `search`, a text in any of the texts. sorts: name for the client -> column. keys: the same, for what tells any two records apart.
    A stored secret (is_secret_attribute) is never a filter: matching on part of its value would let a caller recover
    it one character at a time, and so would the order. Neither is a derived attribute: its column is a stored copy
    that nothing here keeps up to date. Types are matched by name: a converter makes PrimitiveDataType instances.
+   An attribute of several values filters by one of them; no database compares each with a bound, so a range is refused.
    secret_key: the key is a stored secret, so keys holds all of sorts in its place. #}
-{% set lists = namespace(filters=[], page_filters=[], sorts={}, keys={}, names=[], has_search=false, secret_key=false) %}
+{% set lists = namespace(filters=[], page_filters=[], texts=[], sorts={}, keys={}, names=[], has_search=false, secret_key=false) %}
 {% set filter_types = {'str': 'str' | own, 'string': 'str' | own, 'int': 'Int64' | own, 'integer': 'Int64' | own, 'float': 'FiniteFloat' | own, 'bool': 'bool' | own, 'boolean': 'bool' | own} %}
 {% set attribute_names = class.all_attributes() | map(attribute='name') | map('model_name') | list %}
 {% for owner in all_parents + [class] %}
@@ -454,25 +476,34 @@ def get_count_{{ class.name | lower}}(database: Session = Depends(get_db)) -> di
     {% set is_enumeration = attribute.type.__class__.__name__ == 'Enumeration' %}
     {# No answer holds it (see is_password_field) #}
     {% set hidden = is_password_field(shown, type) %}
+    {% set several = attribute is many_valued %}
     {% set found = [] %}
     {% if type in filter_types and not is_enumeration and not hidden %}
         {# Only these make a search route: endpoints.py has the same rule #}
         {% set lists.has_search = true %}
-        {% do found.append((attribute.name, shown, filter_types[type], column, 'contains' if type in ['str', 'string'] else '==')) %}
+        {% do found.append((attribute.name, shown, filter_types[type], column, ('holds_text' if several else 'contains') if type in ['str', 'string'] else 'holds_value' if several else '==')) %}
+        {% if type in ['str', 'string'] %}{% do lists.texts.append((column, several)) %}{% endif %}
     {% elif (is_enumeration or type in ['date', 'datetime']) and not hidden %}
-        {% do found.append((attribute.name, shown, enum_aliases.get(type, type), column, 'name' if is_enumeration else '==')) %}
-        {% for bound, operator in [('_from', '>='), ('_to', '<=')] if not is_enumeration and shown ~ bound not in attribute_names %}
-            {% do found.append((attribute.name ~ bound, shown ~ bound, type, column, operator)) %}
+        {% do found.append((attribute.name, shown, enum_aliases.get(type, type), column, 'holds_value' if several else 'name' if is_enumeration else '==')) %}
+    {% endif %}
+    {% if found and not is_enumeration and (type in ['date', 'datetime'] or (list_search and type in ['int', 'integer', 'float'])) %}
+        {% for bound, operator in [('_from', '>='), ('_to', '<=')] if shown ~ bound not in attribute_names %}
+            {% do found.append((attribute.name ~ bound, shown ~ bound, ('str' | own) if several else filter_types.get(type, type), column, 'refused' if several else operator)) %}
         {% endfor %}
     {% endif %}
     {% do lists.filters.extend(found) %}
     {% if not hidden and (found or type in ['time', 'timedelta']) %}
-        {% do lists.sorts.update({shown: column}) %}
+        {% if not several %}{% do lists.sorts.update({shown: column}) %}{% endif %}
         {# The page's own parameters keep their names #}
         {% do lists.page_filters.extend(found | rejectattr(1, 'in', ['skip', 'limit', 'detailed', 'sort'])) %}
     {% endif %}
 {% endfor %}
 {% endfor %}
+{% if list_search and lists.texts and 'search' not in attribute_names %}
+    {% set anywhere = ('search', 'search', 'str' | own, lists.texts, 'any') %}
+    {% do lists.filters.append(anywhere) %}
+    {% do lists.page_filters.append(anywhere) %}
+{% endif %}
 {% for attribute in class.all_attributes() if (attribute.name | orm) == pk and (is_secret_attribute(attribute) or is_password_field(attribute.name | model_name, attribute.type.name)) %}
     {% set lists.secret_key = true %}
 {% endfor %}
@@ -487,7 +518,7 @@ def get_count_{{ class.name | lower}}(database: Session = Depends(get_db)) -> di
     {% if kind %}{% do lists.keys.update({kind: ('sa_inspect' | own) ~ '(' ~ class.name ~ ').polymorphic_on'}) %}{% endif %}
 {% endif %}
 {# What a parameter of the routes must not hide: the template's names, also as written beside a model that has them (own) #}
-{% set search_names = ['database', 'query', 'sa_inspect', 'with_type'] %}
+{% set search_names = ['database', 'query', 'sa_inspect', 'with_type', 'holds_text', 'holds_value'] + (['HTTPException'] if lists.filters | selectattr(4, 'equalto', 'refused') | list else []) %}
 {% set page_names = search_names + ['HTTPException', 'rows_by_key', 'skip', 'limit', 'detailed', 'sort'] %}
 {% set search_names = search_names + (search_names | map('own') | list) + [class.name] %}
 {% set page_names = page_names + (page_names | map('own') | list) + (classes | map(attribute='name') | list) + (ns.end_name_multiple | map(attribute=4) | list) %}
@@ -495,7 +526,7 @@ def get_count_{{ class.name | lower}}(database: Session = Depends(get_db)) -> di
 {% set variables = filter_variables(filters, used) %}
 {% for name, shown, type, column, operator in filters %}
     {% set variable = variables[shown] %}
-    {{ variable }}: {% if variable != shown %}{{ annotated }}[{{ type }}, Query(alias="{{ shown }}")]{% else %}{{ type }}{% endif %} = None,
+    {{ variable }}: {% if operator == 'refused' %}{{ annotated }}[{{ type }}, Query(alias="{{ shown }}", include_in_schema=False)]{% elif variable != shown %}{{ annotated }}[{{ type }}, Query(alias="{{ shown }}")]{% else %}{{ type }}{% endif %} = None,
 {% endfor %}
 {% endmacro %}
 {% macro apply_filters(filters, used) %}
@@ -505,6 +536,12 @@ def get_count_{{ class.name | lower}}(database: Session = Depends(get_db)) -> di
     if {{ variable }} is not None:
         {% if operator == 'contains' %}
         query = query.filter({{ column }}.ilike(f"%{{ '{' ~ variable ~ '}' }}%"))
+        {% elif operator == 'any' %}
+        query = query.filter({% for text, several in column %}{% if several %}{{ 'holds_text' | own }}({{ text }}, {{ variable }}){% else %}{{ text }}.ilike(f"%{{ '{' ~ variable ~ '}' }}%"){% endif %}{{ " | " if not loop.last }}{% endfor %})
+        {% elif operator in ['holds_text', 'holds_value'] %}
+        query = query.filter({{ operator | own }}({{ column }}, {{ variable }}))
+        {% elif operator == 'refused' %}
+        raise {{ 'HTTPException' | own }}(status_code=400, detail="Cannot filter by '{{ shown }}': the attribute holds several values. Filter by one of them, without _from or _to")
         {% elif operator == 'name' %}
         {# The column's enumeration and the request's can be two classes #}
         query = query.filter({{ column }} == {{ variable }}.name)
@@ -1062,8 +1099,8 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
 
 {% endif %}
 
-{% if "POST" in http_methods and not is_assoc_class %}
-{% if not class.is_abstract %}
+{% if not is_assoc_class %}
+{% if "POST" in http_methods and not class.is_abstract %}
 @router.post("/{{ class.name | lower}}/bulk/", response_model=None, tags=["{{ class.name }}"])
 async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create], database: Session = Depends(get_db)) -> dict:
     """Create multiple {{ class.name }} entities at once, 1000 at most"""
@@ -1234,6 +1271,7 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
 {% endif %}
 
 
+{% if "DELETE" in http_methods %}
 @router.delete("/{{ class.name | lower}}/bulk/", response_model=None, tags=["{{ class.name }}"])
 async def bulk_delete_{{ class.name | lower}}(ids: list[{{ bounded(pk_types.get(class.name, 'int')) }}]{{ kind_argument }}, database: Session = Depends(get_db)) -> dict:
     """Delete multiple {{ class.name }} entities at once, 1000 at most"""
@@ -1265,6 +1303,7 @@ async def bulk_delete_{{ class.name | lower}}(ids: list[{{ bounded(pk_types.get(
         "not_found": not_found,
         "message": f"Successfully deleted {len(found)} {{ class.name }} entities"
     }
+{% endif %}
 {% endif %}
 
 {% if class.is_read_only == False %}

@@ -2,12 +2,16 @@
 
 The FastAPI scaffold enforces a simple invariant (one attribute against a literal, a compound of
 those, or a comparison of the class's own attributes) as a validator on the Create schema;
-``besser.generators.pydantic_classes.ocl_utils`` decides which. For each such rule this module
+``besser.generators.pydantic_classes.ocl_utils`` decides which. A rule on one record that it leaves to
+the check at commit (decimal arithmetic, ``implies``) is read from its parsed tree. For each such rule this module
 finds values that break it by evaluating the generator's own validator expression on a few
 candidates, and the constructibility probe's child sends a create that differs from one the app
 accepted only in those values (``constructibility._probe_rules``). Every other invariant - one the
 generator leaves to the handler, one the OCL converter rejected, one no candidate breaks - is a
 case with a ``reason`` and becomes ``rule unverified:``: no request tested it.
+
+``valid_values`` is the other half: values that satisfy the rules where the probe's own samples (a 1
+for "pages > 10") do not, without which neither the class nor its rules are tested.
 """
 
 from __future__ import annotations
@@ -28,6 +32,8 @@ RULE_UNVERIFIED_PREFIX = "rule unverified:"
 
 # Value combinations tried per rule that compares several attributes.
 _MAX_COMBINATIONS = 512
+# Sets of valid values for a class whose rules read a unique attribute: a new record needs a new one.
+_UNIQUE_SETS = 40
 _PAYLOAD_CHARS = 300
 _BODY_CHARS = 160
 # Arithmetic operations in one evaluated rule; with no power or shift, and literals the generator's
@@ -53,11 +59,9 @@ def rule_cases(domain_model) -> list[dict]:
     if domain_model is None or not (getattr(domain_model, "constraints", None)
                                     or getattr(domain_model, "conversion_issues", None)):
         return []
-    from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
-
     try:
-        rules = build_constraints_map(domain_model, include_model_level=True, include_skipped=True)
         classes = {cls.name: cls for cls in domain_model.get_classes()}
+        rules = _rules(domain_model, classes)
     except Exception:
         logger.warning("rule check: the model's invariants could not be read", exc_info=True)
         return []
@@ -92,6 +96,61 @@ def rule_cases(domain_model) -> list[dict]:
                         case["values"] = values
             cases.append(case)
     return cases
+
+
+def _rules(domain_model, classes: dict) -> dict:
+    """class name -> its parsed rules. One the Create schema leaves to the check at commit (``database.py``)
+    is taken from its parsed tree, where it reads one record and can be evaluated here."""
+    from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
+
+    in_schema, from_tree = (build_constraints_map(domain_model, include_model_level=True, include_skipped=True,
+                                                  from_tree=tree) for tree in (False, True))
+    return {entity: [tree if rule.get("skipped") and _evaluable_tree(tree, _attribute_types(classes.get(entity)))
+                     else rule for rule, tree in zip(rules, from_tree[entity], strict=True)]
+            for entity, rules in in_schema.items()}
+
+
+def _evaluable_tree(rule: dict, types: dict) -> bool:
+    if rule.get("skipped"):
+        return False
+    expression = _rule_expression(rule)
+    return _bounded(expression, types) and {
+        node.id for node in ast.walk(ast.parse(expression)) if isinstance(node, ast.Name)} <= {"self", "re", "round"}
+
+
+def valid_values(domain_model) -> dict:
+    """class name -> sets of attribute values that satisfy every rule this module can evaluate, for the
+    attributes whose usual sample (``constructibility._sample``) does not.
+
+    The backend generator's own values for the tests it writes (``api_tests.rule_abiding_values``). A
+    class with a rule this process must not evaluate (``_bounded``) is left out, as is one no values are
+    found for: the probe then sends its usual samples."""
+    if domain_model is None:
+        return {}
+    from besser.generators.backend.api_tests import rule_abiding_values
+
+    try:
+        classes = {cls.name: cls for cls in domain_model.get_classes()}
+        rules = _rules(domain_model, classes)
+        bounded = {name for name, cls in classes.items() if all(
+            _bounded(_rule_expression(rule), _attribute_types(cls), rule.get("property"))
+            for owner in (cls, *cls.all_parents()) for rule in rules.get(owner.name, [])
+            if not (rule.get("skipped") or rule.get("rejected")))}
+        return rule_abiding_values(domain_model, sorted(bounded), _UNIQUE_SETS, _usual_sample, rules)
+    except Exception:
+        logger.warning("rule check: no values could be derived from the model's invariants", exc_info=True)
+        return {}
+
+
+def _usual_sample(cls, attribute, ordinal: int):
+    """The probe's own sample for ``attribute`` by its model type; None for a type a rule cannot be tried
+    on this way (a date, an enumeration)."""
+    from besser.spec_driven_agent.validation.constructibility import _sample
+
+    kind = {"str": "string", "int": "integer", "float": "number", "bool": "boolean"}.get(
+        getattr(attribute.type, "name", ""))
+    return kind and _sample(attribute.name, {"type": kind, "maxLength": attribute.max_length}, 1, entity=cls.name,
+                            ordinal=ordinal, unique=attribute.is_id or attribute.is_external_id)
 
 
 def _attribute_types(cls) -> dict:
@@ -194,6 +253,12 @@ def _quick_match(node: ast.Call) -> bool:
         return False
 
 
+def _rounded(node: ast.Call) -> bool:
+    """Whether ``node`` is the ``round(<computed>, 9)`` a translated rule compares decimals with."""
+    return (isinstance(node.func, ast.Name) and node.func.id == "round" and len(node.args) == 2
+            and not node.keywords and isinstance(node.args[1], ast.Constant) and node.args[1].value == 9)
+
+
 def _bounded(expression: str, types: dict, field=None, patterns: bool = True) -> bool:
     """Whether evaluating ``expression`` on candidates can only build small values, quickly.
 
@@ -212,7 +277,7 @@ def _bounded(expression: str, types: dict, field=None, patterns: bool = True) ->
         return False
     arithmetic = 0
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and not (patterns and _quick_match(node)):
+        if isinstance(node, ast.Call) and not (_rounded(node) or patterns and _quick_match(node)):
             return False
         if not isinstance(node, ast.BinOp):
             continue
@@ -228,7 +293,7 @@ def _bounded(expression: str, types: dict, field=None, patterns: bool = True) ->
 
 def _holds(expression: str, names: dict) -> bool:
     """The generator's validator expression (AST-screened by ``ocl_utils``) on ``names``."""
-    return bool(eval(compile(expression, "<ocl>", "eval"), {"__builtins__": {}, "re": re}, names))
+    return bool(eval(compile(expression, "<ocl>", "eval"), {"__builtins__": {}, "re": re, "round": round}, names))
 
 
 def _json_value(value):

@@ -9,7 +9,7 @@ Deployment Model
 
 First, define your deployment model using the provided :doc:`grammar <../buml_language/model_building/deployment_grammar>`:
 
-.. code-block:: python
+.. code-block:: text
 
     Deployment model{
         applications {
@@ -84,7 +84,7 @@ Use the Backend Generator to create the backend code for the ``library_model``.
     backend.generate()
 
 This will generate the backend code in the ``output_backend`` directory, including the ``main_api.py`` entry point with its ``routers/`` package,
-``database.py``, ``bal_stdlib.py``, ``sql_alchemy.py`` and ``pydantic_classes.py`` files and
+``database.py``, ``database_update.py``, ``bal_stdlib.py``, ``sql_alchemy.py`` and ``pydantic_classes.py`` files and
 the Dockerfile for building and uploading the Docker image.
 
 
@@ -125,7 +125,7 @@ Then, use the Terraform Generator to create the Terraform configuration files:
 
     from besser.generators.terraform import TerraformGenerator
 
-    terraform_generator = TerraformGenerator(deployment_model=deployment_model)
+    terraform_generator = TerraformGenerator(deployment_model=deployment_model, output_dir="output")
     terraform_generator.generate()
 
 This will create the necessary Terraform files in directories named ``<provider_name>_<cluster_name>/``.
@@ -133,13 +133,13 @@ This will create the necessary Terraform files in directories named ``<provider_
 Step 3: Deploy Infrastructure with Terraform
 --------------------------------------------
 
-Navigate to the generated directory (e.g., ``aws_cluster2/`` or ``gcp_cluster1/``) and run the setup script to deploy your infrastructure:
+In each generated folder, ``google_cluster1`` and ``aws_cluster2``, look at what Terraform will create, then create it. The
+provider charges you for it:
 
-.. code-block:: bash
+.. code-block:: console
 
-    setup.bat
+    terraform init
+    terraform plan
+    terraform apply
 
-This script will initialize and apply your Terraform configuration, deploying the resources to the specified cloud provider.
-
-This example demonstrates the complete workflow for using the Backend Generator and Terraform Generator with the DPP model. It covers defining the deployment model, 
-generating the backend code, creating and uploading Docker images, and deploying the infrastructure using Terraform.
+:doc:`../generators/terraform` says more, also how to remove it again.

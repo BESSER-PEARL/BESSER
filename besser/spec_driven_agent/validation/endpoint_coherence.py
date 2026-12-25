@@ -215,8 +215,8 @@ def _is_clients(name: str, rel: str, files: dict[str, str], *, exported: bool = 
     def provides(spec: str, original: str) -> bool:
         from besser.spec_driven_agent.validation.acceptance import _resolve_import
 
-        if not spec.startswith((".", "@/", "~/")):
-            return False  # a package
+        if not spec.startswith((".", "@/", "~/")):  # the client by a base path or another alias, else a package
+            return re.search(r"\bgenerated/client(?:\.[jt]sx?)?$", spec) is not None
         if spec.startswith("."):
             target = next((path for path in _resolve_import(rel, spec) if path in files), None)
         else:  # the usual alias of the source folder

@@ -198,9 +198,11 @@ def test_solid_jsx_needs_no_react(tmp_path):
         "src/App.jsx": 'import { createSignal } from "solid-js";\n' + APP_JSX}) == []
 
 
-@pytest.mark.parametrize("framework", ["expo", "@astrojs/react"])
+@pytest.mark.parametrize("framework", ["expo", "@astrojs/react", "@astrojs/preact", "@astrojs/solid-js",
+                                       "@solidjs/start"])
 def test_a_framework_that_brings_the_automatic_runtime_is_no_blocker(tmp_path, framework):
-    assert _jsx_blockers(tmp_path, {"dependencies": {framework: "^3.0.0", "react": "^18.0.0"}},
+    # Preact and Solid projects name react too: "react": "npm:@preact/compat" for libraries written for it.
+    assert _jsx_blockers(tmp_path, {"dependencies": {framework: "^3.0.0", "react": "npm:@preact/compat@^17.0.0"}},
                          {"src/App.jsx": APP_JSX}) == []
 
 
@@ -213,6 +215,17 @@ def test_a_framework_that_brings_the_automatic_runtime_is_no_blocker(tmp_path, f
 def test_jsx_of_another_framework_with_no_compiler_configured_blocks(tmp_path, dependencies, plugin, config):
     assert _jsx_blockers(tmp_path, {"dependencies": dependencies, "devDependencies": {
         "vite": "^5.0.0", plugin: "^2.0.0"}}, {"vite.config.js": config, "src/App.jsx": APP_JSX})
+
+
+@pytest.mark.parametrize("dependencies, files", [
+    ({"nuxt": "^3.0.0"}, {"nuxt.config.ts": "export default defineNuxtConfig({});\n"}),
+    ({"@stencil/core": "^4.0.0"}, {"stencil.config.ts": "export const config = {};\n"}),
+    ({"preact": "^10.0.0"}, {"vite.config.js": "export default { esbuild: { jsxFactory: 'h' } };\n"}),
+    ({"preact": "^10.0.0"}, {"vite.config.js": "export default {};\n",
+                             "tsconfig.json": '{"compilerOptions": {"jsx": "react", "jsxFactory": "h"}}'}),
+])
+def test_a_project_that_compiles_its_own_jsx_is_no_blocker(tmp_path, dependencies, files):
+    assert _jsx_blockers(tmp_path, {"dependencies": dependencies}, {**files, "src/App.jsx": APP_JSX}) == []
 
 
 def test_a_plugin_imported_by_name_compiles_jsx(tmp_path):

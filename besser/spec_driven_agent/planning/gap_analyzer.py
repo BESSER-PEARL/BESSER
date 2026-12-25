@@ -49,8 +49,10 @@ from copy import deepcopy
 from typing import Any, Callable
 
 from besser.spec_driven_agent.agent.compaction import fitted_output
+from besser.spec_driven_agent.agent.model_inspection import model_recap
 from besser.spec_driven_agent.planning.action_inventory import ActionEndpoint, format_action_inventory
-from besser.spec_driven_agent.model_serializer import ordered_literals, serialize_domain_model
+from besser.spec_driven_agent.model_serializer import association_lines, ordered_literals, serialize_domain_model
+from besser.spec_driven_agent.planning.model_rules import VALIDATED_WHERE
 from besser.spec_driven_agent.planning.target import OTHER, Target
 from besser.llm import clean_json_response, extract_json, parse_json_safely
 
@@ -62,6 +64,7 @@ logger = logging.getLogger(__name__)
 _MAX_INVENTORY_CHARS = 8_000
 _MAX_MODEL_JSON_CHARS = 12_000
 _MAX_ACTION_INVENTORY_CHARS = 8_000
+_MAX_LINKS_CHARS = 6_000
 _MAX_TASKS = 16
 # A project written from scratch is planned in steps, not per file: the requirements are listed already.
 _MAX_SCRATCH_STEPS = 6
@@ -151,6 +154,7 @@ def analyze_gaps_via_llm(
     modify_mode: bool = False,
     workspace_files: list[str] | None = None,
     action_endpoints: list[ActionEndpoint] | None = None,
+    enforced_invariants: dict[str, list[str]] | None = None,
     target: Target | None = None,
     assistant_notes: str = "",
     can_call: Callable[[], bool] | None = None,
@@ -280,6 +284,7 @@ def analyze_gaps_via_llm(
                           else "Action handlers were not inventoried; inspect their implementations."),
         target_line=_target_line(target, previous_target),
         assistant_notes=assistant_notes,
+        links=_links_block(domain_model),
     )
 
     system, dropped_kinds = _SYSTEM_PROMPT, _CONFLICT_KINDS
@@ -294,6 +299,7 @@ def analyze_gaps_via_llm(
     cleaned = _drop_present_enumerations(cleaned, domain_model)
     cleaned = _drop_present_attributes(cleaned, domain_model)
     cleaned = _note_present_regex_validations(cleaned, domain_model)
+    cleaned = _note_enforced_invariants(cleaned, enforced_invariants or {}, domain_model)
     cleaned = _resolve_task_paths(cleaned, workspace_files or [])
     cleaned = _note_dependent_rule_placement(cleaned, domain_model)
     cleaned = _note_model_only_tasks(cleaned, workspace_files or [])
@@ -332,7 +338,7 @@ def _plan_from_scratch(llm_client, instructions: str, domain_model, inventory: s
         f"USER REQUEST:\n{instructions}\n\n"
         f"{_notes_block(assistant_notes)}"
         f"{_target_line(target)}{stack}"
-        f"DOMAIN MODEL (JSON):\n{_safe_serialize_model(domain_model)}\n\n"
+        f"DOMAIN MODEL (JSON):\n{_safe_serialize_model(domain_model)}\n\n{_links_block(domain_model)}"
         + (f"{_clip(inventory, _MAX_INVENTORY_CHARS, 'inventory')}\n\n" if inventory else "")
         + f"Submit the plan as at most {_MAX_SCRATCH_STEPS} steps."
     ), can_call, _SCRATCH_SYSTEM_PROMPT, _scratch_tool()) or []
@@ -403,13 +409,14 @@ def _placement_advice(task: str, target: str) -> str:
             "This rule reads related rows, so it CANNOT run in a Pydantic "
             "validator - that sees only the request payload, where a "
             "relationship is an id or a link object, not the related row. "
-            "Enforce it in the router handler that performs the operation, "
-            "after loading the related rows through the database session, and "
-            "reject the request there."
+            "Enforce it in the place the inventory names for rules on records, "
+            "else in the router handler that performs the operation, after loading "
+            "the related rows through the database session, and reject the request there."
         )
     return (f"Implement this in the generated code: {target} for a field or "
-            "shape constraint, or the router handler that performs the "
-            "operation when the rule needs data beyond the request payload.")
+            "shape constraint; when the rule needs data beyond the request payload, "
+            "the place the inventory names for rules on records, else the router "
+            "handler that performs the operation.")
 
 
 def _note_action_placement(tasks: list[str], endpoints: list[ActionEndpoint]) -> list[str]:
@@ -777,6 +784,51 @@ def _note_present_regex_validations(tasks: list, domain_model) -> list:
             "Gap sanitizer annotated already-validated attribute task (%s.%s): %r",
             cls_name, attr_name, task[:100],
         )
+    return noted
+
+
+_ENFORCED_INVARIANT_NOTE = "the generated request schemas already enforce the model invariant"
+
+
+def _note_enforced_invariants(tasks: list, enforced: dict, domain_model) -> list:
+    """Annotate (never drop) a task that names an invariant of the model for which the generated
+    request schemas hold a validator (``enforced``: {schema file: names}, read from the generated
+    files by ``prompt_builder.enforced_invariants``).
+
+    Real plans of 25 December 2026 (bench case 2): "Enforce model constraint endAfterStart ... in
+    pydantic_classes.py BookingCreate and in the update path; add it only if missing" and the same
+    for positiveRate, in two of four runs, while ``validate_endAfterStart`` was in the generated
+    schema that create, bulk create and update all read. The match is the invariant's own name, a
+    word of the model, never the task's wording. A task may hold other work, so it is kept; a name
+    the generator rejected is not in ``enforced``, and a task that names one is left alone, as in
+    the other families. A task the regular-expression family annotated is not annotated twice.
+    """
+    names = {name: rel for rel, listed in enforced.items() for name in listed}
+    if not names:
+        return tasks
+    try:
+        rejected = _rejected_constraint_names(domain_model) if domain_model is not None else set()
+    except Exception:
+        rejected = set()
+    noted: list = []
+    for task in tasks:
+        if (not isinstance(task, str) or _mentions_rejected_constraint(task, rejected)
+                or "already carries the OCL invariant" in task or _ENFORCED_INVARIANT_NOTE in task):
+            noted.append(task)
+            continue
+        hits = [name for name in sorted(names) if re.search(rf"\b{re.escape(name)}\b", task)]
+        if not hits:
+            noted.append(task)
+            continue
+        listed = ", ".join(f"'{name}'" for name in hits)
+        files = ", ".join(sorted({names[name] for name in hits}))
+        noted.append(
+            f"{task.rstrip()} (NOTE: {_ENFORCED_INVARIANT_NOTE}{'s' if len(hits) > 1 else ''} {listed} "
+            f"with a validator in {files}, {VALIDATED_WHERE}; add nothing for it there, "
+            "and drop this task as already done if nothing else remains.)"
+        )
+        logger.info("Gap sanitizer annotated a task for an invariant the schemas enforce (%s): %r",
+                    listed, task[:100])
     return noted
 
 
@@ -1586,6 +1638,17 @@ def _notes_block(assistant_notes: str) -> str:
             if assistant_notes else "")
 
 
+def _links_block(domain_model) -> str:
+    """The associations with their multiplicities, which a cut model JSON can lose, and that they stand."""
+    lines = association_lines(domain_model)
+    if not lines:
+        return ""
+    return ("LINKS THE USER DREW (`A.b [0..*]`: each A has any number of b):\n"
+            + _clip("\n".join(f"- {line}" for line in lines), _MAX_LINKS_CHARS, "links")
+            + "\nThey stand as drawn: no task gives one another number, unless the user's own words ask for that "
+              "number. A requirement that only names two linked classes together asks for no change.\n\n")
+
+
 def _build_user_prompt(
     instructions: str,
     generator_used: str,
@@ -1594,6 +1657,7 @@ def _build_user_prompt(
     action_inventory: str = "",
     target_line: str = "",
     assistant_notes: str = "",
+    links: str = "",
 ) -> str:
     # Only derived inventories are clipped; user requirements must not disappear.
     inventory_clipped = _clip(inventory, _MAX_INVENTORY_CHARS, "inventory")
@@ -1603,7 +1667,7 @@ def _build_user_prompt(
         f"{_notes_block(assistant_notes)}"
         f"{target_line}"
         f"DETERMINISTIC GENERATOR THAT RAN: {generator_used}\n\n"
-        f"DOMAIN MODEL (JSON):\n{model_json}\n\n"
+        f"DOMAIN MODEL (JSON):\n{model_json}\n\n{links}"
         f"FILE INVENTORY (paths + sizes):\n{inventory_clipped}\n\n"
         f"ACTION IMPLEMENTATION INVENTORY (source-derived):\n{actions_clipped}\n\n"
         "Work in two passes.\n\n"
@@ -1670,6 +1734,18 @@ def _planner_conversion_issue(issue: Any) -> Any:
     return compact
 
 
+_LEFT_OUT_NOTE = ("Shortened for length. Left out here, but in the model and known to the coding agent: {}. "
+                  "Never plan a task because one of these is missing here.")
+
+
+def _class_line(cls: dict[str, Any]) -> str:
+    """One class in one line: ``Order (of places): placed_on date, total float; methods: cancel, pay``."""
+    link = f" (of {cls['association']})" if cls.get("association") else ""
+    attributes = ", ".join(f"{a['name']} {a.get('type')}" for a in cls.get("attributes") or [])
+    methods = "; methods: " + ", ".join(cls["methods"]) if cls.get("methods") else ""
+    return f"{cls['name']}{link}: {attributes}{methods}"
+
+
 def _safe_serialize_model(domain_model) -> str:
     """Best-effort JSON dump of the domain model.
 
@@ -1679,9 +1755,9 @@ def _safe_serialize_model(domain_model) -> str:
 
     Whatever happens, the returned string is ALWAYS valid JSON: when the
     full payload exceeds the budget it is pruned progressively
-    (inherited members → methods → attribute detail → bare class names)
-    with an explicit ``"__truncated__": true`` marker, never raw-clipped
-    into broken syntax.
+    (inherited members → method detail → attribute detail → a recap naming every
+    element → bare class names) with an explicit ``"__truncated__": true`` marker
+    and a note of what was left out, never raw-clipped into broken syntax.
     """
     if domain_model is None:
         return "null"
@@ -1711,49 +1787,55 @@ def _safe_serialize_model(domain_model) -> str:
     if len(serialized) <= _MAX_MODEL_JSON_CHARS:
         return serialized
 
-    # Pruning step 1: drop inherited_* keys (the bulkiest part).
-    pruned: dict[str, Any] = dict(data)
-    pruned["__truncated__"] = True
-    for cls in pruned.get("classes", []):
-        if isinstance(cls, dict):
-            cls.pop("inherited_attributes", None)
-            cls.pop("inherited_methods", None)
-    serialized = _dump(pruned)
+    # What goes first is what costs the plan least. A name goes last: the planner asks for a task
+    # for whatever the request names and the model does not.
+    data = {**data, **{key: [dict(cls) for cls in data[key]]
+                       for key in ("classes", "association_classes") if data.get(key)}}
+    classes = [*data.get("classes", []), *data.get("association_classes", [])]
+
+    def _shortened(payload: dict[str, Any], left_out: str) -> str:
+        return _dump({"__truncated__": True, "__left_out__": _LEFT_OUT_NOTE.format(left_out), **payload})
+
+    for cls in classes:
+        cls.pop("inherited_attributes", None)
+        cls.pop("inherited_methods", None)
+    serialized = _shortened(data, "inherited members")
     if len(serialized) <= _MAX_MODEL_JSON_CHARS:
         return serialized
 
-    # Pruning step 2: drop methods entirely.
-    for cls in pruned.get("classes", []):
-        if isinstance(cls, dict):
-            cls.pop("methods", None)
-    serialized = _dump(pruned)
+    for cls in classes:
+        if cls.get("methods"):
+            cls["methods"] = [method["name"] for method in cls["methods"]]
+    serialized = _shortened(data, "inherited members and all of a method but its name")
     if len(serialized) <= _MAX_MODEL_JSON_CHARS:
         return serialized
 
-    # Pruning step 3: reduce attributes to name + type.
-    for cls in pruned.get("classes", []):
-        if not isinstance(cls, dict):
-            continue
-        attrs = cls.get("attributes")
-        if isinstance(attrs, list):
-            cls["attributes"] = [
-                {"name": a.get("name"), "type": a.get("type")}
-                if isinstance(a, dict) else a
-                for a in attrs
-            ]
-    serialized = _dump(pruned)
+    for cls in classes:
+        if cls.get("attributes"):
+            cls["attributes"] = [{"name": a["name"], "type": a.get("type")} for a in cls["attributes"]]
+    details = "inherited members and all of a method and an attribute but its name and type"
+    serialized = _shortened(data, details)
     if len(serialized) <= _MAX_MODEL_JSON_CHARS:
         return serialized
+
+    recap = model_recap(data, set())
+    recap.update({key: data[key] for key in ("constraints", "conversion_issues") if data.get(key)})
+    recap.pop("association_classes", None)
+    recap["classes"] = [_class_line(cls) for cls in classes]
+    rules = {"constraints": [".".join(filter(None, (rule.get("context"), rule["name"])))
+                             for rule in data["constraints"]]} if data.get("constraints") else {}
+    names = {"classes": [cls["name"] for cls in classes]}
+    for payload, left_out in (
+            (recap, details),
+            ({**recap, **rules}, f"{details}, and all of a rule but its name"),
+            ({**recap, **rules, **names}, "attributes, methods, and all of a rule but its name")):
+        serialized = _shortened(payload, left_out)
+        if len(serialized) <= _MAX_MODEL_JSON_CHARS:
+            return serialized
 
     # Last resort: bare class names — still valid JSON, never a raw clip.
-    try:
-        names = [
-            cls.get("name") for cls in pruned.get("classes", [])
-            if isinstance(cls, dict) and cls.get("name")
-        ]
-    except Exception:
-        names = []
-    fallback = {"classes": [{"name": n} for n in names], "__truncated__": True}
+    fallback = {"classes": [{"name": cls["name"]} for cls in classes], "__truncated__": True,
+                "__left_out__": _LEFT_OUT_NOTE.format("everything but the names of the classes")}
     # Explicit model-loss diagnostics are obligations, not expendable summary.
     # Preserve them even when that means exceeding the model-summary budget.
     if data.get("conversion_issues"):

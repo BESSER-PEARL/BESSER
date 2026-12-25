@@ -37,7 +37,7 @@ Additional infrastructure:
   ``LegacyDiagramFormatError`` (a diagram in the legacy v3 editor format, see `Diagram JSON Format`_) is a
   ``ConversionError`` and maps to HTTP 400.
 - **Request validation (422)** -- ``backend.py`` replaces FastAPI's handler: each ``detail`` entry keeps ``type``, ``loc`` and ``msg`` but drops pydantic's ``input`` and ``ctx``, since a failing model validator puts the whole request body there, API keys included.
-- **``services/generation/``** -- Generator dispatch behind ``/generate-output`` and ``/generate-output-from-project``: ``dispatch.py`` picks the path from the generator's registry entry (``category``, ``required_diagram_type``, ``output_type``; ``needs_beyond_one_diagram`` refuses a generator one diagram cannot feed; generators with request options have a builder in ``_CLASS_DIAGRAM_BUILDERS``, which maps the request config to the generator's options) and builds it through ``besser.generators.runner.build_generator``, the calling contract shared with the :doc:`besser command <cli>`, ``agents.py`` generates agents (BAF), ``downloads.py`` packs the output as a ``GeneratedOutput`` (a ZIP with its provenance file, or one file with its version comment, carrying the traces the generators recorded by path in the download), which the router sends as the download. Every path returns a ``Generation``: that download and the diagrams it was generated from (``DiagramRead``), which the traced endpoints turn into the trace of the run
+- **``services/generation/``** -- Generator dispatch behind ``/generate-output`` and ``/generate-output-from-project``: ``dispatch.py`` picks the path from the generator's registry entry (``category``, ``required_diagram_type``, ``output_type``; ``needs_beyond_one_diagram`` refuses a generator one diagram cannot feed; ``options.py`` reads the generator's options from the request config, by what its registry entry declares) and builds it through ``besser.generators.runner.build_generator``, the calling contract shared with the :doc:`besser command <cli>`, ``agents.py`` generates agents (BAF), ``downloads.py`` packs the output as a ``GeneratedOutput`` (a ZIP with its provenance file, or one file with its version comment, carrying the traces the generators recorded by path in the download), which the router sends as the download. Every path returns a ``Generation``: that download and the diagrams it was generated from (``DiagramRead``), which the traced endpoints turn into the trace of the run
 - **``services/kg/``** -- The machinery behind the Knowledge Graph endpoints: ``payloads.py`` (parsing a KG diagram from a request, the ``kgSignature`` check, report-to-response mapping), ``decisions.py`` (applying Refine-KG decisions), ``llm.py`` (reaching the user's own LLM provider under one request deadline) and ``validation.py`` (the consistency check under its concurrency cap, and the KG findings of ``/validate-diagram``)
 - **``services/traceability/``** -- ``traced_generation.py``: runs a generation through ``services/generation`` (the same path as the plain endpoints) and builds the trace fragment of the run from its ``Generation`` with ``besser.utilities.generation_trace``
 - **``services/spec_driven/``** -- The machinery behind the Spec-Driven Agent: ``runner.py`` (drives a run and emits SSE), ``run_manager.py`` (durable ownership, SQLite-backed event store, replay), ``runtime.py`` (the per-app state of the runs, see `Runtime State`_), ``model_assembly.py`` (project payload to B-UML models), ``preview.py`` (pre-flight plan, no LLM call), ``github_sync.py`` (a run pushed to GitHub, a GitHub repo imported as a run), ``sse_events.py`` (the typed event schema), ``telemetry.py``, ``incidents.py``. Frames, packaged workspaces and repo writes are redacted by ``besser.utilities.secret_redaction``
@@ -661,7 +661,8 @@ so the paths below are complete as written:
 Code Generation
 ^^^^^^^^^^^^^^^
 
-- ``POST /generate-output`` -- Single diagram to code generation
+- ``GET /generators`` -- Every generator with the options it takes: name, label, one sentence, type, allowed values, default, and what it needs from the model (see :doc:`generators/options`)
+- ``POST /generate-output`` -- Single diagram to code generation. A generator of the class diagram answers 400 when the model is another diagram
 - ``POST /generate-output-from-project`` -- Multi-diagram project generation (e.g., WebApp needs ClassDiagram + GUINoCodeDiagram)
 
 Every ZIP these endpoints return (and every GitHub deploy) has a
@@ -855,6 +856,13 @@ generation (the project's ``settings.config`` in ``/generate-output-from-project
 :doc:`generators/backend`), in every personalization version of a web app. Off by default; a value
 that is not a boolean is a 400.
 
+**Accounts in the generated app.** The same ``config`` accepts ``accounts``: ``true`` generates the app for
+signed-in people only (see :ref:`backend-accounts`). Off by default, so a request without the key gets the app as
+before; a value that is not a boolean is a 400. An app with accounts does not go online on Render:
+``/github/deploy-webapp`` answers 400 and ``/github/app/go-live`` 422 (code ``accounts``), with the reason. Render's
+free plan deletes the app's database each time the app sleeps, restarts or is deployed again, and the next person to
+open it would become its administrator.
+
 **Read-aloud audio in the web app export.** ``POST /generate-output`` for the
 ``web_app`` generator synthesizes the audio of every text marked
 ``data-besser-read-aloud`` while it generates, into the app's ``public/audio``
@@ -920,6 +928,13 @@ Conversion
   A CSV file is UTF-8, with or without a byte order mark, and separated by ``,`` or by ``;``, in which case ``2,5`` is
   read as a decimal number. Columns with a blank header and cells beyond the header are ignored. A header or file name
   that is not an identifier is turned into one (``first name`` becomes ``first_name``)
+- ``POST /text-to-domain-model`` -- One file, a SQL script (``.sql``, ``.ddl``), a PlantUML class diagram (``.puml``,
+  ``.plantuml``, ``.pu``) or a draw.io class diagram (``.drawio``, ``.xml``), to domain model JSON, same response as
+  ``/csv-to-domain-model``. For a pasted text, send it as a ``.txt`` file: its content then says the format. ``warnings`` has one entry
+  (``left-out``) for each kind of thing the diagram does not hold. The file is at most 2 MB of UTF-8 or UTF-16 text. It is parsed, never
+  executed, in a process of its own that is stopped after 30 seconds and has none of the server's secrets. 400 with the
+  reason when it holds no class, 413 when it is too large, 415 for another extension, 503 when four other files are being read.
+  See :doc:`buml_language/model_building/sql_structural`.
 - ``POST /sdmx-to-domain-model`` -- The structure of an SDMX dataflow to domain model JSON, same response as ``/csv-to-domain-model``.
   Body: ``{"provider": "ecb", "dataflow": "EXR"}`` or ``{"baseUrl": "https://...", "dataflow": "AGENCY,ID,VERSION"}``
   (``agency``, ``version`` and ``modelName`` are optional; ``baseUrl`` only when ``BESSER_SDMX_ALLOW_CUSTOM_URL`` is on).
@@ -964,6 +979,9 @@ Validation
 ^^^^^^^^^^
 
 - ``POST /validate-diagram`` -- Unified diagram validation (metamodel + OCL constraints).
+  A class diagram that cannot be converted answers with every problem at once, each with the ids
+  of its elements; two links that give a class and its subclass an end of the same name are
+  accepted, the later one renamed (``address_1``) with a warning.
   OCL invariants are evaluated against an object or user diagram only when
   ``BESSER_ENABLE_OCL_EVALUATION`` is on; otherwise they are checked for syntax only.
   A value outside its attribute's value range is listed in ``invalid_constraints`` with
@@ -1543,7 +1561,13 @@ Generator Configuration
 -----------------------
 
 Each generator can receive configuration options via the ``config`` field in the
-request body:
+request body. The options of a generator, by the names a request uses, are in
+:doc:`generators/options`; ``GET /generators`` returns the same list. A value the option does not
+take is refused with 400; a key that is no option of the generator is skipped. ``dialect`` (SQL) and
+``backend`` (Qiskit) are still accepted for ``sql_dialect`` and ``backend_type``. An option left out
+or empty has its default; an empty ``user_root`` (Supabase) leaves the sign-in rules out.
+
+An agent takes a configuration of its own:
 
 .. list-table::
    :header-rows: 1
@@ -1551,17 +1575,6 @@ request body:
 
    * - Generator
      - Configuration Options
-   * - **Django**
-     - ``project_name``, ``app_name``, ``containerization`` (bool)
-   * - **SQL**
-     - ``dialect`` (sqlite, postgresql, mysql, mssql, mariadb, oracle)
-   * - **SQLAlchemy**
-     - ``dbms`` (sqlite, postgresql, mysql, mssql, mariadb, oracle)
-   * - **JSON Schema**
-     - ``mode`` (regular, smart_data)
-   * - **Qiskit**
-     - ``provider`` (ibm, default; quobly), ``backend`` (aer_simulator, fake_backend, ibm_quantum; quobly takes
-       the first two), ``shots``
    * - **Agent**
      - ``openai_api_key``, ``languages``, ``variations``, ``configurations``,
        ``personalizationMapping`` — see

@@ -41,10 +41,17 @@ def _refused(status, detail):
     ("A OrderLine with this code exists already", "There is already an order line with this code."),
     ("Several Person records have the id 1: say which one with type=Member or type=Staff",
      "Several records have this address. Open the person from its list again."),
-    ("Book 3 breaks the rule enough_pages: self.pages > 10", 'This is not allowed: "Enough pages".'),
+    ("Book 3 breaks the rule enough_pages: context Book inv enough_pages: self.pages > 10",
+     'This is not allowed: "Enough pages".'),
+    ("Book 3 breaks the rule Book_inv_1_1: context Book inv Book_inv_1_1: self.pages > 10", "This is not allowed."),
+    ("Book 3 breaks the rule enough_pages: A book needs more than ten pages", "A book needs more than ten pages."),
     ("NOT NULL constraint failed: book.title", "This cannot be saved. Please check what you entered."),
     ("Library with ID 7 not found", "This library does not exist any more."),
     ("At least 1 Author(s) required", "Choose an author."),
+    # Names of the model in other scripts and with accents
+    ("Étudiant with ID 5 not found", "This étudiant does not exist any more."),
+    ("Человек with ID 5 not found", "This человек does not exist any more."),
+    ("Cannot delete किताब 1: लेखक 2 requires at least 1 किताब", "This किताब cannot be deleted: a लेखक has to keep its किताब."),
     ("The room is closed", "The room is closed."),
 ])
 def test_a_refusal_is_said_in_the_words_of_the_app(say, detail, sentence):
@@ -74,6 +81,18 @@ def test_invalid_input_names_each_field_as_the_form_does(say):
         'This is not allowed: "Long enough".',
         "Born: enter a date.",
     ]
+
+
+@pytest.mark.parametrize("message, sentence", [
+    ("pages must be > 10 and < 99", "Pages: must be more than 10 and less than 99."),
+    ("pages must be yes", "Pages: must be yes."),
+    ("pages must be != -1", "Pages: must be something other than -1."),
+    ("A book needs more than ten pages.", "Pages: A book needs more than ten pages."),
+    ("Constraint 'round_number' violated: pages must be (v % 10) == 0", 'Pages: this is not allowed: "Round number".'),
+    ("Constraint violated: pages must match '^[0-9]+$'", "Pages: this is not allowed."),
+])
+def test_a_broken_rule_is_said_without_its_ocl(say, message, sentence):
+    assert say(_refused(422, [{"loc": ["body", "pages"], "type": "value_error", "msg": f"Value error, {message}"}])) == [sentence]
 
 
 def test_a_crash_shows_no_details_and_a_silent_server_is_named(say):

@@ -37,6 +37,8 @@ tiktoken>=0.7,<1
 pytest>=7.4.0
 cryptography
 openpyxl >= 3.1.0
+# Reads the SQL scripts people import (besser[sql], same pin): a release can change the trees it gives.
+sqlglot==30.41.0
 openai >= 1.52.0
 # Governance DSL parser for governed merging gateways (Docker Compose swarms).
 # It depends on besser itself (besser>=6.5.2) and on
@@ -49,6 +51,9 @@ anthropic >= 0.88.0, < 1
 # Three-way merge of generated files a modify run regenerates (#659). Pinned:
 # a pygit2 release bundles a new libgit2, whose merge can resolve hunks differently.
 pygit2==1.20.1
+# A generated backend changes its database with it when the model changed (database_update.py): the
+# Spec-Driven Agent starts an edited app on the records of the version before. At setup.cfg's range.
+alembic>=1.20.1,<2
 websockets >= 15.0
 # SHACL validation for Knowledge Graph consistency checks. The backend always
 # offers the check; for the library it is the optional ``besser[kg]`` extra

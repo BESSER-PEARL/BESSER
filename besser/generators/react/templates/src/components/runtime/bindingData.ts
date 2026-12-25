@@ -18,7 +18,7 @@ export const getNestedValue = (obj: any, path: string): any => {
   return value;
 };
 
-type FilterOperator = "eq" | "neq" | "gt" | "gte" | "lt" | "lte" | "contains" | "in" | "notin";
+type FilterOperator = "eq" | "neq" | "gt" | "gte" | "lt" | "lte" | "contains" | "in" | "notin" | "any";
 
 interface FilterCondition {
   field: string;
@@ -124,7 +124,7 @@ const parseFilterObject = (obj: any): FilterCondition[] => {
 
 const isLikelyQueryString = (raw: string): boolean => {
   if (!raw.includes("=") || raw.startsWith("(")) return false;
-  if (/==|!=|>=|<=|>|<|~/.test(raw)) return false;
+  if (/==|!=|>=|<=|>|<|~|\|\|/.test(raw)) return false;
   if (/\s/.test(raw)) return false;
   return true;
 };
@@ -162,20 +162,31 @@ const parseConditionString = (expr: string): FilterCondition | null => {
   return { field, op, value: op === "in" || op === "notin" ? parseList(value) : parseScalar(value) };
 };
 
-const parseExpressionConditions = (raw: string): FilterCondition[] => {
+const isReadable = ({ op, value }: FilterCondition): boolean => !(op === "in" && Array.isArray(value) && value.length === 0);
+
+interface ReadExpression {
+  conditions: FilterCondition[];
+  /** Every part of the text is a condition; one that is not is left out of `conditions`. */
+  isWhole: boolean;
+}
+
+const readCondition = (part: string): ReadExpression => {
+  const condition = parseConditionString(part);
+  return condition ? { conditions: [condition], isWhole: isReadable(condition) } : { conditions: [], isWhole: false };
+};
+
+// "a = 1 or b = 2" is one condition that any of its groups can meet; "title = War or Peace" is a value with a word in it.
+const readExpression = (raw: string): ReadExpression => {
+  const sides = splitOutsideValues(raw, /\|\||\bor\b/gi);
+  const groups = sides.length > 1 ? sides.map(readExpression) : [];
+  if (groups.length > 0 && groups.every(({ isWhole }) => isWhole)) {
+    return { conditions: [{ field: "or", op: "any", value: groups.map(({ conditions }) => conditions) }], isWhole: true };
+  }
   const parts = splitOutsideValues(raw, /&&|\band\b|;|,/gi)
     .map((part) => part.trim())
-    .filter(Boolean);
-  const conditions: FilterCondition[] = [];
-  parts.forEach((part) => {
-    if (part.startsWith("(") && /^_+$/.test(maskValues(part))) {
-      conditions.push(...parseExpressionConditions(part.slice(1, -1)));
-      return;
-    }
-    const condition = parseConditionString(part);
-    if (condition) conditions.push(condition);
-  });
-  return conditions;
+    .filter(Boolean)
+    .map((part) => (part.startsWith("(") && /^_+$/.test(maskValues(part)) ? readExpression(part.slice(1, -1)) : readCondition(part)));
+  return { conditions: parts.flatMap(({ conditions }) => conditions), isWhole: parts.length > 0 && parts.every(({ isWhole }) => isWhole) };
 };
 
 const buildQueryParams = (conditions: FilterCondition[]): Record<string, string> => {
@@ -189,6 +200,9 @@ const buildQueryParams = (conditions: FilterCondition[]): Record<string, string>
   });
   return params;
 };
+
+const readsNestedField = ({ field, op, value }: FilterCondition): boolean =>
+  op === "any" ? value.flat().some(readsNestedField) : isNestedField(field);
 
 export const parseFilterExpression = (filter: unknown): ParsedFilter | null => {
   const normalized = normalizeFilterInput(filter);
@@ -210,7 +224,7 @@ export const parseFilterExpression = (filter: unknown): ParsedFilter | null => {
       conditions = parseQueryString(raw);
     }
     if (!conditions.length) {
-      conditions = parseExpressionConditions(raw);
+      conditions = readExpression(raw).conditions;
     }
   } else {
     conditions = parseFilterObject(normalized);
@@ -219,7 +233,7 @@ export const parseFilterExpression = (filter: unknown): ParsedFilter | null => {
   conditions = conditions.filter((cond) => !!cond.field);
   if (!conditions.length) return null;
 
-  const hasNestedFields = conditions.some((cond) => isNestedField(cond.field));
+  const hasNestedFields = conditions.some(readsNestedField);
   const serverCompatible =
     conditions.every((cond) => cond.op === "eq") &&
     !hasNestedFields &&
@@ -251,6 +265,36 @@ const TIME_PATTERN = /^\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/;
 const parseDateOrTime = (text: string): number | null =>
   parseIsoDate(TIME_PATTERN.test(text) ? `1970-01-01T${text}` : text);
 
+// "today", "today-7", "today+30": the day so many days from today, which a condition on a date can name.
+const RELATIVE_DAY = /^today(?:\s*([+-])\s*(\d+))?$/i;
+
+/** The calendar day a relative day stands for, as the API writes a date ("2026-12-25"); any other value as it is. */
+export const resolveDay = (value: any, now: Date = new Date()): any => {
+  const named = typeof value === "string" ? RELATIVE_DAY.exec(value.trim()) : null;
+  if (!named) return value;
+  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + Number(`${named[1] ?? "+"}${named[2] ?? 0}`));
+  const two = (part: number) => String(part).padStart(2, "0");
+  return `${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}`;
+};
+
+// A day alone ("2026-12-25"). A date with a time is compared with it as with the whole day, of the calendar where
+// the app is used: it "is" that day from midnight to midnight, and is "after" it from the next midnight on.
+const BARE_DAY = /^\d{4}-\d{2}-\d{2}$/;
+const isBareDay = (value: any): value is string => typeof value === "string" && BARE_DAY.test(value.trim());
+const hasTime = (value: any): value is string =>
+  typeof value === "string" && value.includes("T") && parseIsoDate(value.trim()) !== null;
+
+/** The first moment, in local time, of the day `days` after a bare day. */
+const dayStart = (day: string, days = 0): number => {
+  const [year, month, date] = day.trim().split("-").map(Number);
+  return new Date(year, month - 1, date + days).getTime();
+};
+
+const isWithinDay = (moment: string, day: string): boolean => {
+  const at = parseIsoDate(moment.trim())!;
+  return at >= dayStart(day) && at < dayStart(day, 1);
+};
+
 const toNumberOrDate = (value: any): number | null => {
   if (value === null || value === undefined) return null;
   if (typeof value === "number" && !Number.isNaN(value)) return value;
@@ -278,6 +322,8 @@ const normalizeForEquality = (value: any): any => {
 };
 
 const valuesEqual = (left: any, right: any): boolean => {
+  if (isBareDay(right) && hasTime(left)) return isWithinDay(left, right);
+  if (isBareDay(left) && hasTime(right)) return isWithinDay(right, left);
   const normalizedLeft = normalizeForEquality(left);
   const normalizedRight = normalizeForEquality(right);
   return normalizedLeft === normalizedRight;
@@ -297,8 +343,14 @@ const conditionValues = (item: any, path: string): any[] =>
 
 // Any of the values may match; "is not" and "not in" ask that none does.
 const evaluateCondition = (item: any, condition: FilterCondition): boolean => {
+  if (condition.op === "any") {
+    return condition.value.some((group: FilterCondition[]) => group.every((one) => evaluateCondition(item, one)));
+  }
   const actual = conditionValues(item, condition.field);
-  const expected = condition.value;
+  // Only a date is compared with a day: a note that says "today" is still found by that word
+  const dated = actual.some((value) => typeof value === "string" && parseIsoDate(value.trim()) !== null);
+  const expected = !dated ? condition.value
+    : Array.isArray(condition.value) ? condition.value.map((value) => resolveDay(value)) : resolveDay(condition.value);
 
   switch (condition.op) {
     case "eq":
@@ -322,6 +374,12 @@ const evaluateCondition = (item: any, condition: FilterCondition): boolean => {
     case "lt":
     case "lte": {
       return actual.some((value) => {
+        if (hasTime(value) && isBareDay(expected)) {
+          const at = parseIsoDate(value.trim())!;
+          if (condition.op === "gt") return at >= dayStart(expected, 1);
+          if (condition.op === "gte") return at >= dayStart(expected);
+          return condition.op === "lt" ? at < dayStart(expected) : at < dayStart(expected, 1);
+        }
         const left = toNumberOrDate(value);
         const right = toNumberOrDate(expected);
         if (left === null || right === null) return false;

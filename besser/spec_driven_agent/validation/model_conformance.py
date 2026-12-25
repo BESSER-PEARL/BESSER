@@ -30,6 +30,7 @@ import os
 import re
 
 from besser.utilities.workspace_fs import read_plain_text, walk_plain
+from besser.spec_driven_agent.model_serializer import association_ends, multiplicity_label
 from besser.spec_driven_agent.planning.model_change import match_classes
 from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
 
@@ -578,8 +579,8 @@ def model_drift(workspace: str, domain_model) -> dict | None:
     (optional)`` or ``(required)``: a column whose nullability the attribute contradicts, a default on a
     column or a ``Create`` schema field (``pydantic_classes.py``) of an attribute required without one,
     or a schema field whose optionality the attribute contradicts), each sorted.
-    A regeneration from the model would drop or change them. Not compared: an end's multiplicity and
-    navigability, a derived flag (no ORM column shows it) and anything outside ``sql_alchemy.py`` but
+    A regeneration from the model would drop or change them. Not compared: an end's multiplicity
+    (:func:`links_drawn_otherwise`) and navigability, a derived flag (no ORM column shows it) and anything outside ``sql_alchemy.py`` but
     the schemas' optionality.
     ``None`` when the workspace has no readable ORM file (another stack), so nothing was compared.
     """
@@ -657,6 +658,58 @@ def model_elements_not_in_code(workspace: str, domain_model) -> dict | None:
         if not any(links(other.type.name, end.name) for end, other in (ends, ends[::-1])):
             missing["associations"].add(association.name)
     return {key: sorted(names) for key, names in missing.items()}
+
+
+_COLLECTIONS = {"List", "list", "Set", "set", "Sequence", "Collection"}
+
+
+def _holds_many(field: _Field) -> bool | None:
+    """Whether a relationship is a collection; None when its annotation does not say."""
+    for keyword in field.value.keywords:
+        if keyword.arg == "uselist" and isinstance(keyword.value, ast.Constant):
+            return bool(keyword.value.value)
+    inner = field.mapped_annotation()
+    if inner is None:
+        return None
+    return _bare(_name(_unwrap_optional(inner)[0])) in _COLLECTIONS
+
+
+def _relationship_target(field: _Field) -> str | None:
+    target = field.value.args[0] if field.value.args else None
+    return target.value if isinstance(target, ast.Constant) and isinstance(target.value, str) else _name(target)
+
+
+def links_drawn_otherwise(workspace: str, domain_model) -> list[tuple[str, str]]:
+    """``(association, what differs)`` of each binary association of which the app's ORM code
+    (``sql_alchemy.py``) holds one record at an end drawn with several, or several at one drawn with one.
+
+    An end the code no longer has is compared with the relationship written in its place: the only one
+    of that class to the same target that no end of the model names (``Topic.course`` for a drawn
+    ``Topic.courses``). An end that cannot be read is not judged."""
+    from besser.generators.python_names import python_safe_model
+
+    in_python = {name: python_name for python_name, name in python_safe_model(domain_model)[1].items()}
+    ends_of = _model_ends(domain_model)
+    found: dict[str, list[str]] = {}
+    for module in filter(None, (_parse(path, workspace) for path in _files(workspace, _ORM_FILE))):
+        relationships = {cls: {name: field for name, field in {**fields, **module.outside_fields.get(cls, {})}.items()
+                               if field.is_relationship} for cls, fields in module.fields.items()}
+        for association in sorted(domain_model.associations, key=lambda a: a.name):
+            for holder, end in association_ends(association) if len(association.ends) == 2 else ():
+                names = {end.name, in_python.get(end.name, end.name)}
+                field = next((relationships[cls][name] for cls in module.lineage(holder) for name in names
+                              if name in relationships[cls]), None)
+                if field is None:
+                    others = [other for name, other in relationships.get(holder, {}).items()
+                              if name not in ends_of[holder] and _relationship_target(other) == end.type.name]
+                    field = others[0] if len(others) == 1 else None
+                many = _holds_many(field) if field is not None else None
+                if many is not None and many != (end.multiplicity.max > 1):
+                    found.setdefault(association.name, []).append(
+                        f"it gives each {holder} {'several' if end.multiplicity.max > 1 else 'at most one'} "
+                        f"{end.type.name} ({end.name}, {multiplicity_label(end.multiplicity)}), and the app's code "
+                        f"{'several' if many else 'only one'}")
+    return [(name, "; ".join(differences)) for name, differences in found.items()]
 
 
 def model_conformance_issues(workspace: str, base: dict, new: dict) -> list[str] | None:

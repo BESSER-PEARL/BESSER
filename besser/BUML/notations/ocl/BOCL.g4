@@ -6,16 +6,15 @@ grammar BOCL;
 oclFile
     : contextDeclaration EOF
     | initConstraints EOF
-    | preCondition EOF
-    | postCondition EOF
+    | operationContract EOF
     ;
 
-preCondition
-    : CONTEXT ID DOUBLECOLON ID LPAREN paramList? RPAREN PRE COLON expression
+operationContract
+    : CONTEXT ID DOUBLECOLON ID LPAREN paramList? RPAREN (COLON typeRef)? operationCondition+
     ;
 
-postCondition
-    : CONTEXT ID DOUBLECOLON ID LPAREN paramList? RPAREN POST COLON expression
+operationCondition
+    : (PRE | POST) name? COLON expression SEMI?
     ;
 
 initConstraints
@@ -27,7 +26,7 @@ contextDeclaration
     ;
 
 constraint
-    : INV ID? COLON expression SEMI?
+    : INV name? COLON expression SEMI?
     ;
 
 paramList
@@ -35,7 +34,7 @@ paramList
     ;
 
 param
-    : ID? COLON typeRef
+    : name? COLON typeRef
     ;
 
 // =============================================================
@@ -62,16 +61,39 @@ collectionType
 // =============================================================
 // Helper rules
 // =============================================================
+// A keyword where only a name can stand (`self.size`, `inv first: ...`) is that name.
+name
+    : ID | keyword
+    ;
+
+keyword
+    : CONTEXT | INIT | INV | PRE | POST | IF | THEN | ELSE | ENDIF | LET | IN | DEF
+    | AND | OR | NOT | XOR | IMPLIES
+    | FORALL | EXISTS | SELECT | REJECT | COLLECT | CLOSURE | INTERSECTION | ISUNIQUE | ASSET
+    | SIZE | ISEMPTY | NOTEMPTY | SUM | INCLUDES | EXCLUDES | UNION | FIRST | LAST | PREPEND | APPEND
+    | ALLINSTANCES | SUBSEQUENCE | SUBORDEREDSET | SYMMETRICDIFFERENCE
+    | OCLISTYPEOF | OCLASTYPE | OCLISKINDOF
+    | BOOLEAN_TYPE | INTEGER_TYPE | REAL_TYPE | STRING_TYPE | SET | BAG | SEQUENCE | ORDEREDSET | DATE
+    ;
+
 iteratorVarDecl
-    : ID (COLON ID)? (COMMA ID (COLON ID)?)*
+    : iteratorVar (COMMA iteratorVar)*
+    ;
+
+iteratorVar
+    : ID (COLON typeRef)?
+    ;
+
+letVar
+    : ID (COLON typeRef)? EQUAL expression
+    ;
+
+collectionItem
+    : expression (DOT DOT expression)?
     ;
 
 iteratorOp
     : FORALL | EXISTS | SELECT | REJECT | COLLECT | CLOSURE
-    ;
-
-compOp
-    : EQUAL | NOTEQUAL | LT | LE | GT | GE
     ;
 
 argList
@@ -90,12 +112,9 @@ expression
     | expression DOT OCLISKINDOF LPAREN typeRef RPAREN                              #dotOclIsKindOf
     | expression DOT ID LPAREN argList? RPAREN                                      #dotMethodCall
     | expression DOT ID                                                             #dotNavigation
-    | expression DOT SIZE                                                           #dotSizeNavigation
-    // Same fallback for `date`: it is a keyword token, so `dotNavigation`
-    // (which expects ID) never matches an attribute literally named `date`.
-    | expression DOT DATE                                                           #dotDateNavigation
-    // And for `closure`, the iterator keyword.
-    | expression DOT CLOSURE                                                        #dotClosureNavigation
+    | expression DOT keyword                                                        #dotKeywordNavigation
+    // The value before the operation, in a postcondition: `self.total@pre`.
+    | expression AT PRE                                                             #atPre
     | expression DOT ALLINSTANCES LPAREN RPAREN                                     #allInstancesExp
 
     // --- Postfix: arrow operations ---
@@ -117,7 +136,10 @@ expression
     | expression ARROW SUBSEQUENCE LPAREN expression COMMA expression RPAREN        #arrowSubSequence
     | expression ARROW SUBORDEREDSET LPAREN expression COMMA expression RPAREN      #arrowSubOrderedSet
     | expression ARROW INTERSECTION LPAREN expression RPAREN                        #intersection
-    | expression ARROW ISUNIQUE LPAREN expression RPAREN                            #isunique
+    | expression ARROW ISUNIQUE LPAREN (iteratorVarDecl PIPE)? expression RPAREN    #isunique
+    // The operations without a keyword of their own (`count`, `one`, `max`, ...): the visitor knows their names.
+    | expression ARROW ID LPAREN iteratorVarDecl PIPE expression RPAREN             #arrowNamedIterator
+    | expression ARROW ID LPAREN argList? RPAREN                                    #arrowNamedCall
     // --- Unary ---
     | (NOT | MINUS) expression                                                      #unaryExpr
 
@@ -128,13 +150,18 @@ expression
     | expression (PLUS | MINUS) expression                                          #addSubExpr
 
     // --- Binary: comparison ---
-    | expression compOp expression                                                  #comparisonExpr
+    // `<` binds tighter than `=`, as in the OCL standard: `self.big = self.a > 4` compares a truth value.
+    | expression (LT | LE | GT | GE) expression                                     #comparisonExpr
+    | expression (EQUAL | NOTEQUAL) expression                                      #comparisonExpr
 
     // --- Binary: logical (lowest precedence) ---
     | expression AND expression                                                     #andExpr
-    | expression XOR expression                                                     #xorExpr
     | expression OR expression                                                      #orExpr
+    | expression XOR expression                                                     #xorExpr
     | expression IMPLIES expression                                                 #impliesExpr
+
+    // --- A let covers everything after its `in` ---
+    | LET letVar (COMMA letVar)* IN expression                                      #letExpr
 
     // --- Non-recursive: if-then-else and primary ---
     | IF expression THEN expression ELSE expression ENDIF                           #ifThenElseExpr
@@ -156,6 +183,7 @@ primaryExpression
     | DATE DOUBLECOLON ID LPAREN RPAREN                         #dateFuncExpr
     | ID LPAREN argList? RPAREN                                 #functionCallExpr
     | LPAREN expression RPAREN                                  #parenExpr
+    | (SET | BAG | SEQUENCE | ORDEREDSET) LBRACE (collectionItem (COMMA collectionItem)*)? RBRACE  #collectionLiteral
     | ID                                                        #idExpr
     ;
 
@@ -250,11 +278,12 @@ PLUS        : '+' ;
 MINUS       : '-' ;
 STAR        : '*' ;
 DIVIDE      : '/' ;
+AT          : '@' ;
 
 // Literals (before ID so they match first)
 BOOLEAN_LITERAL : 'true' | 'false' ;
-NUMBER          : [0-9]+ ('.' [0-9]+)? ;
-STRING_LITERAL  : '\'' (~['\\\r\n] | '\\' .)* '\'' ;
+NUMBER          : [0-9]+ ('.' [0-9]+)? ([eE] [+\-]? [0-9]+)? ;
+STRING_LITERAL  : '\'' (~['\\\r\n] | '\\' .)* '\'' | '"' (~["\\\r\n] | '\\' .)* '"' ;
 
 // Identifiers (last so keywords take priority)
 ID              : [a-zA-Z_][a-zA-Z0-9_]* ;

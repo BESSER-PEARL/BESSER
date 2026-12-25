@@ -57,13 +57,17 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
     def __init__(self, model: DomainModel, gui_model: GUIModel, output_dir: str = None, app_name: str = None,
                  built_with_besser: bool = True,
                  read_aloud_audio: bool = False, openai_api_key: str = None,
-                 read_aloud_budget: ReadAloudBudget = None, chats: Dict[str, str | None] = None):
+                 read_aloud_budget: ReadAloudBudget = None, list_search: bool = False,
+                 accounts: bool = False, chats: Dict[str, str | None] = None):
         """
         ``read_aloud_audio``: synthesize the audio of read-aloud texts while generating (the one
         step that calls an external service); off by default. When on and no TTS key is
         available this raises ``ReadAloudAudioError``.
         ``openai_api_key``: key for that call; falls back to ``OPENAI_API_KEY``.
         ``read_aloud_budget``: the request's audio cap, shared by every app one request generates.
+        ``list_search``: whether the backend is generated with it (the types of the API client).
+        ``accounts``: people sign in before they see the app (``src/accounts``), for a backend generated with
+        ``accounts``, which answers only them.
         ``chats``: by the ``agent_name`` of a chat (``""`` without one), why it has no agent to talk to, which the
         chat then shows instead of connecting. A chat with ``None``, or not in here, connects.
         """
@@ -72,10 +76,12 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         self.openai_api_key = openai_api_key
         self.read_aloud_budget = read_aloud_budget or ReadAloudBudget()
         self.gui_model = gui_model
+        self.list_search = list_search
         # The application's name as its users see it (browser tab, README)
         self.app_name = app_name
         # A small "Built with BESSER" link at the foot of the app
         self.built_with_besser = built_with_besser
+        self.accounts = accounts
         self.chats = dict(chats or {})
         templates_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
         self.env = traced_environment(
@@ -98,7 +104,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         Generates all chart component files (ChartBlock imports them unconditionally).
         """
 
-        self._api_context = api_client_context(self.model)
+        self._api_context = api_client_context(self.model, self.list_search)
         context = self._build_generation_context()
         context.update(self._api_context)
         used_component_types = self._get_used_component_types()
@@ -170,7 +176,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         """
         written = []
         with self._placeholders_pruned():
-            context = api_client_context(self.model)
+            context = api_client_context(self.model, self.list_search)
             for template in API_CLIENT_TEMPLATES:
                 self._write_traced(template[:-3], self.env.get_template(template).render(**context))
                 written.append(template[:-3])
@@ -178,6 +184,9 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
 
     def _should_generate_file(self, rel_path: str, used_component_types: set) -> bool:
         """Determine if a file should be generated based on component usage."""
+        if os.path.join("src", "accounts") + os.sep in rel_path:
+            return self.accounts
+
         # MapBlock (and its leaflet deps in package.json.j2) only ship when the
         # GUI model actually contains a Map component.
         if os.path.basename(rel_path) == "MapBlock.tsx":

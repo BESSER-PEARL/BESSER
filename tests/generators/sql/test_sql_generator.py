@@ -1,10 +1,12 @@
+import contextlib
 import re
 import os
+import sqlite3
 import pytest
 from besser.generators.sql import SQLGenerator
 from besser.BUML.metamodel.structural import (
     Class, DomainModel, DateType, DateTimeType, TimeType, StringType, IntegerType, BooleanType, Constraint,
-    Property, BinaryAssociation, Multiplicity, Enumeration, EnumerationLiteral
+    Property, BinaryAssociation, Generalization, Multiplicity, Enumeration, EnumerationLiteral
 )
 
 
@@ -546,7 +548,7 @@ def test_statements_end_without_blank_line_or_trailing_spaces(tmpdir):
     ddl = _read_sql(output_dir, "sqlite")
 
     assert ddl.startswith("CREATE TABLE ")
-    assert ddl.count(");\n") == 2
+    assert ddl.count(");\n") == 3  # two tables, and the index of the foreign key
     assert "\n;" not in ddl
     assert "\n\n\n" not in ddl and ddl.endswith(");\n")
     assert all(line == line.rstrip() for line in ddl.splitlines())
@@ -743,8 +745,6 @@ def test_a_key_column_is_no_longer_than_the_database_can_index(tmpdir, caplog, d
 # A modelled default is written as a DEFAULT clause of the DDL
 # --------------------------------------------------------------------------- #
 def _model_with_default(type_, default, extra=None):
-    from besser.BUML.metamodel.structural import PrimitiveDataType
-
     field = Property(name="field", type=type_)
     field.default_value = default
     attributes = {Property(name="id", type=IntegerType, is_id=True), field}
@@ -975,3 +975,73 @@ def test_an_editor_default_with_a_value_range_is_written_as_a_default_clause(tmp
     ddl = _read_sql(tmpdir, dialect)
     assert f"DEFAULT {default}" in _column_line(ddl, "attr")
     assert "CHECK (attr >= 0 AND attr <= 7)" in ddl
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "postgresql", "mysql", "mariadb", "mssql", "oracle"])
+def test_a_foreign_key_has_its_index(domain_model_with_enums, tmp_path, dialect):
+    """The script left out each ``index=True`` of the columns: SQLAlchemy keeps an index apart from its table."""
+    SQLGenerator(model=domain_model_with_enums, output_dir=str(tmp_path), sql_dialect=dialect).generate()
+    sql = (tmp_path / f"tables_{dialect}.sql").read_text(encoding="utf-8")
+    indexes = re.findall(r"^CREATE INDEX (\S+) ON (\S+) \((.*)\);$", sql, re.M)
+    assert [tuple(name.strip('"`[]') for name in index) for index in indexes] == [
+        ("ix_book_locatedIn_id", "book", "locatedIn_id")]
+    if dialect == "sqlite":
+        connection = sqlite3.connect(":memory:")
+        connection.executescript(sql)
+        plan = connection.execute("EXPLAIN QUERY PLAN SELECT * FROM book WHERE locatedIn_id = 1").fetchall()
+        assert "USING INDEX" in plan[0][-1]
+
+
+def _order_with_lines(is_composite):
+    order = Class("Order", attributes={Property("name", StringType)})
+    line = Class("Line", attributes={Property("name", StringType)})
+    return DomainModel("Sales", types={order, line}, associations={BinaryAssociation("has", {
+        Property("order", order, multiplicity=Multiplicity(1, 1), is_composite=is_composite),
+        Property("lines", line, multiplicity=Multiplicity(0, "*"))})})
+
+
+@pytest.mark.parametrize("dialect, is_composite, cascades", [
+    ("sqlite", True, True), ("postgresql", True, True), ("oracle", True, True),
+    ("mssql", True, False),  # refuses a table that two such keys can reach
+    ("postgresql", False, False)])
+def test_the_parts_of_a_composition_are_deleted_with_their_whole(tmp_path, dialect, is_composite, cascades):
+    SQLGenerator(_order_with_lines(is_composite), output_dir=str(tmp_path), sql_dialect=dialect).generate()
+    ddl = (tmp_path / f"tables_{dialect}.sql").read_text(encoding="utf-8")
+    assert ("ON DELETE CASCADE" in ddl) == cascades
+
+
+def test_a_part_of_a_subclass_is_deleted_with_its_whole(tmp_path):
+    """The key of the subclass to its parent kept the row, and the whole could not be deleted."""
+    folder, doc, memo, note = (Class(name, attributes={Property("name", StringType)} if name != "Memo" else set())
+                               for name in ("Folder", "Doc", "Memo", "Note"))
+    holds = BinaryAssociation("holds", ends={Property("folder", folder, is_composite=True),
+                                             Property("docs", doc, multiplicity=Multiplicity(0, "*"))})
+    model = DomainModel("Files", types={folder, doc, memo, note}, associations={holds}, generalizations={
+        Generalization(general=doc, specific=memo), Generalization(general=memo, specific=note)})
+    SQLGenerator(model, output_dir=str(tmp_path)).generate()
+    with contextlib.closing(sqlite3.connect(":memory:")) as database:
+        database.executescript("PRAGMA foreign_keys = ON;" + (tmp_path / "tables_sqlite.sql").read_text(encoding="utf-8"))
+        database.executescript("""
+            INSERT INTO folder (id, name) VALUES (1, 'f');
+            INSERT INTO doc (id, name, folder_id, type_spec) VALUES (1, 'd', 1, 'note');
+            INSERT INTO memo (id, type_spec) VALUES (1, 'note');
+            INSERT INTO note (id, name) VALUES (1, 'n');
+            DELETE FROM folder;""")
+        assert [database.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in ("doc", "memo", "note")] \
+            == [0, 0, 0]
+
+
+def test_the_key_of_a_subclass_that_is_no_part_stays_as_it_was(tmp_path):
+    doc, memo = Class("Doc", attributes={Property("name", StringType)}), Class("Memo")
+    model = DomainModel("Files", types={doc, memo}, generalizations={Generalization(general=doc, specific=memo)})
+    SQLGenerator(model, output_dir=str(tmp_path)).generate()
+    assert "CASCADE" not in (tmp_path / "tables_sqlite.sql").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "mssql", "oracle"])
+def test_an_enumeration_column_takes_its_literals_only(tmp_path, dialect):
+    status = Enumeration("Status", {EnumerationLiteral("OPEN"), EnumerationLiteral("DONE")})
+    task = Class("Task", attributes={Property("status", status)})
+    SQLGenerator(DomainModel("Work", types={task, status}), output_dir=str(tmp_path), sql_dialect=dialect).generate()
+    ddl = (tmp_path / f"tables_{dialect}.sql").read_text(encoding="utf-8")
+    assert re.search(r"CHECK \(\[?\"?status\]?\"? IN \(N?'(OPEN|DONE)', N?'(OPEN|DONE)'\)\)", ddl), ddl

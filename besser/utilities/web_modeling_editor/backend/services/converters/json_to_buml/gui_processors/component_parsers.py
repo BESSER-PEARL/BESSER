@@ -5,6 +5,7 @@ Basic component parsers for GUI elements (Button, Text, Image, InputField, etc.)
 import json
 import logging
 import re
+import unicodedata
 from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -43,7 +44,7 @@ from besser.BUML.metamodel.gui.events_actions import (
 )
 from besser.BUML.metamodel.structural import DomainModel, Enumeration
 from besser.utilities import sort_by_timestamp
-from besser.utilities.gui_forms import button_actions, elements_in_order, field_labels, is_radio_button
+from besser.utilities.gui_forms import button_actions, control_for, elements_in_order, field_labels, is_radio_button
 
 from .component_helpers import (
     collect_input_fields_recursive,
@@ -952,7 +953,10 @@ def _group_radios(inputs, captions: Dict[InputField, str]) -> set:
 
 
 def _normalized(value: Any) -> str:
-    return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
+    """A name as inputs and attributes are compared: its letters, marks and digits in any script, without case
+    (``order-date`` is ``orderDate``). Marks are kept: they are the vowels of Hindi, Thai and other scripts."""
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    return "".join(char for char in text if unicodedata.category(char)[0] in "LMN") or text
 
 
 def _input_keys(input_field) -> List[str]:
@@ -963,8 +967,19 @@ def _input_keys(input_field) -> List[str]:
 
 
 def _attribute_for(input_field, domain_class):
-    by_name = {_normalized(attr.name): attr for attr in domain_class.all_attributes()}
-    return next((by_name[key] for key in _input_keys(input_field) if key in by_name), None)
+    """The attribute an input names, by the first of its names that is one (the "Field" setting, the html
+    name, the input's own): the attribute of exactly that name, else the one of that name as it is compared."""
+    attrs = input_field.custom_attributes or {}
+    exact: Dict[str, Any] = {}
+    compared: Dict[str, Any] = {}
+    for attribute in sort_by_timestamp(list(domain_class.all_attributes())):
+        exact.setdefault(attribute.name, attribute)
+        compared.setdefault(_normalized(attribute.name), attribute)
+    for name in filter(None, (attrs.get("data-field-name"), attrs.get("name"), input_field.name)):
+        attribute = exact.get(name) or compared.get(_normalized(name))
+        if attribute is not None:
+            return attribute
+    return None
 
 
 def _follow_renames(inputs, class_model) -> None:
@@ -1034,6 +1049,18 @@ def _infer_form_class(inputs, domain_model, form_name: str):
     return None
 
 
+def _fit_to_attribute(input_field, attribute) -> None:
+    """Give a plain ``<input>`` without a ``type`` the control of its attribute: a number field, a date, a tick
+    box, the values of an enumeration. An input that names its control (``type="text"`` too) keeps it."""
+    attrs = input_field.custom_attributes or {}
+    if input_field.field_type == InputFieldType.Text and "type" not in attrs and "data-gui-type" not in attrs:
+        input_field.field_type = control_for(attribute)
+        if input_field.field_type == InputFieldType.Checkbox and input_field.required:
+            # A box that is not ticked is a value, "no": a browser lets a required one be saved as "yes" only
+            input_field.required = False
+            input_field.validationRules = re.sub(r"^required(,|$)", "", input_field.validationRules or "") or None
+
+
 def _bind_form(form: Form, inputs, class_ref: Optional[str], class_model, domain_model, in_labels=frozenset()) -> None:
     """Bind the form and its inputs to a domain class (see ``parse_form``). An
     inferred class is chosen from every input, else from the inputs not inside
@@ -1070,6 +1097,7 @@ def _bind_form(form: Form, inputs, class_ref: Optional[str], class_model, domain
             input_field.data_binding = DataBinding(
                 domain_concept=domain_class, data_field=attribute, name=f"{input_field.name}_binding"
             )
+            _fit_to_attribute(input_field, attribute)
             continue
         named = (input_field.custom_attributes or {}).get("data-field-name")
         if named or class_ref:

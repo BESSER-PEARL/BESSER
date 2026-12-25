@@ -38,18 +38,40 @@ _CLEANUP_INTERVAL_SECONDS = 3600  # 1 hour
 
 
 
+def _finished_run_max_age(root: str, name: str) -> int:
+    """Seconds the folder ``name`` of a spec-driven run is kept for its owner; 0 unless the run finished.
+
+    A finished run has a manifest in ``<workspace>.download``. A failed or
+    interrupted one has none, and only the temp cleanup removes its workspace.
+    """
+    # Imported here: the spec_driven package imports this module.
+    from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
+        _DOWNLOAD_MANIFEST_NAME,
+        run_download_dir,
+    )
+
+    download_dir = run_download_dir(name.partition(".")[0])
+    if not os.path.isfile(os.path.join(root, download_dir, _DOWNLOAD_MANIFEST_NAME)):
+        return 0
+    settings = get_settings()
+    return settings.llm_archive_ttl_seconds if name == download_dir else settings.llm_download_ttl_seconds
+
+
 def cleanup_old_temp_files(max_age_hours: int = TEMP_DIR_MAX_AGE_HOURS) -> None:
     """Remove BESSER-created temp directories older than *max_age_hours*.
 
     The function iterates over the system temp directory, identifies
     directories whose names start with one of the known BESSER prefixes,
     and deletes any that were last modified more than *max_age_hours* ago.
+    The folders of a finished spec-driven run are kept for the run's
+    configured lifetimes when those are longer (:func:`_finished_run_max_age`).
 
     Errors on individual directories are logged and silently skipped so
     that one problematic entry does not prevent the rest from being cleaned.
     Run records past their retention go too (``prune_run_evidence``).
     """
-    cutoff = time.time() - (max_age_hours * 3600)
+    now = time.time()
+    max_age = max_age_hours * 3600
     removed = 0
 
     scan_roots: list[tuple[str, tuple[str, ...]]] = [
@@ -79,8 +101,9 @@ def cleanup_old_temp_files(max_age_hours: int = TEMP_DIR_MAX_AGE_HOURS) -> None:
                 continue
 
             try:
-                mtime = os.path.getmtime(full_path)
-                if mtime < cutoff:
+                age = now - os.path.getmtime(full_path)
+                if age > max_age and (not entry.startswith(LLM_TEMP_DIR_PREFIX)
+                                      or age > _finished_run_max_age(tmp_root, entry)):
                     shutil.rmtree(full_path, ignore_errors=True)
                     removed += 1
             except OSError as exc:

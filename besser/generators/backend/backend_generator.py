@@ -13,18 +13,23 @@ from besser.generators import GeneratorInterface
 from besser.generators.generated_header import README_MARKER, find_readme
 from besser.generators.generator_interface import require_database_file_name, require_valid_identifiers
 from besser.generators.rest_api import RESTAPIGenerator
-from besser.generators.rest_api.rest_api_generator import BACKEND_HTTP_METHODS, supported_http_methods
+from besser.generators.rest_api.rest_api_generator import (
+    ALEMBIC_REQUIREMENT, BACKEND_HTTP_METHODS, supported_http_methods,
+)
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
 from besser.generators.pydantic_classes import PydanticGenerator
 from besser.generators.backend.api_contract import build_api_contract, render_api_markdown
-from besser.generators.backend.api_generator import default_api_title, generate_modular_api
+from besser.generators.backend.api_generator import (
+    ACCOUNTS_FILE, ACCOUNTS_REQUIREMENTS, ACCOUNTS_TABLES, default_api_title, generate_modular_api,
+)
 from besser.generators.backend.api_tests import (
     _ApiShape, _json_value, _Planner, _Unbuildable, generate_api_tests,
 )
 from besser.generators.backend.docker_files import generate_docker_files
 from besser.generators.backend.nn_methods import NN_PACKAGE, TORCH_REQUIREMENT, generate_nn_methods
 from besser.generators.python_names import (
-    require_usable_model, with_own_members_in_links, with_required_ends_navigable, without_repetitions,
+    join_table_names, require_usable_model, with_own_members_in_links, with_required_ends_navigable,
+    without_repetitions,
 )
 from besser.utilities.template_cache import CachedEnvironment
 
@@ -68,6 +73,15 @@ class BackendGenerator(GeneratorInterface):
                                 for your own tests; run as a script, it fills a running backend). Defaults to False.
         readme (bool, optional): Also write ``README.md``: how to run the backend and create a first record.
                                 Defaults to True. Off for a backend inside an app that has its own README.
+        list_search (bool, optional): ``GET /x/paginated/`` and ``GET /x/search/`` also take ``search``, a text
+                                looked for in every text attribute, and for each number its range
+                                (``price_from``, ``price_to``). Defaults to False.
+        accounts (bool, optional): People sign in. Also write ``accounts.py``: every route then needs a signed-in
+                                account (``Authorization: Bearer``), also one added in ``extensions.py``. The first
+                                account is made with ``POST /auth/sign-up`` and is the administrator, who adds the
+                                others; passwords are stored as argon2 hashes, sessions end after 12 hours. The
+                                accounts have their own tables: no class of the model is an account. Defaults to
+                                False: the API answers anyone who reaches it.
 
     Attributes:
         traced_files (dict[str, FileTrace]): After ``generate()``, what each traced file was rendered from,
@@ -81,7 +95,8 @@ class BackendGenerator(GeneratorInterface):
 
     def __init__(self, model: DomainModel, http_methods: list = None, nested_creations: bool = False, output_dir: str = None, docker_image: bool = False, docker_config_path: str = None, port: int = None,
                  api_title: str = None, api_description: str = None, api_version: str = None,
-                 uniform_responses: bool = False, tests: bool = False, readme: bool = True):
+                 uniform_responses: bool = False, tests: bool = False, readme: bool = True,
+                 list_search: bool = False, accounts: bool = False):
         super().__init__(model, output_dir)
         self.http_methods = supported_http_methods(http_methods, BACKEND_HTTP_METHODS)
         self.nested_creations = nested_creations
@@ -94,6 +109,8 @@ class BackendGenerator(GeneratorInterface):
         self.uniform_responses = uniform_responses
         self.tests = tests
         self.readme = readme
+        self.list_search = list_search
+        self.accounts = accounts
         self.config = self.load_config()
         self.has_nn_methods = False
 
@@ -144,6 +161,12 @@ class BackendGenerator(GeneratorInterface):
         sql_alchemy = SQLAlchemyGenerator(model=model, output_dir=self.output_dir, api_names=True)
         sql_alchemy.validate_model()
         sql_alchemy.validate_attribute_types()
+        if self.accounts:
+            tables = {cls.name.lower() for cls in model.get_classes()} | {name for _, name in join_table_names(model).values()}
+            if tables & set(ACCOUNTS_TABLES):
+                raise ValueError(
+                    f"With accounts, the tables {' and '.join(ACCOUNTS_TABLES)} hold the accounts: rename the class "
+                    f"or association of the model that has the table {sorted(tables & set(ACCOUNTS_TABLES))[0]}.")
         if self.output_dir is not None:
             backend_folder_path = self.output_dir
             os.makedirs(backend_folder_path, exist_ok=True)
@@ -158,9 +181,10 @@ class BackendGenerator(GeneratorInterface):
 
         # requirements.txt is shared boilerplate with the standalone REST API
         # generator; reuse it instead of duplicating the dependency list here.
-        RESTAPIGenerator(model=self.model, output_dir=backend_folder_path).generate_requirements()
+        RESTAPIGenerator(model=self.model, backend=True, output_dir=backend_folder_path).generate_requirements(
+            extra=ACCOUNTS_REQUIREMENTS if self.accounts else ())
 
-        # main_api.py (slim app + router includes) + database.py + bal_stdlib.py
+        # main_api.py (slim app + router includes) + database.py + database_update.py + bal_stdlib.py
         # + routers/<class>.py, one router per resource.
         generate_modular_api(
             model=model,
@@ -173,11 +197,13 @@ class BackendGenerator(GeneratorInterface):
             api_description=self.api_description,
             api_version=self.api_version,
             uniform_responses=self.uniform_responses,
+            list_search=self.list_search,
+            accounts=self.accounts,
         )
 
         # The routes above as data, and as a reference for people and coding agents.
         served_model = without_repetitions(model)
-        contract = build_api_contract(served_model, self.http_methods)
+        contract = build_api_contract(served_model, self.http_methods, self.list_search)
         # A name is text, not markup: "_draft_" and "C#" stay as they are.
         title = re.sub(r"([\\`*_\[\]<>#])", r"\\\1", " ".join((self.api_title or default_api_title(self.model)).split()))
         self._write_file(API_CONTRACT_FILE, json.dumps(contract, indent=2) + "\n", output_dir=backend_folder_path)
@@ -201,13 +227,13 @@ class BackendGenerator(GeneratorInterface):
         self.has_nn_methods = generate_nn_methods(self.model, backend_folder_path)
 
         if self.tests:
-            generate_api_tests(served_model, self.http_methods, backend_folder_path)
+            generate_api_tests(served_model, self.http_methods, backend_folder_path, accounts=self.accounts)
 
         if self.docker_image:
             if self.config:
                 self.build_and_push_docker_image(backend_folder_path)
             else:
-                generate_docker_files(backend_folder_path, include_nn=self.has_nn_methods)
+                generate_docker_files(backend_folder_path, include_nn=self.has_nn_methods, accounts=self.accounts)
 
     def _write_readme(self, served_model: DomainModel, title: str, port: "int | str", backend_folder_path: str) -> None:
         """Write the README that tells how to run the backend and create a first record."""
@@ -222,6 +248,7 @@ class BackendGenerator(GeneratorInterface):
             url=f"http://localhost:{port}",
             record=self._first_record(served_model),
             tests=self.tests,
+            accounts=self.accounts,
             marker=README_MARKER,
         ), output_dir=backend_folder_path)
 
@@ -271,12 +298,16 @@ class BackendGenerator(GeneratorInterface):
             nn_lines = (f"COPY nn_runtime.py /app\n        COPY {NN_PACKAGE}/ /app/{NN_PACKAGE}/\n"
                         f"        RUN pip install \"{TORCH_REQUIREMENT}\"\n")
 
+        accounts_copy = f"COPY {ACCOUNTS_FILE} /app\n        " if self.accounts else ""
+        accounts_install = "".join(
+            f'RUN pip install "{requirement}"\n        ' for requirement in ACCOUNTS_REQUIREMENTS) if self.accounts else ""
+
         dockerfile_content = f"""
         FROM python:3.9-slim
         WORKDIR /app
 
         COPY main_api.py extensions.py* /app/
-        COPY database.py /app
+        {accounts_copy}COPY database.py database_update.py /app/
         COPY bal_stdlib.py /app
         COPY pydantic_classes.py /app
         COPY sql_alchemy.py /app
@@ -287,8 +318,9 @@ class BackendGenerator(GeneratorInterface):
         RUN pip install pydantic==2.6.3
         RUN pip install uvicorn==0.28.0
         RUN pip install SQLAlchemy==2.0.29
+        RUN pip install "{ALEMBIC_REQUIREMENT}"
         RUN pip install httpx==0.27.0
-        {nn_lines}
+        {accounts_install}{nn_lines}
 
         EXPOSE {docker_port}
         CMD ["python", "main_api.py"]

@@ -4,6 +4,7 @@ import { aggregate, normalizeAggregation } from "./aggregate";
 import { DataMessage, FAILED_TEXT, UNBOUND_TEXT } from "./DataMessage";
 import { useDataVersion } from "./dataVersion";
 import { loadRows } from "./loadRows";
+import { useOpenRecordKey, useRecordGone } from "./useRecords";
 
 export interface MetricCardBlockProps {
   id: string;
@@ -33,9 +34,20 @@ export const MetricCardBlock: React.FC<MetricCardBlockProps> = ({
   const [attempt, setAttempt] = useState(0);
   const dataVersion = useDataVersion();
   const endpoint = dataBinding?.endpoint;
+  // On a record page the card can be about the records of the open one
+  const context = dataBinding?.context;
+  const recordKey = useOpenRecordKey(context?.key);
+  const waiting = Boolean(context) && recordKey === undefined;
+  const gone = useRecordGone(context);
+
+  // Another record is open: the figure of the last one is not its figure
+  useEffect(() => {
+    setValue(null);
+    setFailed(false);
+  }, [recordKey]);
 
   useEffect(() => {
-    if (!endpoint) return;
+    if (!endpoint || waiting || gone) return;
     let current = true;
     loadRows({
       endpoint,
@@ -43,6 +55,9 @@ export const MetricCardBlock: React.FC<MetricCardBlockProps> = ({
       filter: dataBinding?.filter_expression || dataBinding?.filter,
       searchFields: dataBinding?.search_fields,
       fields: [dataBinding?.data_field],
+      context,
+      recordKey,
+      keyFields: dataBinding?.row_key_fields,
     })
       .then((data) => {
         if (!current) return;
@@ -64,9 +79,16 @@ export const MetricCardBlock: React.FC<MetricCardBlockProps> = ({
     dataBinding?.filter_expression,
     dataBinding?.data_field,
     dataBinding?.aggregation,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    JSON.stringify(context),
+    recordKey,
+    waiting,
+    gone,
     attempt,
     dataVersion,
   ]);
+
+  if (gone) return null;
 
   return (
     <MetricCardComponent

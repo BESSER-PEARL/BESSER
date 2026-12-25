@@ -33,6 +33,9 @@ from besser.BUML.metamodel.gui.events_actions import (
     Update,
 )
 
+from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
+    GUI_SHAPES, reject_wrong_shapes,
+)
 from .chart_parsers import (
     apply_chart_colors,
     parse_agent_component,
@@ -248,6 +251,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
         )
 
     gui_diagram = gui_model_json = without_nulls(gui_diagram or {})
+    reject_wrong_shapes(gui_model_json, GUI_SHAPES)
 
     # Build style map from GrapesJS styles
     style_map = build_style_map(gui_model_json.get("styles", []))
@@ -847,8 +851,9 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
         )
 
     # Post-processing: Resolve Action and Button class references
-    def resolve_action_references(elements):
-        """Recursively resolve Action references (target_screen, target_class) and Button class references."""
+    def resolve_action_references(elements, screen):
+        """Recursively resolve Action references (target_screen, target_class) and Button class references
+        of the elements of ``screen``."""
         for element in elements:
             # Resolve Button class references (method_btn, entity_class, instance_source)
             if isinstance(element, Button):
@@ -873,13 +878,17 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
 
                 # Resolve instance_source (Table component reference)
                 if element.instance_source and isinstance(element.instance_source, str):
-                    # Try to find the component by ID
-                    for screen in screen_list:
-                        if hasattr(screen, 'view_elements'):
-                            component = find_component_by_id(screen.view_elements, element.instance_source)
-                            if component:
-                                element.instance_source = component
-                                break
+                    # A row is chosen on the page of the button; only "create" opens the table of another page
+                    places = screen_list if element.actionType == ButtonActionType.Create else [screen]
+                    component = next(filter(None, (
+                        find_component_by_id(place.view_elements, element.instance_source) for place in places)), None)
+                    if component is None:
+                        # Its table was deleted or replaced: the button works as one that never named a table
+                        logger.warning(
+                            "The button %r of the page %r works on the table %r, which is not there: it now takes "
+                            "the table of its class on its page, the open record, or asks for the record.",
+                            element.name, screen.description or screen.name, element.instance_source)
+                    element.instance_source = component
 
                 # Resolve target_screen for Navigate action
                 if element.targetScreen is None and element.actionType == ButtonActionType.Navigate:
@@ -920,7 +929,7 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
 
             # Recursively process children in containers
             if isinstance(element, ViewContainer) and hasattr(element, 'view_elements'):
-                resolve_action_references(element.view_elements)
+                resolve_action_references(element.view_elements, screen)
 
     # Every way a link may name a page: its id, route, name or screen name.
     screens_by_key: Dict[str, Screen] = {}
@@ -989,21 +998,29 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
                 if element.mode == "edit" and element.data_binding is not None and record_class is None:
                     logger.warning("The form %r changes the open record, but its page shows no record", element.name)
             end_name = (element.custom_attributes or {}).get("context-end")
-            if end_name and getattr(element, "data_binding", None) is not None:
+            # A chart draws the records of its series: the setting of the chart is theirs
+            for bound in (element, *(getattr(element, "series", None) or ())) if end_name else ():
+                if getattr(bound, "data_binding", None) is None:
+                    continue
                 end = None if lost_class else find_context_end(
-                    end_name, record_class, element.data_binding.domain_concept, class_model)
+                    end_name, record_class, bound.data_binding.domain_concept, class_model)
                 if end is not None or (record_class is None and not lost_class):
-                    element.data_binding.context_end = end
+                    bound.data_binding.context_end = end
                 else:
                     # The end or the class was renamed or deleted: every record would look as if it belonged to the open one
-                    element.data_binding = None
+                    if bound is not element:
+                        logger.warning("The series %r of the chart %r shows nothing: the chart is kept to the %r of "
+                                       "the open record, which do not lead to %s.",
+                                       bound.label or bound.name, element.name, end_name,
+                                       bound.data_binding.domain_concept.name)
+                    bound.data_binding = None
             if isinstance(element, ViewContainer):
                 resolve_record_references(element.view_elements, record_class, lost_class)
 
     # Apply resolution to all screens
     for screen in screen_list:
         if hasattr(screen, 'view_elements'):
-            resolve_action_references(screen.view_elements)
+            resolve_action_references(screen.view_elements, screen)
             resolve_page_links(screen.view_elements)
             resolve_record_references(screen.view_elements, screen.record_class, screen in lost_record_screens)
     warn_unconnected_components(screen_list)

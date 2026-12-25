@@ -24,6 +24,7 @@ from besser.spec_driven_agent.planning.requirements_ledger import (
 )
 from besser.spec_driven_agent.validation.frontend_resolution import import_specifiers
 from besser.spec_driven_agent.validation.write_diagnostics import _jsonc_to_json
+from besser.utilities.workspace_fs import open_plain
 
 # A path-like token and the line it names: ``x.py line 3``, ``x.py:3:1``, ``x.tsx(3,5)``.
 _NAMED_PATH_RE = re.compile(r"(?<![\w./\\-])([\w./\\-]*\w\.[A-Za-z]\w*)(?:(?: line |:|\()(\d+))?")
@@ -130,7 +131,7 @@ def _aliases(output_dir: str, project: str) -> list[tuple[str, str, list[str]]]:
     """The project's tsconfig/jsconfig ``paths``: (folder they resolve from, alias prefix, target prefixes)."""
     for name in ("tsconfig.json", "tsconfig.app.json", "jsconfig.json"):
         try:
-            with open(os.path.join(output_dir, project, name), encoding="utf-8") as handle:
+            with open_plain(os.path.join(output_dir, project, name), root=output_dir, encoding="utf-8") as handle:
                 options = json.loads(_jsonc_to_json(handle.read())).get("compilerOptions") or {}
         except (OSError, ValueError, AttributeError):
             continue

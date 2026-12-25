@@ -26,14 +26,16 @@ import pytest
 
 from besser.BUML.metamodel.structural import (
     BinaryAssociation, Class, Constraint, DateType, DomainModel, Generalization, IntegerType, Multiplicity, Property,
-    StringType,
+    StringType, TimeDeltaType,
 )
 from besser.spec_driven_agent.pipeline.phase3_repair import Phase3RepairMixin
 from besser.spec_driven_agent.validation import constructibility
 from besser.spec_driven_agent.validation.constructibility import _issues_from_report, collect_constructibility_report
+from besser.spec_driven_agent.validation.invariant_rules import valid_values
 from besser.spec_driven_agent.validation.issues import (
     _classify_issue, finding_families, is_completion_issue, is_not_confirmed,
 )
+from besser.spec_driven_agent.validation.ui_probe import _payload_texts
 from besser.spec_driven_agent.validation.user_wording import user_sentence
 from tests.spec_driven_agent.prompt_budget import conference_model
 from tests.spec_driven_agent.shelf_app import generate_backend, shelf_model
@@ -71,6 +73,14 @@ def _hotel_model() -> DomainModel:
         _invariant(booking, "datesInOrder", "self.checkIn <= self.checkOut"),
         _invariant(booking, "guestsFit", "self.guests <= self.rooms->collect(capacity)->sum()"),
     }
+    return model
+
+
+def _hotel_where_a_booking_without_rooms_is_fine() -> DomainModel:
+    model = _hotel_model()
+    booking = next(cls for cls in model.get_classes() if cls.name == "Booking")
+    model.constraints = {rule for rule in model.constraints if rule.name != "guestsFit"} | {
+        _invariant(booking, "guestsFit", "self.rooms->isEmpty() or self.guests <= self.rooms->collect(capacity)->sum()")}
     return model
 
 
@@ -112,7 +122,7 @@ def _without_validator(field: str):
     def seed(backend: Path) -> None:
         schemas = backend / "pydantic_classes.py"
         text = schemas.read_text(encoding="utf-8")
-        pattern = rf"    @field_validator\('{field}'\)\n    @classmethod\n    def validate_{field}_\d+\(cls, v\):\n.*?        return v\n"
+        pattern = rf"    @field_validator\('{field}'\)\n    @classmethod\n    def validate_\w+_{field}_\d+\(cls, v\):\n.*?        return v\n"
         stripped, count = re.subn(pattern, "", text, flags=re.S)
         assert count == 1, f"the {field} validator is not in the scaffold"
         schemas.write_text(stripped, encoding="utf-8")
@@ -219,7 +229,9 @@ def test_a_rule_finding_of_an_entity_first_created_by_the_attempt_is_newly_visib
 
 @pytest.mark.parametrize("name, model, unverified", [
     ("shelf", _shelf_with_rules, set()),
-    ("hotel", _hotel_model, {"guestsFit"}),
+    ("hotel", _hotel_where_a_booking_without_rooms_is_fine, {"guestsFit"}),
+    # The backend refuses the sample booking, which has no rooms: its rules stay unverified, and none is called broken.
+    ("hotel, rooms needed", _hotel_model, {"guestsFit", "guestRange", "datesInOrder"}),
     ("conference", _conference_with_rules, {"fitsVenue"}),
 ])
 def test_untouched_scaffolds_get_no_rule_blocker(name, model, unverified, tmp_path):
@@ -248,7 +260,7 @@ def test_a_refusal_for_another_reason_does_not_pass_the_rule(tmp_path):
             "        raise HTTPException(status_code=409, detail='the dates overlap another booking')\n"), 1),
             encoding="utf-8")
 
-    report = _probe(tmp_path, _hotel_model(), seed)
+    report = _probe(tmp_path, _hotel_where_a_booking_without_rooms_is_fine(), seed)
     guests = next(rule for rule in report["backends"][0]["rules"] if rule["constraint"] == "guestRange")
     assert guests["verdict"] == "untested", guests
     assert "without the violation" in guests["reason"] and "409" in guests["reason"]
@@ -292,3 +304,91 @@ def test_a_rule_of_an_abstract_parent_is_tested_on_its_subclass(tmp_path):
     report = _probe(tmp_path / "removed", _member_model(), _without_validator("age"))
     [finding] = _rule_findings(report)
     assert finding.startswith("rule: backend: POST /patron/ - Person invariant adult ")
+
+
+def _club_model() -> DomainModel:
+    """Rules that refuse the probe's usual samples: a 1, a low that is not under its high, and a serial
+    number that is the class's id. Every Visit needs a Member, so it is reached only through one."""
+    party = Class(name="Party", is_abstract=True, attributes={Property(name="score", type=IntegerType)})
+    firm = Class(name="Firm", attributes={Property(name="name", type=StringType)})
+    member = Class(name="Member", attributes={Property(name="age", type=IntegerType)})
+    visit = Class(name="Visit", attributes={Property(name="length", type=TimeDeltaType)})
+    gauge = Class(name="Gauge", attributes={
+        Property(name="serial", type=IntegerType, is_id=True), Property(name="low", type=IntegerType),
+        Property(name="high", type=IntegerType)})
+    visits = BinaryAssociation(name="Visits", ends={
+        Property(name="member", type=member, multiplicity=Multiplicity(1, 1)),
+        Property(name="visits", type=visit, multiplicity=Multiplicity(0, "*"))})
+    model = DomainModel(name="Club", types={party, firm, member, visit, gauge}, associations={visits},
+                        generalizations={Generalization(general=party, specific=firm)})
+    model.constraints = {
+        _invariant(party, "goodScore", "self.score > 5"), _invariant(member, "adult", "self.age >= 18"),
+        _invariant(gauge, "longSerial", "self.serial >= 1000"), _invariant(gauge, "spread", "self.low + 3 < self.high"),
+    }
+    return model
+
+
+def test_a_class_whose_rule_excludes_the_usual_sample_is_created_and_its_rule_tested(tmp_path):
+    report = _probe(tmp_path, _club_model())
+    backend = report["backends"][0]
+    assert {name: entry["verdict"] for name, entry in backend["entities"].items()} == {
+        name: "created" for name in ("Firm", "Member", "Visit", "Gauge")}
+    assert {rule["constraint"]: rule["verdict"] for rule in backend["rules"]} == {
+        name: "refused" for name in ("goodScore", "adult", "longSerial", "spread")}, backend["rules"]
+    assert report["issues"] == []
+
+
+def test_a_broken_create_of_a_class_with_a_rule_is_found(tmp_path):
+    def seed(backend: Path) -> None:
+        router = backend / "routers" / "member.py"
+        text = router.read_text(encoding="utf-8")
+        head = "async def create_member(member_data: MemberCreate, database: Session = Depends(get_db)) -> Member:\n"
+        assert head in text
+        router.write_text(text.replace(head, head + "    raise RuntimeError('broken')\n", 1), encoding="utf-8")
+
+    assert any(issue.startswith("create contract:") and "POST /member/" in issue
+               for issue in _probe(tmp_path, _club_model(), seed)["issues"])
+
+
+def test_values_that_abide_by_the_rules_are_not_made_from_an_expression_that_could_exhaust_memory():
+    room = Class(name="Room", attributes={Property(name="code", type=StringType)})
+    model = DomainModel(name="Hotel", types={room})
+    model.constraints = {_invariant(room, "pattern", "self.code.matches('(?:(?:x?){300}){300}')")}
+    assert valid_values(model) == {}
+    model.constraints = {_invariant(room, "pattern", "self.code.matches('[A-Z][0-9]{3}')")}
+    [values] = valid_values(model)["Room"]
+    assert re.fullmatch("[A-Z][0-9]{3}", values["code"])
+
+
+def _stricter_schema(**fields: str):
+    """Seed: the app's Create schema asks more of a field than the model's rule does."""
+    def seed(backend: Path) -> None:
+        schemas = backend / "pydantic_classes.py"
+        text = "from pydantic import Field\n" + schemas.read_text(encoding="utf-8")
+        for field, limits in fields.items():
+            text, count = re.subn(rf"^    {field}: (\w+)$", rf"    {field}: \1 = Field({limits})", text, flags=re.M)
+            assert count == 1, f"{field} is not a plain required field of the scaffold"
+        schemas.write_text(text, encoding="utf-8")
+    return seed
+
+
+@pytest.mark.parametrize("rules, limits", [
+    (["self.capacity > 0"], {"capacity": "ge=10"}),
+    (["self.capacity > 0"], {"capacity": "multiple_of=5"}),
+    (["self.name <> ''"], {"name": "min_length=20"}),
+    (["self.capacity >= 18"], {"capacity": "ge=21"}),
+    (["self.capacity >= 18", "self.name <> ''"], {"name": "min_length=20"}),
+], ids=["minimum", "step", "length", "minimum-above-the-rules", "one-field-each"])
+def test_a_class_whose_schema_is_stricter_than_its_rule_is_created(tmp_path, rules, limits):
+    report = _probe(tmp_path, _room_model(*rules), _stricter_schema(**limits))
+    backend = report["backends"][0]
+    assert backend["entities"]["Room"]["verdict"] == "created"
+    assert {rule["verdict"] for rule in backend["rules"]} == {"refused"}
+    assert report["issues"] == []
+
+
+@pytest.mark.parametrize("rules", [("self.name <> ''",), ("self.name <> ''", "self.capacity >= 18")])
+def test_a_text_that_satisfies_its_rule_stays_one_the_screen_check_can_look_for(tmp_path, rules):
+    [entry] = _probe(tmp_path, _room_model(*rules))["backends"][0]["entities"].values()
+    assert [attempt["outcome"] for attempt in entry["attempts"]] == ["created"]
+    assert _payload_texts(entry["attempts"][0]) == ({"p1-room-name"}, {"p1-room-name"})

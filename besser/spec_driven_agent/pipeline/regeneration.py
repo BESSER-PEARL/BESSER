@@ -34,6 +34,7 @@ model, so only the model change is merged into it.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import keyword
 import logging
@@ -150,6 +151,8 @@ class Regeneration:
     merge_warning: str = ""
     # Files an earlier run left to the agent that now carry that model change: merged again from this run.
     caught_up: list[str] = field(default_factory=list)
+    # The run also brought the generator's screens up to the models (``follow_screens``).
+    screens_followed: bool = False
 
     @property
     def written(self) -> list[str]:
@@ -183,7 +186,7 @@ class Regeneration:
                 "BESSER merged the model change into these edited generated files and kept the edits: "
                 + "; ".join(filter(None, [_paths(self.merged), ("moved " + ", ".join(moved)) if moved else ""]))
                 + ". Do not apply the model change to them again; check that the edits still fit it.")
-        if self.generator in REGENERATED_PATHS:
+        if self.generator in REGENERATED_PATHS and not self.screens_followed:
             lines.append(
                 f"Only {_paths(list(REGENERATED_PATHS[self.generator]))} follow the model by regeneration; the "
                 "generator's other files (its screens) do not: apply the model change to them where it shows.")
@@ -316,6 +319,9 @@ def regenerate(
 
 
 _WEB_APP_FRONTEND = "web_app/frontend/"
+# The module a TypeScript line imports, also for its effect (a stylesheet) or on demand:
+# ``./pages/Room`` of ``from "./pages/Room"``, ``import "./pages/Room"`` and ``import("./pages/Room")``.
+_IMPORTED_MODULE = re.compile(r"""\b(?:from|import)\s*\(?\s*["']([^"']+)["']""")
 _PAGES = _WEB_APP_FRONTEND + "src/pages/"
 # Runtime components a new page may import, written only when the app has none of that name.
 _COMPONENTS = _WEB_APP_FRONTEND + "src/components/"
@@ -360,7 +366,7 @@ class ScreenGeneration:
 
 def generate_new_screens(
     workspace: str, domain_model: DomainModel, gui_model, previous_files: set[str] | None,
-    app_name: str | None = None,
+    app_name: str | None = None, generated: dict[str, bytes] | None = None,
 ) -> tuple[ScreenGeneration | None, str]:
     """Write the page of each screen the GUI model gained since the previous run delivered the app.
 
@@ -371,13 +377,15 @@ def generate_new_screens(
     the runs deleted) does not hold it: a page deleted since stays deleted. New
     files need no merge. The new pages' imports and routes are merged
     into App.tsx, which the generator writes; a hand-written navigation is the agent's.
+    ``generated`` is the frontend the generator writes for these models, when the caller has it.
     Returns None and the reason when nothing was generated.
     """
     if previous_files is None:
         return None, "no recipe of the previous run, so a new screen cannot be told from a deleted one"
-    generated, error = _generate_web_app_frontend(domain_model, gui_model, app_name)
     if generated is None:
-        return None, error
+        generated, error = generate_web_app_frontend(domain_model, gui_model, app_name)
+        if generated is None:
+            return None, error
 
     def new(rel: str) -> bool:
         return rel not in previous_files and not os.path.lexists(os.path.join(workspace, rel))
@@ -397,16 +405,30 @@ def generate_new_screens(
     return result, ""
 
 
+def _components(pages: list[str]) -> list[str]:
+    """The component of each page file, which is the file's name."""
+    return [posixpath.splitext(posixpath.basename(rel))[0] for rel in pages]
+
+
+def _imports_page(line: str, components: list[str]) -> bool:
+    """Whether ``line`` is the generator's App.tsx import of one of the pages' ``components``."""
+    return any(line.strip() == f'import {c} from "./pages/{c}";' for c in components)
+
+
+def _routes_page(line: str, components: list[str]) -> bool:
+    return any(f"element={{<{c} />}}" in line for c in components)
+
+
 def _route_new_pages(workspace: str, app_tsx: bytes | None, result: ScreenGeneration) -> None:
     """Add the new pages' import and route lines, as the generator writes them, to the app's
     App.tsx: each import after its last page import, each route after its last page route. The
     rest of the file, edited or not, is kept; the screens' order may differ from the GUI model's."""
-    components = [posixpath.splitext(posixpath.basename(rel))[0] for rel in result.pages]
+    components = _components(result.pages)
     imports, routes, after = [], [], ""
     for line in _lines(app_tsx):
-        if any(line.strip() == f'import {c} from "./pages/{c}";' for c in components):
+        if _imports_page(line, components):
             imports.append((line, after))
-        elif any(f"element={{<{c} />}}" in line for c in components):
+        elif _routes_page(line, components):
             routes.append((line, after))
         elif line.strip():
             after = line
@@ -429,8 +451,50 @@ def _route_new_pages(workspace: str, app_tsx: bytes | None, result: ScreenGenera
     result.routed = True
 
 
-def _generate_web_app_frontend(domain_model: DomainModel, gui_model,
-                               app_name: str | None) -> tuple[dict[str, bytes] | None, str]:
+# Why ``follow_screens`` did nothing when there was nothing to do.
+SAME_SCREENS = "the generator writes the same screens as for the previous run"
+
+
+def screen_output(generated: dict[str, bytes]) -> dict[str, str]:
+    """What the generator writes for the screens, as a later run compares it: the SHA-256 of each
+    frontend text file a model change does not regenerate (pages, components, App.tsx, styles)."""
+    return {rel: hashlib.sha256(content).hexdigest() for rel, content in generated.items()
+            if rel.startswith(_WEB_APP_FRONTEND) and not is_regenerated("generate_web_app", rel)}
+
+
+def follow_screens(
+    workspace: str, generated: dict[str, bytes], recorded: dict[str, str], previous_files: set[str] | None,
+) -> tuple[Regeneration | None, str]:
+    """Bring the web app's screens up to the models, where the generator now writes them otherwise.
+
+    ``recorded`` is ``screen_output`` of the previous run, made by this BESSER: only a file whose
+    generated text differs from it is looked at, so the same models change nothing, and an edited
+    page is not reported again on each run. Such a file is replaced when it is still byte for
+    byte what the generator wrote then, deleted when the generator no longer writes it and no
+    frontend file imports it, and otherwise kept and listed with the generator's changed lines.
+    Call it before ``generate_new_screens``, which writes and routes the pages the app lacks.
+    ``previous_files`` as there. Returns None and the reason when nothing changed.
+    """
+    now = screen_output(generated)
+    changed = {rel for rel in {*now, *recorded}
+               if is_plain_relpath(rel) and rel.startswith(_WEB_APP_FRONTEND)
+               and not is_regenerated("generate_web_app", rel) and now.get(rel) != recorded.get(rel)}
+    if not changed:
+        return None, SAME_SCREENS
+    try:
+        state = AttributionState.load(workspace)
+    except AttributionStateError as exc:
+        return None, f"the line attribution cannot be trusted ({exc})"[:MAX_REASON_CHARS]
+    if state is None:
+        return None, "the app has no line attribution, so edited screens cannot be told apart"
+    result = _ScreenFollower(workspace, state, previous_files or set(), recorded, changed).run(
+        "generate_web_app", generated)
+    result.screens_followed = True
+    return result, ""
+
+
+def generate_web_app_frontend(domain_model: DomainModel, gui_model,
+                              app_name: str | None) -> tuple[dict[str, bytes] | None, str]:
     """The web app's frontend text files as Phase 1 writes them, by workspace path. No agent is
     passed: a personalized one would call an LLM, and the pages do not depend on it."""
     work = tempfile.mkdtemp(prefix="besser_llm_regen_")
@@ -600,7 +664,7 @@ class _Apply:
         self.result = Regeneration(generator=generator, method=self.method)
         try:
             self._apply(new_files)
-            names = _names_used(self.workspace, skip=set(self.gone_untouched)) if self.gone_untouched else set()
+            names = self._names_in_use(new_files) if self.gone_untouched else set()
             for rel in self.gone_untouched:
                 if os.path.splitext(posixpath.basename(rel))[0] in names:
                     self.result.kept_in_use.append(rel)
@@ -621,6 +685,12 @@ class _Apply:
 
     def _apply(self, new_files: dict[str, bytes]) -> None:
         raise NotImplementedError
+
+    def _names_in_use(self, new_files: dict[str, bytes]) -> set[str]:
+        """The names that keep a file the generator no longer writes: one named so is still referred to.
+        A file that is what the generator writes for the new model needs none of them, whatever words it holds."""
+        as_generated = {rel for rel, content in new_files.items() if read_text_bytes(self.workspace, rel) == content}
+        return _names_used(self.workspace, skip=as_generated | set(self.gone_untouched))
 
     def _write(self, rel: str, content: bytes, done: list[str] | None) -> bool:
         """Write a generated file, or list it as not checked when its folder leads out of
@@ -796,6 +866,72 @@ class _Regenerator(_Apply):
                 self.result.not_restored.append(rel)
             else:
                 self._write(rel, new_bytes, self.result.added)
+
+
+class _ScreenFollower(_Regenerator):
+    """The screen files whose generated text changed since ``recorded``, file by file.
+
+    A file that is byte for byte what the generator wrote then is replaced (or deleted, when it is
+    no longer generated). Any other was edited: it is kept, and the difference between the
+    generator's lines in it and the new text is listed, as a regeneration without stored output
+    lists it. A page the app does not have is left to ``generate_new_screens``, which also routes
+    it, or was deleted on purpose: the lines of such a page in App.tsx are not listed either.
+    """
+
+    def __init__(self, workspace: str, state: AttributionState, previous: set[str], recorded: dict[str, str],
+                 changed: set[str]) -> None:
+        super().__init__(workspace, "web_app", state, previous)
+        self.recorded, self.changed = recorded, changed
+
+    def _apply(self, new_files: dict[str, bytes]) -> None:
+        self.absent_pages = _components([rel for rel in new_files if rel.startswith(_PAGES)
+                                         and not os.path.lexists(os.path.join(self.workspace, rel))])
+        for rel in sorted(self.changed):
+            self._file(rel, new_files.get(rel))
+
+    def _file(self, rel: str, new_bytes: bytes | None) -> None:
+        data = read_text_bytes(self.workspace, rel)
+        if data is None:
+            if not rel.startswith(_PAGES):
+                self._absent_or_unreadable(rel, new_bytes)
+            return
+        if hashlib.sha256(data).hexdigest() == self.recorded.get(rel):
+            if new_bytes is None:
+                self.gone_untouched.append(rel)
+            else:
+                self._write(rel, new_bytes, self.result.replaced)
+            return
+        current = _lines(data)
+        new = _lines(new_bytes) if new_bytes is not None else None
+        if new == current:
+            return
+        owned = [owner in self.owner for owner in self.state.owners_of(rel, current)]
+        update = (FileUpdate(path=rel, no_longer_generated=True) if new is None
+                  else _file_update(rel, current, owned, new))
+        if rel == _APP_TSX:
+            update.added = [(line, after) for line, after in update.added
+                            if not (_imports_page(line, self.absent_pages) or _routes_page(line, self.absent_pages))]
+        if update.no_longer_generated or update.added or update.removed:
+            self.result.to_update.append(update)
+
+    def _names_in_use(self, new_files: dict[str, bytes]) -> set[str]:
+        """The modules the frontend's remaining files import by path: a page's name is also its
+        class's, which the backend and the typed client go on using. A file kept for such an
+        import remains as well, so the scan is repeated until it keeps no further file."""
+        imported: dict[str, set[str]] = {}
+        for rel in iter_attributable_files(self.workspace, WORKSPACE_SKIP_DIRS):
+            if rel.startswith(_WEB_APP_FRONTEND):
+                # ``./Table.css`` and ``./Table.tsx`` name the file Table.*, ``./api.generated`` api.generated.*
+                modules = {posixpath.basename(module) for line in read_text_lines(self.workspace, rel) or []
+                           for module in _IMPORTED_MODULE.findall(line)}
+                imported[rel] = modules | {posixpath.splitext(module)[0] for module in modules}
+        going = set(self.gone_untouched)
+        while True:
+            names = {name for rel, modules in imported.items() if rel not in going for name in modules}
+            kept = {rel for rel in going if os.path.splitext(posixpath.basename(rel))[0] in names}
+            if not kept:
+                return names
+            going -= kept
 
 
 def _moves(base: dict[str, bytes], new_files: dict[str, bytes], present: set[str],

@@ -85,10 +85,11 @@ def _menu():
 
 def test_the_app_shows_the_button_and_keeps_the_entries_of_extensions(build_app):
     app = build_app({"Book": [("title", "str")]}, {"Books": [_menu()], "Authors": [_menu()], "Empty": []})
-    page = app.page("Books")
+    # Two pages show the menu, so it is a component of its own
+    menu = app.file("components", "Navigation.tsx")
 
-    assert 'import { MenuButton } from "../components/runtime/MenuButton";' in page
-    assert page.index("<MenuButton />") < page.index('"/books"') < page.index("<MenuExtras")
+    assert 'import { MenuButton } from "./runtime/MenuButton";' in menu and "<Navigation " in app.page("Books")
+    assert menu.index("<MenuButton />") < menu.index('"/books"') < menu.index("<MenuExtras")
     assert "MenuButton" not in app.page("Empty")
 
 

@@ -19,6 +19,8 @@ from __future__ import annotations
 import logging
 import os
 import re as _re
+import stat
+from typing import NamedTuple
 
 from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
 from besser.spec_driven_agent.execution.process import (
@@ -39,7 +41,14 @@ from besser.spec_driven_agent.validation.issues import (
     _RUFF_BLOCKER_CODES,
     _RUFF_LINE_RE,
 )
-from besser.utilities.workspace_fs import is_plain_file, open_plain_write, walk_plain
+from besser.utilities.workspace_fs import (
+    copy_plain_file,
+    is_plain_file,
+    open_plain,
+    open_plain_write,
+    walk_plain,
+    write_atomic_plain_bytes,
+)
 from besser.spec_driven_agent.pipeline.constants import WORKSPACE_SKIP_DIRS
 
 logger = logging.getLogger(__name__)
@@ -90,10 +99,12 @@ def format_python_files(output_dir: str, rel_paths: list[str]) -> list[str]:
     """``ruff format`` the given workspace files; returns SKIPPED notes, if any.
 
     Formatting changes layout only (ruff checks the AST is unchanged), so it
-    cannot alter what the validated code does.
+    cannot alter what the validated code does. ruff writes in place and empties a
+    file on a full disk, so it formats copies; an original is replaced whole or kept.
     """
     import shutil as _shutil
     import subprocess
+    import tempfile
 
     # A model-planted link, at the file or at any parent directory, must never
     # point the formatter outside the workspace.
@@ -105,20 +116,31 @@ def format_python_files(output_dir: str, rel_paths: list[str]) -> list[str]:
         return [_check_did_not_run(
             "ruff format", "ruff is not installed on this host; the generated Python ships unformatted")]
     try:
-        # --isolated: a model-written ruff.toml / pyproject.toml is not read,
-        # so its "extend" cannot make ruff open files outside the workspace.
-        result = run_bounded(
-            [ruff_bin, "format", "--isolated", "--no-cache", "--", *paths],
-            timeout=_RUFF_FORMAT_TIMEOUT_SECONDS, cwd=output_dir, env=_safe_subprocess_env(),
-        )
+        with tempfile.TemporaryDirectory(prefix="besser_format_") as copies:
+            for path in paths:
+                copy = os.path.join(copies, path)
+                os.makedirs(os.path.dirname(copy), exist_ok=True)
+                copy_plain_file(os.path.join(output_dir, path), copy, root=output_dir, dst_root=copies)
+            # --isolated: a model-written ruff.toml / pyproject.toml is not read,
+            # so its "extend" cannot make ruff open files outside the workspace.
+            result = run_bounded(
+                [ruff_bin, "format", "--isolated", "--no-cache", "--", *paths],
+                timeout=_RUFF_FORMAT_TIMEOUT_SECONDS, cwd=copies, env=_safe_subprocess_env(),
+            )
+            if result.returncode != 0:
+                # A file it could not parse, or a copy it could not write: none is taken.
+                detail = (result.stderr or result.stdout or "").strip().splitlines()[:1]
+                return [_check_did_not_run(
+                    "ruff format", f"the files were left unformatted: {detail[0] if detail else 'no output'}")]
+            for path in paths:
+                copy, original = os.path.join(copies, path), os.path.join(output_dir, path)
+                with open_plain(copy, "rb", root=copies) as fh:
+                    content = fh.read()
+                write_atomic_plain_bytes(original, content, root=output_dir,
+                                         mode=stat.S_IMODE(os.lstat(original).st_mode))
     except (subprocess.TimeoutExpired, OSError) as exc:
         cause = exc.reason if isinstance(exc, CommandStopped) else type(exc).__name__
         return [_check_did_not_run("ruff format", f"it could not run: {cause}")]
-    if result.returncode != 0:
-        # Exit 2 names files it could not parse; it still formats the others.
-        detail = (result.stderr or result.stdout or "").strip().splitlines()[:1]
-        return [_check_did_not_run(
-            "ruff format", f"some files were left unformatted: {detail[0] if detail else 'no output'}")]
     return []
 
 
@@ -129,7 +151,7 @@ def _is_android_module(module_dir: str) -> bool:
     for build_file in ("build.gradle.kts", "build.gradle"):
         path = os.path.join(module_dir, build_file)
         try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
+            with open_plain(path, encoding="utf-8", errors="replace") as fh:
                 if "com.android" in fh.read():
                     return True
         except OSError:
@@ -686,6 +708,92 @@ _CARGO_FETCH_FAILED_RE = _re.compile(
 )
 
 
+# How deep below the run's ``$HOME`` an installed compiler's ``bin`` folder is looked for
+# (``go/bin``, ``sdk/go/bin``, ``.rustup/toolchains/<name>/bin``), and how long it may take to give its version.
+_OWN_COMPILER_DEPTH = 4
+_VERSION_TIMEOUT_SECONDS = 60
+_VERSION_ARGS = {"go": "version", "cargo": "--version", "kotlinc": "-version", "javac": "-version"}
+
+
+class _Compiler(NamedTuple):
+    """A compiler the checks may start. ``own``: the run installed it into its ``$HOME``, so it is
+    code the model fetched and runs in the run's sandbox only, never beside the server."""
+
+    path: str
+    own: bool = False
+
+    def env(self) -> dict[str, str]:
+        """The checks' environment, with the compiler's folder on PATH when only the run has it."""
+        env = _safe_subprocess_env()
+        if self.own:
+            env["PATH"] = os.pathsep.join(filter(None, [os.path.dirname(self.path), env.get("PATH")]))
+        return env
+
+    def run(self, args: list[str], *, workspace: str, cwd: str, timeout: float):
+        """The server's own ``javac`` or ``kotlinc``, which run no code of the project, as they are;
+        the run's in its sandbox. Raises ``OSError`` when that sandbox does not start."""
+        if not self.own:
+            return run_bounded([self.path, *args], timeout=timeout, cwd=cwd, env=self.env())
+        from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
+
+        try:
+            return run_confined([self.path, *args], workspace=workspace, cwd=cwd, timeout=timeout,
+                                env=self.env(), require_sandbox=True)
+        except SandboxUnavailable as exc:
+            raise OSError(str(exc)) from exc
+
+
+def _home_folders(home: str, depth: int) -> list[str]:
+    """``home`` and the folders below it, nearest first, without following links."""
+    level, folders = [home], []
+    for _ in range(depth + 1):
+        folders += level
+        below = []
+        for folder in level:
+            try:
+                with os.scandir(folder) as entries:
+                    below += sorted(entry.path for entry in entries if entry.is_dir(follow_symlinks=False)
+                                    and entry.name not in ("node_modules", "cache", "src"))
+            except OSError:
+                continue
+        level = below
+    return folders
+
+
+def _find_compiler(output_dir: str, *names: str) -> _Compiler | None:
+    """The compiler ``names[0]`` (or another spelling of it): the server's, else one this run
+    installed into its own ``$HOME`` and that starts in the sandbox.
+
+    The agent installs a compiler the server lacks and builds with it; reading the server's PATH
+    alone told the user that nothing had compiled the code.
+    """
+    import shutil
+    import subprocess
+
+    from besser.spec_driven_agent.execution.sandbox import (
+        SandboxUnavailable, run_confined, sandbox_home, shell_home_is_the_runs,
+    )
+
+    for name in names:
+        if path := shutil.which(name):
+            return _Compiler(path)
+    home = sandbox_home(output_dir)
+    if not (os.path.isdir(home) and shell_home_is_the_runs()):
+        return None
+    for folder in _home_folders(home, _OWN_COMPILER_DEPTH):
+        path = os.path.join(folder, names[0])
+        if os.path.basename(folder) != "bin" or not (os.path.isfile(path) and os.access(path, os.X_OK)):
+            continue
+        found = _Compiler(path, own=True)
+        try:  # one for another processor, or half unpacked, says nothing about the code
+            if run_confined([path, _VERSION_ARGS[names[0]]], workspace=output_dir, cwd=output_dir, env=found.env(),
+                            timeout=_VERSION_TIMEOUT_SECONDS, require_sandbox=True).returncode == 0:
+                return found
+        except (SandboxUnavailable, subprocess.TimeoutExpired, OSError):
+            logger.info("The %s this run installed does not start", names[0], exc_info=True)
+    return None
+
+
 def _collect_cargo_issues(output_dir: str) -> list[str]:
     """Run ``cargo check`` for any Rust crate in the workspace.
 
@@ -693,7 +801,7 @@ def _collect_cargo_issues(output_dir: str) -> list[str]:
     for ``Cargo.toml`` files at any depth (skipping the snapshot
     dir and any ``target/`` build output) and runs ``cargo check
     --message-format=short`` per crate. When crates exist but ``cargo``
-    is not on PATH it reports the check as not run, like tsc.
+    is neither on PATH nor installed by the run it reports the check as not run, like tsc.
 
     ``cargo check`` is used in preference to ``cargo build``: it
     runs the front-end and type-checker without producing artifacts,
@@ -704,14 +812,11 @@ def _collect_cargo_issues(output_dir: str) -> list[str]:
     Dependencies therefore resolve only if this run already fetched them
     (``run_command`` shares the run's sandbox ``$HOME``).
     """
-    import shutil as _shutil
     import subprocess
 
     from besser.spec_driven_agent.execution.sandbox import (
         SandboxUnavailable, run_confined, sandbox_home,
     )
-
-    cargo_bin = _shutil.which("cargo") or _shutil.which("cargo.exe")
 
     crates: list[str] = []
     sources = 0
@@ -731,7 +836,8 @@ def _collect_cargo_issues(output_dir: str) -> list[str]:
     if not crates:
         return ([uncompiled_sources("Rust", f"no Cargo.toml found; {sources} file(s) were not compiled")]
                 if sources else [])
-    if not cargo_bin:
+    cargo = _find_compiler(output_dir, "cargo", "cargo.exe")
+    if not cargo:
         # A Rust project that nothing compiled is unverified, not clean.
         return [no_toolchain("Rust", sources)]
 
@@ -742,7 +848,7 @@ def _collect_cargo_issues(output_dir: str) -> list[str]:
     # feed another's. Repeat checks within the run stay incremental.
     # Strip secrets from the env handed to cargo (it can execute build.rs /
     # proc-macros from generated crates).
-    cargo_env = {**_safe_subprocess_env()}
+    cargo_env = cargo.env()
     cargo_env.setdefault(
         "CARGO_TARGET_DIR",
         os.path.join(sandbox_home(output_dir), "cargo-target"),
@@ -754,12 +860,12 @@ def _collect_cargo_issues(output_dir: str) -> list[str]:
         try:
             result = run_confined(
                 [
-                    cargo_bin, "check",
+                    cargo.path, "check",
                     "--message-format=short",
                     "--quiet",
                 ],
                 workspace=output_dir, cwd=crate_dir, timeout=180,
-                env=cargo_env,
+                env=cargo_env, require_sandbox=cargo.own,
             )
         except SandboxUnavailable as exc:
             issues.append(uncompiled_sources("Rust", str(exc), rel))
@@ -807,8 +913,8 @@ def _collect_cargo_issues(output_dir: str) -> list[str]:
 
 KOTLINC_DEPENDENCIES_UNSEEN = f"kotlinc {DEPENDENCIES_UNSEEN}"
 _KOTLIN_LAYOUT = "only src/main/kotlin of a Gradle or Maven module is compiled here"
-_KOTLIN_PACKAGE_RE = _re.compile(r"^\s*package\s+(?P<package>[\w.]+)", _re.M)
-_KOTLIN_IMPORT_RE = _re.compile(r"^\s*import\s+(?P<path>[\w.*]+)", _re.M)
+_KOTLIN_PACKAGE_RE = _re.compile(r"^[^\S\n]*package\s+(?P<package>[\w.]+)", _re.M)
+_KOTLIN_IMPORT_RE = _re.compile(r"^[^\S\n]*import\s+(?P<path>[\w.*]+)", _re.M)
 _KOTLIN_UNRESOLVED_RE = _re.compile(
     r": error: [Uu]nresolved reference(?::\s*|\s+['\"])(?P<name>[A-Za-z_][\w.]*)"
 )
@@ -830,7 +936,7 @@ def _kotlin_module_has_external_deps(module_dir: str) -> bool:
     for build_file in ("build.gradle.kts", "build.gradle"):
         path = os.path.join(module_dir, build_file)
         try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
+            with open_plain(path, encoding="utf-8", errors="replace") as fh:
                 raw = fh.read()
         except OSError:
             continue
@@ -854,11 +960,14 @@ def _kotlin_module_has_external_deps(module_dir: str) -> bool:
                 return True
     pom_path = os.path.join(module_dir, "pom.xml")
     try:
-        with open(pom_path, encoding="utf-8", errors="replace") as fh:
+        with open_plain(pom_path, encoding="utf-8", errors="replace") as fh:
             pom = fh.read()
     except OSError:
         return False
-    for dep in _re.findall(r"<dependency\b.*?</dependency>", pom, _re.S):
+    # Split, not a search for "<dependency ... </dependency>": that one reads to the end from every unclosed tag.
+    for part in pom.split("</dependency>")[:-1]:
+        opening = _re.search(r"<dependency\b", part)
+        dep = part[opening.end():] if opening else ""
         if "<groupId>" in dep and "kotlin-stdlib" not in dep:
             return True
     return False
@@ -913,21 +1022,15 @@ def _collect_kotlinc_issues(output_dir: str) -> list[str]:
     Kotlin it cannot compile (no ``kotlinc``, an Android module, another
     source layout) is one ``uncompiled_sources`` note, never a blocker.
     """
-    import shutil as _shutil
     import subprocess
-
-    kotlinc_bin = (
-        _shutil.which("kotlinc")
-        or _shutil.which("kotlinc.bat")
-        or _shutil.which("kotlinc.cmd")
-    )
 
     # ``src/main/kotlin`` of a Gradle or Maven module is compiled; one note counts
     # every other Kotlin source, except a compiled module's tests.
     sources = _jvm_modules(output_dir, ".kt")
     if not sources:
         return []
-    if not kotlinc_bin:
+    kotlinc = _find_compiler(output_dir, "kotlinc", "kotlinc.bat", "kotlinc.cmd")
+    if not kotlinc:
         return [no_toolchain("Kotlin", sum(map(len, sources.values())))]
     modules: list[tuple[str, str]] = []
     skipped: dict[str, list[str]] = {}
@@ -975,10 +1078,8 @@ def _collect_kotlinc_issues(output_dir: str) -> list[str]:
             continue
 
         try:
-            result = run_bounded(
-                [kotlinc_bin, "-nowarn", "-d", os.devnull, *kt_files],
-                timeout=180, cwd=output_dir, env=_safe_subprocess_env(),
-            )
+            result = kotlinc.run(["-nowarn", "-d", os.devnull, *kt_files],
+                                 workspace=output_dir, timeout=180, cwd=output_dir)
         except subprocess.TimeoutExpired as exc:
             # A timed-out module must not read as "compiled clean".
             issues.append(uncompiled_sources("Kotlin", timeout_cause(exc, "timed out after 180s"), module_rel))
@@ -1050,7 +1151,7 @@ _JAVAC_ERROR_RE = _re.compile(r"^.+?\.java:\d+: error: ")
 # ``module-info.java`` requires (javac then stops before any package error).
 _JAVAC_UNSEEN_RE = _re.compile(r"\.java:\d+: error: (?:package (?P<package>[\w.]+) does not exist"
                                r"|module not found: (?P<module>[\w.]+))")
-_JAVA_PACKAGE_RE = _re.compile(r"^\s*package\s+(?P<package>[\w.]+)\s*;", _re.M)
+_JAVA_PACKAGE_RE = _re.compile(r"^[^\S\n]*package\s+(?P<package>[\w.]+)\s*;", _re.M)
 # Java that javac could not compile without the project's dependencies: settled by the tree alone.
 JAVAC_DEPENDENCIES_UNSEEN = f"javac {DEPENDENCIES_UNSEEN}"
 
@@ -1092,7 +1193,7 @@ def _declared_java_packages(paths: list[str]) -> set[str]:
     return declared
 
 
-def _javac_module_issues(output_dir: str, javac_bin: str, rel: str, sources: list[str]) -> list[str]:
+def _javac_module_issues(output_dir: str, javac: _Compiler, rel: str, sources: list[str]) -> list[str]:
     """``javac`` over one module's sources; see :func:`_collect_javac_issues`."""
     import subprocess
     import tempfile
@@ -1101,13 +1202,16 @@ def _javac_module_issues(output_dir: str, javac_bin: str, rel: str, sources: lis
     # Classes go to a scratch folder, never into the workspace. ``-proc:none``: no annotation
     # processor runs (one on a class path would be code the model wrote); the class path is that
     # empty folder, so no class file the model wrote is read either.
-    with tempfile.TemporaryDirectory(prefix="besser_javac_") as classes:
+    # The run's own javac sees no temporary folder of the server: its scratch folder is in the run's home.
+    from besser.spec_driven_agent.execution.sandbox import sandbox_home
+
+    with tempfile.TemporaryDirectory(prefix="besser_javac_",
+                                     dir=sandbox_home(output_dir) if javac.own else None) as classes:
         try:
-            result = run_bounded(
-                [javac_bin, "-proc:none", "-nowarn", "-encoding", "UTF-8", "-cp", classes, "-d", classes,
-                 *sorted(sources)],
-                timeout=_JAVAC_TIMEOUT_SECONDS, cwd=os.path.normpath(os.path.join(output_dir, rel)),
-                env=_safe_subprocess_env(),
+            result = javac.run(
+                ["-proc:none", "-nowarn", "-encoding", "UTF-8", "-cp", classes, "-d", classes, *sorted(sources)],
+                workspace=output_dir, timeout=_JAVAC_TIMEOUT_SECONDS,
+                cwd=os.path.normpath(os.path.join(output_dir, rel)),
             )
         except subprocess.TimeoutExpired as exc:
             cause = timeout_cause(exc, f"javac timed out after {_JAVAC_TIMEOUT_SECONDS}s")
@@ -1147,16 +1251,14 @@ def _collect_javac_issues(output_dir: str) -> list[str]:
     does not declare, such as a Maven dependency) is an ``uncompiled_sources`` note for the whole
     module, never a blocker: Java with dependencies is not compiled here.
     """
-    import shutil as _shutil
-
     modules = _jvm_modules(output_dir, ".java")
     if not modules:
         return []
-    javac_bin = _shutil.which("javac")
-    if not javac_bin:
+    javac = _find_compiler(output_dir, "javac")
+    if not javac:
         return [no_toolchain("Java", sum(map(len, modules.values())))]
     return [issue for rel, sources in sorted(modules.items())
-            for issue in _javac_module_issues(output_dir, javac_bin, rel, sources)]
+            for issue in _javac_module_issues(output_dir, javac, rel, sources)]
 
 
 _GO_VET_TIMEOUT_SECONDS = 120
@@ -1165,7 +1267,7 @@ _GO_FETCH_FAILED_RE = _re.compile(
     r"missing go\.sum entry"
     r"|no required module provides package"
     r"|cannot find module providing package"
-    r"|module lookup disabled by GOPROXY=off"
+    r"|module lookup disabled by GOPROXY=off|toolchain not available"
     r"|dial tcp|no such host|connection refused|network is unreachable"
     r"|Temporary failure in name resolution|TLS handshake timeout",
     _re.IGNORECASE,
@@ -1181,7 +1283,6 @@ def _collect_go_issues(output_dir: str) -> list[str]:
     ``validation unverified:`` instead of false blockers; real Go compile/vet
     errors emit ``go [<project>]:`` blockers.
     """
-    import shutil as _shutil
     import subprocess
 
     from besser.spec_driven_agent.execution.sandbox import (
@@ -1216,12 +1317,20 @@ def _collect_go_issues(output_dir: str) -> list[str]:
     if not go_modules:
         return [uncompiled_sources("Go", "no go.mod found to run go vet")] if has_unmod_go else []
 
-    go_bin = _shutil.which("go") or _shutil.which("go.exe")
-    if not go_bin:
+    go = _find_compiler(output_dir, "go", "go.exe")
+    if not go:
         return [uncompiled_sources("Go", "the build server has no Go toolchain")]
 
     go_home = os.path.join(sandbox_home(output_dir), "go")
-    go_env = {**_safe_subprocess_env()}
+    go_env = go.env()
+    if go.own:
+        # Often unpacked into $HOME/go itself, which cannot be GOPATH too; the modules lie wherever
+        # the agent's GOPATH was.
+        go_env.setdefault("GOPATH", os.path.join(sandbox_home(output_dir), "gopath"))
+        fetched = next((folder for folder in _home_folders(sandbox_home(output_dir), _OWN_COMPILER_DEPTH)
+                        if folder.endswith(os.path.join("pkg", "mod"))), None)
+        if fetched:
+            go_env.setdefault("GOMODCACHE", fetched)
     go_env.setdefault("GOPATH", go_home)
     go_env.setdefault("GOCACHE", os.path.join(go_home, "cache"))
     go_env.setdefault("GOMODCACHE", os.path.join(go_home, "pkg", "mod"))
@@ -1232,9 +1341,9 @@ def _collect_go_issues(output_dir: str) -> list[str]:
         rel = os.path.relpath(mod_dir, output_dir).replace("\\", "/") or "."
         try:
             result = run_confined(
-                [go_bin, "vet", "./..."],
+                [go.path, "vet", "./..."],
                 workspace=output_dir, cwd=mod_dir,
-                timeout=_GO_VET_TIMEOUT_SECONDS, env=go_env,
+                timeout=_GO_VET_TIMEOUT_SECONDS, env=go_env, require_sandbox=go.own,
             )
         except SandboxUnavailable as exc:
             issues.append(uncompiled_sources("Go", str(exc), rel))

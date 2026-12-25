@@ -4,15 +4,15 @@ String
     {%- elif attr_type == "int" -%}
 int
     {%- elif attr_type == "float" -%}
-float
+double
     {%- elif attr_type == "date" -%}
-LocalDate
+{{ "java.time." if "LocalDate" in model_types }}LocalDate
     {%- elif attr_type == "datetime" -%}
-LocalDateTime
+{{ "java.time." if "LocalDateTime" in model_types }}LocalDateTime
     {%- elif attr_type == "time" -%}
-LocalTime
+{{ "java.time." if "LocalTime" in model_types }}LocalTime
     {%- elif attr_type == "timedelta" -%}
-Duration
+{{ "java.time." if "Duration" in model_types }}Duration
     {%- elif attr_type == "any" -%}
 Object
     {%- elif attr_type == "bool" -%}
@@ -20,7 +20,7 @@ boolean
     {%- elif attr_type == "text" -%}
 String
     {%- elif attr_type == "uuid" -%}
-UUID
+{{ "java.util." if "UUID" in model_types }}UUID
     {%- else -%}
 {{ attr_type }}
     {%- endif -%}

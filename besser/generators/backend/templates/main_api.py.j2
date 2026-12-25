@@ -20,6 +20,9 @@ from sql_alchemy import {{ underscore_types | join(', ') }}
 {% endif %}
 import database as database_module
 from database import get_db, integrity_error_detail
+{% if accounts %}
+import accounts
+{% endif %}
 {% for class in classes %}
 from routers import {{ class.name | router_module }} as {{ class.name | lower }}_router
 {% if class.methods %}from routers import {{ class.name | lower }}_methods as {{ class.name | lower }}_methods_router
@@ -107,6 +110,12 @@ app = FastAPI(
     ]
 )
 
+{% if accounts %}
+# Every request needs a signed-in account, also to what extensions.py adds; accounts.py names the open routes.
+# Before the CORS layer, so that a browser app on another origin can read the refusal.
+accounts.install(app)
+
+{% endif %}
 # Enable CORS for all origins (for development). Any origin is only safe without
 # credentials; to send cookies, list the frontend's origins and set allow_credentials=True.
 app.add_middleware(
@@ -207,7 +216,9 @@ async def http_exception_handler(request: Request, exc: HTTPException):
             "error": exc.detail if isinstance(exc.detail, str) else "HTTP Error",
             "message": exc.detail,
             "detail": exc.detail
-        }
+        }{% if accounts %},
+        headers=exc.headers{% endif %}
+
     )
 
 ############################################
@@ -330,6 +341,10 @@ if hasattr(extensions, "setup"):
 # until then a query for it fails.
 configure_mappers()
 {% endif %}
+
+# What the database holds from an earlier version of the model, and the app does not show.
+for _sentence in database_module.left_over(database_module.Base.metadata):
+    logger.info(_sentence)
 
 ############################################
 # Maintaining the server

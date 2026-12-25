@@ -1,4 +1,4 @@
-"""Renders the modular FastAPI layer (``main_api.py`` + ``database.py`` +
+"""Renders the modular FastAPI layer (``main_api.py`` + ``database.py`` + ``database_update.py`` +
 ``bal_stdlib.py`` + one ``routers/<class>.py`` per resource) for the
 :class:`~besser.generators.backend.backend_generator.BackendGenerator`.
 
@@ -41,14 +41,14 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 from jinja2 import Environment
 from besser.utilities.generation_trace import trace_source, traced_environment
 
-from besser.BUML.metamodel.structural import AssociationClass, DomainModel
+from besser.BUML.metamodel.structural import UNLIMITED_MAX_MULTIPLICITY, AssociationClass, DomainModel
 from besser.BUML.notations.action_language.ActionLanguageASTBuilder import parse_bal
 from besser.generators.default_literals import register_default_literals
 from besser.generators.action_language.RESTGenerator import bal_to_rest
 from besser.generators.backend.nn_methods import collect_nn_modules, nn_method_code
-from besser.generators.backend.ocl_invariants import collect_invariants
+from besser.generators.backend.ocl_invariants import collect_invariants, needs_more_helpers
 from besser.generators.python_names import (
-    discriminator_name, free_name, generated_names, is_reserved_word, parameter_variables, python_safe_model,
+    discriminator_name, free_name, generated_names, is_reserved_word, join_table_names, parameter_variables, python_safe_model,
     register_table_names, router_modules, with_own_members_in_links,
 )
 from besser.generators.sql_alchemy.sql_alchemy_generator import orm_attribute_names
@@ -59,6 +59,7 @@ from besser.generators.structural_utils import (
     get_demanded_ends,
     get_foreign_keys,
     get_pk_py_types,
+    is_many_valued,
     key_attribute,
     NAME_WORDS_PATTERN,
     PASSWORD_TRAILING_WORDS,
@@ -85,6 +86,11 @@ DEFAULT_API_DESCRIPTION = (
     "Auto-generated REST API with full CRUD operations, relationship management, and advanced features"
 )
 DEFAULT_API_VERSION = "1.0.0"
+#: Written with the option ``accounts``: sign-in, sessions and the two roles.
+ACCOUNTS_FILE = "accounts.py"
+#: Its tables, beside those of the model, and what it needs installed.
+ACCOUNTS_TABLES = ("besser_account", "besser_session")
+ACCOUNTS_REQUIREMENTS = ("argon2-cffi>=23.1.0", "limits>=3.13")
 
 # Endpoint-name suffixes/prefixes that identify a function as belonging to a
 # given class's router. Used by ``cross_router_calls`` to detect when a
@@ -150,7 +156,7 @@ def filter_variables(filters: list, used: Iterable[str]) -> Dict[str, str]:
     """The argument of a route for each of its ``filters`` (see ``lists`` in ``router.py.j2``), by the name the client
     uses: the filter's own name unless the route has it in ``used``. An attribute comes before the range of another."""
     taken, variables = set(used), {}
-    for name, shown, *_ in sorted(filters, key=lambda entry: entry[4] in (">=", "<=")):
+    for name, shown, *_ in sorted(filters, key=lambda entry: entry[4] in (">=", "<=", "refused")):
         if name not in taken:
             variables[shown] = name
             taken.add(name)
@@ -160,6 +166,28 @@ def filter_variables(filters: list, used: Iterable[str]) -> Dict[str, str]:
             variables[shown] = free_name(variable, taken) if variable in taken else variable
             taken.add(variables[shown])
     return variables
+
+
+def _link_limits(model: DomainModel, renamed: Dict[str, str], assoc_by_association: Dict[str, str]) -> List[dict]:
+    """The association ends with a most of 2 or more: ``key`` is the column of a link that holds the record the end
+    belongs to, a member of ``sql_alchemy.py``. An end of one record is a unique column."""
+    limits, foreign_keys, tables = [], get_foreign_keys(model), join_table_names(model)
+    for association in sorted(model.associations, key=lambda association: association.name):
+        if len(association.ends) != 2:
+            continue
+        for end in sorted(association.ends, key=lambda end: end.name):
+            if not 1 < end.multiplicity.max < UNLIMITED_MAX_MULTIPLICITY:
+                continue
+            near = end.opposite_end()
+            if association.name in assoc_by_association:
+                key = f"{assoc_by_association[association.name]}.{near.name}_id"
+            elif association.name in foreign_keys:
+                key = f"{foreign_keys[association.name][0]}.{near.name}_id"
+            else:
+                key = f'{tables[association.name][0]}.c["{near.name}"]'
+            limits.append({"key": key, "class_name": near.type.name, "end": renamed.get(end.name, end.name),
+                           "most": end.multiplicity.max})
+    return limits
 
 
 def method_body(code: str) -> str:
@@ -220,7 +248,7 @@ def get_association_classes(model: DomainModel) -> Dict[str, dict]:
                 {
                     "name": attribute.name,
                     "type_name": attribute.type.name,
-                    "is_enum": attribute.type.__class__.__name__ == "Enumeration",
+                    "is_enum": attribute.type.__class__.__name__ == "Enumeration" and not is_many_valued(attribute),
                     "is_id": attribute.is_id,
                     "is_optional": attribute.is_optional,
                     "is_required": not attribute.is_optional and attribute.default_value is None,
@@ -329,14 +357,18 @@ def generate_modular_api(
     api_description: Optional[str] = None,
     api_version: Optional[str] = None,
     uniform_responses: bool = False,
+    list_search: bool = False,
+    accounts: bool = False,
 ) -> None:
-    """Render ``main_api.py``, ``database.py``, ``bal_stdlib.py`` and one
-    ``routers/<class>.py`` per class into ``output_dir``.
+    """Render ``main_api.py``, ``database.py``, ``database_update.py``, ``bal_stdlib.py`` and one
+    ``routers/<class>.py`` per class into ``output_dir``; with ``accounts``, also ``accounts.py``
+    (sign-in, sessions and the two roles), which ``main_api.py`` then requires on every route.
 
     With ``uniform_responses``, ``POST /x/``, ``PUT /x/{x_id}/`` and the items of
     ``GET /x/paginated/?detailed=true`` answer what ``GET /x/{x_id}/`` answers for
     every class that is not an association class; without it they answer the bare
-    object unless the class has a to-many end.
+    object unless the class has a to-many end. With ``list_search``, the lists that filter
+    also take ``search`` and the range of a number.
 
     Every file is written with ``write(relative_path, rendered, *sources)``, which records what it
     was rendered from in the calling generator's ``traced_files``: a router is generated as a whole
@@ -426,6 +458,7 @@ def generate_modular_api(
     env.filters['method_body'] = method_body
     env.filters['sent_parameters'] = sent_parameters
     env.tests['class_level'] = is_class_level
+    env.tests['many_valued'] = lambda attribute: not isinstance(attribute, dict) and is_many_valued(attribute)
     env.tests['reserved_word'] = is_reserved_word
     env.globals['method_route_code'] = lambda cls, method: method_route_code(model, cls, method, nn_modules)
 
@@ -437,13 +470,21 @@ def generate_modular_api(
     # database.py: engine/session setup shared by main_api.py and every router.
     database_template = _make_env().get_template("database.py.j2")
     # The OCL rules the schemas cannot check are checked by database.py before each commit.
-    # A refusal quotes the rule as the model has it.
-    expressions = {inv["name"]: inv["expression"] for inv in collect_invariants(given_model)}
+    # A refusal gives the description of the rule, or quotes the rule as the model has it.
+    expressions = {inv["name"]: inv["description"] or inv["expression"] for inv in collect_invariants(given_model)}
     invariants = [
         {**inv, "name_repr": repr(inv["name"]), "expression_repr": repr(expressions[inv["name"]])}
         for inv in collect_invariants(model)
     ]
-    write("database.py", database_template.render(name=model.name, invariants=invariants))
+    write("database.py", database_template.render(
+        name=model.name, invariants=invariants, more_ocl_helpers=needs_more_helpers(invariants),
+        link_limits=_link_limits(model, renamed, assoc_by_association)))
+    # database_update.py: brings a database of an earlier model to this one when the app starts.
+    write("database_update.py", _make_env().get_template("database_update.py.j2").render())
+
+    if accounts:
+        # The same file for every model: it has its own tables and reads no class.
+        write(ACCOUNTS_FILE, _make_env().get_template("accounts.py.j2").render())
 
     # bal_stdlib.py: BESSER Action Language standard-library helpers, shared
     # by any router whose class methods use them.
@@ -452,7 +493,8 @@ def generate_modular_api(
     deletes_parts = bool(assoc_classes) or any(
         end.is_composite and end.multiplicity.max <= 1 for association in model.associations for end in association.ends)
     write("bal_stdlib.py", names.resolve(bal_stdlib_template.render(
-        link_routes=bool(assoc_classes), abstract_routes=bool(spread), deletes_parts=deletes_parts)))
+        link_routes=bool(assoc_classes), abstract_routes=bool(spread), deletes_parts=deletes_parts,
+        several=any(is_many_valued(attribute) for cls in classes for attribute in cls.attributes))))
 
     # One router module per class.
     router_template = env.get_template("router.py.j2")
@@ -465,6 +507,7 @@ def generate_modular_api(
                 "http_methods": http_methods,
                 "nested_creations": nested_creations,
                 "uniform_responses": uniform_responses,
+                "list_search": list_search,
                 "fkeys": fkeys,
                 "deferred_fks": deferred_fks,
                 "model": model,
@@ -517,6 +560,7 @@ def generate_modular_api(
                                                  *(end.name for association in given_model.associations
                                                    for end in association.ends)) if is_password_name(name)}),
         model_names={**{mapped: name for name, mapped in orm_names.items()}, **renamed},
+        accounts=accounts,
     )
     write("main_api.py", names.resolve(main_api_code))
 

@@ -172,7 +172,7 @@ def test_method_stub_parameter_type_mapped(model_with_methods, tmpdir):
     JavaGenerator(model=model_with_methods, output_dir=str(output_dir)).generate()
 
     code = _read(os.path.join(str(output_dir), "Book.java"))
-    assert "float price" in code
+    assert "double price" in code
 
 
 def test_non_navigable_end_generates_no_field(non_navigable_assoc_model, tmpdir):

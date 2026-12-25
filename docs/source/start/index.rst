@@ -1,33 +1,33 @@
 Start here
 ==========
 
-You can use BESSER through the browser or as a Python library. Both work with
-B-UML models: descriptions of your system that code generators turn into source
-files.
+BESSER turns a model of your system into code. A **model** is a description of what your application keeps and shows:
+its classes, their attributes and how they are linked.
 
 .. list-table::
    :header-rows: 1
-   :widths: 30 40 30
+   :widths: 40 30 30
 
    * - I want to…
      - Start with
      - What I need
-   * - Try what I saw in a demo
+   * - Go from a model to a running web app
      - :doc:`browser`
-     - A browser
+     - A browser; Python and Node.js to run the app
    * - Generate code from Python
      - :doc:`first-model`
      - Python 3.11 or 3.12
-   * - Describe an app and generate it with AI
+   * - Do the same in a terminal
+     - :doc:`../cli`
+     - Python 3.11 or 3.12
+   * - Add what no generator covers, with AI
      - :doc:`../guides/build-with-ai`
-     - A browser and an available model provider
-   * - Run the platform on my own machine
-     - :doc:`../operations/index`
-     - Git and Docker, or a source development setup
+     - A browser and an available language model
+   * - Run the editor on my own machine
+     - :doc:`../web_editor_all_in_one`
+     - Docker
 
-You do not need an AI provider to draw models or use the deterministic
-generators. AI assistant and Spec-Driven Agent availability depend on the
-deployment and its configured providers.
+Drawing, checking and generating need no AI provider.
 
 .. toctree::
    :maxdepth: 1

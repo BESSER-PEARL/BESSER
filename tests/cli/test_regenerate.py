@@ -13,6 +13,11 @@ RECORD = ".besser_generated.json"
 HAND_EDIT = "# Reviewed by hand: keep this line.\n"
 BOOK_CONSTRUCTOR = "def __init__(self, title: str, pages: int,"
 
+# The library model without the class Library and the association that leads to it.
+BOOK_ONLY_MODEL = (
+    LIBRARY_MODEL[:LIBRARY_MODEL.index("holds = ")] + LIBRARY_MODEL[LIBRARY_MODEL.index("library_model = "):]
+).replace("types={library, book}, associations={holds}", "types={book}")
+
 # The merge is pygit2's, which the besser[regen] extra installs (CI does); everything
 # the command does before the merge is tested without it.
 needs_pygit2 = pytest.mark.skipif(
@@ -153,7 +158,7 @@ def test_a_second_run_with_the_same_model_changes_nothing(besser, model, classes
 def test_a_file_the_model_no_longer_produces_is_removed(besser, model, write, tmp_path):
     besser("regenerate", "java", model, "-o", "out")
     library = next((tmp_path / "out").rglob("Library.java"))
-    write("library.py", LIBRARY_MODEL.replace("types={library, book}, associations={holds}", "types={book}"))
+    write("library.py", BOOK_ONLY_MODEL)
 
     run = besser("regenerate", "java", model, "-o", "out", "--json")
 
@@ -528,7 +533,7 @@ def test_a_dry_run_predicts_a_first_run_and_a_deletion(besser, model, write):
     _predicts(dry, real)
     assert sorted(dry["would_write"]) == real["files"]
 
-    write("library.py", LIBRARY_MODEL.replace("types={library, book}, associations={holds}", "types={book}"))
+    write("library.py", BOOK_ONLY_MODEL)
     dry = besser("regenerate", "java", model, "-o", "out", "--dry-run", "--json").json
     real = besser("regenerate", "java", model, "-o", "out", "--json").json
     _predicts(dry, real)

@@ -169,8 +169,8 @@ def test_a_label_saved_by_the_editor_without_its_tag_is_a_label(page):
 def test_an_input_with_only_a_placeholder_keeps_its_design(page):
     source = page({"tagName": "input", "attributes": {"type": "text", "name": "title", "placeholder": "Title"}})
 
-    title = jsx_tag(source, "input", '"aria-label": "Title"')
-    assert "<label" not in source[:source.index('"aria-label": "Title"')]
+    title = jsx_tag(source, "input", 'aria-label="Title"')
+    assert "<label" not in source[:source.index('aria-label="Title"')]
     assert 'placeholder="Title"' in title
 
 
@@ -251,6 +251,25 @@ def test_every_chosen_value_is_sent(form_data):
     ], data([["colours", "Red"], ["colours", "Blue"], ["authors", "1"], ["authors", "2"],
              ["tags", "a, b"], ["lent", "on"], ["price", "9.99"]]))""") == {
         "colours": "Red, Blue", "authors": [1, 2], "tags": ["a", "b"], "lent": True, "price": 9.99}
+
+
+def test_a_number_is_saved_as_typed_or_not_at_all(form_data):
+    """A number was cut at the first character that is no digit and saved without a word: "1,5" as 1,
+    "12 000" as 12, "1e3" (which a number field accepts) as 1; and whatever was typed for a yes/no was "yes"."""
+    def sent(kind, text):
+        return form_data(f"""formPayload([{{ name: "x", field: "x", type: "{kind}" }}], data([["x", {json.dumps(text)}]]))""")
+
+    assert [sent("int", text) for text in ("12", " 12 ", "-3", "1e3")] == [{"x": 12}, {"x": 12}, {"x": -3}, {"x": 1000}]
+    assert [sent("float", text) for text in ("1.5", ".5", "1e3", "2")] == [{"x": 1.5}, {"x": 0.5}, {"x": 1000}, {"x": 2}]
+    # Sent as typed: the server answers which field is wrong, and the app says "enter a number"
+    for kind, text in (("float", "1,5"), ("float", "1.234,5"), ("int", "12 000"), ("int", "12abc"), ("int", "2.5"),
+                       ("int", "0x10"), ("float", "1e999")):
+        assert sent(kind, text) == {"x": text}
+    # Left empty it is missing, not 0
+    assert sent("int", "") == {} and sent("float", "  ") == {} and sent("int", "0") == {"x": 0}
+    assert [sent("bool", text) for text in ("on", "true", "false", "no")] == [
+        {"x": True}, {"x": True}, {"x": False}, {"x": "no"}]
+    assert form_data('formPayload([{ name: "x", field: "x", type: "bool" }], data([]))') == {"x": False}
 
 
 def test_an_update_clears_only_what_the_user_emptied(form_data):

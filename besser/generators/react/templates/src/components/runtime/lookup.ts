@@ -32,10 +32,14 @@ export const lookupOptionValue = (target: LookupTarget, option: any): string => 
   return "";
 };
 
-/** The text shown for a related record: a date as a person reads it. */
-export const lookupOptionLabel = ({ lookupField = "", lookupType }: LookupTarget, option: any): string =>
-  formatValue(option[lookupField], lookupType)
-  || String(option.pages || option.stock || option.title || `ID: ${option.id}`);
+/** The text shown for a related record: a date as a person reads it. A record
+ * with no such value is named by its key (the class's own, not always `id`). */
+export const lookupOptionLabel = (target: LookupTarget, option: any): string => {
+  const label = formatValue(option[target.lookupField ?? ""], target.lookupType);
+  if (label) return label;
+  const key = lookupOptionValue({ ...target, lookupField: undefined }, option);
+  return key ? `ID: ${key}` : "";
+};
 
 // HTML selects store strings. Convert numeric keys only; e.g. Room.number='001'
 // is a string identifier and must never become the different identifier 1.

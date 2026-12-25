@@ -81,8 +81,17 @@ def names(records):
     return [record["name"] for record in records]
 
 
+part = {flag: read("/person/", skip=48, limit=3, detailed=flag)[1] for flag in (True, False)}
+whole = read("/person/", detailed=True)[1]
+chosen = read("/person/", detailed=True, ids=[people[7], people[3], 999999])[1]
+refused = [client.get("/person/", params=params).status_code for params in ({"limit": 0}, {"limit": 1001}, {"skip": -1})]
+
+
 p0, p1, p2, p5 = (listed[name] for name in ("p0", "p1", "p2", "p5"))
 print(json.dumps({
+    "part": {str(flag): names(rows) for flag, rows in part.items()}, "refused": refused,
+    "chosen": [chosen == [whole[3], whole[7]], client.get("/person/", params={"ids": "x"}).status_code],
+    "same": [part[True] == whole[48:51], [person["id"] for person in whole] == sorted(people)],
     "counts": counts, "bosses": [p0["boss"], p5["boss"]["name"]], "team": names(p0["team"]),
     "married": [p1["husband"], p1["wife"], p2["husband"], p2["wife"]],
     "p5": [p5["city"]["name"], names(p5["orders"]), names(p5["tags"]), names(p5["courses"]),
@@ -103,6 +112,17 @@ def test_a_detailed_list_runs_the_same_queries_for_any_number_of_records(run_gen
     assert seen["paged"] == {"tag_ids": [1, 2], "courses_ids": [1, 2], "orders_ids": [5, 6], "team_ids": []}
 
 
+def test_a_list_can_be_read_in_parts(run_generated_backend):
+    """A table of 50,000 records had to load them all to show the first ten."""
+    seen = run_generated_backend(_shop(), _SCRIPT)
+    assert seen["part"] == {"True": ["p48", "p49"], "False": ["p48", "p49"]}
+    # A part has the records, with their relations, that the whole list has at that place
+    assert seen["same"] == [True, True]
+    assert seen["refused"] == [422, 422, 422]
+    # The page of one record, and the tables on it, ask for the records they show
+    assert seen["chosen"] == [True, 422]
+
+
 def test_a_foreign_key_has_an_index(tmp_path):
     """Except where the database already has one: a unique column, or the first column of the key."""
     SQLAlchemyGenerator(_shop(), output_dir=str(tmp_path)).generate()
@@ -112,3 +132,14 @@ def test_a_foreign_key_has_an_index(tmp_path):
     unique = {line.strip().split(":")[0] for line in lines if "unique=True" in line}
     assert indexed == {"city_id", "customer_id", "boss_id", "students_id", 'Column_("tags"'}
     assert keys - indexed - unique == {"courses_id", 'Column_("tagged"'}
+
+
+def test_the_list_of_a_class_with_a_secret_key_has_no_order_and_no_offset_of_its_own(tmp_path):
+    """The order would tell how the secrets compare, and SQL Server refuses an offset without an order."""
+    from besser.generators.backend import BackendGenerator
+
+    key = Class("Session", attributes={Property("access_token", StringType, is_id=True), Property("name", StringType)})
+    BackendGenerator(DomainModel("Safe", types={key}), output_dir=str(tmp_path)).generate()
+    router = next(tmp_path.rglob("routers/session.py")).read_text(encoding="utf-8")
+    listing = router[router.index("def get_all_session("):router.index("def get_count_session(")]
+    assert "order_by" not in listing and "query.offset(skip or None).limit(limit)" in listing

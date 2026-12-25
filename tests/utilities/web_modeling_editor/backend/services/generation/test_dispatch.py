@@ -8,11 +8,13 @@ service errors the routes map to 400.
 import asyncio
 import io
 import json
+import re
 import zipfile
 from types import SimpleNamespace
 
 import pytest
 
+from besser.generators.registry import GENERATORS
 from besser.utilities.provenance import PROVENANCE_FILENAME
 from besser.utilities.web_modeling_editor.backend.config import (
     SUPPORTED_GENERATORS,
@@ -26,6 +28,12 @@ from besser.utilities.web_modeling_editor.backend.services.generation import (
     dispatch,
     generate_from_diagram,
     generate_from_project,
+)
+from besser.utilities.web_modeling_editor.backend.services.generation.options import (
+    kept_options,
+    offered_options,
+    request_options,
+    without_options,
 )
 
 CLASS_MODEL = {
@@ -116,8 +124,8 @@ def test_user_diagram_with_multiple_profiles_downloads_all_json_files(tmp_path, 
         assert json.loads(archive.read('Alice.json'))['model']['name'] == 'Alice'
 
 
-def test_every_option_builder_is_a_registered_generator():
-    assert set(dispatch._CLASS_DIAGRAM_BUILDERS) <= set(SUPPORTED_GENERATORS)
+def test_every_project_folder_generator_is_registered():
+    assert set(dispatch._IN_A_PROJECT_FOLDER) <= set(SUPPORTED_GENERATORS)
 
 
 def test_an_unknown_generator_is_a_validation_error():
@@ -133,9 +141,64 @@ def test_a_project_without_a_generator_is_a_validation_error():
         asyncio.run(generate_from_project(project))
 
 
-def test_an_invalid_supabase_user_root_is_a_validation_error():
-    with pytest.raises(ValidationError, match="^Invalid user_root"):
-        _generate("supabase", {"user_root": "1bad"})
+@pytest.mark.parametrize(("generator", "config", "message"), [
+    # A class the model does not have dropped the sign-in rules without a word.
+    ("supabase", {"user_root": "Nope"}, "the model has no class named 'Nope'. Its classes: Book"),
+    # These ended in a 500, and an app named "class" in a project that does not start.
+    ("django", {"project_name": "my shop"}, "The Django project cannot be named 'my shop'"),
+    ("django", {"app_name": "class"}, "The Django app cannot be named 'class'"),
+    ("django", {"project_name": "shop", "app_name": "shop"}, "cannot both be named 'shop'"),
+    ("django", {"project_name": "json"}, "Django refused the project or app name"),
+    ("java", {"package_name": "Org Bad"}, "Invalid Java package name"),
+    ("backend", {"http_methods": ["FETCH"]}, "each value of http_methods must be one of"),
+    ("pydantic", {"backend": "yes"}, "backend must be true or false"),
+])
+def test_a_value_an_option_does_not_take_is_refused_with_its_reason(generator, config, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        _generate(generator, config)
+
+
+@pytest.mark.parametrize(("generator", "config", "file", "expected"), [
+    ("backend", {"http_methods": ["GET"]}, "routers/book.py", b"@router.get"),
+    ("java", {"package_name": "org.acme"}, "Book.java", b"package org.acme;"),
+])
+def test_an_option_that_was_ignored_now_reaches_the_generator(generator, config, file, expected):
+    archive = zipfile.ZipFile(io.BytesIO(_generate(generator, config).content.getvalue()))
+    content = archive.read(file)
+    assert expected in content and b"@router.post(\"/book/\"" not in content
+    assert next(iter(config)).encode() in archive.read(PROVENANCE_FILENAME)
+
+
+def test_pydantic_and_rest_api_take_their_options():
+    assert b"class BookCreate" in _generate("pydantic", {"backend": True}).content
+    assert b"@app.post" not in _generate("rest_api", {"http_methods": ["GET"]}).content
+
+
+@pytest.mark.parametrize("key", ["dialect", "sql_dialect"])
+def test_the_former_name_of_an_option_still_works(key):
+    assert b"SERIAL" in _generate("sql", {key: "postgresql"}).content
+
+
+def test_an_empty_option_has_its_default_and_other_keys_are_skipped():
+    assert _generate("sqlalchemy", {"dbms": None, "framework": "x"}).content == _generate("sqlalchemy").content
+    assert request_options("supabase", {})["user_root"] == "User"
+    assert request_options("supabase", {"user_root": ""})["user_root"] is None
+
+
+def test_a_project_keeps_its_options_and_an_agent_does_not_get_those_of_the_web_app():
+    settings = {"generatorOptions": {"web_app": {"uniform_responses": True}}}
+    defaults = kept_options("web_app", None)
+    assert defaults["uniform_responses"] is False
+    assert kept_options("web_app", settings) == {**defaults, "uniform_responses": True}
+    assert without_options("web_app", {"tests": True, "agentPlatform": "streamlit"}) == {"agentPlatform": "streamlit"}
+    assert without_options("web_app", None) is None
+
+
+def test_the_editor_is_offered_every_declared_option():
+    offered = {entry["id"]: [option["name"] for option in entry["options"]] for entry in offered_options()}
+    assert offered == {spec.id: [option.name for option in spec.declared] for spec in GENERATORS}
+    methods = next(o for g in offered_options() if g["id"] == "backend" for o in g["options"])
+    assert [choice["value"] for choice in methods["choices"]] == methods["default"] == ["GET", "POST", "PUT", "DELETE"]
 
 
 class TestDownloadResponse:

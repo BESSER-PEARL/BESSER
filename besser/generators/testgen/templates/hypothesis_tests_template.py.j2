@@ -24,9 +24,9 @@ from {{ module_name }} import (
 
 
 
-def test_{{ class.name | lower }}_is_not_abstract():
+{% if not class.is_abstract %}def test_{{ class.name | lower }}_is_not_abstract():
     assert not inspect.isabstract({{ class.name }})
-
+{% endif %}
 
 def test_{{ class.name | lower }}_constructor_exists():
     assert callable({{ class.name }}.__init__)
@@ -89,10 +89,16 @@ safe_text = st.text(
 
 
 {%- for class in domain.classes_sorted_by_inheritance() %}{% trace class, "strategy" %}
+{%- if class.is_abstract %}
+# Abstract: an object of one of its subclasses.
+{{ class.name }}_strategy = st.deferred(lambda: st.one_of({% for subclass in concrete_subclasses(class) %}{{ subclass.name }}_strategy{{ ", " if not loop.last }}{% endfor %}))
+{%- else %}
 {{ class.name }}_strategy = st.builds(
     {{ class.name }},
     {%- for attr in sort_by_timestamp(class.all_attributes()) %}{% trace attr, "strategy_param" %}
     {{ attr.name }}=
+        {%- if attr.multiplicity.max > 1 %}
+        st.lists({% endif %}
         {%- if attr.type.name == "str" %}
         safe_text
         {%- elif attr.type.name == "int" %}
@@ -106,14 +112,20 @@ safe_text = st.text(
         {%- else %}
         st.none()
         {%- endif %}
-    {%- if not loop.last %},{% endif %}
+    {%- if attr.multiplicity.max > 1 %}){% endif %}
+    {%- if not loop.last or linked_objects[class.name] %},{% endif %}
     {%- endtrace %}{% endfor %}
+    {#- An object of an association class needs the two objects it links. #}
+    {%- for end in linked_objects[class.name] %}
+    {{ end.name }}=st.deferred(lambda: {{ end.type.name }}_strategy){{ "," if not loop.last }}
+    {%- endfor %}
 )
+{%- endif %}
 
 {%- endtrace %}{% endfor %}
 
 
-{%- for class in domain.classes_sorted_by_inheritance() %}{% trace class, "property_tests" %}
+{%- for class in domain.classes_sorted_by_inheritance() if not class.is_abstract or concrete_subclasses(class) %}{% trace class, "property_tests" %}
 
 @given(instance={{ class.name }}_strategy)
 @settings(max_examples=50)
@@ -133,7 +145,7 @@ def test_{{ class.name | lower }}_{{ attr.name }}_setter(instance):
 {%- endtrace %}{% endfor %}
 
 
-{%- for assoc in sort_by_timestamp(class.association_ends()) %}{% trace assoc.owner, "association" %}{% trace assoc, "association_end_tests" %}
+{%- for assoc in sort_by_timestamp(class.association_ends()) if assoc.is_navigable %}{% trace assoc.owner, "association" %}{% trace assoc, "association_end_tests" %}
 
 @given(instance={{ class.name }}_strategy)
 def test_{{ class.name | lower }}_{{ assoc.name }}_multiplicity(instance):

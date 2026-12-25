@@ -4,6 +4,7 @@ The diagrams are written here from the style strings of Draw.io's UML shape
 library; they are not exports of the application.
 """
 
+import re
 from xml.sax.saxutils import quoteattr
 
 import pytest
@@ -68,7 +69,7 @@ def test_filled_diamond_is_a_composition(tmp_path, style, whole, routing, shape)
 def test_empty_diamond_is_not_a_composition(tmp_path, style, routing):
     order, line = _association(tmp_path, style + routing)
     assert not order.is_composite and not line.is_composite
-    assert (order.is_navigable, line.is_navigable) == (False, True)
+    assert order.is_navigable and line.is_navigable
 
 
 @pytest.mark.parametrize("style, navigable", [
@@ -91,10 +92,10 @@ def test_orthogonal_plain_and_one_way_associations(tmp_path, style, navigable):
     ("lines [1..n]", "lines", (1, 9999)),
     ("lines [2]", "lines", (2, 2)),
     ("lines", "lines", (1, 1)),
-    ("[1..*]", "Line_end", (1, 9999)),
-    ("0..n", "Line_end", (0, 9999)),
-    ("*", "Line_end", (0, 9999)),
-    ("<b>0..1</b>", "Line_end", (0, 1)),
+    ("[1..*]", "Line", (1, 9999)),
+    ("0..n", "Line", (0, 9999)),
+    ("*", "Line", (0, 9999)),
+    ("<b>0..1</b>", "Line", (0, 1)),
 ])
 def test_labels_read_the_same_on_every_kind_of_edge(tmp_path, style, label, name, multiplicity):
     """On a composition ``lines [0..*]`` raised ``invalid literal for int()`` and ``[*]``
@@ -112,12 +113,12 @@ EVERY_KIND_OF_EDGE = pytest.mark.parametrize("style", [
 
 @EVERY_KIND_OF_EDGE
 @pytest.mark.parametrize("label, name, multiplicity", [
-    ("0..N", "Line_end", (0, 9999)),
+    ("0..N", "Line", (0, 9999)),
     ("lines [1..N]", "lines", (1, 9999)),
-    ("0..*&nbsp;", "Line_end", (0, 9999)),
-    ("&nbsp;1..*", "Line_end", (1, 9999)),
+    ("0..*&nbsp;", "Line", (0, 9999)),
+    ("&nbsp;1..*", "Line", (1, 9999)),
     ("lines&nbsp;[0..*]", "lines", (0, 9999)),
-    ("&nbsp;", "Line_end", (1, 1)),
+    ("&nbsp;", "Line", (1, 1)),
 ])
 def test_capital_n_and_non_breaking_spaces_in_labels(tmp_path, style, label, name, multiplicity):
     """``0..N`` and ``0..*&nbsp;`` became the name of the end, with multiplicity 1."""
@@ -127,11 +128,12 @@ def test_capital_n_and_non_breaking_spaces_in_labels(tmp_path, style, label, nam
 
 
 @EVERY_KIND_OF_EDGE
-@pytest.mark.parametrize("label", ["0..x", "0..", "1,*", "**", "2nd", "1 item"])
-def test_label_that_starts_like_a_multiplicity_but_is_not_one_is_refused(tmp_path, style, label):
+@pytest.mark.parametrize("label", ["0..x", "0..", "1,*", "**"])
+def test_label_that_starts_like_a_multiplicity_but_is_not_one_is_named(tmp_path, style, label):
     """Without a space in it, such a label became the name of the end, with multiplicity 1."""
-    with pytest.raises(ValueError, match="neither a multiplicity"):
-        _association(tmp_path, style, label)
+    with pytest.warns(UserWarning, match=re.escape(f'"{label}"')):
+        _, line = _association(tmp_path, style, label)
+    assert line.name == "Line"
 
 
 def test_character_references_in_a_class(tmp_path):

@@ -1,6 +1,7 @@
 import logging
 import os
-from besser.BUML.metamodel.structural import DomainModel, AssociationClass
+from collections.abc import Callable
+from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Property, UNLIMITED_MAX_MULTIPLICITY
 from besser.generators.association_classes import with_association_class_links
 from besser.generators.default_literals import register_default_literals
 from besser.generators import GeneratorInterface
@@ -14,6 +15,7 @@ from besser.generators.structural_utils import (
     end_key,
     get_demanded_ends,
     get_foreign_keys,
+    is_many_valued,
     is_server_owned_attribute,
     is_shadowed_by_association_end,
 )
@@ -28,6 +30,25 @@ from besser.utilities.generation_trace import traced_environment
 logger = logging.getLogger(__name__)
 
 _TEMPORAL_TYPES = ("date", "datetime", "time", "timedelta")
+
+
+def _list_bounds(attribute: Property) -> str:
+    """The arguments of ``Field`` that hold an attribute of several values to its multiplicity."""
+    least, most = attribute.multiplicity.min, attribute.multiplicity.max
+    return ", ".join([*([f"min_length={least}"] if least else []),
+                      *([f"max_length={most}"] if most < UNLIMITED_MAX_MULTIPLICITY else [])])
+
+
+def _bounded_ends(cls: Class, least_too: Callable[[Property], bool], most_too: bool = True) -> list[tuple[str, int, int | None]]:
+    """The lists of linked records of ``cls`` that its association ends limit, as ``(name, least, most)``. ``most`` is
+    None without a limit. ``least`` counts only for an end that passes ``least_too``, ``most`` with ``most_too``."""
+    ends = []
+    for end in sorted(cls.association_ends(), key=lambda end: end.name):
+        least = end.multiplicity.min if least_too(end) else 0
+        most = end.multiplicity.max if most_too and end.multiplicity.max < UNLIMITED_MAX_MULTIPLICITY else None
+        if end.multiplicity.max > 1 and (least or most):
+            ends.append((end.name, least, most))
+    return ends
 
 
 class PydanticGenerator(GeneratorInterface):
@@ -115,10 +136,17 @@ class PydanticGenerator(GeneratorInterface):
             extensions=['jinja2.ext.do'],
         )
         env.filters["ascii_identifier"] = ascii_identifier
+        env.globals["list_bounds"] = _list_bounds
+        env.tests["many_valued"] = is_many_valued
         env.globals["is_server_owned_attribute"] = is_server_owned_attribute
         env.globals["is_shadowed_by_association_end"] = is_shadowed_by_association_end
         demanded = get_demanded_ends(self.domain_model)
         env.tests["demanded"] = lambda end: end_key(end) in demanded
+        # The router of a backend counts the least, with the links the record has already. Of two classes that need
+        # each other one has to be made first. Its database.py counts the most, from both sides of a link.
+        env.globals["bounded_ends"] = lambda cls: _bounded_ends(
+            cls, lambda end: not self.backend and end.opposite_end() and end.opposite_end().multiplicity.min == 0,
+            most_too=not self.rules_checked_at_commit)
         register_default_literals(env)
         # Use DomainModel's built-in method to sort classes by inheritance (parents before children)
         sorted_classes = self.domain_model.classes_sorted_by_inheritance()
@@ -132,7 +160,7 @@ class PydanticGenerator(GeneratorInterface):
         # render model-level validators and leave a NOTE comment for the
         # constraints it cannot enforce, so it asks for both.
         constraints_map = build_constraints_map(
-            self.domain_model, include_model_level=True, include_skipped=True
+            self.domain_model, include_model_level=True, include_skipped=True, from_tree=not self.rules_checked_at_commit
         )
         if self.backend:
             skip_rules_on_server_owned_attributes(constraints_map, self.domain_model)

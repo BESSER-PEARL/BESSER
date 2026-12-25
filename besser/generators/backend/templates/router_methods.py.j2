@@ -47,9 +47,9 @@ router = APIRouter()
 {% set needs_fk_access = true %}
 {% set conversion = none %}
 {% if param.type.name == 'str' %}{% set param_type = 'str' %}{% set needs_fk_access = false %}
-{% elif param.type.name == 'int' %}{% set param_type = 'int' %}{% set needs_fk_access = false %}
-{% elif param.type.name == 'float' %}{% set param_type = 'float' %}{% set needs_fk_access = false %}
-{% elif param.type.name == 'bool' %}{% set param_type = 'bool' %}{% set needs_fk_access = false %}
+{% elif param.type.name == 'int' %}{% set param_type = 'int' %}{% set needs_fk_access = false %}{% set conversion = 'value' %}
+{% elif param.type.name == 'float' %}{% set param_type = 'float' %}{% set needs_fk_access = false %}{% set conversion = 'value' %}
+{% elif param.type.name == 'bool' %}{% set param_type = 'bool' %}{% set needs_fk_access = false %}{% set conversion = 'value' %}
 {% elif param.type.name == 'date' %}{% set param_type = 'date' %}{% set needs_fk_access = false %}
 {% elif param.type.name == 'datetime' %}{% set param_type = 'datetime' %}{% set needs_fk_access = false %}
 {% elif param.type.name == 'time' %}{% set param_type = 'time' %}{% set needs_fk_access = false %}
@@ -123,6 +123,8 @@ async def {{ class.name | lower }}_{{ clean_name }}(
         {{ param[6] }} = method_enum_param({{ param[1] }}, '{{ param[0] }}', {{ param[6] }})
         {% elif param[5] == 'timedelta' %}
         {{ param[6] }} = method_timedelta_param('{{ param[0] }}', {{ param[6] }})
+        {% elif param[5] == 'value' %}
+        {{ param[6] }} = method_value_param({{ param[1] }}, '{{ param[0] }}', {{ param[6] }})
         {% endif %}
         {% endfor %}
         {% endif %}
@@ -242,6 +244,8 @@ async def execute_{{ class.name | lower }}_{{ clean_name }}(
     {{ param[6] }} = method_enum_param({{ param[1] }}, '{{ param[0] }}', {{ param[6] }})
     {% elif param[5] == 'timedelta' %}
     {{ param[6] }} = method_timedelta_param('{{ param[0] }}', {{ param[6] }})
+    {% elif param[5] == 'value' %}
+    {{ param[6] }} = method_value_param({{ param[1] }}, '{{ param[0] }}', {{ param[6] }})
     {% endif %}
     {% endfor %}
     # {{ class.name }}.{{ clean_name }}: execute
@@ -257,10 +261,11 @@ async def execute_{{ class.name | lower }}_{{ clean_name }}(
         {% endfor %}
         {% if method_code %}
         {% set method_body = method_code | method_body %}
-        {% set method_body_replaced = method_body.replace('self', '_' + class.name|lower + '_object') %}
 
-        async def wrapper(_{{ class.name | lower }}_object{% for param in method_params if param[6] != param[0] and param[0] is not reserved_word %}, {{ param[0] }}{% endfor %}):
-{{ method_body_replaced | indent(4, first=True) | indent(4, first=True) }}
+        {# The code runs as written: `self` is the record. Replacing the letters "self" in the text also
+           changed attribute names (self_service) and the words of messages ("yourself"). #}
+        async def wrapper(self{% for param in method_params if param[6] != param[0] and param[0] is not reserved_word %}, {{ param[0] }}{% endfor %}):
+{{ method_body | indent(4, first=True) | indent(4, first=True) }}
 
         result = await wrapper(_{{ class.name | lower }}_object{% for param in method_params if param[6] != param[0] and param[0] is not reserved_word %}, {{ param[6] }}{% endfor %})
         # Commit DB

@@ -1,36 +1,56 @@
 TensorFlow Generator
 ====================
 
-BESSER provides a code generator for `TensorFlow <https://www.tensorflow.org/>`_, which is a
-popular open-source library for deep learning. This generator transforms
-:doc:`B-UML Neural Network models <../buml_language/model_types/nn>` into TensorFlow code,
-allowing you to create neural networks based on your B-UML specifications.
+A `TensorFlow <https://www.tensorflow.org/>`_ script for a :doc:`neural network model <../buml_language/model_types/nn>`.
 
-To use the TensorFlow generator, you need to create a ``TFGenerator`` object, provide the
-:doc:`B-UML Neural Network model <../buml_language/model_types/nn>`, and use the ``generate`` 
-method as follows:
+What you get
+------------
+
+One file with the network. When the model has a training dataset, it also loads the data, trains, evaluates and saves the
+network.
 
 .. code-block:: python
-    
+    :caption: output/tf_nn_subclassing.py
+
+    class NeuralNetwork(tf.keras.Model):
+        def __init__(self):
+            super().__init__()
+            self.hidden = layers.Dense(units=16, use_bias=True, activation='relu')
+            self.output = layers.Dense(units=3, use_bias=True)
+
+Smallest example
+----------------
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.nn import LinearLayer, NN
     from besser.generators.nn.tf.tf_code_generator import TFGenerator
-    
-    tf_model = TFGenerator(
-        model=nn_model, output_dir="output_folder", generation_type="subclassing"
-    )
-    tf_model.generate()
 
+    nn_model = NN(name="classifier")
+    nn_model.add_layer(LinearLayer(name="hidden", in_features=4, out_features=16, actv_func="relu"))
+    nn_model.add_layer(LinearLayer(name="output", in_features=16, out_features=3))
 
+    TFGenerator(nn_model).generate()
 
-Parameters
-----------
+In the editor, open an NN diagram and choose **Generate > TensorFlow > Subclassing** or **Sequential**. In a terminal:
+``besser generate tensorflow model.py -o out``.
 
-- **model**: The neural network model.
-- **output_dir**: The name of the output directory where the generated file will be placed.
-- **generation_type**: The type of NN architecture. Either ``subclassing`` or ``sequential``.
+Options
+-------
 
-The filename embeds the generation type, so a ``TFGenerator`` invoked with
-``generation_type="subclassing"`` produces ``tf_nn_subclassing.py``, and
-``generation_type="sequential"`` produces ``tf_nn_sequential.py``.
+- ``model``: the network.
+- ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
+- ``generation_type``: ``subclassing`` (default), a class with a forward pass, or ``sequential``, a list of layers. The name of
+  the file ends with it: ``tf_nn_sequential.py``.
+
+What it does not do
+-------------------
+
+- **Train without a dataset.** The script trains and evaluates when the model has a training dataset; without one it holds the
+  network only.
+
+What the script needs
+---------------------
 
 A network with adaptive pooling, such as AlexNet, uses the layer of Keras, which has it since 3.13. When it is not there,
 the script takes the one of ``tensorflow_addons``, which works with TensorFlow 2.15 or older. With neither, it stops and
@@ -42,15 +62,14 @@ mean and standard deviation of the training images). When one is missing, the sc
 command for everything it needs. Without normalization, images are only scaled from 0..255 to 0..1, which needs neither
 ``besser`` nor ``pillow``.
 
-Web Modeling Editor Support
----------------------------
+The last column of a CSV dataset is read as integer class labels for ``binary`` and ``multi_class`` tasks (``0``,
+``1``, ...), and as numbers for ``regression``. The cross-entropy losses use ``from_logits=True`` unless the network
+ends in a ``sigmoid`` or ``softmax``. The trained model is saved as a ``.keras`` file.
 
-Neural networks can also be designed visually in the
-:doc:`BESSER Web Modeling Editor <../web_editor>` using the ``NNDiagram`` type.
-The backend converts the diagram into an ``NN`` metamodel instance and passes
-it to the TensorFlow generator. From the editor's **Generate** menu you can
-choose between the **Subclassing** and **Sequential** variants; the diagram
-is validated through ``NN.validate()`` before code is produced.
+A larger script, with training, for the tutorial example:
+
+.. literalinclude:: ../../../tests/BUML/metamodel/nn/output/tutorial_example/tf_nn_subclassing.py
+   :language: python
 
 Trace Links
 -----------
@@ -65,28 +84,3 @@ keeps, so the generated code is the same with or without ids. The web editor's n
 layer, tensor operation, network (container) and dataset its editor element id, so a network drawn there is traced
 by element. The ``Configuration`` (loss, optimizer, epochs) has no ``id`` in the metamodel, and the layer added to turn
 an activation or a permutation into a call has no region of its own. See :doc:`traceable_generator`.
-
-Output
-------
-
-The generated file ``tf_nn_<generation_type>.py`` contains:
-
-- **Imports**: TensorFlow and supporting modules required by the generated code.
-- **Network architecture**: in ``subclassing`` mode, a
-  ``NeuralNetwork(tf.keras.Model)`` class with an ``__init__`` that
-  instantiates the layers and a ``call`` method that chains them. In
-  ``sequential`` mode, a ``tf.keras.Sequential`` definition.
-- **Training and evaluation block** (emitted only when a Training Dataset is
-  attached to the NN): dataset loading, loss function and optimizer setup,
-  the training loop, evaluation against the test dataset, and saving the
-  trained model.
-
-The last column of a CSV dataset is read as integer class labels for ``binary`` and ``multi_class`` tasks (``0``,
-``1``, ...), and as numbers for ``regression``. The cross-entropy losses use ``from_logits=True`` unless the network
-ends in a ``sigmoid`` or ``softmax``. The trained model is saved as a ``.keras`` file.
-
-The generated output for the tutorial example is shown below.
-
-.. literalinclude:: ../../../tests/BUML/metamodel/nn/output/tutorial_example/tf_nn_subclassing.py
-   :language: python
-   :linenos:

@@ -248,15 +248,18 @@ def docstring_default(raw: Any, type_name: str, *, owner: str = "") -> str:
 
 
 def register_default_literals(env: Environment) -> None:
-    """Expose ``python_default``, ``temporal_default`` and ``enum_default`` to a Jinja environment.
+    """Expose ``python_default``, ``temporal_default``, ``enum_default`` and ``default_source`` to a Jinja environment.
 
     Every template that renders a modelled default must go through these.
     Registering from one place keeps a new generator from quietly reopening
     the sink by interpolating ``default_value`` directly.
     """
+    from besser.generators.attribute_defaults import default_source
+
     env.filters["python_default"] = python_default
     env.filters["docstring_default"] = docstring_default
     env.filters["locals_last"] = locals_last
     env.tests["python_keyword"] = keyword.iskeyword
     env.globals.update(python_default=python_default, enum_default=enum_default,
-                       docstring_default=docstring_default, temporal_default=temporal_default)
+                       docstring_default=docstring_default, temporal_default=temporal_default,
+                       default_source=default_source)

@@ -106,6 +106,11 @@ def is_server_owned_attribute(attribute: Property) -> bool:
     )
 
 
+def is_many_valued(attribute: Property) -> bool:
+    """Whether ``attribute`` holds a list of values (``tags: str [0..*]``). An identifier is one value."""
+    return attribute.multiplicity.max > 1 and not attribute.is_id
+
+
 def external_id_key(cls: Class, foreign_key_ends: Collection[str] = ()) -> List[Property]:
     """The external ids ``cls`` declares, primary keys left out, sorted by name.
 

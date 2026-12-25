@@ -41,17 +41,22 @@ class {{ enum.name }}(Enum):
 {% for class in domain.classes_sorted_by_inheritance() %}{% trace class, "class" %}
 class {{ class.name }}{% if class.parents() %}({% for parent in class.parents()|sort(attribute='name') %}{{parent.name}}{{ ", " if not loop.last else "" }}{% endfor %}){% elif class.is_abstract %}(ABC){% endif %}:
 {% if class.all_attributes() or class.methods or navigable_ends(class, inherited=true)
-      or class_links(class, inherited=true) or linked_rows(class) %}
+      or class_links(class, inherited=true) or linked_rows(class) %}{% if class.is_abstract %}
+    def __new__(cls, *args, **kwargs):
+        if cls is {{ class.name }}:
+            raise TypeError("{{ class.name }} is abstract")
+        return super().__new__(cls)
+{% endif %}
     def __init__({{ class_parameters.init_parameters(class, sort_by_timestamp) }}):
         {{ class_parameters.init_parameters_definition(class, sort_by_timestamp, ns.multiple_inheritance) or "pass" }}
 
     {%- for attribute in class.attributes|sort(attribute='name') %}{% trace attribute, "attribute" %}
     @property
-    def {{ attribute.name }}(self) -> {{ attribute.type.name }}:
+    def {{ attribute.name }}(self) -> {{ class_parameters.attribute_type(attribute, can_be_none(attribute)) }}:
         return self.__{{ attribute.name }}
 
     @{{ attribute.name }}.setter
-    def {{ attribute.name }}(self, {{ attribute.name }}: {{ attribute.type.name }}):
+    def {{ attribute.name }}(self, {{ attribute.name }}: {{ class_parameters.attribute_type(attribute, can_be_none(attribute)) }}):
         self.__{{ attribute.name }} = {{ attribute.name }}
 {% endtrace %}{% endfor -%}
 

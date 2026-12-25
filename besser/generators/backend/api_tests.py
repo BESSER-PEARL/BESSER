@@ -341,10 +341,11 @@ def _class_constraints(cls: Class, constraints_map: dict) -> list[_Constraint]:
 
 def _holds(constraint: _Constraint, values: dict[str, Any]) -> bool:
     """Whether the validator the pydantic generator writes for ``constraint`` accepts ``values``. The source
-    passed its AST white-list (names ``v``, ``self``, ``re``; no calls but ``re.fullmatch``)."""
+    passed its AST white-list (names ``v``, ``self``, ``re``; no calls but ``re.fullmatch``, and ``round`` in a
+    rule checked at commit)."""
     if any(name not in values for name in constraint.attributes):
         return False
-    scope: dict[str, Any] = {"re": re}
+    scope: dict[str, Any] = {"re": re, "round": round}
     if constraint.on_value:
         scope["v"] = values[constraint.attributes[0]]
     else:
@@ -577,12 +578,16 @@ def _read_together(constraints: list[_Constraint], names: set[str]) -> set[str]:
 
 
 def rule_abiding_values(model: DomainModel, classes: list[str], count: int,
-                        usual: Callable[[Class, Property, int], Any]) -> dict[str, list[dict[str, Any]]]:
+                        usual: Callable[[Class, Property, int], Any],
+                        constraints_map: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
     """For each of ``classes`` whose OCL constraints refuse a caller's ``usual`` values (of an attribute, for an
     object by its number): up to ``count`` sets of JSON values that satisfy all of them together, each naming only
     the attributes the refusing constraints depend on. The sets differ in a unique attribute; one set is enough for
-    a class without one. A class no values are found for is left out."""
+    a class without one. A class no values are found for is left out. ``constraints_map`` holds the constraints
+    (``build_constraints_map``), also those checked at commit."""
     shape = _ApiShape(model, ["POST"])
+    skip_rules_on_server_owned_attributes(constraints_map, model)
+    shape.constraints_map = constraints_map
     found: dict[str, list[dict[str, Any]]] = {}
     for name in sorted(classes):
         cls = shape.classes.get(name)

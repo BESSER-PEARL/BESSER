@@ -70,7 +70,8 @@ def _text_of(path: str) -> str:
 def read_plantuml_leniently(text: str) -> tuple[DomainModel, list[str]]:
     """Read what can be read of a PlantUML class diagram its user did not write, such as a language model's answer.
 
-    A line that cannot be read is left out, with its block when it opens one (``class a.B {``).
+    A line that cannot be read is left out, with its block when it opens one (``class a.B {``). A type that is not in
+    the diagram is read as text.
 
     Args:
         text (str): The PlantUML code.
@@ -87,6 +88,7 @@ def read_plantuml_leniently(text: str) -> tuple[DomainModel, list[str]]:
         try:
             source = normalize("\n".join(lines), pass_unknown_on=False)
             unclosed, source.unclosed = source.unclosed, None
+            source.unknown_types_as_text = True
             model, messages = _read(source)
             break
         except PlantUMLError as exc:

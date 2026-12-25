@@ -10,8 +10,8 @@ from .PlantUMLListener import PlantUMLListener
 # Other names of the primitive types, in lower case. A class or enumeration of that name comes first.
 _TYPE_ALIASES = {
     "string": "str", "text": "str", "char": "str", "varchar": "str",
-    "integer": "int", "long": "int", "short": "int", "byte": "int",
-    "double": "float", "decimal": "float", "real": "float", "number": "float",
+    "integer": "int", "biginteger": "int", "long": "int", "short": "int", "byte": "int",
+    "double": "float", "decimal": "float", "bigdecimal": "float", "real": "float", "number": "float",
     "boolean": "bool",
     "localdate": "date", "localtime": "time",
     "timestamp": "datetime", "localdatetime": "datetime",
@@ -58,7 +58,11 @@ class BUMLGenerationListener(PlantUMLListener):
         if found is None and name in self.__source.type_parameters.get(used_by.split(".")[0], ()):
             self.warnings.append(f"the type parameter '{name}' of {used_by} was read as any (line {self.line})")
             return self.__buml_model.get_type_by_name("any")
-        if found is None or (found.name != name and not isinstance(found, PrimitiveDataType)):
+        unknown = found is None or (found.name != name and not isinstance(found, PrimitiveDataType))
+        if unknown and self.__source.unknown_types_as_text:
+            self.warnings.append(f"the type '{name}' of {used_by} is not in the diagram, read as text (line {self.line})")
+            return self.__buml_model.get_type_by_name("str")
+        if unknown:
             raise ValueError(f"the type '{name}' of '{used_by}' is neither a primitive type nor a class or "
                              "enumeration of the diagram")
         return found

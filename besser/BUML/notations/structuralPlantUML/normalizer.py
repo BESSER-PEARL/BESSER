@@ -200,6 +200,8 @@ class Normalized:
     references: dict[str, str] = field(default_factory=dict)
     # Class -> the names in ``<K, V>`` after its name, which its members can have as their type.
     type_parameters: dict[str, set[str]] = field(default_factory=dict)
+    # Read an attribute whose type is neither in the diagram nor a primitive one as text, instead of refusing it.
+    unknown_types_as_text: bool = False
     model_name: str | None = None
     # What is still open where the diagram ends. A line the parser stops at comes first: it may be the cause.
     unclosed: PlantUMLError | None = None

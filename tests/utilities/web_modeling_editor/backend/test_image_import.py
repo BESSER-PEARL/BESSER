@@ -77,7 +77,7 @@ def test_a_member_as_java_or_typescript_writes_it(import_image, line, attribute)
 
 @pytest.mark.parametrize("line, said", [
     ("+ prices: Map<str, float>", "'+ prices: Map<str, float>' is not read"),
-    ("+ id: UUID", "the type 'UUID' of 'Book.id' is neither a primitive type nor a class or enumeration"),
+    ("+ id UUID;; 3", "'+ id UUID;; 3' is not read"),
 ])
 def test_a_line_that_cannot_be_read_is_a_warning(import_image, line, said):
     """It was a 400: the answer is paid for, and the user of the editor never sees it."""
@@ -91,6 +91,16 @@ def test_a_line_that_cannot_be_read_is_a_warning(import_image, line, said):
     [warning] = body["warnings"]
     assert warning["code"] == "image-import"
     assert warning["message"].startswith(f"left out, line 4: {said}")
+
+
+def test_an_attribute_of_an_unknown_type_is_a_text(import_image):
+    """The attribute was left out with its type."""
+    response, _ = import_image("+ code: UUID")
+
+    book = next(node for node in response.json()["model"]["nodes"] if node["data"]["name"] == "Book")
+    assert {row["name"]: row["attributeType"] for row in book["data"]["attributes"]}["code"] == "str"
+    assert [warning["message"] for warning in response.json()["warnings"]] == [
+        "the type 'UUID' of Book.code is not in the diagram, read as text (line 4)"]
 
 
 def test_a_merge_that_would_lose_a_line_is_refused(import_image):

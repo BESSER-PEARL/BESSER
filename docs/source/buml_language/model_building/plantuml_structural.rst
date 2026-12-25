@@ -59,7 +59,7 @@ You should get output like this:
     associations have a unique name. An unnamed one is named after its two classes, with a warning.
 
 What the model cannot hold of the diagram, and a line that cannot be read, is left out with a Python warning
-(``UserWarning``) that says the line. A file with no class diagram is a ``PlantUMLError``. To refuse a diagram with a line
+(``UserWarning``) that says the line. A type that is not in the diagram is read as text. A file with no class diagram is a ``PlantUMLError``. To refuse a diagram with a line
 that cannot be read, use ``read_plantuml``, as ``besser convert`` does; it returns the model and the list of messages.
 :doc:`PlantUML: import and export </cli/plantuml>` lists what is read.
 

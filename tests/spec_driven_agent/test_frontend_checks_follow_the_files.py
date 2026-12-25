@@ -150,8 +150,10 @@ def test_server_templates_are_a_frontend(tmp_path, stack):
         build_acceptance_matrix(str(tmp_path), _model())))
 
 
-def test_a_stack_whose_pages_no_check_reads_is_not_measured(tmp_path):
-    orch = _orch(tmp_path, "Streamlit")
+@pytest.mark.parametrize("stack, modify", [("Streamlit", False), ("", True)])
+def test_a_stack_whose_pages_no_check_reads_is_not_measured(tmp_path, stack, modify):
+    orch = _orch(tmp_path, stack)
+    orch._modify_mode = modify
     orch.executor.set_tasks([orch._frontend_checklist_task()])
     _write(tmp_path, {"app.py": "import streamlit as st\nst.title('Items')\n"})
     note, = orch._collect_missing_frontend_issue()
@@ -163,6 +165,7 @@ def test_a_stack_whose_pages_no_check_reads_is_not_measured(tmp_path):
     ("", API),
     ("", {}),
     ("", {**API, "backend/mail.py": 'BODY = """\n<html>\n<h1>Welcome</h1>\n"""\n', "README.md": "<h1>Shop</h1>\n"}),
+    ("", {"backend/main.py": "x = 1\n"}),  # a default run, over a backend no check reads
     ("FastAPI + MongoDB", API),
     ("Go + React", {"main.go": "package main\n"}),
     ("Vue + Go", {"main.go": "package main\n"}),
@@ -214,13 +217,16 @@ def _build_gaps(orch):
     return [gap for gap in orch.verification_gaps() if gap[0] == "build"]
 
 
-def test_a_node_program_has_no_frontend_that_was_never_built(tmp_path):
-    assert _build_gaps(_orch(tmp_path, "Express", EXPRESS, BACKEND)) == []
+@pytest.mark.parametrize("server", ["const x = 1;\n", "// serves <b>x</b>\nres.send('<h1>Up</h1>');\n"])
+def test_a_node_program_has_no_frontend_that_was_never_built(tmp_path, server):
+    assert _build_gaps(_orch(tmp_path, "Express", {**EXPRESS, "src/server.js": server}, BACKEND)) == []
 
 
 @pytest.mark.parametrize("files", [
     {**EXPRESS, "frontend/package.json": "{}", "frontend/index.html": '<div id="root"></div>'},
     {"package.json": json.dumps({"dependencies": {"next": "^14.0.0"}}), "app/page.jsx": APP_JSX},
+    {"package.json": json.dumps({"dependencies": {"expo": "^51.0.0"}}), "App.js": APP_JSX},  # no index.html
+    {"frontend/package.json": "{}", "frontend/src/App.vue": "<template>\n  <b>x</b>\n</template>\n"},
 ])
 def test_a_web_app_that_was_never_built_keeps_the_gap(tmp_path, files):
     assert _build_gaps(_orch(tmp_path, "Express", files)) == [("build", "the build did not run", False)]

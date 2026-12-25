@@ -187,7 +187,7 @@ def test_one_created_entity_or_a_workflow_record_is_evidence(orch, monkeypatch):
 def test_a_frontend_never_built_is_a_build_gap_and_setup_is_not_a_blocker_at_the_end(orch, tmp_path):
     (tmp_path / "frontend").mkdir()
     (tmp_path / "frontend" / "package.json").write_text('{"name": "app"}', encoding="utf-8")
-    (tmp_path / "frontend" / "App.tsx").write_text("export default () => null;\n", encoding="utf-8")
+    (tmp_path / "frontend" / "App.tsx").write_text("export default () => <b>x</b>;\n", encoding="utf-8")
     orch.enable_toolchain_validation = orch.allow_shell_tools = True
     setup = _classify_issue(required_dependency_setup("tsc", "frontend"))
     orch._validation_issues = [setup]
@@ -242,6 +242,7 @@ def test_a_check_switched_off_on_the_server_is_reported_apart(orch, tmp_path):
     """A self-hosted server without the toolchain must not headline every web app "not verified"."""
     (tmp_path / "web").mkdir()
     (tmp_path / "web" / "package.json").write_text('{"name": "app"}', encoding="utf-8")
+    (tmp_path / "web" / "index.html").write_text('<div id="root"></div>', encoding="utf-8")
     orch.enable_toolchain_validation, orch.allow_shell_tools = False, True
     orch.enable_requirements_ledger = False
     orch._instructions = "Build a library app where every book has a title."

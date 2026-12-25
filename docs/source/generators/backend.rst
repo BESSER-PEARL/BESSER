@@ -529,8 +529,8 @@ that start at the same time make them once.
 
 It stops because in these cases it would fail on your records or show them as if their values were gone, and records you
 add then would make it harder to go back. The message names :doc:`besser migrate <../cli/migrate>` where it can help: it
-asks what was renamed and which value to use. Its ``--drop`` deletes values. With Docker Compose, the file is in a volume. Copy it out, migrate it, and copy it back,
-in the folder of ``docker-compose.yml``:
+asks what was renamed and which value to use. Its ``--drop`` deletes values. With Docker Compose, the file is in a volume.
+Copy it out, migrate it, and copy it back, in the folder of ``docker-compose.yml``:
 
 .. code-block:: console
 
@@ -551,8 +551,8 @@ application does not read any more. To keep them in the application, have both l
 To go on without the old links, generate and start the application once with neither of the two, then add the new one.
 
 **Copies.** An SQLite file is copied beside itself before it is changed: ``Library.backup-1.db``, then ``-2``, and so on.
-A start that was cut off and is tried again uses the copy it made. They are never deleted, so delete those you do not need. To go back, stop the application and give the copy the name of the
-file. A PostgreSQL database is not copied: make a backup of your own before you start a new version.
+A start that was cut off and is tried again uses the copy it made. Copies are never deleted, so delete those you do not
+need. To go back, stop the application and give the copy the name of the file. A PostgreSQL database is not copied: make a backup of your own before you start a new version.
 
 **Other databases** (MySQL, SQL Server, Oracle) are never altered. The application starts, logs one line that says which
 columns are missing or left over, and repeats it as the ``detail`` of the ``500`` answers to requests that fail in the

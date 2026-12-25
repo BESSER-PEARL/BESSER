@@ -1148,7 +1148,8 @@ repository's layout: a FastAPI backend (``main_api.py`` beside
 agent puts web apps under ``web_app/``), with the frontend's real build
 folder. It writes ``render.yaml`` and the frontend's ``.env.production``, and
 commits only those files. A layout it cannot deploy (Django, Flutter, several
-backends, built-in agents) is refused with ``422`` and the reason; an existing
+backends, built-in agents) is refused with ``422`` and a ``detail`` of ``code``
+(``not_fastapi``, ``no_backend``, ...) and ``message``, the reason; an existing
 ``render.yaml`` BESSER did not write is never overwritten (``409``). The
 ``render.yaml`` starts with a marker line; for a repository whose
 ``render.yaml`` carries it, every agent push regenerates both files for the

@@ -133,12 +133,13 @@ def detect_layout(root: str) -> AppLayout:
         if markers:
             kind = "Django" if "manage.py" in markers else "Flutter"
             raise LayoutRefused(
-                f"Go live supports apps with a FastAPI backend for now; this repository holds a {kind} app.",
+                f"Go live supports apps with a FastAPI backend for now; this repository holds a {kind} app. "
+                "Its code stays in the repository, to run or host another way.",
                 "not_fastapi", kind,
             )
         raise LayoutRefused(
-            "No FastAPI backend found (a main_api.py next to a requirements.txt). "
-            "Build the app with the Spec-Driven Agent first, then save it to GitHub.",
+            "Go live supports apps with a FastAPI backend for now (a main_api.py next to a requirements.txt), "
+            "and this repository has none. What you saved stays in the repository, to run or host another way.",
             "no_backend",
         )
     if len(backends) > 1:

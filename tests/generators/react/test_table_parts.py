@@ -279,13 +279,12 @@ def test_every_way_out_of_the_dialog_asks_before_it_drops_what_was_typed(build_a
 # block, until nothing changes and no request is open
 _PAGE = """
 const all = Array.from({ length: 1500 }, (_, index) => ({ id: index + 1, title: `Task ${index + 1}` }));
-let down = false, open = 0;
+let open = 0;
 const API_BASE_URL = "", apiUrl = (path: string) => path, axios: any = null;
 const apiRequest = async (_method: string, path: string, { query = {} as any } = {}): Promise<any> => {
   open++;
   await new Promise((done) => setTimeout(done, 2));
   open--;
-  if (down) throw new Error("no answer");
   return path.endsWith("/count/") ? { count: all.length } : all.slice(0, query.limit ?? all.length);
 };
 const useParams = () => ({}), useRecord = (): any => ({ status: "none", record: null });
@@ -295,7 +294,6 @@ const useInRouterContext = () => false, useNavigate = () => undefined, useDialog
 const files: Blob[] = [];
 URL.createObjectURL = (file: any) => { files.push(file); return ""; }; URL.revokeObjectURL = () => {};
 const document: any = { createElement: () => ({ click: () => {} }), getElementById: () => null };
-console.error = () => {};
 let cells: any[] = [], cell = 0, changed = false, effects: (() => void)[] = [];
 const kept = (deps: any[] | undefined, before: any) => before && deps && deps.every((dep, at) => Object.is(dep, before.deps[at]));
 const useState = (start?: any): any => {
@@ -325,8 +323,9 @@ def test_the_table_keeps_its_place_and_its_file_while_the_list_arrives(build_app
     """The rest of a list reached the table one render after the news that it was complete: the CSV file had only the
     first 200 of 1,500 records, and the table turned back to its first page."""
     app = build_app(CLASSES, {"Tasks": [_table()]})
-    modules = ts_modules(app, "components/runtime/bindingData.ts", "components/runtime/humanize.ts",
-                         "components/table/tableData.ts", "components/runtime/loadRows.ts", "components/runtime/useRecords.ts")
+    modules = ts_modules(app, "components/runtime/bindingData.ts", "components/runtime/humanize.ts", "components/runtime/formula.ts",
+                         "components/runtime/loadRows.ts", "components/runtime/useRecords.ts")
+    values = ts_modules(app, "components/table/tableData.ts")
     table = re.sub(r"^import\b[^;]*;$", "", app.file("components", "table", "TableComponent.tsx"), flags=re.M)
     pages = table.index("  const visibleRows = useMemo(")
     csv = table.index("  // The rows the filters keep, on every page")
@@ -334,9 +333,12 @@ def test_the_table_keeps_its_place_and_its_file_while_the_list_arrives(build_app
     # All of the component but its markup, which Node.js cannot read
     logic = (table[:table.index("resolvedOptions.showPagination]);\n", pages)] + "resolvedOptions.showPagination]);\n"
              + table[csv:table.index(csv_end, csv)] + csv_end)
-    result = run_ts(_PAGE + modules.replace("export ", "") + logic.replace("export ", "") + """
-  return { visibleRows, currentPage, needsAll, setCurrentPage, setSearchText, setCsvAsked };
+    # In a scope of its own: both sides have helpers of the same name
+    result = run_ts((_PAGE + modules + "const TableComponent: any = (() => {\n" + values + logic).replace("export ", "") + """
+  return { visibleRows, currentPage, setCurrentPage, setCsvAsked };
 };
+return TableComponent;
+})();
 const dataBinding = { entity: "Task", endpoint: "/task/" };
 const options = { rowsPerPage: ROWS, columns: [{ field: "title", label: "Title", type: "str" }] };
 const block: any[] = [], own: any[] = [];
@@ -349,7 +351,7 @@ const render = async () => {
     const ofBlock = effects; effects = [];
     if (rows) {
       cells = own; cell = 0;
-      shown = (TableComponent as any)({ id: "tasks", data: rows, part, liveData: true, options, dataBinding });
+      shown = TableComponent({ id: "tasks", data: rows, part, liveData: true, options, dataBinding });
     }
     [...effects, ...ofBlock].forEach((run) => run());
     if (changed) continue;

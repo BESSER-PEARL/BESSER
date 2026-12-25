@@ -10,6 +10,7 @@ module verifies the split into:
                           tooling that runs ``uvicorn main_api:app`` keeps
                           working unmodified)
     database.py         - shared engine/session setup + get_db dependency
+    database_update.py  - brings an existing database to a changed model
     bal_stdlib.py        - BESSER Action Language standard-library helpers
     routers/<class>.py  - one APIRouter per resource, with all of that
                           class's CRUD/relationship/method endpoints
@@ -46,6 +47,7 @@ def test_modular_file_layout_and_router_wiring(library_book_author_model, tmp_pa
     # Top-level files
     assert os.path.isfile(os.path.join(output_dir, "main_api.py"))
     assert os.path.isfile(os.path.join(output_dir, "database.py"))
+    assert os.path.isfile(os.path.join(output_dir, "database_update.py"))
     assert os.path.isfile(os.path.join(output_dir, "bal_stdlib.py"))
     assert os.path.isfile(os.path.join(output_dir, "sql_alchemy.py"))
     assert os.path.isfile(os.path.join(output_dir, "pydantic_classes.py"))

@@ -29,7 +29,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy application files
-COPY main_api.py extensions.py* database.py bal_stdlib.py pydantic_classes.py sql_alchemy.py ./
+COPY main_api.py extensions.py* database.py database_update.py bal_stdlib.py pydantic_classes.py sql_alchemy.py ./
 COPY routers/ ./routers/
 ''' + nn_copy + '''
 # Switch to non-root user
@@ -53,6 +53,7 @@ CMD ["uvicorn", "main_api:app", "--host", "0.0.0.0", "--port", "8000"]
 uvicorn==0.41.0
 pydantic==2.12.5
 sqlalchemy==2.0.48
+alembic==1.18.4
 httpx==0.28.1
 requests==2.32.3
 ''' + nn_requirement

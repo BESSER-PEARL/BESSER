@@ -1,4 +1,4 @@
-"""Renders the modular FastAPI layer (``main_api.py`` + ``database.py`` +
+"""Renders the modular FastAPI layer (``main_api.py`` + ``database.py`` + ``database_update.py`` +
 ``bal_stdlib.py`` + one ``routers/<class>.py`` per resource) for the
 :class:`~besser.generators.backend.backend_generator.BackendGenerator`.
 
@@ -330,7 +330,7 @@ def generate_modular_api(
     api_version: Optional[str] = None,
     uniform_responses: bool = False,
 ) -> None:
-    """Render ``main_api.py``, ``database.py``, ``bal_stdlib.py`` and one
+    """Render ``main_api.py``, ``database.py``, ``database_update.py``, ``bal_stdlib.py`` and one
     ``routers/<class>.py`` per class into ``output_dir``.
 
     With ``uniform_responses``, ``POST /x/``, ``PUT /x/{x_id}/`` and the items of
@@ -444,6 +444,8 @@ def generate_modular_api(
         for inv in collect_invariants(model)
     ]
     write("database.py", database_template.render(name=model.name, invariants=invariants))
+    # database_update.py: brings a database of an earlier model to this one when the app starts.
+    write("database_update.py", _make_env().get_template("database_update.py.j2").render())
 
     # bal_stdlib.py: BESSER Action Language standard-library helpers, shared
     # by any router whose class methods use them.

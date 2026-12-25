@@ -64,7 +64,9 @@ Or in the browser: open `POST {{ record.route }}` in the docs, click **Try it ou
 - **After a model change**: generate the backend again. This replaces the generated files, with any edits you made in
   them. The `besser` Python package can merge those edits instead: follow
   [these steps](https://besser.readthedocs.io/en/latest/generators/regenerating.html#folders-generated-earlier).
-  A data file made by the old model may no longer fit; deleting it deletes its records.
+  Then install the packages again and start it. It changes the data to the new model, after a copy of the file, and keeps
+  the records; where it cannot know what to do, it says so and changes nothing
+  ([details](https://besser.readthedocs.io/en/latest/generators/backend.html#the-database-after-a-model-change)).
 - **This README**: delete the comment on its last line to make it yours. The `besser` package then never changes it.
 {% if tests %}
 - **Tests**: `python -m pip install pytest httpx`, then `python -m pytest`.

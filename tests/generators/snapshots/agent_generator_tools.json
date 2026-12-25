@@ -8,12 +8,12 @@
         "properties": {
           "backend": {
             "type": "boolean",
-            "description": "Generate 'Create' suffixed models for API request bodies",
+            "description": "Write the classes of an API's request bodies, named <Class>Create, that give links as ids",
             "default": false
           },
           "nested_creations": {
             "type": "boolean",
-            "description": "Allow nested entity creation in request bodies",
+            "description": "A linked object can be given in full, to be created with the object, and not only by its id",
             "default": false
           }
         }
@@ -35,7 +35,7 @@
               "mariadb",
               "oracle"
             ],
-            "description": "Target database system",
+            "description": "Database the tables are written for and the file connects to",
             "default": "sqlite"
           }
         }
@@ -59,7 +59,7 @@
                 "DELETE"
               ]
             },
-            "description": "HTTP methods to generate endpoints for (the backend has no PATCH routes: PATCH is ignored)"
+            "description": "Which operations the API offers: read, create, update, delete (PATCH is ignored)"
           }
         }
       }
@@ -72,10 +72,12 @@
         "properties": {
           "project_name": {
             "type": "string",
+            "description": "Name of the Django project and of its folder",
             "default": "myproject"
           },
           "app_name": {
             "type": "string",
+            "description": "Name of the Django app that holds the models; it must differ from the project name",
             "default": "myapp"
           }
         }
@@ -117,6 +119,7 @@
               "regular",
               "smart_data"
             ],
+            "description": "regular writes one JSON Schema of the model, smart_data a Smart Data Models folder for each class",
             "default": "regular"
           }
         }
@@ -139,7 +142,8 @@
                 "PATCH",
                 "DELETE"
               ]
-            }
+            },
+            "description": "Which operations the API offers: read, create, replace, change, delete"
           }
         }
       }
@@ -193,7 +197,7 @@
         "properties": {
           "user_root": {
             "type": "string",
-            "description": "Class mapped to Supabase auth users (default: User)"
+            "description": "Name of the class whose records are the people who sign in with Supabase (default: User); each person sees only their own rows"
           }
         }
       }

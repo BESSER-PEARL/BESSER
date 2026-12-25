@@ -5,6 +5,7 @@ tools are derived from it. The snapshots under ``snapshots/`` were captured from
 the two hand-written lists the registry replaced; an intended change to either
 surface updates them.
 """
+import inspect
 import json
 import re
 import subprocess
@@ -161,6 +162,48 @@ def test_agent_tool_schemas_match_the_snapshot():
     assert tools.get_available_generator_names(
         True, True, True, True, True, True, True, True) == snapshot["available_all_models"]
     assert tools.get_available_generator_names() == snapshot["available_domain_only"]
+
+
+# -- Options -----------------------------------------------------------------------
+
+DECLARED = [(spec, option) for spec in GENERATORS for option in spec.declared]
+_JSON_TYPES = {"boolean": bool, "integer": int, "string": str, "array": list}
+
+
+@pytest.mark.parametrize(("spec", "option"), DECLARED, ids=lambda value: getattr(value, "id", None) or value.name)
+def test_an_option_is_declared_in_full(spec, option):
+    """Everything that offers an option (editor, command line, agent, docs) reads it from here."""
+    assert option.label and option.description and "\n" not in option.description
+    assert not option.description.endswith(".")
+    assert option.type in _JSON_TYPES and option.items in _JSON_TYPES
+    assert option.default is None or option.unset is None
+    default = option.effective_default
+    assert default is None or type(default) is _JSON_TYPES[option.type]
+    if option.choices and default is not None:
+        assert set(default if option.type == "array" else [default]) <= set(option.choices)
+
+
+@pytest.mark.parametrize(("spec", "option"), [(s, o) for s, o in DECLARED if s.id != "forecaster"],
+                         ids=lambda value: getattr(value, "id", None) or value.name)
+def test_an_option_is_an_argument_of_the_generator_with_the_same_default(spec, option):
+    parameter = inspect.signature(spec.load_class().__init__).parameters[option.name]
+    if option.unset is not None and parameter.default is not None:  # None: the constructor fills it in itself
+        assert parameter.default == option.unset
+    if option.default is not None and parameter.default is not inspect.Parameter.empty:
+        assert parameter.default == option.default
+
+
+def test_the_schemas_come_from_the_declaration():
+    for spec in GENERATORS:
+        assert not spec.extra_options, "BESSER's own generators declare their options"
+        assert spec.options == {option.name: option.schema() for option in spec.declared}
+        if spec.agent_tool:
+            assert spec.agent_tool.parameters == {o.name: o.schema() for o in spec.declared if o.agent}
+
+
+def test_no_option_turns_on_what_asks_a_language_model():
+    names = {option.name for _, option in DECLARED}
+    assert not names & {"config", "openai_api_key", "read_aloud_audio"}
 
 
 # -- Derivation rules ------------------------------------------------------------

@@ -64,7 +64,7 @@ def test_an_abstract_class_offers_only_what_its_routes_do(with_association):
     assert "canCreate" not in _chart(domain, "Student") and _chart(domain, "Student")["actionButtons"]
 
 
-def test_an_empty_optional_value_of_a_link_is_sent_as_null(build_app, run_ts, ts_function):
+def test_an_empty_optional_value_of_a_link_is_sent_as_null(build_app, run_ts, ts_function, ts_modules):
     """An empty optional date of an enrollment was sent as "" and refused, an empty optional grade became 0."""
     level = Enumeration(name="Level", literals={EnumerationLiteral(name="A")})
     student, course = (Class(name=name, attributes={Property(name="name", type=StringType)})
@@ -79,16 +79,18 @@ def test_an_empty_optional_value_of_a_link_is_sent_as_null(build_app, run_ts, ts
     fields = {field["name"]: field for field in column["association_class"]["fields"]}
     assert {name for name, field in fields.items() if field.get("nullable")} == {"grade", "until", "note", "level"}
 
-    table = build_app(*TABLE_APP).file("components", "table", "TableComponent.tsx")
-    coerce = ts_function(table, "  const coerceLinkAttrValue = (")
+    app = build_app(*TABLE_APP)
+    table = app.file("components", "table", "TableComponent.tsx")
+    coerce = (ts_modules(app, "components/runtime/formData.ts").replace("export ", "")
+              + ts_function(table, "  const coerceLinkAttrValue = ("))
     values = [["grade", ""], ["until", ""], ["note", ""], ["level", ""], ["grade", 0], ["grade", "1.5"], ["year", ""],
-              ["until", "2026-01-02"]]
+              ["until", "2026-01-02"], ["year", "2026.5"], ["grade", "1,5"]]
     sent = run_ts(f"{coerce}\nconst fields: any = {json.dumps(fields)};\n"
                   f"console.log(JSON.stringify({json.dumps(values)}.map(([name, value]: any) => "
                   "({ sent: coerceLinkAttrValue(fields[name], value) }))));")
     # A value without a key is not in the request, so the backend applies its default
     assert sent == [{"sent": None}, {"sent": None}, {"sent": None}, {"sent": None}, {"sent": 0}, {"sent": 1.5}, {},
-                    {"sent": "2026-01-02"}]
+                    {"sent": "2026-01-02"}, {"sent": "2026.5"}, {"sent": "1,5"}]
 
 
 def test_a_row_opens_the_page_of_its_record(build_app, run_ts, ts_function):
@@ -103,3 +105,21 @@ def test_a_row_opens_the_page_of_its_record(build_app, run_ts, ts_function):
             'open({ rowScreenPath: "/enrollment" }, ["courses_id", "élèves_id"], { "élèves_id": 2, courses_id: "A/1" }),'
             'open({ rowLink: "/by/{élan}" }, ["id"], { id: 7, "élan": "a b" }), open({}, ["id"], { id: 7 })]));')
     assert run_ts(code) == ["/order/7", "/enrollment/A%2F1/2", "/by/a%20b", None]
+
+
+def test_the_dialog_sends_a_number_as_typed_or_leaves_it_out(build_app, ts_modules, run_ts):
+    """1,5 was saved as 1, 1e3 as 1 and an empty number as 0, without a message."""
+    app = build_app(*TABLE_APP)
+    table = app.file("components", "table", "TableComponent.tsx")
+    start = table.index("const typed = String(value ?? '');")
+    branch = table[start:table.index("} else if", start)]
+    cases = [["int", "12"], ["int", "1e3"], ["int", "1,5"], ["int", "2.5"], ["float", "1.5"], ["float", "1,5"],
+             ["int", 0], ["float", ""], ["int", None]]
+    sent = run_ts(ts_modules(app, "components/runtime/formData.ts") + f"""
+console.log(JSON.stringify({json.dumps(cases)}.map(([type, value]: any) => {{
+  const col: any = {{ type, field: "n" }}, processedValues: any = {{}};
+  {branch}
+  return processedValues;
+}})));""")
+    assert sent == [{"n": 12}, {"n": 1000}, {"n": "1,5"}, {"n": "2.5"}, {"n": 1.5}, {"n": "1,5"}, {"n": 0}, {}, {}]
+    assert "parseInt" not in table and "= parseFloat(value)" not in table

@@ -10,6 +10,7 @@ import { applyFilter, parseFilterExpression } from "../runtime/bindingData";
 import { errorText } from "../runtime/errorText";
 import { coerceLookupTarget, fetchLookupOptions, lookupOptionLabel, lookupOptionValue } from "../runtime/lookup";
 import { type FieldFormat, FieldValue } from "../runtime/FieldValue";
+import { toValue } from "../runtime/formData";
 import { formatValue, humanize } from "../runtime/humanize";
 import { nameRecords, recordDetails, recordName, type ShownValue } from "../runtime/recordName";
 import { recordPath, recordQuery, savedRecord } from "../runtime/recordPath";
@@ -555,13 +556,8 @@ export const TableComponent: React.FC<Props> = ({
       return Array.isArray(value) ? value : String(value).split(',').map(item => item.trim()).filter(Boolean);
     }
 {% endif %}
-    if (type === 'int') {
-      const intValue = parseInt(value, 10);
-      return isNaN(intValue) ? 0 : intValue;
-    }
-    if (type === 'float') {
-      const floatValue = parseFloat(value);
-      return isNaN(floatValue) ? 0 : floatValue;
+    if (type === 'int' || type === 'float') {
+      return toValue(type, String(value));
     }
     if (type === 'bool' || type === 'boolean') {
       return Boolean(value);
@@ -1393,14 +1389,10 @@ export const TableComponent: React.FC<Props> = ({
                         processedValues[col.field] = typeof value === 'string' 
                           ? value.split(',').map(item => item.trim()).filter(item => item !== '')
                           : (Array.isArray(value) ? value : []);
-                      } else if (col.type === 'int') {
-                        // Convert to integer
-                        const intValue = parseInt(value, 10);
-                        processedValues[col.field] = isNaN(intValue) ? 0 : intValue;
-                      } else if (col.type === 'float') {
-                        // Convert to float
-                        const floatValue = parseFloat(value);
-                        processedValues[col.field] = isNaN(floatValue) ? 0 : floatValue;
+                      } else if (col.type === 'int' || col.type === 'float') {
+                        // Left empty, it is not sent: the backend applies the default or reports it missing
+                        const typed = String(value ?? '');
+                        if (typed !== '') processedValues[col.field] = toValue(col.type, typed);
                       } else if (col.type === 'bool' || col.type === 'boolean') {
                         // Convert to boolean
                         processedValues[col.field] = Boolean(value);

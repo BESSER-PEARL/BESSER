@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import ast
 import builtins
+import heapq
 import keyword
 import logging
 import re
 import unicodedata
+from collections import Counter
 from typing import Collection, Dict, List, Optional, Tuple
 
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Property
@@ -407,70 +409,108 @@ def get_deferred_ends(model: DomainModel) -> frozenset:
 
     A customer that needs an order and an order that needs a customer leave nobody a first record to enter:
     each form waits for the other. The same holds for a longer circle, and for a class that needs another
-    record of itself. So one end of each circle has to give: a record is saved without it, and the link is
+    record of itself. So each circle has to give an end: a record is saved without it, and the link is
     set afterwards, from either side. Every other mandatory end stays mandatory.
 
-    Which end gives, in this order: one the API does not ask for (the many side of a 1:N), one kept in a
-    table of its own (N:M), a foreign key, whose column then becomes nullable. Of several alike the last by
-    name, so that the choice is stable across regenerations.
+    The ends that give are the fewest the API would ask for that leave every class a first record: one end that
+    two circles share gives for both. Of one circle that is, in this order: one the API does not ask for (the many
+    side of a 1:N), one kept in a table of its own (N:M), a foreign key, whose column then becomes nullable. (Two
+    tables that hold a NOT NULL key to each other cannot even be created.) Of several alike the last by name, so
+    that the choice is stable across regenerations.
     """
     fkeys, link_classes = get_foreign_keys(model), _link_classes(model)
-    # Two tables that hold a NOT NULL key to each other cannot even be created.
-    deferred = {(name, target, fkeys[name][1]) for name, target in _table_cycle_breakers(model, fkeys).items()}
     needs: Dict[str, List[tuple]] = {}  # class -> [(classes one of which must have a record, end)]
-    cost: Dict[tuple, int] = {}
+    kinds: Dict[tuple, int] = {}
     for cls in sorted(model.get_classes(), key=lambda cls: cls.name):
-        if cls.is_abstract:
+        if cls.name not in _classes_with_records(cls):
             continue
         needs[cls.name] = []
         if isinstance(cls, AssociationClass):
             for end in cls.association.ends:
                 # A link without one of its two records is none.
                 key = ("", *end_key(end))
-                cost[key] = 3
-                needs[cls.name].append((_concrete_classes(end.type), key))
+                kinds[key] = 3
+                needs[cls.name].append((_classes_with_records(end.type), key))
         for end in cls.all_association_ends():
             demanded = _is_demanded(end, fkeys, link_classes)
             if end.multiplicity.min < 1 or not (demanded or _is_offered(end, fkeys, link_classes)):
                 continue
             key = end_key(end)
-            cost[key] = 0 if not demanded else 1 if end.multiplicity.max > 1 else 2
-            needs[cls.name].append((_concrete_classes(end.type), key))
-    chosen: List[tuple] = []
-    while True:
-        stuck = _classes_without_a_first_record(needs, deferred)
-        circle = _find_cycle({
-            name: [(target, key) for targets, key in needs[name] if stuck.issuperset(targets) for target in targets]
-            for name in stuck
-        }, deferred)
-        if not circle:
-            break
-        cheapest = min(cost[key] for key in circle)
-        chosen.append(max(key for key in circle if cost[key] == cheapest))
-        deferred.add(chosen[-1])
-    # An end that gave for one circle is asked for again when an end chosen later breaks that circle too.
-    for key in chosen:
-        if not _classes_without_a_first_record(needs, deferred - {key}):
-            deferred.discard(key)
-    return frozenset(deferred)
+            kinds[key] = 0 if not demanded else 1 if end.multiplicity.max > 1 else 2
+            needs[cls.name].append((_classes_with_records(end.type), key))
+    return frozenset().union(*(_fewest_to_defer(circles, kinds) for circles in _classes_in_circles(needs)))
 
 
-def _concrete_classes(cls: Class) -> List[str]:
-    """The classes whose records can stand for a ``cls``. A concrete class needs no more than its subclasses do."""
+def _classes_with_records(cls: Class) -> List[str]:
+    """The classes whose records can stand for a ``cls``. A concrete class needs no more than its subclasses do.
+    An abstract class without a concrete subclass stands for itself: it has no record, but it can have a table."""
     if not cls.is_abstract:
         return [cls.name]
-    return sorted(sub.name for sub in cls.all_specializations() if not sub.is_abstract)
+    return sorted(sub.name for sub in cls.all_specializations() if not sub.is_abstract) or [cls.name]
 
 
-def _classes_without_a_first_record(needs: Dict[str, List[tuple]], deferred: set) -> set:
+def _classes_without_a_first_record(needs: Dict[str, List[tuple]], deferred: Collection[tuple]) -> set:
     """The classes no record of which can be entered, starting from an empty database."""
     stuck = set(needs)
     while True:
         possible = {name for name in stuck if all(
-            key in deferred or not stuck.issuperset(targets) for targets, key in needs[name] if targets)}
+            key in deferred or not stuck.issuperset(targets) for targets, key in needs[name])}
         if not possible:
             return stuck
         stuck -= possible
+
+
+def _classes_in_circles(needs: Dict[str, List[tuple]]) -> List[Dict[str, List[tuple]]]:
+    """``needs`` of the classes that need each other, directly or through others: one dict per group of such classes,
+    with only what they need of each other. What breaks the circles of one group changes nothing for another."""
+    stuck = _classes_without_a_first_record(needs, ())
+    reached: Dict[str, set] = {}
+    for name in stuck:
+        reached[name], ahead = set(), [name]
+        while ahead:
+            found = {target for targets, _ in needs[ahead.pop()] for target in targets} & stuck - reached[name]
+            reached[name] |= found
+            ahead.extend(found)
+    groups = {frozenset(other for other in reached[name] if name in reached[other]) for name in stuck}
+    return [{name: [need for need in needs[name] if group.issuperset(need[0])] for name in sorted(group)}
+            for group in sorted(groups, key=sorted) if group]
+
+
+#: After this many tries for one group of classes the search takes the best next step only: ten classes that
+#: all need each other have more combinations than a generation should wait for.
+_MOST_TRIES = 1000
+
+
+def _fewest_to_defer(needs: Dict[str, List[tuple]], kinds: Dict[tuple, int]) -> frozenset:
+    """The ends to defer so that every class of ``needs`` gets a first record (see ``get_deferred_ends``)."""
+    def cost(ends: tuple) -> tuple:
+        count = Counter(kinds[end] for end in ends)
+        return count[3], count[1] + count[2], count[2], count[0]
+
+    tries, ahead, best = set(), [(cost(()), ())], []
+    while ahead:
+        price, deferred = heapq.heappop(ahead)
+        if best and price > cost(best[0]):
+            break
+        if deferred in tries:
+            continue
+        tries.add(deferred)
+        stuck = _classes_without_a_first_record(needs, deferred)
+        if not stuck:
+            best.append(deferred)
+            continue
+        if len(tries) > _MOST_TRIES:
+            ahead.clear()
+        # One of the stuck classes gets its record first, without what it needs of the others.
+        for name in stuck:
+            ends = tuple(sorted({*deferred, *(end for targets, end in needs[name] if stuck.issuperset(targets))}))
+            heapq.heappush(ahead, (cost(ends), ends))
+    chosen = set(max(best, key=lambda ends: ends[::-1]))
+    # Only a search cut short can have deferred an end for nothing.
+    for end in sorted(chosen):
+        if not _classes_without_a_first_record(needs, chosen - {end}):
+            chosen.discard(end)
+    return frozenset(chosen)
 
 
 def get_deferred_fk_associations(model: DomainModel) -> set:
@@ -479,96 +519,6 @@ def get_deferred_fk_associations(model: DomainModel) -> set:
     fkeys = get_foreign_keys(model)
     return {association for association, _, end in get_deferred_ends(model)
             if fkeys.get(association, ["", ""])[1] == end}
-
-
-def _table_cycle_breakers(model: DomainModel, fkeys: Dict[str, List[str]]) -> Dict[str, str]:
-    """Association name -> target class, for the foreign keys that must be nullable to break a table cycle.
-
-    Two tables that each hold a NOT NULL foreign key to the other cannot be
-    created, and neither row can be inserted first. SQLAlchemy says so
-    outright — ``Can't sort tables; there are unresolvable cycles between
-    tables booking, guest`` — and ``create_all`` raises before the app ever
-    serves a request. Example: Booking points at its contact Guest and Guest
-    points back at its Booking.
-
-    Which edge of a cycle gives is decided by association name, so the choice
-    is stable across regenerations — a generator that picked a different edge
-    each run would rewrite unrelated files on every run.
-    """
-    required_by_end = _required_association_ends(model)
-
-    # Edge: the table holding the FK depends on the table it points at.
-    # Only NOT NULL FKs constrain creation order, so only they can form a
-    # blocking cycle — a nullable one is already deferrable.
-    edges: Dict[str, List[tuple]] = {}
-    targets: Dict[str, str] = {}
-    for assoc_name, owner in fkeys.items():
-        owner_class, fk_end_name = owner[0], owner[1]
-        target = required_by_end.get((assoc_name, fk_end_name))
-        if target is None:
-            continue  # optional FK: no ordering constraint
-        targets[assoc_name] = target
-        edges.setdefault(owner_class, []).append((target, assoc_name))
-
-    deferred: set = set()
-    # Iterate to a fixed point: breaking one cycle can leave another.
-    while True:
-        cycle = _find_cycle(edges, deferred)
-        if not cycle:
-            return {name: targets[name] for name in deferred}
-        deferred.add(max(cycle))
-
-
-def _required_association_ends(model: DomainModel) -> Dict[tuple, str]:
-    """(association name, end name) -> target class, for REQUIRED ends only."""
-    required: Dict[tuple, str] = {}
-    for association in model.associations:
-        ends = _sorted_association_ends(association)
-        if len(ends) != 2:
-            continue
-        for end in ends:
-            if end.multiplicity.min > 0:
-                required[(association.name, end.name)] = end.type.name
-    return required
-
-
-def _find_cycle(edges: Dict[str, List[tuple]], deferred: set) -> set:
-    """Return the edges (``edges`` is class -> [(class, edge)]) on one cycle, or an empty set.
-
-    Only the edges actually ON the cycle are returned, not the whole
-    search path — deferring an edge that merely leads to a cycle would not
-    break it, and would make a second FK nullable for nothing.
-    """
-    colour: Dict[str, int] = {}  # 0 = on the current path, 1 = finished
-    path_nodes: List[str] = []
-    path_assocs: List[str] = []  # edge i goes from path_nodes[i] to [i+1]
-
-    def visit(node: str) -> set:
-        colour[node] = 0
-        path_nodes.append(node)
-        for target, assoc_name in sorted(edges.get(node, ()), key=lambda e: e[1]):
-            if assoc_name in deferred:
-                continue
-            state = colour.get(target)
-            if state == 0:
-                start = path_nodes.index(target)
-                return set(path_assocs[start:]) | {assoc_name}
-            if state is None:
-                path_assocs.append(assoc_name)
-                found = visit(target)
-                if found:
-                    return found
-                path_assocs.pop()
-        colour[node] = 1
-        path_nodes.pop()
-        return set()
-
-    for node in sorted(edges):
-        if node not in colour:
-            found = visit(node)
-            if found:
-                return found
-    return set()
 
 
 def is_tableless(cls: Class) -> bool:

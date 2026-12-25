@@ -42,6 +42,7 @@ SCRIPT = """
         "linked": client.get(f"/party/{person['id']}/").json()["group_ids"],
         "unlink": status("DELETE", f"/party/{person['id']}/groups/{group}/"),
         "delete": status("DELETE", f"/party/{extra['id']}/"),
+        "bulk_delete_of_a_required_party": status("DELETE", "/party/bulk/", json=[company["id"], person["id"]]),
         "bulk_delete": status("DELETE", "/party/bulk/", json=[company["id"]]),
     }
     # The car and the truck both have id 1: nothing is read or changed through that id alone
@@ -125,9 +126,9 @@ def test_subclass_records_are_changed_linked_and_deleted_through_the_parent(resu
     assert (through_parent["link"], through_parent["unlink"]) == (200, 200)
     assert through_parent["linked"] == [1]
     assert through_parent["delete"] == 200
-    # The bulk delete route is there (it refuses: a Note requires its party).
-    assert through_parent["bulk_delete"] == 409
-    assert result["after"] == ["Acme", "Ann B"]
+    # Ann has a Note, which requires its party: nothing is deleted
+    assert (through_parent["bulk_delete_of_a_required_party"], through_parent["bulk_delete"]) == (409, 200)
+    assert result["after"] == ["Ann B"]
 
 
 def test_a_declared_id_is_not_given_to_two_subclasses(run_generated_backend):

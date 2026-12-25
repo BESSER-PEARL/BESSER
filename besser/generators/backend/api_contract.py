@@ -133,20 +133,23 @@ class _Relations:
         else:
             end1 = next(end for end in ends if end.type.name == owner.name)
             end2 = next(end for end in ends if end.type.name != owner.name)
-        if not end2.is_navigable:
-            return
         name1, name2 = end1.type.name, end2.type.name
+        # The schema of a class linked to itself has a field for both ends
+        if not end2.is_navigable and not (name1 == name2 and end1.is_navigable):
+            return
         max1, max2 = end1.multiplicity.max, end2.multiplicity.max
         if association.name in assoc_by_association:
-            self.links.append((name1, name2, end1.name, end2.name, assoc_by_association[association.name],
-                               end2.multiplicity.min, max2, end1.multiplicity.min))
+            if end2.is_navigable:
+                self.links.append((name1, name2, end1.name, end2.name, assoc_by_association[association.name],
+                                   end2.multiplicity.min, max2, end1.multiplicity.min))
             if name1 == name2 and end1.is_navigable:
                 self.links.append((name1, name2, end2.name, end1.name, assoc_by_association[association.name],
                                    end1.multiplicity.min, max1, end2.multiplicity.min))
         elif max1 > 1 and max2 > 1:
             table = association.name.lower()
-            self.many.append((name1, name2, end1.name, end2.name, table, end2.multiplicity.min, max2,
-                              end1.multiplicity.min))
+            if end2.is_navigable:
+                self.many.append((name1, name2, end1.name, end2.name, table, end2.multiplicity.min, max2,
+                                  end1.multiplicity.min))
             if name1 == name2 and end1.is_navigable:
                 self.many.append((name1, name2, end2.name, end1.name, table, end1.multiplicity.min, max1,
                                   end2.multiplicity.min))

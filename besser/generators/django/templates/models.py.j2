@@ -36,7 +36,7 @@ from django.core.exceptions import ValidationError
 class {{ enum.name }}(models.TextChoices):
     {% for literal in sort_by_timestamp(enum.literals) %}
     {% trace literal, "literal" %}
-    {{ literal.name }} = '{{ literal.name }}', '{{ literal.name }}'
+    {{ literal_member(literal.name, enum) }} = '{{ literal.name }}', '{{ literal.name }}'
     {% endtrace %}
     {% endfor %}
 {% endtrace %}
@@ -107,8 +107,8 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
         {%- if class_obj.name == (through or {}).get(link.link_class.association.name)
                and (other.end.type is not sameas class_obj or link.role.name < other.role.name) %}
     {% trace link.link_class.association, "many_to_many" %}
-    {{ unused_name(other.end.name, ['objects']) }} = models.ManyToManyField(
-        '{{ other.end.type.name }}', related_name='{{ unused_name(link.end.name, ['objects']) }}', through='{{ link.link_class.name }}',
+    {{ other.end.name }} = models.ManyToManyField(
+        '{{ other.end.type.name }}', related_name='{{ link.end.name }}', through='{{ link.link_class.name }}',
         through_fields=('{{ link.role.name }}', '{{ other.role.name }}'), blank=True)
     {% endtrace %}
     {% endif -%}
@@ -191,8 +191,8 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
 
     {% endif %}
 
-    {#- Generate methods with code #}
-    {%- for method in sort_by_timestamp(class_obj.methods) %}
+    {#- Generate methods with code. A method without any that Django has as well, such as save(), is Django's. #}
+    {%- for method in sort_by_timestamp(class_obj.methods) if method.code or not is_model_member(method.name) %}
     {%- if method.code %}
     {#- If method has code, use it directly (it should contain the full function definition) #}
 {% trace method, "method" %}

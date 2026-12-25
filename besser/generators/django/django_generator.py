@@ -17,7 +17,7 @@ from besser.generators.association_classes import (
     _member_names, class_links, linked_rows, unused_name, with_association_class_links,
 )
 from besser.generators.attribute_defaults import TEMPORAL_TYPES, has_default, temporal_default
-from besser.generators.default_literals import register_default_literals
+from besser.generators.default_literals import _enum_member, register_default_literals
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
@@ -48,21 +48,49 @@ _FIELD_CLASSES = {
 _LABEL_NAMES = ("name", "title", "label", "email")
 
 
+def _is_model_member(name: str) -> bool:
+    """Whether every Django model has a member of this name, such as ``save``, ``check`` or ``pk``."""
+    from django.db import models  # Django is an extra; it is there when this generator runs
+
+    return hasattr(models.Model, name)
+
+
 def _field_renames(model: DomainModel) -> dict[str, str]:
-    """``{"from": "from_field"}`` for the attributes named like a Python keyword. The other generators write
-    ``from_``, but Django refuses a field name that ends with an underscore."""
-    members = [member for cls in model.get_classes()
-               for member in (*cls.attributes, *cls.association_ends(), *cls.methods)]
-    taken = {member.name for member in members}
+    """``{"from": "from_field"}`` for the attributes and association ends with a name that Python or Django keeps for
+    itself, or that Django forbids: it ends with an underscore, or has two in a row. An end is ``linked_from``, as
+    in ``with_association_class_links``; one name has one new name, because the code of the model uses it as well."""
+    attributes = {attribute.name for cls in model.get_classes() for attribute in cls.attributes}
+    ends = {end.name for association in model.associations for end in association.ends}
+    taken = attributes | ends | {method.name for cls in model.get_classes() for method in cls.methods}
     renames = {}
-    for name in sorted({attribute.name for cls in model.get_classes() for attribute in cls.attributes
-                        if is_reserved_word(attribute.name)}):
-        field = first = f"{name.strip('_')}_field"
+    for name in sorted(attributes | ends):
+        if not (is_reserved_word(name) or name == "objects" or name.endswith("_") or "__" in name
+                or _is_model_member(name)):
+            continue
+        base = re.sub("_+", "_", name).strip("_")
+        field = first = f"{base}_field" if name in attributes else f"linked_{base}"
         number = 2
         while field in taken:
             field, number = f"{first}_{number}", number + 1
         renames[name] = field
+        taken.add(field)
     return renames
+
+
+def _literal_member(literal: str, enumeration: Enumeration) -> str:
+    """The name of ``literal`` in its ``TextChoices`` class: ``values_`` for one that Python or Django uses there. The
+    stored value is the literal."""
+    from django.db import models
+
+    if is_reserved_word(literal) or hasattr(type(models.TextChoices), literal):
+        return free_name(literal, {other.name for other in enumeration.literals})
+    return literal
+
+
+def _enum_default(attribute: Property, *, owner: str = "") -> str:
+    enumeration = attribute.type
+    member = _enum_member(attribute.default_value, enumeration.name, members=enumeration.literals, owner=owner)
+    return f"{enumeration.name}.{_literal_member(member, enumeration)}"
 
 
 def _is_only_reverse(end: Property) -> bool:
@@ -94,12 +122,12 @@ def _parent_links(cls: Class) -> list[tuple[str, Class, bool]]:
     has its reverse.
 
     Django adds the link, and gives the parent the lower-case name of ``cls`` as an attribute (``person.student``). It
-    refuses the model when a member of the parent, or of a class that extends it, has that name.
+    refuses the model when a member of the parent, or of a class that extends it, has that name, or every model has.
     """
     links = []
     for parent in sorted(cls.parents(), key=lambda parent: parent.name):
         members, shared = _member_names(parent), _shares_a_child(cls)
-        has_reverse = cls.name.lower() not in members
+        has_reverse = cls.name.lower() not in members and not _is_model_member(cls.name.lower())
         if shared or not has_reverse:
             prefix = f"{cls.name.lower()}_" if shared else ""
             links.append((unused_name(f"{prefix}{parent.name.lower()}_ptr", members), parent, has_reverse))
@@ -194,11 +222,13 @@ class DjangoGenerator(GeneratorInterface):
         self.env = traced_environment(templates_path, trim_blocks=True,
                                       lstrip_blocks=True, extensions=['jinja2.ext.do'])
         self.env.globals.update(normalize_code=normalize_method_code, sort_by_timestamp=sort_by_timestamp,
-                                linked_rows=linked_rows, unused_name=unused_name)
+                                linked_rows=linked_rows)
         self.env.globals.update(TEMPORAL_TYPES=TEMPORAL_TYPES, field_class=_field_class,
                                 temporal_literal=_temporal_literal, has_temporal_default=_has_temporal_default,
                                 signature_types=_signature_types, label_attribute=_label_attribute,
-                                parent_links=_parent_links, own_key=_own_key)
+                                parent_links=_parent_links, own_key=_own_key,
+                                is_model_member=_is_model_member, literal_member=_literal_member,
+                                field_enum_default=_enum_default)
         register_default_literals(self.env)
         # Register custom Jinja2 tests once for all methods
         self.env.tests['is_Button'] = self.is_button
@@ -220,6 +250,8 @@ class DjangoGenerator(GeneratorInterface):
                     if attribute.name in renames:
                         attribute.traced_as = copy.copy(attribute)  # keeps the name of the model, for the column
                         attribute.name = renames[attribute.name]
+            for end in [end for association in model.associations for end in association.ends]:
+                end.name = renames.get(end.name, end.name)
             _rename_in_code(model, renames)
         return with_association_class_links(model, keep_direct=True, key_fields=True)
 

@@ -3,7 +3,8 @@
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, DomainModel, Generalization, Multiplicity, Property, StringType,
+    BinaryAssociation, BooleanType, Class, DomainModel, Enumeration, EnumerationLiteral, Generalization, Method,
+    Multiplicity, Property, StringType,
 )
 from besser.generators.django import DjangoGenerator
 
@@ -18,9 +19,9 @@ def _end(name, type_, least, most, **options):
     return Property(name, type_, multiplicity=Multiplicity(least, most), **options)
 
 
-def _model(*classes, links=(), extends=()):
+def _model(*types, links=(), extends=()):
     """``links`` are pairs of association ends, ``extends`` pairs of a class and its parent."""
-    return DomainModel("Shop", types=set(classes),
+    return DomainModel("Shop", types=set(types),
                        associations={BinaryAssociation(f"link{i}", ends=set(ends)) for i, ends in enumerate(links)},
                        generalizations={Generalization(general=parent, specific=child) for child, parent in extends})
 
@@ -128,3 +129,57 @@ bob = Person.objects.create(name="Bob", partner=ann)
 bob.follows.add(ann)
 print(json.dumps([ann.partner_of.name, ann.partner, ann.followers.get().name, ann.follows.count()]))
 """) == ["Bob", None, "Bob", 0]
+
+
+# ── names that Python or Django uses ──────────────────────────────────────
+
+
+def test_methods_without_code_that_django_has_too(run_site):
+    """``save()`` and ``delete()`` were written as "not implemented", so no record could be saved or deleted."""
+    order = _class("Order", methods={Method(name) for name in ("save", "delete", "clean", "check")})
+    loud = _class("Loud", methods={Method("save", code="""def save(self, *args, **kwargs):
+    self.name = self.name.upper()
+    super().save(*args, **kwargs)""")})
+    assert run_site(_model(order, loud), """
+answers = [post("order/add/", name="a"), post("loud/add/", name="b"), post("order/1/delete/", post="yes")]
+print(json.dumps([answers, Order.objects.count(), Loud.objects.get().name]))
+""") == [[302, 302, 302], 0, "B"]
+
+
+def test_attributes_and_ends_that_django_refuses(run_site):
+    """The project did not start, or refused every record. The column keeps the name of the model."""
+    names = ["check", "clean", "save", "pk", "objects", "x_", "a__b"]
+    task = _class("Task", *(Property(name, BooleanType) for name in names),
+                  methods={Method("done", code="def done(self):\n    return self.check and self.owner.full_clean")})
+    user = _class("User")
+    model = _model(task, user, links=[(_end("owner", user, 1, 1), _end("delete", task, 0, "*")),
+                                      (_end("full_clean", user, 0, 1), _end("from", user, 0, "*"))])
+    fields = [f"{name}_field" for name in ("check", "clean", "save", "pk", "objects", "x", "a_b")]
+    assert run_site(model, f"""
+ann = User.objects.create(name="Ann")
+bob = User.objects.create(name="Bob", linked_full_clean=ann)
+answer = post("task/add/", name="t", owner=bob.pk, **dict.fromkeys({fields}, "on"))
+columns = {{field.name: field.column for field in Task._meta.fields}}
+print(json.dumps([answer, [columns[name] for name in {fields}], bob.linked_delete.get().done().name,
+                  ann.linked_from.get().name]))
+""") == [302, names, "Ann", "Bob"]
+
+
+def test_literals_that_python_or_django_uses(run_site):
+    literals = ["None", "choices", "labels", "mro", "names", "values", "name", "title"]
+    answer = Enumeration("Answer", {EnumerationLiteral(name) for name in literals})
+    question = _class("Question", Property("given", answer), Property("expected", answer, default_value="values"),
+                      Property("fallback", answer, default_value="None"))
+    assert run_site(_model(question, answer), f"""
+saved = [post("question/add/", name="q", given=name, expected="mro", fallback="None") for name in {literals}]
+print(json.dumps([saved, [question.given for question in Question.objects.order_by("pk")],
+                  Question().expected, Question().fallback, Answer.title.value]))
+""") == [[302] * 8, literals, "values", "None", "title"]
+
+
+def test_a_subclass_called_like_a_member_of_every_model(run_site):
+    """``payment.check`` would replace the ``check()`` of Django."""
+    payment, check = _class("Payment"), Class("Check", attributes={Property("bank", StringType)})
+    assert run_site(_model(payment, check, extends=[(check, payment)]), """
+print(json.dumps([post("check/add/", name="c", bank="b"), Check.objects.get().payment_ptr.name]))
+""") == [302, "c"]

@@ -260,8 +260,11 @@ Each attribute becomes a model field:
   ``DurationField``, ``any`` a ``JSONField``, and an enumeration a ``CharField`` with its literals as choices.
   An attribute whose type is a class has no field: generation stops and asks for an association instead.
 - An optional attribute gets ``null=True, blank=True``, so the admin and the forms accept an empty value.
-- An attribute named like a Python keyword gets the suffix ``_field``: ``from`` is the field ``from_field``. Its column
+- An attribute whose name Python or Django keeps for itself (``from``, ``check``, ``pk``, ``objects``), or that Django
+  forbids (a last underscore, two in a row), gets the suffix ``_field``: ``from`` is the field ``from_field``. Its column
   and its label in the admin are still ``from``; the pages generated from a GUI model show ``From_field``.
+  An association end with such a name gets the prefix ``linked_``, and a literal a last underscore (``None_``); the
+  value that is stored and shown is still ``None``.
 - A default value becomes ``default=...``. A date, a time or a duration is read from its ISO text
   (``2024-01-31``, ``2024-01-31T08:30``, ``08:30``, ``P1DT2H``); a duration may also be a number of seconds or
   ``1 day, 2:00:00``. The default of an attribute with several values is left out, with a warning in the log: the
@@ -279,6 +282,13 @@ A class may extend several others. Its parents then have keys of different names
 the same: ``floating_id`` instead of ``id``, and ``floating_vehicle_ptr`` for the link to ``Vehicle`` when both parents
 extend it. A boat that is ``Floating`` and ``Motorized`` is one vehicle.
 
+Methods
+-------
+
+A method with code is copied to the model. One without code gets a body when its name and the attributes say what it does
+(``get_name``, ``set_name``), else it raises ``NotImplementedError``. Methods that every Django model has, such as
+``save()``, ``delete()`` and ``clean()``, are left to Django when they have no code.
+
 Association Classes
 -------------------
 
@@ -292,7 +302,7 @@ enrollments with it.
 end that holds one object has no field of its own: read ``person.jobs.first().employer``. The names follow the rules of
 the :ref:`Python classes <python_association_classes>`. When the association class has an attribute ``student_id``, which
 is also what Django calls the value of a foreign key ``student``, the foreign key is ``linked_student`` and the attribute
-keeps its column. An end called ``objects`` is ``linked_objects`` here, because Django keeps that name for the manager.
+keeps its column.
 
 .. versionchanged:: 9.1.0
    The foreign keys are new. A project with a database needs :ref:`a migration <django_association_class_migration>`.

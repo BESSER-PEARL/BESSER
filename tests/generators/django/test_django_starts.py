@@ -58,3 +58,21 @@ def test_the_parent_link_is_written_only_where_its_name_is_taken(tmp_path):
     source = (tmp_path / "site_" / "shop" / "models.py").read_text(encoding="utf-8")
     assert "_ptr" not in source.split("class Student(Person)")[1].split("\nclass ")[0]  # person.student still works
     assert "person_ptr = models.OneToOneField(" in source.split("class Address(Person)")[1].split("\nclass ")[0]
+
+
+# ── compositions ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("most", ["*", 1])
+def test_a_part_without_its_optional_whole(run_site, most):
+    """The admin asked for the company of every car, though the model says a car may have none."""
+    company, car, wheel = _class("Company"), _class("Car"), _class("Wheel")
+    model = _model(company, car, wheel, links=[
+        (_end("company", company, 0, 1, is_composite=True), _end("vehicles", car, 0, most)),
+        (_end("car", car, 1, 1, is_composite=True), _end("wheels", wheel, 0, "*"))])
+    assert run_site(model, """
+acme = Company.objects.create(name="Acme")
+answers = [post("car/add/", name="free"), post("car/add/", name="owned", company=acme.pk), post("wheel/add/", name="w")]
+acme.delete()
+print(json.dumps([answers, [car.name for car in Car.objects.all()]]))
+""") == [[302, 302, {"car": ["This field is required."]}], ["free"]]

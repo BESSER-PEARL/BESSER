@@ -86,7 +86,7 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
     {%- if class_obj.name == fkeys.get(end.owner.name) and end.multiplicity.max <= 1 %}
     {% trace end.owner, "foreign_key" %}
     {{ end.name.replace(' ', '_') }} = models.ForeignKey(
-        '{{ end.type.name }}', related_name='{{ ns.opposite_end.name }}', on_delete=models.{% if end.is_composite %}CASCADE
+        '{{ end.type.name }}', related_name='{{ ns.opposite_end.name }}', on_delete=models.{% if end.is_composite %}CASCADE{% if end.multiplicity.min == 0 %}, blank=True, null=True{% endif %}
                 {%- elif end.multiplicity.min == 0%}SET_NULL, blank=True, null=True{% else %}PROTECT{% endif %})
     {% endtrace %}
     {% endif -%}
@@ -94,7 +94,7 @@ class {{ class_obj.name }}({{ inheritance | default('models.Model', true) }}):
     {%- if class_obj.name == one_to_one.get(end.owner.name) %}
     {% trace end.owner, "one_to_one" %}
     {{ end.name.replace(' ', '_') }} = models.OneToOneField(
-        '{{ end.type.name }}', related_name='{{ ns.opposite_end.name }}', on_delete=models.{% if end.is_composite %}CASCADE
+        '{{ end.type.name }}', related_name='{{ ns.opposite_end.name }}', on_delete=models.{% if end.is_composite %}CASCADE{% if end.multiplicity.min == 0 %}, blank=True, null=True{% endif %}
                 {%- elif end.multiplicity.min == 0%}SET_NULL, blank=True, null=True{% else %}PROTECT{% endif %})
     {% endtrace %}
     {% endif -%}

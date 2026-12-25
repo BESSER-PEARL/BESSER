@@ -3,9 +3,8 @@
 Users name what they want ("a mobile app", "a Windows 11 app", "a CLI"),
 not a framework. Every web-specific gate (the React CRUD rule, the
 frontend checklist task, the missing-frontend blocker, the HTTP-write
-contract, the server manifests of Phase 0.5) applies only to a
-``web_app`` target. ``None`` means the decision failed; callers then keep
-the pre-target behaviour. A modify run asks the same call whether the
+contract) applies only to a ``web_app`` target. ``None`` means the decision
+failed; callers then keep the pre-target behaviour. A modify run asks the same call whether the
 request changes the existing app's target (``pipeline/modify_run.py``).
 """
 from __future__ import annotations

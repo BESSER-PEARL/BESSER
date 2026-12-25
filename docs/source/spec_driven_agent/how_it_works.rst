@@ -101,12 +101,10 @@ The three phases
    instructions already name the target, and an oversized specification falls
    back to the original request without it.
 
-   Two smaller steps bracket it. When no deterministic generator fits the
-   target stack (Next.js, Rust, Kotlin/Spring), a *stack-metadata* step writes
-   the minimal build-config files that stack needs instead. Those templates are
-   server projects, so this step does not run for an ``other`` target. Afterwards, the
-   Phase-1 output is validated so any pre-existing issue is handed to Phase 2
-   as context rather than discovered later.
+   When no deterministic generator fits, nothing is written before the agent
+   starts: its rules ask for the standard project file of the stack the user
+   named. Otherwise the Phase-1 output is validated, so any pre-existing issue
+   is handed to Phase 2 as context rather than discovered later.
 
 **Optional: plan the architecture.**
    When the request sets ``planArchitecture`` (opt-in per project, off by

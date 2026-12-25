@@ -158,11 +158,7 @@ from besser.spec_driven_agent.planning.target import (
 )
 from besser.spec_driven_agent.planning.stack_metadata import (
     effective_rivals,
-    detect_routed_stack,
-    detect_stack,
-    pre_generate_metadata,
     routed_frontend_framework,
-    stack_label,
 )
 from besser.spec_driven_agent.agent.runbook import (
     LARGE_FOLDER_FILES,
@@ -765,12 +761,6 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # into the gap-analyser fallback + SSE stream, so neither the
         # user nor Phase 2 is left guessing why the scaffold is missing.
         self._phase1_failure_reason: str | None = None
-        # Phase 0.5 stack id (e.g. ``"nextjs"``) and the list of metadata
-        # files it created. Both stay None / [] when Phase 0.5 didn't
-        # run (Python stacks, or unknown target). Used by the inventory
-        # builder to surface "these files were pre-created" to the LLM.
-        self._phase0_5_stack: str | None = None
-        self._phase0_5_files: list[str] = []
         # What the run builds (planning/target.py), decided by the Phase 1
         # selector call; None keeps the pre-target behaviour.
         self.target: Target | None = None
@@ -1128,18 +1118,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._collect_model_contract_issues()
         self._record_scaffold_output()
 
-        # -- Phase 0.5: Stack-metadata floor (only when no Phase 1 ran) ---
-        # When Phase 1 picked a Python generator (Django / FastAPI /
-        # SQLAlchemy / Pydantic / plain Python), the deterministic
-        # generator already emitted the manifest. Phase 0.5 only
-        # intervenes when Phase 1 was a no-op — i.e. the target is a
-        # stack BESSER doesn't generate (Next.js, Rust, Kotlin / Spring).
-        # This leaves the Python paths untouched.
-        self._run_phase0_5_metadata(instructions)
-
         # -- Adaptive budget: raise the cap for from-scratch runs ---------
-        # Must run after Phase 1 (needs ``self._generator_used``) and
-        # after Phase 0.5 (needs ``self._phase0_5_stack`` for logging) but
+        # Must run after Phase 1 (needs ``self._generator_used``) but
         # before Phase 2, since that's the loop the raised cost/runtime
         # cap and the raised client max_tokens actually apply to.
         self._apply_adaptive_budget()
@@ -1982,113 +1962,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._trace.write(EVENT_TARGET, **target.to_dict())
 
     # ==================================================================
-    # Phase 0.5: Stack-metadata pre-generation
-    # ==================================================================
-
-    def _run_phase0_5_metadata(self, instructions: str) -> None:
-        """Pre-create a minimal build-metadata file for non-Python stacks.
-
-        BESSER's deterministic generators only cover the Python family.
-        For Next.js / Rust / Kotlin requests, the customise loop would
-        otherwise have to invent ``tsconfig.json`` / ``Cargo.toml`` /
-        ``build.gradle.kts`` from scratch — which it occasionally forgets,
-        breaking the per-project compile check.
-
-        This step writes a stack-appropriate manifest as a floor under
-        the customise loop. The LLM is free to extend it (adding
-        dependencies, scripts, etc.) but doesn't have to remember to
-        create it.
-
-        Guarantees:
-          - No-op when Phase 1 actually ran a generator (Python stacks
-            are untouched).
-          - No-op when the target stack isn't one we have a template
-            for (e.g. Go, Ruby, Express — left to the customise loop).
-          - Strictly additive: if a file already exists at the target
-            path, it is preserved (covers the rare case where the
-            executor wrote one before Phase 0.5 ran).
-        """
-        # Don't second-guess BESSER's own generators. If Phase 1 ran a
-        # Python generator, the manifest is already on disk and almost
-        # certainly more tailored than our static template would be.
-        if self._generator_used:
-            return
-        # The templates are server projects (Spring Boot, axum, Next.js): a
-        # "Kotlin Android app" or a "Rust CLI" must not get one.
-        if self.target is not None and self.target.kind == OTHER:
-            logger.info("Phase 0.5: skipped for a %s target", self.target.description)
-            return
-
-        # The routing answer decided the stack: words of the request may be
-        # its domain ("a cargo company", "rust-proof paint").
-        if self._routed:
-            stack_id = detect_routed_stack(self._unsupported_stack)
-        else:
-            stack_id = detect_stack(instructions)
-            if stack_id is not None:
-                logger.warning("Phase 0.5: no routing answer; the %s template was picked "
-                               "from the request's keywords", stack_label(stack_id))
-        if stack_id is None:
-            logger.debug("Phase 0.5: no stack with a template (routed stack %r); skipping",
-                         self._unsupported_stack)
-            return
-
-        try:
-            written = pre_generate_metadata(stack_id, self.output_dir)
-        except Exception as exc:  # pragma: no cover - defensive
-            # A broken template must not abort the whole run — log and
-            # fall through to the customise loop, which can still try
-            # to author the files itself.
-            logger.warning(
-                "Phase 0.5 template write failed for %s: %s", stack_id, exc,
-            )
-            return
-
-        if not written:
-            return
-
-        self._phase0_5_stack = stack_id
-        self._phase0_5_files = list(written)
-        # Tell the customise loop these files already exist. Otherwise
-        # ``_inventory`` is empty for non-Python stacks (Phase 1 skipped)
-        # and the LLM has no signal that the manifest is on disk —
-        # so it might rewrite it from scratch, the very thing this
-        # phase is here to prevent.
-        bullet_files = "\n".join(f"  - {p}" for p in written)
-        self._inventory = (
-            f"Phase 0.5 pre-generated a minimal {stack_label(stack_id)} "
-            f"project manifest:\n{bullet_files}\n\n"
-            "These are MINIMAL but VALID build-config files. Build your "
-            "application on top of them — read them with `read_file` and "
-            "use `modify_file` to add dependencies as needed. Do NOT "
-            "rewrite them from scratch."
-        )
-        self._trace.write(
-            EVENT_PHASE_ENTER,
-            phase="phase0_5",
-            stack=stack_id,
-            files=list(written),
-        )
-        self._trace.write(EVENT_PHASE_EXIT, phase="phase0_5", stack=stack_id)
-        if self.on_progress:
-            # Use the same "skipped" sentinel shape so the
-            # progress card stays compact — we don't want a new top-level
-            # row for what is essentially a tiny scaffolding step.
-            self.on_progress(
-                0,
-                "__metadata__",
-                f"{stack_label(stack_id)}: {', '.join(written)}",
-            )
-
-    # ==================================================================
     # Adaptive response sizing for from-scratch runs
     # ==================================================================
 
     def _apply_adaptive_budget(self) -> None:
         """Raise only the output-token ceiling for from-scratch runs.
 
-        Called from ``run()`` / ``resume()`` after Phase 1 (and Phase 0.5)
-        have run, so ``self._generator_used`` is authoritative:
+        Called from ``run()`` / ``resume()`` after Phase 1
+        has run, so ``self._generator_used`` is authoritative:
 
         - ``None`` means Phase 1 found nothing to run -- either there was
           no domain/quantum model at all (state-machine/agent-only
@@ -6531,7 +6412,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         scaffold_snapshot = ""
         if (
             AgentSettings().llm_inline_scaffold
-            and (self._generator_used or self._phase0_5_files)
+            and self._generator_used
         ):
             try:
                 scaffold_snapshot = build_scaffold_snapshot(self.output_dir)

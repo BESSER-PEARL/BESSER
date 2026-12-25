@@ -139,10 +139,18 @@ qc = QuantumCircuit({% for qreg in circuit.qregs %}{{ variables[qreg.name] }}{% 
 
 # Draw
 print(qc.draw())
+{%- if not circuit.num_qubits %}
+
+print("The circuit has no gate on a qubit, so there is nothing to run.")
+{% else %}
 {%- if not has_measurements %}
 
 # Only measured qubits give counts, and the circuit measures none
 print("The circuit has no measurement: all its qubits are measured at the end.")
+{%- if circuit.cregs %}
+# Leave out the unused classical registers: they would be a second group in every count
+qc = QuantumCircuit.from_instructions(qc.data, qubits=qc.qubits)
+{%- endif %}
 qc.measure_all()
 {%- endif %}
 
@@ -206,3 +214,4 @@ result = job.result()
 counts = result[0].join_data().get_counts()
 print("Counts:", counts)
 {% endif %}
+{%- endif %}

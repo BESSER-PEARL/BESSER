@@ -173,7 +173,12 @@ class GeneratorSpec:
 
 _DOMAIN = frozenset({"domain"})
 _DOMAIN_GUI = frozenset({"domain", "gui"})
-_LINKS = "an association"
+_RULES = GeneratorOption(
+    name="ocl_check_constraints",
+    label="Rules checked by the database",
+    description="Write the simple OCL constraints of the model as CHECK constraints of the tables",
+    default=False, needs="an OCL constraint",
+)
 _UNIFORM_RESPONSES = GeneratorOption(
     # Off by default: deployed apps and their clients read the historical shapes. ``besser init`` turns it on.
     name="uniform_responses",
@@ -279,8 +284,8 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
             ),
             GeneratorOption(
                 name="nested_creations", label="Create linked objects in one request",
-                description="A linked object can be given in full, to be created with the object, and not only by its id",
-                default=False, needs=_LINKS, agent=True,
+                description="An object of a many-to-many link can be given in full, and not only by its id",
+                default=False, needs="a many-to-many association", agent=True,
             ),
         ),
         category="object_oriented",
@@ -383,6 +388,10 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
             _UNIFORM_RESPONSES,
             _LIST_SEARCH,
             _API_TESTS,
+            GeneratorOption(
+                name="docker_image", label="Docker files", default=False,
+                description="Also write a Dockerfile that builds an image of the API",
+            ),
         ),
         category="web_framework",
         output_type="zip",
@@ -437,6 +446,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 name="dbms", label="Database", type="string", **_DBMS,
                 description="Database the tables are written for and the file connects to", default="sqlite", agent=True,
             ),
+            _RULES,
         ),
         category="database",
         output_type="file",
@@ -462,6 +472,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                 name="sql_dialect", former_name="dialect", label="Database", type="string", **_DBMS,
                 description="Database the CREATE TABLE statements are written for", default="sqlite",
             ),
+            replace(_RULES, default=True),
         ),
         category="database",
         output_type="file",

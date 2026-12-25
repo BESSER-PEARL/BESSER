@@ -187,8 +187,9 @@ def test_an_empty_option_has_its_default_and_other_keys_are_skipped():
 
 def test_a_project_keeps_its_options_and_an_agent_does_not_get_those_of_the_web_app():
     settings = {"generatorOptions": {"web_app": {"uniform_responses": True}}}
-    assert kept_options("web_app", settings) == {"uniform_responses": True, "tests": False}
-    assert kept_options("web_app", None) == {"uniform_responses": False, "tests": False}
+    defaults = kept_options("web_app", None)
+    assert defaults["uniform_responses"] is False
+    assert kept_options("web_app", settings) == {**defaults, "uniform_responses": True}
     assert without_options("web_app", {"tests": True, "agentPlatform": "streamlit"}) == {"agentPlatform": "streamlit"}
     assert without_options("web_app", None) is None
 

@@ -52,7 +52,7 @@ Pydantic models (``pydantic``)
      - on, off
      - off
    * - ``nested_creations``
-     - A linked object can be given in full, to be created with the object, and not only by its id. Needs an association in the model.
+     - An object of a many-to-many link can be given in full, and not only by its id. Needs a many-to-many association in the model.
      - on, off
      - off
 
@@ -135,6 +135,10 @@ FastAPI backend (CRUD + ORM + schemas) (``backend``)
      - Also write tests that create, read, update and delete a record of each class (pytest, in tests/).
      - on, off
      - off
+   * - ``docker_image``
+     - Also write a Dockerfile that builds an image of the API.
+     - on, off
+     - off
 
 full-stack web app (FastAPI + React + Docker) (``web_app``)
 -----------------------------------------------------------
@@ -175,6 +179,10 @@ SQLAlchemy ORM models (``sqlalchemy``)
      - Database the tables are written for and the file connects to.
      - ``sqlite``, ``postgresql``, ``mysql``, ``mssql``, ``mariadb``, ``oracle``
      - ``sqlite``
+   * - ``ocl_check_constraints``
+     - Write the simple OCL constraints of the model as CHECK constraints of the tables. Needs an OCL constraint in the model.
+     - on, off
+     - off
 
 SQL CREATE TABLE statements (``sql``)
 -------------------------------------
@@ -191,6 +199,10 @@ SQL CREATE TABLE statements (``sql``)
      - Database the CREATE TABLE statements are written for.
      - ``sqlite``, ``postgresql``, ``mysql``, ``mssql``, ``mariadb``, ``oracle``
      - ``sqlite``
+   * - ``ocl_check_constraints``
+     - Write the simple OCL constraints of the model as CHECK constraints of the tables. Needs an OCL constraint in the model.
+     - on, off
+     - on
 
 Supabase schema and client configuration (``supabase``)
 -------------------------------------------------------

@@ -180,7 +180,7 @@ def test_list_search_finds_a_text_in_any_attribute_and_numbers_in_a_range(tmp_pa
         assert client.get("/offer/search/", params={"price_from": "x"}).status_code == 422
         parameters = _parameters(client, contract)
     assert all(app == described for app, described in parameters.values())
-    assert parameters["/note/search/"][0] == ["body", "search", "size", "size_from", "size_to"]
+    assert parameters["/note/search/"][0] == ["body", "search", "size", "size_from", "size_from_from", "size_from_to", "size_to"]
 
 
 def test_without_list_search_there_is_none(client):

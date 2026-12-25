@@ -13,7 +13,7 @@
           },
           "nested_creations": {
             "type": "boolean",
-            "description": "A linked object can be given in full, to be created with the object, and not only by its id",
+            "description": "An object of a many-to-many link can be given in full, and not only by its id",
             "default": false
           }
         }
@@ -55,11 +55,11 @@
                 "GET",
                 "POST",
                 "PUT",
-                "PATCH",
-                "DELETE"
+                "DELETE",
+                "PATCH"
               ]
             },
-            "description": "Which operations the API offers: read, create, update, delete (PATCH is ignored)"
+            "description": "Which operations the API offers: read, create, update, delete"
           }
         }
       }
@@ -197,7 +197,7 @@
         "properties": {
           "user_root": {
             "type": "string",
-            "description": "Name of the class whose records are the people who sign in with Supabase (default: User); each person sees only their own rows"
+            "description": "Class whose records are the people who sign in with Supabase; each person sees only their own rows (default: User)"
           }
         }
       }

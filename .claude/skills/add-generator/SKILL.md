@@ -28,8 +28,9 @@ Copy the shape of a small existing generator (for example `besser/generators/pyd
    no second list to edit.
    Fields: `class_path` (`"module:Class"`), `output_type` (`"file"` or `"zip"`), `requires_class_diagram`,
    `required_diagram_type`, `download_filename`, `keep_generated_filename`, `needs_beyond_one_diagram`,
-   `agent_tool`, and for `besser generate`: `models` (the constructor's model arguments, in order), `extra_options`
-   (constructor keyword arguments that are options, as JSON Schema properties) and `label` (what it generates, when
+   `agent_tool`, and for `besser generate`: `models` (the constructor's model arguments, in order), `declared`
+   (constructor keyword arguments that are options, one `GeneratorOption` each: the editor's dialog, the check of a
+   request and `docs/source/generators/options.rst` follow from it; run `python docs/write_generator_options.py`) and `label` (what it generates, when
    it has no agent tool); `tests/generators/test_runner.py` checks them against the constructor. Never rename an existing `download_filename`: users script against it.
 3. **Snapshots**: `tests/generators/test_generator_registry.py` pins the derived lists, with snapshots in
    `tests/generators/snapshots/`. Update the pinned lists for the new entry; do not loosen the test.

@@ -544,6 +544,7 @@ class DjangoGenerator(GeneratorInterface):
                     "autocomplete_fields": searchable_links(cls),
                 },
                 "actions": list(actions.values()),
+                "keys": tuple(attribute.name for attribute in attributes if attribute.is_id),
                 "inlines": [{
                     "name": admin_name(cls.name + "".join(word[:1].upper() + word[1:]
                                                           for word in link.rows.name.split("_")) + "Inline"),

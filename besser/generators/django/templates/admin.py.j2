@@ -59,6 +59,12 @@ class {{ options.name }}(admin.ModelAdmin):
     actions = [{{ options.actions | join(", ") }}]
 {% endif %}
     list_per_page = 50
+{% if options["keys"] %}
+
+    def get_readonly_fields(self, request, obj=None):
+        # The key of a record that exists stays: with another one, Django would save a second record.
+        return (*super().get_readonly_fields(request, obj), *({{ options["keys"] }} if obj else ()))
+{% endif %}
 
 admin.site.register({{class.name}}, {{ options.name }})
 {% endif %}

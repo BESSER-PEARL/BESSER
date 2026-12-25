@@ -1,8 +1,20 @@
 """What a person does in the admin of a generated project: correct a record, call a method of the class."""
 
 from besser.BUML.metamodel.structural import (
-    Class, DomainModel, IntegerType, Method, Parameter, Property, StringType,
+    Class, DomainModel, Generalization, IntegerType, Method, Parameter, Property, StringType,
 )
+
+
+def test_the_key_of_a_record_cannot_be_changed(run_site):
+    """Another ISBN was accepted, and saved a second book beside the first."""
+    book = Class("Book", attributes={Property("isbn", StringType, is_id=True), Property("title", StringType)})
+    comic = Class("Comic", attributes={Property("artist", StringType)})
+    model = DomainModel("Shop", types={book, comic}, generalizations={Generalization(general=book, specific=comic)})
+    assert run_site(model, """
+added = [post("book/add/", isbn="1", title="Dun"), post("comic/add/", isbn="2", title="Maus", artist="A")]
+changed = [post("book/1/change/", isbn="9", title="Dune"), post("comic/2/change/", isbn="9", title="Maus", artist="B")]
+print(json.dumps([added, changed, sorted(Book.objects.values_list("isbn", "title")), Comic.objects.get().artist]))
+""") == [[302, 302], [302, 302], [["1", "Dune"], ["2", "Maus"]], "B"]
 
 
 def test_a_method_called_from_the_admin(run_site):

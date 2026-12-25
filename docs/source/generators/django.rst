@@ -242,6 +242,9 @@ A method that can be called without a value is an action of the list. It is call
 saved, and the message shows what it returned. When it fails, or the database refuses the record, nothing of that record
 is saved.
 
+The identifier of a record that exists cannot be changed, because Django would save a second record: delete the record
+and add it again.
+
 A record is shown by its external id. Without one, it is shown by its ``name``, ``title``, ``label`` or ``email``, own or
 inherited, else by its first own attribute.
 

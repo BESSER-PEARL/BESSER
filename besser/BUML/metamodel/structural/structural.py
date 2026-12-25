@@ -2989,7 +2989,7 @@ class DomainModel(Model):
         ]
         for scope, kind, elements, owner in groups:
             by_name: dict[str, list[NamedElement]] = {}
-            for element in elements:
+            for element in sorted(elements, key=lambda element: str(element.id or "")):  # ids in a stable order
                 by_name.setdefault(element.name, []).append(element)
             for name, same in sorted(by_name.items()):
                 if len(same) > 1:
@@ -3701,17 +3701,19 @@ class DomainModel(Model):
                 warnings.append(ValidationIssue(
                     f"Generalization outside the model: '{generalization.specific.name}' specializes "
                     f"'{generalization.general.name}' but the generalization is not in the domain model "
-                    f"'{self.name}'. The Python, Java, Pydantic and SQLAlchemy generators make the class "
-                    f"inherit, the JSON Schema, RDF and Supabase ones do not. Add it with add_generalization().",
+                    f"'{self.name}'. The generators write the inheritance, while the Python export, the editor's "
+                    f"diagram and the list of generalizations the Spec-Driven Agent reads leave it out. Add it "
+                    f"with add_generalization(), and '{generalization.general.name}' with add_type() if the "
+                    f"model does not hold it.",
                     generalization, generalization.specific, generalization.general,
                 ))
         for cls in classes:
             if isinstance(cls, AssociationClass) and cls.association not in self.__associations:
                 warnings.append(ValidationIssue(
                     f"Association class without its association: '{cls.name}' is built on association "
-                    f"'{cls.association.name}', which is not in the domain model '{self.name}'. It is generated "
-                    f"as an ordinary class that links nothing. Add the association back with add_association(), "
-                    f"or remove '{cls.name}'.",
+                    f"'{cls.association.name}', which is not in the domain model '{self.name}'. The generators "
+                    f"do not agree on it: the Python and Java classes keep the link, the Supabase tables "
+                    f"leave it out. Add the association back with add_association(), or remove '{cls.name}'.",
                     cls, cls.association,
                 ))
 
@@ -3727,7 +3729,8 @@ class DomainModel(Model):
                 typed = [(f"parameter '{parameter.name}'", parameter.type) for parameter in method.parameters]
                 typed.append(("result", method.type))
                 for what, type_ in typed:
-                    if type_ is None or isinstance(type_, PrimitiveDataType) or type_ in self.__types:
+                    if type_ is None or isinstance(type_, PrimitiveDataType) or type_ in self.__types \
+                            or getattr(type_, "is_placeholder", False):  # a hidden "..." class is not checked
                         continue
                     type_name = type_.name if isinstance(type_, Type) else str(type_)
                     warnings.append(ValidationIssue(

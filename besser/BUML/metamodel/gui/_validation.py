@@ -26,9 +26,11 @@ def domain_references(gui_model) -> list[tuple[NamedElement | None, NamedElement
     stack = [(gui_model, None)]
     while stack:
         value, holder = stack.pop()
-        if id(value) in seen:
+        # A named element is walked once; what several of them share (a data binding) once for each.
+        visit = id(value) if isinstance(value, NamedElement) else (id(value), id(holder))
+        if visit in seen:
             continue
-        seen.add(id(value))
+        seen.add(visit)
         if isinstance(value, (list, tuple, set, frozenset)):
             values = value
         elif isinstance(value, dict):

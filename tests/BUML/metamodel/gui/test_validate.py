@@ -71,6 +71,21 @@ def test_screens_used_with_a_copy_of_the_model_refer_to_none_of_its_elements():
     assert len(_warnings(copy.deepcopy(domain), gui)) == 4
 
 
+def test_components_that_share_one_data_binding_are_each_named():
+    """Three tables on one binding gave one warning, for whichever table the walk met first."""
+    domain, gui = _models()
+    book = domain.get_class_by_name("Book")
+    binding = DataBinding(domain_concept=book)
+    tables = {Table(name=name, data_binding=binding) for name in ("first", "second", "third")}
+    screen = Screen(name="Shared", description="", view_elements=tables)
+    shared = GUIModel(name="App", package="", versionCode="1", versionName="1", description="",
+                      modules={Module(name="main", screens={screen})})
+    domain.remove_association(next(iter(domain.associations)))
+    domain.remove_type(book)
+    named = [warning.split(" refers to ")[0].split("Table ")[1] for warning in _warnings(domain, shared)]
+    assert named == ["'first'", "'second'", "'third'"]
+
+
 def test_a_finding_carries_the_ids_of_the_component_the_screen_and_the_element():
     domain, gui = _models()
     book = domain.get_class_by_name("Book")

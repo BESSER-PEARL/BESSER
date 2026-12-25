@@ -2,6 +2,7 @@
 
 The routing answer is stubbed: these pin what the run does with it.
 """
+import json
 import logging
 from types import SimpleNamespace
 
@@ -89,10 +90,19 @@ def test_a_named_stack_is_kept(sent, read):
     assert Routing.from_payload({**WEB, "generator": '"NONE"'}).generator == "NONE"
 
 
-def test_a_quoted_empty_stack_keeps_the_scaffold(tmp_path):
-    # As recorded: generate_fastapi_backend with unsupported_stack '""'.
-    orch, chosen = _choose(tmp_path, {**WEB, "generator": FASTAPI, "unsupported_stack": '""'}, gui=False)
-    assert chosen == FASTAPI and orch._unsupported_stack == ""
+@pytest.mark.parametrize("gui, expected", [(False, FASTAPI), (True, WEB_APP)])
+def test_a_quoted_empty_stack_keeps_the_scaffold(tmp_path, gui, expected):
+    recorded = {"architecture": '""', "target_kind": "web_app", "target_description": "library management web app",
+                "has_user_interface": True, "unsupported_stack": '""', "generator": "generate_fastapi_backend"}
+    orch, chosen = _choose(tmp_path, recorded, gui=gui)
+    assert chosen == expected and orch._unsupported_stack == ""
+
+
+def test_an_app_recorded_with_a_quoted_empty_stack_names_none(tmp_path):
+    (tmp_path / ".besser_recipe.json").write_text(json.dumps({"target": {"kind": "web_app"}, "routed_stack": '""'}))
+    orch, _ = _choose(tmp_path, {**WEB, "generator": FASTAPI}, gui=False)
+    orch._seed_generator_files_from_recipe()
+    assert orch._unsupported_stack == ""
 
 
 def test_a_named_stack_wins_over_a_generator_and_the_run_says_so(tmp_path, caplog):

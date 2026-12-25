@@ -156,6 +156,7 @@ from besser.spec_driven_agent.planning.target import (
     WEB_APP,
     Routing,
     Target,
+    answer_text,
     gains_first_ui,
 )
 from besser.spec_driven_agent.planning.stack_metadata import (
@@ -1338,7 +1339,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._requirements = checkpoint.requirements
         self._architecture = checkpoint.architecture
         if checkpoint.routed_stack is not None:
-            self._routed, self._unsupported_stack = True, checkpoint.routed_stack
+            self._routed, self._unsupported_stack = True, answer_text(checkpoint.routed_stack)
         self._project_fingerprint = checkpoint.project_fingerprint
         from besser.spec_driven_agent.state.checkpoint import restore_api_scenarios
         self._api_scenarios = restore_api_scenarios(checkpoint.api_scenarios)
@@ -4559,7 +4560,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         return self._SCAFFOLD_FAMILIES.get(self._generator_used or "")
 
     #: Generators of one part of that stack, which belong to no scaffold family.
-    _STACK_PART_GENERATORS = ("generate_react", "generate_sqlalchemy", "generate_pydantic")
+    _STACK_PART_GENERATORS = ("generate_react", "generate_rest_api", "generate_sqlalchemy", "generate_pydantic")
 
     def _on_generated_stack(self) -> bool:
         """The app is on the stack BESSER generates (FastAPI, React): a generator wrote it, or

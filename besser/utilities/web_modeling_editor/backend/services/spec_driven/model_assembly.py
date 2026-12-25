@@ -185,7 +185,8 @@ def _safe_count(fn) -> int:
 
 
 def _assembly_issue(diagram: DiagramInput, diagram_type: str, diagnostic: str) -> dict[str, str]:
-    """Public provenance without model bodies, titles or exception messages."""
+    """Public provenance without model bodies, titles or exception messages. A GUI that failed
+    also gets the names of its unreadable ``pages``, which its user needs to find them."""
     identifier = getattr(diagram, "id", None)
     if not identifier:
         # Legacy diagrams may lack IDs. A digest is stable across retries and

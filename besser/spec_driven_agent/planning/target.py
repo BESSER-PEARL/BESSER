@@ -110,7 +110,7 @@ EXISTING APP: this request changes an app that already exists (described below).
   model classes below), else a short noun for the feature; '' otherwise."""
 
 
-def _answer_text(value) -> str:
+def answer_text(value) -> str:
     """A free-text field of a model's answer, or ``""`` when it names nothing: some models
     send an empty value as ``'""'``, ``"-"`` or ``"null"``, and quote a real one."""
     text = str(value or "").strip("\"'` \t\r\n")
@@ -144,7 +144,7 @@ class Target:
         kind = payload.get("kind", payload.get("target_kind"))
         if kind not in TARGET_KINDS:
             return None
-        description = _answer_text(payload.get("description", payload.get("target_description")))
+        description = answer_text(payload.get("description", payload.get("target_description")))
         has_ui = payload.get("has_user_interface")
         if not isinstance(has_ui, bool):
             has_ui = kind == WEB_APP
@@ -202,11 +202,11 @@ class Routing:
         return cls(
             target=Target.from_payload(payload),
             generator=str(payload.get("generator") or "").strip("\"'` \t\r\n")[:120],
-            unsupported_stack=_answer_text(payload.get("unsupported_stack")),
-            architecture=_answer_text(payload.get("architecture")),
+            unsupported_stack=answer_text(payload.get("unsupported_stack")),
+            architecture=answer_text(payload.get("architecture")),
             changes_target=_flag("changes_target"),
             is_failure_report=_flag("is_failure_report"),
-            reported_entity=_answer_text(payload.get("reported_entity")),
+            reported_entity=answer_text(payload.get("reported_entity")),
         )
 
     @classmethod

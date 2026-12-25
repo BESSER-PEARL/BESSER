@@ -265,6 +265,10 @@ name is the lower-cased RAG element name (e.g. ``Knowledge_Base`` becomes
 ``knowledge_base/``). Without a PDF there the agent starts with an empty store; with one, each start
 empties the store and indexes the folder again.
 
+With OpenAI embeddings, an agent that cannot index the folder at its start, because there is no connection to OpenAI or
+the API key is missing or refused, starts all the same and indexes it at the first question for which that works; until
+then the chat says what is wrong instead of answering. Any other error, such as a rate limit, stops the start.
+
 
 Reasoning States and Multi-LLM
 -------------------------------

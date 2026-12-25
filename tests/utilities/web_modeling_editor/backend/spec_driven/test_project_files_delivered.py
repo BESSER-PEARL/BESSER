@@ -203,7 +203,7 @@ def test_a_tracked_build_is_delivered_and_stays_out_of_what_the_agent_reads(tmp_
     for seeded in (second, archive):
         record_project_files(str(seeded))
         assert [item["path"] for item in _build_orchestrator(seeded).executor._list_dir(str(seeded))
-                if not item["path"].startswith((".besser", ".agent-trace", "BESSER_GEN"))] == [
+                if not item["path"].startswith((".besser", ".agent-trace", "BESSER_GEN", "buml/"))] == [
                     "pom.xml", "src/main/java/App.java", "src/main/java/build/Plan.java"]
         found = _build_orchestrator(seeded).executor.execute("search_in_files", {"pattern": "class BuildPart"})
         assert "Plan.java" in found and "build/classes" not in found

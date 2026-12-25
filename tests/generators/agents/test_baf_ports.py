@@ -1,6 +1,6 @@
 """Generated agents run next to each other: one that finds the ports of every new agent taken gets free ones.
 
-The function that does it is run from the generated file on real ports, with stand-ins for BAF and Tornado.
+The function that does it is run from the generated file on real ports, with a stand-in for BAF.
 """
 import ast
 import logging
@@ -63,9 +63,7 @@ def new_agent(tmp_path, monkeypatch):
         STREAMLIT_PORT=SimpleNamespace(name="platforms.websocket.streamlit.port", default_value=usual[1]))
     monkeypatch.setitem(sys.modules, "baf", SimpleNamespace())
     monkeypatch.setitem(sys.modules, "baf.platforms", SimpleNamespace(websocket=names))
-    monkeypatch.setitem(sys.modules, "tornado", SimpleNamespace())
-    monkeypatch.setitem(sys.modules, "tornado.netutil", SimpleNamespace(
-        bind_sockets=lambda port, address: [_listen(port, address)]))
+    monkeypatch.setitem(sys.modules, "tornado", None)  # Streamlit's, and no requirement of an agent
     opened = []
 
     def make(websocket=None, page=None, use_ui=True):
@@ -116,9 +114,15 @@ def test_next_to_another_agent_both_ports_are_free_ones(new_agent, caplog, host)
         f"platforms.websocket.streamlit.port is {agent.page()} instead of {page}."]
 
 
-def test_only_the_port_of_the_page_is_taken(new_agent, caplog):
+@pytest.mark.parametrize("family, address", [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")])
+def test_only_the_port_of_the_page_is_taken(new_agent, caplog, family, address):
+    """Streamlit opens it on both addresses of localhost, and a Node server for instance may have one of them."""
     websocket, page = new_agent.usual
-    with _listen(page):
+    try:
+        other = socket.create_server((address, page), family=family)
+    except OSError:
+        pytest.skip(f"this computer has no {address}")
+    with other:
         agent = new_agent.make()
         agent.start()
     assert agent.websocket() == websocket and agent.page() != page

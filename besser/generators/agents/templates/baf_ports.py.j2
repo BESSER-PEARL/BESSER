@@ -5,29 +5,30 @@ def _give_free_ports(platform):
     The terminal shows the addresses. A port that you change in config.yaml stays.
     """
     # The states and intents are variables of this file, and one may have the name of a builtin or a module.
-    import logging
-    from builtins import OSError
+    from builtins import OSError, sorted
     from errno import EADDRINUSE
-    from socket import SO_REUSEADDR, SOL_SOCKET, socket
+    from logging import getLogger
+    from socket import AI_PASSIVE, SO_REUSEADDR, SOCK_STREAM, SOL_SOCKET, create_server, getaddrinfo, socket
     from baf.platforms import websocket as ws
-    from tornado.netutil import bind_sockets
 
     open_websocket = platform.initialize
 
     def find_port(host, port):
-        """``port``, any free one for 0, or None when another program has it. Streamlit opens its port like this."""
+        """``port``, any free one for 0, or None when another program has it on an address of the host: Streamlit opens
+        its port on all of them."""
         try:
-            sockets = bind_sockets(port, agent.get_property(host))
+            # IPv4 comes first, so the port is known when a computer without IPv6 refuses the other address.
+            for family, _, _, _, address in sorted(
+                    getaddrinfo(agent.get_property(host) or None, port, type=SOCK_STREAM, flags=AI_PASSIVE)):
+                with create_server((address[0], port, *address[2:]), family=family) as probe:
+                    port = probe.getsockname()[1]
         except OSError as error:
             return None if error.errno == EADDRINUSE else port  # Streamlit tells any other problem itself
-        found = sockets[0].getsockname()[1]
-        for opened in sockets:
-            opened.close()
-        return found
+        return port
 
     def move(host, port):
         agent.set_property(port, find_port(host, 0))
-        logging.getLogger(__name__).warning(
+        getLogger(__name__).warning(
             'This agent runs next to another program: for this run, %s is %s instead of %s.',
             port.name, agent.get_property(port), port.default_value)
 

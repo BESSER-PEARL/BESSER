@@ -287,7 +287,7 @@ signed-in account on every route:
   characters. An unknown user name and a wrong password get the same answer. Sign-in attempts are limited to 5 per
   user name (a right password starts the count again) and 60 per address in 15 minutes, then the answer is 429
   (`limits <https://limits.readthedocs.io>`_, counted in the memory of the process). Two hashes are computed at a
-  time.
+  time and eight requests may wait for their turn; any more get 503, so sign-ins cannot stall the other requests.
 - **The model is untouched.** The accounts are in the tables ``besser_account`` and ``besser_session``, beside those
   of the model. No class of the model is an account: a class called ``User``, ``Account`` or ``Session`` is a class
   like any other.

@@ -320,6 +320,47 @@ def test_a_session_is_not_opened_with_a_password_changed_meanwhile(run_generated
     assert result == {"late": 401, "sessions": 0, "new": 200}
 
 
+def test_a_session_ended_while_the_request_was_on_its_way_is_refused(run_generated_backend):
+    pytest.importorskip("argon2")
+    pytest.importorskip("limits")
+    result = run_generated_backend(_named_like_accounts(), _WALK + """
+    import accounts
+    looked_up, looks = accounts._account_of, []
+    def ended_after_the_first_look(token):
+        account = looked_up(token)
+        if not looks:
+            with accounts._Sessions() as db:
+                db.query(accounts._SessionRow).delete()
+                db.commit()
+        looks.append(token)
+        return account
+    accounts._account_of = ended_after_the_first_look
+    late = client.post("/auth/accounts", json={"username": "backdoor", "password": "a-long-password", "role": "administrator"})
+    accounts._account_of = looked_up
+    with accounts._Sessions() as db:
+        names = [row.username for row in db.query(accounts._AccountRow)]
+    print(json.dumps({"late": late.status_code, "looks": len(looks), "accounts": names}))
+    """, accounts=True)
+    assert result == {"late": 401, "looks": 2, "accounts": ["ada"]}
+
+
+def test_sign_ins_that_would_wait_too_long_are_told_to_come_back(run_generated_backend):
+    pytest.importorskip("argon2")
+    pytest.importorskip("limits")
+    result = run_generated_backend(_named_like_accounts(), _WALK + """
+    import accounts
+    ada = {"username": "ada", "password": "a-long-password"}
+    held = [accounts._in_line.acquire(blocking=False) for _ in range(10)]
+    busy = anonymous.post("/auth/sign-in", json=ada)
+    others = client.get("/user/").status_code
+    for _ in held:
+        accounts._in_line.release()
+    print(json.dumps({"held": all(held), "busy": busy.status_code, "retry": busy.headers.get("retry-after"),
+                      "others": others, "after": anonymous.post("/auth/sign-in", json=ada).status_code}))
+    """, accounts=True)
+    assert result == {"held": True, "busy": 503, "retry": "1", "others": 200, "after": 200}
+
+
 def test_a_refused_body_is_not_sent_back(run_generated_backend):
     pytest.importorskip("argon2")
     pytest.importorskip("limits")

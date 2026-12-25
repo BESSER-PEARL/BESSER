@@ -85,6 +85,9 @@ jobs:
           pip install -e ".[dev,mcp]"
           pip install -r besser/utilities/web_modeling_editor/backend/requirements.txt
       - name: Run tests
+        env:
+          # One part also installs, type-checks and builds a generated web app (needs the npm registry).
+          BESSER_TEST_NPM: ${{ matrix.part == 'other' && '1' || '' }}
         run: python .github/scripts/test_groups.py "${{ matrix.part }}"
 
   tests:

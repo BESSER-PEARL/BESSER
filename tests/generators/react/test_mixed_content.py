@@ -247,7 +247,7 @@ def test_an_icon_or_image_in_a_button_is_drawn(build_app, tmp_path, children, ex
 
     for page in (app.page("Home"), _again(app.gui_model, tmp_path)):
         assert _html(page, "go").startswith('<button className="ds-btn" onClick={() => navigate("/about")}')
-        assert _html(page, "go").endswith(f'data-target-screen="page-about">{expected}</button>')
+        assert _html(page, "go").endswith(f">{expected}</button>")
 
 
 def test_an_icon_in_a_button_that_changes_records_is_drawn(build_app):

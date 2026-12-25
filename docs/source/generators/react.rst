@@ -1,60 +1,70 @@
 React Generator
 ===============
 
-The React Generator produces a modern React frontend application from your GUI model. 
-It is used internally by the :doc:`full_web_app` generator to create the frontend.
-It is also one of the :doc:`Spec-Driven Agent's <../spec_driven_agent/index>`
-generator tools, so an agentic run can produce this frontend and then customise
-it further.
+The frontend of a web application for a :doc:`class diagram <../buml_language/model_types/structural>` and a
+:doc:`GUI model <../buml_language/model_types/gui>`, written in `React <https://react.dev/>`_ and TypeScript.
 
-Overview
---------
+What you get
+------------
 
-The React Generator creates:
+A project with a page for each screen, components for tables, forms and charts, navigation, and a typed client of the API that
+the :doc:`backend` generator writes.
 
-- **Pages**: React components for each screen in your GUI model
-- **Components**: Reusable UI components (tables, forms, charts)
-- **Contexts**: React contexts for state management
-- **Routing**: Application navigation setup
-- **API client**: a typed client of the generated backend (``src/api/generated/``)
+.. code-block:: tsx
+    :caption: output/src/pages/Books.tsx
 
-Typed API client
+    const Books: React.FC = () => {
+      return (
+        <div id="Books">
+        <TableBlock id="book_table" title="Books" options={{
+
+Smallest example
 ----------------
 
-``src/api/generated/types.ts`` and ``src/api/generated/client.ts`` are rendered from the
-same route list the :doc:`backend` writes as ``api_contract.json``, so the client calls
-exactly the routes the backend serves. Per class, an object such as ``taskApi`` has one
-function per route: ``list``, ``listDetailed`` (``?detailed=true``), ``count``, ``page``
-(``skip``/``limit``), ``search``, ``get``, ``create``, ``bulkCreate``, ``update``,
-``delete``, ``bulkDelete``, ``relations.<end>.list``/``add``/``remove`` (and ``links``
-for an association class) and ``methods.<name>``. ``apiSystem`` covers ``/``,
-``/health`` and ``/statistics``. The names ``client.ts`` fixes (``API_BASE_URL``,
-``ApiError``, ``apiRequest``, ``apiUrl``, ``apiSystem``, ``ApiPage``, ...) start with
-``api`` and never end in ``Api``, so no class's object can take one; a type ``types.ts``
-derives that is already a class or enumeration of the model gets a number
-(``TaskCreate2`` when the model has a class ``TaskCreate``).
+.. code-block:: python
 
-The client hides the backend's response wrappers: ``get``, ``create`` and ``update``
-return the record, a relation reader returns an array, and a method takes its arguments
-flat and adds the ``{"params": ...}`` body itself. ``types.ts`` states the keys a body
-writes (``TaskCreate``: the association end, such as ``project``) apart from the keys a
-record reads (``Task``: the foreign key column, such as ``project_id``), with
-enumerations as literal unions, so ``tsc`` rejects a call that guesses a key or a shape.
-Every failure is thrown as one ``ApiError`` (``status``, ``message``, ``fields``, and the
-response ``body``) for every error body the backend sends; ``status`` is ``0`` when the
-backend was not reached. Requests go through axios, so the app's ``axios.defaults`` and
-interceptors (an ``Authorization`` header, for instance) apply to every call.
+    from besser.BUML.metamodel.gui import DataBinding, FieldColumn, GUIModel, Module, Screen, Table
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
+    from besser.generators.react import ReactGenerator
 
-``API_BASE_URL`` in ``client.ts`` is the one place the backend's address is read
-(``VITE_API_URL`` when the build sets it, else port 8000 of the host the page was opened on,
-so a phone that opens the app at the computer's network address calls that computer; a
-relative one such as ``/api`` behind a same-origin proxy works too); the runtime blocks and ``MethodButton`` use it,
-and the runtime blocks' requests go through the client's ``apiRequest``, which joins it
-to the path it is given (pass a path, not a URL already joined to the base). The client assumes the backend generated with every HTTP method, as the
-:doc:`full_web_app` generator does.
+    title = Property(name="title", type=StringType)
+    pages = Property(name="pages", type=IntegerType)
+    book = Class(name="Book", attributes={title, pages})
+    library_model = DomainModel(name="Library", types={book})
 
-``ReactGenerator(model, None, output_dir).generate_api_client()`` writes only these two
-files, byte for byte as ``generate()`` writes them; it needs the domain model alone.
+    # One screen with a table of the books: their two attributes, and buttons to add, change and delete
+    table = Table(name="book_table", title="Books", action_buttons=True,
+                  columns=[FieldColumn(label="Title", field=title), FieldColumn(label="Pages", field=pages)],
+                  data_binding=DataBinding(domain_concept=book))
+    screen = Screen(name="Books", description="Books", is_main_page=True, view_elements={table})
+    library_gui = GUIModel(name="LibraryApp", package="org.example.app", versionCode="1", versionName="1.0",
+                           description="Books", modules={Module(name="main", screens={screen})})
+
+    ReactGenerator(library_model, library_gui).generate()
+
+Run ``npm install`` and ``npm run dev`` in the ``output`` folder. The pages stay empty until the API answers, so most projects
+use the :doc:`full_web_app` generator, which writes both.
+
+The editor offers this generator as a part of **Generate > Web > Web Application**. In a terminal:
+``besser generate react model.py -o out``.
+
+Options
+-------
+
+- ``model`` and ``gui_model``: the class diagram and the GUI model.
+- ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
+- ``app_name``: the name people see in the browser tab and the README. Default: the name of the class diagram, or
+  ``Generated app`` when it still has the editor's default name.
+- ``built_with_besser``: show a small "Built with BESSER" link at the foot of the app. Default: ``True``.
+- ``read_aloud_audio``, ``openai_api_key`` and ``read_aloud_budget``: recorded speech for a read-aloud button, described
+  below.
+
+What it does not do
+-------------------
+
+- **Work without the API.** It expects the routes of the :doc:`backend` generator, with every HTTP method.
+- **Create screens from your classes.** It needs a GUI model; the editor can make one for you.
+- **Sign people in.** The pages are open to everyone who can reach them.
 
 Generated Components
 --------------------
@@ -498,33 +508,43 @@ when the GUI model contains at least one ``Map`` component:
      - ``^0.2.4``
      - TypeScript type definitions for leaflet.heat.
 
-Usage
------
+Typed API client
+----------------
 
-The React Generator is typically used via the Full Web App Generator:
+``src/api/generated/types.ts`` and ``src/api/generated/client.ts`` are rendered from the
+same route list the :doc:`backend` writes as ``api_contract.json``, so the client calls
+exactly the routes the backend serves. Per class, an object such as ``taskApi`` has one
+function per route: ``list``, ``listDetailed`` (``?detailed=true``), ``count``, ``page``
+(``skip``/``limit``), ``search``, ``get``, ``create``, ``bulkCreate``, ``update``,
+``delete``, ``bulkDelete``, ``relations.<end>.list``/``add``/``remove`` (and ``links``
+for an association class) and ``methods.<name>``. ``apiSystem`` covers ``/``,
+``/health`` and ``/statistics``. The names ``client.ts`` fixes (``API_BASE_URL``,
+``ApiError``, ``apiRequest``, ``apiUrl``, ``apiSystem``, ``ApiPage``, ...) start with
+``api`` and never end in ``Api``, so no class's object can take one; a type ``types.ts``
+derives that is already a class or enumeration of the model gets a number
+(``TaskCreate2`` when the model has a class ``TaskCreate``).
 
-.. code-block:: python
+The client hides the backend's response wrappers: ``get``, ``create`` and ``update``
+return the record, a relation reader returns an array, and a method takes its arguments
+flat and adds the ``{"params": ...}`` body itself. ``types.ts`` states the keys a body
+writes (``TaskCreate``: the association end, such as ``project``) apart from the keys a
+record reads (``Task``: the foreign key column, such as ``project_id``), with
+enumerations as literal unions, so ``tsc`` rejects a call that guesses a key or a shape.
+Every failure is thrown as one ``ApiError`` (``status``, ``message``, ``fields``, and the
+response ``body``) for every error body the backend sends; ``status`` is ``0`` when the
+backend was not reached. Requests go through axios, so the app's ``axios.defaults`` and
+interceptors (an ``Authorization`` header, for instance) apply to every call.
 
-    from besser.generators.web_app import WebAppGenerator
-    
-    gen = WebAppGenerator(domain_model, gui_model, output_dir="output")
-    gen.generate()
+``API_BASE_URL`` in ``client.ts`` is the one place the backend's address is read
+(``VITE_API_URL`` when the build sets it, else port 8000 of the host the page was opened on,
+so a phone that opens the app at the computer's network address calls that computer; a
+relative one such as ``/api`` behind a same-origin proxy works too); the runtime blocks and ``MethodButton`` use it,
+and the runtime blocks' requests go through the client's ``apiRequest``, which joins it
+to the path it is given (pass a path, not a URL already joined to the base). The client assumes the backend generated with every HTTP method, as the
+:doc:`full_web_app` generator does.
 
-Or standalone:
-
-.. code-block:: python
-
-    from besser.generators.react import ReactGenerator
-    
-    gen = ReactGenerator(domain_model, gui_model, output_dir="frontend")
-    gen.generate()
-
-Both generators take an optional ``app_name``: the application's name as its
-users see it, shown in the browser tab and the README headings (the web editor
-passes the project's name). An editor default (``New_Project``) gives way to the
-domain model's name, and a default model name to ``Generated app``. Both also
-take ``built_with_besser`` (default ``True``): a small "Built with BESSER" link
-at the foot of the app.
+``ReactGenerator(model, None, output_dir).generate_api_client()`` writes only these two
+files, byte for byte as ``generate()`` writes them; it needs the domain model alone.
 
 Generated Structure
 -------------------

@@ -989,6 +989,15 @@ def test_render_names_what_it_supports(github, project, push):
     assert "no FastAPI backend" in result.error and "--render supports the output of the 'backend'" in result.error
 
 
+def test_render_refuses_an_app_with_accounts(github, project, push):
+    """Render's free plan deletes the accounts; the refusal was shown as an unexpected error, with a traceback."""
+    assert push("backend", "library.py", "-o", "api", "--option", "accounts=true", command="generate").status == 0
+    for arguments in (("--create",), ("--dry-run",)):
+        result = push("ana/shop", "api", *arguments, "--render")
+        assert result.status == 2 and "unexpected" not in result.error and not github.repos
+        assert "--render: people sign in to this app, and Render's free plan deletes its database" in result.error
+
+
 def test_render_refuses_a_folder_name_a_shell_would_read(github, backend, push):
     (backend / "api").rename(backend / "a$(id)")
     result = push("ana/shop", "--dry-run", "--render")

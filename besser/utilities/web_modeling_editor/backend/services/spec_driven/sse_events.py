@@ -375,6 +375,9 @@ class DoneEvent(BaseSseEvent):
     # True when the run ended because a cancel request was honoured after it
     # had written files: the output is what it had made by then.
     cancelled: bool = False
+    # ``abandoned`` on a ``cancelled`` run the server stopped because nobody was
+    # connected to it any more, as on the ``CANCELLED`` error. Additive.
+    reason: Optional[Literal["user", "abandoned"]] = None
     # True when the user asked the run to finish early ("Finish now"): it stopped working,
     # ran its final checks on what it had, and its open checklist items are not done. Additive.
     finishedEarly: bool = False

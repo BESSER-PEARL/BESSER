@@ -545,7 +545,7 @@ SSE event types
        additive), ``cancelled`` (true
        when a cancel request was honoured after the run had written files, so
        the output is what it had made by then; a run the server stopped because
-       nobody followed it reads the same; it is stored with the event, so a
+       nobody followed it adds ``reason: "abandoned"``; it is stored with the event, so a
        replay carries it, and the run's status is ``cancelled``, or
        ``abandoned`` for the server's stop; when the cancel stopped work that
        was still running, the run is ``incomplete`` with ``blockerCount`` 0, as

@@ -189,6 +189,27 @@ def _parse_frame(frame: bytes) -> tuple[str, dict]:
     return event_type, payload
 
 
+# How the runner words a run a cancel request ended (``runner.py``), and what it says instead
+# when the server cancelled the run because nobody was connected to it.
+_CANCELLED_WORDING = "The run was cancelled before"
+_ABANDONED_WORDING = "The run stopped before it finished: nobody was connected to it any more."
+
+
+def _name_the_disconnect(event_type: str, payload: dict) -> Optional[bytes]:
+    """A cancelled run's ``done`` frame, or the warning before it, saying that the server stopped the
+    abandoned run and not the user; None for any other frame."""
+    changed = {}
+    if event_type == "done" and payload.get("cancelled"):
+        changed["reason"] = "abandoned"
+    text = {"done": "incompleteReason", "error": "message"}.get(event_type)
+    if text and str(payload.get(text) or "").startswith(_CANCELLED_WORDING):
+        changed[text] = _ABANDONED_WORDING
+    if not changed:
+        return None
+    body = json.dumps({**payload, **changed}, ensure_ascii=False, separators=(",", ":"))
+    return f"event: {event_type}\ndata: {body}\n\n".encode("utf-8")
+
+
 def _ends_run(event_type: Optional[str], payload: dict) -> bool:
     """Whether a stored frame is a run's terminal one: ``done``, or an ``error`` that is not a warning."""
     return event_type == "done" or (
@@ -940,6 +961,8 @@ class DurableRunManager:
                             ),
                         )
                     )
+                elif abandoned:
+                    frame = _name_the_disconnect(source_event_type, source_payload) or frame
                 stored = self.store.append(run_id, frame)
                 event_type = stored.event_type
                 payload = stored.payload

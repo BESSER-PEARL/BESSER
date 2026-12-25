@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from besser.spec_driven_agent.errors import UnreadableDiagramError
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.planning.generator_keywords import keyword_generator
 from besser.spec_driven_agent.planning.target import Routing
@@ -144,3 +145,30 @@ def test_with_the_provider_down_a_shop_with_a_chatbot_is_a_web_app(tmp_path):
     orch = LLMOrchestrator(llm_client=_Client({}, fail_first=99), domain_model=domain, gui_model=screens,
                            agent_model=_agent(), output_dir=str(tmp_path))
     assert orch._select_generator("a web shop with a chatbot") == WEB_APP
+
+
+# -- A GUI that cannot be read ------------------------------------------------
+
+GUI_LOSS = {"diagram_id": "g1", "diagram_type": "GUINoCodeDiagram", "diagnostic": "processor_failed: TypeError"}
+
+
+@pytest.mark.parametrize("loss, named", [({**GUI_LOSS, "pages": "Home, Contact"}, "Home, Contact"), (GUI_LOSS, "g1")])
+def test_a_web_app_whose_screens_cannot_be_read_stops_after_the_routing_call(tmp_path, loss, named):
+    domain, _ = _models()
+    client = _Client({**WEB, "generator": FASTAPI, "unsupported_stack": "", "architecture": ""})
+    orch = LLMOrchestrator(llm_client=client, domain_model=domain, output_dir=str(tmp_path),
+                           assembly_issues=[loss], enable_tracing=False, enable_checkpointing=False)
+    with pytest.raises(UnreadableDiagramError, match=named):
+        orch.run(REQUEST)
+    assert len(client.calls) == 1 and not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("answer, loss, chosen", [
+    ({**API, "generator": FASTAPI}, GUI_LOSS, FASTAPI),
+    ({**NATIVE, "generator": "NONE"}, GUI_LOSS, None),
+    # The GUI was not read for want of a class model, as in an agent project with an untouched GUI.
+    ({**WEB, "generator": FASTAPI}, {**GUI_LOSS, "diagnostic": "missing_domain_model"}, FASTAPI),
+    ({**WEB, "generator": FASTAPI}, {**GUI_LOSS, "diagram_type": "StateMachineDiagram"}, FASTAPI),
+])
+def test_other_software_and_other_losses_do_not_stop_the_run(tmp_path, answer, loss, chosen):
+    assert _choose(tmp_path, answer, gui=False, assembly_issues=[loss])[1] == chosen

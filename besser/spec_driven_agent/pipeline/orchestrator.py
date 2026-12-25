@@ -108,6 +108,7 @@ from besser.spec_driven_agent.errors import (
     DeadlineReached,
     EmptyInstructionsError,
     InvalidApiKeyError,
+    UnreadableDiagramError,
 )
 from besser.spec_driven_agent.planning.gap_analyzer import (
     _note_derived_enum_initial_state, _placement_advice, analyze_gaps_via_llm, derived_attribute_tasks,
@@ -544,8 +545,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._gui_left_out = gui_left_out
         self._assembly_issues = [
             {key: str(issue.get(key, ""))[:limit] for key, limit in (
-                ("diagram_id", 120), ("diagram_type", 80), ("diagnostic", 160),
-            )}
+                ("diagram_id", 120), ("diagram_type", 80), ("diagnostic", 160), ("pages", 300),
+            ) if key != "pages" or issue.get(key)}
             for issue in assembly_issues or [] if isinstance(issue, dict)
         ]
         self.agent_model = agent_model
@@ -1604,6 +1605,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "deciding it with a separate call")
             self._decide_target(instructions)
 
+        self._refuse_unreadable_gui()
         if (llm_result == "generate_baf" and self.target is not None and self.target.is_web_app
                 and default_generator(self, instructions) in ("generate_web_app", "generate_fastapi_backend")):
             logger.info("Phase 1: generate_baf answered for a web app; the agent is one part of it")
@@ -1649,6 +1651,18 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             logger.warning("Phase 1: no generator decided; defaulting to %s for the loaded models",
                            fallback)
         return fallback
+
+    def _refuse_unreadable_gui(self) -> None:
+        """Stop before anything is built: a web app without its designed screens is not the one asked for."""
+        issue = next((i for i in self._assembly_issues if i["diagram_type"] == "GUINoCodeDiagram"
+                      and i["diagnostic"] != "missing_domain_model"), None)
+        if issue is None or self.gui_model is not None or self.target is None or not self.target.is_web_app:
+            return
+        where = (f"these pages hold a component that cannot be converted: {issue['pages']}" if issue.get("pages")
+                 else f"diagram {issue['diagram_id']}, {issue['diagnostic']}")
+        raise UnreadableDiagramError(
+            f"The GUI diagram could not be read ({where}). The web app would be built without its designed "
+            "screens, so nothing was generated. Correct or remove them in the GUI editor and generate again.")
 
     def _select_generator_with_llm(self, instructions: str) -> str | None:
         """Use a cheap LLM call to pick the best generator for Phase 1."""

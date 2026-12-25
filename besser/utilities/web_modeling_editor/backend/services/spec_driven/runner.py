@@ -44,6 +44,7 @@ from besser.spec_driven_agent.errors import (
     CheckpointMismatchError,
     EmptyInstructionsError,
     InvalidApiKeyError,
+    UnreadableDiagramError,
     UpstreamLLMError,
 )
 from besser.spec_driven_agent.execution.sandbox import sandbox_home
@@ -2876,7 +2877,7 @@ class SmartGenerationRunner:
             # classes subclass ValueError/RuntimeError.
             try:
                 result_path = await worker_task
-            except (CheckpointMismatchError, EmptyInstructionsError) as exc:
+            except (CheckpointMismatchError, EmptyInstructionsError, UnreadableDiagramError) as exc:
                 worker_exception = exc
                 yield self._sse(ErrorEvent(code="BAD_REQUEST", message=str(exc)))
             except FileNotFoundError as exc:

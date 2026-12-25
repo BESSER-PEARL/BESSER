@@ -431,6 +431,22 @@ def _assemble_standalone_agent(
     return agent_model, resolved_config
 
 
+def _unreadable_pages(gui: Any, class_model: Any, domain_model: Any) -> List[str]:
+    """The names of the pages of a GUI that failed to convert which also fail alone; empty
+    when the GUI fails without its pages, so none of them is at fault."""
+    def _reads(pages: list) -> bool:
+        try:
+            return process_gui_diagram({**gui, "pages": pages}, class_model, domain_model) is not None
+        except Exception:
+            return False
+
+    pages = gui.get("pages") if isinstance(gui, dict) else None
+    if not isinstance(pages, list) or not _reads([]):
+        return []
+    return [str(page.get("name") or page.get("id") or f"page {number}")[:60] if isinstance(page, dict)
+            else f"page {number}" for number, page in enumerate(pages, 1) if not _reads([page])]
+
+
 def _assemble_gui_and_agent(
     project: ProjectInput,
     class_diagram: DiagramInput,
@@ -462,6 +478,10 @@ def _assemble_gui_and_agent(
     else:
         gui_model = _convert_diagram(gui_diagram, "GUINoCodeDiagram", issues, reads,
                                      lambda: process_gui_diagram(gui_diagram.model, class_diagram.model, domain_model))
+        if gui_model is None and issues:
+            pages = _unreadable_pages(gui_diagram.model, class_diagram.model, domain_model)
+            if pages:
+                issues[-1]["pages"] = ", ".join(pages)
 
     if gui_model is not None and has_agent_components(gui_model):
         agent_diagram = project.get_referenced_diagram(gui_diagram, "AgentDiagram")

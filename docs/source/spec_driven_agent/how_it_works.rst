@@ -51,7 +51,9 @@ The three phases
    NONE, so a request that mentions a REST API keeps its designed screens; the
    answer stands when the user asked for an architecture pattern, which the
    call names in ``architecture``. ``generate_baf`` for a web app with a class
-   model counts as NONE: the agent is one part of that app.
+   model counts as NONE: the agent is one part of that app. When the project's
+   GUI diagram could not be converted and the target is a web app, the run stops
+   after this call with a message naming the pages, before anything is generated.
    A gateway that ignores the forced tool call, or a
    client without one, is asked for the same answer as a JSON object in plain
    text. When no selection call runs (an approved generator, a run with no

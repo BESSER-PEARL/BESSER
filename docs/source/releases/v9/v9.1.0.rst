@@ -516,8 +516,10 @@ Agents
   to the agent, and the change that opens a chat page.
 * **A missing or refused API key is said in the chat**, with the place to set it. The error of the provider, which can
   repeat a part of the key, is left out. An Anthropic agent without a key uses another login that Anthropic's client finds,
-  such as ``ANTHROPIC_AUTH_TOKEN``; everyone who can open the chat then uses that login.
-* An agent whose intents have no training phrase starts, and recognizes each by its name. ``readme.txt`` lists them.
+  such as ``ANTHROPIC_AUTH_TOKEN``; everyone who can open the chat then uses that login. A fallback that asks another LLM,
+  one that can answer, still does.
+* An agent whose intents have no training phrase starts, and recognizes each by its name: ``Say_goodbye`` also by "say
+  goodbye". ``readme.txt`` lists them.
 * A condition on a session variable that is not set yet counts as not met. It stopped the conversation.
 
 See :doc:`../../generators/baf`.

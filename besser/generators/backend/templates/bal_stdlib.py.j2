@@ -144,7 +144,7 @@ def _both_ways(link):
 
 def open_circles(database, records):
     """Empties a link in each circle among ``records``, all deleted together, where every row would wait for the next
-    one to go first: a category that is its own parent, two that are each other's.
+    one to go first: a record linked to itself, two linked to each other.
 
     A statement does it, since a ``before_update`` rule is for the records that stay.
     """
@@ -181,9 +181,9 @@ def open_circles(database, records):
 
 
 def other_holders(database, key, value, without):
-    """How many records have ``value`` in the foreign key ``key`` (``Book.library_id``), those in ``without`` aside.
+    """How many records have ``value`` in the foreign key ``key``, those in ``without`` aside.
 
-    Not read from the library: an attribute of it can have the name of the list."""
+    Not read from the record they are linked to: an attribute of it can have the name of the list."""
     return database.query(key.class_).filter(key == value).count() - sum(
         isinstance(record, key.class_) and getattr(record, key.key) == value for record in without)
 

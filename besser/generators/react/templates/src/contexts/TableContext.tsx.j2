@@ -11,6 +11,8 @@ export interface TableActions {
   remove: (row: any) => void | Promise<void>;
   /** The record as a question names it: customer "Ada Lovelace". */
   describe: (row: any) => string;
+  /** What is asked before the row goes: 'Delete customer "Ada Lovelace"? This cannot be undone.' */
+  removeQuestion: (row: any) => string;
 }
 
 interface TableContextValue {
@@ -25,9 +27,11 @@ interface TableContextValue {
   // Runs the action on the table (update/delete on its selected row) and
   // returns why it could not, or null. With `whenMounted` a table that is not
   // on screen yet runs it once it mounts (a create button on another page).
-  // `confirm` is asked only once the action can run, about the row it runs on; false cancels it.
+  // `confirm` is asked only once the action can run, about the row it runs on and, for a delete, with the
+  // table's own question; false cancels it.
   runTableAction: (
-    tableId: string, action: TableActionName, whenMounted?: boolean, confirm?: (record: string) => boolean,
+    tableId: string, action: TableActionName, whenMounted?: boolean,
+    confirm?: (record: string, removeQuestion: string) => boolean,
   ) => string | null;
 }
 
@@ -73,7 +77,8 @@ export const TableProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const runTableAction = (
-    tableId: string, action: TableActionName, whenMounted = false, confirm?: (record: string) => boolean,
+    tableId: string, action: TableActionName, whenMounted = false,
+    confirm?: (record: string, removeQuestion: string) => boolean,
   ): string | null => {
     const actions = tableActions.current[tableId];
     if (!actions) {
@@ -87,7 +92,7 @@ export const TableProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (action !== "create" && !row) {
       return "Select a row in the table first.";
     }
-    if (confirm && !confirm(row ? actions.describe(row) : "")) {
+    if (confirm && !confirm(row ? actions.describe(row) : "", action === "delete" ? actions.removeQuestion(row) : "")) {
       return null;
     }
     if (action === "create") {

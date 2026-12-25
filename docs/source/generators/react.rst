@@ -232,8 +232,8 @@ endpoint and selected row:
 
 - **Create** opens the table's Add dialog (POST ``/<entity>/``).
 - **Update** opens the Edit dialog on the table's selected row (PUT).
-- **Delete** deletes the selected row (DELETE), after a confirmation prompt that names it
-  when ``confirmation_required`` is set.
+- **Delete** deletes the selected row (DELETE), always after a confirmation prompt that names it: the
+  button's own question when ``confirmation_required`` is set, otherwise the question of the row's delete icon.
 
 The table is the button's ``instance_source`` or, failing that, the table
 bound to the button's ``entity_class`` on the same screen. A create button

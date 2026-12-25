@@ -1,6 +1,7 @@
 import React, { CSSProperties, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { TableActionName, useTableContext } from "../../contexts/TableContext";
+import { crudQuestion } from "./crudQuestion";
 
 export interface CrudButtonProps {
   id?: string;
@@ -21,8 +22,8 @@ export interface CrudButtonProps {
 /**
  * Create / update / delete button of a GUI model. It drives the bound table:
  * create opens the table's Add dialog, update opens its Edit dialog on the
- * selected row, delete removes the selected row - the same requests the
- * table's own controls send.
+ * selected row, delete removes the selected row after a question - the same
+ * requests the table's own controls send.
  */
 export const CrudButton: React.FC<CrudButtonProps> = ({
   id,
@@ -42,11 +43,10 @@ export const CrudButton: React.FC<CrudButtonProps> = ({
 
   const handleClick = () => {
     setMessage(null);
-    // The model's own question; for a delete, with the record it is about: Customer "Ada Lovelace"
-    const confirmed = (record = "") => {
-      if (!confirmMessage) return true;
-      const about = action === "delete" && record ? `\n\n${record.charAt(0).toUpperCase()}${record.slice(1)}` : "";
-      return window.confirm(confirmMessage + about);
+    // A delete always asks: the model's own question, else the one of the table's bin icon
+    const confirmed = (record = "", removeQuestion = "") => {
+      const question = crudQuestion(confirmMessage, record, removeQuestion);
+      return !question || window.confirm(question);
     };
     if (targetPath) {
       if (!confirmed()) {

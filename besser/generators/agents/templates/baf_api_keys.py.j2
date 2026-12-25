@@ -46,6 +46,9 @@ def _tell_key_problems(service, provider, section, field):
             except Exception as error:
                 key = own.get('api_key') or agent.config.get(f'nlp.{section}.{field}')
                 missing = str(key).startswith('YOUR-')
+{% if rag_needs_openai %}
+                offline = False
+{% endif %}
                 status = getattr(error, 'status_code', getattr(error, 'status', None))
                 text = f'{error} {error.__cause__}'.lower()
                 # Without a key, Anthropic's client uses another login, and Anthropic refuses that one in other words.
@@ -64,7 +67,15 @@ def _tell_key_problems(service, provider, section, field):
                     refused = refused or isinstance(error, AnthropicError) and not isinstance(error, APIError)
                 # With a server of its own, only the answer tells that something is wrong with the key.
                 if not refused and (own.get('base_url') or not missing):
+{% if rag_needs_openai %}
+                    # Each question to the documents goes to OpenAI, so the chat says when there is no connection.
+                    kinds = {kind.__name__ for kind in error.__class__.__mro__}
+                    offline = kinds & {'APIConnectionError', 'ConnectionError', 'TransportError'}
+                    if own.get('base_url') or not offline:
+                        raise
+{% else %}
                     raise
+{% endif %}
             # From here on the provider's error is gone, so no log shows it.
             problem = f'The {provider} API key is missing: set' if missing else f'{provider} refused the API key: correct'
             place = (f'{field} in the parameters of {service.name}' if own.get('api_key') else
@@ -73,6 +84,10 @@ def _tell_key_problems(service, provider, section, field):
                 problem = f'The {provider} login does not work: correct'
                 place = 'ANTHROPIC_AUTH_TOKEN or the login profile'
             notice = f'{problem} {place} and restart the agent.'
+{% if rag_needs_openai %}
+            if offline:
+                notice = f'There is no connection to {provider}: check the internet connection and ask again.'
+{% endif %}
             # BAF does not always pass the session, but handles the messages of each one in a thread of its own.
             session = next((known for known in list(agent._sessions.values())
                             if known is kwargs.get('session') or known._event_thread is current_thread()), None)
@@ -97,6 +112,24 @@ def _tell_key_problems(service, provider, section, field):
             setattr(service, name, telling(getattr(service, name)))
 
 
+{% if rag_needs_openai %}
+def _index_at_question(rag, folder):
+    """Index the PDF documents in ``folder`` at the first question to ``rag`` for which that works: it did not when the
+    agent started, for instance without internet. An answer without them would look as if they say nothing."""
+    from threading import Lock
+    run, lock = rag.run, Lock()
+
+    def indexed_run(*args, **kwargs):
+        with lock:
+            if rag.run is indexed_run:
+                rag.load_pdfs(folder)
+                rag.run = run
+        return run(*args, **kwargs)
+
+    rag.run = indexed_run
+
+
+{% endif %}
 def _unless_unread(fallback):
     """``fallback``, the fallback body of a state, but not for a message that no LLM read because the API key is
     missing. The chat says so already, and "I did not understand" after it would blame the question."""

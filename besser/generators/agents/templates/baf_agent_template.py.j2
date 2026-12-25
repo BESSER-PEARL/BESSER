@@ -327,6 +327,7 @@ if os.path.exists('./{{ rag_slug | py_str }}') and any(name.endswith('.pdf') for
         {{ rag_var }}.load_pdfs('./{{ rag_slug | py_str }}')
     except _KeyProblem as _problem:  # the chat says it too, at the first question
         logging.getLogger(__name__).error('The documents of {{ rag_slug | py_str }} are not indexed. %s', _problem)
+        _index_at_question({{ rag_var }}, './{{ rag_slug | py_str }}')
 {% else %}
     {{ rag_var }}.load_pdfs('./{{ rag_slug | py_str }}')
 {% endif %}
@@ -1219,5 +1220,11 @@ for _state in agent.states:
 {% endif %}
 # RUN APPLICATION
 
+{% if opens_websocket %}
+{% include 'baf_ports.py.j2' %}
+{% endif %}
 if __name__ == '__main__':
+{% if opens_websocket %}
+    _give_free_ports(agent._platforms[0])
+{% endif %}
     agent.run()

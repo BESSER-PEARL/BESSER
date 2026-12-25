@@ -69,7 +69,7 @@ Unzip the file, open a terminal in its folder and run:
 
 On Windows, double-click ``start.py`` or run ``python start.py``. The first start installs what the app needs, which takes
 a few minutes and an internet connection. Then your browser opens the app on ``http://localhost:3000``: an overview, a
-page for the books and one for the authors, where you add, change, search and delete records. The API behind it is
+page for the books and one for the authors, where you add, change, filter and delete records. The API behind it is
 documented on ``http://localhost:8000/docs``. Ctrl+C stops both.
 
 5. Change it

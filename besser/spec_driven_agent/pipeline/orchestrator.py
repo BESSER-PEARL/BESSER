@@ -930,6 +930,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._requirements_not_installed: str | None = None
         # Why the frontend's dependencies could not be installed, or None.
         self._frontend_not_installed: str | None = None
+        # The frontends (folder, package.json) the final check could not install.
+        self._failed_installs: set[tuple[str, bytes]] = set()
         # Model-derived acceptance matrix (per entity: route/page/create),
         # computed by Phase 3 and saved in the recipe. Report-only.
         self._acceptance_matrix: dict | None = None
@@ -4321,6 +4323,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # the model has yet to write.
         if sweep:
             self._repair_build_configuration()
+            self._install_for_the_final_check()
         build_contexts = compose_build_contexts(self.output_dir)
         restored = self._restore_scaffold_requirements(build_contexts, write=sweep)
         raw_issues: list[str] = [
@@ -4623,7 +4626,36 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     restored.add(path)
         return restored
 
-    def _install_scaffold_frontend_dependencies(self, *, require_sandbox: bool = False) -> None:
+    def _install_for_the_final_check(self) -> None:
+        """Install the packages of the frontends the final check builds or type-checks, where the
+        agent left none (it often tidies ``node_modules`` away). Asking the model to run
+        ``npm install`` cost a repair attempt that changed no line. A failed install is not
+        repeated for the same ``package.json``: the check then asks for it as before."""
+        if not (self.enable_toolchain_validation and self.allow_shell_tools and self._checks_allowed()):
+            return
+        listed = set(self._workspace_file_list())
+        needed: dict[str, bytes] = {}
+        for rel in listed:
+            folder = os.path.join(self.output_dir, os.path.dirname(rel))
+            manifest = os.path.join(folder, "package.json")
+            if os.path.basename(rel) != "package.json" or os.path.isdir(os.path.join(folder, "node_modules")):
+                continue
+            if is_web_app_manifest(manifest) or f"{rel.removesuffix('package.json')}tsconfig.json" in listed:
+                try:
+                    with open_plain(manifest, "rb") as handle:
+                        needed[os.path.normpath(folder)] = handle.read()
+                except OSError:
+                    continue
+        needed = {folder: text for folder, text in needed.items() if (folder, text) not in self._failed_installs}
+        if not needed:
+            return
+        self._report_round_step("installing the frontend's packages")
+        self._install_scaffold_frontend_dependencies(require_sandbox=self._modify_mode, only=frozenset(needed))
+        self._failed_installs |= {(folder, text) for folder, text in needed.items()
+                                  if not os.path.isdir(os.path.join(folder, "node_modules"))}
+
+    def _install_scaffold_frontend_dependencies(self, *, require_sandbox: bool = False,
+                                                only: frozenset[str] | None = None) -> None:
         """Install the deterministic frontend's declared packages, once.
 
         The scaffold ships a package.json and no node_modules, so the first
@@ -4637,7 +4669,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         ``run_command``, and ``collect_frontend_build_issues`` still reports an
         uninstalled frontend, with the install's failure as its reason
         (``_frontend_not_installed``). An edit run, whose sandbox home starts
-        empty, installs with ``require_sandbox`` as for its backend.
+        empty, installs with ``require_sandbox`` as for its backend. ``only``: these folders, for
+        the final check, which leaves the app's lockfile as it is.
         """
         import subprocess
 
@@ -4650,6 +4683,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             dirs[:] = [d for d in dirs if d not in ("node_modules", ".git")]
             if "package.json" not in files or os.path.isdir(
                     os.path.join(folder, "node_modules")):
+                continue
+            if only is not None and os.path.normpath(folder) not in only:
                 continue
             reason = RUNTIME_DEPENDENCIES_NOT_INSTALLED
             # A lockfile pins every version; no install scripts (registry code), which the
@@ -4665,7 +4700,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 # Sandboxed on a private network like run_command: a continued repo
                 # supplies its own package.json.
                 result = run_confined(
-                    [npm, command, "--ignore-scripts", "--no-audit", "--no-fund"], cwd=folder,
+                    [npm, command, "--ignore-scripts", "--no-audit", "--no-fund",
+                     *(["--no-package-lock"] if only is not None and command == "install" else [])], cwd=folder,
                     workspace=self.output_dir, network=True,
                     env=_safe_subprocess_env(),
                     timeout=_SCAFFOLD_INSTALL_TIMEOUT_SECONDS, require_sandbox=require_sandbox,

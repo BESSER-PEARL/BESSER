@@ -293,9 +293,12 @@ instead actionable. The agent may use its existing authorized dependency tool,
 then request fresh validation. Before the final check (``validate_app``, the
 end-of-turn check, the findings Phase 2 opens with) it is a not-run note that
 names the ``npm install`` to run, never a blocker, and does not hold Phase 2
-open; the final check blocks on it. This is a verification-only obligation: Phase 3
+open. The final check first installs the packages itself where a frontend it builds or
+type-checks has none (an agent often deletes ``node_modules`` when it finishes): the
+same install as for a generated frontend, under the sandbox rules of ``run_command``,
+without package scripts and without writing a lockfile. It blocks only when that install fails. This is a verification-only obligation: Phase 3
 does not force application edits to satisfy it. Missing system tools or disabled
-permissions remain unverified; validation itself never installs anything.
+permissions remain unverified; ``validate_app`` never installs anything.
 Authorized TypeScript checks prefer the project's installed compiler over a
 potentially incompatible global version.
 

@@ -908,10 +908,11 @@ class DjangoGenerator(GeneratorInterface):
         self._write_rendered(file_path, generated_code)
 
     def _has_pages(self) -> bool:
-        """Whether a screen of the GUI model lists records (``DataList``): the pages are made for nothing else."""
+        """Whether a screen of the GUI model has a ``DataList`` with a source: the pages are made for nothing else.
+        The card list of the editor has a data binding and no source."""
         return self.gui_model is not None and any(
-            self.is_list(component) for module in self.gui_model.modules for screen in module.screens
-            for component in screen.view_elements)
+            self.is_model_element(source) for module in self.gui_model.modules for screen in module.screens
+            for component in screen.view_elements if self.is_list(component) for source in component.list_sources)
 
     def open_on_the_admin(self):
         """Send ``/`` to the admin in the ``urls.py`` of ``startproject``, which has no page there. The two additions
@@ -1161,7 +1162,8 @@ JAZZMIN_SETTINGS = {{
                 self.generate_project_urls()
             else:
                 if self.gui_model:
-                    logger.warning("No screen of the GUI model has a DataList: the Django project gets its admin only.")
+                    logger.warning("No screen of the GUI model has a DataList with a data source: the Django project "
+                                   "gets its admin only.")
                 self.open_on_the_admin()
 
             logger.info("Django project generation completed successfully!")

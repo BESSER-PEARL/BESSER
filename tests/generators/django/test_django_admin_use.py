@@ -4,9 +4,10 @@ import re
 
 import pytest
 
-from besser.BUML.metamodel.gui import GUIModel, Module, Screen
+from besser.BUML.metamodel.gui import DataBinding, DataList, GUIModel, Module, Screen
 from besser.BUML.metamodel.structural import (
-    Class, DomainModel, Generalization, IntegerType, Method, Parameter, Property, StringType,
+    BinaryAssociation, Class, DomainModel, Generalization, IntegerType, Method, Multiplicity, Parameter, Property,
+    StringType,
 )
 from besser.generators.django import DjangoGenerator
 
@@ -19,14 +20,16 @@ def _shop():
     return DomainModel("Shop", types={Class("Item", attributes={Property("name", StringType)})})
 
 
-@pytest.mark.parametrize("screens", [False, True])
-def test_the_first_page_leads_to_the_admin(run_site, tmp_path, screens):
-    """It was the welcome page of Django, or for a GUI model without a ``DataList`` a page with only the name of its
-    first screen: these templates make pages for lists only."""
-    home = Screen("Home", view_elements=set(), is_main_page=True, **_SIZES)
+@pytest.mark.parametrize("screen", [None, "empty", "card list"])
+def test_the_first_page_leads_to_the_admin(run_site, tmp_path, screen):
+    """It was the welcome page of Django, or for a GUI model without a list, or with the card list of the editor, a page
+    with only the name of its first screen: these templates make pages for the data sources of a list only."""
+    shop = _shop()
+    cards = DataList(name="CardList", data_binding=DataBinding(domain_concept=shop.get_class_by_name("Item")))
+    home = Screen("Home", view_elements={cards} if screen == "card list" else set(), is_main_page=True, **_SIZES)
     gui = GUIModel("app", package="", versionCode="1", versionName="1", description="", screenCompatibility=False,
-                   modules={Module("main", screens={home})}) if screens else None
-    assert run_site(_shop(), """
+                   modules={Module("main", screens={home})}) if screen else None
+    assert run_site(shop, """
 first = client.get("/")
 print(json.dumps([first.status_code, first.headers["Location"], client.get(first.headers["Location"]).status_code]))
 """, gui_model=gui) == [302, "/admin/", 200]

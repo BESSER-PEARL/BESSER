@@ -34,7 +34,7 @@ and :doc:`../../examples/mobile_app_example` as input examples to test the gener
 - ``project_name``: The name of the Django project to be created.
 - ``app_name``: The name of the Django app to be created within the project.
 - ``gui_model``: The GUI model to be used for generating the Django application. Pages are made for the classes its
-  ``DataList`` components show; without one the project has the admin only.
+  ``DataList`` components have as data sources; without one the project has the admin only.
 - ``containerization``: A boolean flag indicating whether to generate containerization files to deploy the app using containers.
 
 **Output**

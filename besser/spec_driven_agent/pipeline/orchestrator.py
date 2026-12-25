@@ -200,7 +200,11 @@ from besser.spec_driven_agent.validation.docker_context import (
 )
 from besser.spec_driven_agent.validation.acceptance import draws_screens
 from besser.spec_driven_agent.validation.frontend_build import install_markers, is_web_app_manifest
-from besser.spec_driven_agent.validation.model_conformance import model_drift, model_elements_not_in_code
+from besser.spec_driven_agent.validation.model_conformance import (
+    links_drawn_otherwise,
+    model_drift,
+    model_elements_not_in_code,
+)
 from besser.spec_driven_agent.validation.python_imports import (
     _declared_dependency_roots as _declared_dependency_roots,
     _import_smoke_issues,
@@ -235,6 +239,7 @@ from besser.utilities.workspace_fs import open_plain, open_plain_write, walk_pla
 from besser.spec_driven_agent.state.built_results import find_built_results, not_delivered_issues
 from besser.spec_driven_agent.validation.constructibility import CONSTRUCTED
 from besser.spec_driven_agent.validation.issues import (
+    DIAGRAM_LINK,
     JUDGMENT_DEFERRED,
     MODEL_CONTRACT_UNCONFIRMED,
     PHASE3_SKIPPED,
@@ -4496,6 +4501,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         raw_issues.extend(self._collect_missing_frontend_issue())
         raw_issues.extend(self._collect_data_contract_issues())
         raw_issues.extend(self._collect_model_conformance_issues())
+        raw_issues.extend(self._diagram_link_issues())
 
         # Model-derived acceptance matrix: per entity — route present,
         # page present, create wired. REPORT-ONLY (warnings + recipe
@@ -5017,6 +5023,25 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 except OSError:
                     continue
         return bool(_route_may_serve_home(_CodeFiles(files)))
+
+    def _diagram_link_issues(self) -> list[str]:
+        """``diagram link:`` for each link the code holds otherwise than the user drew it, unless a
+        requirement carries the user's own words for the change (``changes_link``)."""
+        if self.domain_model is None:
+            return []
+        asked = {item.get(_requirements_ledger.CHANGES_LINK_FIELD)
+                 for item in [*(self._requirements or []), *(self._previous_verdicts or [])]}
+        try:
+            differing = links_drawn_otherwise(self.output_dir, self.domain_model)
+        except Exception as exc:
+            logger.warning("The links of the class diagram were not compared with the code", exc_info=True)
+            return [_check_did_not_run("the comparison of the class diagram's links with the code",
+                                       f"it crashed: {type(exc).__name__}")]
+        # The editor's requirements do not say whether one of them asks to change a link.
+        unasked = (" No requirement read from the request asks for this."
+                   if self._requirements_source == "extracted" else "")
+        return [f"{DIAGRAM_LINK} The app does not keep the link {name} as the class diagram draws it: {what}.{unasked}"
+                for name, what in differing if name not in asked]
 
     def _agent_left_out_issues(self) -> list[str]:
         """``agent left out:`` when the web app generator's output on disk has no agents folder
@@ -5971,7 +5996,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 follow_up = _requirements_ledger.extract_follow_up(
                     previous, instructions, self._previous_instructions, self.client,
                     can_call=self._verification_call_allowed, element_names=self._model_element_names(),
-                    last_attempt=self._requirement_extraction_attempts >= 2)
+                    last_attempt=self._requirement_extraction_attempts >= 2, domain_model=self.domain_model)
                 self._requirements = follow_up["requirements"] if follow_up else None
             if previous and follow_up is None and self._verification_call_allowed():
                 # The follow-up call failed: judge the whole request, as a run without a previous ledger.
@@ -5982,12 +6007,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 self._requirements = _requirements_ledger.extract_requirements(
                     instructions, self.client, can_call=self._verification_call_allowed,
                     element_names=self._model_element_names(),
-                    last_attempt=self._requirement_extraction_attempts >= 2)
+                    last_attempt=self._requirement_extraction_attempts >= 2, domain_model=self.domain_model)
             elif not previous:
                 self._requirements = _requirements_ledger.extract_requirements(
                     instructions, self.client, can_call=self._verification_call_allowed,
                     element_names=self._model_element_names(),
-                    last_attempt=self._requirement_extraction_attempts >= 2)
+                    last_attempt=self._requirement_extraction_attempts >= 2, domain_model=self.domain_model)
             call["outcome"] = "failed" if self._requirements is None else "ok"
             call["requirements"] = len(self._requirements or [])
         if follow_up is not None:
@@ -6043,7 +6068,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         if not self._previous_verdicts:
             return []
         derived = self._derived_requirement_texts()
-        return [{key: item[key] for key in ("id", "text", "kind", "ref") if key in item}
+        kept = ("id", "text", "kind", "ref", _requirements_ledger.CHANGES_LINK_FIELD)
+        return [{key: item[key] for key in kept if key in item}
                 for item in self._previous_verdicts if item["text"] not in derived]
 
     def _continue_previous_ledger(self, previous: list[dict], follow_up: dict) -> None:

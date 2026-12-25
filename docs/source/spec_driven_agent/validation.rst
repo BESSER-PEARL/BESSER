@@ -1110,7 +1110,12 @@ Findings are classified into three severities:
        folder because it was generated when no screen held an agent
        component; read from the files, so a modify run that changes the GUI
        without regenerating keeps it; the run report lists it as not
-       checked), ``not delivered:`` (a file in ``deliverables/``, or one the app's code
+       checked), ``diagram link:`` (the app's ``sql_alchemy.py`` holds one record
+       at an association end the class diagram draws with several, or several at
+       one drawn with one. Left out when a requirement carries the user's own
+       words for that change: the requirement extraction and the planner are
+       shown the associations with their multiplicities, and the drawn ones
+       stand. A SQLAlchemy backend only), ``not delivered:`` (a file in ``deliverables/``, or one the app's code
        opens in a build folder, that the delivery lacks: the run did not build
        it, it is too large, or it is or may hold private data. The run
        report lists it as not met and it stays an open item. Not a blocker:

@@ -19,6 +19,7 @@ from besser.BUML.metamodel.structural import (
     DomainModel,
 )
 from besser.spec_driven_agent.planning.model_rules import DROPPED, is_dropped_by_model_change
+from besser.utilities.utils import sort_by_timestamp
 
 
 # No space after ',' or ':'. Indentation and those spaces are tokens the
@@ -60,6 +61,26 @@ def _multiplicity_str(mult) -> str:
     """Format a Multiplicity as 'min..max' (e.g. '1..1', '0..*')."""
     max_val = "*" if mult.max == UNLIMITED_MAX_MULTIPLICITY else str(mult.max)
     return f"{mult.min}..{max_val}"
+
+
+def multiplicity_label(multiplicity) -> str:
+    """``1``, ``0..1``, ``0..*``: how a prompt or a finding writes an association end's multiplicity."""
+    high = "*" if multiplicity.max == UNLIMITED_MAX_MULTIPLICITY else multiplicity.max
+    return str(high) if multiplicity.min == high else f"{multiplicity.min}..{high}"
+
+
+def association_ends(association) -> list[tuple[str, Any]]:
+    """``(holder, end)`` of each end of a binary association in declaration order: ``holder`` is the
+    name of the class that reaches the end, the other end's class."""
+    ends = sort_by_timestamp(association.ends)
+    return [(other.type.name, end) for end, other in zip(ends, ends[::-1])]
+
+
+def association_lines(model) -> list[str]:
+    """One line per binary association: ``Lends: Book.loans [0..*], Loan.book [1]``."""
+    return [f"{a.name}: " + ", ".join(f"{holder}.{end.name} [{multiplicity_label(end.multiplicity)}]"
+                                      for holder, end in association_ends(a))
+            for a in sorted(getattr(model, "associations", None) or (), key=lambda a: a.name) if len(a.ends) == 2]
 
 
 def _type_name(t) -> str:

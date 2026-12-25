@@ -51,7 +51,7 @@ from typing import Any, Callable
 from besser.spec_driven_agent.agent.compaction import fitted_output
 from besser.spec_driven_agent.agent.model_inspection import model_recap
 from besser.spec_driven_agent.planning.action_inventory import ActionEndpoint, format_action_inventory
-from besser.spec_driven_agent.model_serializer import ordered_literals, serialize_domain_model
+from besser.spec_driven_agent.model_serializer import association_lines, ordered_literals, serialize_domain_model
 from besser.spec_driven_agent.planning.model_rules import VALIDATED_WHERE
 from besser.spec_driven_agent.planning.target import OTHER, Target
 from besser.llm import clean_json_response, extract_json, parse_json_safely
@@ -64,6 +64,7 @@ logger = logging.getLogger(__name__)
 _MAX_INVENTORY_CHARS = 8_000
 _MAX_MODEL_JSON_CHARS = 12_000
 _MAX_ACTION_INVENTORY_CHARS = 8_000
+_MAX_LINKS_CHARS = 6_000
 _MAX_TASKS = 16
 # A project written from scratch is planned in steps, not per file: the requirements are listed already.
 _MAX_SCRATCH_STEPS = 6
@@ -283,6 +284,7 @@ def analyze_gaps_via_llm(
                           else "Action handlers were not inventoried; inspect their implementations."),
         target_line=_target_line(target, previous_target),
         assistant_notes=assistant_notes,
+        links=_links_block(domain_model),
     )
 
     system, dropped_kinds = _SYSTEM_PROMPT, _CONFLICT_KINDS
@@ -336,7 +338,7 @@ def _plan_from_scratch(llm_client, instructions: str, domain_model, inventory: s
         f"USER REQUEST:\n{instructions}\n\n"
         f"{_notes_block(assistant_notes)}"
         f"{_target_line(target)}{stack}"
-        f"DOMAIN MODEL (JSON):\n{_safe_serialize_model(domain_model)}\n\n"
+        f"DOMAIN MODEL (JSON):\n{_safe_serialize_model(domain_model)}\n\n{_links_block(domain_model)}"
         + (f"{_clip(inventory, _MAX_INVENTORY_CHARS, 'inventory')}\n\n" if inventory else "")
         + f"Submit the plan as at most {_MAX_SCRATCH_STEPS} steps."
     ), can_call, _SCRATCH_SYSTEM_PROMPT, _scratch_tool()) or []
@@ -1636,6 +1638,18 @@ def _notes_block(assistant_notes: str) -> str:
             if assistant_notes else "")
 
 
+def _links_block(domain_model) -> str:
+    """The associations with their multiplicities, which a cut model JSON can lose, and that they stand."""
+    lines = association_lines(domain_model)
+    if not lines:
+        return ""
+    return ("LINKS THE USER DREW (`A.b [0..*]`: each A has any number of b):\n"
+            + _clip("\n".join(f"- {line}" for line in lines), _MAX_LINKS_CHARS, "links")
+            + "\nThey stand as drawn: no task gives one another number, unless the user's own words ask for that "
+              "number. A requirement such as 'topics belong to a course' asks for no change: the link as drawn "
+              "meets it.\n\n")
+
+
 def _build_user_prompt(
     instructions: str,
     generator_used: str,
@@ -1644,6 +1658,7 @@ def _build_user_prompt(
     action_inventory: str = "",
     target_line: str = "",
     assistant_notes: str = "",
+    links: str = "",
 ) -> str:
     # Only derived inventories are clipped; user requirements must not disappear.
     inventory_clipped = _clip(inventory, _MAX_INVENTORY_CHARS, "inventory")
@@ -1653,7 +1668,7 @@ def _build_user_prompt(
         f"{_notes_block(assistant_notes)}"
         f"{target_line}"
         f"DETERMINISTIC GENERATOR THAT RAN: {generator_used}\n\n"
-        f"DOMAIN MODEL (JSON):\n{model_json}\n\n"
+        f"DOMAIN MODEL (JSON):\n{model_json}\n\n{links}"
         f"FILE INVENTORY (paths + sizes):\n{inventory_clipped}\n\n"
         f"ACTION IMPLEMENTATION INVENTORY (source-derived):\n{actions_clipped}\n\n"
         "Work in two passes.\n\n"

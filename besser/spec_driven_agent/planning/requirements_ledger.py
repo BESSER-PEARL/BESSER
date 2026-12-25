@@ -40,6 +40,7 @@ from besser.spec_driven_agent.agent.compaction import (
     fitting_input_tokens,
     served_window,
 )
+from besser.spec_driven_agent.model_serializer import association_lines
 from besser.spec_driven_agent.planning.code_text import _lexer_for, code_only
 from besser.spec_driven_agent.planning.gap_analyzer import _chat_supports_kwargs, _is_real_provider
 from besser.spec_driven_agent.planning.requested_routes import _ANY_VERB as _ROUTE_ANY_VERB
@@ -618,6 +619,41 @@ _EXTRACT_SYSTEM_PROMPT = (
     "user did not state."
 )
 
+# Set by the extraction: the association of the class model whose multiplicity the item changes, kept
+# only with the user's own words for it (:func:`_link_changed_by`). The diagram stands otherwise.
+CHANGES_LINK_FIELD = "changes_link"
+
+
+def _links_section(domain_model) -> list[str]:
+    """The associations of the class model for an extraction prompt; [] when it has none.
+
+    The extraction saw the request alone, and wrote "Topics belong to the course they are listed under"
+    for "manage courses and their topics" about a many-to-many link: the run then rebuilt the link."""
+    lines = association_lines(domain_model)
+    return ["\n".join([
+        "## The links of the class model the user drew (context, not part of the request)", "",
+        *(f"- {line}" for line in lines), "",
+        "`A.b [0..*]`: each A has any number of b. They stand as drawn: list no item that restates a link, and "
+        "word none so that it gives a link another number (with many on both ends, neither belongs to the "
+        "other). Only words of the request that say such a number themselves change one: give that item "
+        f"{CHANGES_LINK_FIELD}.",
+    ])] if lines else []
+
+
+def _link_changed_by(item, domain_model, request: str) -> str | None:
+    """The association ``item`` changes: one of the model, asked for in words the request holds."""
+    claim = item.get(CHANGES_LINK_FIELD) if isinstance(item, dict) else None
+    if not isinstance(claim, dict):
+        return None
+    name, words = (" ".join(str(claim.get(key) or "").casefold().split()) for key in ("association", "words"))
+    known = {a.name.casefold(): a.name for a in getattr(domain_model, "associations", None) or ()}
+    if name in known and words and words in " ".join(request.casefold().split()):
+        return known[name]
+    logger.warning("Requirements ledger: an item says it changes the link %r, but the request does not say so in "
+                   "the words it gives; the link stands as drawn", claim.get("association"))
+    return None
+
+
 # Whether an empty list is the answer. Without it an empty reply is asked once more, since the same
 # request gave requirements on another run.
 STATES_NOTHING_FIELD = "names_only_the_app"
@@ -643,6 +679,13 @@ _SUBMIT_REQUIREMENTS_TOOL = {
                         },
                         MET_BY_FIELD: {"type": "string", "enum": list(MET_BY)},
                         SUBJECT_FIELD: {"type": "string", "enum": list(_SUBJECT_KINDS)},
+                        CHANGES_LINK_FIELD: {
+                            "type": "object",
+                            "properties": {"association": {"type": "string"}, "words": {"type": "string"}},
+                            "required": ["association", "words"],
+                            "description": "Only for an item that gives a listed link of the class model another "
+                                           "number: the link's name, and the user's words that ask for it, copied.",
+                        },
                     },
                     "required": ["text", SUBJECT_FIELD, MET_BY_FIELD],
                 },
@@ -978,7 +1021,8 @@ def _ask_again_for_placeholders(extracted: list, last_attempt: bool,
 
 
 def extract_requirements(instructions: str, llm_client, *, can_call: Callable[[], bool] | None = None,
-                         element_names=frozenset(), last_attempt: bool = False) -> list[dict] | None:
+                         element_names=frozenset(), last_attempt: bool = False,
+                         domain_model=None) -> list[dict] | None:
     """``[{"id": 1, "text": ..., "kind": ...}, ...]`` from the user's request,
     or None when no real provider is available or the call failed.
     ``can_call`` as in :func:`_call_with_tool`; ``element_names`` as in :func:`instruction_refused`.
@@ -992,7 +1036,8 @@ def extract_requirements(instructions: str, llm_client, *, can_call: Callable[[]
         return None
     payload = _call_with_tool(
         llm_client, _EXTRACT_SYSTEM_PROMPT,
-        f"## The user's request\n\n{request}", _SUBMIT_REQUIREMENTS_TOOL, can_call=can_call,
+        "\n\n".join([f"## The user's request\n\n{request}", *_links_section(domain_model)]),
+        _SUBMIT_REQUIREMENTS_TOOL, can_call=can_call,
     )
     if not payload:
         return None
@@ -1007,10 +1052,10 @@ def extract_requirements(instructions: str, llm_client, *, can_call: Callable[[]
     # Some providers send a forced tool's boolean as a string.
     if not extracted and str(payload.get(STATES_NOTHING_FIELD)).lower() == "true":
         return NoRequirementStated()
-    return _requirement_items(extracted, element_names)
+    return _requirement_items(extracted, element_names, domain_model, request)
 
 
-def _requirement_items(extracted: list, element_names=frozenset()) -> list[dict]:
+def _requirement_items(extracted: list, element_names=frozenset(), domain_model=None, request: str = "") -> list[dict]:
     """The extraction tool's items as ledger requirements numbered from 1. An item labelled an
     instruction to the builder that :func:`instruction_refused` ties to the app has no kind: it is judged."""
     requirements: list[dict] = []
@@ -1039,6 +1084,8 @@ def _requirement_items(extracted: list, element_names=frozenset()) -> list[dict]
         requirements.append({"id": len(requirements) + 1, "text": text.strip(), "kind": kind})
         if isinstance(item, dict) and item.get(MET_BY_FIELD) in MET_BY:
             requirements[-1][MET_BY_FIELD] = item[MET_BY_FIELD]
+        if link := _link_changed_by(item, domain_model, request):
+            requirements[-1][CHANGES_LINK_FIELD] = link
     # Preserve every returned item, even if a provider ignores maxItems. A full
     # response may still have omitted the specification's tail; neither slicing
     # it nor treating a saturated extraction as complete is safe.
@@ -1142,7 +1189,7 @@ def judge_scope_authority(instructions: str, previous_authority: str | None) -> 
 
 def extract_follow_up(previous: list[dict], instructions: str, previous_instructions: str | None,
                       llm_client, *, can_call: Callable[[], bool] | None = None,
-                      element_names=frozenset(), last_attempt: bool = False) -> dict | None:
+                      element_names=frozenset(), last_attempt: bool = False, domain_model=None) -> dict | None:
     """What the user's messages since the previous run ask of the app ``previous`` describes.
 
     The new messages are the later messages of ``instructions`` after those it shares, from the
@@ -1168,7 +1215,7 @@ def extract_follow_up(previous: list[dict], instructions: str, previous_instruct
     earlier = _first_message(instructions)
     prompt = "\n\n".join([
         "## The earlier conversation (context only)", earlier, *earlier_messages,
-        "## Requirements the app was built against", render_requirements(previous),
+        "## Requirements the app was built against", render_requirements(previous), *_links_section(domain_model),
         "## The new user messages", *(f"{n}. {message}" for n, message in enumerate(new, 1)),
     ])
     payload = _call_with_tool(llm_client, _FOLLOW_UP_SYSTEM_PROMPT, prompt, _SUBMIT_FOLLOW_UP_TOOL,
@@ -1180,7 +1227,7 @@ def extract_follow_up(previous: list[dict], instructions: str, previous_instruct
     known = {item["id"] for item in previous}
     replaces = payload.get("replaces")
     return {
-        "requirements": _requirement_items(payload["requirements"], element_names),
+        "requirements": _requirement_items(payload["requirements"], element_names, domain_model, "\n".join(new)),
         "replaces": {rid for rid in map(_verdict_id, replaces if isinstance(replaces, list) else [])
                      if rid in known},
         "continues": payload.get("continues_earlier_work") is True,
@@ -1809,6 +1856,8 @@ def _verdict_identity(rid: int, requirement: dict) -> dict:
         identity["ref"] = requirement["ref"]
     if requirement.get(MET_BY_FIELD) in MET_BY:
         identity[MET_BY_FIELD] = requirement[MET_BY_FIELD]
+    if requirement.get(CHANGES_LINK_FIELD):
+        identity[CHANGES_LINK_FIELD] = requirement[CHANGES_LINK_FIELD]
     return identity
 
 
@@ -3588,6 +3637,8 @@ def _recorded_verdict(item) -> dict | None:
         verdict["ref"] = item["ref"]
     if item.get(MET_BY_FIELD) in MET_BY:
         verdict[MET_BY_FIELD] = item[MET_BY_FIELD]
+    if isinstance(item.get(CHANGES_LINK_FIELD), str):
+        verdict[CHANGES_LINK_FIELD] = item[CHANGES_LINK_FIELD]
     counterexample = _parse_counterexample(item.get(COUNTEREXAMPLE))
     if counterexample:
         verdict[COUNTEREXAMPLE] = counterexample

@@ -610,18 +610,19 @@ How the model shapes these endpoints:
   characters on Oracle (see :doc:`alchemy`).
 * An association end with a **lower bound of 1** is required by ``POST``: a to-one end on the side that holds
   the foreign key, and a many-to-many end (a missing one is refused with ``422``, an empty list with ``400``).
-  The many end of a one-to-many is not, whatever its lower bound, since each of its records names this one: an
-  order is created without lines, then its lines are added, and deleting the last line is refused unless the
-  whole order goes. So is every other request that would take the last line away: an empty list (``409`` when each
-  line needs its order, else ``400``), and moving that line to another order from either side (``409``). Of a
-  one-to-one required on both ends, only the side that holds the key requires the other.
+  The many end of a one-to-many without an association class is not, whatever its lower bound, since each of its
+  records names this one: an order is created without lines, then its lines are added, and deleting the last line
+  is refused unless the whole order goes. An order also keeps the number of lines it needs: an empty list, or
+  moving a line away, is refused (``400`` or ``409``) when that would leave too few. While it has fewer than it
+  needs, an empty list is accepted if its lines can do without an order. Of a one-to-one required on both ends,
+  only the side that holds the key requires the other.
 
   .. _links-that-can-wait:
 
   When required links close a circle, no first record could have them all: two ends of a many-to-many with
   ``1..*``, three classes that each require the next, a class that requires another object of its own. One link
   of each circle can then wait: ``POST`` accepts a record without it, and ``PUT`` sets it once both records
-  exist. After that it cannot be emptied again, only changed. The link is the same in every generation: the
+  exist. Once it has the records it needs it cannot be emptied again, only changed. The link is the same in every generation: the
   many end of a one-to-many if the circle has one, else an end of a many-to-many, else a foreign key (whose
   column is nullable), and the last by name of several alike. Of circles that share links, as few links as
   possible wait: one that is in all of them is enough. A required link outside a circle never waits.

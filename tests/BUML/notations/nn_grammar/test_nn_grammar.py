@@ -1,4 +1,5 @@
 import os
+import re
 import runpy
 from pathlib import Path
 
@@ -67,6 +68,48 @@ def test_vgg16_has_the_layers_of_the_python_version(tmp_path, monkeypatch):
     text, _, _ = buml_neural_network(str(NETWORKS / "txt_notation" / "vgg16.txt"), str(tmp_path))
     assert repr(text.modules) == repr(code.modules)
     assert [type(module).__name__ for module in text.modules] == ["NN", "PoolingLayer", "FlattenLayer", "NN"]
+
+
+def layers(network):
+    """The type and settings of each layer, without its name; a sub-network is the list of its layers."""
+    return [layers(module) if isinstance(module, NN) else [type(module).__name__, repr(module).split(",", 1)[1]]
+            for module in network.modules]
+
+
+@pytest.mark.parametrize("name, variable", [
+    ("alexnet", "alexnet"), ("lstm", "lstm_model"), ("tutorial_example", "nn_model"), ("vgg16", "vgg16")])
+def test_an_example_is_the_same_network_in_python_and_as_text(name, variable, tmp_path, monkeypatch, caplog):
+    """The output layer of alexnet.txt had a relu that alexnet.py does not have."""
+    monkeypatch.chdir(tmp_path)  # the Python version writes its scripts to the current folder
+    code = runpy.run_path(str(NETWORKS / f"{name}.py"))[variable]
+    text, _, _ = buml_neural_network(str(NETWORKS / "txt_notation" / f"{name}.txt"), str(tmp_path))
+    assert layers(text) == layers(code)
+    assert not caplog.records
+
+
+def test_the_tutorial_has_the_settings_and_data_of_the_python_version(tmp_path, monkeypatch):
+    """They stood in blocks the grammar does not have, so placeholders took their place."""
+    monkeypatch.chdir(tmp_path)
+    code = runpy.run_path(str(NETWORKS / "tutorial_example.py"))["nn_model"]
+    text, _, _ = buml_neural_network(str(NETWORKS / "txt_notation" / "tutorial_example.txt"), str(tmp_path))
+
+    def settings(network):
+        config, train, test = network.configuration, network.train_data, network.test_data
+        return [config.batch_size, config.epochs, config.learning_rate, config.optimizer, config.metrics,
+                config.loss_function, config.weight_decay, config.momentum, train.path_data, train.task_type,
+                train.input_format, train.image.shape, train.image.normalize, test.path_data]
+
+    assert settings(text) == settings(code)
+    assert text.train_data.path_data == "dataset/cifar10/train" and text.configuration.metrics == ["f1-score"]
+
+
+def test_the_example_of_the_grammar_page_is_read_whole(tmp_path, caplog):
+    """The page listed five layers that it did not define."""
+    page = Path(__file__).resolve().parents[4] / "docs/source/buml_language/model_building/nn_grammar.rst"
+    [example] = re.findall(r"literalinclude:: (\S+)", page.read_text(encoding="utf-8"))
+    network, train_data, test_data = buml_neural_network(str((page.parent / example).resolve()), str(tmp_path))
+    assert len(network.modules) == 8 and "path_to_data" not in (train_data.path_data, test_data.path_data)
+    assert not caplog.records
 
 
 @pytest.mark.parametrize("layer, sub_network, expected", [

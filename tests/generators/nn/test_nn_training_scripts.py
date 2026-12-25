@@ -3,8 +3,10 @@
 import ast
 import os
 import random
+import runpy
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -229,3 +231,55 @@ def test_network_from_text_trains_on_images_with_a_constant_channel(tmp_path, fr
                          env={**os.environ, "PYTHONPATH": os.getcwd(), "PYTHONIOENCODING": "utf-8"}, check=False)
     assert run.returncode == 0, run.stderr[-2000:]
     assert "Test Loss: " in run.stdout and "nan" not in run.stdout
+
+
+NETWORKS = Path(__file__).resolve().parents[2] / "BUML" / "metamodel" / "nn"
+
+
+@pytest.mark.parametrize("style", STYLES)
+@pytest.mark.parametrize("framework", GENERATORS)
+def test_the_tutorial_as_text_trains_and_evaluates(tmp_path, framework, style):
+    """The script looked for two classes of 224x224 images in ``path_to_data`` and stopped at the first batch."""
+    for package in (framework, "sklearn", *(["torchvision"] if framework == "torch" else [])):
+        pytest.importorskip(package)
+    for part in ("train", "test"):
+        _images(tmp_path / "dataset" / "cifar10" / part, blue=None, classes=10)
+    model, _, _ = buml_neural_network(str(NETWORKS / "txt_notation" / "tutorial_example.txt"), str(tmp_path / "buml"))
+    script = _generate(framework, model, tmp_path, style)
+    run = subprocess.run([sys.executable, script], cwd=tmp_path, capture_output=True, text=True, timeout=300,
+                         env={**os.environ, "PYTHONPATH": os.getcwd(), "PYTHONIOENCODING": "utf-8"}, check=False)
+    assert run.returncode == 0, run.stderr[-2000:]
+    assert "Average F1-score: " in run.stdout
+
+
+@pytest.mark.parametrize("source", ["python", "text"])
+@pytest.mark.parametrize("framework, style", [
+    ("torch", "subclassing"), ("tensorflow", "subclassing"), ("tensorflow", "sequential")])
+def test_one_batch_runs_through_the_lstm_example(tmp_path, monkeypatch, framework, style, source):
+    package = pytest.importorskip(framework)
+    pytest.importorskip("sklearn")
+    if framework == "torch" and source == "text":
+        pytest.importorskip("torchvision")
+    script = _generate(framework, _lstm(source, tmp_path, monkeypatch), tmp_path / "out", style)
+    names = runpy.run_path(script, run_name="generated")
+    words = [[1, 5, 9999, 0], [7, 7, 2, 3]]
+    if framework == "torch":
+        output = names["NeuralNetwork"]()(package.tensor(words))
+    else:
+        network = names["NeuralNetwork"]() if style == "subclassing" else next(
+            value for value in names.values() if isinstance(value, package.keras.Sequential))
+        output = network(package.constant(words))
+    assert tuple(output.shape) == (2, 2)
+
+
+@pytest.mark.parametrize("source", ["python", "text"])
+def test_the_lstm_example_in_sequential_pytorch_says_to_use_subclassing(tmp_path, monkeypatch, source):
+    with pytest.raises(ValueError, match="does not support recurrent layer 'l2': .* Use subclassing mode instead"):
+        _generate("torch", _lstm(source, tmp_path, monkeypatch), tmp_path / "out", "sequential")
+
+
+def _lstm(source, tmp_path, monkeypatch) -> NN:
+    monkeypatch.chdir(tmp_path)  # lstm.py writes its scripts to the current folder
+    if source == "python":
+        return runpy.run_path(str(NETWORKS / "lstm.py"))["lstm_model"]
+    return buml_neural_network(str(NETWORKS / "txt_notation" / "lstm.txt"), str(tmp_path / "buml"))[0]

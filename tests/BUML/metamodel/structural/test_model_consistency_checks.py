@@ -84,6 +84,30 @@ def test_a_method_typed_by_an_element_outside_the_model(method, what):
     assert len(found) == 1 and f"the {what} of method '{method.name}' of class 'Order'" in found[0]
 
 
+def test_a_method_typed_by_a_name_that_is_no_type_of_the_model():
+    """``Parameter("p", "Money")`` keeps the name as text; the generators then fail on ``'str'.name``."""
+    model = _model()
+    model.get_class_by_name("Order").add_method(
+        Method(name="pay", parameters=[Parameter(name="amount", type="Money")], type="Receipt"))
+    found = _warnings(model, "Method type outside the model")
+    assert len(found) == 2
+    assert "the parameter 'amount' of method 'pay' of class 'Order' has type 'Money'" in found[0]
+    assert "the result of method 'pay' of class 'Order' has type 'Receipt'" in found[1]
+
+
+def test_a_removed_association_that_a_later_edit_puts_back_on_its_classes():
+    """``remove_association`` takes the link off its classes; moving one of its ends afterwards puts it back."""
+    model = _model()
+    tagged = BinaryAssociation(name="tagged", ends={
+        _end("tags", model.get_class_by_name("Tag")), _end("orders", model.get_class_by_name("Order"))})
+    model.add_association(tagged)
+    model.remove_association(tagged)
+    assert _warnings(model, "Association outside the model") == []
+    next(end for end in tagged.ends if end.name == "orders").type = model.get_class_by_name("Product")
+    found = _warnings(model, "Association outside the model")
+    assert len(found) == 1 and "association 'tagged' links 'Product' and 'Tag'" in found[0]
+
+
 def test_a_method_typed_by_elements_of_the_model_is_fine():
     model = _model()
     product = model.get_class_by_name("Product")

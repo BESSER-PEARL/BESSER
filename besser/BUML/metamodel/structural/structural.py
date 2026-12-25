@@ -3718,21 +3718,23 @@ class DomainModel(Model):
     def _validate_method_types(self, warnings: list[str]):
         """Warn about a method whose parameter or result is typed by a class or enumeration outside the model.
 
-        The twin of ``_validate_attribute_types``. A warning: only the generators that write method
-        signatures (the Python and Java classes) refer to the missing type.
+        The twin of ``_validate_attribute_types``, a type name that was not resolved (kept as a plain
+        string) included. A warning: only the generators that write method signatures (the Python and
+        Java classes, the backend) refer to the missing type.
         """
         for cls in sorted(self.get_classes(), key=lambda c: c.name):
             for method in sorted(cls.methods, key=lambda m: m.name):
                 typed = [(f"parameter '{parameter.name}'", parameter.type) for parameter in method.parameters]
                 typed.append(("result", method.type))
                 for what, type_ in typed:
-                    if not isinstance(type_, Type) or isinstance(type_, PrimitiveDataType) or type_ in self.__types:
+                    if type_ is None or isinstance(type_, PrimitiveDataType) or type_ in self.__types:
                         continue
+                    type_name = type_.name if isinstance(type_, Type) else str(type_)
                     warnings.append(ValidationIssue(
                         f"Method type outside the model: the {what} of method '{method.name}' of class "
-                        f"'{cls.name}' has type '{type_.name}', which is not in the domain model '{self.name}'. "
+                        f"'{cls.name}' has type '{type_name}', which is not in the domain model '{self.name}'. "
                         f"The generated Python and Java classes refer to a type they never define. Add "
-                        f"'{type_.name}' to the model or use a primitive type.",
+                        f"'{type_name}' to the model or use a primitive type.",
                         method, cls,
                     ))
 

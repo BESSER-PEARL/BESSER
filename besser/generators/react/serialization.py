@@ -2172,7 +2172,7 @@ class GuiSerializationMixin:
         if not items:
             return []
         # Sort by display_order if available (preserves JSON order), otherwise by name
-        return sorted(items, key=lambda item: (*display_order_key(item), getattr(item, "name", "").lower()))
+        return sorted(items, key=lambda item: (*display_order_key(item)[:2], getattr(item, "name", "").lower()))
 
     @staticmethod
     def _sorted_menu_items(items: Iterable[MenuItem]) -> List[MenuItem]:

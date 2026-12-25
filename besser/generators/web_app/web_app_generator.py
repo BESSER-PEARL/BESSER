@@ -201,11 +201,11 @@ class WebAppGenerator(GeneratorInterface):
         Returns:
             None, but store the generated code in the specified output directory.
         """
-        require_database_file_name(self.model)  # the backend refuses it too, but after the frontend is written
-        self._generate_frontend(self.env)
-        self._generate_backend(self.env)
+        require_database_file_name(self.model)  # the backend refuses it too, but after the agents are written
         if self.agent_models:
             self._generate_agent(self.env)
+        self._generate_frontend(self.env)  # after the agents: a chat says so when its agent is on Telegram
+        self._generate_backend(self.env)
         self._generate_docker_files(self.env)
         self._generate_start_file(self.env)
         self._generate_readme(self.env)
@@ -229,7 +229,7 @@ class WebAppGenerator(GeneratorInterface):
         frontend_gen = ReactGenerator(self.model, self.gui_model, output_dir=frontend_dir, app_name=self.app_name,
                                       built_with_besser=self.built_with_besser,
                                   read_aloud_audio=self.read_aloud_audio, openai_api_key=self.openai_api_key,
-                                  read_aloud_budget=self.read_aloud_budget)
+                                  read_aloud_budget=self.read_aloud_budget, chats=self._chats_and_reasons())
         frontend_gen.generate()
         self._merge_traced_files(frontend_gen, "frontend")
 
@@ -259,7 +259,7 @@ class WebAppGenerator(GeneratorInterface):
         os.makedirs(agents_root, exist_ok=True)
         default_db = self.agent_default_db()
         config_yamls = [self.agent_config_yamls.get(getattr(agent, "name", None)) for agent in self.agent_models]
-        with_chat = self._agents_with_chat()
+        with_chat = set(self._agent_of_each_chat().values())
 
         seen_slugs = set()
         self._agent_ports = []
@@ -288,22 +288,45 @@ class WebAppGenerator(GeneratorInterface):
             self._set_streamlit_port(os.path.join(agent_dir, "config.yaml"), port)
             self._merge_traced_files(agent_gen, f"agents/{slug}")
 
-    def _agents_with_chat(self) -> set[str]:
-        """The names of the agents that the chats on the screens talk to, as ``AgentComponent.tsx`` finds them: by name,
-        in which a space or a hyphen is an underscore, else the first agent."""
+    def _agent_of_each_chat(self) -> "dict[str, str | None]":
+        """The agent that each chat on the screens talks to, by the name that the chat has for it.
+
+        It is the agent of that name, in which a space or a hyphen is an underscore, as in ``AgentComponent.tsx``. A
+        chat without a name talks to the first agent. In an app with one agent every chat talks to that one: the editor
+        keeps the old name in a chat when its agent is renamed. ``None`` when the app has no such agent.
+        """
         names = [agent.name for agent in self.agent_models]
-        found = set()
+        found = {}
         pending = [element for module in self.gui_model.modules for screen in module.screens
                    for element in screen.view_elements]
         while pending:
             element = pending.pop()
             if isinstance(element, AgentComponent):
                 name = element.agent_name or ""
-                name = name if name in names else re.sub("[ -]", "_", name)
-                found.add(name if name in names else names[0])
+                agent = name if name in names else re.sub("[ -]", "_", name)
+                if agent not in names:
+                    agent = names[0] if not name or len(names) == 1 else None
+                found[name] = agent
             elif isinstance(element, ViewContainer):
                 pending.extend(element.view_elements)
         return found
+
+    def _chats_and_reasons(self) -> "dict[str, str | None]":
+        """Why a chat has no agent to talk to, by the name that the chat has for its agent; ``None`` when it has one."""
+        if not self.agent_models:
+            return {}
+        on_telegram = [agent.name for agent, port in zip(self.agent_models, self._agent_ports) if not port]
+        reasons = {}
+        for name, agent in sorted(self._agent_of_each_chat().items()):
+            reasons[name] = None
+            if agent is None:
+                reasons[name] = f'This app has no agent called "{name}".'
+            elif agent in on_telegram:
+                as_typed = name if re.sub("[ -]", "_", name) == agent else agent
+                reasons[name] = f"{as_typed} is on Telegram. It has no chat here."
+            if reasons[name]:
+                logger.warning("The chat with agent '%s' connects to nothing: %s", name, reasons[name])
+        return reasons
 
     @staticmethod
     def _set_streamlit_port(config_path: str, port: int) -> None:

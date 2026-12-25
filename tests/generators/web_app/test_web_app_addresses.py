@@ -26,12 +26,12 @@ TITLES = ["Q&A Agent", "Sales (EU)", "O'Brien", "Café", "Help me!", "Ca$h-Desk"
 NAMES = [title.replace(" ", "_").replace("-", "_") for title in TITLES]
 
 
-def _generate(output_dir, *agent_names, **options):
-    """An app with a table of books and the chat of each agent, in the reverse of the agents' order."""
+def _generate(output_dir, *agent_names, chats=None, **options):
+    """An app with a table of books and the chat of each agent, or of ``chats``, in the reverse of the agents' order."""
     domain = DomainModel(name="Catalogue", types={Class(name="Book", attributes={
         Property(name="title", type=StringType)})})
-    elements = {Table(name="books")} | {AgentComponent(name=f"chat_{name}", agent_name=name)
-                                        for name in reversed(agent_names)}
+    elements = {Table(name="books")} | {AgentComponent(name=f"chat_{name}".replace(" ", "_"), agent_name=name)
+                                        for name in reversed(agent_names if chats is None else chats)}
     screen = Screen(name="Home", description="Home", is_main_page=True, view_elements=elements)
     gui = GUIModel(name="CatalogueGUI", package="", versionCode="1", versionName="1.0",
                    modules={Module(name="M", screens={screen})}, description="")
@@ -100,9 +100,9 @@ def test_the_app_calls_the_host_it_was_opened_on_unless_built_with_an_address(ap
 
 def _chat_address(app, tmp_path, agent, env):
     component = _read(app, "frontend", "src", "components", "AgentComponent.tsx")
-    helper = next(line for line in component.splitlines() if line.startswith("const agentOnThisHost"))
+    constants = "\n".join(re.findall(r"^const .+;$", component, re.MULTILINE))
     choose = re.search(r"const agentUrl = useMemo\((.*?), \[agentName\]\);", component, re.DOTALL).group(1)
-    return _evaluate(tmp_path, f"{helper}\nconst agentName: string = {json.dumps(agent)};\nconst choose = {choose};",
+    return _evaluate(tmp_path, f"{constants}\nconst agentName: string = {json.dumps(agent)};\nconst choose = {choose};",
                      "choose()", PHONE, env)
 
 
@@ -221,6 +221,49 @@ def test_a_chat_uses_a_full_address_as_it_is(app, tmp_path):
 
     assert _chat_address(app, tmp_path, "Beta", env) == "wss://beta.example.com"
     assert _chat_address(app, tmp_path, "Alpha", env) == "wss://alpha.example.com"
+
+
+@pytest.mark.parametrize("names", [("Helper", "Greeter"), ("Greeter", "Helper"), ("Greeter",)], ids="-".join)
+def test_a_chat_with_an_agent_on_telegram_connects_to_nothing(tmp_path, names):
+    """Without an address, the chat of Greeter connected to port 8765: Helper answered in it."""
+    app = _generate(tmp_path / "app", *names, agent_configs={"Greeter": {"agentPlatform": "telegram"}})
+    readme = _read(app, "frontend", "README.md")
+    port = 8765 + ("Helper" in names and names.index("Helper"))
+    own, one = f"ws://{PHONE}:{port}", "wss://helper.example.com"
+
+    for env, address in (
+            ({"VITE_AGENT_URLS": _compose_arguments(app).get("VITE_AGENT_URLS", "")}, own),  # with Docker Compose
+            (_dev_server(app, tmp_path)[1], own),
+            ({"VITE_AGENT_URL": one}, one),
+            ({"VITE_AGENT_URLS": json.dumps({"Helper": one})}, one),
+            ({"VITE_AGENT_URLS": json.dumps({"Helper": one}), "VITE_AGENT_URL": one}, one)):
+        assert _chat_address(app, tmp_path, "Greeter", env) == "null", env
+        if "Helper" in names:
+            assert _chat_address(app, tmp_path, "Helper", env) == address, env
+    assert "to nothing, and say why on the page:\n\n- Greeter is on Telegram. It has no chat here.\n\n" in readme
+    assert ("Each chat connects to its own agent" in readme) == ("VITE_AGENT_URL" in readme) == ("Helper" in names)
+
+
+@pytest.mark.parametrize("names, chat, why", [
+    (("Alpha", "Beta"), "Old name", 'This app has no agent called "Old name".'), (("Alpha", "Beta"), "", None),
+    # The editor keeps the old name in a chat when its agent is renamed.
+    (("Alpha",), "Old name", None), (("Alpha",), "", None),
+    (("On_Phone",), "Old name", "On_Phone is on Telegram. It has no chat here."),
+    (("On_Phone", "Alpha"), "", "On_Phone is on Telegram. It has no chat here."),
+    (("Alpha", "On_Phone"), "On Phone", "On Phone is on Telegram. It has no chat here."),
+])
+def test_a_chat_that_does_not_have_the_name_of_an_agent(tmp_path, caplog, names, chat, why):
+    """It talks to the first agent when it has no name, and to the only one: ``why`` it connects to nothing else."""
+    app = _generate(tmp_path / "app", *names, chats=[chat], agent_configs={
+        name: {"agentPlatform": "telegram" if name == "On_Phone" else "websocket"} for name in names})
+
+    _, env = _dev_server(app, tmp_path)
+    assert _chat_address(app, tmp_path, chat, env) == ("null" if why else f"ws://{PHONE}:8765")
+    assert re.findall(r"^- (.+)", _read(app, "frontend", "README.md"), re.MULTILINE) == ([why] if why else [])
+    warned = [message for message in caplog.messages if "connects to nothing" in message]
+    assert warned == ([f"The chat with agent '{chat}' connects to nothing: {why}"] if why else [])
+    readme_of_the_agent = _read(app, "agents", "alpha", "readme.txt") if "Alpha" in names else ""
+    assert ("The web app shows the chat of this agent." in readme_of_the_agent) == (why is None)
 
 
 def test_the_only_agent_needs_no_setting(one_agent_app, tmp_path):

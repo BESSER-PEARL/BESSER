@@ -128,7 +128,8 @@ def test_the_port_of_the_users_config_yaml_is_not_the_web_apps(tmp_path):
 @pytest.mark.parametrize("chats, shown", [
     (["Help Desk", "Sales"], [True, True]),  # the title of the diagram, and the name of the agent
     (["Sales"], [False, True]), (["Help-Desk"], [True, False]),
-    ([""], [True, False]), (["Gone"], [True, False]),  # such a chat talks to the first agent
+    ([""], [True, False]),  # such a chat talks to the first agent
+    (["Gone"], [False, False]),  # and one that names no agent of the app to none
     ([], [False, False]),
 ])
 def test_a_readme_says_there_is_no_chat_page_only_when_the_web_app_shows_no_chat(tmp_path, chats, shown):

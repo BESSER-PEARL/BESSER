@@ -152,6 +152,19 @@ def flatten_agent_config_structure(raw_config):
     return flattened
 
 
+def is_on_telegram(agent, config) -> bool:
+    """Whether the code generated for ``agent`` with its flattened ``config`` answers on Telegram, and so opens no port.
+
+    Chosen as in ``baf_agent_template.py.j2``: the platform of the config, else the first one of the model that BAF has.
+    """
+    selected = config.get("agentPlatform") if isinstance(config, dict) else None
+    if selected in ("websocket", "streamlit", "telegram"):
+        return selected == "telegram"
+    platforms = [type(platform).__name__ for platform in agent.platforms]
+    known = [name for name in platforms if name in ("WebSocketPlatform", "StreamlitPlatform", "TelegramPlatform")]
+    return known[:1] == ["TelegramPlatform"]
+
+
 def call_openai_chat(system_prompt, user_prompt, model=DEFAULT_OPENAI_MODEL, openai_api_key=None, config=None):
     """
     Calls OpenAI ChatCompletion with a system prompt and user prompt (openai>=1.0.0).

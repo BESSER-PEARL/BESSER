@@ -25,7 +25,7 @@ from besser.generators.generator_interface import InvalidIdentifierError, path_i
 
 from besser.generators.agents.agent_dependencies import baf_requirements
 from besser.generators.agents.agent_personalization import (
-    DEFAULT_OPENAI_MODEL, configure_agent, flatten_agent_config_structure, personalization_uses_llm,
+    DEFAULT_OPENAI_MODEL, configure_agent, flatten_agent_config_structure, is_on_telegram, personalization_uses_llm,
 )
 from besser.generators.agents.coding_agent_guide import CODING_AGENT_GUIDE
 from besser.generators.agents.deployment_components import materialize_deployment_components
@@ -976,7 +976,8 @@ class BAFGenerator(GeneratorInterface):
             )
             agent_code = self._write_agent_module(agent_file, rendered)
             logger.info("Agent script generated at %s", self.build_generation_path(agent_file))
-        self.on_telegram = "agent.use_telegram_platform()" in agent_code
+        self.on_telegram = ((not self.a2a_descriptor or bool(self.a2a_descriptor.get('human_facing')))
+                            and is_on_telegram(self.model, self.config))
         if generate_code_assets:
             config_path = self.build_generation_path(file_name="config.yaml")
             if self.config_yaml is not None:

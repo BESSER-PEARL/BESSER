@@ -90,7 +90,11 @@ WebSocket services.
   JSON map (``{"Alpha": 8765, "Beta": "wss://beta.example.com"}``) and opens the WebSocket
   matching its own ``agent-name`` prop. A number is a port of the host the app was opened on, a
   string a full address. For an agent the map does not hold, it uses ``VITE_AGENT_URL``, else
-  port 8765 of that host.
+  port 8765 of that host. A chat without an agent name talks to the first agent.
+* **Chats without an agent** — a chat whose agent is on Telegram connects to nothing, whatever
+  addresses are set, and says so on the page. So does a chat with a name that no agent of the app
+  has, for example because the agent was renamed; in an app with one agent, that chat talks to this
+  agent. The generator logs a warning for each such chat, and ``frontend/README.md`` lists them.
 * **Local docker-compose** — one service block per agent with port offsets
   (``8765``, ``8766``, ...) and a build-time ``VITE_AGENT_URLS`` argument injected into the
   frontend image. Each agent's Dockerfile rewrites the websocket and Streamlit ``host`` and

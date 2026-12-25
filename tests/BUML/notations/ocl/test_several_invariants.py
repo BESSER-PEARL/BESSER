@@ -17,7 +17,7 @@ def model():
 
 
 def test_parse_ocl_asks_for_one_invariant(model):
-    with pytest.raises(BOCLSyntaxError, match="several invariants"):
+    with pytest.raises(BOCLSyntaxError, match="several conditions"):
         parse_ocl("context Account inv a: self.n > 0 inv b: self.n < 100", model)
 
 

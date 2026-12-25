@@ -7,7 +7,9 @@ from typing import Optional, Tuple
 from antlr4 import InputStream, CommonTokenStream
 from bocl import evaluator as bocl_evaluator
 from bocl.OCLWrapper import OCLWrapper
-from besser.BUML.metamodel.ocl.ocl import EnumLiteralExpression, LoopExp, PropertyCallExpression, VariableExp
+from besser.BUML.metamodel.ocl.ocl import (
+    CollectionLiteralExp, EnumLiteralExpression, LoopExp, OperationCallExpression, PropertyCallExpression, VariableExp,
+)
 from besser.BUML.metamodel.ocl.predicates import is_comparison, is_self
 from besser.BUML.metamodel.ocl.walk import walk
 from besser.BUML.metamodel.structural import Class, Enumeration, PrimitiveDataType, Property, ValidationIssue
@@ -26,6 +28,14 @@ logger = logging.getLogger(__name__)
 # 2026-01-15 (2026115) sorts after 2026-02-01 (202621) and never equals the
 # zero-padded ``Date::today()`` (20260115).
 _UNEVALUABLE_TEMPORAL_TYPES = {"date", "datetime", "time"}
+
+# The operations and iterators ``bocl`` 1.0.4 evaluates, by the name of their node. It writes any other
+# operation as its arguments alone: ``self.qty.mod(2) = 0`` became ``2 == 0``.
+_EVALUATED_OPERATIONS = {
+    "AND_BINARY", "OR_BINARY", "XOR_BINARY", "IMPLIES_BINARY", "Operation", "unary_not", "unary_minus",
+    "Size", "IsEmpty", "NotEmpty", "Sum", "INCLUDES", "EXCLUDES", "OCLISTYPEOF", "ALLInstances",
+}
+_EVALUATED_ITERATORS = {"forAll", "exists", "collect", "select", "reject"}
 
 OCL_CHECK_FAILED_MESSAGE = "The OCL constraints could not be checked because of an internal error."
 
@@ -144,10 +154,10 @@ def _evaluation_limitation(ast) -> Optional[str]:
     reasons: dict[str, str] = {}  # kind -> message; first occurrence wins
     for node in walk(ast):
         if isinstance(node, LoopExp):
-            if node.name == "closure":
-                # bocl 1.0.1 has no closure: it yields True, ``()`` or a
-                # Python syntax error whatever the object diagram.
-                reasons.setdefault("closure", "the 'closure' iterator")
+            if node.name not in _EVALUATED_ITERATORS:
+                # An unknown iterator yields True, ``()`` or a Python syntax
+                # error whatever the object diagram.
+                reasons.setdefault(node.name, f"the '{node.name}' iterator")
             names = [it.name for it in node.iterator]
             if len(names) > 1:
                 # The evaluator binds every iterator of a loop to the same
@@ -173,6 +183,12 @@ def _evaluation_limitation(ast) -> Optional[str]:
                             f"a nested '{inner.name}' that refers to the outer iterator "
                             f"variable '{names[0]}'",
                         )
+        elif isinstance(node, OperationCallExpression) and any(argument is None for argument in node.arguments):
+            reasons.setdefault("null", f"'null' ('{pretty_print(node)}')")
+        elif isinstance(node, CollectionLiteralExp):
+            reasons.setdefault("literal", f"a collection written out ('{pretty_print(node)}')")
+        elif isinstance(node, OperationCallExpression) and node.name not in _EVALUATED_OPERATIONS:
+            reasons.setdefault(node.name, f"the operation in '{pretty_print(node)}'")
         elif is_comparison(node):
             for operand in (node.arguments[0], node.arguments[2]):
                 kind = _comparison_operand_limitation(operand)

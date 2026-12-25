@@ -7,6 +7,9 @@ from sqlalchemy import create_engine, event, inspect as sa_inspect
 from sqlalchemy.orm import sessionmaker
 from sql_alchemy import Base, _configure_sqlite_engine
 {% if invariants %}
+{% if more_ocl_helpers %}
+import datetime as _datetime
+{% endif %}
 import operator
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
@@ -200,6 +203,107 @@ def _cmp(left, op, right):
     return _ORDER[op](left, right)
 
 
+{% if more_ocl_helpers %}
+def _val(value):
+    """``value``, which an operation needs: an empty one leaves the rule undefined."""
+    if value is None:
+        raise _Undefined
+    return value
+
+
+def _literal(value):
+    """The name of an enumeration literal, or of each of several."""
+    return [item.name for item in value] if isinstance(value, list) else getattr(value, "name", None)
+
+
+def _gather(values):
+    """The values as one list: those of a list among them each count, an empty one does not."""
+    return [item for value in values for item in _coll(value)]
+
+
+def _distinct(values):
+    kept = []
+    for value in values:
+        if value not in kept:
+            kept.append(value)
+    return kept
+
+
+def _different(values):
+    return len(_distinct(values)) == len(values)
+
+
+def _at(values, position):
+    """The value at ``position``, counted from 1, or from the end when negative; None when there is none."""
+    index = position - 1 if position > 0 else position
+    return values[index] if -len(values) <= index < len(values) else None
+
+
+def _extreme(choose, values):
+    if not values:
+        raise _Undefined
+    return choose(values)
+
+
+def _closure(records, step):
+    """The records that ``step`` reaches from ``records``, directly or through others."""
+    reached, waiting = [], _gather(step(record) for record in records)
+    while waiting:
+        record = waiting.pop()
+        if record not in reached:
+            reached.append(record)
+            waiting.extend(_coll(step(record)))
+    return reached
+
+
+def _is_kind(record, name, exactly=False):
+    classes = type(record).__mro__[:1] if exactly else type(record).__mro__
+    return any(cls.__name__ == name for cls in classes)
+
+
+def _as_kind(record, name):
+    return record if _is_kind(record, name) else None
+
+
+def _divide(left, operation, right):
+    """``/``, or OCL's ``div`` and ``mod`` of whole numbers, which round towards zero."""
+    if right == 0:
+        raise _Undefined
+    if operation == "/":
+        return left / right
+    quotient = abs(left) // abs(right) * (1 if (left < 0) == (right < 0) else -1)
+    return quotient if operation == "div" else left - quotient * right
+
+
+def _substring(text, first, last):
+    """The characters ``first`` to ``last``, counted from 1 and both included, as OCL counts them."""
+    if not 1 <= first <= last <= len(text):
+        raise _Undefined
+    return text[first - 1:last]
+
+
+def _matches(text, pattern):
+    return re.fullmatch(pattern, text) is not None
+
+
+def _now(kind, days):
+    now = _datetime.datetime.now() + _datetime.timedelta(days=days)
+    return now.date() if kind == "date" else now
+
+
+def _day(value):
+    return value.date() if isinstance(value, _datetime.datetime) else value
+
+
+def _iso(kind, text):
+    return None if text is None else getattr(_datetime, kind).fromisoformat(text)
+
+
+def _add_days(value, days):
+    return value + _datetime.timedelta(days=days)
+
+
+{% endif %}
 def _gone(record):
     state = sa_inspect(record)
     return state.deleted or state.detached or state.was_deleted

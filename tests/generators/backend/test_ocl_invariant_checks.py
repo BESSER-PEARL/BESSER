@@ -80,8 +80,10 @@ def test_the_caselens_rules_are_translated():
     "context Order inv Rule: self.items->isEmpty() = false",
     "context Order inv Rule: self.items->isEmpty() implies self.code = 'draft'",
     # Outside the translated subset.
-    "context Order inv Rule: self.items->forAll(i | i.qty > 0)",
-    "context Order inv Rule: self.items->collect(qty)->sum() < 100",
+    "context Order inv Rule: Order.allInstances()->size() < 100",
+    # The same minimum, written with an iterator.
+    "context Order inv Rule: self.items->exists(i | i.qty > 0)",
+    "context Order inv Rule: self.items->collect(qty)->sum() > 100",
 ])
 def test_a_rule_outside_the_subset_is_left_to_the_todo(rule):
     assert _translated(_order_model(rule)) == {}
@@ -92,9 +94,10 @@ def test_a_minimum_on_items_that_need_one_of_several_orders_is_left_to_the_todo(
     assert _translated(_order_model("context Order inv Rule: self.items->size() >= 1", orders_per_item="*")) == {}
 
 
-def test_the_size_of_a_string_is_left_to_the_todo():
-    """Review of #877: ``size()`` of a string is its length, which was checked as a collection of one."""
-    assert _translated(_order_model("context Item inv Rule: self.order.code.size() = 3")) == {}
+def test_the_size_of_a_string_is_its_length():
+    """Review of #877: ``size()`` of a string was checked as a collection of one."""
+    python = _translated(_order_model("context Item inv Rule: self.order.code.size() = 3"))["Rule"]
+    assert python == "(len(_val(_nav(_nav(obj, 'order'), 'code'))) == 3)"
 
 
 def test_uniqueness_by_an_end_with_several_records_is_left_to_the_todo():
@@ -103,8 +106,12 @@ def test_uniqueness_by_an_end_with_several_records_is_left_to_the_todo():
     assert "ByLabels" not in _translated(model)
 
 
-def test_a_rule_that_holds_on_empty_parts_is_translated():
-    assert set(_translated(_order_model("context Order inv Rule: self.items->isUnique(qty)"))) == {"Rule"}
+@pytest.mark.parametrize("rule", [
+    "self.items->isUnique(qty)", "self.items->forAll(i | i.qty > 0)", "self.items->collect(qty)->sum() < 100",
+    "self.items->size() <= 10",
+])
+def test_a_rule_that_holds_on_empty_parts_is_translated(rule):
+    assert set(_translated(_order_model(f"context Order inv Rule: {rule}"))) == {"Rule"}
 
 
 def test_the_schema_no_longer_hands_the_rules_over_as_todos(tmp_path):
@@ -339,12 +346,11 @@ def test_a_rule_on_an_attribute_of_a_related_record_is_checked_on_that_record(ru
     assert seen == [200, 422]
 
 
-def test_a_rule_no_check_can_enforce_is_no_validator_of_the_link(run_generated_backend):
+def test_a_computation_on_a_related_record_is_checked_on_that_record(run_generated_backend):
     """``self.parent.age + 1 > 5`` was a validator of ``parent`` reading ``.age`` of an id: POST answered 500."""
     seen = run_generated_backend(_family_model("self.parent.age + 1 > 5"), """
-        parent = client.post("/parent/", json={"age": 40, "quota": 1}).json()["parent"]["id"]
-        schemas = open("pydantic_classes.py", encoding="utf-8").read()
-        print(json.dumps([client.post("/child/", json={"age": 5, "parent": parent}).status_code,
-                          "TODO: OCL constraint 'Rule'" in schemas]))
+        parents = [client.post("/parent/", json={"age": age, "quota": 1}).json()["parent"]["id"] for age in (40, 4)]
+        print(json.dumps([client.post("/child/", json={"age": 5, "parent": parent}).status_code
+                          for parent in parents]))
     """)
-    assert seen == [200, True]
+    assert seen == [200, 422]

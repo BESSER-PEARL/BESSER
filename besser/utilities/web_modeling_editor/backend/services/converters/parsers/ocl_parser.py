@@ -32,7 +32,7 @@ from typing import Optional
 from besser.BUML.metamodel.structural import Class, DomainModel, Method
 from besser.BUML.metamodel.ocl.ocl import OCLConstraint
 from besser.BUML.notations.ocl.api import (
-    blank_comments, parse_ocl, split_invariants, with_comment_lines_above,
+    blank_comments, likely_slips, parse_ocl, split_invariants, with_comment_lines_above,
 )
 from besser.BUML.notations.ocl.error_handling import BOCLSyntaxError
 
@@ -50,12 +50,12 @@ class UnknownClassError(ValueError):
 
 # Match the routing prefix of an OCL constraint:
 #   context X inv [name]:
-#   context X::method(params) pre|post:
+#   context X::method(params) [: type] pre|post [name]:
 # The method-signature segment is optional (only present for pre/post).
-# The constraint name is optional; only invariants accept one in BOCL.
+# The constraint name is optional.
 _HEADER_RE = re.compile(
     r"\bcontext\s+(?P<class>\w+)"
-    r"(?:::(?P<method>\w+)\s*\([^)]*\))?"
+    r"(?:\s*::\s*(?P<method>\w+)\s*\([^)]*\)(?:\s*:\s*\w+)?)?"
     r"\s+(?P<kw>inv|pre|post)\b"
     r"(?:\s+(?P<name>\w+))?"
     r"\s*:",
@@ -168,6 +168,26 @@ def _extract_inline_description(block: str) -> tuple[str, str]:
     return '\n'.join(cleaned_lines), ' '.join(description_parts).strip()
 
 
+def _header_error(text: str) -> str:
+    """What to write instead of ``text``, which has no header this module reads."""
+    if (kind := re.search(r"\b(def|init|derive|body)\b\s*\w*\s*:", text)):
+        instead = {
+            "init": "give the attribute a default value",
+            "derive": "mark the attribute as derived and compute it in a method",
+        }.get(kind.group(1), "add a method to the class")
+        return f"'{kind.group(1)}' is not supported: {instead}"
+    if (variable := re.match(r"\s*context\s+(\w+)\s*:\s*(\w+)", text)):
+        return (f"A context has no variable: write 'context {variable.group(2)} inv: ...' and use 'self' "
+                f"instead of '{variable.group(1)}'")
+    if (package := re.match(r"\s*context\s+(?:\w+\s*::\s*)+(\w+)\s+inv\b", text)):
+        return f"Write the class without its package: 'context {package.group(1)} inv: ...'"
+    if re.search(r"\binv\s*[\"']", text):
+        return "The name of a rule is one word, without quotes: 'context Book inv pages_positive: self.pages > 0'"
+    return ("OCL text does not contain a recognisable 'context <Class> inv|pre|post' header; write for example "
+            "'context Book inv pages_positive: self.pages > 0' or "
+            "'context Book::reserve(days: int) pre: days > 0'")
+
+
 def parse_constraint_text(
     text: str,
     domain_model: DomainModel,
@@ -178,9 +198,9 @@ def parse_constraint_text(
 
     * ``kind`` — ``"invariant"`` / ``"precondition"`` / ``"postcondition"``.
     * ``constraint`` — the parsed :class:`OCLConstraint`. If the OCL header
-      carried a name (only valid for invariants), it is set on
-      ``constraint.name``; otherwise ``constraint.name`` is left at the
-      ``"parsed"`` default for the caller to rename.
+      carried a name, it is set on ``constraint.name``; otherwise
+      ``constraint.name`` is left at the ``"parsed"`` default for the caller
+      to rename.
     * ``class_name`` — the context class name as written in the header.
     * ``method_name`` — for pre/post, the target method name; ``None`` for
       invariants.
@@ -191,19 +211,11 @@ def parse_constraint_text(
     """
     match = _HEADER_RE.search(text)
     if match is None:
-        raise ValueError(
-            "OCL text does not contain a recognisable "
-            "'context <Class> inv|pre|post' header"
-        )
+        raise ValueError(_header_error(text))
     class_name = match.group("class")
     method_name = match.group("method")
     kw = match.group("kw").lower()
-    # The BOCL grammar only attaches a constraint name to invariants
-    # (``context X inv name: ...``). The header regex is permissive and
-    # would also capture a name segment after ``pre``/``post``; ignore
-    # it there so we don't silently override the auto-generated method-
-    # contract name with whatever followed the keyword.
-    name = match.group("name") if kw == "inv" else None
+    name = match.group("name")
 
     kind = _KIND_FROM_KW[kw]
 
@@ -228,7 +240,6 @@ def parse_constraint_text(
     # once at parse time eliminates that whole reconstruction layer.
     constraint.expression = text
     if name:
-        # Only invariants carry a name in BOCL; preserve it verbatim.
         constraint.name = name
     return kind, constraint, class_name, method_name
 
@@ -274,6 +285,9 @@ def process_ocl_constraints(
         with_comment_lines_above(ocl_text, match.start())
         for match in re.finditer(r"(?i)\bcontext\b", blank_comments(ocl_text))
     ]
+    # A text before the first header has no class: it is reported like any other block that cannot be read.
+    if blank_comments(ocl_text[:starts[0]] if starts else ocl_text).strip():
+        starts.insert(0, 0)
     blocks = [
         block for start, end in zip(starts, [*starts[1:], len(ocl_text)])
         for block in split_invariants(ocl_text[start:end])
@@ -332,6 +346,11 @@ def process_ocl_constraints(
             else:
                 base_method = method_name or class_name
                 constraint.name = f"{base_method}_{_KW_FROM_KIND[kind]}_{counter}_{block_idx}"
+
+        warnings.extend(
+            f"Warning: The rule '{constraint.name}' is kept, but generated code does not check it: {slip}"
+            for slip in likely_slips(line_for_parse, domain_model, constraint.context)
+        )
 
         # ``parse_constraint_text`` stored the text it parsed, without comments.
         constraint.expression = line_canonical

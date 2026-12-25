@@ -26,13 +26,13 @@ from besser.BUML.notations.ocl.error_handling import (
 from besser.BUML.notations.ocl.wrapping_visitor import WrappingVisitor
 
 
-_CONTEXT_RE = re.compile(r"\bcontext\s+(\w+)\s+(?:inv|pre|post|init)\b")
-_INV_RE = re.compile(r"\binv\b")
+_CONTEXT_RE = re.compile(r"\bcontext\s+(\w+)\s*(?:\binv\b|::)")
+_CONDITION_RE = re.compile(r"\b(?:inv|pre|post)\b")
 _COMMENT_RE = re.compile(r"--[^\r\n]*")
 #: A string literal (as in ``BOCL.g4``) or a ``--`` comment, so that a ``--`` in a string is no comment.
-#: The closing quote (group 1) is optional: a quote that is never closed then matches up to where its
+#: The closing quote (group 1 or 2) is optional: a quote that is never closed then matches up to where its
 #: string breaks off, instead of failing there and again from each ``\'`` on the way (quadratic).
-_STRING_OR_COMMENT_RE = re.compile(r"'(?:[^'\\\r\n]|\\.)*(?:(')|\\?)|--[^\r\n]*")
+_STRING_OR_COMMENT_RE = re.compile(r"""'(?:[^'\\\r\n]|\\.)*(?:(')|\\?)|"(?:[^"\\\r\n]|\\.)*(?:(")|\\?)|--[^\r\n]*""")
 
 
 def parse_ocl(text: str, model: DomainModel,
@@ -72,9 +72,9 @@ def parse_ocl(text: str, model: DomainModel,
             )
 
     tree = _parse_tree(text)
-    if len(_invariants(tree)) > 1:
+    if len(_conditions(tree)) > 1:
         raise BOCLSyntaxError([
-            "The text holds several invariants; parse each 'inv' with its own 'context <ClassName>' header"
+            "The text holds several conditions; parse each 'inv', 'pre' or 'post' with its own 'context' header"
         ])
 
     visitor = WrappingVisitor(model, None, context_class)
@@ -95,6 +95,13 @@ def parse_ocl(text: str, model: DomainModel,
     )
 
 
+def likely_slips(text: str, model: DomainModel, context_class: Class) -> list[str]:
+    """What to tell the user about the undeclared names in a rule :func:`parse_ocl` reads, with the name they may mean."""
+    visitor = WrappingVisitor(model, None, context_class)
+    visitor.visit(_parse_tree(blank_comments(text)))
+    return list(dict.fromkeys(visitor.likely_slips))
+
+
 def blank_comments(text: str) -> str:
     """``text`` with spaces in place of each OCL ``--`` comment; every other character keeps its position.
 
@@ -102,7 +109,7 @@ def blank_comments(text: str) -> str:
     closed starts no string, so a ``--`` after it is a comment: ``/* it's */ self.n > 0 -- positive`` is valid.
     """
     return _STRING_OR_COMMENT_RE.sub(
-        lambda match: match.group() if match.group(1) else _COMMENT_RE.sub(_spaces, match.group()), text)
+        lambda match: match.group() if match.lastindex else _COMMENT_RE.sub(_spaces, match.group()), text)
 
 
 def _spaces(match: re.Match) -> str:
@@ -124,24 +131,26 @@ def with_comment_lines_above(text: str, start: int) -> int:
 
 
 def split_invariants(text: str) -> list[str]:
-    """Write a ``context`` block with several invariants as one block per invariant.
+    """Write a ``context`` block with several conditions as one block per ``inv``, ``pre`` or ``post``.
 
     ``context Account inv a: self.n > 0 inv b: self.n < 100`` gives
     ``context Account inv a: self.n > 0`` and ``context Account inv b: self.n < 100``.
-    A ``--`` comment goes with the invariant on its line, or below it when it has a line of
+    A ``--`` comment goes with the condition on its line, or below it when it has a line of
     its own. Any other text, also one that does not parse, is returned as it is, in a list of one.
     """
-    if len(_INV_RE.findall(text)) < 2:
+    if len(_CONDITION_RE.findall(text)) < 2:
         return [text]
     try:
         tree = _parse_tree(blank_comments(text))
     except BOCLSyntaxError:
         return [text]
-    invariants = _invariants(tree)
-    if len(invariants) < 2:
+    conditions = _conditions(tree)
+    if len(conditions) < 2:
         return [text]
-    starts = [with_comment_lines_above(text, invariant.start.start) for invariant in invariants]
-    header = f"context {tree.contextDeclaration().ID().getText()} "
+    first = conditions[0].start.start
+    context = tree.contextDeclaration() or tree.operationContract()
+    header = f"{' '.join(blank_comments(text)[context.start.start:first].split())} "
+    starts = [with_comment_lines_above(text, condition.start.start) for condition in conditions]
     return [text[:starts[1]].rstrip()] + [
         header + text[start:end].strip() for start, end in zip(starts[1:], [*starts[2:], len(text)])
     ]
@@ -162,10 +171,11 @@ def _parse_tree(text: str) -> BOCLParser.OclFileContext:
     return tree
 
 
-def _invariants(tree: BOCLParser.OclFileContext) -> list:
-    """The ``inv`` nodes of ``tree``, none for a precondition, a postcondition or an init."""
-    declaration = tree.contextDeclaration()
-    return declaration.constraint() if declaration is not None else []
+def _conditions(tree: BOCLParser.OclFileContext) -> list:
+    """The ``inv``, ``pre`` or ``post`` nodes of ``tree``, none for an init."""
+    if tree.contextDeclaration() is not None:
+        return tree.contextDeclaration().constraint()
+    return tree.operationContract().operationCondition() if tree.operationContract() is not None else []
 
 
 def _resolve_class(model: DomainModel, name: str):

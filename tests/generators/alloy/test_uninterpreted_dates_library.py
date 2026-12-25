@@ -1,13 +1,13 @@
 import pytest
-from besser.generators.alloy.ocl_translator import UnsupportedOclError
+from besser.generators.alloy.ocl_translator import OclTranslationError, UnsupportedOclError
 from tests.generators.alloy.BUML_library_with_ocl_v2 import library_with_ocl_v2  # noqa: F401
 from tests.generators.alloy.utils_alloy_translation import set_constraint, translate
 
 
 @pytest.mark.parametrize("value", ["01/02/2020", "Jan 5, 2020", "2020-02-30"])
-def test_dates_that_are_not_iso_are_unsupported(library_with_ocl_v2, value):  # noqa: F811
+def test_dates_that_are_not_iso_are_refused(library_with_ocl_v2, value):  # noqa: F811
     set_constraint(library_with_ocl_v2, "Author", f"self.birth = '{value}'")
-    with pytest.raises(UnsupportedOclError, match=f"Date '{value}' is not supported: date literals must be ISO dates"):
+    with pytest.raises(OclTranslationError, match=f"'{value}' is compared with a date: write it as '2026-01-31'"):
         translate(library_with_ocl_v2, scope=5)
 
 

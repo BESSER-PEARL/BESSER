@@ -74,6 +74,14 @@ def _hotel_model() -> DomainModel:
     return model
 
 
+def _hotel_where_a_booking_without_rooms_is_fine() -> DomainModel:
+    model = _hotel_model()
+    booking = next(cls for cls in model.get_classes() if cls.name == "Booking")
+    model.constraints = {rule for rule in model.constraints if rule.name != "guestsFit"} | {
+        _invariant(booking, "guestsFit", "self.rooms->isEmpty() or self.guests <= self.rooms->collect(capacity)->sum()")}
+    return model
+
+
 def _shelf_with_rules() -> DomainModel:
     model = shelf_model()
     book = next(cls for cls in model.get_classes() if cls.name == "Book")
@@ -219,7 +227,9 @@ def test_a_rule_finding_of_an_entity_first_created_by_the_attempt_is_newly_visib
 
 @pytest.mark.parametrize("name, model, unverified", [
     ("shelf", _shelf_with_rules, set()),
-    ("hotel", _hotel_model, {"guestsFit"}),
+    ("hotel", _hotel_where_a_booking_without_rooms_is_fine, {"guestsFit"}),
+    # The backend refuses the sample booking, which has no rooms: its rules stay unverified, and none is called broken.
+    ("hotel, rooms needed", _hotel_model, {"guestsFit", "guestRange", "datesInOrder"}),
     ("conference", _conference_with_rules, {"fitsVenue"}),
 ])
 def test_untouched_scaffolds_get_no_rule_blocker(name, model, unverified, tmp_path):
@@ -248,7 +258,7 @@ def test_a_refusal_for_another_reason_does_not_pass_the_rule(tmp_path):
             "        raise HTTPException(status_code=409, detail='the dates overlap another booking')\n"), 1),
             encoding="utf-8")
 
-    report = _probe(tmp_path, _hotel_model(), seed)
+    report = _probe(tmp_path, _hotel_where_a_booking_without_rooms_is_fine(), seed)
     guests = next(rule for rule in report["backends"][0]["rules"] if rule["constraint"] == "guestRange")
     assert guests["verdict"] == "untested", guests
     assert "without the violation" in guests["reason"] and "409" in guests["reason"]

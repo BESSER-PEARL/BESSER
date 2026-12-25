@@ -46,7 +46,7 @@ from besser.BUML.notations.action_language.ActionLanguageASTBuilder import parse
 from besser.generators.default_literals import register_default_literals
 from besser.generators.action_language.RESTGenerator import bal_to_rest
 from besser.generators.backend.nn_methods import collect_nn_modules, nn_method_code
-from besser.generators.backend.ocl_invariants import collect_invariants
+from besser.generators.backend.ocl_invariants import collect_invariants, needs_more_helpers
 from besser.generators.python_names import (
     discriminator_name, free_name, generated_names, is_reserved_word, parameter_variables, python_safe_model,
     register_table_names, router_modules, with_own_members_in_links,
@@ -445,7 +445,8 @@ def generate_modular_api(
         {**inv, "name_repr": repr(inv["name"]), "expression_repr": repr(expressions[inv["name"]])}
         for inv in collect_invariants(model)
     ]
-    write("database.py", database_template.render(name=model.name, invariants=invariants))
+    write("database.py", database_template.render(
+        name=model.name, invariants=invariants, more_ocl_helpers=needs_more_helpers(invariants)))
 
     # bal_stdlib.py: BESSER Action Language standard-library helpers, shared
     # by any router whose class methods use them.

@@ -3,6 +3,7 @@ Multiplicity parsing utilities for converting JSON to BUML format.
 """
 
 import logging
+import re
 
 from besser.BUML.metamodel.structural import Multiplicity, UNLIMITED_MAX_MULTIPLICITY
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
@@ -10,38 +11,35 @@ from besser.utilities.web_modeling_editor.backend.services.exceptions import Con
 logger = logging.getLogger(__name__)
 
 _MULTIPLICITY_FORMAT_HINT = "expected 'N', 'N..M', 'N..*', or '*' (e.g. '1', '0..1', '1..*', '*')"
+_MULTIPLICITY = re.compile(r"(?P<min>\d*|[*n])(?:\s*\.\.\s*(?P<max>\d*|[*nm]))?", re.IGNORECASE)
 
 
 def parse_multiplicity(multiplicity_str):
-    """Parse a multiplicity string and return a Multiplicity object with defaults."""
-    if not multiplicity_str:
+    """Parse a multiplicity string and return a Multiplicity object with defaults.
+
+    ``n`` (or ``m`` as the upper bound) means many, as in ``0..n``; the brackets of ``[0..1]`` may be there.
+    """
+    if multiplicity_str is None or multiplicity_str == "":
         return Multiplicity(min_multiplicity=1, max_multiplicity=1)
 
-    # Handle single "*" case
-    if multiplicity_str == "*":
-        return Multiplicity(min_multiplicity=0, max_multiplicity=UNLIMITED_MAX_MULTIPLICITY)
+    text = str(multiplicity_str).strip()
+    if text.startswith("[") and text.endswith("]"):
+        text = text[1:-1].strip()
+    match = _MULTIPLICITY.fullmatch(text)
+    if match is None or not text:
+        raise ConversionError(f"Invalid multiplicity '{multiplicity_str}': {_MULTIPLICITY_FORMAT_HINT}")
 
-    parts = multiplicity_str.split("..")
-    if len(parts) > 2:
-        raise ConversionError(
-            f"Invalid multiplicity '{multiplicity_str}': {_MULTIPLICITY_FORMAT_HINT}"
-        )
-    try:
-        min_multiplicity = int(parts[0]) if parts[0] and parts[0] != "*" else 0
-        if len(parts) > 1:
-            # Range notation: "min..max"
-            max_multiplicity = (
-                UNLIMITED_MAX_MULTIPLICITY if not parts[1] or parts[1] == "*"
-                else int(parts[1])
-            )
-        else:
-            # Single value: "N" means N..N
-            max_multiplicity = min_multiplicity
-    except ValueError as exc:
-        raise ConversionError(
-            f"Invalid multiplicity '{multiplicity_str}': {_MULTIPLICITY_FORMAT_HINT}"
-        ) from exc
+    low, high = match.group("min"), match.group("max")
+    min_multiplicity = int(low) if low.isdigit() else 0
+    if high is None:
+        # Single value: "N" means N..N, "*" means 0..*
+        max_multiplicity = min_multiplicity if low.isdigit() else UNLIMITED_MAX_MULTIPLICITY
+    else:
+        max_multiplicity = int(high) if high.isdigit() else UNLIMITED_MAX_MULTIPLICITY
 
+    if max_multiplicity < 1:
+        raise ConversionError(f"Invalid multiplicity '{multiplicity_str}': the upper bound must be at least 1; "
+                              f"delete the association if no object may be linked")
     if min_multiplicity > max_multiplicity:
         raise ConversionError(
             f"Invalid multiplicity '{multiplicity_str}': "

@@ -105,16 +105,28 @@ DEFAULT_CORS_ORIGINS = [
 VALID_PRIMITIVE_TYPES = {
     "str": "str",
     "string": "str",
+    "text": "str",
+    "char": "str",
     "int": "int",
     "integer": "int",
+    "long": "int",
+    "short": "int",
     "float": "float",
     "double": "float",
+    "real": "float",
+    "number": "float",
+    "decimal": "float",
     "bool": "bool",
     "boolean": "bool",
     "date": "date",
+    "localdate": "date",
     "datetime": "datetime",
+    "localdatetime": "datetime",
+    "timestamp": "datetime",
     "time": "time",
+    "localtime": "time",
     "timedelta": "timedelta",
+    "duration": "timedelta",
     "any": "any"
 }
 

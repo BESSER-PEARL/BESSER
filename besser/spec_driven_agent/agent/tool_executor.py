@@ -4840,7 +4840,7 @@ class ToolExecutor:
         if cited is not None and isinstance(result, dict):
             result = {**result, "citations": cited}
         if isinstance(result, dict) and result.get("verified") is True:
-            self._record_passing_check()
+            self.record_passing_check()
         if isinstance(result, dict) and result.get("blocker_count") == 0 and self._tasks:
             # The ids task_list(done) needs: without them the next turn was a task_list 'list' alone.
             # Not only on verified: a check this server never runs withholds that on every call.
@@ -4857,7 +4857,7 @@ class ToolExecutor:
             return {"error": not_json}
         result = self.api_tester(args)
         if isinstance(result, dict) and result.get("status") == "passed" and args.get("action", "run") == "run":
-            self._record_passing_check()
+            self.record_passing_check()
             return _passing_run_summary(result)
         return result
 
@@ -4872,9 +4872,10 @@ class ToolExecutor:
             return None
         return revision if revision in self._passed_check_revisions else None
 
-    def _record_passing_check(self) -> None:
+    def record_passing_check(self) -> None:
         """Remember the source a passing check ran on, and verify every item already closed on the
-        model's word: the check ran after the edits it closed them on. Each credit holds that source."""
+        model's word: the check ran after the edits it closed them on. Each credit holds that source.
+        The check is the agent's validate_app or test_api, or the harness's replay of its workflows."""
         if self.source_revision is None:
             return
         try:

@@ -131,6 +131,7 @@ from besser.spec_driven_agent.agent.prompt_builder import (
     build_system_prompt,
     build_inventory,
     build_endpoint_manifest,
+    enforced_invariants,
     mutation_coverage_applies,
     prompt_sections,
     tool_chars,
@@ -2378,6 +2379,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     modify_mode=self._modify_mode,
                     workspace_files=self._workspace_file_list(),
                     action_endpoints=self._expected_action_endpoints(),
+                    enforced_invariants=enforced_invariants(self.output_dir, self._workspace_file_list()),
                     target=self.target,
                     can_call=self._verification_call_allowed,
                     routed_stack=self._unsupported_stack,
@@ -4304,6 +4306,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     "if another scenario replaced it, retire it with test_api(action='retire', "
                     f"scenario_id={scenario_id!r}, correction_reason=...)."
                 )
+        if self._api_scenarios and all(record["revision"] == revision and record["report"].get("status") == "passed"
+                                       for record in self._api_scenarios.values()):
+            # The agent's own workflows, all passing on the source as it is: the check a rerun would be.
+            self.executor.record_passing_check()
         return issues
 
     def _repair_build_configuration(self) -> None:

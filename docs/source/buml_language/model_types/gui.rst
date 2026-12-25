@@ -194,6 +194,8 @@ page, the first other page is used.
 - ``DataList`` with a ``data_binding`` shows records: ``layout`` is ``"cards"`` (default) or
   ``"list"``, and ``title_field``, ``subtitle_field``, ``badge_field`` and ``image_field`` name
   the attributes shown.
+- ``DataList.searchable`` (default ``False``) gives the records a search box, which looks in the
+  title, the text below it and the badge (``searchable`` in the editor JSON).
 - ``row_screen`` (``Table`` and ``DataList``) is the record page a click on a record opens.
   ``sort_field`` and ``sort_direction`` (``"asc"``, the default, or ``"desc"``) are the first sort.
 - ``Table.searchable`` (default ``True``) says whether the table has a search box.

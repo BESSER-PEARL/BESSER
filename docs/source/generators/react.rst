@@ -206,7 +206,10 @@ Card list
 
 A ``DataList`` with a ``data_binding`` becomes a ``CardListBlock``: each record as a card
 or as a row, with its title, the text below it, a badge and a picture. Filter, start
-order, related records and the click that opens a record work as in a table.
+order, related records and the click that opens a record work as in a table. With
+``DataList.searchable`` the list has a search box above its records: it looks in the title,
+the text below it and the badge as the cards show them (the search of the tables), and says
+when no record matches.
 
 MethodButton
 ^^^^^^^^^^^^

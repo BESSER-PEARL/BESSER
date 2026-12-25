@@ -639,6 +639,7 @@ def _apply_card_list_attributes(card_list: DataList, attrs: Dict[str, Any]) -> N
     _apply_chart_data_binding_attributes(card_list, attrs)
     _apply_record_collection_attributes(card_list, attrs)
     attrs["layout"] = card_list.layout
+    _set_attribute(attrs, "searchable", True if card_list.searchable else None)
     if card_list.data_binding is not None:
         _set_attribute(attrs, "title-field", _element_ref(card_list.title_field))
         _set_attribute(attrs, "subtitle-field", _element_ref(card_list.subtitle_field))

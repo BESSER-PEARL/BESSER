@@ -589,6 +589,7 @@ class GuiSerializationMixin:
                         "badgeOptions": _enum_options(element.badge_field.type)
                         if element.badge_field and isinstance(element.badge_field.type, Enumeration) else None,
                         "fieldTypes": {field.name: self._field_type(field) for field in shown if field is not None},
+                        "searchable": element.searchable or None,
                         **self._record_collection_options(element),
                     }
                 )

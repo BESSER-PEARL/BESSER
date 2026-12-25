@@ -882,14 +882,12 @@ class ModifyRunMixin:
 
         Every other check starts on an empty database: an edit that made each request on a changed class answer
         500 on the user's data ended "completed" (25 December 2026). Not checked when the user wants a value in every
-        record (``_without_value``: the app then says so and stops), nor without what the app changes its
-        database with: its ``database_update.py`` and Alembic."""
+        record (``_without_value``: the app then says so and stops), nor without the Alembic the app needs."""
         from besser.spec_driven_agent.validation.api_probe import DID_NOT_RUN_BOOTS, probe_api_scenario
 
         previous, backend = self._previous_records, _find_backend(self.output_dir)
         if (previous is None or backend is None or self._without_value() or self._database_models() == previous["models"]
-                or ("runtime", "") in hidden_families(issues) or importlib.util.find_spec("alembic") is None
-                or not os.path.isfile(os.path.join(self.output_dir, backend, "database_update.py"))):
+                or ("runtime", "") in hidden_families(issues) or importlib.util.find_spec("alembic") is None):
             return []
         key = (self._workspace_revision(), "records of the previous version")
         report = self._seed_replay_reports.get(key)
@@ -906,13 +904,20 @@ class ModifyRunMixin:
         # The list of differences in the refusal of database_update.py; a missing value is one the code can solve.
         decisions = [line[4:] for line in error.splitlines() if line.startswith("  - ")]
         if decisions and not any(" no value for " in decision for decision in decisions):
-            return [RECORDS_NEED_THE_USER + " ".join(decisions)]
+            return [f"{RECORDS_NEED_THE_USER}on a database of the previous version, the app changes nothing and does "
+                    f"not start until you decide: {' '.join(decisions)}"]
         detail = " ".join(error.split())
         if not detail:
             return []
+        if not os.path.isfile(os.path.join(self.output_dir, backend, "database_update.py")):
+            return [f"{RECORDS_NEED_THE_USER}the app does not work with a database of its previous version: an earlier "
+                    "version of BESSER generated it, and it does not change its database. Generate it again, or add "
+                    "the new columns to the database yourself."]
         return [f"{SEED_REGRESSION}{RECORDS_DO_NOT_FIT}: {detail[:_SEED_REGRESSION_DETAIL_CHARS]}. Records that exist "
                 "have no value for what this run added: make it optional or give it a default value in sql_alchemy.py "
-                "and pydantic_classes.py. database_update.py then changes the database when the app starts."]
+                "and pydantic_classes.py. database_update.py then changes the database when the app starts"
+                + ("." if self._updates_its_database() else
+                   ", but database.py does not use it: let init_db() call its fit_database(engine, Base).")]
 
     def _replay_seed_workflows(self) -> None:
         """After Phase 3, the previous version's workflows on the delivered tree
@@ -1149,9 +1154,8 @@ class ModifyRunMixin:
     def _saved_records_note(self) -> str:
         """What becomes of the records of the app when the model changed, where the generated backend changes
         its database itself: runs wrote a migration by hand, or told the user to delete the database."""
-        change, backend = getattr(self, "_model_change", None), _find_backend(self.output_dir)
-        if backend is None or not ((change is not None and change.changes) or self._model_sync_deltas) or (
-                not os.path.isfile(os.path.join(self.output_dir, backend, "database_update.py"))):
+        change = getattr(self, "_model_change", None)
+        if not ((change is not None and change.changes) or self._model_sync_deltas) or not self._updates_its_database():
             return ""
         note = ("When the app starts, its database_update.py brings an existing database to the model and keeps the "
                 "records. Write no migration, and tell the user neither to run a command nor to delete the database.")
@@ -1160,6 +1164,16 @@ class ModifyRunMixin:
                      "have none. The app does not start on a database with such records until the model gives it a "
                      "default value or makes it optional. Say this in your last message, and do not work around it.")
         return note
+
+    def _updates_its_database(self) -> bool:
+        """Whether the backend brings an existing database to its model when it starts. An app that an earlier
+        version of BESSER generated, or whose edited ``database.py`` was kept, does not."""
+        backend = _find_backend(self.output_dir)
+        try:
+            return backend is not None and "database_update" in Path(
+                self.output_dir, backend, "database.py").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
 
     def _without_value(self) -> list[str]:
         """What the user's own model change (``newly_required``) or this request made every record need, which the

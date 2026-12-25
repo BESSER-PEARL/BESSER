@@ -412,8 +412,9 @@ def user_finding(message: str) -> Finding:
         return Finding("The class diagram has a problem the generated code cannot resolve: "
                        + _cut(text[len("model contract:"):], _MAX_REQUIREMENT))
     if text.startswith(RECORDS_NEED_THE_USER):
-        return Finding("On a database of the previous version, the app changes nothing and does not start until you "
-                       "decide: " + _cut(text[len(RECORDS_NEED_THE_USER):], _MAX_REQUIREMENT))
+        # Written for the user already.
+        said = text[len(RECORDS_NEED_THE_USER):]
+        return Finding(_cut(said[0].upper() + said[1:], _MAX_REQUIREMENT))
     if undelivered := _NOT_DELIVERED.match(text):
         return Finding(f"{undelivered.group('path')} is not in the download: {undelivered.group('detail')}.")
     if lower.startswith("agent left out:"):

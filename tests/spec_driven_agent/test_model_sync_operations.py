@@ -601,6 +601,7 @@ def test_the_agent_is_told_that_the_app_changes_its_database_itself(tmp_path, re
     (tmp_path / "backend").mkdir()
     for name in ("main_api.py", "sql_alchemy.py", "database_update.py"):
         (tmp_path / "backend" / name).write_text("", encoding="utf-8")
+    (tmp_path / "backend" / "database.py").write_text("from database_update import fit_database", encoding="utf-8")
     note = orch._regeneration_note()
     assert "Write no migration, and tell the user neither to run a command nor to delete the database." in note
     assert ("Exception: Deal.dueDate must have a value in every record" in note) is required

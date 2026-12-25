@@ -1191,7 +1191,9 @@ a database that one of the workflows above filled with the previous version, and
 list the records it created. An app that does not start there, or answers with a
 server error, is a blocker: ``regression: the app does not work with the records
 that its previous version saved: ...``. A decision the app leaves to the user,
-such as a new name for an attribute, is a warning (``saved records: ...``). This needs a workflow that passed on the
+such as a new name for an attribute, is a warning (``saved records: ...``), and
+so is an app that an earlier version of BESSER generated and that does not change
+its database. This needs a workflow that passed on the
 previous version and creates a record; it is left out for what the user wants in
 every record, and in a resumed run.
 

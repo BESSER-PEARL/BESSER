@@ -82,7 +82,8 @@ OPEN_SINCE_PREVIOUS = "open since the previous version: "
 # this run's request did not remove what it tests (``modify_run.py``): a blocker, repaired in Phase 3.
 SEED_REGRESSION = "regression: "
 RECORDS_DO_NOT_FIT = "the app does not work with the records that its previous version saved"
-# What the edited app asks the user before it starts on them (a rename, another type): a warning, not a defect.
+# What only the user can solve: a decision the edited app asks before it starts on them (a rename, another type),
+# or an app of an earlier BESSER, which does not change its database. A warning.
 RECORDS_NEED_THE_USER = "saved records: "
 
 # A built file the app's code opens that the delivery does not hold

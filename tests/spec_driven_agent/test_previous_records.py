@@ -11,10 +11,12 @@ import pytest
 from besser.BUML.metamodel.structural import Class, DateType, DomainModel, Property, StringType
 from besser.generators.backend import BackendGenerator
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
+from besser.spec_driven_agent.state.api_workflows import save_workflows
 from besser.spec_driven_agent.validation.api_probe import probe_api_scenario
 from besser.spec_driven_agent.validation.issues import _classify_issue, is_completion_issue, is_not_confirmed
 from besser.spec_driven_agent.validation.user_wording import user_sentence
-from tests.spec_driven_agent.test_modify_model_sync import _DeltaClient
+from tests.spec_driven_agent.shelf_app import generate_backend
+from tests.spec_driven_agent.test_modify_model_sync import _DeltaClient, _neutralise_modify_phases
 
 pytest.importorskip("alembic")
 pytest.importorskip("fastapi")
@@ -24,9 +26,13 @@ ADD_LOAN = [{"method": "POST", "path": "/loan/", "json": {"borrower": "Ana"}, "e
             {"method": "GET", "path": "/loan/{{0.id}}/", "expected_status": 200}]
 
 
-def _app(folder, borrower="borrower", **due_date):
+def _library(borrower="borrower", **due_date):
     due = {Property("dueDate", DateType, **due_date)} if due_date else set()
-    model = DomainModel("Library", types={Class("Loan", attributes={Property(borrower, StringType), *due})})
+    return DomainModel("Library", types={Class("Loan", attributes={Property(borrower, StringType), *due})})
+
+
+def _app(folder, **change):
+    model = _library(**change)
     BackendGenerator(model, output_dir=str(folder / "backend")).generate()
     return model
 
@@ -43,6 +49,31 @@ def edited(tmp_path):
     assert orch._replay_on_previous_version() == {}
     assert orch._previous_records["requests"] == [{"method": "GET", "path": "/loan/"}]
     return orch, tmp_path
+
+
+@pytest.mark.parametrize("edited_by_hand", [False, True])
+def test_a_whole_edit_run_checks_the_app_on_the_records_of_the_version_before(tmp_path, monkeypatch, edited_by_hand):
+    """The records are saved before the model sync and the regeneration change the app, and used after them."""
+    generate_backend(tmp_path, _library())
+    save_workflows(str(tmp_path), [{"scenario_id": "lend", "scenario": {"requests": ADD_LOAN, "backend": None},
+                                    "status": "passed"}])
+    client = _DeltaClient([], new_attributes=[{"class": "Loan", "name": "dueDate", "type": "date"}])
+    orch = LLMOrchestrator(
+        llm_client=client, domain_model=_library(), output_dir=str(tmp_path), previous_domain_model=_library(),
+        enable_tracing=True, enable_checkpointing=False, enable_toolchain_validation=False,
+        enable_import_smoke_check=True)
+    _neutralise_modify_phases(monkeypatch, orch)
+    orch._seed_generator_used, orch._seed_output_files = "generate_fastapi_backend", set()
+    if edited_by_hand:
+        monkeypatch.setattr(orch, "_run_phase2", lambda *args, **kwargs: _app(tmp_path, is_optional=False))
+
+    orch.modify("Add a due date")
+
+    found = [issue for issue in orch._validation_issues if "the records that its previous version saved" in issue.message]
+    assert [issue.severity for issue in found] == (["blocker"] if edited_by_hand else [])
+    [report] = [report for (_, name), report in orch._seed_replay_reports.items() if name.startswith("records")]
+    if not edited_by_hand:
+        assert report["responses"][0]["json"] == [{"id": 1, "borrower": "Ana", "dueDate": None}]
 
 
 def test_the_edited_app_lists_the_records_of_the_version_before(edited):
@@ -95,14 +126,37 @@ def test_an_edited_app_that_fails_on_their_requests_is_a_regression(edited):
     assert "GET /loan/ answers 500" in message
 
 
-def test_nothing_is_said_without_what_changes_the_database(edited, monkeypatch):
+def test_nothing_is_said_without_alembic(edited, monkeypatch):
     orch, folder = edited
     _app(folder, is_optional=False)
-    with monkeypatch.context() as patch:
-        patch.setattr(importlib.util, "find_spec", lambda name: None)
-        assert orch._previous_records_issues([]) == []
-    (folder / "backend" / "database_update.py").unlink()
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
     assert orch._previous_records_issues([]) == []
+
+
+@pytest.mark.parametrize("generated_before_9_1", [False, True])
+def test_an_app_that_does_not_change_its_database_is_named(edited, generated_before_9_1):
+    """The regeneration keeps an edited database.py, and leaves an app without a stored output as it is."""
+    orch, folder = edited
+    _app(folder, is_optional=True)
+    orch._model_sync_deltas = {"new_attributes": [{"class": "Loan", "name": "dueDate", "type": "date"}]}
+    assert "Write no migration" in orch._saved_records_note()
+    database = folder / "backend" / "database.py"
+    code = database.read_text(encoding="utf-8")
+    for line in [line for line in code.splitlines() if "import fit_database" in line]:
+        code = code.replace(line, "left_over = lambda metadata: []\n\n\n"
+                                  "def fit_database(engine, base):\n    base.metadata.create_all(engine)\n")
+    database.write_text(code.replace("database_update", "another module"), encoding="utf-8")
+    if generated_before_9_1:
+        (folder / "backend" / "database_update.py").unlink()
+
+    assert orch._saved_records_note() == ""
+    [message] = orch._previous_records_issues([])
+    if generated_before_9_1:
+        assert _classify_issue(message).severity == "warning"
+        assert user_sentence(message).startswith("The app does not work with a database of its previous version: an ")
+    else:
+        assert _classify_issue(message).severity == "blocker"
+        assert "GET /loan/ answers 500" in message and "let init_db() call its fit_database(engine, Base)." in message
 
 
 def test_a_probe_starts_on_a_copy_of_the_database(tmp_path):

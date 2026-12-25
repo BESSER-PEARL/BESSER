@@ -662,7 +662,7 @@ Code Generation
 ^^^^^^^^^^^^^^^
 
 - ``GET /generators`` -- Every generator with the options it takes: name, label, one sentence, type, allowed values, default, and what it needs from the model (see :doc:`generators/options`)
-- ``POST /generate-output`` -- Single diagram to code generation
+- ``POST /generate-output`` -- Single diagram to code generation. A generator of the class diagram answers 400 when the model is another diagram
 - ``POST /generate-output-from-project`` -- Multi-diagram project generation (e.g., WebApp needs ClassDiagram + GUINoCodeDiagram)
 
 Every ZIP these endpoints return (and every GitHub deploy) has a
@@ -966,7 +966,8 @@ Validation
 
 - ``POST /validate-diagram`` -- Unified diagram validation (metamodel + OCL constraints).
   A class diagram that cannot be converted answers with every problem at once, each with the ids
-  of its elements.
+  of its elements; two links that give a class and its subclass an end of the same name are
+  accepted, the later one renamed (``address_1``) with a warning.
   OCL invariants are evaluated against an object or user diagram only when
   ``BESSER_ENABLE_OCL_EVALUATION`` is on; otherwise they are checked for syntax only.
   A value outside its attribute's value range is listed in ``invalid_constraints`` with

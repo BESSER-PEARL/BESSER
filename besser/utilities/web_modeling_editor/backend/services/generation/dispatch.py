@@ -243,10 +243,11 @@ async def generate_from_project(input_data: ProjectInput) -> Generation:
         )
         return await generate_from_diagram(diagram_input)
 
-    # For other generators, use the current diagram
-    current_diagram = input_data.get_active_diagram(input_data.currentDiagramType)
+    # The generators of the class diagram read it whatever is open; the others use the current diagram
+    diagram_type = "ClassDiagram" if generator_info.requires_class_diagram else input_data.currentDiagramType
+    current_diagram = input_data.get_active_diagram(diagram_type)
     if not current_diagram:
-        raise ValidationError(f"No diagram found for type: {input_data.currentDiagramType}")
+        raise ValidationError(f"No diagram found for type: {diagram_type}")
 
     # Convert to DiagramInput and use existing logic
     diagram_input = DiagramInput(
@@ -281,6 +282,13 @@ async def generate_from_diagram(input_data: DiagramInput) -> Generation:
         raise ValidationError(
             f"The '{generator_type}' generator cannot run on a single "
             f"{_get_diagram_type(json_data) or 'diagram'}: it needs {missing}."
+        )
+
+    # Read as a class diagram, another diagram has no classes: the code would be empty.
+    diagram_type = _get_diagram_type(json_data)
+    if generator_info.requires_class_diagram and diagram_type not in (None, "ClassDiagram"):
+        raise ValidationError(
+            f"The '{generator_type}' generator reads a ClassDiagram, and '{input_data.title}' is a {diagram_type}."
         )
 
     # Handle agent generators (different diagram type). The agent helpers convert the

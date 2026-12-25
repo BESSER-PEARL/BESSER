@@ -30,9 +30,18 @@ def sanitize_text(text):
     return re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', '', text)
 
 
-#: A quoted value, its quotes included. ``\\`` escapes the next character.
-_QUOTED = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
 _CLOSING = {"(": ")", "[": "]", "{": "}", "<": ">"}
+
+
+def _end_of_quoted(text: str, start: int) -> Optional[int]:
+    """Where the quoted value that opens at ``start`` ends, or None when it is never closed. ``\\`` escapes the
+    next character."""
+    position = start + 1
+    while position < len(text):
+        if text[position] == text[start]:
+            return position + 1
+        position += 2 if text[position] == "\\" else 1
+    return None
 
 
 def split_top_level(text: str, separator: str, maxsplit: int = -1) -> list[str]:
@@ -43,16 +52,20 @@ def split_top_level(text: str, separator: str, maxsplit: int = -1) -> list[str]:
     character; a quote or bracket that is never closed is one too.
     """
     parts, start, position, closing = [], 0, 0, []
+    last = {char: text.rfind(char) for char in _CLOSING.values()}
+    unclosed = set()  # the quotes found open to the end: a later one of the kind is too, so the text is read once
     while position < len(text):
         char = text[position]
         before = text[position - 1] if position else " "
-        quoted = _QUOTED.match(text, position) if char in "'\"" and not (before.isalnum() or before == "_") else None
-        if quoted:
-            position = quoted.end()
-            continue
+        if char in "'\"" and char not in unclosed and not (before.isalnum() or before == "_"):
+            end = _end_of_quoted(text, position)
+            if end is not None:
+                position = end
+                continue
+            unclosed.add(char)
         if closing and char == closing[-1]:
             closing.pop()
-        elif char in _CLOSING and _CLOSING[char] in text[position + 1:]:
+        elif char in _CLOSING and last[_CLOSING[char]] > position:
             closing.append(_CLOSING[char])
         elif not closing and text.startswith(separator, position) and maxsplit != len(parts):
             parts.append(text[start:position])
@@ -98,8 +111,8 @@ def resolve_type_name(text: str, user_types) -> str:
     if names:
         raise ValueError(f"did you mean '{names[0]}'? Names are case-sensitive")
     # List<Book>, list[Book], Book[] and Book[0..*]
-    collection = re.fullmatch(r"\w+\s*(?:<.*>|\[.*\])", text)
-    if collection:
+    name, opening, _ = text.partition("<" if text.endswith(">") else "[")
+    if opening and text.endswith((">", "]")) and re.fullmatch(r"\w+", name.rstrip()):
         raise ValueError("a type is that of one value, not of a collection: for several values in a class, draw an "
                          "association with multiplicity '0..*' to another class; in a method, write 'any'")
     close = difflib.get_close_matches(text, [*sorted(user_types), *VALID_PRIMITIVE_TYPES], n=1, cutoff=0.75)

@@ -217,3 +217,12 @@ def test_a_requirement_may_name_the_enumeration_or_its_values_in_the_plural(tmp_
 def test_an_enumeration_the_requirement_does_not_name_or_that_lacks_a_value_proves_nothing(tmp_path, text):
     verdict = _check(tmp_path, text, ["mood: Tone"], source=_SCHEMAS_SOURCE.replace("tone: Tone", "mood: Tone"))
     assert verdict["status"] == "unverified"
+
+
+@pytest.mark.parametrize("field, status", [("stage: DealStage", "implemented"), ("stage: str", "unverified")])
+@pytest.mark.parametrize("text", ["Each deal has a DealStage: LEAD or WON", "A deal's stage must be a DealStage: LEAD or WON"])
+def test_an_enumeration_that_types_no_field_refuses_no_value(tmp_path, text, field, status):
+    source = (f'class DealStage(Enum):\n    LEAD = "LEAD"\n    WON = "WON"\n\n\n'
+              f'class DealCreate(BaseModel):\n    title: str\n    {field}\n')
+    verdict = _check(tmp_path, text, ["class DealStage(Enum):"], source=source)
+    assert verdict["status"] == status, verdict["note"]

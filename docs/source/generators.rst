@@ -1,281 +1,243 @@
 Code Generators
 ===============
 
-BESSER offers a suite of code generators designed for diverse technologies and purposes. These generators play
-a pivotal role in translating your model, created using the :doc:`buml_language`, into executable code suitable for
-various applications.
+A generator turns a model into code. It fills templates and calls no language model: the same model gives the same
+code, and it costs nothing. (:doc:`Agent personalization <generators/agent_personalization>` can ask a language model to
+rewrite the messages of an agent.)
 
-.. note::
-   Most generators consume :doc:`structural models <buml_language/model_types/structural>` (class diagrams).
-   Some generators require additional model types (GUI, agent, quantum, deployment) as noted below.
+:doc:`guides/choose-generator` helps you pick one, and says when to use the :doc:`Spec-Driven Agent
+<spec_driven_agent/index>` instead. The :doc:`command line <cli>` runs every generator without a script, and
+``besser generators`` prints their options.
 
-The generators on this page are **template-based**: one pass over your model,
-same input in, same output out, with no natural-language step. (The one
-qualification is :doc:`agent personalization <generators/agent_personalization>`,
-whose variant mechanisms can optionally call an LLM to re-write an agent's
-messages.)
+*In the editor* is the entry of the **Generate** menu. A generator without one runs from Python or with
+``besser generate <id> model.py -o out``.
 
-.. tip::
-   Need something the templates don't cover — authentication, Docker, tests —
-   or a stack with no BESSER generator at all? The
-   :doc:`Spec-Driven Agent <spec_driven_agent/index>` is the agentic layer on
-   top of these generators: it runs one of them to get a model-faithful
-   scaffold, lets an LLM customise it to satisfy a natural-language request,
-   then validates the result and repairs blocker-level issues before handing it
-   back. Most of the generators below are reachable as one of the agent's
-   :doc:`tools <spec_driven_agent/tools>`.
-
-Choosing a Generator
+From a class diagram
 --------------------
 
 .. list-table::
    :header-rows: 1
-   :widths: 20 20 15 45
+   :widths: 24 40 22 14
 
    * - Generator
-     - Input Model
-     - Output
-     - Use When
-   * - **Full Web App**
-     - Structural + GUI
-     - ZIP (React + FastAPI)
-     - You want a complete web application with frontend, backend, and database
-   * - **Django**
-     - Structural
-     - ZIP (Django project)
-     - You want a Django admin panel with ORM models
-   * - **Backend (FastAPI)**
-     - Structural
-     - ZIP (FastAPI + SQLAlchemy)
-     - You need only a REST API backend without frontend
-   * - **Spring Boot**
-     - Structural
-     - ZIP (Maven project)
-     - You need a Java REST backend with JPA entities, repositories, controllers and JUnit tests
-   * - **REST API**
-     - Structural
-     - Python files
-     - You need API endpoints and Pydantic models without database setup
-   * - **Python**
-     - Structural
-     - .py
-     - You need plain Python classes from your model
-   * - **Pydantic**
-     - Structural
-     - .py
-     - You need Pydantic validation models with OCL constraints
-   * - **Python Test Cases**
-     - Structural
-     - .py (pytest + Hypothesis)
-     - You want a pytest + Hypothesis test suite for the Python classes of your model (a Spring Boot project
-       gets its own JUnit tests)
-   * - **Java**
-     - Structural
-     - .java files
-     - You need Java class files
-   * - **SQL**
-     - Structural
-     - .sql
-     - You need DDL statements for any SQL dialect
-   * - **SQLAlchemy**
-     - Structural
-     - .py
-     - You need SQLAlchemy ORM models
-   * - **Supabase**
-     - Structural
-     - .sql
-     - You need a Supabase migration: Postgres DDL plus ``auth.users``
-       mirroring, grants and Row Level Security policies
-   * - **JSON Schema**
-     - Structural
-     - .json
-     - You need JSON Schema or Smart Data Models
-   * - **JSON Object**
-     - Object
-     - .json
-     - You need your *instances* as JSON — fixtures, seed data, a worked
-       example of a system state
-   * - **RDF**
-     - Structural
-     - .ttl
-     - You need an RDF vocabulary in Turtle format
-   * - **React**
-     - Structural + GUI
-     - ZIP
-     - You need only the React frontend (no backend)
-   * - **Flutter**
-     - Structural + GUI
-     - ZIP
-     - You need a Flutter mobile application
-   * - **Terraform**
-     - Deployment
-     - ZIP
-     - You need infrastructure-as-code for AWS or GCP
-   * - **PyTorch**
-     - Neural Network
-     - .py
-     - You need a PyTorch neural network
-   * - **TensorFlow**
-     - Neural Network
-     - .py
-     - You need a TensorFlow neural network
-   * - **Time-Series Forecaster**
-     - Neural Network
-     - .py
-     - You need a network that forecasts a series: training, prediction and a backtest
-   * - **Qiskit**
-     - Quantum Circuit
-     - .py
-     - You need Qiskit quantum circuit code
-   * - **BAF Agent**
-     - Agent
-     - ZIP
-     - You need a BESSER Agentic Framework conversational agent
-   * - **BAF Agent (personalized)**
-     - Agent + UserDiagram
-     - ZIP
-     - You want a BAF agent adapted to an end-user profile (language, style,
-       accessibility, modality); see :doc:`generators/agent_personalization`
-   * - **BPMN**
-     - BPMN
-     - .bpmn (XML)
-     - You need vendor-neutral BPMN 2.0 XML readable by every BPMN-aware tool
-   * - **Docker Compose**
-     - Deployment / project
-     - ZIP (docker-compose.yml)
-     - You need Docker Compose output for a Deployment diagram, or a project ZIP
-       with baked BAF agents for a multi-agent system runtime
-   * - **Alloy**
-     - Structural + OCL
-     - .als files (ZIP in the editor)
-     - You need an `Alloy <https://alloytools.org/>`_ specification of a class diagram
-       and its OCL constraints, to analyze it in the Alloy Analyzer
+     - What you get
+     - In the editor
+     - ``besser`` id
+   * - :doc:`Web application <generators/full_web_app>`
+     - React frontend, FastAPI backend, database. The editor creates the screens, or you design them in a GUI diagram
+     - Web > Web Application
+     - ``web_app``
+   * - :doc:`Backend <generators/backend>`
+     - FastAPI backend with a database
+     - Web > Full Backend
+     - ``backend``
+   * - :doc:`Django <generators/django>`
+     - Django project with an admin site
+     - Web > Django Project
+     - ``django``
+   * - :doc:`Spring Boot <generators/spring>`
+     - Java backend as a Maven project, with JUnit tests
+     - Web > Spring Project
+     - ``spring``
+   * - :doc:`REST API <generators/rest_api>`
+     - FastAPI routes that keep the records in memory
+     - –
+     - ``rest_api``
+   * - :doc:`SQL <generators/sql>`
+     - ``CREATE TABLE`` statements for six databases
+     - Database > SQL DDL
+     - ``sql``
+   * - :doc:`Supabase <generators/supabase>`
+     - A Supabase migration with row level security
+     - Database > Supabase
+     - ``supabase``
+   * - :doc:`SQLAlchemy <generators/alchemy>`
+     - Database classes for Python
+     - Database > SQLAlchemy DDL
+     - ``sqlalchemy``
+   * - :doc:`Python <generators/python>`
+     - Python classes
+     - OOP > Python Classes
+     - ``python``
+   * - :doc:`Java <generators/java>`
+     - Java classes
+     - OOP > Java Classes
+     - ``java``
+   * - :doc:`Python tests <generators/test_case>`
+     - pytest and Hypothesis tests for the Python classes
+     - Testing > Python Test Cases
+     - ``test_case``
+   * - :doc:`Pydantic <generators/pydantic>`
+     - Classes that validate data, with the OCL rules of the model
+     - Schema > Pydantic Models
+     - ``pydantic``
+   * - :doc:`JSON Schema <generators/json_schema>`
+     - JSON Schema, or Smart Data Models
+     - Schema > JSON Schema, Schema > Smart Data Models
+     - ``jsonschema``
+   * - :doc:`Alloy <generators/alloy>`
+     - An `Alloy <https://alloytools.org/>`_ specification, to analyse the model and its OCL rules
+     - Formal Methods > Alloy Specification
+     - ``alloy``
+   * - :doc:`RDF <generators/rdf>`
+     - An RDF vocabulary in Turtle
+     - –
+     - ``rdf``
 
-None of the above a fit? If you need a customised codebase — extra features
-(auth, JWT, Docker, tests) or a stack with no built-in generator (Rails, Rust,
-Kotlin, Next.js) — use the :doc:`Spec-Driven Agent <spec_driven_agent/index>`
-instead. It runs keyless on the free tier where the deployment offers one, or with your
-own API key.
+From a class diagram and a GUI model
+------------------------------------
 
-Web Application
----------------
+.. list-table::
+   :header-rows: 1
+   :widths: 24 40 22 14
 
-Generate complete web applications with frontend, backend, and database:
+   * - Generator
+     - What you get
+     - In the editor
+     - ``besser`` id
+   * - :doc:`React <generators/react>`
+     - The frontend of the web application alone
+     - –
+     - ``react``
+   * - :doc:`Flutter <generators/flutter>`
+     - A mobile app. **Deprecated**
+     - –
+     - ``flutter``
+
+From other models
+-----------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 40 22 14
+
+   * - Generator
+     - What you get
+     - In the editor
+     - ``besser`` id
+   * - :doc:`Agent <generators/baf>`
+     - A chatbot for the BESSER Agentic Framework, from an agent diagram
+     - BESSER Agent
+     - ``agent``
+   * - :doc:`Personalized agent <generators/agent_personalization>`
+     - The same agent, adapted to a user profile
+     - BESSER Agent
+     - –
+   * - :doc:`JSON objects <generators/json_object>`
+     - The objects of an object diagram as JSON
+     - Data > JSON Object Export
+     - ``jsonobject``
+   * - :doc:`BPMN <generators/bpmn>`
+     - BPMN 2.0 XML, from a process
+     - BPMN 2.0 XML
+     - ``bpmn``
+   * - :doc:`PyTorch <generators/pytorch>`
+     - A PyTorch network, from a neural network diagram
+     - PyTorch
+     - ``pytorch``
+   * - :doc:`TensorFlow <generators/tensorflow>`
+     - A TensorFlow network, from a neural network diagram
+     - TensorFlow
+     - ``tensorflow``
+   * - :doc:`Time-series forecaster <generators/forecaster>`
+     - A network that forecasts a series, with training and a backtest
+     - PyTorch > Time-Series Forecaster
+     - ``forecaster``
+   * - :doc:`Qiskit <generators/qiskit>`
+     - Python code of a quantum circuit
+     - Qiskit Code
+     - ``qiskit``
+   * - :doc:`Docker Compose <generators/docker_compose>`
+     - A Compose file, from a deployment diagram
+     - –
+     - ``docker_compose``
+   * - :doc:`Terraform <generators/terraform>`
+     - Infrastructure for AWS or Google Cloud, from a deployment model
+     - –
+     - ``terraform``
+
+After generating
+----------------
+
+* :doc:`generators/regenerating`: change the model, generate again and keep the edits you made in the code.
+* :doc:`generators/maps`: maps in a web application.
+* :doc:`generators/gui_tts`: a web application that reads its texts aloud.
+* :doc:`generators/build_generator`: write a generator of your own, and :doc:`make its output traceable
+  <generators/traceable_generator>`.
 
 .. toctree::
-   :maxdepth: 2
+   :hidden:
+   :caption: Web
 
    generators/full_web_app
    generators/maps
-
-Frameworks & Languages
-----------------------
-
-Generate code for various frameworks and programming languages:
+   generators/gui_tts
+   generators/react
+   generators/flutter
 
 .. toctree::
-   :maxdepth: 1
+   :hidden:
+   :caption: Backends
 
-   generators/django
    generators/backend
+   generators/django
    generators/spring
    generators/rest_api
-   generators/python
-   generators/pydantic
-   generators/test_case
-   generators/java
-   generators/flutter
-   generators/react
-   generators/gui_tts
-   generators/alloy
-
-Data & API
-----------
-
-Generate database schemas, APIs, and data formats:
 
 .. toctree::
-   :maxdepth: 1
+   :hidden:
+   :caption: Databases
 
    generators/sql
    generators/alchemy
    generators/supabase
+
+.. toctree::
+   :hidden:
+   :caption: Classes and schemas
+
+   generators/python
+   generators/java
+   generators/test_case
+   generators/pydantic
    generators/json_schema
    generators/json_object
    generators/rdf
-   generators/terraform
-
-Regenerating After a Model Change
----------------------------------
-
-Change your model without losing the edits you made in the generated code:
+   generators/alloy
 
 .. toctree::
-   :maxdepth: 1
+   :hidden:
+   :caption: Agents and processes
 
-   generators/regenerating
-
-Machine Learning
-----------------
-
-Generate machine learning model code:
+   generators/baf
+   generators/agent_personalization
+   generators/bpmn
 
 .. toctree::
-   :maxdepth: 1
+   :hidden:
+   :caption: Machine learning and quantum
 
    generators/pytorch
    generators/tensorflow
    generators/forecaster
-
-Quantum Computing
------------------
-
-Generate quantum circuit code:
-
-.. toctree::
-   :maxdepth: 1
-
    generators/qiskit
 
-Agents
-------
-
-Generate conversational agents:
-
 .. toctree::
-   :maxdepth: 1
-
-   generators/baf
-   generators/agent_personalization
-
-Business Process
-----------------
-
-Generate BPMN 2.0 XML for any BPMN-aware engine or modeller:
-
-.. toctree::
-   :maxdepth: 1
-
-   generators/bpmn
-
-Deployment
-----------
-
-Generate Docker Compose output from UML Deployment models, including
-project-level build contexts for multi-agent systems:
-
-.. toctree::
-   :maxdepth: 1
+   :hidden:
+   :caption: Deployment
 
    generators/docker_compose
-
-Build Your Own
---------------
-
-Create custom code generators:
+   generators/terraform
 
 .. toctree::
-   :maxdepth: 1
+   :hidden:
+   :caption: After generating
+
+   generators/regenerating
+
+.. toctree::
+   :hidden:
+   :caption: Your own
 
    generators/build_generator
    generators/traceable_generator

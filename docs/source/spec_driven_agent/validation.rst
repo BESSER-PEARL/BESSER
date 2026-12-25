@@ -1424,7 +1424,14 @@ that edited the tree is kept only if all of these hold:
    dependencies or a check that did not run hide ``tsc`` and the frontend build
    of that project, and each other compiler the same way (one that read the code and
    lacked only the project's packages hides nothing: a new syntax error is new), ``tsc`` errors hide its build, and a syntax error hides the
-   lint of its file. The families are one table in ``validation/issues.py``; a
+   lint of its file. A compiler that showed only part of a project's errors
+   before the attempt hides the rest in the same way: a list cut at the
+   collector's limit ("+N more errors truncated"), or, for ``tsc``, a list of
+   syntax errors only (it reports type errors once every file parses). This is
+   read from the tree before the attempt only, so an attempt that repairs some
+   of twenty errors is kept although other errors come into view; while a list
+   is cut, a file the attempt broke in that project cannot be told from them and
+   is left to the next attempt. The families are one table in ``validation/issues.py``; a
    finding of no family always counts. A failing ``test_api`` workflow that the
    attempt itself wrote is in the same position: it tested nothing on the tree
    before, so it is not an added failure. It is compared by its exact name; a

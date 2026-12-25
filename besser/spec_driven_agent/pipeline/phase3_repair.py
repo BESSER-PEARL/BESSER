@@ -103,6 +103,7 @@ from besser.spec_driven_agent.validation.issues import (
     _hard_blockers,
     could_not_run,
     hidden_families,
+    partly_reported,
     is_completion_issue,
     judge_ran,
     required_check_unverified,
@@ -956,11 +957,12 @@ class Phase3RepairMixin:
 
     def _hidden_before(self, issues: list[ValidationIssue], facts, revision: str) -> set:
         """The check families that could not run on the tree before an attempt: from its
-        findings (``hidden_families``) and the probe's facts for it. Where the probe
+        findings (``hidden_families``, and ``partly_reported`` for a compiler that showed
+        only part of a project's errors) and the probe's facts for it. Where the probe
         measured that tree, its boot verdict alone says whether runtime checks ran.
         Creates and actions that needed a record are excused per entity instead
         (``_newly_reachable``)."""
-        hidden = hidden_families(issues)
+        hidden = hidden_families(issues) | partly_reported(issues)
         if facts and facts[0] == revision and facts[1]:
             hidden.discard(("runtime", ""))
             if any(backend.get("boot") != "ok" for backend in facts[1]):

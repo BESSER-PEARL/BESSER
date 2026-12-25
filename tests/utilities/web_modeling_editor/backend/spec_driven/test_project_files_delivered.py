@@ -174,6 +174,60 @@ def test_an_imported_repository_keeps_a_tracked_dist_and_its_new_bundles(tmp_pat
     assert github_sync._hidden_from_run("target/never/held.rs", [], own)
 
 
+def test_a_tracked_build_is_delivered_and_stays_out_of_what_the_agent_reads(tmp_path):
+    """Its files would fill the inventory; what the agent writes there it sees again, in a later edit too."""
+    repo = tmp_path / "repo"
+    source = ["pom.xml", "src/main/java/App.java"]
+    tracked = [f"{folder}/classes/shop/Part{number}.java" for folder in ("build", "target") for number in range(150)]
+    for rel in source:
+        put(repo, rel)
+    plain = build_inventory(str(repo), None, "none")
+    for rel in tracked:
+        put(repo, rel, f"class {rel.split('/')[0].title()}Part {{}}\n")
+    record_project_files(str(repo))
+    assert build_inventory(str(repo), None, "none") == plain
+
+    first = tmp_path / "besser_llm_first"
+    runner_module._seed_workspace_from_base(str(repo), str(first))
+    record_project_files(str(first))
+    orchestrator = _build_orchestrator(first)
+    _write(orchestrator, {"src/main/java/build/Plan.java": "class BuildPart {}\n"})
+    names, _done, entry = _package(first, orchestrator)
+    assert names == sorted([*source, "src/main/java/build/Plan.java", *tracked])
+
+    second = tmp_path / "besser_llm_second"
+    runner_module._seed_workspace_from_base(str(first), str(second))
+    archive = tmp_path / "besser_llm_archive"
+    archive.mkdir()
+    runner_module._seed_workspace_from_archive(entry.file_path, str(archive), True)
+    for seeded in (second, archive):
+        record_project_files(str(seeded))
+        assert [item["path"] for item in _build_orchestrator(seeded).executor._list_dir(str(seeded))
+                if not item["path"].startswith((".besser", ".agent-trace", "BESSER_GEN"))] == [
+                    "pom.xml", "src/main/java/App.java", "src/main/java/build/Plan.java"]
+        found = _build_orchestrator(seeded).executor.execute("search_in_files", {"pattern": "class BuildPart"})
+        assert "Plan.java" in found and "build/classes" not in found
+        assert len(github_sync.recorded_files(str(seeded))) == len(tracked) + 1
+
+
+def test_an_edit_of_an_app_made_before_the_record_keeps_what_was_written_beside_a_csproj(tmp_path):
+    base = tmp_path / "besser_llm_base"
+    base.mkdir()
+    orchestrator = _build_orchestrator(base)
+    _write(orchestrator, {"Loans.csproj": "<Project/>\n", "bin/setup": "#!/bin/sh\n"})
+    put(base, "bin/Debug/net9.0/Loans.dll", _BINARY)
+    orchestrator._save_recipe("Build it", 1.0)
+    os.remove(base / ".besser_project_files.json")
+
+    edit = tmp_path / "besser_llm_edit"
+    runner_module._seed_workspace_from_base(str(base), str(edit))
+    record_project_files(str(edit))
+    assert _files(edit) == ["Loans.csproj", "bin/setup"] == _pushed(base, tmp_path)
+    assert "bin/setup" in build_inventory(str(edit), None, "none")
+    runner_module.drop_installed_dependencies(str(base))
+    assert _files(base) == ["Loans.csproj", "bin/setup"]
+
+
 def test_an_import_records_what_the_repository_holds_in_build_folders(tmp_path, monkeypatch):
     monkeypatch.setattr(runner_module, "_run_workspace_root", lambda: str(tmp_path))
 
@@ -251,6 +305,6 @@ def test_a_script_kept_in_a_build_folder_does_not_bring_the_bundles_beside_it(tm
 
 
 def test_a_damaged_record_is_no_record(tmp_path):
-    put(tmp_path, ".besser_project_files.json", json.dumps({"a": 1}))
+    put(tmp_path, ".besser_project_files.json", json.dumps(["build/a.go"]))
     put(tmp_path, "build/a.go")
     assert _build_orchestrator(tmp_path)._workspace_file_list() == []

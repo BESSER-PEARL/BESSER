@@ -115,6 +115,9 @@ class App:
                 warnings.simplefilter("ignore")
                 patch.chdir(self.folder)
                 patch.syspath_prepend(str(self.folder))
+                # As process() does. Python takes a .pyc for the source while its size and second of change are the same,
+                # and two versions of the model can be generated in one second: the app would start with the earlier one.
+                patch.setattr(sys, "dont_write_bytecode", True)
                 patch.delenv("DATABASE_URL", raising=False)
                 if not self.is_sqlite:
                     patch.setenv("DATABASE_URL", self.url)

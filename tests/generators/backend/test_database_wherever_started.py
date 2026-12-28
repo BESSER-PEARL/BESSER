@@ -15,6 +15,7 @@ import pytest
 
 from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
 from besser.generators.backend import BackendGenerator
+from besser.generators.sql_alchemy import SQLAlchemyGenerator
 
 # Starts the app of the folder argv[1], posts a book for each other argument and prints the titles of all books.
 START = """
@@ -29,15 +30,17 @@ print(json.dumps([book["title"] for book in client.get("/book/").json()]))
 """
 
 
+def books_model(model_name="Library", attributes=("title",)):
+    return DomainModel(model_name, types={Class("Book", attributes={Property(name, StringType) for name in attributes})})
+
+
 class App:
     """A backend in the folder ``api`` of ``root``."""
 
     def __init__(self, root, model_name="Library", folder="api", attributes=("title",)):
         self.root, self.folder = root, root / folder
         self.own, self.above = (folder / "data" / f"{model_name}.db" for folder in (self.folder, root))
-        BackendGenerator(DomainModel(model_name, types={Class("Book", attributes={
-            Property(name, StringType) for name in attributes})}),
-                         output_dir=str(self.folder)).generate()
+        BackendGenerator(books_model(model_name, attributes), output_dir=str(self.folder)).generate()
 
     def run(self, started_from, *titles, code=START, url=None):
         env = {name: value for name, value in os.environ.items() if name != "DATABASE_URL"}
@@ -123,6 +126,24 @@ def test_the_records_of_another_app_in_the_folder_above(tmp_path, other_folder, 
             ", ".join(attributes), ", ".join("'Emma'" for _ in attributes)))
     assert app.books(app.folder) == app.books(app.root) == ["Emma"]
     assert file.read_bytes() == before and other.books(tmp_path) == ["Dune"]
+
+
+@pytest.mark.parametrize("folder", [".", "output", "output/tables"])
+@pytest.mark.parametrize("attributes", [("title",), ("title", "isbn")])
+def test_the_records_of_a_program_with_the_tables_in_the_folder_above(tmp_path, folder, attributes):
+    """The SQLAlchemy generator alone gives a program that has its file in the folder it is started from."""
+    SQLAlchemyGenerator(books_model(), output_dir=str(tmp_path / folder)).generate()
+    env = {name: value for name, value in os.environ.items() if name != "DATABASE_URL"}
+    subprocess.run([sys.executable, os.path.join(folder, "sql_alchemy.py")], cwd=tmp_path, env=env, timeout=120, check=True)
+    file = tmp_path / "data" / "Library.db"
+    with contextlib.closing(sqlite3.connect(file)) as mine, mine:
+        mine.execute("INSERT INTO book (title) VALUES ('Mine')")
+    before = file.read_bytes()
+    app = App(tmp_path, folder="output_backend", attributes=attributes)
+
+    assert app.books(app.folder) == []
+    assert f"The records in {file} are not shown." in app.log
+    assert app.own.exists() and file.read_bytes() == before
 
 
 def test_the_last_record_is_deleted(app):

@@ -123,9 +123,11 @@ def _made_here(file):
 
 
 def _other_app_beside(app_folder):
-    """Whether another generated app is in the folder above this one, or in a folder of it."""
-    return any(not main.parent.samefile(app_folder) for pattern in ("main_api.py", "*/main_api.py", "*/*/main_api.py")
-               for main in app_folder.parent.glob(pattern))
+    """Whether another generated app, or a sql_alchemy.py generated on its own, which makes a file of that name too, is in
+    the folder above this one or up to two folders below it."""
+    return any(not tables.parent.samefile(app_folder)
+               for pattern in ("sql_alchemy.py", "*/sql_alchemy.py", "*/*/sql_alchemy.py")
+               for tables in app_folder.parent.glob(pattern))
 
 
 def refuse_new_file(file, new_file=None):

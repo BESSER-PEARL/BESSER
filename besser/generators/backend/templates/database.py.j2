@@ -3,14 +3,11 @@ import os
 import logging
 import re
 import weakref
-from pathlib import Path
 from fastapi import Depends, HTTPException
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy import create_engine, event{% if invariants or link_limits %}, inspect as sa_inspect{% endif +%}
-from sqlalchemy.engine import URL
 from sqlalchemy.orm import sessionmaker
-from database_update import default_file, fit_database, left_over, refuse_new_file  # noqa: F401 (main_api.py reads left_over)
-import sql_alchemy as _models
+from database_update import fit_database, left_over, refuse_new_file  # noqa: F401 (main_api.py reads left_over)
 from sql_alchemy import Base, _configure_sqlite_engine
 {% if invariants %}
 {% if more_ocl_helpers %}
@@ -19,6 +16,9 @@ import datetime as _datetime
 import operator
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
+{% endif %}
+{% if invariants or link_limits %}
+import sql_alchemy as _models
 {% endif %}
 
 logger = logging.getLogger(__name__)
@@ -40,20 +40,17 @@ SCHEMA_MISMATCH = None
 
 def init_db():
     global SCHEMA_MISMATCH
-    url = os.getenv("DATABASE_URL")
-    is_default = url is None
-    if is_default:
-        url = URL.create("sqlite", database=str(default_file("{{name}}")))
-    elif url == "sqlite:///./data/{{name}}.db":  # docker-compose.yml sets it
-        refuse_new_file(Path("data", "{{name}}.db"))
-    is_sqlite = str(url).startswith("sqlite")
-    if is_sqlite and not is_default:
-        # A URL like that one names a file in the folder data; other DBMS need no local directory
-        os.makedirs("data", exist_ok=True)
+    default_url = "sqlite:///./data/{{name}}.db"
+    SQLALCHEMY_DATABASE_URL = os.getenv("DATABASE_URL", default_url)
+    if SQLALCHEMY_DATABASE_URL == default_url:  # docker-compose.yml sets it too
+        refuse_new_file(default_url)
     # check_same_thread is a SQLite-only argument; do not pass it to other drivers
-    connect_args = {"check_same_thread": False} if is_sqlite else {}
+    connect_args = {"check_same_thread": False} if SQLALCHEMY_DATABASE_URL.startswith("sqlite") else {}
+    if SQLALCHEMY_DATABASE_URL.startswith("sqlite"):
+        # Folder for the default local SQLite database; other DBMS need no local directory
+        os.makedirs("data", exist_ok=True)
     engine = create_engine(
-        url,
+        SQLALCHEMY_DATABASE_URL,
         connect_args=connect_args,
         pool_size=POOL_SIZE,
         max_overflow=MAX_OVERFLOW,
@@ -61,8 +58,6 @@ def init_db():
         echo=False
     )
     _configure_sqlite_engine(engine)
-    if is_default:  # its own engine is for the folder the app is started from; extensions.py can use it
-        _models.DATABASE_URL, _models.engine = url.render_as_string(), engine
     SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
     SCHEMA_MISMATCH = fit_database(engine, Base)
     if SCHEMA_MISMATCH:

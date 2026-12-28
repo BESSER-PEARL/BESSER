@@ -611,9 +611,6 @@ infinite, a page of more than 1000 records, and more than 1000 items in one bulk
 * A method that raises ``ValueError`` answers 400 with its message instead of 500.
 * A class below an abstract class with an identifier can be created. It answered 409.
 * An abstract class without a subclass, and a record that is linked to itself, no longer give answers of 500.
-* The SQLite database is in the folder of the application, wherever it is started from. A file with records that an
-  earlier version made under the folder it was started from is still used. See
-  :ref:`backend-database-after-a-model-change`.
 * The default title of the API writes the underscores of the model's name as spaces: "My Shop API" for ``My_Shop``.
 
 .. admonition:: Generating an existing backend again

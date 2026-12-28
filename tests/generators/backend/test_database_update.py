@@ -1007,7 +1007,7 @@ def test_a_model_with_another_name(sqlite_app):
     with pytest.raises(SystemExit) as stopped:
         app.start()
     message = stopped.value.code
-    assert f"There is no database Bookshop.db in the folder {data}, which has Shop.db, with records." in message
+    assert "There is no database Bookshop.db in the folder data, which has Shop.db, with records." in message
     assert "rename its file to Bookshop.db" in message and "set DATABASE_URL" in message
     assert sorted(file.name for file in data.iterdir()) == ["Shop.backup-1.db", "Shop.db"]
     # Another app in the same folder: an empty file, or a file of its own choice.

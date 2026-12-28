@@ -47,7 +47,7 @@ Install what it needs in an environment of its own, and start it:
 
 Open ``http://localhost:8000/docs`` to try every route. A book posted as ``{"title": "Dune", "pages": 412}`` is stored and gets
 an ``id``; one with ``"pages": "many"`` is refused with ``422`` and the reason. The database is the SQLite file
-``data/Library.db`` in the folder of the application until you set ``DATABASE_URL``.
+``data/Library.db`` until you set ``DATABASE_URL``.
 
 In the editor: **Generate > Web > Full Backend**. In a terminal: ``besser generate backend model.py -o out``.
 
@@ -89,7 +89,7 @@ One module for each concern:
 
    + ``main_api.py``: The slim FastAPI application entry point (app setup, middleware, exception handlers, system endpoints, and one ``include_router`` per resource). It keeps its historical filename and module-level ``app`` object, so ``uvicorn main_api:app`` works unchanged. Its CORS setting allows any origin without credentials (cookies); to send cookies, list the frontend's origins in ``allow_origins`` and set ``allow_credentials=True``.
    + ``routers/<class>.py``: One router module per class in the model, containing all of that class's CRUD, relationship and method endpoints.
-   + ``database.py``: The shared engine/session setup and the ``get_db`` dependency. The database is the SQLite file ``data/<model>.db`` in the folder of the application, and can be overridden with the ``DATABASE_URL`` environment variable.
+   + ``database.py``: The shared engine/session setup and the ``get_db`` dependency. The database defaults to ``sqlite:///./data/<model>.db`` and can be overridden with the ``DATABASE_URL`` environment variable (shared with ``sql_alchemy.py``, so the ORM and the API always point at the same database).
    + ``database_update.py``: Changes the tables of an existing database to a changed model when the application starts, and keeps the records. See :ref:`backend-database-after-a-model-change`.
    + ``bal_stdlib.py``: The B-UML Action Language standard-library helpers plus the association-class link helpers, shared by the routers.
    + ``sql_alchemy.py``: Includes SQL Alchemy database models.
@@ -455,36 +455,17 @@ the generated ``Dockerfile`` copies ``extensions.py`` into the image when it exi
 
 The Database After a Model Change
 ---------------------------------
-Without ``DATABASE_URL`` the application keeps its data in the SQLite file ``data/<model name>.db`` in its own folder,
-wherever it is started from. The file keeps that name while the model does. So change the model, generate the
-application over its old version (or pull it), install its packages again (``pip install -r requirements.txt``;
+Without ``DATABASE_URL`` the application keeps its data in the SQLite file ``data/<model name>.db``, under the
+folder it is started from. The file keeps that name while the model does. So change the model, generate
+the application over its old version (or pull it), install its packages again (``pip install -r requirements.txt``;
 ``start.py`` and ``docker compose up --build`` do it) and start it: **it changes the tables of an SQLite or PostgreSQL
 database to the new model by itself, and the records stay.** When neither the model nor the version of BESSER changed,
 nothing happens. A newer version can add an index or a rule to the same model; that is done and said in the same way.
 
 .. code-block:: text
 
-    The database /home/ana/library/backend/data/Library.db was changed for this version of the app, and its records are
-    kept: added Book.pages (0 in 12 records); added Loan. As it was before:
-    /home/ana/library/backend/data/Library.backup-1.db
-
-An application generated with BESSER 9.0 or earlier made the file under the folder it was started from, and its records can
-still be there. The application logs which file it uses when that is not the one in its own folder, and names a file with
-records that it does not show:
-
-* A file with records in the folder it is started from is used as before, unless the application has records in a file
-  that this version made in its own folder.
-* The file in the folder above its own is used from everywhere else, while the application has no records and no file of
-  this version, and no other ``sql_alchemy.py`` is in that folder or up to two folders below it. Every generated
-  application has one, and so has a program made with the :doc:`SQLAlchemy generator <alchemy>`: the file can be theirs.
-
-To have one place, stop the application and move the file to the folder ``data`` beside ``main_api.py``. The file is only
-recognized by its name, so **it can be the file of another program whose model has the same name**, and the application
-would change its tables and records. ``python sql_alchemy.py``, run by itself, makes such a file: ``data/<model name>.db``
-under the folder it is started from. When you keep two such programs side by side, start the application from its own
-folder. That is not enough when the ``sql_alchemy.py`` of the other one has another name or is somewhere else: then set
-``DATABASE_URL`` to a file of its own for the application, for example
-``DATABASE_URL=sqlite:////home/ana/library/v2.db``. Set it too when the application cannot write to its own folder.
+    The database ./data/Library.db was changed for this version of the app, and its records are kept: added
+    Book.pages (0 in 12 records); added Loan. As it was before: /home/ana/library/backend/data/Library.backup-1.db
 
 ``database_update.py`` does this when the application starts. It compares the database with ``sql_alchemy.py`` through
 `Alembic <https://alembic.sqlalchemy.org>`_, so it also sees a column you added there by hand.
@@ -548,13 +529,13 @@ that start at the same time make them once.
 
 .. code-block:: text
 
-    The database /home/ana/library/backend/data/Library.db was created from an earlier version of the model, and its
-    records do not fit this one. Nothing was changed, and the app did not start:
+    The database ./data/Library.db was created from an earlier version of the model, and its records do not fit this
+    one. Nothing was changed, and the app did not start:
       - Book.pages is new and required, and 12 records have no value for it: give it a default value, or make it optional.
     Correct the model and generate the app again, or change the database: pip install "besser[migrate]", then in
     /home/ana/library/backend run 'besser migrate .', which asks what to do with these records and keeps a copy of the file.
     The previous version of the app still works with this database. To start with an empty one, rename the file
-    /home/ana/library/backend/data/Library.db to Library.db.old.
+    ./data/Library.db to Library.db.old.
 
 It stops because in these cases it would fail on your records or show them as if their values were gone, and records you
 add then would make it harder to go back. The message names :doc:`besser migrate <../cli/migrate>` where it can help: it
@@ -767,8 +748,7 @@ How the model shapes these endpoints:
   is read with the attributes of the direct subclass it belongs to; those a
   deeper subclass adds are in the answers of that class. When the
   abstract class declares the identifier, creating a record with one that
-  another subclass already uses answers 409. Without a subclass, its lists are
-  empty.
+  another subclass already uses answers 409.
 * The request body of a class has the ends it can **navigate**, and also an end
   it cannot navigate when every record must have one and the API asks for it: no
   record could be created without it. An optional end that is not navigable

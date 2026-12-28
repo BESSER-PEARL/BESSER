@@ -25,8 +25,6 @@ CLASS_OF_RECORD = "type_spec"
 WAIT_SECONDS = 60
 # Any number, as long as every process of the app takes the same one: PostgreSQL knows a lock by its number.
 LOCK_NUMBER = 7238419
-# The application_id in the header of an SQLite file that default_file made in the folder of the app.
-MADE_HERE = 0x42455352
 NO_VALUE = object()
 # Whole numbers up to this one stay the same when a column takes decimal ones.
 EXACT_IN_A_FLOAT = 2 ** 53
@@ -76,66 +74,11 @@ def fit_database(engine, base):
     return differs
 
 
-def default_file(name):
-    """The SQLite file of an app without DATABASE_URL: ``data/<name>.db`` in the folder of the app, wherever it is
-    started from.
-
-    Earlier versions had it in the folder they were started from, and another app can have a file of that name there.
-    So a file with records in the folder the app is started from is used as before, unless the app has records in a file
-    that this version made. The one in the folder above its own is used only while the app has neither records nor a file
-    that this version made, and no other app is there that it can belong to.
-    """
-    app_folder = Path(os.path.abspath(__file__)).parent
-    file, start_file, parent_file = (
-        folder / "data" / f"{name}.db" for folder in (app_folder, Path.cwd(), app_folder.parent))
-    others = [other for other in dict.fromkeys((start_file, parent_file))
-              if os.path.isfile(other) and not (file.exists() and other.samefile(file)) and _has_records(other)]
-    made_here, has_records = _made_here(file), file.exists() and _has_records(file)
-    if start_file in others and not (made_here and has_records):
-        used = start_file
-    elif parent_file in others and not (made_here or has_records or _other_app_beside(app_folder)):
-        used = parent_file
-    else:
-        used = file
-    for other in others:
-        if other != used:
-            logger.warning("The app uses the database %s. The records in %s are not shown. If the app should show "
-                           "them, stop it and replace %s with that file.", used, other, file)
-    if used != file:
-        logger.warning("The app uses the database %s, where an earlier version of it kept the records. To have it in "
-                       "the folder of the app, stop the app and move the file to %s. If the records are of another app, "
-                       "set DATABASE_URL to another file.", used, file)
-    elif not file.exists():
-        refuse_new_file(file)
-        refuse_new_file(start_file, file)
-        file.parent.mkdir(exist_ok=True)
-        with contextlib.closing(sqlite3.connect(file)) as connection:
-            connection.execute(f"PRAGMA application_id = {MADE_HERE}")
-    return used
-
-
-def _made_here(file):
-    """Whether default_file made this SQLite file. Its header says so, which can be read while a program locks it."""
-    if not file.exists():
-        return False
-    with file.open("rb") as header:
-        return header.read(72)[68:] == MADE_HERE.to_bytes(4, "big")
-
-
-def _other_app_beside(app_folder):
-    """Whether another generated app, or a sql_alchemy.py generated on its own, which makes a file of that name too, is in
-    the folder above this one or up to two folders below it."""
-    return any(not tables.parent.samefile(app_folder)
-               for pattern in ("sql_alchemy.py", "*/sql_alchemy.py", "*/*/sql_alchemy.py")
-               for tables in app_folder.parent.glob(pattern))
-
-
-def refuse_new_file(file, new_file=None):
-    """End the app when ``file``, named after the model, is new and another SQLite file beside it has records: the model
-    can have had another name, and the app would look as if they were gone. ``new_file`` is where the app would make a
-    new database, when that is another file."""
-    new_file = new_file or file
-    if file.exists() or new_file.exists():
+def refuse_new_file(url):
+    """End the app when the SQLite file of ``url``, named after the model, is new and another one beside it has records:
+    the model can have had another name, and the app would look as if they were gone."""
+    file = Path(sa.engine.make_url(url).database)
+    if file.exists():
         return
     others = [other.name for other in sorted(file.parent.glob("*.db"))
               if not re.search(r"\.backup-(\d+|unfinished)$", other.stem) and _has_records(other)]
@@ -144,7 +87,7 @@ def refuse_new_file(file, new_file=None):
             f"There is no database {file.name} in the folder {file.parent}, which has {' and '.join(others)}, with records. "
             "The file is named after the model. Nothing was changed, and the app did not start.\n"
             f"If the model had another name before, stop the app and rename its file to {file.name}. If the records are "
-            f"of another app, or to start with an empty database, make an empty file {new_file}, or set "
+            f"of another app, or to start with an empty database, make an empty file {file.name} there, or set "
             "DATABASE_URL to another file.")
 
 

@@ -18,8 +18,13 @@
 {#- Method annotations stay unevaluated: they may name a class defined further down, or a field's name. #}
 from __future__ import annotations
 
+{% if lists %}
+import json as _json
+{% endif %}
 {% if ns_re.uses_re %}
 import re
+{% endif %}
+{% if ns_re.uses_re or lists %}
 
 {% endif %}
 {% if has_temporal_default(model) or ns_re.dates %}
@@ -37,6 +42,8 @@ from django.core.exceptions import ValidationError
 {% endif %}
 {% if lists %}
 from django.core.serializers.json import DjangoJSONEncoder
+from django.db.migrations import AlterField as _AlterField
+from django.db.models.signals import pre_migrate as _pre_migrate
 from django.utils.deconstruct import deconstructible
 
 
@@ -67,6 +74,40 @@ class _ListField(models.JSONField):
     def save_form_data(self, instance, data):
         super().save_form_data(instance, [] if data is None else data)  # an emptied input
 
+
+class _ValueToList(_AlterField):
+    """Turns a column that holds one value, as BESSER 9.0 and earlier made it, into a list with that value."""
+
+    def database_forwards(self, app_label, schema_editor, from_state, to_state):
+        model = from_state.apps.get_model(app_label, self.model_name)
+        database = schema_editor.connection.alias
+        if (isinstance(model._meta.get_field(self.name), models.JSONField)
+                or not self.allow_migrate_model(database, model)):
+            super().database_forwards(app_label, schema_editor, from_state, to_state)
+            return
+        values = list(model._base_manager.using(database).values_list("pk", self.name))
+        # Through a text column: the old one may have no room for a list, and the new one takes nothing else.
+        as_text = _AlterField(self.model_name, self.name, models.TextField(null=True))
+        text_state = from_state.clone()
+        as_text.state_forwards(app_label, text_state)
+        as_text.database_forwards(app_label, schema_editor, from_state, text_state)
+        records = text_state.apps.get_model(app_label, self.model_name)._base_manager.using(database)
+        for key, value in values:
+            text = _json.dumps([] if value in (None, "") else [value], cls=DjangoJSONEncoder)
+            records.filter(pk=key).update(**{self.name: text})
+        super().database_forwards(app_label, schema_editor, text_state, to_state)
+
+
+def _keep_values(plan=(), **kwargs):
+    """``migrate`` calls this with the migrations it is about to run."""
+    for migration, _ in plan:
+        migration.operations = [
+            _ValueToList(operation.model_name, operation.name, operation.field, operation.preserve_default)
+            if type(operation) is _AlterField and isinstance(operation.field, _ListField) else operation
+            for operation in migration.operations]
+
+
+_pre_migrate.connect(_keep_values, dispatch_uid=f"{__name__}._keep_values")
 
 # An attribute of the model may be called "list".
 _empty_list = list

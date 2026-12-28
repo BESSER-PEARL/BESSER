@@ -1590,7 +1590,7 @@ generated code, and ``regenerate`` refuses it (status 2):
 .. code-block:: console
 
    $ besser regenerate python library.py -o out
-   error: out holds generated files (classes.py) but no .besser_generated.json, so your edits cannot be told from generated code. Record it once with the model those files came from: 'besser regenerate python <that model> -o out --adopt', then regenerate with the changed model.
+   error: out holds generated files (classes.py) but no .besser_generated.json, so your edits cannot be told from generated code. Record it once with the model those files came from, and the version of BESSER that generated them: 'besser regenerate python <that model> -o out --adopt', then regenerate with the changed model.
 
 Adopt it once with ``--adopt`` and the model it was generated from, before you
 change the model. This changes no file that is there; a generated file that is
@@ -1602,7 +1602,10 @@ missing is written:
    Recorded out as the 'python' generator's output for library.py; no file was changed. 'besser regenerate' now keeps the edits made in it.
 
 Files that differ from that model's output are listed in a warning and count
-as your edits from then on. ``--adopt`` on a directory that has its record is
+as your edits from then on. Another version of BESSER generates other code: a
+directory that one made is refused, with nothing written, when it lacks files
+that this version generates. Adopt it with that version, as in
+:ref:`these steps <regenerating-another-version>`. ``--adopt`` on a directory that has its record is
 refused: ``out already has .besser_generated.json: there is nothing to adopt;
 run it without --adopt``.
 

@@ -55,6 +55,7 @@ _YOUR_EDIT = b"<<<<<<< your edit"
 _GENERATED = b">>>>>>> generated from your model"
 _UNRESOLVED = re.compile(rb"^" + re.escape(_YOUR_EDIT) + rb"\r?$", re.MULTILINE)
 _PATHS_NAMED = 3  # in the refusal of a folder without a record
+_GUIDE = "https://besser.readthedocs.io/en/latest/generators/regenerating.html#folders-generated-earlier"
 _NOT_OUTPUT = frozenset({".git", ".venv", "__pycache__", "node_modules"})
 _DEFAULT_MODE = 0o644
 # Scratch folders: the generator's output, and the copy a preview merges into. The editor
@@ -65,6 +66,11 @@ NEW, CHANGED, UNCHANGED = "new", "changed", "unchanged"
 # A Spec-Driven app keeps its own base and line authorship. A merge here would update neither: the
 # next modify run would read these lines as a person's edits.
 _SPEC_DRIVEN_RECORDS = (GENERATOR_OUTPUT_FILENAME, ATTRIBUTION_FILENAME)
+
+
+def _first_few(files: list[str]) -> str:
+    """The first of ``files``, comma-separated, with ``...`` when there are more."""
+    return ", ".join(files[:_PATHS_NAMED]) + (", ..." if len(files) > _PATHS_NAMED else "")
 
 
 class RegenerationError(Exception):
@@ -87,15 +93,37 @@ class UnrecordedOutputError(RegenerationError):
         self.folder, self.files = folder, list(files)
         super().__init__(f"{folder} holds generated files ({self.named_files()}) but no {RECORD_FILENAME}, so edits "
                          "cannot be told from generated code. Run regenerate(adopt=True) once on a generator holding "
-                         "the model those files came from.")
+                         "the model those files came from, with the version of BESSER that generated them.")
 
     def named_files(self) -> str:
         """The first few of ``files``, comma-separated, with ``...`` when there are more."""
-        more = ", ..." if len(self.files) > _PATHS_NAMED else ""
-        return ", ".join(self.files[:_PATHS_NAMED]) + more
+        return _first_few(self.files)
 
     def _naming(self, copy: str, folder: str) -> UnrecordedOutputError:
         return type(self)(self.folder.replace(copy, folder), self.files)
+
+
+class NotThisOutputError(RegenerationError):
+    """``adopt`` on a folder that another version of BESSER, or another model, generated: it lacks files, and others
+    differ. What that version or model did otherwise would count as edits, and hide what this one generates.
+
+    Attributes:
+        folder: The output folder.
+        missing: The generated files that are not in it, relative to it with ``/``, sorted.
+        differing: Those that are there and differ.
+    """
+
+    def __init__(self, folder: str, missing: list[str], differing: list[str]):
+        self.folder, self.missing, self.differing = folder, list(missing), list(differing)
+        super().__init__(
+            f"{folder} is not what this version of BESSER generates from this model: it lacks {_first_few(self.missing)}, "
+            f"and {_first_few(self.differing)} differ. Nothing was changed, as your edits cannot be told from what "
+            "another version or model generated. If you edited nothing, generate over it. To keep your edits, record it "
+            "with the version of BESSER and the model that made it, then regenerate with this version: "
+            f"{_GUIDE}. If you deleted those files yourself, put them back first.")
+
+    def _naming(self, copy: str, folder: str) -> NotThisOutputError:
+        return type(self)(self.folder.replace(copy, folder), self.missing, self.differing)
 
 
 class ConflictsPendingError(RegenerationError):
@@ -202,13 +230,15 @@ def regenerate_output(generator: GeneratorInterface, adopt: bool = False) -> Reg
         # A missing file may be one a stopped generation never wrote: recorded as it is, it would read as deleted by you.
         missing = {rel: new.get(rel, content) for rel, content in output.items()
                    if not os.path.lexists(os.path.join(folder, *rel.split("/")))}
+        recorded = {**new, **base}
+        report.differs_from_model = sorted(
+            rel for rel in new if rel not in missing and _is_edited(current.get(rel), recorded[rel]))
+        if missing and report.differs_from_model:
+            raise NotThisOutputError(folder, sorted(missing), report.differs_from_model)
         _require_writable_paths(folder, missing)
         for rel, content in sorted(missing.items()):
             _write(folder, rel, content, modes.get(rel, _DEFAULT_MODE))
             report.written.append(rel)
-        recorded = {**new, **base}
-        report.differs_from_model = sorted(
-            rel for rel in new if rel not in missing and _is_edited(current.get(rel), recorded[rel]))
     else:
         # First, as a case rename already moves a file: through a planted link it would leave the folder.
         _require_writable_paths(folder, output)
@@ -225,7 +255,10 @@ def regenerate_output(generator: GeneratorInterface, adopt: bool = False) -> Reg
         report.differs_from_model = sorted(
             rel for rel in set(base) - in_record if _is_edited(current.get(rel), base[rel]))
         report.kept_removed_from_model.extend(_follow_case_renames(folder, base, current, new))
-        _apply(folder, base, current, new, modes, report, save)
+        # ``generate()`` writes no header, but the record has it: that is no edit, and must not clash with the first lines.
+        bare = {rel for rel in current.keys() & base.keys() if without_header(base[rel]) != base[rel]
+                and without_header(current[rel]) == current[rel]}
+        _apply(folder, _without_headers(base, bare), current, _without_headers(new, bare), modes, report, save)
         _write_binaries(folder, output, new, modes, report)
         report.kept_removed_from_model.extend(
             rel for rel in (record or {}).get("binaries", []) if rel not in output
@@ -233,6 +266,10 @@ def regenerate_output(generator: GeneratorInterface, adopt: bool = False) -> Reg
     save(recorded, report.conflicted)
     _log(folder, report)
     return report
+
+
+def _without_headers(files: dict[str, bytes], bare: set[str]) -> dict[str, bytes]:
+    return {rel: without_header(content) if rel in bare else content for rel, content in files.items()}
 
 
 def _is_edited(found: bytes | None, generated: bytes) -> bool:

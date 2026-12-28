@@ -202,7 +202,7 @@ def test_a_directory_generated_without_a_record_is_refused_until_it_is_adopted(b
 
     assert refused.returncode == 2
     assert "out holds generated files (classes.py) but no .besser_generated.json" in refused.stderr
-    assert ("Record it once with the model those files came from: "
+    assert ("Record it once with the model those files came from, and the version of BESSER that generated them: "
             "'besser regenerate python <that model> -o out --adopt'") in refused.stderr
 
     adopted = besser("regenerate", "python", model, "-o", "out", "--adopt", "--json")
@@ -455,7 +455,8 @@ def test_the_unrecorded_refusal_gives_the_cli_command_once(besser, model, tmp_pa
 
     assert run.json["errors"] == [
         "out holds generated files (classes.py) but no .besser_generated.json, so your edits cannot be told from "
-        "generated code. Record it once with the model those files came from: "
+        "generated code. Record it once with the model those files came from, and the version of BESSER that "
+        "generated them: "
         "'besser regenerate python <that model> -o out --adopt', then regenerate with the changed model."
     ]
 

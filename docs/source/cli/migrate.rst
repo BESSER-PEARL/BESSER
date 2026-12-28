@@ -64,7 +64,8 @@ What it refuses
 
 - a value the new type cannot hold (``'abc'`` for an ``int``, a text longer than the new ``str(3)``): correct it in the
   database first;
-- another identifier or another parent of a class that has rows, and an association that leads to another class;
+- another identifier or another parent of a class that has rows, and an association that leads to another class. The key
+  ``(id, <identifier>)`` that BESSER 9.0 gave a class below another becomes ``id`` in SQLite, with its rows;
 - a renamed class whose old and new tables both have rows, and a table with a trigger;
 - a file another program is writing to.
 

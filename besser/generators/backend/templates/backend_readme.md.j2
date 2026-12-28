@@ -101,6 +101,8 @@ Or in the browser: open `POST {{ record.route }}` in the docs, {% if accounts %}
 
 - **Routes**: [API.md](API.md) lists each one, what it takes and what it answers.
 - **Data**: a SQLite file in the folder `data`. For another database, install its Python driver and set `DATABASE_URL`.
+  If you started the app from another folder before, your records are in the folder `data` there: move it here, or start
+  the app from there again.
 - **Port**: for another one, start with `python -m uvicorn main_api:app --host 0.0.0.0 --port 8080`, or set `PORT`.
 - **Your own code**: put it in `extensions.py` beside `main_api.py`
   ([guide](https://besser.readthedocs.io/en/latest/generators/backend.html#extending-the-generated-backend)).

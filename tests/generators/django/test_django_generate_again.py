@@ -2,6 +2,7 @@
 
 import contextlib
 import importlib.util
+import json
 import os
 import re
 import sqlite3
@@ -11,7 +12,8 @@ import sys
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    Class, DomainModel, IntegerType, Multiplicity, Property, StringType,
+    UNLIMITED_MAX_MULTIPLICITY, Class, DateType, DomainModel, Generalization, IntegerType, Multiplicity, Property,
+    StringType,
 )
 from besser.generators.django import DjangoGenerator
 from besser.utilities.subprocess_env import safe_subprocess_env
@@ -68,6 +70,43 @@ def test_records_migrations_and_own_files_stay_and_the_database_migrates(tmp_pat
     _manage(project, "migrate")
     with contextlib.closing(sqlite3.connect(project / "db.sqlite3")) as database:
         assert database.execute("SELECT title, pages FROM shop_book").fetchall() == [("Dune", None)]
+
+
+def test_one_value_becomes_a_list_with_that_value(tmp_path):
+    """BESSER 9.0 gave an attribute with several values the column of one. ``migrate`` stopped at the first record."""
+    def generate(most):
+        def several(name, type_):
+            return Property(name=name, type=type_, multiplicity=Multiplicity(0, most))
+        item = Class(name="Item", attributes={several("tags", StringType)})
+        book = Class(name="Book", attributes={several("sizes", IntegerType), several("days", DateType)})
+        DjangoGenerator(DomainModel(name="Shop", types={item, book}, generalizations={Generalization(item, book)}),
+                        output_dir=str(tmp_path), project_name="shopsite", app_name="shop").generate()
+        return tmp_path / "shopsite"
+
+    project = generate(1)
+    (project / "own_settings.py").write_text(_SETTINGS, encoding="utf-8")
+    _manage(project, "makemigrations")
+    _manage(project, "migrate")
+    texts = ["red", '["a", "b"]', "123", "x" * 255, "", None]
+    with contextlib.closing(sqlite3.connect(project / "db.sqlite3")) as database, database:
+        database.executemany("INSERT INTO shop_item (id, tags) VALUES (?, ?)", enumerate(texts, 1))
+        database.execute("INSERT INTO shop_book (item_ptr_id, sizes, days) VALUES (1, 5, '2024-01-31')")
+
+    generate(UNLIMITED_MAX_MULTIPLICITY)
+    _manage(project, "makemigrations")
+    _manage(project, "migrate")
+
+    def lists(select):
+        with contextlib.closing(sqlite3.connect(project / "db.sqlite3")) as database:
+            return [tuple(map(json.loads, row)) for row in database.execute(select)]
+    of_items = [(["red"],), (['["a", "b"]'],), (["123"],), (["x" * 255],), ([],), ([],)]
+    assert lists("SELECT tags FROM shop_item ORDER BY id") == of_items
+    assert lists("SELECT sizes, days FROM shop_book") == [([5], ["2024-01-31"])]
+
+    generate(3)  # a list before: it stays as it is
+    _manage(project, "makemigrations")
+    _manage(project, "migrate")
+    assert lists("SELECT tags FROM shop_item ORDER BY id") == of_items
 
 
 def test_the_database_folder_of_the_containers_stays(tmp_path):

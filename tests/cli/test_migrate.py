@@ -232,7 +232,7 @@ def test_a_failure_in_the_middle_leaves_the_file_byte_for_byte(shop, monkeypatch
     shop.generate(book(text("title"), number("pages", is_optional=True)))
     seen = []
 
-    def fails(migration, _violations):
+    def fails(migration, *_before):
         seen.append(migration.connection.exec_driver_sql("SELECT count(pages), count(*) FROM book").one())
         seen.append(shop.hash() != before)  # part of the change is in the file already
         raise sqlite3.OperationalError("disk I/O error")
@@ -396,6 +396,39 @@ def test_another_parent_or_identifier_is_refused(shop, change, said):
 
     assert result["exit_code"] == 2 and any(said in error for error in result["errors"]), result["errors"]
     shop.assert_untouched(before)
+
+
+@pytest.mark.parametrize("ids, said", [((1, 2), None), ((1, 1), "the identifier of Novel changed from code, id to id")])
+def test_an_identifier_that_got_shorter(shop, ids, said):
+    """BESSER 9.0 gave a class with an identifier below another the key (id, identifier), and SQLite could not check a
+    link to it. The rows go along as long as the shorter key still tells them apart."""
+    def generate(*attributes):
+        top, novel = book(text("title")), book(text("code", is_id=True), *attributes, name="Novel")
+        note = book(text("text"), name="Note")
+        shop.generate(top, novel, note, generalizations=[Generalization(top, novel)],
+                      associations=[link("about", ("novel", novel), ("notes", note), to_one=(0, 1))])
+
+    generate()
+    source = shop.folder / "backend" / "sql_alchemy.py"
+    code = source.read_text(encoding="utf-8")
+    [line] = [line for line in code.splitlines() if line.strip().startswith("code: Mapped")]
+    source.write_text(code.replace(line, line.replace("unique=True", "primary_key=True")), encoding="utf-8")
+    novels = [(ids[0], "a"), (ids[1], "b")]
+    shop.fill("INSERT INTO book VALUES (1, 'Emma', 'novel'), (2, 'Dune', 'novel')",
+              f"INSERT INTO novel (id, code) VALUES {str(novels)[1:-1]}")
+    before = shop.hash()
+    generate(number("pages"))  # a question that the app sends to this command
+
+    result = shop.migrate("--set", "Novel.pages=0")
+
+    if said:
+        assert result["exit_code"] == 2 and any(said in error for error in result["errors"]), result["errors"]
+        shop.assert_untouched(before)
+        return
+    assert result["ok"] and "Novel has a shorter identifier" in result["changes"], result
+    assert shop.sql("SELECT id, code, pages FROM novel ORDER BY id") == [(1, "a", 0), (2, "b", 0)]
+    assert [name for _, name, *_, key in shop.sql("PRAGMA table_info(novel)") if key] == ["id"]
+    assert shop.sql("PRAGMA foreign_key_check") == []
 
 
 def test_a_renamed_association_and_its_ends(shop):

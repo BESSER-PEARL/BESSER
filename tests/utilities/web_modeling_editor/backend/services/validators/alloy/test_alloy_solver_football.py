@@ -5,7 +5,7 @@ from besser.BUML.metamodel.structural import (
 )
 from besser.utilities.web_modeling_editor.backend.services.validators.alloy import AlloyResult, AlloySolver
 from tests.utilities.web_modeling_editor.backend.services.validators.alloy.utils_alloy_solver import (
-    check_consistency, describe, generate_object_models, needs_alloy,
+    check_consistency, generate_object_models, needs_alloy,
 )
 
 # The tests run the Alloy Analyzer
@@ -119,15 +119,27 @@ def test_generate_object_models_consistent(consistent_model):
     assert len(object_models) == 1
 
     object_model = object_models[0]
-    description = describe(object_model)
-    assert object_model.validate(raise_exception=False)["errors"] == []
-    assert "Team_0: Team" in description
-    assert "Player_0: Player" in description
-    assert "Team_0.name = 'Barcelona'" in description
-    assert "Player_0.age = 2" in description
-    assert "Team_0.player = Player_0" in description
-    assert "Player_0.team = Team_0" in description
-    assert len(description) == 6
+    validation = object_model.validate(raise_exception=False)
+    assert validation["errors"] == []
+    assert len(object_model.objects) == 2
+    assert len(object_model.links) == 1
+
+    # objects
+    objects = {obj.name_: obj for obj in object_model.objects}
+    team = objects["Team_0"]
+    player = objects["Player_0"]
+    assert team.classifier.name == "Team"
+    assert player.classifier.name == "Player"
+
+    # attributes
+    assert len(team.slots) == 1
+    assert team.name == "Barcelona"
+    assert len(player.slots) == 1
+    assert player.age == 2
+
+    # plays_in link, from each end
+    assert team.player == player
+    assert player.team == team
 
 
 def test_generate_object_models_inconsistent(inconsistent_model):

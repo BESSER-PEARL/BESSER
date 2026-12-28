@@ -1,0 +1,52 @@
+<alloy builddate="2025-01-09T08:17:18.350Z">
+
+<instance bitwidth="4" maxseq="4" mintrace="-1" maxtrace="-1" command="Run instance_model for 4 int, 4 Adam, 4 Eve, 4 Man, 4 Person, 4 Woman" filename="" tracelength="1" looplength="1">
+
+<sig label="seq/Int" ID="0" parentID="1" builtin="yes">
+</sig>
+
+<sig label="Int" ID="1" parentID="2" builtin="yes">
+</sig>
+
+<sig label="String" ID="3" parentID="2" builtin="yes">
+</sig>
+
+<sig label="this/Adam" ID="4" parentID="5">
+   <atom label="Adam$0"/>
+</sig>
+
+<sig label="this/Man" ID="5" parentID="6">
+</sig>
+
+<sig label="this/Eve" ID="7" parentID="8">
+   <atom label="Eve$0"/>
+</sig>
+
+<sig label="this/Woman" ID="8" parentID="6">
+   <atom label="Woman$0"/>
+   <atom label="Woman$1"/>
+</sig>
+
+<sig label="this/Person" ID="6" parentID="2" abstract="yes">
+</sig>
+
+<field label="Person_parents" ID="9" parentID="6">
+   <tuple> <atom label="Woman$0"/> <atom label="Eve$0"/> </tuple>
+   <tuple> <atom label="Woman$0"/> <atom label="Adam$0"/> </tuple>
+   <tuple> <atom label="Woman$1"/> <atom label="Woman$0"/> </tuple>
+   <tuple> <atom label="Woman$1"/> <atom label="Adam$0"/> </tuple>
+   <types> <type ID="6"/> <type ID="6"/> </types>
+</field>
+
+<field label="Person_spouse" ID="10" parentID="6">
+   <tuple> <atom label="Eve$0"/> <atom label="Adam$0"/> </tuple>
+   <tuple> <atom label="Adam$0"/> <atom label="Eve$0"/> </tuple>
+   <types> <type ID="6"/> <type ID="6"/> </types>
+</field>
+
+<sig label="univ" ID="2" builtin="yes">
+</sig>
+
+</instance>
+
+</alloy>

@@ -1,0 +1,309 @@
+<alloy builddate="2025-01-09T08:17:18.350Z">
+
+<instance bitwidth="3" maxseq="3" mintrace="-1" maxtrace="-1" command="Run instance_model for 3 int, 3 Doctor, 3 MedicalAppointment, 3 MedicalRecord, 3 Patient, 3 Person, 3 Str, 3 Date" filename="" tracelength="1" looplength="1">
+
+<sig label="seq/Int" ID="0" parentID="1" builtin="yes">
+</sig>
+
+<sig label="Int" ID="1" parentID="2" builtin="yes">
+</sig>
+
+<sig label="String" ID="3" parentID="2" builtin="yes">
+</sig>
+
+<sig label="this/ENUM_AppointmentStatus_CANCELLED" ID="4" parentID="5" one="yes">
+   <atom label="ENUM_AppointmentStatus_CANCELLED$0"/>
+</sig>
+
+<sig label="this/ENUM_AppointmentStatus_COMPLETED" ID="6" parentID="5" one="yes">
+   <atom label="ENUM_AppointmentStatus_COMPLETED$0"/>
+</sig>
+
+<sig label="this/ENUM_AppointmentStatus_NO_SHOW" ID="7" parentID="5" one="yes">
+   <atom label="ENUM_AppointmentStatus_NO_SHOW$0"/>
+</sig>
+
+<sig label="this/ENUM_AppointmentStatus_SCHEDULED" ID="8" parentID="5" one="yes">
+   <atom label="ENUM_AppointmentStatus_SCHEDULED$0"/>
+</sig>
+
+<sig label="this/AppointmentStatus" ID="5" parentID="2" abstract="yes">
+</sig>
+
+<sig label="this/ENUM_BloodType_AB_NEGATIVE" ID="9" parentID="10" one="yes">
+   <atom label="ENUM_BloodType_AB_NEGATIVE$0"/>
+</sig>
+
+<sig label="this/ENUM_BloodType_AB_POSITIVE" ID="11" parentID="10" one="yes">
+   <atom label="ENUM_BloodType_AB_POSITIVE$0"/>
+</sig>
+
+<sig label="this/ENUM_BloodType_A_NEGATIVE" ID="12" parentID="10" one="yes">
+   <atom label="ENUM_BloodType_A_NEGATIVE$0"/>
+</sig>
+
+<sig label="this/ENUM_BloodType_A_POSITIVE" ID="13" parentID="10" one="yes">
+   <atom label="ENUM_BloodType_A_POSITIVE$0"/>
+</sig>
+
+<sig label="this/ENUM_BloodType_B_NEGATIVE" ID="14" parentID="10" one="yes">
+   <atom label="ENUM_BloodType_B_NEGATIVE$0"/>
+</sig>
+
+<sig label="this/ENUM_BloodType_B_POSITIVE" ID="15" parentID="10" one="yes">
+   <atom label="ENUM_BloodType_B_POSITIVE$0"/>
+</sig>
+
+<sig label="this/ENUM_BloodType_O_NEGATIVE" ID="16" parentID="10" one="yes">
+   <atom label="ENUM_BloodType_O_NEGATIVE$0"/>
+</sig>
+
+<sig label="this/ENUM_BloodType_O_POSITIVE" ID="17" parentID="10" one="yes">
+   <atom label="ENUM_BloodType_O_POSITIVE$0"/>
+</sig>
+
+<sig label="this/BloodType" ID="10" parentID="2" abstract="yes">
+</sig>
+
+<sig label="this/MedicalAppointment" ID="18" parentID="2">
+   <atom label="MedicalAppointment$0"/>
+   <atom label="MedicalAppointment$1"/>
+   <atom label="MedicalAppointment$2"/>
+</sig>
+
+<field label="MedicalAppointment_appointmentDate" ID="19" parentID="18">
+   <tuple> <atom label="MedicalAppointment$0"/> <atom label="Date_2037_11_17$0"/> </tuple>
+   <tuple> <atom label="MedicalAppointment$1"/> <atom label="Date_2037_11_17$0"/> </tuple>
+   <tuple> <atom label="MedicalAppointment$2"/> <atom label="Date_2033_12_31$0"/> </tuple>
+   <types> <type ID="18"/> <type ID="20"/> </types>
+</field>
+
+<field label="MedicalAppointment_appointmentId" ID="21" parentID="18">
+   <tuple> <atom label="MedicalAppointment$0"/> <atom label="Str_str2$0"/> </tuple>
+   <tuple> <atom label="MedicalAppointment$1"/> <atom label="Str_str1$0"/> </tuple>
+   <tuple> <atom label="MedicalAppointment$2"/> <atom label="Str_str2$0"/> </tuple>
+   <types> <type ID="18"/> <type ID="22"/> </types>
+</field>
+
+<field label="MedicalAppointment_reason" ID="23" parentID="18">
+   <tuple> <atom label="MedicalAppointment$0"/> <atom label="Str_str2$0"/> </tuple>
+   <tuple> <atom label="MedicalAppointment$1"/> <atom label="Str_str1$0"/> </tuple>
+   <tuple> <atom label="MedicalAppointment$2"/> <atom label="Str_str2$0"/> </tuple>
+   <types> <type ID="18"/> <type ID="22"/> </types>
+</field>
+
+<field label="MedicalAppointment_status" ID="24" parentID="18">
+   <tuple> <atom label="MedicalAppointment$0"/> <atom label="ENUM_AppointmentStatus_SCHEDULED$0"/> </tuple>
+   <tuple> <atom label="MedicalAppointment$1"/> <atom label="ENUM_AppointmentStatus_SCHEDULED$0"/> </tuple>
+   <tuple> <atom label="MedicalAppointment$2"/> <atom label="ENUM_AppointmentStatus_SCHEDULED$0"/> </tuple>
+   <types> <type ID="18"/> <type ID="5"/> </types>
+</field>
+
+<field label="MedicalAppointment_record" ID="25" parentID="18">
+   <tuple> <atom label="MedicalAppointment$0"/> <atom label="MedicalRecord$2"/> </tuple>
+   <tuple> <atom label="MedicalAppointment$1"/> <atom label="MedicalRecord$1"/> </tuple>
+   <tuple> <atom label="MedicalAppointment$2"/> <atom label="MedicalRecord$0"/> </tuple>
+   <types> <type ID="18"/> <type ID="26"/> </types>
+</field>
+
+<field label="MedicalAppointment_attendingDoctor" ID="27" parentID="18">
+   <tuple> <atom label="MedicalAppointment$0"/> <atom label="Doctor$0"/> </tuple>
+   <tuple> <atom label="MedicalAppointment$1"/> <atom label="Doctor$0"/> </tuple>
+   <tuple> <atom label="MedicalAppointment$2"/> <atom label="Doctor$0"/> </tuple>
+   <types> <type ID="18"/> <type ID="28"/> </types>
+</field>
+
+<field label="MedicalAppointment_patient" ID="29" parentID="18">
+   <tuple> <atom label="MedicalAppointment$0"/> <atom label="Patient$1"/> </tuple>
+   <tuple> <atom label="MedicalAppointment$1"/> <atom label="Patient$0"/> </tuple>
+   <tuple> <atom label="MedicalAppointment$2"/> <atom label="Patient$1"/> </tuple>
+   <types> <type ID="18"/> <type ID="30"/> </types>
+</field>
+
+<sig label="this/MedicalRecord" ID="26" parentID="2">
+   <atom label="MedicalRecord$0"/>
+   <atom label="MedicalRecord$1"/>
+   <atom label="MedicalRecord$2"/>
+</sig>
+
+<field label="MedicalRecord_createdDate" ID="31" parentID="26">
+   <tuple> <atom label="MedicalRecord$0"/> <atom label="Date_2017_04_12$0"/> </tuple>
+   <tuple> <atom label="MedicalRecord$1"/> <atom label="Date_2017_04_12$0"/> </tuple>
+   <tuple> <atom label="MedicalRecord$2"/> <atom label="Date_2037_11_17$0"/> </tuple>
+   <types> <type ID="26"/> <type ID="20"/> </types>
+</field>
+
+<field label="MedicalRecord_diagnosis" ID="32" parentID="26">
+   <tuple> <atom label="MedicalRecord$0"/> <atom label="Str_str0$0"/> </tuple>
+   <tuple> <atom label="MedicalRecord$1"/> <atom label="Str_str0$0"/> </tuple>
+   <tuple> <atom label="MedicalRecord$2"/> <atom label="Str_str2$0"/> </tuple>
+   <types> <type ID="26"/> <type ID="22"/> </types>
+</field>
+
+<field label="MedicalRecord_prescription" ID="33" parentID="26">
+   <tuple> <atom label="MedicalRecord$0"/> <atom label="Str_str0$0"/> </tuple>
+   <tuple> <atom label="MedicalRecord$1"/> <atom label="Str_str0$0"/> </tuple>
+   <tuple> <atom label="MedicalRecord$2"/> <atom label="Str_str2$0"/> </tuple>
+   <types> <type ID="26"/> <type ID="22"/> </types>
+</field>
+
+<field label="MedicalRecord_recordId" ID="34" parentID="26">
+   <tuple> <atom label="MedicalRecord$0"/> <atom label="Str_str0$0"/> </tuple>
+   <tuple> <atom label="MedicalRecord$1"/> <atom label="Str_str1$0"/> </tuple>
+   <tuple> <atom label="MedicalRecord$2"/> <atom label="Str_str0$0"/> </tuple>
+   <types> <type ID="26"/> <type ID="22"/> </types>
+</field>
+
+<field label="MedicalRecord_appointment" ID="35" parentID="26">
+   <tuple> <atom label="MedicalRecord$0"/> <atom label="MedicalAppointment$2"/> </tuple>
+   <tuple> <atom label="MedicalRecord$1"/> <atom label="MedicalAppointment$1"/> </tuple>
+   <tuple> <atom label="MedicalRecord$2"/> <atom label="MedicalAppointment$0"/> </tuple>
+   <types> <type ID="26"/> <type ID="18"/> </types>
+</field>
+
+<sig label="this/Doctor" ID="28" parentID="36">
+   <atom label="Doctor$0"/>
+</sig>
+
+<field label="Doctor_consultationFee" ID="37" parentID="28">
+   <tuple> <atom label="Doctor$0"/> <atom label="-2"/> </tuple>
+   <types> <type ID="28"/> <type ID="1"/> </types>
+</field>
+
+<field label="Doctor_medicalLicense" ID="38" parentID="28">
+   <tuple> <atom label="Doctor$0"/> <atom label="Str_str1$0"/> </tuple>
+   <types> <type ID="28"/> <type ID="22"/> </types>
+</field>
+
+<field label="Doctor_specialty" ID="39" parentID="28">
+   <tuple> <atom label="Doctor$0"/> <atom label="Str_str2$0"/> </tuple>
+   <types> <type ID="28"/> <type ID="22"/> </types>
+</field>
+
+<field label="Doctor_scheduledAppointments" ID="40" parentID="28">
+   <tuple> <atom label="Doctor$0"/> <atom label="MedicalAppointment$0"/> </tuple>
+   <tuple> <atom label="Doctor$0"/> <atom label="MedicalAppointment$1"/> </tuple>
+   <tuple> <atom label="Doctor$0"/> <atom label="MedicalAppointment$2"/> </tuple>
+   <types> <type ID="28"/> <type ID="18"/> </types>
+</field>
+
+<field label="Doctor_patients" ID="41" parentID="28">
+   <types> <type ID="28"/> <type ID="30"/> </types>
+</field>
+
+<sig label="this/Patient" ID="30" parentID="36">
+   <atom label="Patient$0"/>
+   <atom label="Patient$1"/>
+</sig>
+
+<field label="Patient_birthDate" ID="42" parentID="30">
+   <tuple> <atom label="Patient$0"/> <atom label="Date_2037_11_17$0"/> </tuple>
+   <tuple> <atom label="Patient$1"/> <atom label="Date_2037_11_17$0"/> </tuple>
+   <types> <type ID="30"/> <type ID="20"/> </types>
+</field>
+
+<field label="Patient_bloodGroup" ID="43" parentID="30">
+   <tuple> <atom label="Patient$0"/> <atom label="ENUM_BloodType_O_POSITIVE$0"/> </tuple>
+   <tuple> <atom label="Patient$1"/> <atom label="ENUM_BloodType_O_POSITIVE$0"/> </tuple>
+   <types> <type ID="30"/> <type ID="10"/> </types>
+</field>
+
+<field label="Patient_patientId" ID="44" parentID="30">
+   <tuple> <atom label="Patient$0"/> <atom label="Str_str2$0"/> </tuple>
+   <tuple> <atom label="Patient$1"/> <atom label="Str_str2$0"/> </tuple>
+   <types> <type ID="30"/> <type ID="22"/> </types>
+</field>
+
+<field label="Patient_appointments" ID="45" parentID="30">
+   <tuple> <atom label="Patient$0"/> <atom label="MedicalAppointment$1"/> </tuple>
+   <tuple> <atom label="Patient$1"/> <atom label="MedicalAppointment$0"/> </tuple>
+   <tuple> <atom label="Patient$1"/> <atom label="MedicalAppointment$2"/> </tuple>
+   <types> <type ID="30"/> <type ID="18"/> </types>
+</field>
+
+<field label="Patient_primaryDoctor" ID="46" parentID="30">
+   <types> <type ID="30"/> <type ID="28"/> </types>
+</field>
+
+<sig label="this/Person" ID="36" parentID="2" abstract="yes">
+</sig>
+
+<field label="Person_email" ID="47" parentID="36">
+   <tuple> <atom label="Patient$0"/> <atom label="Str_str2$0"/> </tuple>
+   <tuple> <atom label="Patient$1"/> <atom label="Str_str2$0"/> </tuple>
+   <tuple> <atom label="Doctor$0"/> <atom label="Str_str2$0"/> </tuple>
+   <types> <type ID="36"/> <type ID="22"/> </types>
+</field>
+
+<field label="Person_fullName" ID="48" parentID="36">
+   <tuple> <atom label="Patient$0"/> <atom label="Str_str2$0"/> </tuple>
+   <tuple> <atom label="Patient$1"/> <atom label="Str_str2$0"/> </tuple>
+   <tuple> <atom label="Doctor$0"/> <atom label="Str_str2$0"/> </tuple>
+   <types> <type ID="36"/> <type ID="22"/> </types>
+</field>
+
+<field label="Person_id" ID="49" parentID="36">
+   <tuple> <atom label="Patient$0"/> <atom label="Str_str0$0"/> </tuple>
+   <tuple> <atom label="Patient$1"/> <atom label="Str_str0$0"/> </tuple>
+   <tuple> <atom label="Doctor$0"/> <atom label="Str_str1$0"/> </tuple>
+   <types> <type ID="36"/> <type ID="22"/> </types>
+</field>
+
+<field label="Person_phone" ID="50" parentID="36">
+   <tuple> <atom label="Patient$0"/> <atom label="Str_str2$0"/> </tuple>
+   <tuple> <atom label="Patient$1"/> <atom label="Str_str2$0"/> </tuple>
+   <tuple> <atom label="Doctor$0"/> <atom label="Str_str2$0"/> </tuple>
+   <types> <type ID="36"/> <type ID="22"/> </types>
+</field>
+
+<sig label="this/Date_2017_04_12" ID="51" parentID="20" one="yes">
+   <atom label="Date_2017_04_12$0"/>
+</sig>
+
+<sig label="this/Date_2033_12_31" ID="52" parentID="20" one="yes">
+   <atom label="Date_2033_12_31$0"/>
+</sig>
+
+<sig label="this/Date_2037_11_17" ID="53" parentID="20" one="yes">
+   <atom label="Date_2037_11_17$0"/>
+</sig>
+
+<sig label="date/Date" ID="20" parentID="2">
+</sig>
+
+<sig label="date/ordering/Ord" ID="54" parentID="2" one="yes" private="yes">
+   <atom label="date/ordering/Ord$0"/>
+</sig>
+
+<field label="First" ID="55" parentID="54" private="yes">
+   <tuple> <atom label="date/ordering/Ord$0"/> <atom label="Date_2017_04_12$0"/> </tuple>
+   <types> <type ID="54"/> <type ID="20"/> </types>
+</field>
+
+<field label="Next" ID="56" parentID="54" private="yes">
+   <tuple> <atom label="date/ordering/Ord$0"/> <atom label="Date_2017_04_12$0"/> <atom label="Date_2033_12_31$0"/> </tuple>
+   <tuple> <atom label="date/ordering/Ord$0"/> <atom label="Date_2033_12_31$0"/> <atom label="Date_2037_11_17$0"/> </tuple>
+   <types> <type ID="54"/> <type ID="20"/> <type ID="20"/> </types>
+</field>
+
+<sig label="this/Str_str0" ID="57" parentID="22" one="yes">
+   <atom label="Str_str0$0"/>
+</sig>
+
+<sig label="this/Str_str1" ID="58" parentID="22" one="yes">
+   <atom label="Str_str1$0"/>
+</sig>
+
+<sig label="this/Str_str2" ID="59" parentID="22" one="yes">
+   <atom label="Str_str2$0"/>
+</sig>
+
+<sig label="strings/Str" ID="22" parentID="2" abstract="yes">
+</sig>
+
+<sig label="univ" ID="2" builtin="yes">
+</sig>
+
+</instance>
+
+</alloy>

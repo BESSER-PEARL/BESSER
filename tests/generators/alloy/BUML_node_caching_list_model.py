@@ -15,8 +15,8 @@ def node_caching_list_model():
     LinkedListNode = Class(name="LinkedListNode")
     NodeCachingLinkedList = Class(name="NodeCachingLinkedList")
 
-    # LinkedListNode class attributes and methods
-    LinkedListNode_value: Property = Property(name="value", type=IntegerType)
+    # LinkedListNode class attributes and methods (the value is optional: cached nodes have none)
+    LinkedListNode_value: Property = Property(name="value", type=IntegerType, multiplicity=Multiplicity(0, 1))
     LinkedListNode.attributes = {LinkedListNode_value}
 
     # NodeCachingLinkedList class attributes and methods

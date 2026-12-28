@@ -1,0 +1,222 @@
+<alloy builddate="2025-01-09T08:17:18.350Z">
+
+<instance bitwidth="4" maxseq="4" mintrace="-1" maxtrace="-1" command="Run instance_model for 4 int, 3 Championship, 3 Country, 3 Fan, 3 GoalKeeper, 3 Match, 3 Player, 3 Team, 3 Str" filename="" tracelength="1" looplength="1">
+
+<sig label="seq/Int" ID="0" parentID="1" builtin="yes">
+</sig>
+
+<sig label="Int" ID="1" parentID="2" builtin="yes">
+</sig>
+
+<sig label="String" ID="3" parentID="2" builtin="yes">
+</sig>
+
+<sig label="this/ENUM_Position_DEFENDER" ID="4" parentID="5" one="yes">
+   <atom label="ENUM_Position_DEFENDER$0"/>
+</sig>
+
+<sig label="this/ENUM_Position_FORWARD" ID="6" parentID="5" one="yes">
+   <atom label="ENUM_Position_FORWARD$0"/>
+</sig>
+
+<sig label="this/ENUM_Position_GOALKEEPER" ID="7" parentID="5" one="yes">
+   <atom label="ENUM_Position_GOALKEEPER$0"/>
+</sig>
+
+<sig label="this/ENUM_Position_MIDFIELDER" ID="8" parentID="5" one="yes">
+   <atom label="ENUM_Position_MIDFIELDER$0"/>
+</sig>
+
+<sig label="this/Position" ID="5" parentID="2" abstract="yes">
+</sig>
+
+<sig label="this/Championship" ID="9" parentID="2">
+   <atom label="Championship$0"/>
+   <atom label="Championship$1"/>
+</sig>
+
+<field label="Championship_name" ID="10" parentID="9">
+   <tuple> <atom label="Championship$0"/> <atom label="Str_str2$0"/> </tuple>
+   <tuple> <atom label="Championship$1"/> <atom label="Str_str1$0"/> </tuple>
+   <types> <type ID="9"/> <type ID="11"/> </types>
+</field>
+
+<field label="Championship_year" ID="12" parentID="9">
+   <tuple> <atom label="Championship$0"/> <atom label="6"/> </tuple>
+   <tuple> <atom label="Championship$1"/> <atom label="5"/> </tuple>
+   <types> <type ID="9"/> <type ID="1"/> </types>
+</field>
+
+<field label="Championship_matches" ID="13" parentID="9">
+   <tuple> <atom label="Championship$0"/> <atom label="Match$1"/> </tuple>
+   <tuple> <atom label="Championship$0"/> <atom label="Match$2"/> </tuple>
+   <tuple> <atom label="Championship$1"/> <atom label="Match$0"/> </tuple>
+   <types> <type ID="9"/> <type ID="14"/> </types>
+</field>
+
+<sig label="this/Country" ID="15" parentID="2">
+   <atom label="Country$0"/>
+   <atom label="Country$1"/>
+   <atom label="Country$2"/>
+</sig>
+
+<field label="Country_isoCode" ID="16" parentID="15">
+   <tuple> <atom label="Country$0"/> <atom label="Str_str1$0"/> </tuple>
+   <tuple> <atom label="Country$1"/> <atom label="Str_str0$0"/> </tuple>
+   <tuple> <atom label="Country$2"/> <atom label="Str_str0$0"/> </tuple>
+   <types> <type ID="15"/> <type ID="11"/> </types>
+</field>
+
+<field label="Country_name" ID="17" parentID="15">
+   <tuple> <atom label="Country$0"/> <atom label="Str_str1$0"/> </tuple>
+   <tuple> <atom label="Country$1"/> <atom label="Str_str2$0"/> </tuple>
+   <tuple> <atom label="Country$2"/> <atom label="Str_str0$0"/> </tuple>
+   <types> <type ID="15"/> <type ID="11"/> </types>
+</field>
+
+<sig label="this/Fan" ID="18" parentID="2">
+   <atom label="Fan$0"/>
+   <atom label="Fan$1"/>
+   <atom label="Fan$2"/>
+</sig>
+
+<field label="Fan_name" ID="19" parentID="18">
+   <tuple> <atom label="Fan$0"/> <atom label="Str_str2$0"/> </tuple>
+   <tuple> <atom label="Fan$1"/> <atom label="Str_str1$0"/> </tuple>
+   <tuple> <atom label="Fan$2"/> <atom label="Str_str0$0"/> </tuple>
+   <types> <type ID="18"/> <type ID="11"/> </types>
+</field>
+
+<field label="Fan_birthCountry" ID="20" parentID="18">
+   <tuple> <atom label="Fan$0"/> <atom label="Country$1"/> </tuple>
+   <tuple> <atom label="Fan$1"/> <atom label="Country$1"/> </tuple>
+   <tuple> <atom label="Fan$2"/> <atom label="Country$1"/> </tuple>
+   <types> <type ID="18"/> <type ID="15"/> </types>
+</field>
+
+<field label="Fan_favoriteTeams" ID="21" parentID="18">
+   <tuple> <atom label="Fan$0"/> <atom label="Team$1"/> </tuple>
+   <tuple> <atom label="Fan$0"/> <atom label="Team$2"/> </tuple>
+   <tuple> <atom label="Fan$1"/> <atom label="Team$0"/> </tuple>
+   <tuple> <atom label="Fan$1"/> <atom label="Team$1"/> </tuple>
+   <tuple> <atom label="Fan$1"/> <atom label="Team$2"/> </tuple>
+   <tuple> <atom label="Fan$2"/> <atom label="Team$0"/> </tuple>
+   <tuple> <atom label="Fan$2"/> <atom label="Team$1"/> </tuple>
+   <tuple> <atom label="Fan$2"/> <atom label="Team$2"/> </tuple>
+   <types> <type ID="18"/> <type ID="22"/> </types>
+</field>
+
+<sig label="this/Match" ID="14" parentID="2">
+   <atom label="Match$0"/>
+   <atom label="Match$1"/>
+   <atom label="Match$2"/>
+</sig>
+
+<field label="Match_awayGoals" ID="23" parentID="14">
+   <tuple> <atom label="Match$0"/> <atom label="6"/> </tuple>
+   <tuple> <atom label="Match$1"/> <atom label="-6"/> </tuple>
+   <tuple> <atom label="Match$2"/> <atom label="-7"/> </tuple>
+   <types> <type ID="14"/> <type ID="1"/> </types>
+</field>
+
+<field label="Match_homeGoals" ID="24" parentID="14">
+   <tuple> <atom label="Match$0"/> <atom label="7"/> </tuple>
+   <tuple> <atom label="Match$1"/> <atom label="7"/> </tuple>
+   <tuple> <atom label="Match$2"/> <atom label="7"/> </tuple>
+   <types> <type ID="14"/> <type ID="1"/> </types>
+</field>
+
+<field label="Match_awayTeam" ID="25" parentID="14">
+   <tuple> <atom label="Match$0"/> <atom label="Team$0"/> </tuple>
+   <tuple> <atom label="Match$1"/> <atom label="Team$0"/> </tuple>
+   <tuple> <atom label="Match$2"/> <atom label="Team$0"/> </tuple>
+   <types> <type ID="14"/> <type ID="22"/> </types>
+</field>
+
+<field label="Match_homeTeam" ID="26" parentID="14">
+   <tuple> <atom label="Match$0"/> <atom label="Team$0"/> </tuple>
+   <tuple> <atom label="Match$1"/> <atom label="Team$0"/> </tuple>
+   <tuple> <atom label="Match$2"/> <atom label="Team$0"/> </tuple>
+   <types> <type ID="14"/> <type ID="22"/> </types>
+</field>
+
+<sig label="this/GoalKeeper" ID="27" parentID="28">
+   <atom label="GoalKeeper$0"/>
+</sig>
+
+<field label="GoalKeeper_penaltySaves" ID="29" parentID="27">
+   <tuple> <atom label="GoalKeeper$0"/> <atom label="7"/> </tuple>
+   <types> <type ID="27"/> <type ID="1"/> </types>
+</field>
+
+<sig label="this/Player" ID="28" parentID="2">
+</sig>
+
+<field label="Player_age" ID="30" parentID="28">
+   <tuple> <atom label="GoalKeeper$0"/> <atom label="6"/> </tuple>
+   <types> <type ID="28"/> <type ID="1"/> </types>
+</field>
+
+<field label="Player_name" ID="31" parentID="28">
+   <tuple> <atom label="GoalKeeper$0"/> <atom label="Str_str2$0"/> </tuple>
+   <types> <type ID="28"/> <type ID="11"/> </types>
+</field>
+
+<field label="Player_position" ID="32" parentID="28">
+   <tuple> <atom label="GoalKeeper$0"/> <atom label="ENUM_Position_MIDFIELDER$0"/> </tuple>
+   <types> <type ID="28"/> <type ID="5"/> </types>
+</field>
+
+<sig label="this/Team" ID="22" parentID="2">
+   <atom label="Team$0"/>
+   <atom label="Team$1"/>
+   <atom label="Team$2"/>
+</sig>
+
+<field label="Team_foundationYear" ID="33" parentID="22">
+   <tuple> <atom label="Team$0"/> <atom label="7"/> </tuple>
+   <tuple> <atom label="Team$1"/> <atom label="5"/> </tuple>
+   <tuple> <atom label="Team$2"/> <atom label="6"/> </tuple>
+   <types> <type ID="22"/> <type ID="1"/> </types>
+</field>
+
+<field label="Team_name" ID="34" parentID="22">
+   <tuple> <atom label="Team$0"/> <atom label="Str_str2$0"/> </tuple>
+   <tuple> <atom label="Team$1"/> <atom label="Str_str2$0"/> </tuple>
+   <tuple> <atom label="Team$2"/> <atom label="Str_str2$0"/> </tuple>
+   <types> <type ID="22"/> <type ID="11"/> </types>
+</field>
+
+<field label="Team_country" ID="35" parentID="22">
+   <tuple> <atom label="Team$0"/> <atom label="Country$1"/> </tuple>
+   <tuple> <atom label="Team$1"/> <atom label="Country$2"/> </tuple>
+   <tuple> <atom label="Team$2"/> <atom label="Country$0"/> </tuple>
+   <types> <type ID="22"/> <type ID="15"/> </types>
+</field>
+
+<field label="Team_players" ID="36" parentID="22">
+   <tuple> <atom label="Team$1"/> <atom label="GoalKeeper$0"/> </tuple>
+   <types> <type ID="22"/> <type ID="28"/> </types>
+</field>
+
+<sig label="this/Str_str0" ID="37" parentID="11" one="yes">
+   <atom label="Str_str0$0"/>
+</sig>
+
+<sig label="this/Str_str1" ID="38" parentID="11" one="yes">
+   <atom label="Str_str1$0"/>
+</sig>
+
+<sig label="this/Str_str2" ID="39" parentID="11" one="yes">
+   <atom label="Str_str2$0"/>
+</sig>
+
+<sig label="strings/Str" ID="11" parentID="2" abstract="yes">
+</sig>
+
+<sig label="univ" ID="2" builtin="yes">
+</sig>
+
+</instance>
+
+</alloy>

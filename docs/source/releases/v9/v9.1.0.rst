@@ -2,16 +2,18 @@ Version 9.1.0
 =============
 
 Minor release: **the** ``besser`` **command, an optional maximum length on ``str`` attributes, and association classes in
-every class generator**, a page editor that builds the screens of an app, generated web apps that work on a phone, lists
-that a backend filters and sorts, a Django admin with search and filters, and fixes for the backends of models with
-inheritance.
+every class generator**, a page editor that builds the screens of an app, generated web apps that work on a phone and can
+ask people to sign in, class diagrams made from a SQL script or a draw.io drawing, lists that a backend searches, filters
+and sorts, a Django admin with search and filters, and fixes for the backends of models with inheritance.
 
 Read `Upgrading`_ first if you have a Supabase project, run your own BESSER server, or generate an existing app again.
 
 Upgrading
 ---------
 
-An app you generated keeps its code until you generate it again. Only the first Supabase step cannot wait.
+An app you generated keeps its code until you generate it again. Two steps come before everything else: the first Supabase
+step cannot wait, and if you edited an app that you want to generate again, do :ref:`v910-keep-edits` **before** you
+install this version.
 
 **A Supabase database**
 
@@ -22,8 +24,13 @@ An app you generated keeps its code until you generate it again. Only the first 
 
 **Your own BESSER server**
 
-#. **Deploy the backend before the editor.** The new editor signs in to GitHub through a route that earlier backends do
-   not have. See :ref:`v910-github`.
+#. **Install the packages of the backend again** (``pip install -r
+   besser/utilities/web_modeling_editor/backend/requirements.txt``), or build the images again. ``sqlglot`` and
+   ``alembic`` are new there: without ``sqlglot`` a SQL script cannot be imported, and without ``alembic`` the
+   Spec-Driven Agent does not try an edited app on the records it had.
+#. **Deploy the backend and the generation worker first, then the editor, then the modeling agent (8.4.0).** The new
+   editor signs in to GitHub through a route that earlier backends do not have, and the new agent sends changes that
+   an earlier editor does not know. See :ref:`v910-github`.
 #. **Serve the editor over https** (or on ``localhost``) if people sign in to GitHub. The sign-in no longer works on
    another plain http address.
 #. **Without GitHub sign-in, decide who may use the server's OpenAI key.** The AI features on that key are refused until
@@ -38,12 +45,17 @@ An app you generated keeps its code until you generate it again. Only the first 
 
 **An application you generate again**
 
+#. **Keep your edits:** ``generate()`` overwrites them. See :ref:`v910-keep-edits`.
+#. **Start a backend in the folder you started it in before**, or its data seems gone. See :ref:`v910-same-folder`.
 #. Generated web apps need **Node.js 22**, and ``npm run dev`` listens on the network. See :ref:`v910-web-apps`.
 #. FastAPI backend: follow :ref:`the steps for models with inheritance <v910-upgrade-inheritance>`. Install the packages of
-   ``requirements.txt`` again: the backend now changes the tables of its database itself. See :ref:`v910-backend`.
+   ``requirements.txt`` again: the backend now changes the tables of its database itself, with the new package
+   ``alembic``. See :ref:`v910-backend`.
 #. Screens designed in the page editor look different once generated. See :ref:`v910-gui`.
 #. A Django project in a container needs two passwords set before it starts, and one ``--build``. See
    :ref:`v910-django`.
+#. Django: look at ``DEFAULT_AUTO_FIELD`` in ``settings.py`` before ``makemigrations``. See
+   :ref:`the type of the primary keys <v910-django-keys>`.
 #. Django needs a migration, and Spring names its foreign key columns differently. The standalone REST API and JSON
    Schema refuse more. See :ref:`v910-other-generators`.
 #. Models with association classes: move the links first. In Django this deletes the records of the association class.
@@ -68,6 +80,10 @@ An app you generated keeps its code until you generate it again. Only the first 
      parents that have a table. The full list is in :doc:`../../generators/backend`.
    * **A model name with a slash** (``Orders/Invoices``), by the backend, the web app and SQLAlchemy for SQLite: the
      database file is named after the model.
+   * **An association or a generalization that the classes have and the model does not:** ``validate()`` reports an error;
+     it was a warning. Add it to the ``associations`` or ``generalizations`` of the ``DomainModel``. Call ``validate()``
+     when the backend generator stops with ``'dict object' has no attribute`` and the name of an association: 9.0.3
+     generated such a backend.
    * **A default value that does not fit its type**, such as ``now`` for a ``datetime`` or ``5.5`` for an ``int``, by the
      Python, Django, Spring and JSON Schema generators. SQL leaves out such a default of a date or time, with a warning.
    * **Java:** an attribute or association end named ``class`` whose getter would be ``getClass()``, which every Java
@@ -82,6 +98,9 @@ An app you generated keeps its code until you generate it again. Only the first 
 
    * An OCL constraint with a ``--`` comment was skipped by the generated backend. It is enforced now, so a request that
      breaks it is refused.
+   * More OCL rules are enforced by the generated FastAPI backend: those with ``let``, computations, dates, enumeration
+     values or the type of an object. They were a ``TODO`` comment in the code. The backend answers 422 with the name of
+     the rule, also when you change a record that breaks it already. Django and Pydantic check more rules on one record.
    * An attribute with several values (``0..*``) gives a validation warning: the Java, Supabase and Flutter generators
      store one value. The others hold a list, see
      :ref:`the changes for such attributes <v910-several-values>`.
@@ -119,6 +138,51 @@ An app you generated keeps its code until you generate it again. Only the first 
    * **BESSER Action Language:** a method that uses the attribute as one value (``this.sizes + 1``) is refused.
 
    Which concepts each generator supports is in :doc:`../../generators/class_diagram_support`.
+
+.. _v910-keep-edits:
+
+Keep the edits of an app made with 9.0.3
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``generate()`` writes the generated files again, over your edits. ``regenerate()`` keeps them, but it has to know which
+code the app came from, **and only the version that made the app can tell**. Work on a copy, or commit the app first.
+
+#. With 9.0.3, and the model and options the app was made with, record the app once. This changes none of its files:
+
+   .. code-block:: console
+
+      $ pip install "besser[regen]==9.0.3"
+
+   .. code-block:: python
+
+      from besser.generators.backend import BackendGenerator
+
+      BackendGenerator(library_model, output_dir="library_api").regenerate(adopt=True)
+
+   It names the files that differ. They should be the ones you edited: a longer list means another model or version.
+#. Install this version (``pip install --upgrade "besser[regen]"``) and run the same generator with ``regenerate()``,
+   without ``adopt``.
+#. ``database.py`` and ``pydantic_classes.py`` get conflict markers in their first lines, also when you edited nothing.
+   Take the generated side there. The report names every file with a conflict.
+
+An app that you made with ``regenerate()`` needs only the second step.
+
+.. warning::
+
+   Do not do the first step with 9.1.0, neither with ``regenerate(adopt=True)`` nor with ``besser regenerate --adopt``. All
+   the code of 9.0.3 then counts as your edits: the app keeps its old code, and the next change of the model ends in
+   conflicts.
+
+.. _v910-same-folder:
+
+Start a backend in the same folder as before
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Without ``DATABASE_URL``, a FastAPI backend keeps its records in ``data/<model name>.db`` **under the folder you start it
+from**. That did not change, but the instructions did: earlier ones started it from the folder above
+(``python library_api/main_api.py``), and the new ``README.md`` starts it inside its own folder. It then begins with an
+empty database, without a message. Your records are still in the old place: start the backend from there, or stop it and
+move the folder ``data`` into the folder of the backend. ``start.py`` of a web app starts the backend in ``backend/``.
 
 The ``besser`` command
 ----------------------
@@ -288,6 +352,8 @@ Generated web apps
   readable on the dark page is adjusted.
 * **They can be opened from another device.** The app calls its backend and its agents on the host it was opened on, so
   nothing has to be edited. ``VITE_API_URL`` still names another backend.
+* **Long lists open faster.** A table loads its first 200 records and the others when somebody pages on, searches or
+  sorts. A record page asks for its own records only.
 * Tables have a **Download CSV** button. "Item 9" comes before "Item 10", and a double-click on Save creates one record.
 * The packages are up to date (Vite 6, React Router 7), and a ``package-lock.json`` gives every install the same versions.
 * An app comes with a ``.gitignore``, and with a ``.dockerignore`` for each image, which leave out local databases and
@@ -313,6 +379,24 @@ Generated web apps
 
 See :doc:`../../generators/full_web_app` and :doc:`../../generators/react`.
 
+.. _v910-accounts:
+
+Sign-in for generated apps
+--------------------------
+
+An app or a FastAPI backend can ask people to sign in. The option is ``accounts``, "People sign in" in the editor's
+*Generate* dialog. It is off by default: without it everyone who reaches the app can read and change everything.
+
+* **The first person who opens the app becomes its administrator.** Open it yourself before you give the address to
+  anybody. The administrator adds the other accounts, as member or administrator.
+* A web app has a sign-in screen and an account menu: change the password, manage the accounts, sign out. Every route
+  of the API needs a signed-in account.
+* The app needs two more packages, ``argon2-cffi`` and ``limits``. They are in its ``requirements.txt``.
+* There are no rights per class or per record. An agent of the app answers anyone who reaches its port, signed in or not.
+* An app with accounts is refused for Render, whose free plan deletes the database, and the accounts with it.
+
+See :ref:`backend-accounts` and :doc:`../../generators/full_web_app`.
+
 Spec-Driven Agent
 -----------------
 
@@ -327,6 +411,11 @@ Spec-Driven Agent
 * **An edit keeps the records of your app.** What a request adds to a class that exists ("add a due date") is optional,
   unless you say that every record must have it. The run then starts the edited app on records of the version before,
   and reports it when that fails. On your own server, install the backend's ``requirements.txt`` again for this check.
+* **Software of another kind is planned and judged as what it is**, such as a Vue front end on a Go API or a command line
+  tool. Pages in Vue or Svelte are no longer reported as a missing frontend. A web app from BESSER's own generators stays
+  the default.
+* On your own server, downloads can be kept longer than a day: ``BESSER_LLM_ARCHIVE_TTL_SECONDS`` was cut to 24 hours. Set
+  it alike on the backend and the worker. See :doc:`../../spec_driven_agent/configuration`.
 * When the provider starts to refuse your API key in the middle of a run, you get the files written so far.
 
 Maximum length on str attributes
@@ -605,6 +694,10 @@ active members. ``/paginated/`` takes the filters of ``/search/``, and both filt
 also as a range (``since_from``, ``since_to``). Without ``sort`` the order is that of the primary key. The React client's
 ``page()`` takes the same filters. A password field is no filter any more.
 
+**Lists can be searched.** With the new option ``list_search`` (off by default), the same lists take one text to look for
+in all text attributes, ``search=anna``, and the lowest and highest value of a number, ``price_from=10&price_to=50``. In
+the editor it is "Search and number ranges in lists".
+
 **Requests that the API cannot handle answer 422** and name the field: a whole number of more than 64 bits, a number that is
 infinite, a page of more than 1000 records, and more than 1000 items in one bulk request.
 
@@ -652,9 +745,30 @@ Django
    * Docker Compose stops until ``POSTGRES_PASSWORD`` and ``DJANGO_SECRET_KEY`` are set. An existing database keeps the
      password it was made with. Run ``docker-compose up --build`` once.
    * The account ``admin`` of an earlier container keeps the password ``admin``. Change it.
+   * Install the packages of ``requirements.txt`` again: Django 5.2, a newer ``django-jazzmin``, and ``gunicorn`` and
+     ``whitenoise``, which are new.
    * If you edited ``DEBUG`` or ``ALLOWED_HOSTS``, ``settings.py`` gets conflict markers. Take the generated side and set the
      variables.
    * An application that the editor deployed with an earlier version has to be stopped once before you deploy it again.
+
+.. _v910-django-keys:
+
+.. admonition:: The type of the primary keys
+   :collapsible:
+
+   ``settings.py`` is written by the Django installed beside BESSER, and Django 6 leaves out the line
+   ``DEFAULT_AUTO_FIELD``. The project itself runs on Django 5.2, which then takes smaller numbers for every ``id``:
+   ``makemigrations`` writes ``Alter field id`` for each class, and ``manage.py`` prints the warning ``models.W042``.
+
+   So look at ``settings.py`` before you generate again. If it has this line and the new file does not, put it back
+   before you run ``makemigrations``:
+
+   .. code-block:: python
+
+      DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
+   With Django 5.2 beside BESSER (``pip install "Django==5.2.20"``) the line is written as before. In a new project, add
+   it before the first migration, or leave it out for good.
 
 .. _v910-other-generators:
 
@@ -716,9 +830,24 @@ warning. See :doc:`../../buml_language/model_building/nn_grammar`.
    * **JSON Schema:** mandatory attributes, value ranges, formats and defaults are in the schema, so it refuses data that
      passed before.
 
+Options of the generators
+-------------------------
+
+The *Generate* dialog of the editor shows the options of each generator, and the choice is kept with the project. They have
+the same names in Python, in the ``besser`` command and in the API of the server, where a value that an option does not take
+answers 400 with what to change. See :doc:`../../generators/options`.
+
 Import and export
 -----------------
 
+* **A SQL script becomes a class diagram.** **File > Import > SQL, PlantUML or draw.io…** in the editor reads the
+  ``CREATE TABLE`` statements of PostgreSQL, MySQL, SQLite, SQL Server and Oracle. The script is read, never executed. In
+  Python it is ``read_sql``, with ``pip install "besser[sql]"``. The ``besser`` command does not read SQL. See
+  :doc:`../../buml_language/model_building/sql_structural`.
+* **Ordinary draw.io class diagrams are read**, in the editor too. Lines with the default arrow, compressed files, and
+  most lines of a class with several attributes in one text were left out without a message. See
+  :doc:`../../buml_language/model_building/drawio_structural`.
+* Both imports list what a class diagram has no place for, such as a view or a note.
 * A B-UML file is opened as the diagram its model makes: a state machine no longer opens as an agent.
 * Object, user, deployment and knowledge graph diagrams exported as B-UML can be imported again.
 * When the editor reads a model from a GitHub repository BESSER did not create, the chat lists what the code has and the
@@ -733,6 +862,10 @@ Import and export
 Python package
 --------------
 
+* ``pip install besser`` installs no new package. What some features need comes with an extra: ``besser[sql]`` (``sqlglot``)
+  for SQL scripts, ``besser[migrate]`` (``alembic``) for ``besser migrate``, ``besser[mcp]`` (``mcp``) for ``besser mcp``,
+  ``besser[github]`` (FastAPI, ``pygit2`` and others) for ``besser push``. ``besser[agents]`` also installs
+  ``deep-translator``. ``besser[all]`` has them all.
 * ``besser`` can be installed beside packages that need ``httpx`` 0.28 or newer.
 * ``mockup_to_buml`` and ``mockup_to_structural`` find their prompt files after ``pip install besser``. The package left them
   out.

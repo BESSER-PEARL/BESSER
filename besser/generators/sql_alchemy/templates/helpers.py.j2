@@ -153,6 +153,8 @@ _UniqueConstraint({% for member in columns %}"{{ member | column }}", {% endfor 
     ancestor is one too: the record of the class has a row in both tables. #}
     {%- set owns_fk = fk_needed and fkeys[end.owner.name][1] == end.name %}
     {%- set is_self = owns_fk and (end.type.name == other_end.type.name or end.type in class.all_parents()) %}
-{{class.name}}.{{end.name}}: Mapped_["{{end.type.name}}"] = relationship("{{end.type.name}}"{{ back }}, uselist=False{% if fk_needed %}, foreign_keys=[{{ fk_expr }}]{% endif %}{% if is_self %}, remote_side=[{{ end.type.name }}.{{ ids.get(end.type.name, 'id') | orm }}]{% endif %}{% if is_deferred %}, post_update=True{% endif %}{{ cascade }})
+{#- A whole that holds the key of its part can be its own part: saved before itself, it could never be saved. #}
+    {%- set is_own_part = is_whole and owns_fk and (is_self or class in end.type.all_parents()) %}
+{{class.name}}.{{end.name}}: Mapped_["{{end.type.name}}"] = relationship("{{end.type.name}}"{{ back }}, uselist=False{% if fk_needed %}, foreign_keys=[{{ fk_expr }}]{% endif %}{% if is_self %}, remote_side=[{{ end.type.name }}.{{ ids.get(end.type.name, 'id') | orm }}]{% endif %}{% if is_deferred or is_own_part %}, post_update=True{% endif %}{{ cascade }})
     {%- endif -%}
 {%- endmacro %}

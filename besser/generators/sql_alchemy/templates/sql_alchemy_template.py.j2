@@ -194,21 +194,40 @@ class {{ class.name }}(
             {{parent.name}}{{ ", " if not loop.last else "):" }}
     {% endfor -%}
     {% else -%}
-    {% if class.name in concrete_parents and class.specializations() -%}
+    {% if class.name in concrete_parents -%}
     AbstractConcreteBase, Base):
     {% else -%}
         Base):
     {% endif -%}
     {% endif -%}
-    {%- if class.name in concrete_parents and not class.specializations() -%}
-    # No class specializes it yet: a polymorphic union over no table would fail every mapper.
-    __abstract__ = True
-    {%- elif class.name in concrete_parents -%}
+    {%- if class.name in concrete_parents -%}
     strict_attrs = True
     {%- if class | discriminator_name != "type" %}
     _concrete_discriminator_name = "{{ class | discriminator_name }}"
     {%- endif %}
-    {%- if class.name in deep_unions %}
+    {%- if not class.specializations() | reject("in", asso_classes) | list %}
+
+    # No class of the model has a table with its records: SQLAlchemy cannot make a union of none, so a query
+    # reads these columns without a row. A subclass added by hand is read as usual.
+    @classmethod
+    def _create_polymorphic_union(cls, mappers, discriminator_name="type"):
+        if mappers:
+            return super()._create_polymorphic_union(mappers, discriminator_name)
+        import sqlalchemy as sa
+        from sqlalchemy.orm import MappedColumn
+        columns = [value.column for value in vars(cls).values() if isinstance(value, MappedColumn)]
+        # As text for an enumeration: PostgreSQL has the type only when a table uses it.
+        empty = [sa.type_coerce(sa.cast(sa.null(), sa.String() if isinstance(column.type, sa.Enum) else column.type),
+                                column.type).label(column.key) for column in columns]
+        kind = sa.cast(sa.null(), sa.String()).label(discriminator_name)
+        rows = sa.select(*empty, kind).where(sa.false()).subquery("pjoin")
+        for column in columns:
+            if column.primary_key:
+                rows.c[column.key].primary_key = True
+                rows.primary_key.add(rows.c[column.key])
+        return rows
+{# A blank line before the columns #}
+    {%- elif class.name in deep_unions %}
     {%- set specialized = deep_unions[class.name].specialized %}
 
     # SQLAlchemy would add the table of every descendant. A record of a deeper subclass has its row in the table

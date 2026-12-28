@@ -219,7 +219,23 @@ class _Migration:
         """The tables of the model, among those the database has, that are not as the model describes them."""
         names = {_table_of(entry) for entry in differences if entry[0] not in ("add_table", "remove_table")}
         return {name for name in self.model.tables if self.columns(name)
-                and (name in names or self._checks_differ(name))}
+                and (name in names or self._checks_differ(name) or self._has_shorter_key(name))}
+
+    def _has_shorter_key(self, table: str) -> bool:
+        """Whether the key is a part of the one the database has, refers to the same parent and still tells the rows
+        apart: BESSER 9.0 also had the identifier of a class below another in it. Only an SQLite table is made again."""
+        import sqlalchemy as sa
+
+        columns, now = self.key(table)[0], self.model.tables[table].primary_key.columns
+        if self.connection.dialect.name != "sqlite" or not {column.name for column in now} < columns:
+            return False
+        refers = {key["constrained_columns"][0]: key["referred_table"]
+                  for key in sa.inspect(self.connection).get_foreign_keys(table) if len(key["constrained_columns"]) == 1}
+        if any({refers.get(column.name)} != ({key.column.table.name for key in column.foreign_keys} or {None})
+               for column in now):
+            return False
+        keys = sa.select(*(sa.column(column.name) for column in now)).select_from(sa.table(table)).distinct().subquery()
+        return self.connection.execute(sa.select(sa.func.count()).select_from(keys)).scalar_one() == self.count(table)
 
     def _checks_differ(self, table: str) -> bool:
         """Whether the CHECK constraints differ, which Alembic compares by their name only. A server writes them in
@@ -399,7 +415,9 @@ class _Migration:
             new_parents = {key.column.table.name for column in table.primary_key.columns for key in column.foreign_keys
                            if len(new_columns) == 1}
             label, rows = self.model.label(name), plural(self.count(name), "row")
-            if columns != new_columns:
+            if self._has_shorter_key(name):
+                self.changes.append(f"{label} has a shorter identifier")
+            elif columns != new_columns:
                 self.ask(f"the identifier of {label} changed from {', '.join(sorted(columns))} to "
                          f"{', '.join(sorted(new_columns))}, and other rows refer to its {rows} by the old one: "
                          "'besser migrate' does not do that")
@@ -525,7 +543,7 @@ class _Migration:
         """Bring the tables to the model, or raise ``_Refused``."""
         import sqlalchemy as sa
 
-        violations = self._broken_references()
+        violations, unusable = self._broken_references()
         generated = self._generated_indexes()  # by their names of before a rename, which they keep
         self.rename()
         # A likely rename is made, too, so that one run finds every problem; with a problem nothing is kept.
@@ -550,7 +568,7 @@ class _Migration:
         self._describe(differences)
         self._rebuild(self.tables_that_differ(differences), generated)
         self.metadata.create_all(self.connection)
-        self._verify(violations)
+        self._verify(violations, unusable)
 
     def _describe(self, differences: Sequence[tuple]) -> None:
         """Say what differs besides the columns that are new or gone."""
@@ -665,16 +683,33 @@ class _Migration:
 
     # Checking the result.
 
-    def _broken_references(self) -> list[tuple]:
-        return self.connection.exec_driver_sql("PRAGMA foreign_key_check").all()
+    def _broken_references(self) -> tuple[list[tuple], set[str]]:
+        """The rows that refer to a missing one, and the tables with a link to a column that is not unique, as BESSER 9.0
+        made them for a class with an identifier below another: SQLite refuses to check these, and every row in them."""
+        from sqlalchemy import inspect
+        from sqlalchemy.exc import OperationalError
 
-    def _verify(self, violations: Sequence[tuple]) -> None:
+        broken, unusable = [], set()
+        quote = self.connection.dialect.identifier_preparer.quote
+        for name in inspect(self.connection).get_table_names():
+            try:
+                broken += self.connection.exec_driver_sql(f"PRAGMA foreign_key_check({quote(name)})").all()
+            except OperationalError as exc:
+                if "foreign key mismatch" not in str(exc):
+                    raise
+                unusable.add(name)
+        return broken, unusable
+
+    def _verify(self, violations: Sequence[tuple], unusable: set[str]) -> None:
         """Raise ``_Refused`` unless the tables are those of the model and every value can be read."""
         left = self.tables_that_differ(self.differences())
         if left:
             raise _Refused(f"the tables {', '.join(sorted(left))} still differ from {TABLES_FILE} after the changes",
                            exit_code=EXIT_FAILED)
-        broken = self._broken_references()
+        broken, unusable_now = self._broken_references()
+        if unusable_now - unusable:
+            raise _Refused(*(f"{self._any_label(table)} would refer to a column that is not unique"
+                             for table in sorted(unusable_now - unusable)), exit_code=EXIT_FAILED)
         if len(broken) > len(violations):
             raise _Refused(*sorted({f"rows of {self._any_label(table)} would refer to {self._any_label(parent)} rows "
                                     "that do not exist" for table, _, parent, _ in broken}), exit_code=EXIT_FAILED)

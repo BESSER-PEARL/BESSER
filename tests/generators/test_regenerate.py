@@ -965,7 +965,7 @@ def test_python_keeps_a_helper_through_a_model_change(tmp_path):
 
 @pytest.mark.skipif(importlib.util.find_spec("django") is None, reason="needs Django")
 def test_django_keeps_edits_own_files_and_its_secret_key(tmp_path):
-    """DjangoGenerator.generate() deletes the project folder; regenerate() must not."""
+    """DjangoGenerator.generate() writes ``models.py`` and ``settings.py`` anew; regenerate() must not."""
     from besser.generators.django import DjangoGenerator
 
     out = tmp_path / "django"

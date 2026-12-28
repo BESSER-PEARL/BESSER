@@ -229,7 +229,8 @@ def run_generator(
             or an unknown or invalid option. Nothing was written.
         NotRecordableError: With ``record``, the generator or the folder cannot take a record;
             nothing was written.
-        RegenerationError: With ``record``, a folder or link is where a file goes; nothing was written.
+        RegenerationError: A folder or link is where a file goes, in a folder that is written over (with ``record``, or
+            a Django project that exists); nothing was written.
     """
     generator = build_generator(generator_id, models, output_dir, options)
     if record:

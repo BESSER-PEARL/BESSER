@@ -46,7 +46,8 @@ An app you generated keeps its code until you generate it again. Only the first 
    :ref:`v910-django`.
 #. Django needs a migration, and Spring names its foreign key columns differently. The standalone REST API and JSON
    Schema refuse more. See :ref:`v910-other-generators`.
-#. Models with association classes: move the links first. See :ref:`v910-association-classes`.
+#. Models with association classes: move the links first. In Django this deletes the records of the association class.
+   See :ref:`v910-association-classes`.
 #. Agents: the databases in ``config.yaml`` are off until you turn them on. See :ref:`v910-agents`.
 
 **Your models**
@@ -462,6 +463,9 @@ each linked class lists its links
 
 * **Django** needs a migration written by hand to keep the links, see :ref:`this example <django_association_class_migration>`. The one
   ``makemigrations`` writes fails for a many-to-many association, and drops the links of an end that holds one object.
+  The migration of the example **deletes the existing records of the association class**, with their attribute values
+  (each ``grade``): an earlier version did not store which two objects they link. Each link gets the values you write in
+  the migration. Back up the database first.
 * **Spring**: copy the links from the old join table or foreign key into the table of the association class.
 * **Python and Java**: the constructor of the association class takes the two objects, and ``student.course`` can no
   longer be set: create an ``Enrollment``.
@@ -641,6 +645,9 @@ Django
 .. admonition:: Generating an existing Django project again
    :collapsible:
 
+   * ``DjangoGenerator(...).generate()`` keeps the database, the migrations and the files you added. Version 9.0.3 and
+     earlier delete the project folder first, so generate with the new version. Edits in generated files are overwritten;
+     ``regenerate()`` keeps them. See :ref:`django_required_columns`.
    * Docker Compose stops until ``POSTGRES_PASSWORD`` and ``DJANGO_SECRET_KEY`` are set. An existing database keeps the
      password it was made with. Run ``docker-compose up --build`` once.
    * The account ``admin`` of an earlier container keeps the password ``admin``. Change it.

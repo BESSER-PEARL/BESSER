@@ -46,7 +46,7 @@ def test_a_renamed_attribute(model):
 
     result = _result(model)
 
-    assert result["errors"] == ["Class 'Book' has more than one attribute named 'title'."]
+    assert result["errors"] == ["Class 'Book' has more than one attribute named 'title'. Rename all but one."]
     assert set(result["errors"][0].element_ids) == {"title", "pages", "book"}
     assert not [w for w in result["warnings"] if "only in case" in w]
 
@@ -56,7 +56,7 @@ def test_a_renamed_class(model):
 
     result = _result(model)
 
-    assert "Domain model 'Library' has more than one type named 'Author'." in result["errors"]
+    assert "Domain model 'Library' has more than one type named 'Author'. Rename all but one." in result["errors"]
     assert not [w for w in result["warnings"] if "only in case" in w]
 
 
@@ -66,9 +66,9 @@ def test_a_renamed_method_literal_and_association(model):
     _named(model.associations, "reads").name = "writes"
 
     assert sorted(_result(model)["errors"]) == [
-        "Class 'Book' has more than one method named 'open'.",
-        "Domain model 'Library' has more than one association named 'writes'.",
-        "Enumeration 'Kind' has more than one literal named 'NOVEL'.",
+        "Class 'Book' has more than one method named 'open'. Rename all but one.",
+        "Domain model 'Library' has more than one association named 'writes'. Rename all but one.",
+        "Enumeration 'Kind' has more than one literal named 'NOVEL'. Rename all but one.",
     ]
 
 
@@ -79,7 +79,7 @@ def test_a_second_identifier(model):
 
     _named(attributes, "title").is_id = True
 
-    assert _result(model)["errors"] == ["Class 'Book' has more than one attribute marked as 'id': 'pages', 'title'."]
+    assert _result(model)["errors"] == ["Class 'Book' has more than one attribute marked as 'id': 'pages', 'title'. Keep one."]
 
 
 def test_the_multiplicity_of_an_attribute(model):

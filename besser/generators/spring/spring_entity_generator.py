@@ -15,6 +15,7 @@ from besser.BUML.metamodel.structural import (
 )
 from besser.generators.association_classes import LinkAssociation, class_links, linked_rows
 from besser.generators.attribute_defaults import has_default
+from besser.generators.structural_utils import get_foreign_keys
 from besser.utilities.generation_trace import trace_source
 from besser.generators.spring._sub_generator import SpringSubGenerator, build_environment
 from besser.generators.spring.state_machine_method import prepare_state_machine
@@ -28,6 +29,7 @@ from besser.generators.spring.java_types import (
     to_java_accessor_suffix,
     to_java_class_name,
     to_java_field_name,
+    to_json_name,
     to_snake_case,
     validate_java_package,
 )
@@ -60,6 +62,7 @@ class SpringEntityGenerator(SpringSubGenerator):
         # The end of an association class -> its column; a table -> the columns of its unique keys.
         self._link_columns: dict[Property, str] = {}
         self._link_keys: defaultdict[str, List[List[str]]] = defaultdict(list)
+        self._links_in_json: dict[str, List[AssociationView]] = {}
 
     def generate(self):
         self._map_tables()
@@ -106,11 +109,14 @@ class SpringEntityGenerator(SpringSubGenerator):
 
         One-to-one and many-to-many bidirectional associations have no natural
         owner, so one has to be elected: without it both sides would emit a
-        ``@JoinTable``/``@JoinColumn`` and neither a ``mappedBy``. The end whose
-        role name sorts first wins, which keeps the choice stable across runs and
-        works for self-associations too (where both ends share a type name but
-        never a role name).
+        ``@JoinTable``/``@JoinColumn`` and neither a ``mappedBy``. A one-to-one that
+        requires an object belongs to the side that needs it, so that its column
+        can be mandatory: the side ``get_foreign_keys`` gives the SQL table. Else
+        the end whose role name sorts first wins, which keeps the choice stable
+        across runs and works for self-associations too (where both ends share a
+        type name but never a role name).
         """
+        foreign_keys = get_foreign_keys(model)
         owners: dict[BinaryAssociation, str] = {}
 
         for assoc in model.associations:
@@ -123,6 +129,9 @@ class SpringEntityGenerator(SpringSubGenerator):
             ambiguous = (first_many and second_many) or (not first_many and not second_many)
             if ambiguous and first.is_navigable and second.is_navigable:
                 owners[assoc] = first.name
+                if not first_many and (first.multiplicity.min > 0 or second.multiplicity.min > 0):
+                    target = foreign_keys[assoc.name][1]
+                    owners[assoc] = first.name if target == second.name else second.name
 
         return owners
 
@@ -173,6 +182,33 @@ class SpringEntityGenerator(SpringSubGenerator):
             columns.add(column)
         return column
 
+    def _shown_links(self, cls: Class) -> List[AssociationView]:
+        """The links the JSON of an object of type ``cls`` can show: those of the class, of its parents and, as the
+        object may be of a subclass, of its subclasses."""
+        if cls.name not in self._links_in_json:
+            family = {cls, *cls.all_parents(), *cls.all_specializations()}
+            self._links_in_json[cls.name] = [
+                view for member in sorted(family, key=lambda c: c.name)
+                for view in self.association_views.get(member.name, [])
+                # The rows of an association class are @JsonIgnore
+                if not isinstance(view[0], LinkAssociation) or view[2] is view[0].role]
+        return self._links_in_json[cls.name]
+
+    def _links_that_lead_back(self, cls: Class) -> List[str]:
+        """The JSON names of the links of ``cls`` that can lead back to themselves, sorted: an object that is shown
+        as the link of another one leaves them out, or the answer would never end."""
+        def leads_back(link: AssociationView) -> bool:
+            reached = [link[2].type]
+            for linked in reached:  # grows while it is read
+                for view in self._shown_links(linked):
+                    if view is link:
+                        return True
+                    if view[2].type not in reached:
+                        reached.append(view[2].type)
+            return False
+
+        return sorted({to_json_name(link[2].name) for link in self._shown_links(cls) if leads_back(link)})
+
     def _prepare_relations(self, views: List[AssociationView]) -> List[dict]:
         relations: List[dict] = []
 
@@ -206,9 +242,9 @@ class SpringEntityGenerator(SpringSubGenerator):
             target_type: str = to_java_class_name(target.type.name)
             join_table: str = to_snake_case(assoc.name)
 
-            annotations: List[str] = [
-                f"@{relation}" + (f'(mappedBy = "{mapped_by}")' if mapped_by else "")
-            ]
+            required: bool = target in self.required_ends
+            settings = f'(mappedBy = "{mapped_by}")' if mapped_by else "(optional = false)" if required else ""
+            annotations: List[str] = [f"@{relation}{settings}"]
             if isinstance(assoc, LinkAssociation):
                 if target is assoc.role:
                     annotations = ["@ManyToOne(optional = false)",
@@ -221,7 +257,7 @@ class SpringEntityGenerator(SpringSubGenerator):
                 # table, pointing back at the source.
                 join_column = (self._foreign_key_column(target.type, source) if relation == "OneToMany"
                                else self._foreign_key_column(source.type, target))
-                annotations.append(f'@JoinColumn(name = "{join_column}")')
+                annotations.append(f'@JoinColumn(name = "{join_column}"{", nullable = false" if required else ""})')
             elif relation == "ManyToMany" and owning:
                 annotations.append(
                     f'@JoinTable(name = "{join_table}",\n'
@@ -229,8 +265,12 @@ class SpringEntityGenerator(SpringSubGenerator):
                     f'        inverseJoinColumns = @JoinColumn(name = "{to_snake_case(target.name)}_id"))'
                 )
 
+            hidden_in_json = ([] if isinstance(assoc, LinkAssociation) and target is not assoc.role
+                              else self._links_that_lead_back(target.type))
+
             relations.append({
                 "element": assoc,
+                "hidden_in_json": hidden_in_json,
                 "assoc": join_table,
                 "source_property": to_java_field_name(source.name),
                 "target_property": to_java_field_name(target.name),
@@ -277,7 +317,10 @@ class SpringEntityGenerator(SpringSubGenerator):
             self._get_specific_imports_for_class(cls, relations)
         )
         parents = sorted(cls.parents(), key=lambda parent: parent.name)
-        methods: List[dict] = self._prepare_methods(cls)
+        if len(parents) > 1:
+            self.warn(f"{cls.name} extends {parents[0].name} only: a Java class has one parent. The attributes, "
+                      f"links and methods of {' and '.join(parent.name for parent in parents[1:])} are left out")
+        methods: List[dict] = self._without_accessors(cls, self._prepare_methods(cls), attributes, relations, linked)
         machines: List[dict] = [method["machine"] for method in methods if method["machine"]]
         if machines:
             imports |= {"jakarta.persistence.Column", "jakarta.persistence.EnumType", "jakarta.persistence.Enumerated"}
@@ -340,7 +383,7 @@ class SpringEntityGenerator(SpringSubGenerator):
                 "type": attr_type,
                 "name": to_java_field_name(attr.name),
                 "accessor": to_java_accessor_suffix(attr.name),
-                "default_value": java_default(attr) if has_default(attr) else "",
+                "default_value": java_default(attr, self.model_type_names) if has_default(attr) else "",
             })
 
         return attributes
@@ -376,6 +419,20 @@ class SpringEntityGenerator(SpringSubGenerator):
             })
 
         return methods
+
+    def _without_accessors(self, cls: Class, methods: List[dict], *members: List[dict]) -> List[dict]:
+        """``methods`` without those the entity has already as the getter or setter of one of ``members``: Java
+        refuses two methods with one name and the same parameter types."""
+        accessors = {accessor for group in members for member in group
+                     for accessor in ((f"get{member['accessor']}",), (f"set{member['accessor']}", member["type"]))}
+        kept = []
+        for method in methods:
+            if (method["name"], *(parameter["type"] for parameter in method["parameters"])) not in accessors:
+                kept.append(method)
+            elif method["code"] or method["unsupported"] or method["machine"]:
+                self.warn(f"{cls.name}.{method['name']}(): its body in the model is left out, the entity has the "
+                          "generated accessor of that name")
+        return kept
 
     def _untranslated_body(self, method: Method) -> str | None:
         """str | None: Why the method's body in the model cannot become Java, or None when it can.
@@ -472,6 +529,8 @@ class SpringEntityGenerator(SpringSubGenerator):
                     imports.add(type_import)
 
         for relation in relations:
+            if relation["hidden_in_json"]:
+                imports.add("com.fasterxml.jackson.annotation.JsonIgnoreProperties")
             if relation["is_list"]:
                 imports.add("java.util.List")
                 imports.add("java.util.ArrayList")

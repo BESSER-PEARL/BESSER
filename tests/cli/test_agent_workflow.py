@@ -38,7 +38,7 @@ def test_a_command_that_writes_files_prints_one_line_off_a_terminal(besser, mode
     run = besser("generate", "backend", model, "-o", "api", output=None)
 
     assert run.returncode == 0
-    assert run.stdout == "Generated 12 files in api with the 'backend' generator.\n"
+    assert run.stdout == "Generated 13 files in api with the 'backend' generator.\n"
     assert run.stderr == ""  # no note about the record, nothing the generator printed
 
 
@@ -191,7 +191,7 @@ def test_init_sets_up_a_project_that_apply_builds(besser, tmp_path):
         "/backend/*\n!/backend/extensions.py\n**/.besser_generated.json\n# besser:end\n")
     assert applied.returncode == 0
     # The generated API tests run (tests/cli/test_api_tests.py has the rest of that story).
-    assert re.fullmatch(r"OK: 1 output, 0 failed: \[backend\] Generated 16 files in shop/backend with the "
+    assert re.fullmatch(r"OK: 1 output, 0 failed: \[backend\] Generated 17 files in shop/backend with the "
                         r"'backend' generator; tests: 3 passed(, \d+ warnings?)? in [\d.]+s\n", applied.stdout), applied.stdout
     assert (tmp_path / "shop" / "backend" / "main_api.py").is_file()
 
@@ -556,7 +556,7 @@ def test_apply_builds_and_runs_the_tests_in_one_line(besser, model, write):
     again = besser("apply", "--json")
 
     assert run.returncode == 0
-    assert run.stdout == ("OK: 1 output, 0 failed: [api] Generated 12 files in api with the 'backend' generator; "
+    assert run.stdout == ("OK: 1 output, 0 failed: [api] Generated 13 files in api with the 'backend' generator; "
                           "tests: 3 passed\n")
     assert again.json["command"] == "apply" and again.json["test"]["exit_code"] == 0
     assert again.json["test"]["output_tail"] == ["3 passed"]
@@ -938,8 +938,8 @@ def test_the_guides_test_fixture_runs_in_a_gui_project_without_generated_tests(b
     assert run.returncode == 0 and "tests: 1 passed" in run.stdout, run.stdout + run.stderr
 
 def test_apply_says_when_the_database_of_the_app_has_the_earlier_tables(besser, write, tmp_path):
-    """The generated app never alters a table: on its database of before a model change it answers 500, and
-    nothing said why (two runs looked for the cause, then for the file)."""
+    """The generated app changes them when it starts, or stops after a rename: two runs looked for the cause, then
+    for the file. The warning does not propose to delete a database the app can go on with."""
     pytest.importorskip("fastapi.testclient")
     besser("init")
     assert besser("apply", output=None).returncode == 0
@@ -950,6 +950,7 @@ def test_apply_says_when_the_database_of_the_app_has_the_earlier_tables(besser, 
     changed = besser("apply", output=None)
 
     assert changed.returncode == 0, changed.stdout + changed.stderr
-    assert ("warning: backend: the tables changed and backend/data/Library.db still has the earlier ones, on "
-            "which the backend answers 500: 'besser migrate' keeps its rows, or delete it") in changed.stderr
+    assert ("warning: backend: the tables changed and backend/data/Library.db still has the earlier ones: at "
+            "its next start the backend changes it and keeps its rows, or stops and says why; after a rename, "
+            "'besser migrate' keeps its rows") in changed.stderr
     assert "still has the earlier ones" not in besser("apply", output=None).stderr  # nothing changed since

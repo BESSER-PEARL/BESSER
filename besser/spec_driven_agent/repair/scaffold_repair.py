@@ -24,6 +24,7 @@ from typing import NamedTuple
 
 import yaml
 
+from besser.generators.rest_api.rest_api_generator import ALEMBIC_REQUIREMENT
 from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
 from besser.utilities.app_name import NEUTRAL_APP_NAME, is_default_name, readable_name
 from besser.utilities.workspace_fs import open_plain, open_plain_write, walk_plain
@@ -58,7 +59,7 @@ _IMPORT_TO_REQUIREMENT = {
     "requests": "requests>=2.31.0",
     "dotenv": "python-dotenv>=1.0.0",
     "aiofiles": "aiofiles>=23.0.0",
-    "alembic": "alembic>=1.13.0",
+    "alembic": ALEMBIC_REQUIREMENT,
 }
 
 def _is_dockerfile(fname: str) -> bool:
@@ -164,7 +165,7 @@ def _ensure_requirements_txt(docker_dir: str) -> bool:
             except Exception:
                 continue
             for token, pkg in _IMPORT_TO_REQUIREMENT.items():
-                if _re.search(rf"^\s*(?:import|from)\s+{token}\b", src, _re.MULTILINE):
+                if _re.search(rf"^[^\S\n]*(?:import|from)\s+{token}\b", src, _re.MULTILINE):
                     extras.add(pkg)
     content = _DEFAULT_BACKEND_REQUIREMENTS + "".join(sorted(e + "\n" for e in extras))
     content, _ = pin_known_incompatible(content)
@@ -388,12 +389,12 @@ _DOCKERIGNORE_ALWAYS = (
 # does not need the host's, one that builds does not need the host's output.
 _DOCKERIGNORE_WHEN = (
     (_re.compile(r"\b(?:npm\s+(?:ci|install)|yarn\s+install|pnpm\s+install)\b"), ("**/node_modules",)),
-    (_re.compile(r"(?m)^\s*RUN\b.*\b(?:run\s+build|yarn\s+build|vite\s+build)\b"), ("dist", "build")),
+    (_re.compile(r"(?m)^[^\S\n]*RUN\b.*\b(?:run\s+build|yarn\s+build|vite\s+build)\b"), ("dist", "build")),
 )
 # A Python service's env files hold its secrets; the example file documents them.
 _PYTHON_SERVICE_RE = _re.compile(r"\bpip3?\s+install\b|\bpoetry\s+install\b|\buv\s+(?:sync|pip)\b|\bpyproject\.toml\b")
 _PYTHON_ENV_FILES = ("**/.env", "**/.env.*", "!**/.env.example")
-_COPIES_WHOLE_FOLDER_RE = _re.compile(r"(?im)^\s*(?:COPY|ADD)\s+(?:--(?!from)\S+\s+)*\./?\s+\S")
+_COPIES_WHOLE_FOLDER_RE = _re.compile(r"(?im)^[^\S\n]*(?:COPY|ADD)\s+(?:--(?!from)\S+\s+)*\./?\s+\S")
 
 
 def _dockerignore_for(dockerfile: str, vite_folders: tuple = ()) -> str:
@@ -767,7 +768,7 @@ _PLAIN_PROXY_KEY_RE = _re.compile(r"/[A-Za-z0-9._~/-]*")
 # ``import.meta.env.VITE_API_URL || 'http://localhost:8000'``: the address used when it is unset.
 _API_URL_FALLBACK_RE = _re.compile(r"""VITE_API_URL\s*(?:\|\||\?\?)\s*(['"`])(https?://[^'"`\s]+)\1""")
 # A Dockerfile that serves the build as plain files (``serve -s``, ``http-server``).
-_STATIC_SERVER_RE = _re.compile(r"""(?im)^\s*(?:CMD|ENTRYPOINT)\b.*["'\s](?:serve|http-server)["'\s]""")
+_STATIC_SERVER_RE = _re.compile(r"""(?im)^[^\S\n]*(?:CMD|ENTRYPOINT)\b.*["'\s](?:serve|http-server)["'\s]""")
 
 
 def _skip_blank(text: str, index: int, commas: bool = False) -> int:
@@ -1066,9 +1067,9 @@ def _image_api_url(output_dir: str, frontend_dir: str) -> str:
     dockerfile = _read_text(path)
     if not dockerfile:
         return "docker-compose.yml" if _deployment_plan(output_dir, frontend_dir) is not None else ""
-    if _re.search(r"""(?m)^\s*(?:ARG|ENV)\s+VITE_API_URL\s*=\s*["']?[^\s"'$]""", dockerfile):
+    if _re.search(r"""(?m)^[^\S\n]*(?:ARG|ENV)\s+VITE_API_URL\s*=\s*["']?[^\s"'$]""", dockerfile):
         return "its Dockerfile"
-    if _re.search(r"(?m)^\s*ARG\s+VITE_API_URL\b", dockerfile) and \
+    if _re.search(r"(?m)^[^\S\n]*ARG\s+VITE_API_URL\b", dockerfile) and \
             compose_build_args(output_dir).get(_norm_path(path), {}).get("VITE_API_URL"):
         return "the compose file"
     return ""
@@ -1224,7 +1225,7 @@ def _backend_entry(backend_dir: str):
         if not fname.endswith(".py"):
             continue
         source = _read_text(os.path.join(backend_dir, fname))
-        if _re.search(r"^\s*app\s*=\s*FastAPI\(", source, _re.MULTILINE):
+        if _re.search(r"^[^\S\n]*app\s*=\s*FastAPI\(", source, _re.MULTILINE):
             candidates.append((fname, source))
     if not candidates:
         return None

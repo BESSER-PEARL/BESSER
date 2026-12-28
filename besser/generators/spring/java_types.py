@@ -13,6 +13,7 @@ name, a Java type, a field or a SQL identifier is therefore funnelled through
 """
 
 import re
+import sys
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
@@ -43,7 +44,7 @@ JAVA_TYPES: dict[str, str] = {
     StringType.name: "String",
     BooleanType.name: "Boolean",
     IntegerType.name: "Integer",
-    FloatType.name: "Float",
+    FloatType.name: "Double",
     DateType.name: "LocalDate",
     DateTimeType.name: "LocalDateTime",
     TimeType.name: "LocalTime",
@@ -134,6 +135,13 @@ def to_java_accessor_suffix(name: str) -> str:
     return field[0].upper() + field[1:]
 
 
+def to_json_name(name: str) -> str:
+    """str: The JSON name of a field: Jackson reads it from ``getX`` and lower-cases every capital it starts with."""
+    suffix = to_java_accessor_suffix(name)
+    capitals = len(suffix) - len(suffix.lstrip("ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+    return suffix[:capitals].lower() + suffix[capitals:]
+
+
 def to_snake_case(name: str) -> str:
     """str: The sanitized ``snake_case`` form of a name (column/table names)."""
     sanitized = to_java_identifier(name)
@@ -207,7 +215,10 @@ def java_type_for(buml_type: Type, model_type_names: set[str] | None = None) -> 
     name = buml_type.name
     if isinstance(buml_type, (Class, Enumeration)) or (model_type_names and name in model_type_names):
         return to_java_class_name(name)
-    return JAVA_TYPES.get(name, DEFAULT_JAVA_TYPE)
+    java_type = JAVA_TYPES.get(name, DEFAULT_JAVA_TYPE)
+    if java_type in JAVA_TYPE_IMPORTS and java_type in map(to_java_class_name, model_type_names or ()):
+        return JAVA_TYPE_IMPORTS[java_type]  # its full name: the model has a type of that name
+    return java_type
 
 
 def java_type_import(java_type_name: str) -> str | None:
@@ -248,7 +259,7 @@ SAMPLE_JAVA_VALUES: dict[str, str] = {
     "String": '"sample"',
     "Boolean": "true",
     "Integer": "1",
-    "Float": "1.5f",
+    "Double": "1.5",
     "LocalDate": "LocalDate.of(2024, 1, 15)",
     "LocalDateTime": "LocalDateTime.of(2024, 1, 15, 9, 30)",
     "LocalTime": "LocalTime.of(9, 30)",
@@ -272,22 +283,22 @@ def java_string_literal(value: str) -> str:
     return f'"{escaped}"'
 
 
-#: The largest value of a Java ``int`` and ``float``; a literal beyond it does not compile.
+#: The largest value of a Java ``int``; a literal beyond it does not compile.
 _MAX_INTEGER = 2**31 - 1
-_MAX_FLOAT = 3.4028234e38
 
 
-def java_default(attribute: Property) -> str:
+def java_default(attribute: Property, model_type_names: set[str] | None = None) -> str:
     """str: The default of ``attribute`` as a Java expression of its type; for an attribute with several
-    values, the elements separated by commas.
+    values, the elements separated by commas. ``model_type_names`` is that of :func:`java_type_for`.
 
     Raises:
         InvalidDefaultValueError: If the default is no value of the attribute's type.
     """
-    return ", ".join(_java_value(attribute, raw) for raw in default_values(attribute))
+    java_type = java_type_for(attribute.type, model_type_names)
+    return ", ".join(_java_value(attribute, raw, java_type) for raw in default_values(attribute))
 
 
-def _java_value(attribute: Property, raw: Any) -> str:
+def _java_value(attribute: Property, raw: Any, java_type: str) -> str:
     """str: One value ``raw`` of ``attribute`` as a Java expression."""
     type_name = attribute.type.name
     owner = f"{attribute.owner.name}.{attribute.name}" if attribute.owner else attribute.name
@@ -298,7 +309,7 @@ def _java_value(attribute: Property, raw: Any) -> str:
             raise InvalidDefaultValueError(f"enum default {raw!r} for {owner} is not a member of {type_name}")
         return f"{to_java_class_name(type_name)}.{constant}"
     if type_name in TEMPORAL_TYPES:
-        return _java_temporal(temporal_default(raw, type_name, owner=owner))
+        return _java_temporal(temporal_default(raw, type_name, owner=owner), java_type)
     if type_name in (StringType.name, AnyType.name):
         return java_string_literal(raw)
     if type_name == BooleanType.name:
@@ -309,23 +320,22 @@ def _java_value(attribute: Property, raw: Any) -> str:
     if type_name in (IntegerType.name, FloatType.name):
         literal = python_default(raw, type_name, owner=owner)
         # Written this way, "nan" is refused as well.
-        if not abs(float(literal)) <= (_MAX_INTEGER if type_name == IntegerType.name else _MAX_FLOAT):
+        if not abs(float(literal)) <= (_MAX_INTEGER if type_name == IntegerType.name else sys.float_info.max):
             raise InvalidDefaultValueError(f"default value {raw!r} for {owner} does not fit in a Java "
                                            f"{JAVA_TYPES[type_name]}")
-        return literal if type_name == IntegerType.name else f"{literal}f"
+        return literal
     raise InvalidDefaultValueError(f"default value {raw!r} for {owner}: an attribute of type {type_name} "
                                    "has no default in Java")
 
 
-def _java_temporal(value: date | datetime | time | timedelta) -> str:
-    """str: The ``java.time`` factory call that makes ``value``."""
+def _java_temporal(value: date | datetime | time | timedelta, java_type: str) -> str:
+    """str: The factory call of ``java_type``, a ``java.time`` class, that makes ``value``."""
     if isinstance(value, timedelta):
         seconds, nanos = value.days * 86400 + value.seconds, value.microseconds * 1000
-        return f"Duration.ofSeconds({seconds}{f', {nanos}' if nanos else ''})"
+        return f"{java_type}.ofSeconds({seconds}{f', {nanos}' if nanos else ''})"
     parts = [value.year, value.month, value.day] if isinstance(value, date) else []
     if isinstance(value, (datetime, time)):
         parts += [value.hour, value.minute, value.second]
         if value.microsecond:
             parts.append(value.microsecond * 1000)
-    java_type = JAVA_TYPES[type(value).__name__]
     return f"{java_type}.of({', '.join(map(str, parts))})"

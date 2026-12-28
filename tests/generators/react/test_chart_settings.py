@@ -272,3 +272,21 @@ def test_the_value_axis_of_a_chart_of_whole_numbers_has_no_half_steps(app, run_t
         source = built.file("components", "charts", f"{kind}ChartComponent.tsx")
         values = [axis for axis in re.findall(r"<(?:X|Y|PolarRadius)Axis [^\n]*/>", source) if "compactNumber" in axis]
         assert len(values) == axes and all("allowDecimals={decimals}" in axis for axis in values), kind
+
+
+def test_a_page_without_a_chart_does_not_load_the_chart_library(build_app):
+    """It is half of the app's code, and every page loaded it."""
+    app = build_app(CLASSES, {"Dashboard": []})
+    folder = os.path.join(app.src, "components")
+    for root, _, names in os.walk(folder):
+        for name in names:
+            path = os.path.join(root, name)
+            with open(path, encoding="utf-8") as handle:
+                source = handle.read()
+            charts = re.findall(r'^import .*from "(?:\.\./|\./)?(?:charts/)?(\w+ChartComponent)"', source, re.M)
+            assert not charts, path
+            if '"recharts"' in source:
+                assert name.endswith("ChartComponent.tsx"), path
+    block = app.file("components", "runtime", "ChartBlock.tsx")
+    assert len(re.findall(r'onDemand\(\(\) => import\("\.\./charts/(\w+)"\)\.then\(\(file\) => file\.\1\)\)', block)) == 5
+    assert "<Suspense fallback={messageInPlace(LOADING_TEXT)}>" in block

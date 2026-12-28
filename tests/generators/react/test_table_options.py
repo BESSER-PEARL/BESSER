@@ -110,7 +110,8 @@ def test_the_options_are_opt_in(build_app):
         assert field in options
     # Unset, the table starts unfiltered, keeps its empty-state text and adds no column.
     assert "useState<Record<string, string>>(() => ({ ...(options?.initialFilters ?? {}) }))" in table
-    assert 'resolvedOptions.emptyText || `No ${`${entityLabel.toLowerCase()} records`.trim()} yet.' in table
+    assert 'resolvedOptions.emptyText || `No ${emptySubject} yet.' in table
+    assert ': `${entityLabel.toLowerCase()} records`.trim();' in table
     assert table.count("resolvedOptions.rowActions.length > 0 &&") == 2
     assert 'if (target && navigate && !(event.target as HTMLElement).closest("button, a, .table-select"))' in table
     # The generated page sets none of them.

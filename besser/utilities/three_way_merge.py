@@ -118,9 +118,14 @@ def same_text(a: bytes | None, b: bytes | None) -> bool:
     return a is not None and b is not None and lf(a) == lf(b)
 
 
+#: Most pairs of lines (old times new) that ``with_endings_of`` compares: difflib takes cubic time when many lines
+#: are equal, 0.2 s at this size.
+_MAX_DIFF_PAIRS = 100_000
+
+
 def with_endings_of(current: bytes, merged: bytes) -> bytes:
     """``merged`` (LF) with the line endings of ``current``. When those are mixed, each line keeps its own and a
-    new one takes that of the line above it."""
+    new one takes that of the line above it. A changed part too large to compare is matched line by line."""
     crlf = current.count(b"\r\n")
     if not crlf:
         return merged
@@ -128,9 +133,19 @@ def with_endings_of(current: bytes, merged: bytes) -> bytes:
         return merged.replace(b"\n", b"\r\n")
     old, (*new, last) = current.split(b"\n")[:-1], merged.split(b"\n")
     cr = [b"\r" if line.endswith(b"\r") else b"" for line in old]
-    same = difflib.SequenceMatcher(None, [line.removesuffix(b"\r") for line in old], new, autojunk=False)
+    old = [line.removesuffix(b"\r") for line in old]
+    # What both texts start and end with is not compared: an edit then costs what it changes, not what the file holds.
+    shorter = min(len(old), len(new))
+    head = next((i for i in range(shorter) if old[i] != new[i]), shorter)
+    tail = next((i for i in range(shorter - head) if old[-1 - i] != new[-1 - i]), shorter - head)
+    old_tail, new_tail = len(old) - tail, len(new) - tail
+    if (old_tail - head) * (new_tail - head) <= _MAX_DIFF_PAIRS:
+        middle = [tuple(head + i for i in spans) for _, *spans in difflib.SequenceMatcher(
+            None, old[head:old_tail], new[head:new_tail], autojunk=False).get_opcodes()]
+    else:
+        middle = [(head, old_tail, head, new_tail)]
     lines, ending = [], cr[0]
-    for _, start, end, new_start, new_end in same.get_opcodes():
+    for start, end, new_start, new_end in [(0, head, 0, head), *middle, (old_tail, len(old), new_tail, len(new))]:
         for number, line in enumerate(new[new_start:new_end], start):
             ending = cr[number] if number < end else ending
             lines.append(line + ending)

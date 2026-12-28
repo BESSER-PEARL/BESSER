@@ -381,7 +381,8 @@ def test_a_quote_copied_with_read_file_line_numbers_still_applies(tmp_path, padd
         assert f.read() == "def f():\n    a = 10\n    b = 20\n    return a + b\n"
 
 
-def test_a_crlf_file_is_read_and_written_back_as_lf(tmp_path):
+def test_a_crlf_file_is_read_as_lf_and_keeps_its_line_endings(tmp_path):
+    """Written back as LF, a user's file showed every line as changed after an edit of one."""
     path = os.path.join(str(tmp_path), "InputComponents.tsx")
     with open(path, "wb") as f:
         f.write(b"export function Input() {\r\n  return null;\r\n}\r\n")
@@ -396,7 +397,30 @@ def test_a_crlf_file_is_read_and_written_back_as_lf(tmp_path):
 
     assert res.get("status") == "modified", res
     with open(path, "rb") as f:
-        assert b"\r" not in f.read()
+        assert f.read() == b"export function Input() {\r\n  return <input />;\r\n}\r\n"
+
+
+@pytest.mark.parametrize("tool", ["modify_file", "replace_file_lines", "write_file"])
+@pytest.mark.parametrize("before, sent, after", [
+    (b"a\r\nb\r\nc\r\n", "x", b"a\r\nx\r\nc\r\n"),
+    (b"a\nb\nc\n", "x", b"a\nx\nc\n"),
+    (b"a\nb\r\nc\n", "x", b"a\nx\r\nc\n"),
+    (b"a\nb\nc\n", "x\r\ny", b"a\nx\ny\nc\n"),        # the model's own CRLF is not the file's
+    (b"a\r\nb\r\nc\r\n", "x\r\ny", b"a\r\nx\r\ny\r\nc\r\n"),
+])
+def test_an_edit_changes_only_the_lines_it_names(tmp_path, tool, before, sent, after):
+    (tmp_path / "notes.txt").write_bytes(before)
+    ex = ToolExecutor(workspace=str(tmp_path))
+    read = _call(ex, "read_file", {"path": "notes.txt"})
+    line_break = "\r\n" if "\r\n" in sent else "\n"
+    arguments = {
+        "modify_file": {"old_text": "b", "new_text": sent},
+        "replace_file_lines": {"read_id": read["read_id"], "start_line": 2, "end_line": 2, "new_text": sent},
+        "write_file": {"content": line_break.join(["a", sent, "c", ""])},
+    }[tool]
+    result = _call(ex, tool, {"path": "notes.txt", **arguments})
+    assert "error" not in result, result
+    assert (tmp_path / "notes.txt").read_bytes() == after
 
 
 # ----------------------------------------------------------------------

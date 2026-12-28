@@ -85,10 +85,50 @@ def test_a_condition_in_parentheses_is_applied(kept):
         "(s=Draft)&&(n=1)": [1],
         "(s = 'x (a, b)')": [5],
         # Not part of the syntax: no row, never all of them.
-        "(n > 2) or (s = Draft)": [],
-        "(n != 2) or (s = Draft)": [],
         "not (n > 2)": [],
+        "(n > 2) or not (n = 1)": [],
     }
+    assert kept(list(expected)) == expected
+
+
+def test_or_keeps_the_rows_of_either_side(kept):
+    """No row passed: the comparison was not read. "and" binds closer than "or"."""
+    expected = {
+        "(n > 3) or (s = Sold)": [3, 4, 5],
+        "s = 'Sold' or n = 1": [1, 3],
+        "n = 1 or s = Draft and n > 2": [1, 4],
+        "(n = 1 or n = 4) and t contains O'B": [4],
+        "n = 1 || n = 2": [1, 2],
+        "n = 1 or s in (Sold, OnSale) or n = 5": [1, 2, 3, 5],
+        # A word of the value, not of the filter
+        "t = 'War or Peace'": [],
+        "t contains ital or": [],
+    }
+    assert kept(list(expected)) == expected
+
+
+def test_a_value_without_quotes_can_hold_the_word_or(kept_of):
+    rows = [{"id": 1, "t": "War or Peace"}, {"id": 2, "t": "War"}]
+    assert kept_of(rows, ["t = War or Peace", "t = War or t = Peace"]) == {"t = War or Peace": [1], "t = War or t = Peace": [2]}
+
+
+def test_a_word_or_beside_another_condition_is_still_part_of_the_value(kept_of):
+    """"Peace" was dropped from its side of the "or", so the filter kept rows it had left out."""
+    rows = [{"id": 1, "t": "War or Peace", "n": 2}, {"id": 2, "t": "War", "n": 1},
+            {"id": 3, "t": "Peace", "n": 3}, {"id": 4, "t": "Peace or War", "n": 9}]
+    expected = {
+        "t = War or Peace and n = 2": [1],
+        "n = 2 and t = War or Peace": [1],
+        "t = Peace or War, n = 1": [],
+        "(t = War or Peace and n = 2) or n = 9": [1, 4],
+        "(t = War or Peace) or n = 1": [1, 2],
+        "(t = War and n = 1) or (t = Peace and n = 3)": [2, 3],
+    }
+    assert kept_of(rows, list(expected)) == expected
+
+
+def test_an_or_without_spaces_is_no_query_string(kept):
+    expected = {"n=1||n=2": [1, 2], "s=Draft&n=1": [1]}
     assert kept(list(expected)) == expected
 
 

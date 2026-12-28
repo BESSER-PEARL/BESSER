@@ -312,6 +312,20 @@ class TestSerializeDomainModel:
         assert "describe" in inherited_names
         assert "area" not in inherited_names  # overridden, skipped
 
+    def test_an_inherited_method_comes_from_the_nearest_ancestor_that_declares_it(self):
+        """``Puppy`` inherits ``speak`` as ``Dog`` overrides it, not ``Animal``'s original."""
+        animal = Class(name="Animal")
+        animal.methods = {Method(name="speak", code="return 'animal'"), Method(name="sleep")}
+        dog = Class(name="Dog")
+        dog.methods = {Method(name="speak", code="return 'dog'")}
+        puppy = Class(name="Puppy")
+        model = DomainModel(name="Zoo", types={animal, dog, puppy}, generalizations={
+            Generalization(general=animal, specific=dog), Generalization(general=dog, specific=puppy)})
+
+        puppy_data = next(c for c in serialize_domain_model(model)["classes"] if c["name"] == "Puppy")
+        assert [(m["name"], m["from"], m.get("body")) for m in puppy_data["inherited_methods"]] == [
+            ("sleep", "Animal", None), ("speak", "Dog", "return 'dog'")]
+
 
 class _FakeClassifier:
     def __init__(self, name):

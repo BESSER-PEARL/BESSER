@@ -1,391 +1,104 @@
 Full Web App Generator
 ======================
 
-The Full Web App Generator in BESSER allows you to automatically create a complete web
-application from your structural (class diagram) and GUI models. This generator streamlines
-the process of building modern web apps by producing all the backend, frontend, and deployment
-files you need—no manual coding required.
+A complete web application for a :doc:`class diagram <../buml_language/model_types/structural>` and a
+:doc:`GUI model <../buml_language/model_types/gui>`: a frontend, an API and a database, started with one command.
 
-.. seealso::
-   The output is a fixed, model-faithful scaffold. To go beyond it — a feature
-   the templates don't cover, or a different stack entirely — the
-   :doc:`Spec-Driven Agent <../spec_driven_agent/index>` runs this generator
-   first and then lets an LLM customise its output to a natural-language
-   request.
-
-Overview
---------
-
-With a single generation, the Full Web App Generator produces:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 20 40 40
-
-   * - Component
-     - Technology
-     - Description
-   * - **Backend**
-     - FastAPI + SQLAlchemy + Pydantic
-     - REST API, database models, validation
-   * - **Frontend**
-     - React + TypeScript
-     - Dynamic UI with forms, tables, charts
-   * - **Database**
-     - SQLite (default)
-     - Configurable to PostgreSQL, MySQL, etc.
-   * - **Deployment**
-     - Docker + Docker Compose
-     - Container orchestration ready
-
-
-Sub-Generators
---------------
-
-The Full Web App Generator internally uses these specialized generators:
-
-- **Backend:** :doc:`backend` (which uses :doc:`pydantic`, :doc:`alchemy`, :doc:`rest_api`)
-- **Frontend:** :doc:`react` (React application with TableComponent, MethodButton, charts)
-
-``WebAppGenerator(..., uniform_responses=True)`` (the ``uniform_responses`` option of the
-``web_app`` generator) passes the backend generator's option of that name to the backend:
-see :ref:`backend-response-shapes`. The frontend is the same either way.
-
-``WebAppGenerator(..., tests=True)`` (off by default) also writes the backend's API tests in
-``backend/tests/``: see :ref:`backend-api-tests`.
-
-The generator refuses a model whose name holds a slash (``Orders/Invoices``), since the SQLite database file of the app is
-named after the model.
-
-
-Multi-Diagram Projects
-----------------------
-
-The Full Web App Generator uses the **multi-diagram project format**. A project can contain
-multiple diagrams of each type (e.g., several class diagrams or GUI designs). The active
-diagram per type is selected via ``currentDiagramIndices``, and individual diagrams can
-reference each other by ID through the ``references`` field. This allows stable cross-diagram
-resolution even when diagrams are reordered or deleted.
-
-When generating from the web editor, the backend resolves the active ``ClassDiagram`` and
-``GUINoCodeDiagram`` from the project payload and collects **every** ``AgentDiagram`` in the
-project — not just the one referenced by the active GUI. This lets a single web app bind
-individual ``AgentComponent``\ s to different agents (see *Multi-agent projects* below).
-
-
-Multi-agent projects
---------------------
-
-A project may contain several ``AgentDiagram``\ s. Each becomes one generated agent under
-``agents/<slug>/`` in the output zip, and the web-app deploys all of them as independent
-WebSocket services.
-
-* **GUI binding** — each ``AgentComponent`` in a GUI diagram has an ``agent-name`` attribute
-  that is matched against the BUML ``Agent.name``. The editor's component-property panel lists
-  every agent in the project so different components can talk to different agents.
-* **Uniqueness** — agent names must be unique within a project. The editor blocks duplicate
-  renames in the UI, and the generation endpoint returns HTTP 400 on duplicates as a
-  safety net.
-* **Runtime routing** — the generated React ``AgentComponent`` reads a ``VITE_AGENT_URLS``
-  JSON map (``{"Alpha": 8765, "Beta": "wss://beta.example.com"}``) and opens the WebSocket
-  matching its own ``agent-name`` prop. A number is a port of the host the app was opened on, a
-  string a full address. For an agent the map does not hold, it uses ``VITE_AGENT_URL``, else
-  port 8765 of that host. A chat without an agent name talks to the first agent.
-* **Chats without an agent** — a chat whose agent is on Telegram connects to nothing, whatever
-  addresses are set, and says so on the page. So does a chat with a name that no agent of the app
-  has, for example because the agent was renamed; in an app with one agent, that chat talks to this
-  agent. The generator logs a warning for each such chat, and ``frontend/README.md`` lists them.
-* **Local docker-compose** — one service block per agent with port offsets
-  (``8765``, ``8766``, ...) and a build-time ``VITE_AGENT_URLS`` argument injected into the
-  frontend image. Each agent's Dockerfile rewrites the websocket and Streamlit ``host`` and
-  ``port`` in its ``config.yaml`` so the published ports reach it; the ``config.yaml`` in
-  the output keeps ``localhost``. Outside Docker, the commands in the app's ``README.md`` start
-  each agent on the network, on its own port, and ``npm run dev`` reads the map from
-  ``docker-compose.yml``. An agent on Telegram has no port and is not in the map. An agent whose name
-  has letters outside ASCII is the service ``agent-<n>``, its place in the list, because Docker
-  Compose refuses such a service name.
-* **Test pages** — an agent also opens a chat page of its own, the Streamlit UI, on the port
-  ``platforms.websocket.streamlit.port`` of its ``config.yaml``: ``5000`` for the first agent,
-  ``5001`` for the second, and so on, so that all of them can run at the same time. A port you
-  set stays. ``5000`` is also what the editor's config form fills in: when several agents name
-  it, the first one keeps it.
-* **Database access** — every agent is connected to the web app's database, so a
-  ``DBReply`` action with the *default* database (``db_selection_type='default'``) queries
-  the data the backend serves. ``db1`` in the agent's ``config.yaml`` — the database such an
-  action uses — is the backend's SQLite file, and ``docker-compose.yml`` mounts the backend's
-  ``sqlite_data`` volume into each agent container:
-
-  .. code-block:: yaml
-
-     # agents/<slug>/config.yaml
-     db:
-       sql:
-         - db1:
-             dialect: "sqlite"
-             file: "/app/webapp_data/<ModelName>.db"
-
-     # docker-compose.yml
-     backend:
-       environment:
-         - DATABASE_URL=sqlite:///./data/<ModelName>.db   # /app/data/<ModelName>.db
-       volumes:
-         - sqlite_data:/app/data
-     <slug>_agent:
-       volumes:
-         - <slug>_agent_data:/app/data
-         - sqlite_data:/app/webapp_data
-
-  The volume is mounted read-write, since a ``DBReply`` may run ``insert``, ``update`` or
-  ``delete`` operations. The tables are created by the backend at start-up; the agent opens
-  the file on its first query. A ``config.yaml`` authored in the editor gets the same ``db1``
-  when its ``db1`` is missing or still holds ``YOUR-...`` placeholders; a ``db1`` you
-  configured yourself is kept. Pass ``link_agent_database=False`` to keep the placeholders
-  and the agents' volumes as they were (the Render deployment below does this). Standalone
-  agent generation (:doc:`baf`) is not affected.
-* **Render deployment** — the GitHub-deployment pipeline emits one ``type: web`` block per
-  agent in ``render.yaml`` and a ``frontend/.env.production`` with the same ``VITE_AGENT_URLS``
-  JSON map pointing at each service's ``*.onrender.com`` URL. ``npm run dev`` in that repository
-  uses no fixed address, as in a downloaded app. The backend and the agents run
-  as separate services without a shared disk there, so the agents' ``db1`` keeps its
-  placeholders.
-
-On the Python API side:
-
-.. code-block:: python
-
-    from besser.generators.web_app import WebAppGenerator
-
-    WebAppGenerator(
-        model=domain_model,
-        gui_model=gui_model,
-        output_dir="out/",
-        agent_models=[alpha_agent, beta_agent],
-        agent_configs={
-            "Alpha": {"intentRecognitionTechnology": "classical"},
-            "Beta":  {"intentRecognitionTechnology": "llm"},
-        },
-    ).generate()
-
-The legacy scalar parameters ``agent_model=`` and ``agent_config=`` are still accepted as
-deprecated back-compat shims but map to a one-element list under the hood.
-
-``app_name=`` is the application's name as its users see it: the browser tab title, the
-README headings and the API title. The web editor passes the project's name. Without it, or
-when it is the editor's default (``New_Project``), the app is named after the domain model,
-and when that is an editor default too (``Class_Diagram_2``) it is ``Generated app``. The
-SQLite file keeps the model's name (``<model name>.db``), so regenerating an app never moves its data.
-
-The app shows a small "Built with BESSER" link at its foot; ``built_with_besser=False``
-leaves it out. ``frontend/index.html`` names the BESSER version in
-``<meta name="generator">``.
-
-``generate_model_output()`` writes only the output derived from the domain model alone,
-byte for byte as ``generate()`` writes it: ``backend/`` and the frontend's typed client
-``frontend/src/api/generated/``. It needs no GUI model; the Spec-Driven Agent regenerates
-that part of a web app after a model change.
-
-
-How It Works
+What you get
 ------------
 
-1. **Design your models**: Create your :doc:`structural model <../buml_language/model_types/structural>` (classes, attributes, relationships)
-   and :doc:`GUI model <../buml_language/model_types/gui>`. You can use the :doc:`BESSER Web Modeling Editor <../web_editor>`
-   for easily designing these models.
+A folder you can run: a React frontend with the screens of the GUI model, written by the :doc:`react` generator; an API with a
+database, written by the :doc:`backend` generator; Docker files; and ``start.py``, which installs and starts everything.
 
-2. **Generate the app**: Click "Generate Code" and select **"Full Web App"**.
+.. code-block:: tsx
+    :caption: output/frontend/src/pages/Books.tsx
 
-3. **Download the output**: You will receive a folder containing:
+    const Books: React.FC = () => {
+      return (
+        <div id="Books">
+        <TableBlock id="book_table" title="Books" options={{
 
-   - ``/backend`` (FastAPI + SQLAlchemy)
-   - ``/frontend`` (React)
-   - ``docker-compose.yml``, ``backend/Dockerfile``, ``frontend/Dockerfile``
-   - ``.gitignore``, and a ``.dockerignore`` beside each Dockerfile: the local database,
-     ``node_modules``, virtual environments and ``.env`` files stay out of git and, except the
-     frontend's ``.env`` files, which its build reads, out of the images
-   - ``start.py``: installs, starts and opens the app with one command
-   - ``README.md``: how to run the app with that command, with Docker Compose or by hand
+People add, change, search and delete records in tables and forms. The rules of the class diagram apply on both sides: a value
+it forbids is refused, and the form says what to enter. `Generated Output Structure`_ lists the files.
 
-4. **Run it**: ``python3 start.py`` in that folder; see `Running Your App`_.
-
-5. **Deploy**: Use Docker Compose to build and run your app locally or in the cloud.
-
-
-Generated Output Structure
---------------------------
-
-.. code-block:: text
-
-   my_app/
-   ├── backend/
-   │   ├── main_api.py          # FastAPI app entry point (wires in the routers)
-   │   ├── routers/             # One router module per class (all endpoints)
-   │   ├── database.py          # Shared engine/session setup (DATABASE_URL)
-   │   ├── bal_stdlib.py        # B-UML Action Language helpers
-   │   ├── pydantic_classes.py  # Data validation models
-   │   ├── sql_alchemy.py       # Database ORM models
-   │   ├── api_contract.json    # Every route, its body keys and response shapes
-   │   ├── API.md               # The same, as a reference
-   │   ├── Dockerfile           # Backend container
-   │   └── requirements.txt     # Python dependencies
-   ├── frontend/
-   │   ├── src/
-   │   │   ├── api/generated/   # Typed API client of the backend
-   │   │   ├── components/      # React components
-   │   │   ├── contexts/        # React contexts
-   │   │   └── pages/           # Page components
-   │   ├── package.json
-   │   ├── package-lock.json    # The exact versions npm installs
-   │   ├── Dockerfile           # Frontend container
-   │   └── README.md
-   ├── agents/                  # One subfolder per BUML Agent (if any)
-   │   ├── alpha/
-   │   │   ├── Alpha.py
-   │   │   ├── config.yaml
-   │   │   ├── readme.txt
-   │   │   └── Dockerfile
-   │   └── beta/
-   │       ├── Beta.py
-   │       ├── config.yaml
-   │       ├── readme.txt
-   │       └── Dockerfile
-   ├── .gitignore
-   ├── docker-compose.yml       # Container orchestration
-   ├── start.py                 # Installs, starts and opens the app
-   └── README.md                # How to run the app
-
-
-Features
---------
-
-Class Methods
-^^^^^^^^^^^^^
-
-When your B-UML model includes **methods** defined on classes, the generator automatically creates 
-API endpoints to execute them. The frontend provides interactive buttons to call these methods.
-
-**Instance Methods** (methods with ``self``):
-
-Operate on a specific entity instance. The frontend requires selecting a row first.
+Smallest example
+----------------
 
 .. code-block:: python
 
-    # B-UML method definition
-    def apply_discount(self, percent: float):
-        self.price = self.price * (1 - percent / 100)
+    from besser.BUML.metamodel.gui import DataBinding, FieldColumn, GUIModel, Module, Screen, Table
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
+    from besser.generators.web_app import WebAppGenerator
 
-- **Backend Endpoint**: ``POST /{entity}/{id}/methods/{method_name}/``
-- **Frontend**: MethodButton component with parameter input modal
+    title = Property(name="title", type=StringType)
+    pages = Property(name="pages", type=IntegerType)
+    book = Class(name="Book", attributes={title, pages})
+    library_model = DomainModel(name="Library", types={book})
 
-**Class Methods** (methods without ``self``):
+    # One screen with a table of the books: their two attributes, and buttons to add, change and delete
+    table = Table(name="book_table", title="Books", action_buttons=True,
+                  columns=[FieldColumn(label="Title", field=title), FieldColumn(label="Pages", field=pages)],
+                  data_binding=DataBinding(domain_concept=book))
+    screen = Screen(name="Books", description="Books", is_main_page=True, view_elements={table})
+    library_gui = GUIModel(name="LibraryApp", package="org.example.app", versionCode="1", versionName="1.0",
+                           description="Books", modules={Module(name="main", screens={screen})})
 
-Operate at the class level, performing operations on the entire collection.
+    WebAppGenerator(library_model, library_gui, output_dir="output").generate()
+
+Then run ``python3 start.py`` in the ``output`` folder: see `Running Your App`_.
+
+**In the editor** you need no GUI model of your own. Draw a class diagram and choose **Generate > Web > Web Application**. When
+the project has no screens, choose **Create screens and generate**: the editor makes a screen for each class.
+:doc:`../start/browser` shows the whole path. In a terminal: ``besser generate web_app model.py -o out``, where ``model.py`` holds
+both models; ``besser init --kind gui`` writes one to start from.
+
+Options
+-------
+
+- ``model`` and ``gui_model``: the class diagram and the GUI model.
+- ``output_dir``: the folder to write to. Give one: the generator has no default.
+- ``app_name``: the name people see in the browser tab, the README and the API. Default: the name of the class diagram, or
+  ``Generated app`` when it still has the editor's default name. The editor passes the name of the project. The database file is
+  named after the class diagram in any case, so a new name moves no data.
+- ``uniform_responses`` and ``tests``: passed to the :doc:`backend` generator. Default: ``False``.
+- ``built_with_besser``: show a small "Built with BESSER" link at the foot of the app. Default: ``True``.
+- ``agent_models``, ``agent_configs`` and ``link_agent_database``: agents in the app, see `Multi-agent projects`_. The older
+  ``agent_model`` and ``agent_config`` take one agent.
+- ``read_aloud_audio``, ``openai_api_key`` and ``read_aloud_budget``: recorded speech for a read-aloud button, see :doc:`react`.
+
+``generate_model_output()`` writes only what depends on the class diagram: ``backend/`` and the typed API client of the
+frontend. It needs no GUI model.
+
+What it does not do
+-------------------
+
+- **Ask who is calling**, unless you turn ``accounts`` on (see `Accounts: people sign in`_). Without it everyone who opens
+  the app can read and change everything.
+- **Use a server database unless you say so.** The data is in an SQLite file. Set ``DATABASE_URL`` and install a
+  driver for PostgreSQL or MySQL.
+- **Start agents with** ``start.py``. Docker Compose starts them.
+- **Accept a model name with a slash** (``Orders/Invoices``), because the database file is named after the model.
+
+For a feature the models cannot express, the :doc:`Spec-Driven Agent <../spec_driven_agent/index>` starts from this app and
+lets a language model write the rest. :doc:`../guides/choose-generator` helps you choose.
+
+Accounts: people sign in
+------------------------
+With ``accounts=True`` (off by default; "People sign in" in the web editor) the app is for signed-in people only:
 
 .. code-block:: python
 
-    # B-UML method definition (no self parameter)
-    def get_expensive_books(database, min_price: int):
-        return database.query(Book).filter(Book.price > min_price).all()
+    WebAppGenerator(model=domain_model, gui_model=gui_model, output_dir="app", accounts=True).generate()
 
-- **Backend Endpoint**: ``POST /{entity}/methods/{method_name}/``
-- **Frontend**: MethodButton component (no row selection required)
+The backend is generated with its ``accounts`` option (see :ref:`backend-accounts`), and the React app gets
+``src/accounts``: the first time the app is opened it asks for the first account, which is the administrator;
+afterwards it asks people to sign in. A bar above the pages shows who is signed in, with **Change password**,
+**Manage accounts** (administrator only) and **Sign out**. When a session ends, the sign-in screen appears at the
+same address, and after signing in the person is where they were. The screens follow the colours of the app, in light
+and dark, and work on a phone and with the keyboard.
 
-**Supported Parameter Types:**
-
-``str``, ``int``, ``float``, ``bool``, ``date``, ``datetime``, ``time``
-
-**Methods implemented by a neural network**: in the web editor, set a method's type to
-*Neural Network* and pick one of the project's NN diagrams. The generated backend gets the
-PyTorch network under ``backend/neural_networks/`` and a class-level endpoint that runs it;
-drop the trained weights in ``backend/neural_networks/weights/`` (see
-:ref:`the backend documentation <backend-nn-methods>`).
-
-See :doc:`backend` for complete method endpoint documentation.
-
-
-OCL Constraint Validation
-^^^^^^^^^^^^^^^^^^^^^^^^^
-
-When you define OCL constraints in your B-UML model, they are automatically:
-
-1. Translated from the OCL expression into Pydantic validators
-2. Checked on each create and update (see :doc:`pydantic` for the rules this covers)
-3. Displayed as error messages in the frontend
-
-**Example constraint:**
-
-.. code-block:: python
-
-    constraint = Constraint(
-        name="min_age",
-        context=Player,
-        expression="context Player inv: self.age > 10",
-        language="OCL"
-    )
-
-**Supported operators:** ``>``, ``<``, ``>=``, ``<=``, ``=``, ``<>``
-
-**Frontend display:**
-
-When a user submits invalid data, the error message is shown in a red box inside the form modal.
-
-See :doc:`pydantic` for full OCL validation documentation.
-
-
-Error Handling
-^^^^^^^^^^^^^^
-
-The generated web app includes comprehensive error handling:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 20 30 50
-
-   * - Error Type
-     - HTTP Status
-     - Frontend Behavior
-   * - Validation Error
-     - 422
-     - Names each field by its label and says what to enter, keeps modal open
-   * - Conflict
-     - 409
-     - Says what stands in the way ("This library cannot be deleted: a book has to keep its library.")
-   * - Server Error
-     - 500
-     - Says that something went wrong on the server, keeps modal open; the answer is in the browser's console
-   * - No answer
-     - N/A
-     - Says that the app's API does not answer, keeps modal open with what was entered. A notice above
-       the page offers to try again, and the page loads by itself once the API answers
-
-Both **TableComponent** (for CRUD forms) and **MethodButton** (for method execution) display 
-errors inline and keep modals open so users can fix and retry.
-
-
-REST API Endpoints
-^^^^^^^^^^^^^^^^^^
-
-The generated backend includes comprehensive REST endpoints:
-
-**CRUD Operations:**
-
-- ``GET /{entity}/`` - List all
-- ``GET /{entity}/{id}/`` - Get by ID
-- ``POST /{entity}/`` - Create
-- ``PUT /{entity}/{id}/`` - Update
-- ``DELETE /{entity}/{id}/`` - Delete
-- ``GET /{entity}/paginated/`` - Paginated list
-- ``GET /{entity}/search/`` - Search by attributes
-- ``POST /{entity}/bulk/`` - Bulk create
-- ``DELETE /{entity}/bulk/`` - Bulk delete
-
-**Relationship Management (N:M):**
-
-- ``GET /{entity}/{id}/{relationship}/`` - Get related
-- ``POST /{entity}/{id}/{relationship}/{related_id}/`` - Add relationship
-- ``DELETE /{entity}/{id}/{relationship}/{related_id}/`` - Remove relationship
-
-See :doc:`backend` for complete endpoint documentation.
-
+The app's ``README.md`` says what to check before putting it online. One limit to know: an agent of the app answers
+anyone who reaches its port, signed in or not.
 
 Running Your App
 ----------------
@@ -485,23 +198,247 @@ Install the agent first, as its ``readme.txt`` says.
 It prints the address for a phone as ``Network``. A phone can also use the computer's name in the network
 (``http://my-mac:3000`` or ``http://my-mac.local:3000``).
 
+Generated Output Structure
+--------------------------
+
+.. code-block:: text
+
+   my_app/
+   ├── backend/
+   │   ├── main_api.py          # FastAPI app entry point (wires in the routers)
+   │   ├── routers/             # One router module per class (all endpoints)
+   │   ├── database.py          # Shared engine/session setup (DATABASE_URL)
+   │   ├── database_update.py   # Keeps the records when the model changes
+   │   ├── bal_stdlib.py        # B-UML Action Language helpers
+   │   ├── pydantic_classes.py  # Data validation models
+   │   ├── sql_alchemy.py       # Database ORM models
+   │   ├── api_contract.json    # Every route, its body keys and response shapes
+   │   ├── API.md               # The same, as a reference
+   │   ├── Dockerfile           # Backend container
+   │   └── requirements.txt     # Python dependencies
+   ├── frontend/
+   │   ├── src/
+   │   │   ├── api/generated/   # Typed API client of the backend
+   │   │   ├── components/      # React components
+   │   │   ├── contexts/        # React contexts
+   │   │   └── pages/           # Page components
+   │   ├── package.json
+   │   ├── package-lock.json    # The exact versions npm installs
+   │   ├── Dockerfile           # Frontend container
+   │   └── README.md
+   ├── agents/                  # One subfolder per BUML Agent (if any)
+   │   ├── alpha/
+   │   │   ├── Alpha.py
+   │   │   ├── config.yaml
+   │   │   ├── readme.txt
+   │   │   └── Dockerfile
+   │   └── beta/
+   │       ├── Beta.py
+   │       ├── config.yaml
+   │       ├── readme.txt
+   │       └── Dockerfile
+   ├── .gitignore
+   ├── docker-compose.yml       # Container orchestration
+   ├── start.py                 # Installs, starts and opens the app
+   └── README.md                # How to run the app
+
+``.gitignore`` and a ``.dockerignore`` beside each Dockerfile keep the local database, ``node_modules``, virtual
+environments and ``.env`` files out of git and out of the images. The exception is the frontend's ``.env`` files, which its
+build reads.
+
+What the app does
+-----------------
+
+Class Methods
+^^^^^^^^^^^^^
+
+When your B-UML model includes **methods** defined on classes, the generator automatically creates 
+API endpoints to execute them. The frontend provides interactive buttons to call these methods.
+
+**Instance Methods** (methods with ``self``):
+
+Operate on a specific entity instance. The frontend requires selecting a row first.
+
+.. code-block:: python
+
+    # B-UML method definition
+    def apply_discount(self, percent: float):
+        self.price = self.price * (1 - percent / 100)
+
+- **Backend Endpoint**: ``POST /{entity}/{id}/methods/{method_name}/``
+- **Frontend**: MethodButton component with parameter input modal
+
+**Class Methods** (methods without ``self``):
+
+Operate at the class level, performing operations on the entire collection.
+
+.. code-block:: python
+
+    # B-UML method definition (no self parameter)
+    def get_expensive_books(database, min_price: int):
+        return database.query(Book).filter(Book.price > min_price).all()
+
+- **Backend Endpoint**: ``POST /{entity}/methods/{method_name}/``
+- **Frontend**: MethodButton component (no row selection required)
+
+**Supported Parameter Types:**
+
+``str``, ``int``, ``float``, ``bool``, ``date``, ``datetime``, ``time``
+
+**Methods implemented by a neural network**: in the web editor, set a method's type to
+*Neural Network* and pick one of the project's NN diagrams. The generated backend gets the
+PyTorch network under ``backend/neural_networks/`` and a class-level endpoint that runs it;
+drop the trained weights in ``backend/neural_networks/weights/`` (see
+:ref:`the backend documentation <backend-nn-methods>`).
+
+See :doc:`backend` for complete method endpoint documentation.
+
+Rules of the model
+^^^^^^^^^^^^^^^^^^
+
+Value ranges, required values and OCL constraints are checked on each create and update, and the message is shown in the form.
+:doc:`pydantic` says which rules this covers.
+
+Error Handling
+^^^^^^^^^^^^^^
+
+The generated web app includes comprehensive error handling:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 30 50
+
+   * - Error Type
+     - HTTP Status
+     - Frontend Behavior
+   * - Validation Error
+     - 422
+     - Names each field by its label and says what to enter, keeps modal open
+   * - Conflict
+     - 409
+     - Says what stands in the way ("This library cannot be deleted: a book has to keep its library.")
+   * - Server Error
+     - 500
+     - Says that something went wrong on the server, keeps modal open; the answer is in the browser's console
+   * - No answer
+     - N/A
+     - Says that the app's API does not answer, keeps modal open with what was entered. A notice above
+       the page offers to try again, and the page loads by itself once the API answers
+
+Both **TableComponent** (for CRUD forms) and **MethodButton** (for method execution) display 
+errors inline and keep modals open so users can fix and retry.
+
+Multi-agent projects
+--------------------
+
+When you generate from the editor, every agent diagram of the project is included, and the class diagram and the GUI
+model are the ones that are open in the project.
+
+A project of the web editor can hold several diagrams of each type (see :doc:`../web_editor_backend`). The web app is
+generated from the active GUI diagram and the class diagram it refers to. When its screens have an agent component,
+every ``AgentDiagram`` of the project is generated, not only the one that the GUI diagram refers to.
+
+A project may contain several ``AgentDiagram``\ s. Each becomes one generated agent under
+``agents/<slug>/`` in the output zip, and the web-app deploys all of them as independent
+WebSocket services.
+
+* **GUI binding** — each ``AgentComponent`` in a GUI diagram has an ``agent-name`` attribute
+  that is matched against the BUML ``Agent.name``. The editor's component-property panel lists
+  every agent in the project so different components can talk to different agents.
+* **Uniqueness** — agent names must be unique within a project. The editor blocks duplicate
+  renames in the UI, and the generation endpoint returns HTTP 400 on duplicates as a
+  safety net.
+* **Runtime routing** — the generated React ``AgentComponent`` reads a ``VITE_AGENT_URLS``
+  JSON map (``{"Alpha": 8765, "Beta": "wss://beta.example.com"}``) and opens the WebSocket
+  matching its own ``agent-name`` prop. A number is a port of the host the app was opened on, a
+  string a full address. For an agent the map does not hold, it uses ``VITE_AGENT_URL``, else
+  port 8765 of that host. A chat without an agent name talks to the first agent.
+* **Chats without an agent** — a chat whose agent is on Telegram connects to nothing, whatever
+  addresses are set, and says so on the page. So does a chat with a name that no agent of the app
+  has, for example because the agent was renamed; in an app with one agent, that chat talks to this
+  agent. The generator logs a warning for each such chat, and ``frontend/README.md`` lists them.
+* **Local docker-compose** — one service block per agent with port offsets
+  (``8765``, ``8766``, ...) and a build-time ``VITE_AGENT_URLS`` argument injected into the
+  frontend image. Each agent's Dockerfile rewrites the websocket and Streamlit ``host`` and
+  ``port`` in its ``config.yaml`` so the published ports reach it; the ``config.yaml`` in
+  the output keeps ``localhost``. Outside Docker, the commands in the app's ``README.md`` start
+  each agent on the network, on its own port, and ``npm run dev`` reads the map from
+  ``docker-compose.yml``. An agent on Telegram has no port and is not in the map. An agent whose name
+  has letters outside ASCII is the service ``agent-<n>``, its place in the list, because Docker
+  Compose refuses such a service name.
+* **Test pages** — an agent also opens a chat page of its own, the Streamlit UI, on the port
+  ``platforms.websocket.streamlit.port`` of its ``config.yaml``: ``5000`` for the first agent,
+  ``5001`` for the second, and so on, so that all of them can run at the same time. A port you
+  set stays. ``5000`` is also what the editor's config form fills in: when several agents name
+  it, the first one keeps it.
+* **Database access** — every agent is connected to the web app's database, so a
+  ``DBReply`` action with the *default* database (``db_selection_type='default'``) queries
+  the data the backend serves. ``db1`` in the agent's ``config.yaml`` — the database such an
+  action uses — is the backend's SQLite file, and ``docker-compose.yml`` mounts the backend's
+  ``sqlite_data`` volume into each agent container:
+
+  .. code-block:: yaml
+
+     # agents/<slug>/config.yaml
+     db:
+       sql:
+         - db1:
+             dialect: "sqlite"
+             file: "/app/webapp_data/<ModelName>.db"
+
+     # docker-compose.yml
+     backend:
+       environment:
+         - DATABASE_URL=sqlite:///./data/<ModelName>.db   # /app/data/<ModelName>.db
+       volumes:
+         - sqlite_data:/app/data
+     <slug>_agent:
+       volumes:
+         - <slug>_agent_data:/app/data
+         - sqlite_data:/app/webapp_data
+
+  The volume is mounted read-write, since a ``DBReply`` may run ``insert``, ``update`` or
+  ``delete`` operations. The tables are created by the backend at start-up; the agent opens
+  the file on its first query. A ``config.yaml`` authored in the editor gets the same ``db1``
+  when its ``db1`` is missing or still holds ``YOUR-...`` placeholders; a ``db1`` you
+  configured yourself is kept. Pass ``link_agent_database=False`` to keep the placeholders
+  and the agents' volumes as they were (the Render deployment below does this). Standalone
+  agent generation (:doc:`baf`) is not affected.
+* **Render deployment** — the GitHub-deployment pipeline emits one ``type: web`` block per
+  agent in ``render.yaml`` and a ``frontend/.env.production`` with the same ``VITE_AGENT_URLS``
+  JSON map pointing at each service's ``*.onrender.com`` URL. ``npm run dev`` in that repository
+  uses no fixed address, as in a downloaded app. The backend and the agents run
+  as separate services without a shared disk there, so the agents' ``db1`` keeps its
+  placeholders.
+
+On the Python API side:
+
+.. code-block:: python
+
+    from besser.generators.web_app import WebAppGenerator
+
+    WebAppGenerator(
+        model=domain_model,
+        gui_model=gui_model,
+        output_dir="out/",
+        agent_models=[alpha_agent, beta_agent],
+        agent_configs={
+            "Alpha": {"intentRecognitionTechnology": "classical"},
+            "Beta":  {"intentRecognitionTechnology": "llm"},
+        },
+    ).generate()
 
 Customization
 -------------
 
-- **Database**: Switch from SQLite to PostgreSQL by editing the connection string
-- **Frontend**: Customize components, styles, and logic in the React code
-- **Backend**: Add new endpoints, business logic, or authentication
+- **Backend:** put your own routes and rules in ``backend/extensions.py``: see *Extending the Generated Backend* in :doc:`backend`.
+- **Frontend:** put your own pages in ``frontend/src/extensions.tsx``: see :doc:`react`.
+- **Both:** :doc:`regenerating` keeps your edits when the model changes.
 - **Dashboards on large tables**: Add an endpoint that returns the figures already
   aggregated (``/stats/revenue?year=2025``) and set it as the ``endpoint`` of the
   chart's or metric card's ``DataBinding`` in the GUI model (the *Endpoint* field in
   the editor): the chart then reads it instead of downloading every record of the
   class. See ``DataBinding`` in :doc:`../buml_language/model_types/gui`.
-- **Constraints**: Add OCL constraints to enforce business rules
-
-.. note::
-   The Full Web App Generator saves time by automating repetitive tasks. 
-   You can always customize and extend the generated code.
 
 Trace Links
 -----------

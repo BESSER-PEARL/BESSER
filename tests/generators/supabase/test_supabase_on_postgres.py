@@ -14,8 +14,8 @@ from itertools import count
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, DomainModel, Enumeration, EnumerationLiteral, Multiplicity, Property, StringType,
-    UNLIMITED_MAX_MULTIPLICITY,
+    BinaryAssociation, BooleanType, Class, DateTimeType, DomainModel, Enumeration, EnumerationLiteral, IntegerType,
+    Multiplicity, Property, StringType, TimeDeltaType, UNLIMITED_MAX_MULTIPLICITY,
 )
 from besser.generators.supabase import SupabaseGenerator
 
@@ -460,3 +460,69 @@ def test_no_name_ends_a_block(name, empty, tmp_path):
     assert empty.ask("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'") == "3"
     assert empty.ask("SELECT enumlabel FROM pg_enum WHERE enumlabel <> 'other'") == name
     assert not empty.run(f"INSERT INTO auth.users VALUES ('{ANN}')")
+
+
+def _shop():
+    """User 1 -- * Folder -- 0..1 Cover, a Folder of an optional Kind, a required Shelf and with Memos as its parts."""
+    stage = Enumeration("Stage", {EnumerationLiteral("fresh"), EnumerationLiteral("old")})
+    user, folder, cover, kind, shelf, memo = map(_class, ("User", "Folder", "Cover", "Kind", "Shelf", "Memo"))
+    folder.attributes |= {
+        Property("ref", StringType, is_external_id=True), Property("stage", stage, default_value="old"),
+        Property("copies", IntegerType, default_value=2, min_value=1, max_value=5),
+        Property("note", StringType, default_value="it's\n$BESSER$ \\"), Property("open", BooleanType, default_value=True),
+        Property("due", DateTimeType, default_value="2024-01-31T08:30"),
+        Property("lasts", TimeDeltaType, default_value="1 day, 2:30:00")}
+    user.attributes |= {Property("level", IntegerType, default_value=3, min_value=1),
+                        Property("email", StringType, is_external_id=True)}
+    whole = Property("folder", folder, multiplicity=ONE, is_composite=True)
+    return DomainModel("Shop", types={stage, user, folder, cover, kind, shelf, memo}, associations={
+        _association("has", ("owner", user, ONE), ("folders", folder, MANY)),
+        _association("shows", ("folder", folder, ONE), ("cover", cover, Multiplicity(0, 1))),
+        _association("is", ("kind", kind, Multiplicity(0, 1)), ("folders", folder, MANY)),
+        _association("stands", ("shelf", shelf, ONE), ("folders", folder, MANY)),
+        BinaryAssociation("holds", {whole, Property("memos", memo, multiplicity=MANY)})})
+
+
+@pytest.fixture
+def shop(empty, tmp_path):
+    """The database of ``_shop``: a folder of Ann with a cover and a memo, on her shelf and of her kind."""
+    assert not empty.run(_file(_shop(), tmp_path) + f"""
+        INSERT INTO auth.users VALUES ('{ANN}'), ('{BOB}');
+        INSERT INTO kind (title, user_id) VALUES ('toys', '{ANN}');
+        INSERT INTO shelf (title, user_id) VALUES ('top', '{ANN}'), ('low', '{BOB}');
+        INSERT INTO folder (title, ref, user_id, kind_id, shelf_id)
+            SELECT 'one', 'r1', '{ANN}', kind.id, shelf.id FROM kind, shelf WHERE shelf.title = 'top';
+        INSERT INTO cover (title, user_id, folder_id) SELECT 'red', '{ANN}', id FROM folder;
+        INSERT INTO memo (title, user_id, folder_id) SELECT 'hi', '{ANN}', id FROM folder;""")
+    return empty
+
+
+def test_a_row_gets_the_defaults_of_the_model(shop):
+    assert shop.ask("SELECT stage, copies, open, due AT TIME ZONE 'UTC', lasts, note FROM folder") == (
+        "old|2|t|2024-01-31 08:30:00|1 day 02:30:00|it's\n$BESSER$ \\")
+    assert shop.ask('SELECT DISTINCT level, email IS NULL FROM "user"') == "3|t"  # the trigger inserts the key alone
+
+
+def test_a_row_that_breaks_the_model_is_refused(shop):
+    new = "INSERT INTO folder (title, user_id, shelf_id, ref, copies) SELECT 'new', '{0}', id, '{1}', {2} FROM shelf "
+    assert "violates check constraint" in shop.ann(new.format(ANN, "r2", 6) + "WHERE title = 'top'")
+    assert "violates unique constraint" in shop.ann(new.format(ANN, "r1", 1) + "WHERE title = 'top'")
+    bobs = new.format(BOB, "r1", 1) + "WHERE title = 'low' RETURNING ref"
+    assert shop.ask(bobs, "authenticated", BOB) == "r1"
+    assert "violates unique constraint" in shop.ask(bobs, "authenticated", BOB)
+    assert "violates unique constraint" in shop.ask(
+        f"INSERT INTO cover (title, user_id, folder_id) SELECT 'blue', '{ANN}', id FROM folder")
+
+
+def test_deleting_a_record_deletes_only_its_parts(shop):
+    assert shop.ann("DELETE FROM kind; SELECT title, kind_id IS NULL FROM folder") == "one|t"
+    assert "violates foreign key constraint" in shop.ann("DELETE FROM shelf")
+    assert "violates foreign key constraint" in shop.ann("DELETE FROM folder")  # the cover needs it
+    assert shop.ann("DELETE FROM cover; DELETE FROM folder; SELECT count(*) FROM memo") == "0"
+
+
+def test_deleting_an_account_deletes_its_records(shop):
+    """No record that refers to another one of the same user stands in the way."""
+    assert not shop.run(f"DELETE FROM auth.users WHERE id = '{ANN}'")
+    assert [shop.ask(f"SELECT count(*) FROM {table}") for table in ("kind", "shelf", "folder", "cover", "memo")] == [
+        "0", "1", "0", "0", "0"]

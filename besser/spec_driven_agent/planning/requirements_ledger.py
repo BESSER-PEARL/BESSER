@@ -40,6 +40,7 @@ from besser.spec_driven_agent.agent.compaction import (
     fitting_input_tokens,
     served_window,
 )
+from besser.spec_driven_agent.model_serializer import association_lines
 from besser.spec_driven_agent.planning.code_text import _lexer_for, code_only
 from besser.spec_driven_agent.planning.gap_analyzer import _chat_supports_kwargs, _is_real_provider
 from besser.spec_driven_agent.planning.requested_routes import _ANY_VERB as _ROUTE_ANY_VERB
@@ -498,7 +499,8 @@ def _evidence_quote(text: str, escapes: bool = True) -> str:
 # as omitted, so the judge knows it was not shown; a gap all the same, since every
 # generated router star-imports it and judges gave its absence as their reason for a
 # partial (live Clinic runs, December 2026). A focused digest shows it when asked to.
-_DIGEST_SKIP_NAMES = frozenset({"bal_stdlib.py"})
+# database_update.py, which changes the tables of an existing database, is the same for every model.
+_DIGEST_SKIP_NAMES = frozenset({"bal_stdlib.py", "database_update.py"})
 _DIGEST_SKIP_DIRS = frozenset({
     "node_modules", "dist", "build", "__pycache__", "venv", "tests", "test",
     "__tests__", "fixtures", "coverage", "verification", "vendor",
@@ -618,6 +620,45 @@ _EXTRACT_SYSTEM_PROMPT = (
     "user did not state."
 )
 
+# Set by the extraction: the association of the class model whose multiplicity the item changes, kept
+# only with the user's own words for it (:func:`_link_changed_by`). The diagram stands otherwise.
+CHANGES_LINK_FIELD = "changes_link"
+
+
+def _links_section(domain_model) -> list[str]:
+    """The associations of the class model for an extraction prompt; [] when it has none.
+
+    The extraction saw the request alone, and wrote "Topics belong to the course they are listed under"
+    for "manage courses and their topics" about a many-to-many link: the run then rebuilt the link."""
+    lines = association_lines(domain_model)
+    return ["\n".join([
+        "## The links of the class model the user drew (context, not part of the request)", "",
+        *(f"- {line}" for line in lines), "",
+        "`A.b [0..*]`: each A has any number of b. They stand as drawn: list no item that restates a link, and "
+        "word none so that it gives a link another number (with many on both ends, neither belongs to the "
+        "other). Only words of the request that say such a number themselves change one: give that item "
+        f"{CHANGES_LINK_FIELD}.",
+    ])] if lines else []
+
+
+def _link_changed_by(item, domain_model, request: str) -> str | None:
+    """The association ``item`` changes: one of the model, asked for in words the request holds."""
+    claim = item.get(CHANGES_LINK_FIELD) if isinstance(item, dict) else None
+    if not isinstance(claim, dict):
+        return None
+    name, words = (" ".join(str(claim.get(key) or "").casefold().split()) for key in ("association", "words"))
+    known = {a.name.casefold(): a.name for a in getattr(domain_model, "associations", None) or ()}
+    if name in known and words and words in " ".join(request.casefold().split()):
+        return known[name]
+    logger.warning("Requirements ledger: an item says it changes the link %r, but the request does not say so in "
+                   "the words it gives; the link stands as drawn", claim.get("association"))
+    return None
+
+
+# Whether an empty list is the answer. Without it an empty reply is asked once more, since the same
+# request gave requirements on another run.
+STATES_NOTHING_FIELD = "names_only_the_app"
+
 _SUBMIT_REQUIREMENTS_TOOL = {
     "name": "submit_requirements",
     "description": "Submit the atomic requirements extracted from the request.",
@@ -639,12 +680,25 @@ _SUBMIT_REQUIREMENTS_TOOL = {
                         },
                         MET_BY_FIELD: {"type": "string", "enum": list(MET_BY)},
                         SUBJECT_FIELD: {"type": "string", "enum": list(_SUBJECT_KINDS)},
+                        CHANGES_LINK_FIELD: {
+                            "type": "object",
+                            "properties": {"association": {"type": "string"}, "words": {"type": "string"}},
+                            "required": ["association", "words"],
+                            "description": "Only for an item that gives a listed link of the class model another "
+                                           "number: the link's name, and the user's words that ask for it, copied.",
+                        },
                     },
                     "required": ["text", SUBJECT_FIELD, MET_BY_FIELD],
                 },
             },
+            STATES_NOTHING_FIELD: {
+                "type": "boolean",
+                "description": "true only when the request does no more than name the app or its subject "
+                               "('I want a todo app') and the list is therefore empty. false when it states "
+                               "any behaviour, rule, screen or test, or limits what the app has or does.",
+            },
         },
-        "required": ["requirements"],
+        "required": ["requirements", STATES_NOTHING_FIELD],
     },
 }
 _EXTRACTED_KINDS = frozenset(
@@ -939,6 +993,13 @@ def _tool_input(response: dict, tool_name: str) -> dict | None:
 # ``requirements_source`` of a run whose request extracted to no requirement twice: not
 # evidence that the request stated none (the same request gives requirements on other runs).
 EXTRACTION_RETURNED_NOTHING = "extraction returned nothing"
+# ``requirements_source`` of a run whose request only names the app ("an app for my library"), which
+# the extraction said itself (``STATES_NOTHING_FIELD``): the empty list is its answer, not a failure.
+REQUEST_STATES_NOTHING = "the request states none"
+
+
+class NoRequirementStated(list):
+    """The empty ledger of a request that states no requirement, as the extraction confirmed."""
 
 
 def _is_placeholder(text: str) -> bool:
@@ -961,11 +1022,13 @@ def _ask_again_for_placeholders(extracted: list, last_attempt: bool,
 
 
 def extract_requirements(instructions: str, llm_client, *, can_call: Callable[[], bool] | None = None,
-                         element_names=frozenset(), last_attempt: bool = False) -> list[dict] | None:
+                         element_names=frozenset(), last_attempt: bool = False,
+                         domain_model=None) -> list[dict] | None:
     """``[{"id": 1, "text": ..., "kind": ...}, ...]`` from the user's request,
     or None when no real provider is available or the call failed.
     ``can_call`` as in :func:`_call_with_tool`; ``element_names`` as in :func:`instruction_refused`.
-    A reply with an item that has no content is None unless ``last_attempt``: it left items out."""
+    A reply with an item that has no content is None unless ``last_attempt``: it left items out.
+    An empty list the reply confirms is a :class:`NoRequirementStated`."""
     validate_specification(instructions)
     if not _is_real_provider(llm_client):
         return None
@@ -974,7 +1037,8 @@ def extract_requirements(instructions: str, llm_client, *, can_call: Callable[[]
         return None
     payload = _call_with_tool(
         llm_client, _EXTRACT_SYSTEM_PROMPT,
-        f"## The user's request\n\n{request}", _SUBMIT_REQUIREMENTS_TOOL, can_call=can_call,
+        "\n\n".join([f"## The user's request\n\n{request}", *_links_section(domain_model)]),
+        _SUBMIT_REQUIREMENTS_TOOL, can_call=can_call,
     )
     if not payload:
         return None
@@ -986,10 +1050,13 @@ def extract_requirements(instructions: str, llm_client, *, can_call: Callable[[]
         return None
     if _ask_again_for_placeholders(extracted, last_attempt, can_call):
         return None
-    return _requirement_items(extracted, element_names)
+    # Some providers send a forced tool's boolean as a string.
+    if not extracted and str(payload.get(STATES_NOTHING_FIELD)).lower() == "true":
+        return NoRequirementStated()
+    return _requirement_items(extracted, element_names, domain_model, request)
 
 
-def _requirement_items(extracted: list, element_names=frozenset()) -> list[dict]:
+def _requirement_items(extracted: list, element_names=frozenset(), domain_model=None, request: str = "") -> list[dict]:
     """The extraction tool's items as ledger requirements numbered from 1. An item labelled an
     instruction to the builder that :func:`instruction_refused` ties to the app has no kind: it is judged."""
     requirements: list[dict] = []
@@ -1018,6 +1085,8 @@ def _requirement_items(extracted: list, element_names=frozenset()) -> list[dict]
         requirements.append({"id": len(requirements) + 1, "text": text.strip(), "kind": kind})
         if isinstance(item, dict) and item.get(MET_BY_FIELD) in MET_BY:
             requirements[-1][MET_BY_FIELD] = item[MET_BY_FIELD]
+        if link := _link_changed_by(item, domain_model, request):
+            requirements[-1][CHANGES_LINK_FIELD] = link
     # Preserve every returned item, even if a provider ignores maxItems. A full
     # response may still have omitted the specification's tail; neither slicing
     # it nor treating a saturated extraction as complete is safe.
@@ -1121,7 +1190,7 @@ def judge_scope_authority(instructions: str, previous_authority: str | None) -> 
 
 def extract_follow_up(previous: list[dict], instructions: str, previous_instructions: str | None,
                       llm_client, *, can_call: Callable[[], bool] | None = None,
-                      element_names=frozenset(), last_attempt: bool = False) -> dict | None:
+                      element_names=frozenset(), last_attempt: bool = False, domain_model=None) -> dict | None:
     """What the user's messages since the previous run ask of the app ``previous`` describes.
 
     The new messages are the later messages of ``instructions`` after those it shares, from the
@@ -1147,7 +1216,7 @@ def extract_follow_up(previous: list[dict], instructions: str, previous_instruct
     earlier = _first_message(instructions)
     prompt = "\n\n".join([
         "## The earlier conversation (context only)", earlier, *earlier_messages,
-        "## Requirements the app was built against", render_requirements(previous),
+        "## Requirements the app was built against", render_requirements(previous), *_links_section(domain_model),
         "## The new user messages", *(f"{n}. {message}" for n, message in enumerate(new, 1)),
     ])
     payload = _call_with_tool(llm_client, _FOLLOW_UP_SYSTEM_PROMPT, prompt, _SUBMIT_FOLLOW_UP_TOOL,
@@ -1159,7 +1228,7 @@ def extract_follow_up(previous: list[dict], instructions: str, previous_instruct
     known = {item["id"] for item in previous}
     replaces = payload.get("replaces")
     return {
-        "requirements": _requirement_items(payload["requirements"], element_names),
+        "requirements": _requirement_items(payload["requirements"], element_names, domain_model, "\n".join(new)),
         "replaces": {rid for rid in map(_verdict_id, replaces if isinstance(replaces, list) else [])
                      if rid in known},
         "continues": payload.get("continues_earlier_work") is True,
@@ -1788,6 +1857,8 @@ def _verdict_identity(rid: int, requirement: dict) -> dict:
         identity["ref"] = requirement["ref"]
     if requirement.get(MET_BY_FIELD) in MET_BY:
         identity[MET_BY_FIELD] = requirement[MET_BY_FIELD]
+    if requirement.get(CHANGES_LINK_FIELD):
+        identity[CHANGES_LINK_FIELD] = requirement[CHANGES_LINK_FIELD]
     return identity
 
 
@@ -1874,6 +1945,30 @@ def _states_a_different_result(parsed: dict) -> bool:
         return " ".join(text.casefold().split()).rstrip(".;!")
 
     return bool(parsed.get("expected")) and result(parsed["expected"]) != result(parsed["outcome"])
+
+
+def with_claimed_expected(answer: dict, claimed: dict) -> dict:
+    """``answer`` to a judgment that was shown the gap ``claimed``: when its counterexample names the
+    same operation with the same HTTP status and leaves out the expected result, it takes the claimed
+    one. Another status, or none, is another observation (the refusal the requirement wants, say)."""
+    given, gap = _parse_counterexample(answer.get(COUNTEREXAMPLE)), _parse_counterexample(claimed.get(COUNTEREXAMPLE))
+    if (claimed.get("status") != "partial" or not given or given.get("expected") or not (gap or {}).get("expected")
+            or _operation(given) != _operation(gap) or not _statuses(given)
+            or _statuses(given) != _statuses(gap)):
+        return answer
+    return {**answer, COUNTEREXAMPLE: {**given, "expected": gap["expected"]}}
+
+
+def _operation(counterexample: dict) -> set:
+    """What a counterexample's operation names: its routes, else its words."""
+    text = counterexample["operation"]
+    return ({(match.group(1), _path_segments(match.group(2))) for match in _METHOD_AND_PATH_RE.finditer(text)}
+            or set(text.casefold().split()))
+
+
+def _statuses(counterexample: dict) -> set:
+    """The HTTP statuses a counterexample's outcome gives."""
+    return set(re.findall(r"(?<![\w./-])[1-5]\d\d(?![\w/-])", counterexample["outcome"]))
 
 
 def render_counterexample(counterexample) -> str:
@@ -2243,7 +2338,8 @@ _COMMENT = "the cited line is a comment, not an implementation"
 _NOOP_VALIDATOR = "the cited validator is a no-op: it does not check or enforce a rule"
 _SCAFFOLD = "the cited implementation is an unimplemented scaffold"
 _ACTION_SCAFFOLD = "the cited action body is an unimplemented scaffold"
-_DECLARATION_ONLY = "the cited declaration does not perform the required behaviour"
+_DECLARATION_ONLY = ("the cited declaration does not perform the required behaviour; cite the line that stores, "
+                     "computes or returns it")
 # Not _DECLARATION_ONLY nor _IMPORT: a column default, a ``column_property`` or an imported
 # helper can be the implementation, so neither proves the requirement is not met.
 _ROLE_FAILURES = frozenset({_NO_PARSE, _NOT_CODE, _COMMENT, _NOOP_VALIDATOR, _SCAFFOLD, _ACTION_SCAFFOLD})
@@ -2423,7 +2519,8 @@ def _member_pattern(member: ast.Assign) -> re.Pattern | None:
     value = member.value.value if isinstance(member.value, ast.Constant) else None
     names += [value] if isinstance(value, str) else []
     spelled = [_names_pattern(name) for name in names if len(name.strip()) > 1 and _MEMBER_WORD_RE.search(name)]
-    return re.compile(rf"\b(?:{'|'.join(spelled)})\b", re.I) if spelled else None
+    # "books, films": a list may name a value in the plural.
+    return re.compile(rf"\b(?:{'|'.join(spelled)})(?:e?s)?\b", re.I) if spelled else None
 
 
 def _lists_only_members(text: str, spans: list[tuple[int, int]]) -> bool:
@@ -2453,10 +2550,11 @@ def _only_lists_cited_enumeration(text: str, statement: ast.stmt | None, tree: a
 
     The cited Python statement defines, belongs to or types a field with one
     enumeration of the same file. A field of a class of that file is of that
-    enumeration and is the one the requirement names (the cited field, when one
-    is cited). The requirement names every value of the enumeration and lists no
-    other value beside them. The type then refuses any other value, which is the
-    enforcement of an item a type meets (:func:`_met_by`)."""
+    enumeration, without which the type refuses nothing. The requirement names that
+    field (the cited one, when a field is cited) or the enumeration itself, and
+    every value of the enumeration with no other value listed beside them. The
+    type then refuses any other value, which is the enforcement of an item a type
+    meets (:func:`_met_by`)."""
     if statement is None or tree is None:
         return False
     enumerations = {
@@ -2468,13 +2566,15 @@ def _only_lists_cited_enumeration(text: str, statement: ast.stmt | None, tree: a
     if len(cited) != 1:
         return False
     enumeration = cited[0]
+    named = re.search(rf"\b{re.escape(enumeration.name)}\b", text)  # as written: "mood" is a field, "Mood" the type
     fields = [field for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name not in enumerations
               for field in node.body if isinstance(field, (ast.AnnAssign, ast.Assign))
               and any(isinstance(n, ast.Name) and n.id == enumeration.name for n in ast.walk(field))]
     if statement in fields:
         fields = [statement]
-    if not any(isinstance(target, ast.Name) and _field_named(text, target.id)
-               for field in fields for target in getattr(field, "targets", None) or [field.target]):
+    if not fields or not named and not any(
+            isinstance(target, ast.Name) and _field_named(text, target.id)
+            for field in fields for target in getattr(field, "targets", None) or [field.target]):
         return False
     members = [_member_pattern(member) for member in enumeration.body if isinstance(member, ast.Assign)]
     if len(members) < 2 or None in members or not all(member.search(text) for member in members):
@@ -3122,6 +3222,9 @@ def _python_import_stems(rel: str, tree: ast.AST) -> set[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             stems |= {posixpath.join(base, alias.name.replace(".", "/")) for alias in node.names for base in ancestors}
+        elif (isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", "")) == "import_module"
+                and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
+            stems |= {posixpath.join(base, node.args[0].value.replace(".", "/")) for base in ancestors}
         elif isinstance(node, ast.ImportFrom):
             bases = ancestors
             if node.level:
@@ -3212,11 +3315,14 @@ class ImportIndex:
     def dependencies(self, cited: set[str]) -> set[str]:
         """What a cited file's behaviour rests on beyond its own bytes: its direct
         local imports, and the entry files mounting it (a file importing a cited
-        file that no judged file imports). One level only. A stylesheet a page imports is
-        not one: a style edit does not change what the page does."""
+        file that no judged file imports) with what those load by name: the generated
+        backend's ``extensions.py``, whose listeners every route runs. One level only. A
+        stylesheet a page imports is not one: a style edit does not change what the page does."""
         imported = {rel for rel in set().union(*(self.imports(rel) for rel in cited)) if not _is_stylesheet(rel)}
         entries = {other for rel in cited for other in self.importers(rel) if not self.importers(other)}
-        return (imported | entries) - cited
+        loaded = {rel for entry in entries for rel in self.imports(entry)
+                  if f'import_module("{_module_name(rel)}")' in self._text(entry)}
+        return (imported | entries | loaded) - cited
 
 
 def _ancestors(folder: str) -> list[str]:
@@ -3532,6 +3638,8 @@ def _recorded_verdict(item) -> dict | None:
         verdict["ref"] = item["ref"]
     if item.get(MET_BY_FIELD) in MET_BY:
         verdict[MET_BY_FIELD] = item[MET_BY_FIELD]
+    if isinstance(item.get(CHANGES_LINK_FIELD), str):
+        verdict[CHANGES_LINK_FIELD] = item[CHANGES_LINK_FIELD]
     counterexample = _parse_counterexample(item.get(COUNTEREXAMPLE))
     if counterexample:
         verdict[COUNTEREXAMPLE] = counterexample
@@ -3564,14 +3672,37 @@ def with_life_cycle(verdicts: list[dict], previous: list[dict] | None, run_id: s
     return recorded
 
 
+def unmet_fingerprint(verdict: dict, files: dict[str, str], imports: ImportIndex) -> dict:
+    """The hashes (``VERDICT_FINGERPRINT_KEYS``) of the code an unmet verdict is about: the files it
+    names (inspection paths and citations) and those they rest on; {} when it names no file."""
+    named = resolved_focus_paths(files, [*(verdict.get("inspection_paths") or []),
+                                         *cited_paths(verdict.get("evidence"))])
+    if not named:
+        return {}
+    return {"cited_file_hashes": {rel: cited_file_hash(files[rel]) for rel in named},
+            "dependency_file_hashes": {rel: cited_file_hash(files[rel])
+                                       for rel in sorted(imports.dependencies(set(named)))}}
+
+
+def about_unchanged_code(unmet: list[dict], output_dir: str) -> dict[int, dict]:
+    """The ``unmet`` verdicts, by id, whose recorded :func:`unmet_fingerprint` is still that of the app:
+    the same files with the same bytes, so that a file added beside them counts as a change."""
+    recorded = [item for item in unmet if item.get("cited_file_hashes")]
+    if not recorded:
+        return {}
+    files = _source_files(output_dir)
+    imports = ImportIndex(output_dir, files)
+    return {item["id"]: item for item in recorded if unmet_fingerprint(item, files, imports)
+            == {key: item.get(key) for key in VERDICT_FINGERPRINT_KEYS}}
+
+
 def previous_run_verdicts(recorded: list, output_dir: str) -> list[dict]:
     """A previous run's recorded verdicts as of ``output_dir``, the tree it delivered (no call).
 
     An "implemented" citation is checked again (:func:`verify_evidence`), which records its
     file hashes; an "implemented" whose citation no longer matches stays implemented without
-    hashes, so it is judged again. An unmet verdict records the hashes of the files it names
-    (inspection paths and citations) and of the files they rest on, so a later pass can tell
-    they are unchanged; one that names no file records none.
+    hashes, so it is judged again. An unmet verdict records its :func:`unmet_fingerprint`, so a
+    later pass can tell that code is unchanged.
     """
     items = [verdict for verdict in map(_recorded_verdict, recorded) if verdict][:MAX_REQUIREMENTS]
     files = _source_files(output_dir)
@@ -3581,11 +3712,7 @@ def previous_run_verdicts(recorded: list, output_dir: str) -> list[dict]:
         if item["status"] == "implemented" and checked["status"] != "implemented":
             checked = item
         elif item["status"] != "implemented":
-            named = resolved_focus_paths(files, [*item["inspection_paths"], *cited_paths(item["evidence"])])
-            if named:
-                checked["cited_file_hashes"] = {rel: cited_file_hash(files[rel]) for rel in named}
-                checked["dependency_file_hashes"] = {rel: cited_file_hash(files[rel])
-                                                     for rel in sorted(imports.dependencies(set(named)))}
+            checked.update(unmet_fingerprint(item, files, imports))
         verdicts.append(checked)
     return verdicts
 

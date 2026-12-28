@@ -75,39 +75,8 @@ start a run, and the browser sends the model it holds at that moment.
 When to use it
 --------------
 
-BESSER offers two ways to turn a model into code. They are complementary, and
-the agent is built on top of the generators rather than replacing them.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 20 40 40
-
-   * -
-     - :doc:`Deterministic generator <../generators>`
-     - Spec-Driven Agent
-   * - You provide
-     - A B-UML model, plus the generator's own options.
-     - A B-UML model **and** a natural-language description of what to build.
-   * - What comes out
-     - One template pass over the model: same input in, same output out.
-     - A deterministic scaffold that an LLM has customised, then validated and
-       repaired — see :doc:`how_it_works`.
-   * - Cost
-     - Free and offline.
-     - Paid LLM calls, or the keyless free tier when the deployment configures
-       one — see :doc:`models`.
-   * - Reach
-     - The ~25 targets listed in :doc:`../generators`.
-     - Those targets *plus* features the templates don't cover, and stacks with
-       no BESSER generator at all.
-   * - Reproducibility
-     - Byte-for-byte reproducible.
-     - Bounded, not reproducible: an LLM authored part of the output.
-
-Reach for a plain generator when the target is one of BESSER's supported
-technologies and the templated output is what you want. Reach for the agent
-when you need something on top of that output, or a stack BESSER does not
-template.
+Use a :doc:`generator <../generators>` when the model says it all, and the agent for what the model cannot say or for a
+framework without a generator. :doc:`../guides/choose-generator` compares the two, with what each costs.
 
 Limitations
 -----------

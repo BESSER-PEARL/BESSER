@@ -54,3 +54,12 @@ def test_a_data_list_shows_the_chosen_attributes_instead_of_json(build_app):
 def test_a_data_list_without_fields_shows_the_name_of_each_record(build_app):
     page = build_app(CLASSES, {"Books": [{"type": "data-list", "attributes": {"id": "b", "data-source": "Book"}}]}).page("Books")
     assert '"fields": ["title"]' in page
+
+
+def test_a_picture_that_does_not_load_leaves_its_place_empty(build_app):
+    """The address of a picture can stop answering: the card showed the browser's broken-image mark,
+    where a record without a picture, and the canvas of the editor, show the empty place."""
+    source = build_app(CLASSES, {"Books": [_card_list(image_field="cover")]}).file(
+        "components", "runtime", "CardListBlock.tsx")
+
+    assert "onError={(event) => { event.currentTarget.hidden = true; }}" in source

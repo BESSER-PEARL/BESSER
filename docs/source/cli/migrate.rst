@@ -2,8 +2,8 @@
 ==================
 
 Changes the database of a generated backend to the changed model, and keeps its rows. A generated FastAPI
-backend creates the tables that are missing and never alters one, so after a model change it can answer 500 on
-the database it had. Deleting the file is the other way out, and loses what it holds.
+backend makes most changes itself when it starts, such as a new optional attribute. It does not start when only you
+can say what to do with the rows, as after a rename: this command asks, and makes the change.
 
 .. code-block:: console
 

@@ -92,7 +92,7 @@ def ask(build_app, run_ts, ts_modules, ts_function):
     """What the table of a PurchaseOrder calls each of its rows in the delete question."""
     app = build_app(CLASSES, PAGES, ASSOCIATIONS)
     table = app.file("components", "table", "TableComponent.tsx")
-    assert ": `Delete ${describeRow(row)}? This cannot be undone.`)" in table
+    assert ": `Delete ${describeRow(row)}? This cannot be undone.`;" in table
     assert "describe: describeRow," in table  # for a delete button elsewhere on the page
     begin = table.index("  const namingColumns = ")
     shown_values = table[begin:table.index("}));\n", begin) + 5]

@@ -132,12 +132,15 @@ RE_EXPORTS = {
     "two steps": ({"api/index.ts": 'export * from "./generated/client";\n',
                    "services/api.ts": 'export { bookApi } from "../api";\n'}, "../services/api"),
     "alias": ({"api/index.ts": 'export * from "./generated/client";\n'}, "@/api"),
+    **{spec: ({}, spec) for spec in ("api/generated/client", "src/api/generated/client.ts",
+                                     "@api/generated/client", "#/api/generated/client")},
 }
 OWN = 'export const bookApi = { create: (b: any) => b, patch: (id: number, b: any) => b };\n'
 OWN_MODULES = {
     "defined": ({"services/api.ts": OWN}, "../services/api"),
     "re-exported": ({"services/book.ts": OWN, "services/api.ts": 'export * from "./book";\n'}, "../services/api"),
     "defined beside a star": ({"api/index.ts": 'export * from "./generated/client";\n' + OWN}, "../api"),
+    "a package": ({}, "books-sdk"),
     "in a cycle": ({"services/a.ts": 'export * from "./b";\n', "services/b.ts": 'export * from "./a";\n'},
                    "../services/a"),
 }

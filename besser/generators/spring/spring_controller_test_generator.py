@@ -1,6 +1,8 @@
 """Writes the JUnit 5 + MockMvc tests of the REST controllers of a generated Spring Boot project."""
 
-from besser.BUML.metamodel.structural import Class, DomainModel, Enumeration
+from functools import cached_property
+
+from besser.BUML.metamodel.structural import Class, DomainModel, Enumeration, Property
 from besser.generators.association_classes import class_links
 from besser.utilities.generation_trace import trace_source
 from besser.generators.spring._sub_generator import SpringSubGenerator, build_environment
@@ -79,19 +81,44 @@ class SpringControllerTestGenerator(SpringSubGenerator):
         self.write(f"{class_name}ControllerTests.java", template.render(**context),
                    trace_source(cls, "controller_test.java.j2#class"))
 
+    def _required_ends(self, cls: Class) -> list[Property]:
+        """What a sample of ``cls`` is refused without: the ends of an association class and the mandatory ones."""
+        return [*(link.role for link in class_links(cls, inherited=True)),
+                *sorted((end for end in cls.all_association_ends() if end in self.required_ends),
+                        key=lambda end: end.name)]
+
+    @cached_property
+    def _rounds(self) -> dict[Class, int]:
+        """When a sample of each class can be saved: those that require no other object first."""
+        rounds: dict[Class, int] = {}
+        for number, _ in enumerate(self.classes):
+            ready = [cls for cls in self.concrete_classes() if cls not in rounds
+                     and all(any(kind in rounds for kind in self._kinds(end.type)) for end in self._required_ends(cls))]
+            rounds.update(dict.fromkeys(ready, number))
+        return rounds
+
+    def _links(self, cls: Class) -> list[tuple[Property, Class]]:
+        """The ends a sample of ``cls`` sets and the class of the object it links there. For an abstract class that
+        is the first of its subclasses whose own sample does not need one of ``cls`` again."""
+        own_round = self._rounds.get(cls, len(self.classes))
+        links = []
+        for end in self._required_ends(cls):
+            kinds = [kind for kind in self._kinds(end.type) if self._rounds.get(kind, own_round) < own_round]
+            links.extend((end, kind) for kind in kinds[:1])
+        return links
+
     def _sample_links(self, cls: Class) -> list[dict]:
-        """The setter calls that link a sample association class: it is refused without the objects it links."""
-        return [{"accessor": to_java_accessor_suffix(link.role.name), "cls": to_java_class_name(linked.name)}
-                for link in class_links(cls, inherited=True) if (linked := self._concrete(link.role.type))]
+        """The setter calls that link a sample to the objects it requires."""
+        return [{"accessor": to_java_accessor_suffix(end.name), "cls": to_java_class_name(linked.name)}
+                for end, linked in self._links(cls)]
 
     def _linked_samples(self, cls: Class, imports: set[str]) -> list[dict]:
-        """The classes a sample of ``cls`` is linked to, directly or through another association class."""
+        """The classes a sample of ``cls`` is linked to, directly or through another object it requires."""
         found: list[Class] = []
         pending = [cls]
         while pending:
-            for link in class_links(pending.pop(), inherited=True):
-                linked = self._concrete(link.role.type)
-                if linked and linked not in found:
+            for _, linked in self._links(pending.pop()):
+                if linked not in found:
                     found.append(linked)
                     pending.append(linked)
         samples = []
@@ -109,11 +136,17 @@ class SpringControllerTestGenerator(SpringSubGenerator):
                             "values": values, "links": self._sample_links(linked)})
         return samples
 
+    def _required_ends(self, cls: Class) -> list[Property]:
+        """What a sample of ``cls`` is refused without: the ends of an association class and the mandatory ones."""
+        return [*(link.role for link in class_links(cls, inherited=True)),
+                *sorted((end for end in cls.all_association_ends() if end in self.required_ends),
+                        key=lambda end: end.name)]
+
     @staticmethod
-    def _concrete(cls: Class) -> Class | None:
-        """``cls``, or for an abstract class the first of its subclasses that has objects."""
-        candidates = [cls, *sorted(cls.all_specializations(), key=lambda c: c.name)]
-        return next((candidate for candidate in candidates if not candidate.is_abstract), None)
+    def _kinds(cls: Class) -> list[Class]:
+        """The classes an object of type ``cls`` can have."""
+        return [kind for kind in (cls, *sorted(cls.all_specializations(), key=lambda c: c.name))
+                if not kind.is_abstract]
 
     def _sample_values(self, cls: Class, imports: set[str]) -> list[dict]:
         """The setter calls that fill a sample entity: every single-valued attribute, inherited ones included,
@@ -127,8 +160,8 @@ class SpringControllerTestGenerator(SpringSubGenerator):
                 literal = sorted(to_java_field_name(literal.name) for literal in attr.type.literals)[0]
                 sample = f"{java_type}.{literal}"
                 imports.add(f"{self.entity_package_name}.{java_type}")
-            elif java_type in SAMPLE_JAVA_VALUES:
-                sample = SAMPLE_JAVA_VALUES[java_type]
+            elif (short_name := java_type.rsplit(".", 1)[-1]) in SAMPLE_JAVA_VALUES:
+                sample = SAMPLE_JAVA_VALUES[short_name].replace(f"{short_name}.", f"{java_type}.")
                 type_import = java_type_import(java_type)
                 if type_import:
                     imports.add(type_import)

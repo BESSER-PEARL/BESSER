@@ -132,7 +132,8 @@ def test_an_unknown_option_is_a_usage_error_naming_the_options(besser, model, tm
     run = besser("generate", "sqlalchemy", model, "-o", "out", "--option", "dmbs=postgresql", "--json")
 
     assert run.returncode == 2
-    assert run.json["errors"] == ["unknown option(s) for the 'sqlalchemy' generator: dmbs (it takes dbms)"]
+    assert run.json["errors"] == ["unknown option(s) for the 'sqlalchemy' generator: dmbs (it takes dbms, "
+                                  "ocl_check_constraints)"]
     assert not (tmp_path / "out").exists()
 
 

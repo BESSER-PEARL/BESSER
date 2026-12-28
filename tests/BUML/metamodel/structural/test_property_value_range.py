@@ -206,10 +206,12 @@ def test_a_default_written_as_text_is_compared_as_a_number():
     words = Property(name="words", type=IntegerType, default_value="many", min_value=1)
     model = DomainModel(name="M", types={Class(name="Box", attributes={low, high, inside, words})})
 
-    assert [w for w in model.validate(raise_exception=False)["warnings"] if "default" in w] == [
+    warnings = [w for w in model.validate(raise_exception=False)["warnings"] if "default" in w]
+    assert warnings[1:] == [
         "Attribute 'high' of class 'Box' has the default 5.5, which is outside its value range (at most 5).",
         "Attribute 'low' of class 'Box' has the default 0, which is outside its value range (between 1 and 5).",
     ]
+    assert warnings[0].startswith("Default that is no value of its type: attribute 'words' of class 'Box'")
 
 
 def test_a_default_of_a_derived_or_multi_valued_attribute_is_not_compared_with_its_range():
@@ -223,4 +225,4 @@ def test_a_default_of_a_derived_or_multi_valued_attribute_is_not_compared_with_i
 def test_a_default_that_is_not_a_number_value_is_outside_the_range():
     ratio = Property(name="ratio", type=FloatType, min_value=0, max_value=1, default_value=float("nan"))
     model = DomainModel(name="M", types={Class(name="K", attributes={ratio})})
-    assert len(model.validate()["warnings"]) == 1
+    assert len([w for w in model.validate()["warnings"] if "outside its value range" in w]) == 1

@@ -1,6 +1,6 @@
 """Standardized API response models."""
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Union
 from pydantic import BaseModel, ConfigDict, Field
 from typing_extensions import NotRequired, TypedDict
 
@@ -138,6 +138,38 @@ class SemanticCheckEvent(BaseModel):
     warnings: List[str] = []
     # The instance found, as an object diagram (``/generate-object-diagram`` only)
     object_model: Optional[Dict[str, Any]] = None
+
+
+class OptionChoice(ResponseModel):
+    """One allowed value of a generator option."""
+    value: str
+    label: str
+
+
+class GeneratorOptionInfo(ResponseModel):
+    """One option of a generator, as ``besser/generators/registry.py`` declares it."""
+    name: str  # its key in the ``config`` of a generation request
+    label: str
+    description: str
+    type: Literal["boolean", "integer", "string", "array"]
+    choices: List[OptionChoice]  # the allowed values (of an array: of its items); empty = any
+    suggestions: List[str]  # values to propose for a text that can be any other one
+    default: Union[bool, int, str, List[Union[int, str]], None]
+    names: Optional[Literal["class"]]  # "class": the value is the name of a class of the model
+    optional: bool  # an empty value switches the option off
+    needs: Optional[str]  # what the model must hold for the option to have an effect
+
+
+class GeneratorOptions(ResponseModel):
+    """A generator and what can be chosen for it."""
+    id: str
+    label: str
+    options: List[GeneratorOptionInfo]
+
+
+class GeneratorOptionsResponse(ResponseModel):
+    """Response model of ``GET /generators``."""
+    generators: List[GeneratorOptions]
 
 
 class ApiInfoResponse(ResponseModel):

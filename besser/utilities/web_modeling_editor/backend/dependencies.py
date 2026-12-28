@@ -65,6 +65,11 @@ def get_semantic_check_slots(connection: HTTPConnection) -> threading.BoundedSem
     return connection.app.state.semantic_check_slots
 
 
+def get_text_import_slots(connection: HTTPConnection) -> threading.BoundedSemaphore:
+    """The cap on concurrent imports of SQL scripts and UML drawings, on ``app.state.text_import_slots``."""
+    return connection.app.state.text_import_slots
+
+
 SpecDrivenRuntimeDep = Annotated[SpecDrivenRuntime, Depends(get_spec_driven_runtime)]
 RunPrincipalDep = Annotated[Optional[str], Depends(get_run_principal)]
 GitHubSessionsDep = Annotated[GitHubSessions, Depends(get_github_sessions)]
@@ -72,6 +77,7 @@ AgentSimulatorDep = Annotated[AgentSimulatorState, Depends(get_agent_simulator)]
 KgConsistencySlotsDep = Annotated[threading.BoundedSemaphore, Depends(get_kg_consistency_slots)]
 SdmxImportSlotsDep = Annotated[threading.BoundedSemaphore, Depends(get_sdmx_import_slots)]
 SemanticCheckSlotsDep = Annotated[threading.BoundedSemaphore, Depends(get_semantic_check_slots)]
+TextImportSlotsDep = Annotated[threading.BoundedSemaphore, Depends(get_text_import_slots)]
 
 # The process settings read once (``get_settings``); tests swap them through
 # ``app.dependency_overrides[get_settings]``. Fields read per call stay

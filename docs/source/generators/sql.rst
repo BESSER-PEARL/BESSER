@@ -1,33 +1,58 @@
 SQL Schema Generator
-=====================
+====================
 
-The SQL generator produces the code or set of SQL statements used to define and modify the structure of the tables 
-in a database.
+The ``CREATE TABLE`` statements of a :doc:`class diagram <../buml_language/model_types/structural>`, for six databases.
 
-Let's generate the SQL code for the :doc:`../examples/library_example`. You should create a 
-``SQLGenerator`` object, provide the :doc:`../buml_language/model_types/structural`, and use the ``generate`` method as follows:
+What you get
+------------
+
+One file, ``tables_<dialect>.sql``: a table for each class, foreign keys for the links, a table for each many-to-many
+association, and the simple rules of the model as ``CHECK`` constraints.
+
+.. code-block:: sql
+    :caption: output/tables_sqlite.sql
+
+    CREATE TABLE book (
+        id INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        pages INTEGER NOT NULL,
+        PRIMARY KEY (id)
+    );
+
+Smallest example
+----------------
 
 .. code-block:: python
-    
+
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
     from besser.generators.sql import SQLGenerator
-    
-    generator: SQLGenerator = SQLGenerator(model=library_model, sql_dialect="sqlite")
-    generator.generate()
 
-Parameters
-----------
+    book = Class(name="Book", attributes={Property(name="title", type=StringType),
+                                          Property(name="pages", type=IntegerType)})
+    library_model = DomainModel(name="Library", types={book})
 
-- ``model``: The input B-UML structural model.
-- ``sql_dialect``: The target SQL dialect for the generated statements (default: ``"sqlite"``).
-- ``output_dir``: Optional output directory (default: ``output/`` in the current directory).
-- ``ocl_check_constraints``: Translate simple OCL invariants into ``CHECK`` constraints
-  (default: ``True``). See :ref:`sql-ocl-check-constraints`.
+    SQLGenerator(library_model).generate()
 
-No database driver is needed: the statements are compiled against the SQLAlchemy dialect
-only, so generating, for example, ``mssql`` DDL does not require ``pyodbc``. SQL Server DDL
-targets a current server version (``DATE`` and ``TIME`` columns, not the pre-2008 ``DATETIME``
-fallback). An unknown dialect raises ``ValueError``; if the DDL cannot be produced, a
-``RuntimeError`` carrying the underlying error is raised.
+Add ``sql_dialect="postgresql"`` for PostgreSQL.
+
+In the editor: **Generate > Database > SQL DDL**. In a terminal: ``besser generate sql model.py -o out``.
+
+Options
+-------
+
+- ``model``: the class diagram.
+- ``sql_dialect``: ``sqlite`` (default), ``postgresql``, ``mysql``, ``mssql``, ``mariadb`` or ``oracle``. See `Supported Dialects`_.
+- ``ocl_check_constraints``: turn simple OCL constraints and value ranges into ``CHECK`` constraints. Default: ``True``. See
+  :ref:`sql-ocl-check-constraints`.
+- ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
+
+What it does not do
+-------------------
+
+- **Change an existing database.** The file creates tables; it has no ``ALTER TABLE`` for a later version of the model.
+- **Check complex rules.** A constraint over several objects, or with a calculation, is left out of the file.
+- **Need or use a database.** No driver has to be installed, and nothing is executed. An unknown dialect raises
+  ``ValueError``; when the statements cannot be produced, a ``RuntimeError`` gives the reason.
 
 Supported Dialects
 ------------------
@@ -55,7 +80,13 @@ Supported Dialects
 
 The generator handles enumeration types differently depending on the dialect: PostgreSQL
 uses ``CREATE TYPE ... AS ENUM``, MySQL/MariaDB use inline ``ENUM()`` column types, and
-Oracle uses ``CHECK`` constraints.
+SQLite, SQL Server and Oracle use ``CHECK`` constraints.
+
+Deleting the whole of a composition deletes its parts: the key of the part has ``ON DELETE CASCADE``. SQL Server gets
+none, since it refuses a table that two such keys can reach; delete the parts there first. An attribute with several
+values is a text column with a JSON list.
+
+The script creates the same indexes on foreign keys as the :doc:`SQLAlchemy models <alchemy>`, after each table.
 
 .. _sql-ocl-check-constraints:
 
@@ -64,8 +95,8 @@ OCL Constraints as CHECK Constraints
 
 Simple OCL invariants of the model are emitted as table-level ``CHECK`` constraints on the
 table of their context class. An invariant is translated when its body is a comparison
-between an attribute of the context class and a literal, or several such comparisons joined
-by ``and``:
+between an attribute of the context class and a literal or another attribute of the class, or several such
+comparisons joined by ``and``:
 
 .. code-block:: text
 
@@ -87,11 +118,13 @@ The rules are deliberately conservative:
 - ``Integer`` and ``Real`` attributes compare with numeric literals, ``String`` attributes with string
   literals (``=`` and ``<>`` only, since string ordering depends on the database collation), and
   ``Boolean`` attributes with ``true`` / ``false`` (``=`` and ``<>`` only);
+- two attributes compare when both are numbers, or both of the same type of date or time
+  (``self.start <= self.finish``);
 - the attribute must be declared on the context class itself (not inherited), single-valued and
   not derived, and the context class must have its own table.
 
 Anything else (``or``, ``not``, ``implies``, navigation through associations, collection operations
-such as ``size()``, enumeration literals, comparisons between two attributes, ...) is skipped
+such as ``size()``, enumeration literals, ...) is skipped
 without an error; it is still enforced by the application-level validators of the other
 generators. Constraint names are ``ck_<class>_<constraint name>``, lower-cased and kept to
 30 characters. Column quoting and literal rendering follow the dialect (for example

@@ -231,6 +231,13 @@ def load_buml_content(
             elif isinstance(element, Generalization):
                 domain_model.generalizations.add(element)
 
+        several = sorted(f"{cls.name}.{attribute.name}" for cls in domain_model.get_classes()
+                         for attribute in cls.attributes if attribute.multiplicity.max > 1)
+        if several:
+            warnings.append(f"An attribute of a class diagram holds one value, and in the file {', '.join(several)} "
+                            f"hold{'s' if len(several) == 1 else ''} several: for each, draw an association with "
+                            "multiplicity '0..*' to another class")
+
         return domain_model, local_vars
 
     except Exception as e:

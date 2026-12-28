@@ -1,6 +1,6 @@
 """A generator default must be a value that generator actually accepts.
 
-Regression: ``DEFAULT_SQL_DIALECT`` was ``"standard"``. ``SQLGenerator``
+Regression: the default SQL dialect was ``"standard"``. ``SQLGenerator``
 passes ``sql_dialect`` straight through as ``SQLAlchemyGenerator.generate(dbms=)``,
 whose ``VALID_DBMS`` does not contain it, so every ``POST /generate-output`` for
 ``sql`` without an explicit ``config.dialect`` raised::
@@ -18,10 +18,10 @@ from besser.BUML.metamodel.structural import (
 )
 from besser.generators.sql import SQLGenerator
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
-from besser.utilities.web_modeling_editor.backend.constants.constants import (
-    DEFAULT_DBMS,
-    DEFAULT_SQL_DIALECT,
-)
+from besser.generators.registry import get_generator
+
+DEFAULT_SQL_DIALECT = get_generator("sql").declared[0].effective_default
+DEFAULT_DBMS = get_generator("sqlalchemy").declared[0].effective_default
 
 
 @pytest.fixture

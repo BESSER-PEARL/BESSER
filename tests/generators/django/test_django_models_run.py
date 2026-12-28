@@ -103,9 +103,8 @@ def test_a_default_that_is_no_value_of_its_type_is_refused(tmp_path, attribute_t
         _run(tmp_path, _model(Property("due", attribute_type, default_value=value)), "")
 
 
-def test_the_default_of_an_attribute_with_several_values_is_left_out(tmp_path, caplog):
-    """A list of numbers stopped the generation ("[1, 2] is not a valid int"), and the default of a text was the
-    Python text of the list."""
+def test_an_attribute_with_several_values_has_its_default(tmp_path):
+    """The field held one value, so the default was left out."""
     many = Multiplicity(0, "*")
     status = Enumeration("Status", {EnumerationLiteral("OPEN"), EnumerationLiteral("DONE")})
     model = _model(
@@ -116,11 +115,20 @@ def test_the_default_of_an_attribute_with_several_values_is_left_out(tmp_path, c
         Property("states", status, multiplicity=many, default_value=["OPEN"]),
         Property("stock", IntegerType, default_value=3), types=[status])
     result = _run(tmp_path, model, """
-print(json.dumps({field.name: field.has_default() for field in Item._meta.fields if field.name != "id"}))
+print(json.dumps({field.name: field.get_default() for field in Item._meta.fields if field.name != "id"}, default=str))
 """)
-    assert result == {"scores": False, "sizes": False, "tags": False, "days": False, "states": False, "stock": True}
-    assert sorted(record.getMessage().split()[0] for record in caplog.records if "left out" in record.getMessage()) \
-        == ["Item.days", "Item.scores", "Item.sizes", "Item.states", "Item.tags"]
+    assert result == {"scores": [1, 2], "sizes": [1.0, 2.0], "tags": ["a", "b"], "days": ["2024-01-31"],
+                      "states": ["OPEN"], "stock": 3}
+
+
+def test_an_attribute_may_be_called_list(tmp_path):
+    """The default of the other list was the field, not the type."""
+    many = Multiplicity(0, "*")
+    model = _model(Property("list", StringType, multiplicity=many), Property("tags", StringType, multiplicity=many))
+    assert _run(tmp_path, model, """
+item = Item()
+print(json.dumps([item.list, item.tags]))
+""") == [[], []]
 
 
 def test_every_primitive_type_is_stored(tmp_path):

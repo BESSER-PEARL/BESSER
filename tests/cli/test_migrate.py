@@ -109,9 +109,12 @@ def test_a_backend_serves_the_rows_it_had_before_the_model_changed(tmp_path, bes
                 print(json.dumps(answer.json()))
     """)
 
+    def start(*wanted):
+        return subprocess.run([sys.executable, "-c", client], input=json.dumps(wanted), cwd=tmp_path / "backend",
+                              capture_output=True, text=True, timeout=120, check=False)
+
     def requests(*wanted):
-        run = subprocess.run([sys.executable, "-c", client], input=json.dumps(wanted), cwd=tmp_path / "backend",
-                             capture_output=True, text=True, timeout=120, check=False)
+        run = start(*wanted)
         assert run.returncode == 0, run.stdout + run.stderr
         return [json.loads(line) for line in run.stdout.splitlines()]
 
@@ -141,7 +144,9 @@ def test_a_backend_serves_the_rows_it_had_before_the_model_changed(tmp_path, bes
     assert besser("model", "batch", "second.txt").returncode == 0
     built = besser("build")
     assert "'besser migrate' keeps its rows" in built.stderr, built.stderr
-    requests(["GET", "/library/", None])  # a start on the old database makes the new tables, empty
+    refused = start()  # the application keeps the rows itself, and leaves a rename to 'besser migrate'
+    assert refused.returncode == 1 and "Traceback" not in refused.stderr
+    assert "If that was renamed, the database has to be told" in refused.stderr and "besser migrate ." in refused.stderr
 
     refused = besser("migrate")
     assert refused.returncode == 2

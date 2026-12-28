@@ -124,7 +124,7 @@ from sqlalchemy import (
     CheckConstraint as _CheckConstraint, String as _String, column as _column,
     create_mock_engine as _create_mock_engine, literal as _literal,
 )
-from sqlalchemy.schema import CreateTable
+from sqlalchemy.schema import CreateIndex, CreateTable
 import os
 import re
 
@@ -156,7 +156,7 @@ sql_file_path = os.path.join(current_directory, "tables_DIALECT_PLACEHOLDER.sql"
 
 ddl_statements = []
 
-# --- Emit ENUM types: PostgreSQL only; other dialects render enums inline (Oracle via CHECK) ---
+# --- Emit ENUM types: PostgreSQL only; MySQL and MariaDB render enums inline, the others get a CHECK ---
 if 'DIALECT_PLACEHOLDER'.lower() == 'postgresql':
     for table in Base.metadata.tables.values():
         for col in table.columns:
@@ -168,14 +168,15 @@ if 'DIALECT_PLACEHOLDER'.lower() == 'postgresql':
                     ddl_statements.append(f"CREATE TYPE {enum_name} AS ENUM ({', '.join(enum_values)})")
 
 for table in Base.metadata.sorted_tables:
-    if 'DIALECT_PLACEHOLDER' == 'oracle':  # it has no type for an enumeration
+    if 'DIALECT_PLACEHOLDER' in ('sqlite', 'mssql', 'oracle'):  # they have no type for an enumeration
         for col in table.columns:
             enum_class = getattr(col.type, 'enum_class', None)
             if enum_class:
                 table.append_constraint(_CheckConstraint(
                     _column(col.name).in_([_literal(e.value, _String) for e in enum_class])))
-    ddl = str(CreateTable(table).compile(dialect=_ddl_dialect))
-    ddl_statements.append(ddl)
+    ddl_statements.append(str(CreateTable(table).compile(dialect=_ddl_dialect)))
+    for index in sorted(table.indexes, key=lambda index: index.name):
+        ddl_statements.append(str(CreateIndex(index).compile(dialect=_ddl_dialect)))
 
 # CreateTable pads a statement with blank lines and leaves a space after each comma. A quoted text (a default)
 # keeps its own spaces and line breaks.

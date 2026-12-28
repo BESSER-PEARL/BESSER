@@ -19,6 +19,7 @@ from besser.BUML.metamodel.structural import (
     DomainModel,
 )
 from besser.spec_driven_agent.planning.model_rules import DROPPED, is_dropped_by_model_change
+from besser.utilities.utils import sort_by_timestamp
 
 
 # No space after ',' or ':'. Indentation and those spaces are tokens the
@@ -60,6 +61,26 @@ def _multiplicity_str(mult) -> str:
     """Format a Multiplicity as 'min..max' (e.g. '1..1', '0..*')."""
     max_val = "*" if mult.max == UNLIMITED_MAX_MULTIPLICITY else str(mult.max)
     return f"{mult.min}..{max_val}"
+
+
+def multiplicity_label(multiplicity) -> str:
+    """``1``, ``0..1``, ``0..*``: how a prompt or a finding writes an association end's multiplicity."""
+    high = "*" if multiplicity.max == UNLIMITED_MAX_MULTIPLICITY else multiplicity.max
+    return str(high) if multiplicity.min == high else f"{multiplicity.min}..{high}"
+
+
+def association_ends(association) -> list[tuple[str, Any]]:
+    """``(holder, end)`` of each end of a binary association in declaration order: ``holder`` is the
+    name of the class that reaches the end, the other end's class."""
+    ends = sort_by_timestamp(association.ends)
+    return [(other.type.name, end) for end, other in zip(ends, ends[::-1])]
+
+
+def association_lines(model) -> list[str]:
+    """One line per binary association: ``Lends: Book.loans [0..*], Loan.book [1]``."""
+    return [f"{a.name}: " + ", ".join(f"{holder}.{end.name} [{multiplicity_label(end.multiplicity)}]"
+                                      for holder, end in association_ends(a))
+            for a in sorted(getattr(model, "associations", None) or (), key=lambda a: a.name) if len(a.ends) == 2]
 
 
 def _type_name(t) -> str:
@@ -206,18 +227,6 @@ def _method_entry(method) -> dict[str, Any]:
     return entry
 
 
-def _find_attribute_owner(attr, cls) -> str:
-    """Walk the class's ancestors to find which one declares ``attr``."""
-    try:
-        ancestors = cls.all_parents()
-    except Exception:
-        return ""
-    for parent in ancestors:
-        if attr in getattr(parent, "attributes", set()):
-            return parent.name
-    return ""
-
-
 def _collect_inherited_methods(cls) -> list:
     """Return ``[(method, owner_name), …]`` for methods from ancestors.
 
@@ -225,24 +234,23 @@ def _collect_inherited_methods(cls) -> list:
     class itself does not declare a same-named method (i.e. not
     overridden). Overridden methods are still present in ``cls.methods``
     and will appear under the class's own ``methods`` entry, so we skip
-    them here to avoid duplication.
+    them here to avoid duplication. Of two ancestors that declare a
+    method, the nearer one gives it: a parent's override before the
+    grandparent's original.
     """
+    found = {m.name: None for m in getattr(cls, "methods", [])}
     try:
-        ancestors = cls.all_parents()
+        level, walked = cls.parents(), set()
+        while level:
+            walked |= level
+            for parent in sorted(level, key=lambda p: p.name):
+                for m in sorted(getattr(parent, "methods", set()), key=lambda x: x.name):
+                    found.setdefault(m.name, (m, parent.name))
+            level = {grandparent for parent in level for grandparent in parent.parents()} - walked
     except Exception:
         return []
-    own_names = {m.name for m in getattr(cls, "methods", [])}
-    # Sort ancestors so the output is deterministic.
-    sorted_ancestors = sorted(ancestors, key=lambda p: p.name)
-    seen: set[str] = set()
-    out = []
-    for parent in sorted_ancestors:
-        for m in sorted(getattr(parent, "methods", set()), key=lambda x: x.name):
-            if m.name in own_names or m.name in seen:
-                continue
-            seen.add(m.name)
-            out.append((m, parent.name))
-    return out
+    # Sorted by owner, then name, so the output is deterministic.
+    return sorted((entry for entry in found.values() if entry), key=lambda entry: (entry[1], entry[0].name))
 
 
 def serialize_domain_model(model: DomainModel) -> dict[str, Any]:
@@ -291,7 +299,7 @@ def serialize_domain_model(model: DomainModel) -> dict[str, Any]:
             inherited_attrs = set()
         if inherited_attrs:
             cls_data["inherited_attributes"] = [
-                {**_attribute_entry(a), "from": _find_attribute_owner(a, cls)}
+                {**_attribute_entry(a), "from": getattr(a.owner, "name", "")}
                 for a in sorted(inherited_attrs, key=lambda a: a.name)
             ]
 

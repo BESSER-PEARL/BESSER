@@ -89,3 +89,22 @@ def test_scalar_props_are_unchanged(builder):
     assert builder._format_prop("title", "Booking List") == 'title="Booking List"'
     assert builder._format_prop("showHeader", True) == "showHeader={true}"
     assert builder._format_prop("rowsPerPage", 5) == "rowsPerPage={5}"
+
+
+def test_a_column_is_one_line_and_says_only_what_is_not_the_default(build_app, jsx):
+    """A column took ten lines, five of them defaults: the pages of 30 classes were 11,000 lines."""
+    app = build_app({"Order": [("name", "str"), ("note", "str", {"isOptional": True}), ("count", "int", {"defaultValue": 3})]},
+                    {"Orders": [{"type": "table", "attributes": {"id": "t", "data-source": "cls-Order", "striped-rows": True,
+                                                                 "show-pagination": False}}]})
+    table = jsx(app.page("Orders"), "TableBlock")
+    lines = [line.strip().rstrip(",") for line in table.splitlines()]
+    assert ('{"column_type": "field", "field": "note", "label": "note", "type": "str", "nullable": true}') in lines
+    # A setting that is not the default is always written
+    assert '"stripedRows": true' in table and '"showPagination": false' in table and '"defaultValue": 3' in table
+    for default in ('"showHeader"', '"defaultValue": null', '"required": false', '"nullable": false'):
+        assert default not in table
+    # The component has the defaults that are left out
+    component = app.file("components", "table", "TableComponent.tsx")
+    for default in ("showHeader: options?.showHeader ?? true", "stripedRows: options?.stripedRows ?? false",
+                    "showPagination: options?.showPagination ?? true"):
+        assert default in component

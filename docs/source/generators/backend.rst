@@ -1,64 +1,96 @@
 Backend Generator
-=====================
+=================
 
-BESSER provides a code generator for backend services, utilizing the FastAPI framework, SQL Alchemy for database interactions,
-and Pydantic for data validation. This tool enables developers to seamlessly transform classes and relationships defined in a B-UML model 
-into a fully functional backend service.
+An API with a database for a :doc:`class diagram <../buml_language/model_types/structural>`, written with
+`FastAPI <https://fastapi.tiangolo.com/>`_, SQLAlchemy and Pydantic.
 
-The BESSER backend generator streamlines the development process by leveraging multiple specialized generators within the BESSER suite to automatically produce:
+What you get
+------------
 
-- **A RESTful API Service**: Utilizes the BESSER REST API Generator to create dynamic, scalable API endpoints.
-- **Database Models**: Integrates BESSER's SQL Alchemy Generator to construct efficient ORM-based models for database interactions.
-- **Data Validation Models**: Employs BESSER's Pydantic Generator to ensure that data conforms to the defined schemas, enhancing the integrity and security of the backend.
-
-.. seealso::
-   This generator emits a fixed scaffold. If you need more than the template
-   provides — JWT authentication, a Dockerfile, migrations, tests — the
-   :doc:`Spec-Driven Agent <../spec_driven_agent/index>` runs *this* generator
-   first and then lets an LLM customise its output to a natural-language
-   request, validating and repairing the result before handing it back.
-
-To generate the complete backend for a B-UML model, follow the steps below. The example uses the ``library`` example B-UML model as a reference.
+A project you can start: routes to list, search, read, create, change and delete the records of each class and to link
+them, a database that is created at the first start, and checks that refuse data the model forbids.
 
 .. code-block:: python
-    
+    :caption: output_backend/routers/book.py
+
+    @router.get("/book/", response_model=None, tags=["Book"])
+    ...
+    @router.post("/book/", response_model=None, tags=["Book"])
+    ...
+    @router.delete("/book/{book_id}/", response_model=None, tags=["Book"])
+
+`The files`_ explains each file, `Generated API Endpoints`_ each route.
+
+Smallest example
+----------------
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
     from besser.generators.backend import BackendGenerator
-    
-    backend = BackendGenerator(model=library_model, http_methods=['GET', 'POST', 'PUT', 'DELETE'], nested_creations = True, docker_image = True)
-    backend.generate()
 
-You can customize the code generation patterns by selecting specific HTTP methods: ``GET``, ``POST``, ``PUT``, and ``DELETE``, in upper or lower case.
-Another value (the backend has no ``PATCH`` routes) is ignored with a warning in the log, and an error is raised when none is left.
-This selection allows for targeted code generation tailored to only the necessary components of the API.
-If specified in the B-UML model with read_only attributes, the generator will automatically exclude the ``PUT`` and ``DELETE`` methods.
-Additionally, the ``nested_creations`` parameter configures how the API manages entity relationships in requests. If set to True, the API allows both 
-the linking of existing entities via identifiers and, for many-to-many ends and within the known limits listed below, the nested
-creation of new entities. If set to False, the API only permits linking existing 
-entities using their identifiers. The default setting is False, which restricts the functionality to linking by identifiers. Finally, the 
-``docker_image`` parameter is there to assist you in `creating a Docker image <#docker-image-generation>`_ for your application.
+    book = Class(name="Book", attributes={Property(name="title", type=StringType),
+                                          Property(name="pages", type=IntegerType)})
+    library_model = DomainModel(name="Library", types={book})
 
-The ``api_title``, ``api_description`` and ``api_version`` parameters set the metadata of the generated FastAPI
-application, shown in the OpenAPI docs (``/docs``) and returned by the ``/`` endpoint. The title is also the heading
-of ``README.md`` and ``API.md``. They default to ``"<model name> API"``, with the underscores of the name as spaces
-(``"My Shop API"`` for a model called ``My_Shop``; ``"Generated app API"`` for one that still has the editor's default
-name, such as ``Class_Diagram``), a generic description and ``"1.0.0"``.
+    BackendGenerator(library_model).generate()
 
-.. code-block:: python
+Install what it needs in an environment of its own, and start it:
 
-    backend = BackendGenerator(
-        model=library_model,
-        api_title="Library Service",
-        api_description="Manage libraries, books and authors.",
-        api_version="2.1.0",
-    )
+.. code-block:: console
 
+    cd output_backend
+    python3 -m venv .venv
+    source .venv/bin/activate
+    pip install -r requirements.txt
+    python main_api.py
 
-Invoke the generate method to produce the backend code.The generated files will be placed in the ``<<current_directory>>/output_backend``.
-This method will generate a modular project (rather than one large file) so each concern lives in its own module:
+Open ``http://localhost:8000/docs`` to try every route. A book posted as ``{"title": "Dune", "pages": 412}`` is stored and gets
+an ``id``; one with ``"pages": "many"`` is refused with ``422`` and the reason. The database is the SQLite file
+``data/Library.db`` until you set ``DATABASE_URL``.
+
+In the editor: **Generate > Web > Full Backend**. In a terminal: ``besser generate backend model.py -o out``.
+
+Options
+-------
+
+- ``model``: the class diagram.
+- ``output_dir``: the folder to write to. Default: ``output_backend`` in the current folder.
+- ``http_methods``: the methods to write routes for: ``GET``, ``POST``, ``PUT`` and ``DELETE``, in upper or lower case. Default:
+  all four. Another value (there are no ``PATCH`` routes) is ignored with a warning in the log, and an error is raised when
+  none is left. A class that is read-only in the model (``is_read_only=True``) has no ``PUT`` and ``DELETE`` routes in any case.
+  Only the routes that read, add and remove the links of a record (``/x/{x_id}/<end>/``) are there with any selection.
+- ``nested_creations``: accept a new object on a many-to-many end, not only the id of an existing one. Default: ``False``. It
+  has `known limits <#crud-operations>`_.
+- ``uniform_responses``: let create, update and the pages of a list answer in the shape of a single record. Default:
+  ``False``. See :ref:`backend-response-shapes`.
+- ``tests``: also write API tests. Default: ``False``. See :ref:`backend-api-tests`.
+- ``list_search``: the lists also take one text to look for in every text attribute, and for each number its range.
+  Default: ``False``. See `Generated API Endpoints`_.
+- ``accounts``: people sign in, and every route needs a signed-in account. Default: ``False``. See :ref:`backend-accounts`.
+- ``port``: the port the application starts on. Default: 8000.
+- ``api_title``, ``api_description`` and ``api_version``: what ``/docs`` and the ``/`` route show. See `The name of the API`_.
+- ``readme``: write a ``README.md``. Default: ``True``.
+- ``docker_image`` and ``docker_config_path``: also write a ``Dockerfile``, or build and publish the image. Default: no
+  Docker files. See `Docker Image Generation`_.
+
+What it does not do
+-------------------
+
+- **Ask who is calling**, unless you turn ``accounts`` on (:ref:`backend-accounts`). Without it everyone who reaches the
+  API can read and change everything. For other rules add authentication in ``extensions.py``
+  (`Extending the Generated Backend`_), or ask the :doc:`Spec-Driven Agent <../spec_driven_agent/index>`.
+- **Create screens.** The :doc:`full_web_app` generator adds a frontend to this backend.
+
+The files
+---------
+
+One module for each concern:
 
    + ``main_api.py``: The slim FastAPI application entry point (app setup, middleware, exception handlers, system endpoints, and one ``include_router`` per resource). It keeps its historical filename and module-level ``app`` object, so ``uvicorn main_api:app`` works unchanged. Its CORS setting allows any origin without credentials (cookies); to send cookies, list the frontend's origins in ``allow_origins`` and set ``allow_credentials=True``.
    + ``routers/<class>.py``: One router module per class in the model, containing all of that class's CRUD, relationship and method endpoints.
    + ``database.py``: The shared engine/session setup and the ``get_db`` dependency. The database defaults to ``sqlite:///./data/<model>.db`` and can be overridden with the ``DATABASE_URL`` environment variable (shared with ``sql_alchemy.py``, so the ORM and the API always point at the same database).
+   + ``database_update.py``: Changes the tables of an existing database to a changed model when the application starts, and keeps the records. See :ref:`backend-database-after-a-model-change`.
    + ``bal_stdlib.py``: The B-UML Action Language standard-library helpers plus the association-class link helpers, shared by the routers.
    + ``sql_alchemy.py``: Includes SQL Alchemy database models.
    + ``pydantic_classes.py``: Consists of Pydantic validation models.
@@ -75,19 +107,6 @@ This method will generate a modular project (rather than one large file) so each
      one (``README.bak``, ``.old``, ``.orig``, ``.tmp``, ``.swp``, ``README.md~``) does not count. ``readme=False``
      leaves it out, as :doc:`full_web_app` and the Spec-Driven Agent do: their README is at the root of the app.
 
-Install the dependencies in the application's own environment, then start it from the output folder:
-
-.. code-block:: console
-
-    cd output_backend
-    python3 -m venv .venv
-    source .venv/bin/activate
-    pip install -r requirements.txt
-    python main_api.py
-
-It serves the API on ``http://localhost:8000``, with interactive documentation under ``/docs``.
-Running the application creates the SQLite database file under ``data/`` (unless ``DATABASE_URL`` points elsewhere).
-
 After ``generate()``, ``backend.traced_files`` records what each file was rendered from, by path in the output
 folder, for the elements that have an ``id`` (as every element drawn in the web editor does): the lines of each
 class, enumeration, association, attribute and method in ``sql_alchemy.py`` (see :doc:`alchemy`), of each class,
@@ -96,6 +115,20 @@ enumeration and attribute and each OCL constraint's validator in ``pydantic_clas
 ``routers/<class>.py`` is recorded as generated as a whole from its class.
 Recording them does not change the generated files. The web editor turns them into a :doc:`trace
 <../buml_language/model_types/traceability>` of the run.
+
+The name of the API
+-------------------
+
+The ``api_title``, ``api_description`` and ``api_version`` parameters set the metadata of the generated FastAPI
+application, shown in the OpenAPI docs (``/docs``) and returned by the ``/`` endpoint. The title is also the heading
+of ``README.md`` and ``API.md``. They default to ``"<model name> API"``, with the underscores of the name as spaces
+(``"My Shop API"`` for a model called ``My_Shop``; ``"Generated app API"`` for one that still has the editor's default
+name, such as ``Class_Diagram``), a generic description and ``"1.0.0"``.
+
+.. code-block:: python
+
+    BackendGenerator(library_model, api_title="Library Service",
+                     api_description="Manage libraries, books and authors.", api_version="2.1.0")
 
 Names in the generated code
 ---------------------------
@@ -252,6 +285,54 @@ When you run the code generated, a SqlLite database and the OpenAPI specificatio
 We have an example demonstrating how this generator works, which you can find here: :doc:`../examples/backend_example`.
 This example showcases the usage of the Backend Generator with our :doc:`../examples/library_example` Example, illustrating its application in generating a fully functional backend from a B-UML model.
 
+.. _backend-accounts:
+
+Accounts: people sign in
+------------------------
+Without this option, the generated API answers anyone who reaches its address. With ``accounts=True`` (off by
+default) only a signed-in account may call it:
+
+.. code-block:: python
+
+    BackendGenerator(model=library_model, output_dir="backend", accounts=True).generate()
+
+The generator then also writes ``accounts.py``, the same file for every model, and ``main_api.py`` requires a
+signed-in account on every route:
+
+- **One mechanism.** ``main_api.py`` calls ``accounts.install(app)``, which puts one layer in front of the whole
+  app: a request without a session is refused before any route sees it. The routes of every class, ``/statistics``
+  and what you add in ``extensions.py`` (routes, mounted apps, static files, WebSockets) are closed. Only the
+  requests listed in ``accounts.PUBLIC_ROUTES`` are let through without a session: ``GET /``, ``GET /health``,
+  ``GET /auth/status``, ``POST /auth/sign-up``, ``POST /auth/sign-in`` and FastAPI's docs. To open a path of your
+  own, add it: ``accounts.PUBLIC_ROUTES.add(("GET", "/catalog/"))``. In your own route,
+  ``Depends(accounts.signed_in)`` is the account that calls it and ``Depends(accounts.administrator)`` refuses a
+  member. The OpenAPI document declares the bearer scheme on every closed route.
+- **The first account is the administrator.** ``POST /auth/sign-up`` with ``{"username", "password"}`` works while no
+  account exists, then closes. The administrator adds the others (``GET``, ``POST /auth/accounts``,
+  ``PUT``, ``DELETE /auth/accounts/{id}``) as ``member`` or ``administrator``. A member uses every route of the model;
+  only an administrator manages accounts, and the last administrator can be neither removed nor made a member.
+- **Sessions.** ``POST /auth/sign-in`` answers an ``access_token``, sent as ``Authorization: Bearer <token>``. It is a
+  random value of which the database keeps only the SHA-256, so the app holds no secret key. It ends after 12 hours,
+  at ``POST /auth/sign-out``, and when the account's password changes (``POST /auth/password``) or the account is
+  removed. A header was chosen over a cookie because the generated React app and the API run on different origins:
+  CORS stays as it is, and a browser never sends the header by itself.
+- **Passwords** are stored as argon2 hashes (`argon2-cffi <https://argon2-cffi.readthedocs.io>`_) and have 8 to 128
+  characters. An unknown user name and a wrong password get the same answer. Sign-in attempts are limited to 5 per
+  user name (a right password starts the count again) and 60 per address in 15 minutes, then the answer is 429
+  (`limits <https://limits.readthedocs.io>`_, counted in the memory of the process). Two hashes are computed at a
+  time and eight requests may wait for their turn; any more get 503, so sign-ins cannot stall the other requests.
+- **The model is untouched.** The accounts are in the tables ``besser_account`` and ``besser_session``, beside those
+  of the model. No class of the model is an account: a class called ``User``, ``Account`` or ``Session`` is a class
+  like any other.
+- With ``tests=True``, the ``client`` fixture is signed in as the first account, a second fixture ``anonymous`` has
+  no session, and ``tests/test_accounts.py`` checks who is let in.
+
+The generated ``README.md`` tells how the first account is made, what to do when the only administrator forgets the
+password, and what to check before the API is put online. There
+are two roles and no rights per class or per record yet. ``besser migrate`` names ``besser_account`` and
+``besser_session`` as tables that are not of the model and leaves them as they are: never answer it with ``--drop``
+for them, which removes every account and opens sign-up again.
+
 Extending the Generated Backend
 -------------------------------
 Regenerating rewrites every generated file; one written by ``regenerate()`` starts with a line that says it
@@ -346,37 +427,175 @@ the generated ``Dockerfile`` copies ``extensions.py`` into the image when it exi
   A link of a **many-to-many** association belongs to no class: adding or removing one runs no listener of the
   two records (only a ``PUT`` runs ``before_update`` of the record it is sent to). Write a rule on such links as an
   OCL constraint (``self.items->size() <= 3``), which is checked whenever a change is committed, from both
-  sides. The links of an association class are records of that class, with its listeners.
+  sides. For one that OCL cannot state, listen to ``before_commit`` of the session, which every route passes:
+
+  .. code-block:: python
+
+      from fastapi import HTTPException
+      from sqlalchemy import event, func, select
+
+      from database import SessionLocal
+      from sql_alchemy import booking_tags
+
+
+      @event.listens_for(SessionLocal, "before_commit")
+      def at_most_two_tags(session):
+          session.flush()
+          bookings = select(booking_tags.c.tagged).group_by(booking_tags.c.tagged).having(func.count() > 2)
+          if session.execute(bookings).first():
+              raise HTTPException(status_code=422, detail="A booking has two tags at most")
+
+  The links of an association class are records of that class, with its listeners.
 
 - **Configuration and secrets**: read them from environment variables (``os.environ``) instead of writing them
   into code. The generated code already reads ``DATABASE_URL`` and ``PORT`` this way. With Docker, pass them at
   run time, for example ``docker run --env-file .env ...``.
 
+.. _backend-database-after-a-model-change:
+
 The Database After a Model Change
 ---------------------------------
 Without ``DATABASE_URL`` the application keeps its data in the SQLite file ``data/<model name>.db``, under the
-folder it is started from. The file keeps that name when the backend is generated again, so the data of an
-application survives a regeneration. Starting the application creates the tables that are missing and never
-alters or deletes an existing one.
-
-After the model changed, a database made from the earlier model no longer matches: a table lacks the column of
-a new attribute (every request on that class fails), or still requires the column of an attribute that was
-removed (every create fails). The application checks this at startup for every table it finds. It starts
-anyway, logs one error line, and repeats that line as the ``detail`` of the ``500`` answers to requests that
-fail in the database:
+folder it is started from. The file keeps that name while the model does. So change the model, generate
+the application over its old version (or pull it), install its packages again (``pip install -r requirements.txt``;
+``start.py`` and ``docker compose up --build`` do it) and start it: **it changes the tables of an SQLite or PostgreSQL
+database to the new model by itself, and the records stay.** When neither the model nor the version of BESSER changed,
+nothing happens. A newer version can add an index or a rule to the same model; that is done and said in the same way.
 
 .. code-block:: text
 
-    The database ./data/Library.db was created from an earlier version of the model: table book
-    lacks column pages. Existing tables are never altered: run 'besser migrate' to keep the rows, or delete the
-    file ./data/Library.db to start with an empty database (its data is lost), or alter them to match
-    sql_alchemy.py, or set DATABASE_URL to another database, then start the app again.
+    The database ./data/Library.db was changed for this version of the app, and its records are kept: added
+    Book.pages (0 in 12 records); added Loan. As it was before: /home/ana/library/backend/data/Library.backup-1.db
 
-The line names the SQLite file, or for another database its name, never the host or the credentials of
-``DATABASE_URL``. Nothing is deleted for you. While developing, deleting the file is usually what you want; to keep the data,
-:doc:`besser migrate <../cli/migrate>` changes the tables of an SQLite file and prints the SQL for another database. Only missing and left-over required
-columns are detected: a column whose type changed is not, and neither is a renamed attribute's data (it
-shows as one column missing and, if it was required, one left over).
+``database_update.py`` does this when the application starts. It compares the database with ``sql_alchemy.py`` through
+`Alembic <https://alembic.sqlalchemy.org>`_, so it also sees a column you added there by hand.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 42 58
+
+   * - What changed in the model
+     - What happens to a database with records
+   * - A new class, or a new association between many and many
+     - Its table is added.
+   * - A new optional attribute or link
+     - It is added, and empty in the records that exist. With a default value, they get that value.
+   * - A new required attribute with a default value
+     - It is added, and the records that exist get that value.
+   * - A whole number that is a decimal number now
+     - The column is changed.
+   * - A longer text, a new value of an enumeration, an attribute or link that is optional now
+     - The column is changed.
+   * - An attribute or link that is required now
+     - The column is changed when every record has a value. Else the application does not start.
+   * - A removed attribute, link or class
+     - **Nothing is deleted.** The database keeps the values, and the log names them at each start. New records are saved
+       without a value, or with the default value that the attribute had. When the attribute comes back, so do its values;
+       records without one get its default value. The records of a removed class still hold those they refer to, which
+       then cannot be deleted.
+   * - A link that gives way to a new link between the same classes, for example a link to one record that becomes a link
+       to many
+     - The application does not start when records are linked: it would show them without their links. See
+       `Keeping links`_.
+   * - An attribute, or an external identifier, that is unique now
+     - The rule is added. While records share a value, it is not, and the log says so at each start.
+   * - A new required attribute without a default value, or a new required link
+     - The application does not start: nothing tells what the records should have.
+   * - A renamed attribute, link or class
+     - The application does not start: a database cannot tell a new name from a removal and an addition. The same goes
+       for an attribute that is removed while one of the same type is added. If it was no rename, start the application
+       once without the new one, then add it.
+   * - Another type, or a shorter text that some records do not fit
+     - The application does not start.
+   * - A removed value of an enumeration, or a removed subclass, that records have
+     - The application does not start: it could not read these records.
+   * - Another identifier, parent class or target of a link
+     - The application does not start, and ``besser migrate`` does not do this either. For an identifier or a parent, add
+       the changed class under another name beside the old one, enter the records there, and remove the old class later.
+       A parent class with such records cannot become abstract.
+   * - A link that was removed, and is in the model again
+     - The application does not start while records still have the old link. ``besser migrate`` takes the links back. Check
+       them then: where a record was deleted meanwhile, a new one can have its number. With another name, the link starts
+       empty.
+   * - The model has another name
+     - The application would look for a new SQLite file. It does not start while the folder ``data`` has another one with
+       records. Stop it and rename that file. When it belongs to another application that shares the folder, make an empty
+       file with the new name, or set ``DATABASE_URL``.
+
+A class without records takes any of these changes. All changes are made together or not at all, and several processes
+that start at the same time make them once.
+
+**When the application does not start**, nothing was changed, and the message says what to do:
+
+.. code-block:: text
+
+    The database ./data/Library.db was created from an earlier version of the model, and its records do not fit this
+    one. Nothing was changed, and the app did not start:
+      - Book.pages is new and required, and 12 records have no value for it: give it a default value, or make it optional.
+    Correct the model and generate the app again, or change the database: pip install "besser[migrate]", then in
+    /home/ana/library/backend run 'besser migrate .', which asks what to do with these records and keeps a copy of the file.
+    The previous version of the app still works with this database. To start with an empty one, rename the file
+    ./data/Library.db to Library.db.old.
+
+It stops because in these cases it would fail on your records or show them as if their values were gone, and records you
+add then would make it harder to go back. The message names :doc:`besser migrate <../cli/migrate>` where it can help: it
+asks what was renamed and which value to use. Its ``--drop`` deletes values. With Docker Compose, the file is in a volume.
+Copy it out, migrate it, and copy it back, in the folder of ``docker-compose.yml``:
+
+.. code-block:: console
+
+    docker compose cp backend:/app/data/. backend/data
+    besser migrate backend --rename Book.title=name
+    docker compose cp backend/data/. backend:/app/data
+    docker compose up --build
+
+.. _Keeping links:
+
+**Keeping links.** Say a book had one author, and has many now. The authors stay in the database, in a place that the
+application does not read any more. To keep them in the application, have both links for a while:
+
+#. Give the old link back, and add the new one with another name for its end: ``Book.author`` and ``Book.authors``.
+#. Generate and start the application, and enter the authors of each book in the new link.
+#. Remove the old link, and generate again.
+
+To go on without the old links, generate and start the application once with neither of the two, then add the new one.
+
+**Without the packages.** When Alembic is not installed yet, the application does not start if it would hide records: when
+a class is new, or a class or link with records is gone. It says so, and to run ``pip install -r requirements.txt``.
+
+**Copies.** An SQLite file is copied beside itself before it is changed: ``Library.backup-1.db``, then ``-2``, and so on.
+A start that was cut off and is tried again uses the copy it made. Copies are never deleted, so delete those you do not
+need. To go back, stop the application and give the copy the name of the file. A PostgreSQL database is not copied: make a backup of your own before you start a new version.
+
+**Other databases** (MySQL, SQL Server, Oracle) are never altered. The application starts, logs one line that says which
+columns are missing or left over, and repeats it as the ``detail`` of the ``500`` answers to requests that fail in the
+database. ``besser migrate --dry-run`` prints the SQL for them.
+
+What to know besides:
+
+* The database user needs the right to alter tables, but only when the model changed.
+* On SQLite, a changed table is copied into a new one. Indexes, triggers and views that you added stay, and so does a
+  column with its default value.
+* What the model does not have any more is marked in the database, so that a later attribute or class is not taken for its
+  new name: by a comment in PostgreSQL. In SQLite, a comment stands in the default value of a column, and a removed class has
+  an empty view, ``loan: Not in the model any more ...``. Leave them.
+* ``CHECK`` constraints are not compared. The backend writes none: the application checks the rules of the model itself.
+* When an attribute moves to a subclass that is new, the old values stay in their old column and are not moved.
+* The messages name the database, never its host, user or password.
+
+Many Requests at the Same Time
+------------------------------
+
+``database.py`` opens at most 30 database connections (``POOL_SIZE`` plus ``MAX_OVERFLOW``), for SQLite and for
+any other database. A request holds one until its answer is sent. ``get_db`` therefore lets 30 requests in at a
+time; the others wait their turn without stopping the server, so a burst of several hundred requests is answered
+in full. To change the number, edit both values in ``database.py``: the pool and the waiting line read the same
+two.
+
+The routes that read one record, create, change or delete are ``async def`` and call the database directly, so
+they run one after another. A rule that one request checks still holds when it commits, and ``await`` works in a
+method and in ``extensions.py``. The price is that one slow query delays the requests behind it. Code that opens
+a session of its own (``SessionLocal()``) takes a connection outside the 30.
 
 Docker Image Generation
 -----------------------
@@ -437,7 +656,8 @@ CRUD Operations
      - Description
    * - GET
      - ``/{entity}/``
-     - Get all entities (supports ``detailed=true`` for relationships)
+     - Get all entities (supports ``detailed=true`` for relationships), or a part of them with ``skip``, ``limit`` or
+       ``ids``
    * - GET
      - ``/{entity}/count/``
      - Get total count of entities
@@ -475,12 +695,19 @@ Lists filter and sort on the server. This request answers the first 25 active me
   exact value. A date or datetime also takes a range, ``memberSince_from`` and ``memberSince_to``, both included; a
   datetime given as a day alone means its midnight. A record has to match every filter sent. ``total`` in the answer
   counts the records the filters leave.
+* With ``BackendGenerator(model, list_search=True)`` the same two lists also take **one text for all text
+  attributes** (``search=anna``; not on a class that has an attribute of that name) and the **range of a number**
+  (``price_from=10&price_to=50``, both included).
 * **Sorting**, on ``/{entity}/paginated/``: ``sort`` takes attribute names separated by commas, with ``-`` before one
   for descending. Next to the filters, a time, a duration and the key can be sorted by. A name that is not allowed
   answers ``422`` and lists those that are. The database decides where empty values go, how upper and lower case
   compare, and whether an enumeration follows the alphabet or the order of its literals (PostgreSQL).
 * Records that are equal otherwise, and lists without ``sort``, are in the order of the **primary key**, so that two
-  pages do not share a record while the data stays the same. ``GET /{entity}/`` has no fixed order.
+  pages do not share a record while the data stays the same. So are those of ``GET /{entity}/``.
+* **A part of the list**: ``GET /{entity}/`` takes ``skip`` and ``limit``, and ``ids`` once per record
+  (``/member/?detailed=true&ids=3&ids=7``; not for an association class, which has two keys). The answer stays a JSON
+  array of the same records as the whole list, so with ``detailed=true`` each carries its related records, which an item
+  of ``/paginated/`` does not. ``GET /{entity}/count/`` tells how many there are.
 * A primary key that is a **stored secret** (``passwordHash``) is no sort name and never decides the order, which would
   tell how its values compare. The other sort names of the class, all of them, take its place. Records that are equal
   in all of those have no fixed order, so two pages can share one of them. A class without any other sort name has no
@@ -680,6 +907,11 @@ Known limits:
    link; set it from the side that holds the foreign key. Relationship fields
    are typed after the referenced primary key rather than always ``int``.
 
+   The server owns these names only where it fills the value: ``createdAt`` and ``updatedAt`` of type ``date``
+   or ``datetime`` (it writes its clock), and an ``id`` in a class without a declared primary key (it numbers
+   it). A ``createdAt`` that is a number or a text, and an ``id`` beside a declared key, are attributes like
+   any other: the client sends them.
+
    A ``default_value`` must be expressible as a literal of the attribute's
    type; otherwise generation raises ``InvalidDefaultValueError``. See the
    :doc:`release notes </releases/v8/v8.0.0>`.
@@ -769,11 +1001,35 @@ update routes read links: a date or time arrives as ISO text, an attribute left 
 a value that does not parse, or that breaks a rule or value range of the association class, is refused
 with ``422`` naming the attribute.
 
+.. _backend-association-classes:
+
+Association Classes
+^^^^^^^^^^^^^^^^^^^
+
+When a binary association carries an **association class**, for example ``ReservedRoom`` with ``agreed_price`` and
+``additional_charges`` between ``Booking`` and ``Room``, the API manages the link through that class instead of a
+plain join table:
+
+- The create and update bodies of each navigable end carry **link objects** instead of bare ids:
+  ``"rooms": [{"target": 101, "agreed_price": 95.0, "additional_charges": 5.0}]``, where ``target`` is the primary key
+  of the linked record. A plain id is accepted too: it keeps a link that exists, and creates one with the association
+  attributes left unset. When the association class has a required attribute without a default, a plain id cannot
+  create a link: the request is answered ``422`` naming the missing attributes. A ``target`` that does not exist is
+  answered ``404``. A to-one end through an association class is optional at creation: the link can be made later from
+  the other side or through the association class's own endpoints.
+- ``PUT`` reconciles the links of an end that the body sends: a target that is no longer listed loses its link, a new
+  one gets a link, and a kept one has its association attributes updated. An end left out of the body keeps its links.
+- ``GET /booking/?detailed=true`` returns the linked records and, as ``<end>_links`` (``rooms_links``), the rows of the
+  association class. On the association class itself it returns the two linked records under the names of the ends.
+- The association class has its own endpoints. Its create body holds one field per end plus its attributes, and a
+  single link is addressed by both keys (``/reservedroom/{bookings_id}/{rooms_id}/``).
+- The id attribute of a linked class need not be called ``id``: ``Room.number`` is the key of its records.
+
 
 Model Rules Across Associations
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-An OCL invariant that compares attributes of one record becomes a validator in ``pydantic_classes.py`` (see
+An OCL invariant that compares attributes of one record, and does not compute with decimals, becomes a validator in ``pydantic_classes.py`` (see
 :doc:`pydantic`), and so does the value range (``min_value`` / ``max_value``) of an ``int`` or ``float``
 attribute, which the API refuses with HTTP 422 when a value falls outside it (``null`` on an optional attribute is
 accepted). The ``max_length`` of a ``str`` attribute is enforced by the same schemas
@@ -787,18 +1043,30 @@ instead, and refuses a change that breaks it with HTTP 422 naming the rule:
    context Request inv OneResultPerLabel:
        self.results->isUnique(label)
 
+A rule of a subclass that reads something it inherits is checked at both places: the endpoints of the parent class
+change the record too.
+
 It checks the records the request changed and the records directly linked to them, so a change to a
 request's labels also re-checks that request's results. A record that already breaks a rule (for example
 in a database created before the rule was added) is refused again on any change that touches it or a
 record linked to it.
 
-The rules it can check navigate from ``self`` through attributes and association ends and use
-``isEmpty``, ``notEmpty``, ``size``, ``includes``, ``excludes``, ``isUnique`` (on an attribute or a
-single-valued end), comparisons of numbers, strings and booleans, ``and``, ``or``, ``xor``, ``implies``,
-``not`` and literals. An ordering comparison (``<``, ``<=``, ``>``, ``>=``) that meets an empty
-value leaves the rule undefined, so it is not applied to that record; ``=`` and ``<>`` treat an empty
-value as ``null``. Any other rule
-(``forAll``, ``select``, ``collect``, ``sum``, the length of a string, enumeration literals, dates, …)
+The rules it can check navigate from ``self`` through attributes and association ends and use the operators,
+iterators and operations listed in :doc:`../buml_language/model_types/ocl`, for example:
+
+.. code-block:: text
+
+   context Order inv TotalAddsUp:
+       self.total = self.lines->collect(l | l.quantity * l.price)->sum()
+   context Order inv ShippedAfterPlaced:
+       self.shipped = null or self.shipped >= self.placed
+   context Order inv PaidBeforeShipping:
+       self.status = Status::SHIPPED implies self.payments->exists(p | p.confirmed)
+
+An empty value that an ordering comparison (``<``, ``<=``, ``>``, ``>=``), a computation or an operation on text
+meets leaves the rule undefined, and so does a division by zero: the rule is then not applied to that record. ``=`` and
+``<>`` treat an empty value as ``null``. Computed numbers are compared to nine decimals. Any other rule
+(``allInstances()``, a method of the model, …)
 keeps a ``TODO`` comment in ``pydantic_classes.py``. So does a minimum on an end whose records each need
 a record of the rule's class (``self.items->notEmpty()`` when every item needs an order): checked at
 commit, it would refuse creating the first record. A rule
@@ -865,6 +1133,10 @@ Parameters are passed as a JSON body:
             "another_param": 42
         }
     }
+
+A parameter of type ``int``, ``float`` or ``bool`` is converted as a field of a create request is (``"3"`` is
+``3``, ``"false"`` is false); a value that is no such number or yes/no answers ``422`` with the parameter's
+name. A parameter left out reaches the method as ``None``, or as its default.
 
 **Response Format:**
 

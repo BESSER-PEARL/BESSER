@@ -1,0 +1,32 @@
+PRAGMA foreign_keys=OFF;
+BEGIN TRANSACTION;
+CREATE TABLE IF NOT EXISTS "artists" (
+    "ArtistId" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    "Name" NVARCHAR(120)
+);
+CREATE TABLE IF NOT EXISTS "albums" (
+    "AlbumId" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+    "Title" NVARCHAR(160) NOT NULL,
+    "ArtistId" INTEGER NOT NULL,
+    "Released" DATE,
+    FOREIGN KEY ("ArtistId") REFERENCES "artists" ("ArtistId") ON DELETE NO ACTION ON UPDATE NO ACTION
+);
+CREATE TABLE tracks (
+    TrackId INTEGER PRIMARY KEY AUTOINCREMENT,
+    "index" INTEGER NOT NULL CHECK ("index" > 0),
+    title TEXT NOT NULL COLLATE NOCASE,
+    explicit INTEGER NOT NULL DEFAULT 0 CHECK (explicit IN (0, 1)),
+    rating REAL DEFAULT -1.5,
+    extra,
+    AlbumId INTEGER REFERENCES albums ON DELETE CASCADE
+);
+CREATE TABLE playlists (id INTEGER PRIMARY KEY, name TEXT UNIQUE);
+CREATE TABLE playlist_track (
+    PlaylistId INTEGER NOT NULL REFERENCES playlists(id),
+    TrackId INTEGER NOT NULL REFERENCES tracks(TrackId),
+    PRIMARY KEY (PlaylistId, TrackId)
+) WITHOUT ROWID;
+INSERT INTO playlists VALUES(1,'Mine; and yours');
+CREATE INDEX ix ON tracks (AlbumId);
+CREATE TRIGGER trg AFTER INSERT ON tracks BEGIN UPDATE playlists SET name = name WHERE id = 1; END;
+COMMIT;

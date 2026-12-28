@@ -209,8 +209,10 @@ CREATE TRIGGER on_auth_user_created
 {% for fk in fk_alters %}
 {% trace fk[4], "foreign_key" %}
 ALTER TABLE public."{{ fk[0] }}"
-    ADD COLUMN IF NOT EXISTS "{{ fk[1] }}" UUID{% if not fk[3] %} NOT NULL{% endif %} {{ fk[2] }};
+    ADD COLUMN IF NOT EXISTS "{{ fk[1] }}" UUID{% if not fk[3] %} NOT NULL{% endif %}{% if fk[5] %} UNIQUE{% endif %} {{ fk[2] }};
+{% if not fk[5] %}
 CREATE INDEX IF NOT EXISTS "idx_{{ fk[0] }}_{{ fk[1] }}" ON public."{{ fk[0] }}"("{{ fk[1] }}");
+{% endif %}
 
 {% endtrace %}
 {% endfor %}

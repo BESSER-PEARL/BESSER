@@ -128,5 +128,6 @@ Deploy on Render
 
 ``--render`` adds the ``render.yaml`` the editor writes and prints the link that deploys the repository;
 nothing is deployed until you open it. It supports the output of the ``backend`` generator, of
-``web_app`` without agents, and of ``agent`` when its folder is the one pushed. A ``render.yaml`` that
+``web_app`` without agents, and of ``agent`` when its folder is the one pushed. An app generated with the option
+``accounts`` is refused, because Render's free plan deletes its database at each restart. A ``render.yaml`` that
 BESSER did not write is not replaced. Use ``--render`` again after a change of the project's folders.

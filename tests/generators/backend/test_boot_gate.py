@@ -34,6 +34,7 @@ DEFAULTS = {"str": "x", "int": "3", "float": "1.5", "bool": "true", "date": "202
 GENERATORS = os.path.dirname(besser.generators.__file__)
 TEMPLATES = ("backend/templates/main_api.py.j2", "backend/templates/router.py.j2",
              "backend/templates/router_methods.py.j2", "backend/templates/bal_stdlib.py.j2",
+             "backend/templates/database_update.py.j2",
              "pydantic_classes/templates/pydantic_classes_template.py.j2",
              "sql_alchemy/templates/sql_alchemy_template.py.j2", "sql_alchemy/templates/helpers.py.j2")
 CHUNK = 60

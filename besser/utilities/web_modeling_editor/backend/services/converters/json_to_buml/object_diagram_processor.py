@@ -43,16 +43,6 @@ COMMENT_LINK_TYPES = ("CommentLink", "Link")
 OBJECT_LINK_TYPES = ("ObjectLink", "UserModelLink")
 
 
-def get_all_attributes(cls, domain_model):
-    """Get all attributes including inherited ones via recursive traversal."""
-    attrs = set(cls.attributes)
-    for gen in domain_model.generalizations:
-        if gen.specific == cls:
-            parent_attrs = get_all_attributes(gen.general, domain_model)
-            attrs.update(parent_attrs)
-    return attrs
-
-
 # The kind of value named in parse_datetime_value's warning, by the type names it parses.
 # The warning names a kind from this table, never the caller's string.
 _TEMPORAL_KINDS = {
@@ -344,7 +334,7 @@ def process_object_diagram(json_data, domain_model):
                 # The class's (or an ancestor's) attribute: by attributeId
                 # first, then by name.
                 if class_obj not in attribute_indexes:
-                    attribute_indexes[class_obj] = _index_elements(get_all_attributes(class_obj, domain_model))
+                    attribute_indexes[class_obj] = _index_elements(class_obj.all_attributes())
                 attrs_by_id, attrs_by_name = attribute_indexes[class_obj]
                 property_obj = attrs_by_id.get(attr.get("attributeId"))
                 if property_obj is None:

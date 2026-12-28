@@ -81,6 +81,10 @@ _HEARTBEAT_SECONDS = 15.0
 # (resumable) workspace, and a resume must continue its numbering.
 _RUN_RECORD_RETENTION_SECONDS = TEMP_DIR_MAX_AGE_HOURS * 3600
 _INTERRUPTED_MESSAGE = "The server restarted before this run finished."
+_LOST_MESSAGE = "The server could not save this run's progress, so the run stopped before it finished."
+# How long a frame the store refuses (a full disk, a held lock) is tried again before the run is stopped.
+_STORE_RETRY_SECONDS = 30.0
+_STORE_RETRY_INTERVAL_SECONDS = 1.0
 _SHUTDOWN_MESSAGE = "The server is restarting, so this run stopped before it finished."
 
 
@@ -189,6 +193,27 @@ def _parse_frame(frame: bytes) -> tuple[str, dict]:
     return event_type, payload
 
 
+# How the runner words a run a cancel request ended (``runner.py``), and what it says instead
+# when the server cancelled the run because nobody was connected to it.
+_CANCELLED_WORDING = "The run was cancelled before"
+_ABANDONED_WORDING = "The run stopped before it finished: nobody was connected to it any more."
+
+
+def _name_the_disconnect(event_type: str, payload: dict) -> Optional[bytes]:
+    """A cancelled run's ``done`` frame, or the warning before it, saying that the server stopped the
+    abandoned run and not the user; None for any other frame."""
+    changed = {}
+    if event_type == "done" and payload.get("cancelled"):
+        changed["reason"] = "abandoned"
+    text = {"done": "incompleteReason", "error": "message"}.get(event_type)
+    if text and str(payload.get(text) or "").startswith(_CANCELLED_WORDING):
+        changed[text] = _ABANDONED_WORDING
+    if not changed:
+        return None
+    body = json.dumps({**payload, **changed}, ensure_ascii=False, separators=(",", ":"))
+    return f"event: {event_type}\ndata: {body}\n\n".encode("utf-8")
+
+
 def _ends_run(event_type: Optional[str], payload: dict) -> bool:
     """Whether a stored frame is a run's terminal one: ``done``, or an ``error`` that is not a warning."""
     return event_type == "done" or (
@@ -233,6 +258,7 @@ class SqliteRunEventStore:
         anything is written to it.
         """
         self.path = path or default_store_path()
+        self._has_checkpoint = has_checkpoint
         self._lock_fd: Optional[int] = None
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
@@ -331,7 +357,7 @@ class SqliteRunEventStore:
                     """,
                     (now, now),
                 )
-            self._finish_interrupted_runs(has_checkpoint)
+            self._finish_interrupted_runs()
         except BaseException:
             if conn is not None:
                 try:
@@ -345,9 +371,7 @@ class SqliteRunEventStore:
                     self._lock_fd = None
             raise
 
-    def _finish_interrupted_runs(
-        self, has_checkpoint: Optional[Callable[[str], bool]]
-    ) -> None:
+    def _finish_interrupted_runs(self) -> None:
         """Give each ``interrupted`` run that lacks one a terminal ``error`` frame, cause ``worker_lost``.
 
         Without it a reconnecting client gets an empty stream and no outcome.
@@ -370,24 +394,20 @@ class SqliteRunEventStore:
                 continue
             if _ends_run(row["event_type"], json.loads(row["payload_json"] or "{}")):
                 continue
-            can_resume = False
-            if has_checkpoint is not None:
-                try:
-                    can_resume = bool(has_checkpoint(run_id))
-                except Exception:
-                    logger.exception("Could not inspect checkpoint for interrupted run %s", run_id)
-            self.append(
-                run_id,
-                format_sse(
-                    ErrorEvent(
-                        code="INTERNAL",
-                        message=_INTERRUPTED_MESSAGE,
-                        resumeAvailable=can_resume,
-                        cause="worker_lost",
-                    )
-                ),
-            )
-            self.set_resume_available(run_id, can_resume)
+            self.append_worker_lost(run_id, _INTERRUPTED_MESSAGE)
+
+    def append_worker_lost(self, run_id: str, message: str) -> None:
+        """Give ``run_id`` a terminal ``error`` frame, cause ``worker_lost``, that says whether it can be resumed."""
+        can_resume = False
+        if self._has_checkpoint is not None:
+            try:
+                can_resume = bool(self._has_checkpoint(run_id))
+            except Exception:
+                logger.exception("Could not inspect checkpoint for interrupted run %s", run_id)
+        self.append(run_id, format_sse(ErrorEvent(
+            code="INTERNAL", message=message, resumeAvailable=can_resume, cause="worker_lost",
+        )))
+        self.set_resume_available(run_id, can_resume)
 
     def close(self) -> None:
         """Close the SQLite connection, then release the store's lock."""
@@ -662,15 +682,16 @@ class SqliteRunEventStore:
             )
         return events
 
-    def sweep_expired(self, ttl_seconds: int) -> int:
+    def sweep_expired(self, ttl_seconds: int, record_ttl_seconds: int = 0) -> int:
         """Delete the events of finished runs idle longer than ``ttl_seconds``; return how many runs.
 
         The small run row (with ``last_sequence``) stays until no workspace of
-        the run can still be resumed, so a later resume keeps numbering.
+        the run can still be resumed, so a later resume keeps numbering, and at
+        least ``record_ttl_seconds``.
         """
         now = time.time()
         events_cutoff = now - max(1, ttl_seconds)
-        record_cutoff = now - max(ttl_seconds, _RUN_RECORD_RETENTION_SECONDS)
+        record_cutoff = now - max(ttl_seconds, record_ttl_seconds, _RUN_RECORD_RETENTION_SECONDS)
         with self._lock, self._conn:
             expired = """
                 SELECT run_id FROM spec_runs
@@ -722,6 +743,8 @@ class DurableRunManager:
         self._stop_hooks: dict[str, tuple[Optional[Callable[[], None]], Optional[Callable[[], bool]]]] = {}
         #: Runs ``shut_down`` ended: their stored outcome is its frame, the source's later frames are dropped.
         self._shut_down_runs: set[str] = set()
+        #: The final ``(status, terminal_event, error)`` of the runs whose store refused it (``get_run``).
+        self._refused_statuses: dict[str, tuple[RunStatus, Optional[str], Optional[str]]] = {}
         #: Set by ``shut_down``: ``start`` raises ``ServerStopping``.
         self.stopping = False
         self._lock = asyncio.Lock()
@@ -752,6 +775,7 @@ class DurableRunManager:
             if existing_task is not None and not existing_task.done():
                 raise ValueError(f"Run {run_id} is already active")
             record = self.store.begin_run(run_id, resume=resume)
+            self._refused_statuses.pop(run_id, None)
             # Before the task exists: a failure here reaches the caller, which
             # still owns the run's slot and reservation and releases them.
             self.store.set_status(run_id, "running")
@@ -839,7 +863,7 @@ class DurableRunManager:
                         continue
                 self._abandonment_tasks.pop(run_id, None)
                 self._abandonment_triggered.add(run_id)
-                self.store.mark_abandonment_requested(run_id)
+                self._note(self.store.mark_abandonment_requested, run_id)
                 callback = policy.cancel
 
         try:
@@ -861,7 +885,7 @@ class DurableRunManager:
             timer = self._abandonment_tasks.pop(run_id, None)
             if timer is not None and not timer.done():
                 timer.cancel()
-            self.store.set_subscriber_count(run_id, count)
+            self._note(self.store.set_subscriber_count, run_id, count)
             return True
 
     async def _subscriber_left(
@@ -875,7 +899,7 @@ class DurableRunManager:
                 return
             count = max(0, self._subscriber_counts.get(run_id, 0) - 1)
             self._subscriber_counts[run_id] = count
-            self.store.set_subscriber_count(run_id, count)
+            self._note(self.store.set_subscriber_count, run_id, count)
             if count == 0:
                 if run_id in self._tasks:
                     current_generation = self._generations.get(run_id)
@@ -883,6 +907,32 @@ class DurableRunManager:
                         self._arm_abandonment_locked(run_id, current_generation)
                 else:
                     self._subscriber_counts.pop(run_id, None)
+
+    @staticmethod
+    def _note(write: Callable[..., None], run_id: str, *args) -> None:
+        """A store write nothing depends on: refused, it must not end a stream or a run."""
+        try:
+            write(run_id, *args)
+        except sqlite3.Error:
+            logger.warning("Run %s: the store refused %s", run_id, write.__name__, exc_info=True)
+
+    async def _append(self, run_id: str, frame: bytes) -> Optional[StoredRunEvent]:
+        """``store.append``, tried again for a while when the store refuses it: the run is paid work.
+
+        None when ``shut_down`` ended the run meanwhile. The wait is awaited, so
+        the other runs go on; the frames behind this one wait in the runner's queue.
+        """
+        give_up = time.monotonic() + _STORE_RETRY_SECONDS
+        while True:
+            try:
+                return self.store.append(run_id, frame)
+            except sqlite3.OperationalError as exc:
+                if time.monotonic() >= give_up:
+                    raise
+                logger.warning("Run %s: the store refused a frame (%s); trying again", run_id, exc)
+            await asyncio.sleep(_STORE_RETRY_INTERVAL_SECONDS)
+            if run_id in self._shut_down_runs:
+                return None
 
     async def _notify(self, condition: asyncio.Condition) -> None:
         async with condition:
@@ -940,7 +990,11 @@ class DurableRunManager:
                             ),
                         )
                     )
-                stored = self.store.append(run_id, frame)
+                elif abandoned:
+                    frame = _name_the_disconnect(source_event_type, source_payload) or frame
+                stored = await self._append(run_id, frame)
+                if stored is None:
+                    continue
                 event_type = stored.event_type
                 payload = stored.payload
                 if event_type == "done":
@@ -990,12 +1044,9 @@ class DurableRunManager:
 
             if terminal_status is None and run_id not in self._shut_down_runs:
                 message = "Generation worker ended without a terminal result."
-                stored = self.store.append(
-                    run_id,
-                    format_sse(ErrorEvent(code="INTERNAL", message=message)),
-                )
+                await self._append(run_id, format_sse(ErrorEvent(code="INTERNAL", message=message)))
                 terminal_status = "failed"
-                terminal_event = str(stored.payload.get("code") or "INTERNAL")
+                terminal_event = "INTERNAL"
                 terminal_error = message
         except asyncio.CancelledError:
             terminal_status = "interrupted"
@@ -1027,7 +1078,8 @@ class DurableRunManager:
                         error=terminal_error,
                     )
             except Exception:
-                # The record stays "running" until a restart marks it interrupted.
+                # The record says "running" until it is next read (``get_run``).
+                self._refused_statuses[run_id] = (terminal_status or "failed", terminal_event, terminal_error)
                 logger.exception("Could not record the final status of run %s", run_id)
             await self._notify(condition)
             async with self._lock:
@@ -1069,7 +1121,29 @@ class DurableRunManager:
                 logger.exception("Could not close the event source of run %s", run_id)
 
     def get_run(self, run_id: str) -> Optional[RunRecord]:
-        """Return the stored run record, or None when unknown."""
+        """Return the stored run record, or None when unknown. Call it on the event loop.
+
+        One process has the store, so a run stored as live that no task here
+        drives has ended while the store refused the news: it is recorded now,
+        with a terminal frame when it has none. While the store still refuses,
+        the record is returned as it is stored.
+        """
+        record = self.store.get_run(run_id)
+        task = self._tasks.get(run_id)
+        if record is None or record.status in TERMINAL_RUN_STATUSES or (task is not None and not task.done()):
+            return record
+        ended = ("interrupted", "interrupted", _LOST_MESSAGE)
+        try:
+            if self._terminal_frame_stored(run_id):
+                ended = self._refused_statuses.get(run_id, ended)
+            else:
+                self.store.append_worker_lost(run_id, _LOST_MESSAGE)
+            status, terminal_event, error = ended
+            self.store.set_status(run_id, status, terminal_event=terminal_event, error=error)
+        except sqlite3.Error:
+            logger.warning("Run %s ended, but the store still refuses its status", run_id, exc_info=True)
+            return record
+        self._refused_statuses.pop(run_id, None)
         return self.store.get_run(run_id)
 
     async def subscribe(
@@ -1116,7 +1190,7 @@ class DurableRunManager:
                     cursor = event.sequence
                     yield event.frame
 
-                record = self.store.get_run(run_id)
+                record = self.get_run(run_id)
                 if record is None:
                     return
                 if (
@@ -1219,6 +1293,7 @@ class DurableRunManager:
         self,
         ttl_seconds: int,
         interval_seconds: int = 60,
+        record_ttl_seconds: int = 0,
     ) -> None:
         """Run ``sweep_expired`` every ``interval_seconds`` until cancelled."""
         while True:
@@ -1229,7 +1304,7 @@ class DurableRunManager:
             try:
                 # Off the loop: the store's lock and ``check_same_thread=False``
                 # connection make it safe, and a slow disk must not stall requests.
-                removed = await asyncio.to_thread(self.store.sweep_expired, ttl_seconds)
+                removed = await asyncio.to_thread(self.store.sweep_expired, ttl_seconds, record_ttl_seconds)
             except Exception:
                 # A transient SQLite failure must not permanently disable TTL
                 # cleanup for the lifetime of the backend process.

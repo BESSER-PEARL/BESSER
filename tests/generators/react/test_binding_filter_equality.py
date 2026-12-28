@@ -53,6 +53,7 @@ def test_a_filter_goes_to_the_search_route_only_where_that_takes_it(build_app, r
     assert found == {"search_fields": [fields], "searchFields": [fields]}
 
     source = ts_modules(app, "components/runtime/bindingData.ts", "components/runtime/loadRows.ts")
+    source = "const currentDataVersion = () => 0;\n" + source
     filters = {
         "title == 'Ship'": '/task/search/{"title":"Ship"}', "title == 12": '/task/search/{"title":"12"}',
         "hours == 3": '/task/search/{"hours":"3"}', "hours == 'three'": "/task/{}", "hours == 3.5": "/task/{}",

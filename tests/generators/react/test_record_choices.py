@@ -47,13 +47,30 @@ def test_a_link_asks_for_one_record_of_each_class(build_app):
 def test_a_choice_is_shown_as_a_person_reads_it(build_app, run_ts, ts_modules):
     app = build_app(CLASSES, {"Books": [{"type": "table", "attributes": {"id": "t", "data-source": "cls-Book"}}]})
     source = ts_modules(app, "components/runtime/humanize.ts", "components/runtime/lookup.ts")
-    label = source.index("export const lookupOptionLabel")
+    label = source.index("export const lookupOptionValue")  # the label of a record without one is its key
     shown = run_ts(source[:source.index("export const fetchLookupOptions")] + source[label:] + '''
         console.log(JSON.stringify([lookupOptionLabel({ entity: "Event", lookupField: "at", lookupType: "datetime" }, { id: 1, at: "2027-01-01T18:00:00" }),
           lookupOptionLabel({ entity: "Event", lookupField: "n", lookupType: "int" }, { id: 1, n: 0 }),
           lookupOptionLabel({ entity: "Event", lookupField: "at" }, { id: 7 })]));''')
     assert "T18" not in shown[0] and "2027" in shown[0]
     assert shown[1:] == ["0", "ID: 7"]
+
+
+def test_a_record_without_a_value_to_show_is_named_by_its_key(build_app, run_ts, ts_modules):
+    """The fallback read ``pages``, ``stock`` and ``title`` of a demo, then ``id``: a supplier without an email was
+    labelled by its stock, and a room keyed by its number "ID: undefined"."""
+    app = build_app(CLASSES, {"Books": [{"type": "table", "attributes": {"id": "t", "data-source": "cls-Book"}}]})
+    source = ts_modules(app, "components/runtime/humanize.ts", "components/runtime/lookup.ts")
+    label = source.index("export const lookupOptionValue")
+    shown = run_ts(source[:source.index("export const fetchLookupOptions")] + source[label:] + '''
+        const supplier = { entity: "Supplier", lookupField: "email", lookupType: "str" };
+        const room = { entity: "Room", lookupField: "note", lookupType: "str", targetField: "number", targetType: "str" };
+        console.log(JSON.stringify([
+          lookupOptionLabel(supplier, { id: 3, email: null, stock: 12, pages: 300, title: "x" }),
+          lookupOptionLabel(room, { number: "101", note: "" }),
+          lookupOptionLabel(room, { number: "101", note: "by the stairs" }),
+          lookupOptionLabel(supplier, { email: null })]));''')
+    assert shown == ["ID: 3", "ID: 101", "by the stairs", ""]
 
 
 def test_every_single_choice_is_the_same_dropdown_with_a_search(build_app):

@@ -26,6 +26,12 @@ Put information where readers expect it
 * **Reference:** complete options, supported inputs, and API contracts.
 * **Install and deploy:** environment setup, migration, and operations.
 
+Generator pages have the same order: **What you get** (the files, with a few
+lines of one), **Smallest example** (a script that runs as it is), **Options**
+and **What it does not do**, then the details. Add a new page to ``NAMES`` in
+``tests/docs/test_generator_pages.py``: the test runs the example and compares
+the lines shown with the generated file.
+
 Keep editor interface instructions in the editor documentation. Link to
 them from this site. Preserve established page URLs when reorganising content.
 

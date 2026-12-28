@@ -79,8 +79,8 @@ def test_an_empty_nullable_value_is_sent_as_null(build_app):
         "if (col.nullable && col.type !== 'list' && col.type !== 'bool' && col.type !== 'boolean' "
         "&& (value === undefined || value === null || value === '')) { "
         "// An optional field left empty has no value: null, not \"\" or 0 processedValues[col.field] = null;")
-    # Before the coercions that turned it into "" (text, dates) or 0 (numbers).
-    assert sends_null < submit.index("processedValues[col.field] = isNaN(intValue) ? 0 : intValue;")
+    # Before the value is sent as text or as a number.
+    assert sends_null < submit.index("processedValues[col.field] = toValue(col.type, typed);")
     assert sends_null < submit.index("processedValues[col.field] = value;")
 
 
@@ -171,6 +171,25 @@ def test_a_multi_valued_or_derived_attribute_has_no_bound_in_the_table():
         assert "minValue" not in column and "maxValue" not in column, column
 
 
+def test_the_dialog_of_a_table_takes_several_values(tmp_path):
+    """The dialog sent one text for an attribute with several values."""
+    tags = Property(name="tags", type=StringType, multiplicity=Multiplicity(0, "*"), default_value=["new", "red"])
+    box = Class(name="Box", attributes={tags, Property(name="label", type=StringType)})
+    table = Table(name="BoxTable", title="Boxes", action_buttons=True, columns=[FieldColumn(label="Tags", field=tags)],
+                  data_binding=DataBinding(name="box_binding", domain_concept=box))
+    generator = ReactGenerator(model=DomainModel(name="Boxes", types={box}), gui_model=_gui(table),
+                               output_dir=str(tmp_path))
+    columns = {column["field"]: column for column in _table_charts(generator)[0]["formColumns"]}
+    assert (columns["tags"]["type"], columns["tags"]["nullable"], columns["tags"]["defaultValue"]) \
+        == ("list", False, "new, red")
+    assert columns["label"]["type"] == "str"
+
+    generator.generate()
+    runtime = tmp_path / "src/components/runtime"
+    assert "Array.isArray(value)" in (runtime / "humanize.ts").read_text(encoding="utf-8")
+    assert "too_long: `choose at most ${ctx.max_length}`" in (runtime / "errorText.ts").read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("field", ["age", None])
 def test_a_column_whose_field_is_not_an_attribute_has_no_bound(field):
     person = Class(name="Person", attributes={Property(name="age", type=IntegerType, min_value=0)})
@@ -242,32 +261,37 @@ const setShowModal = (shown: boolean) => log.push(shown ? "open" : "closed");
 const linkAttrValues = {}; let formValues: any = { name: "" };
 const openedValuesRef = { current: JSON.stringify([formValues, linkAttrValues]) };
 const stops = ["first", "middle", "close"].map((name) => ({ name, focus: () => log.push(`focus ${name}`) }));
-const dialogRef: any = { current: { querySelectorAll: () => stops, contains: (node: any) => stops.includes(node) } };
+const dialog: any = { querySelectorAll: () => stops, contains: (node: any) => stops.includes(node) };
 const window = { confirm: (text: string) => { log.push(text); return answer; } };
 const document: any = { activeElement: null };
 const key = (name: string, shiftKey = false): any => ({ key: name, shiftKey, preventDefault: () => {} });
 """
 
 
-def _dialog_log(run_ts, ts_function, table, script):
-    functions = "\n".join(ts_function(table, start) for start in (
-        "  const closeAfterAsking = ", "  const handleDialogKey = "))
+def _dialog_log(run_ts, ts_function, app, script):
+    table, hook = app.file("components", "table", "TableComponent.tsx"), app.file("components", "runtime", "useDialog.ts")
+    controls = next(line for line in hook.splitlines() if line.startswith("const CONTROLS = "))
+    keep_tab = hook[hook.index("const keepTabInside = "):]
+    functions = ts_function(table, "  const closeAfterAsking = ") + "\n" + keep_tab[:keep_tab.index("\n};\n") + 4]
     unsaved = next(line for line in table.splitlines() if "const hasUnsavedChanges = " in line)
-    return run_ts(f"{DIALOG_STUBS}\n{unsaved}\n{functions}\n{script}\nconsole.log(JSON.stringify(log));\n")
+    return run_ts(f"{DIALOG_STUBS}\n{controls}\n{unsaved}\n{functions}\n{script}\nconsole.log(JSON.stringify(log));\n")
 
 
 def test_closing_the_dialog_does_not_lose_what_was_entered(build_app, run_ts, ts_function):
     """Escape, or one click beside the dialog, closed it and dropped everything typed."""
-    table = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx")
-    log = _dialog_log(run_ts, ts_function, table, """
-handleDialogKey(key("Escape"));
+    app = build_app(CLASSES, PAGES)
+    table = app.file("components", "table", "TableComponent.tsx")
+    log = _dialog_log(run_ts, ts_function, app, """
+closeAfterAsking();
 formValues = { name: "typed" };
-answer = false; handleDialogKey(key("Escape"));
-answer = true; handleDialogKey(key("Escape"));
+answer = false; closeAfterAsking();
+answer = true; closeAfterAsking();
 """)
 
     assert log == ["closed", "Discard what you entered?", "Discard what you entered?", "closed"]
     flat = _flat(table)
+    assert "const dialogRef = useDialog(showModal, closeAfterAsking);" in flat
+    assert 'if (event.key === "Escape") onEscape();' in app.file("components", "runtime", "useDialog.ts")
     assert "onClick={() => { if (!hasUnsavedChanges()) { setShowModal(false); } }} style={{ position: \"fixed\"" in flat
     # A reopened dialog is reset before it is painted: until then it held the last record's values as unsaved.
     assert "useLayoutEffect(() => { if (showModal) { setValidationError(" in flat
@@ -275,11 +299,10 @@ answer = true; handleDialogKey(key("Escape"));
 
 def test_the_tab_key_stays_in_the_dialog(build_app, run_ts, ts_function):
     """Tab walked through the page the dialog covers before it reached the first field."""
-    table = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx")
-    log = _dialog_log(run_ts, ts_function, table, """
+    log = _dialog_log(run_ts, ts_function, build_app(CLASSES, PAGES), """
 for (const [active, shift] of [[stops[2], false], [stops[0], true], [stops[1], false], [{}, false]] as any[]) {
   document.activeElement = active;
-  handleDialogKey(key("Tab", shift));
+  keepTabInside(key("Tab", shift), dialog);
 }
 """)
 

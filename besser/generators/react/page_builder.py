@@ -12,10 +12,11 @@ from besser.BUML.metamodel.gui.graphical_ui import LOOSE_TEXT_TAG
 from besser.utilities.generation_trace import trace_source, traced_environment
 from besser.utilities.provenance import BESSER_URL
 
-from .current_link import mark_current_links
+from .current_link import CURRENT_CLASS, mark_current_links
 from .menu_button import add_menu_buttons
 from .routes import page_route
 from .serialization import readable_name
+from .shared_parts import SharedPart, find_shared_parts, link_address
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,8 @@ _RESERVED_COMPONENT_NAMES = frozenset({
     "AlertBlock", "ToggleInput", "SliderInput", "RatingInput", "TagsInput", "OTPInput", "DateRangeInput",
     "MultiSelectInput", "ColorInput", "RecordDetails", "RecordProvider", "MenuButton",
 })
+_PLAIN_ATTRIBUTE = re.compile(r"(aria|data)(-[a-z0-9]+)+")
+"""An HTML attribute that TSX takes on every element, whatever its name."""
 
 
 _HTML_ENTITY = re.compile(r"&#?\w+;")
@@ -67,6 +70,38 @@ def jsx_attribute(name: str, value: str) -> str:
     """
     text = json.dumps(value, ensure_ascii=False)
     return f"{name}={{{text}}}" if "\\" in text or _HTML_ENTITY.search(text) else f"{name}={text}"
+
+
+def json_lines(value: Any, indent: int, width: int) -> str:
+    """``value`` as JSON, a list or object across lines only when it does not fit in ``width`` from ``indent`` on."""
+    text = json.dumps(value, ensure_ascii=False)
+    if indent + len(text) <= width or not value or not isinstance(value, (list, dict)):
+        return text
+    inner = " " * (indent + 2)
+    if isinstance(value, dict):
+        entries = [f"{json.dumps(key, ensure_ascii=False)}: {json_lines(item, indent + 2, width)}"
+                   for key, item in value.items()]
+    else:
+        entries = [json_lines(item, indent + 2, width) for item in value]
+    opening, closing = "{}" if isinstance(value, dict) else "[]"
+    return opening + "\n" + inner + (",\n" + inner).join(entries) + "\n" + " " * indent + closing
+
+
+# What a table and its columns are without the setting (TableComponent.tsx): a page says only what differs
+_TABLE_DEFAULTS = {"showHeader": True, "stripedRows": False, "showPagination": True}
+_COLUMN_DEFAULTS = {"required": False, "nullable": False, "defaultValue": None}
+
+
+def _without_defaults(options: Dict[str, Any]) -> Dict[str, Any]:
+    """The options of a table without those that say what holds anyway."""
+    def told(entries: Dict[str, Any], defaults: Dict[str, Any]) -> Dict[str, Any]:
+        return {key: value for key, value in entries.items() if key not in defaults or value is not defaults[key]}
+
+    return {
+        key: [told(column, _COLUMN_DEFAULTS) if isinstance(column, dict) else column for column in value]
+        if key in ("columns", "formColumns") and isinstance(value, list) else value
+        for key, value in told(options, _TABLE_DEFAULTS).items()
+    }
 
 
 def _is_page_address(address: Optional[str]) -> bool:
@@ -88,6 +123,10 @@ class _PageRenderContext:
         self.input_components: Set[str] = set()
         # Alert component
         self.needs_alert_block: bool = False
+        # A part that several pages use marks the link to the page it is told
+        self.is_shared_part: bool = False
+        # The names of such parts on the page
+        self.shared_parts: Set[str] = set()
         # Whether the form being rendered saves its inputs, and whether it changes a record
         self.form_is_bound: bool = False
         self.form_is_edit: bool = False
@@ -117,8 +156,7 @@ class PageBuilderMixin:
         extras = f"      <PageExtras page={json.dumps(component_name)} />\n"
         closing = "    </div>\n"
         if jsx.endswith(closing):
-            body = jsx[:-len(closing)]
-            return body + ("" if body.endswith("\n") else "\n") + extras + closing
+            return jsx[:-len(closing)] + extras + closing
         return "    <>\n" + jsx + extras + "    </>\n"
 
     def _build_selector_style_map(self) -> Dict[str, Dict[str, Any]]:
@@ -136,6 +174,7 @@ class PageBuilderMixin:
         os.makedirs(pages_dir, exist_ok=True)
 
         used_names: Set[str] = set()
+        component_names: List[str] = []
         page_infos: List[Dict[str, Any]] = []
 
         for idx, page in enumerate(pages):
@@ -154,12 +193,25 @@ class PageBuilderMixin:
                 counter += 1
                 component_name = f"{base_name}{counter}"
             used_names.add(component_name)
+            component_names.append(component_name)
 
-            context = _PageRenderContext(record_class=page.get("record_class"))
             # A record page is in no menu: the mark its menu was stored with (the list it belongs to) stays
             if not page.get("record_class"):
                 mark_current_links(page.get("components") or [], page.get("route_path"))
             add_menu_buttons(page.get("components") or [])
+
+        self._shared_parts = find_shared_parts(
+            pages,
+            style_of=lambda node: self._compute_style(node.get("id") or "", node.get("class_list") or [], selector_style_map),
+            stylesheet=self.gui_model.stylesheet or "",
+            leads_to_record=self._leads_to_record,
+            taken=used_names | _RESERVED_COMPONENT_NAMES,
+        )
+        for part in dict.fromkeys(self._shared_parts.values()):
+            self._write_shared_part(part, selector_style_map)
+
+        for page, component_name in zip(pages, component_names):
+            context = _PageRenderContext(record_class=page.get("record_class"))
             jsx = self._with_page_extras(self._render_page_jsx(page, selector_style_map, context), component_name)
 
             imports = self._build_page_imports(context)
@@ -201,6 +253,31 @@ class PageBuilderMixin:
 
         return page_infos
 
+    def _write_shared_part(self, part: SharedPart, selector_style_map: Dict[str, Dict[str, Any]]) -> None:
+        """Write the component of a menu, header or footer that several pages show alike."""
+        context = _PageRenderContext()
+        context.is_shared_part = True
+        mark_current_links([part.node], None)
+        jsx = self._render_component(part.node, selector_style_map, context, indent=4)
+        imports = self._build_page_imports(context, folder="src/components")
+        marks = "current ===" in jsx
+        self._write_traced(
+            f"src/components/{part.name}.tsx",
+            "import React from \"react\";\n"
+            + ("import { useNavigate } from \"react-router-dom\";\n" if context.needs_navigate else "")
+            + imports
+            + f"\n/** What several pages show alike.{' `current` is the address of the page its link is marked for.' if marks else ''} */\n"
+            + f"export const {part.name}: React.FC{'<{ current?: string }>' if marks else ''} = "
+            + f"({'{ current }' if marks else ''}) => {{\n"
+            + ("  const navigate = useNavigate();\n" if context.needs_navigate else "")
+            + f"  return (\n{jsx}\n  );\n}};\n",
+            trace_source(self._element_of(part.node), "page_builder.py#shared_part"))
+
+    def _leads_to_record(self, node: Dict[str, Any]) -> bool:
+        """Whether a node opens a record page, which takes the record of the page it stands on."""
+        return self._is_link(node) and any(address in self._record_pages for address in (
+            self._resolve_target_path(node), link_address(node), self._page_path_map.get(self._node_text(node).strip())))
+
     @staticmethod
     def _build_page_path_map(pages: List[Dict[str, Any]]) -> Dict[str, str]:
         page_path_map: Dict[str, str] = {}
@@ -219,9 +296,13 @@ class PageBuilderMixin:
                 page_path_map[str(page["name"])] = route_path
         return page_path_map
 
-    def _build_page_imports(self, context: _PageRenderContext) -> str:
-        names = "MenuExtras, PageExtras" if "MenuExtras" in context.imports else "PageExtras"
-        imports: List[str] = [f'import {{ {names} }} from "../extensions.runtime";']
+    def _build_page_imports(self, context: _PageRenderContext, folder: str = "src/pages") -> str:
+        """The imports of a page, or of a component in ``src/components``."""
+        names = [*(["MenuExtras"] if "MenuExtras" in context.imports else []),
+                 *(["PageExtras"] if folder == "src/pages" else [])]
+        imports: List[str] = [f'import {{ {", ".join(names)} }} from "../extensions.runtime";'] if names else []
+        for part in sorted(context.shared_parts):
+            imports.append(f'import {{ {part} }} from "../components/{part}";')
         if "ReadAloud" in context.imports:
             imports.append('import { ReadAloud } from "../components/runtime/ReadAloud";')
         if "ChartBlock" in context.imports:
@@ -249,6 +330,8 @@ class PageBuilderMixin:
                 imports.append(f'import {{ {", ".join(used)} }} from "../components/runtime/{module}";')
         if "MenuButton" in context.imports:
             imports.append("import { MenuButton } from \"../components/runtime/MenuButton\";")
+        if "onPlainClick" in context.imports:
+            imports.append("import { onPlainClick } from \"../components/runtime/onPlainClick\";")
         if "CrudButton" in context.imports:
             imports.append("import { CrudButton } from \"../components/runtime/CrudButton\";")
 
@@ -266,7 +349,8 @@ class PageBuilderMixin:
 
         if not imports:
             return ""
-        return "\n".join(imports) + "\n"
+        text = "\n".join(imports) + "\n"
+        return text if folder == "src/pages" else text.replace('"../components/', '"./')
 
     def _render_page_jsx(
         self,
@@ -291,12 +375,12 @@ class PageBuilderMixin:
             on_click_expr=None,
         )
 
-        children_jsx = self._render_component_list(components, selector_style_map, context, indent=4)
+        children_jsx = self._render_component_list(components, selector_style_map, context, indent=6)
         if children_jsx:
             return (
                 f"    <div{props}>\n"
                 + children_jsx
-                + "    </div>\n"
+                + "\n    </div>\n"
             )
         return f"    <div{props} />\n"
 
@@ -330,6 +414,12 @@ class PageBuilderMixin:
         context: _PageRenderContext,
         indent: int,
     ) -> str:
+        part = None if context.is_shared_part else self._shared_parts.get(id(node))
+        if part:
+            context.shared_parts.add(part.name)
+            current = f" {self._format_prop('current', node['current'])}" if node.get("current") else ""
+            return f"{' ' * indent}<{part.name}{current} />"
+
         comp_type = node.get("type") or "component"
         component_id = node.get("id") or ""
         class_list = node.get("class_list") or []
@@ -450,7 +540,7 @@ class PageBuilderMixin:
                 on_click = ""
                 if address and target != "_blank" and self._page_route(url):
                     context.needs_navigate = True
-                    on_click = f" onClick={{{self._router_click(address)}}}"
+                    on_click = f" onClick={{{self._router_click(address, context)}}}"
                 label_expr = f"{{{json.dumps(label, ensure_ascii=False)}}}"
                 item_lines.append(
                     f"{indent_str}    <li {list_item_style}>"
@@ -580,7 +670,7 @@ class PageBuilderMixin:
                 style=style,
                 extra_props={
                     "title": node.get("title"),
-                    "options": node.get("chart"),
+                    "options": _without_defaults(node.get("chart") or {}),
                     "dataBinding": node.get("data_binding"),
                 },
                 style_prop_name="styles",
@@ -722,7 +812,7 @@ class PageBuilderMixin:
                 target_path = target_path or self._page_route(url)
             if target_path and address:
                 context.needs_navigate = True
-                on_click_expr = self._router_click(address)
+                on_click_expr = self._router_click(address, context)
             to_record = url in self._record_pages
             href = self._href(url, address) if to_record else ""
             link_props = {"href": None if to_record else url, "target": target,
@@ -731,6 +821,13 @@ class PageBuilderMixin:
             logger.warning("Link %r has no text or image: nothing of it is visible.", component_id)
         props = self._build_element_props(component_id, class_list, style, link_attrs, on_click_expr,
                                           extra_props=link_props) + href
+        if context.is_shared_part and self._page_route(link_address(node)):
+            is_current = f"current === {json.dumps(link_address(node), ensure_ascii=False)}"
+            props += f" aria-current={{{is_current} ? \"page\" : undefined}}"
+            if "screen-link" in class_list:
+                names = " ".join(class_list)
+                props = props.replace(f' className="{names}"',
+                                      f' className={{{is_current} ? "{names} {CURRENT_CLASS}" : "{names}"}}')
         if children:
             inner = self._render_inside(tag, children, selector_style_map, context, indent + 2)
             return f"{indent_str}<{tag}{props}>\n{inner}\n{indent_str}</{tag}>"
@@ -1366,6 +1463,7 @@ class PageBuilderMixin:
                     "label": attributes.get("button-label") or node.get("label") or node.get("name"),
                     "action": crud.get("action"),
                     "tableId": crud.get("tableId"),
+                    "onOpenRecord": crud.get("onOpenRecord"),
                     "entity": crud.get("entity"),
                     "targetPath": crud.get("targetPath"),
                     "confirmMessage": crud.get("confirmMessage"),
@@ -1519,6 +1617,9 @@ class PageBuilderMixin:
                 if value is not None and value != "":
                     props.append(f" {self._format_prop(key, value)}")
 
+        for key in [key for key, value in cleaned_attrs.items()
+                    if isinstance(value, str) and _PLAIN_ATTRIBUTE.fullmatch(key)]:
+            props.append(f" {jsx_attribute(key, cleaned_attrs.pop(key))}")
         if cleaned_attrs:
             props.append(f" {{...{json.dumps(cleaned_attrs, ensure_ascii=False)}}}")
 
@@ -1557,12 +1658,9 @@ class PageBuilderMixin:
 
         return "".join(props)
 
-    # A structured prop longer than this is written across lines. A single
-    # multi-thousand-character line (e.g. a whole table options dict) cannot
-    # be edited reliably by the agent; one key per line can. The contract
-    # checker scans braces and uses json.raw_decode, both newline-tolerant,
-    # so it reads either form.
-    _MAX_INLINE_PROP_CHARS = 160
+    # A structured prop longer than this is written across lines: a line of several thousand characters
+    # (a whole table) cannot be edited reliably, one column per line can.
+    _MAX_LINE = 160
 
     def _format_prop(self, name: str, value: Any) -> str:
         if isinstance(value, bool):
@@ -1570,13 +1668,7 @@ class PageBuilderMixin:
         if isinstance(value, (int, float)):
             return f"{name}={{{value}}}"
         if isinstance(value, (list, dict)):
-            compact = json.dumps(value, ensure_ascii=False)
-            if len(compact) <= self._MAX_INLINE_PROP_CHARS:
-                return f"{name}={{{compact}}}"
-            pad = " " * (getattr(self, "_prop_indent", 0) + 2)
-            body = ("\n" + pad).join(
-                json.dumps(value, ensure_ascii=False, indent=2).splitlines())
-            return f"{name}={{{body}}}"
+            return f"{name}={{{json_lines(value, getattr(self, '_prop_indent', 0) + 2, self._MAX_LINE)}}}"
         return jsx_attribute(name, value)
 
     # ------------------------------------------------------------------ #
@@ -1672,13 +1764,10 @@ class PageBuilderMixin:
         return f" href={{{address}}}" if url in self._record_pages else f" {self._format_prop('href', url)}"
 
     @staticmethod
-    def _router_click(address: str) -> str:
-        """The click handler of an anchor that opens an ``_address`` through the router; a
-        modified or middle click is left to the browser (new tab or window)."""
-        return (
-            "(e) => { if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; "
-            f"e.preventDefault(); navigate({address}); }}"
-        )
+    def _router_click(address: str, context: _PageRenderContext) -> str:
+        """The click handler of an anchor that opens an ``_address`` through the router."""
+        context.imports.add("onPlainClick")
+        return f"onPlainClick(() => navigate({address}))"
 
     def _page_route(self, url: Optional[str]) -> Optional[str]:
         """``url`` when it is the route of one of the app's own pages."""

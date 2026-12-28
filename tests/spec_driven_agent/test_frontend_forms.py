@@ -189,6 +189,19 @@ def test_json_textarea_form_is_reported(tmp_path):
     assert "line 2" in issue
 
 
+_SAVE = "<form onSubmit={submit}><input value={text}/>%s</form>"
+
+
+@pytest.mark.parametrize("submitted, page", [
+    ("{text, settings: JSON.parse(raw)}", _SAVE % "<textarea value={raw}/>"),
+    ("{text}", _SAVE % "" + "<textarea value={raw}/><button onClick={() => JSON.parse(raw).forEach(save)}>Import</button>"),
+], ids=["one-field", "import-box"])
+def test_a_json_text_that_is_not_the_whole_record_is_quiet(tmp_path, submitted, page):
+    assert not _findings(tmp_path, {"App.jsx": (
+        f"export default function E(){{async function submit(e){{await save({submitted})}}\n"
+        f"return <div>{page}</div>}}\n")}, "form json textarea:")
+
+
 def test_textarea_for_a_text_field_is_quiet(tmp_path):
     assert not _findings(tmp_path, {"App.jsx": (
         "export default function E(){return <form><textarea value={form.description} "

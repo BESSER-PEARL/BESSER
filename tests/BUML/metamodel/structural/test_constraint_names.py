@@ -57,9 +57,10 @@ def test_a_rule_on_existing_attributes_is_still_enforced(tmp_path):
     "self.books->union(self.books)->forAll(b | b.pages > 0)",
     "if self.width > 1 then self.books else self.books endif->forAll(b | b.pages > 0)",
 ])
-def test_a_property_of_an_unknown_type_is_not_reported_as_missing(body):
-    """The parser does not infer the type of ``b`` here, and the error said that ``Shelf`` has no ``pages``."""
+def test_the_elements_of_a_computed_collection_have_a_type(body):
+    """The parser did not infer the type of ``b`` here and refused the rule."""
     model = _library()
-    with pytest.raises(BOCLSyntaxError, match="the type of the expression it is navigated from is not known") as error:
-        parse_ocl(f"context Shelf inv: {body}", model)
-    assert error.value.missing_element is None
+    assert parse_ocl(f"context Shelf inv: {body}", model)
+    with pytest.raises(BOCLSyntaxError, match="Property 'nope' not found") as error:
+        parse_ocl(f"context Shelf inv: {body.replace('b.pages', 'b.nope')}", model)
+    assert error.value.missing_element == "Book.nope"

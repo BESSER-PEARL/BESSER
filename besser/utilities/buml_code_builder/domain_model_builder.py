@@ -381,7 +381,13 @@ def domain_model_to_code(
                 if sort(method.parameters):
                     for param in method.parameters:
                         param_type = PRIMITIVE_TYPE_MAPPING.get(param.type.name, safe_class_name(label(param.type)))
-                        default_str = f", default_value='{_escape_python_string(str(param.default_value))}'" if hasattr(param, 'default_value') and param.default_value is not None else ""
+                        default = getattr(param, 'default_value', None)
+                        if default is None:
+                            default_str = ""
+                        elif isinstance(default, str):
+                            default_str = f", default_value='{_escape_python_string(default)}'"
+                        else:  # a number, a boolean, a literal: written as itself, not as its text
+                            default_str = f", default_value={_value_expr(default)}"
                         params[param.name] = f"Parameter(name='{_escape_python_string(param.name)}', type={param_type}{default_str}{timestamp_kwarg(param)}{id_kwarg(param, emit_ids)})"
 
                 # A list literal: parameter order is the method signature.

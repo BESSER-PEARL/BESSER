@@ -109,8 +109,8 @@ Bodies take the attributes (a date `"2024-01-31"`, an enumeration a literal's na
 the other class holds the link (one-to-many, 1:1); an unknown id is 400 (404 in a list). An object is `{attributes,
 "id", "<end>_id" per to-one end}`; `GET /x/` answers a list of them. `GET /x/{x_id}/`, `POST` and `PUT` answer `{"x": object}` plus the ids
 per to-many end: `"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. `besser run`
-starts it (`--check`: a try on an empty database); it never alters a table: after a model change
-`besser migrate` or delete its SQLite file (`data/*.db` there), or it answers 500.
+starts it (`--check`: a try on an empty database); after a model change it updates its database
+(`data/*.db` there), rows kept, or stops and says why (a rename: `besser migrate`).
 """
 
 # What GUIDE says about pages, in place of which a project with an output that reads a GUI model (``web_app``)
@@ -171,14 +171,14 @@ _NO_TESTS_GUIDE = '''- Check behaviour with tests, not by reading the output: se
 '''
 _UNIFORM_GUIDE = '''`GET /x/` answers a list of them. `GET /x/{x_id}/`, `POST` and `PUT` answer `{"x": object}` plus the ids
 per to-many end: `"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. `besser run`
-starts it (`--check`: a try on an empty database); it never alters a table: after a model change
-`besser migrate` or delete its SQLite file (`data/*.db` there), or it answers 500.
+starts it (`--check`: a try on an empty database); after a model change it updates its database
+(`data/*.db` there), rows kept, or stops and says why (a rename: `besser migrate`).
 '''
 _NOT_UNIFORM_GUIDE = '''`GET /x/` answers a list of them. `GET /x/{x_id}/` answers `{"x": object}` plus the ids per to-many end:
 `"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. `POST` and `PUT` answer
 the same if `X` has a to-many end, else the bare object: read it as `body.get("x", body)`. `besser run`
-starts it (`--check`: a try on an empty database); it never alters a table: after a model change
-`besser migrate` or delete its SQLite file (`data/*.db` there), or it answers 500.
+starts it (`--check`: a try on an empty database); after a model change it updates its database
+(`data/*.db` there), rows kept, or stops and says why (a rename: `besser migrate`).
 '''
 
 

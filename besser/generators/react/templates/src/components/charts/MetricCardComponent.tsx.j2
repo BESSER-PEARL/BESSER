@@ -32,7 +32,7 @@ const formatValue = (value: number, format: string): string => {
 
 export const MetricCardComponent: React.FC<Props> = ({
   id,
-  "metric-title": metricTitle = "Metric Title",
+  "metric-title": metricTitle,
   "value-color": valueColor = "var(--ds-text, var(--bsr-text, #2c3e50))",
   "value-size": valueSize = 32,
   format = "number",
@@ -58,17 +58,18 @@ export const MetricCardComponent: React.FC<Props> = ({
 
   return (
     <div id={id} className={className ? `bsr-runtime ${className}` : "bsr-runtime"} style={containerStyle}>
-      {/* Metric Title */}
-      <div
-        style={{
-          color: "var(--ds-muted, var(--bsr-muted, #666))",
-          fontSize: "14px",
-          marginBottom: "8px",
-          fontWeight: "500",
-        }}
-      >
-        {metricTitle}
-      </div>
+      {metricTitle && (
+        <div
+          style={{
+            color: "var(--ds-muted, var(--bsr-muted, #666))",
+            fontSize: "14px",
+            marginBottom: "8px",
+            fontWeight: "500",
+          }}
+        >
+          {metricTitle}
+        </div>
+      )}
 
       {/* Metric Value, on one line: a long number gets smaller where the card is narrow */}
       <div style={{ containerType: "inline-size", marginBottom: "8px" }}>

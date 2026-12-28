@@ -159,12 +159,12 @@ With ``--json``, the keys are ``output_dir``, ``app``, ``run`` (the command), ``
 After a model change
 --------------------
 
-``besser run`` starts on the database of the earlier runs, and the generated applications never alter a table of
-it by themselves. :doc:`migrate` changes the SQLite database of a ``backend`` and keeps its rows. Or delete what
-the message names, and the next run makes an empty database:
+``besser run`` starts on the database of the earlier runs:
 
-- ``backend``: the application starts, and requests on a class that changed can answer 500. A warning names the
-  file:
+- ``backend``: the application changes the tables when it starts and keeps the rows. When they do not fit the model,
+  as after a rename, it stops with exit status 1 and says what to do: :doc:`migrate` changes an SQLite database and
+  keeps its rows. Without the ``alembic`` package it can start on tables it did not change, and requests on a class that
+  changed can answer 500. A warning names the file then:
 
   .. code-block:: text
 

@@ -525,11 +525,11 @@ def test_object_converter_refuses_v3_json():
 _CLASS_B = {"id": "b", "type": "class", "data": {"name": "B"}}
 _MALFORMED_CLASS = {
     "attrs_not_list": ({"nodes": [{"id": "a", "type": "class", "data": {
-        "name": "A", "attributes": "x", "methods": {"a": 1}}}]}, "must be a list of objects"),
+        "name": "A", "attributes": "x", "methods": {"a": 1}}}]}, "has to be a list of objects"),
     "methods_not_list": ({"nodes": [{"id": "a", "type": "class", "data": {
-        "name": "A", "methods": {"a": 1}}}]}, "must be a list of objects"),
+        "name": "A", "methods": {"a": 1}}}]}, "has to be a list of objects"),
     "attribute_row_not_object": ({"nodes": [{"id": "a", "type": "class", "data": {
-        "name": "A", "attributes": [1]}}]}, "must be a list of objects"),
+        "name": "A", "attributes": [1]}}]}, "has to be a list of objects"),
     "inherit_cycle": ({"nodes": [_CLASS_NODE, _CLASS_B], "edges": [
         {"id": "e1", "type": "ClassInheritance", "source": "a", "target": "b", "data": {}},
         {"id": "e2", "type": "ClassInheritance", "source": "b", "target": "a", "data": {}}]},
@@ -537,8 +537,8 @@ _MALFORMED_CLASS = {
 }
 
 
-# Class-diagram content the v4 shape check lets through; a StateMachineDiagram
-# body sent to a class generator takes the same converter path.
+# Class-diagram content the v4 shape check lets through; a StateMachineDiagram body
+# is refused by a class generator before its content is read.
 @pytest.mark.parametrize("diagram_type", ["ClassDiagram", "StateMachineDiagram"])
 @pytest.mark.parametrize("case", sorted(_MALFORMED_CLASS))
 def test_malformed_class_content_is_a_400(diagram_type, case):
@@ -550,7 +550,8 @@ def test_malformed_class_content_is_a_400(diagram_type, case):
     for url, extra in urls:
         response = _post(url, json={**body, **extra})
         assert response.status_code == 400, (url, response.status_code, response.text[:200])
-        assert message in response.json()["detail"]
+        expected = message if diagram_type == "ClassDiagram" else "generator reads a ClassDiagram"
+        assert expected in response.json()["detail"]
 
 
 def _empty_v3_stub() -> Dict[str, Any]:

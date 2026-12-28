@@ -87,6 +87,7 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner im
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_manager import ServerStopping
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runtime import switched_off_tiers
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_access
+from besser.utilities.credential_digest import credential_digest
 from besser.utilities.workspace_fs import open_plain
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.github_sync import (
     MAX_GENERATED_CODE_BYTES,
@@ -320,17 +321,14 @@ def _record_idempotency_key(runtime: SpecDrivenRuntime, key: str, run_id: str, f
 
 
 def _request_fingerprint(request: SmartGenerateRequest, secret: bytes) -> str:
-    """Keyed hash of the canonical request body and of its credentials.
+    """Keyed hash of the canonical request body, and a digest of its credentials.
 
-    The body's secrets serialise masked, so the API key and demo token are
-    hashed separately; neither is stored, only this digest.
+    The body's secrets serialise masked, so the API key and demo token have a
+    digest of their own; neither is stored. Slow on purpose: call it in a thread.
     """
     body = json.dumps(request.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
-    digest = hmac.new(secret, body.encode("utf-8"), hashlib.sha256)
-    for credential in (request.resolved_api_key(), request.resolved_demo_token()):
-        raw = credential.encode("utf-8")
-        digest.update(b"\0" + str(len(raw)).encode("ascii") + b":" + raw)
-    return digest.hexdigest()
+    of_body = hmac.new(secret, body.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{of_body}:{credential_digest(request.resolved_api_key(), request.resolved_demo_token(), salt=secret)}"
 
 
 def _require_demo_token(request: SmartGenerateRequest) -> None:
@@ -480,8 +478,9 @@ async def smart_generate(
     # one. Checked before the slot is acquired so a retry cannot 429 against
     # the very run it is trying to rejoin.
     idem_key = (idempotency_key or "").strip()[:200]
-    fingerprint = _request_fingerprint(request, runtime.idempotency_secret) if idem_key else ""
+    fingerprint = ""
     if idem_key:
+        fingerprint = await asyncio.to_thread(_request_fingerprint, request, runtime.idempotency_secret)
         async with runtime.idempotency_lock:
             _prune_idempotency_keys(runtime.idempotent_runs, time.time())
             known = runtime.idempotent_runs.get(idem_key)
@@ -1322,9 +1321,10 @@ async def push_spec_driven_to_github(
     Flow:
       1. Gate on the ``X-GitHub-Session`` header (same helper the other
          GitHub endpoints use — the real token never reaches the client).
-      2. Resolve the stored run from the run registry (404 when it
-         has been swept past its TTL — the user must re-generate).
-      3. Copy the stored file tree into a fresh temp dir, skipping build/
+      2. Resolve the stored run from the run registry (404 when neither
+         its workspace nor its ZIP download is left — the user must re-generate).
+      3. Copy the stored file tree (unpacked from the download once the
+         workspace is gone) into a fresh temp dir, skipping build/
          dependency dirs, ``.besser_*`` internals, and any ``.env`` that
          carries a real secret.
       4. Inject ``buml/`` model files + ``buml/diagrams.json``.
@@ -1353,7 +1353,7 @@ async def push_spec_driven_to_github(
 
     # ---- 2. Resolve the stored run (non-destructive; None if swept) ----
     entry = await runtime.registry.get(req.run_id)
-    if entry is None or not entry.temp_dir or not os.path.isdir(entry.temp_dir):
+    if entry is None or modify_base(entry) == (None, None):
         # Machine-usable code the frontend can branch on, plus a human
         # hint: "This generation has expired — re-generate to push."
         raise HTTPException(status_code=404, detail="run_expired")

@@ -34,6 +34,7 @@ from besser.generators.structural_utils import (
     get_foreign_keys,
     get_pk_py_types,
     get_table_keys,
+    is_many_valued,
     is_password_field,
     is_secret_attribute,
     is_server_owned_attribute,
@@ -93,12 +94,14 @@ def _is_dated(attribute: Property) -> bool:
     return attribute.type.name in ("date", "datetime") and not isinstance(attribute.type, Enumeration)
 
 
-def _filter_query(attribute: Property, cls: Class) -> List[dict]:
-    """The query parameters that filter the lists of ``cls`` by ``attribute``: its value, for a date also a range."""
+def _filter_query(attribute: Property, cls: Class, list_search: bool) -> List[dict]:
+    """The query parameters that filter the lists of ``cls`` by ``attribute``: its value, for a date also a range,
+    with ``list_search`` for a number too. One of several values is asked for by itself, never as a range."""
     type_name = _SEARCH_TYPES.get(attribute.type.name, attribute.type.name)
     query = [{"name": attribute.name, "type": type_name, "default": None,
               "match": "contains" if type_name == "str" else "equals"}]
-    if _is_dated(attribute):
+    if not is_many_valued(attribute) and (
+            _is_dated(attribute) or (list_search and type_name in ("int", "float"))):
         names = {other.name for other in cls.all_attributes()}
         query += [{"name": f"{attribute.name}_{bound}", "type": type_name, "default": None, "match": bound}
                   for bound in ("from", "to") if f"{attribute.name}_{bound}" not in names]
@@ -169,7 +172,8 @@ class _Relations:
 
 
 class _ContractBuilder:
-    def __init__(self, model: DomainModel, http_methods):
+    def __init__(self, model: DomainModel, http_methods, list_search: bool = False):
+        self.list_search = list_search
         model = with_required_ends_navigable(with_own_members_in_links(model))
         self.model = model
         self.http_methods = set(http_methods or ALL_HTTP_METHODS)
@@ -239,7 +243,8 @@ class _ContractBuilder:
     def _attribute_columns(self, cls: Class) -> List[dict]:
         # A password column is stored but never returned: main_api.py's response class drops it.
         return [
-            _field(attribute.name, attribute.type.name, nullable=attribute.is_optional and not attribute.is_id)
+            _field(attribute.name, attribute.type.name, many=is_many_valued(attribute),
+                   nullable=attribute.is_optional and not attribute.is_id and not is_many_valued(attribute))
             for attribute in sorted(cls.attributes, key=lambda a: a.name)
             if not is_shadowed_by_association_end(attribute) and not is_password_field(attribute.name, attribute.type.name)
         ]
@@ -274,7 +279,8 @@ class _ContractBuilder:
                     or is_shadowed_by_association_end(attribute)):
                 continue
             optional = attribute.is_optional and not attribute.is_id
-            fields.append(_field(attribute.name, attribute.type.name, nullable=optional,
+            many = is_many_valued(attribute)
+            fields.append(_field(attribute.name, attribute.type.name, many=many, nullable=optional and not many,
                                  required=not optional and attribute.default_value is None))
         if cls.name in self.assoc_classes:
             for end in _sorted_ends(cls.association):
@@ -406,29 +412,34 @@ class _ContractBuilder:
             routes.append(route)
 
         if "GET" in self.http_methods:
-            list_query = [{"name": "detailed", "type": "bool", "default": False}] if self._detailed_fields(cls, relations) else []
+            detailed = [{"name": "detailed", "type": "bool", "default": False}] if self._detailed_fields(cls, relations) else []
             add("list", "GET", base, {"kind": "records", "entity": name,
-                                      "detailed": "records_detailed" if list_query else None},
-                query=list_query)
+                                      "detailed": "records_detailed" if detailed else None},
+                query=[*detailed, {"name": "skip", "type": "int", "default": 0, "min": 0},
+                       {"name": "limit", "type": "int", "default": None, "min": 1, "max": PAGE_LIMIT},
+                       *([] if is_link else [{"name": "ids", "type": key_params[0]["type"], "default": None, "match": "ids"}])])
             add("count", "GET", f"{base}count/", {"kind": "count"})
             filters = self._filter_attributes(cls)
+            filter_query = [query for attribute in filters for query in _filter_query(attribute, cls, self.list_search)]
+            if (self.list_search and any(query["match"] == "contains" for query in filter_query)
+                    and all(attribute.name != "search" for attribute in cls.all_attributes())):
+                filter_query.append({"name": "search", "type": "str", "default": None, "match": "any text"})
             add("page", "GET", f"{base}paginated/", {"kind": "page", "entity": name},
                 query=[{"name": "skip", "type": "int", "default": 0, "min": 0},
                        {"name": "limit", "type": "int", "default": 100, "min": 1, "max": PAGE_LIMIT},
                        {"name": "detailed", "type": "bool", "default": False},
                        {"name": "sort", "type": "str", "default": None, "match": "sort"},
-                       *(query for attribute in filters for query in _filter_query(attribute, cls)
-                         if query["name"] not in _PAGE_PARAMETERS)])
+                       *(query for query in filter_query if query["name"] not in _PAGE_PARAMETERS)])
             if any(attribute.type.name in _SEARCH_TYPES for attribute in filters):
                 add("search", "GET", f"{base}search/", {"kind": "records", "entity": name},
-                    query=[query for attribute in filters for query in _filter_query(attribute, cls)])
+                    query=filter_query)
             add("get", "GET", record_path, flat if is_link else wrapped, path_params=key_params, query=kind)
         if "POST" in self.http_methods and not cls.is_abstract:
             add("create", "POST", base, write_response, request=body)
-        if "POST" in self.http_methods and not is_link:
-            if not cls.is_abstract:
-                add("bulkCreate", "POST", f"{base}bulk/", {"kind": "bulk_create", "id_type": self.pk_type(name)},
-                    request={"kind": "create_list", "entity": name})
+        if "POST" in self.http_methods and not is_link and not cls.is_abstract:
+            add("bulkCreate", "POST", f"{base}bulk/", {"kind": "bulk_create", "id_type": self.pk_type(name)},
+                request={"kind": "create_list", "entity": name})
+        if "DELETE" in self.http_methods and not is_link:
             add("bulkDelete", "DELETE", f"{base}bulk/", {"kind": "bulk_delete", "id_type": self.pk_type(name)},
                 query=kind, request={"kind": "id_list", "type": self.pk_type(name)})
         if cls.is_read_only:
@@ -504,7 +515,8 @@ class _ContractBuilder:
                      or isinstance(attribute.type, Enumeration))
                         and not is_secret_attribute(attribute)
                         and not is_password_field(attribute.name, attribute.type.name)
-                        and not attribute.is_derived and not is_shadowed_by_association_end(attribute)):
+                        and not attribute.is_derived
+                        and not is_shadowed_by_association_end(attribute)):
                     params.append(attribute)
         return params
 
@@ -612,14 +624,15 @@ class _ContractBuilder:
         ]
 
 
-def build_api_contract(model: DomainModel, http_methods=None) -> dict:
+def build_api_contract(model: DomainModel, http_methods=None, list_search: bool = False) -> dict:
     """The routes ``BackendGenerator`` generates for ``model``, with their parameters and shapes.
 
     Args:
         model: The domain model the backend is generated from.
         http_methods: The HTTP methods the backend was generated with (default: all four).
+        list_search: Whether the backend was generated with ``list_search``.
     """
-    return _ContractBuilder(model, http_methods).build()
+    return _ContractBuilder(model, http_methods, list_search).build()
 
 
 def relationship_routes(cls: Class, model: DomainModel) -> List[dict]:
@@ -720,7 +733,8 @@ def _body_text(body: Optional[dict], route: dict, contract: dict) -> str:
         f"{', default ' + p['default'] if 'default' in p else ''})"
         for p in route["parameters"]
     )
-    return f'body `{{"params": {{...}}}}` with {params}, each optional (the route does not enforce them)'
+    return (f'body `{{"params": {{...}}}}` with {params}, each optional (the route does not require them; '
+            'a number or bool of another type answers 422)')
 
 
 def render_api_markdown(contract: dict, title: str) -> str:
@@ -793,7 +807,8 @@ def _route_line(route: dict, contract: dict, entities: dict) -> str:
     query = ", ".join(
         f"`{q['name']}` {q['type']}" + (f" = {_json_literal(q['default'])}" if q.get("default") is not None else "")
         + (f" ({q['min']} to {q['max']})" if "max" in q else "")
-        + {"contains": " (substring match)", "from": " (or later)", "to": " (or earlier)",
+        + {"contains": " (substring match)", "any text": " (substring match in any text attribute)",
+           "ids": " (repeated: only these records)", "from": " (or later)", "to": " (or earlier)",
            "sort": " (attributes, comma-separated, `-` before one for descending)",
            "class": " (the record's class, needed when several have the id: 409)"}.get(q.get("match"), "")
         for q in route["query"]

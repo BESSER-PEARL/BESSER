@@ -4,6 +4,11 @@ A test that takes 'client' gets a FastAPI TestClient on main_api.app, on an empt
 imported once, with DATABASE_URL set to a temporary SQLite file (never the app's own database), and every
 table is dropped and created again before each test. Custom code in extensions.py is loaded as in the app.
 
+{% if accounts %}
+The app has accounts: 'client' is signed in as the first account, the administrator (FIRST_ACCOUNT below).
+A test that takes 'anonymous' gets a client without a session.
+
+{% endif %}
 A test that takes 'make' creates valid objects on that client: make("Booking", status="CANCELLED") posts
 a Booking after the objects it requires and answers it (samples.py, beside this file).
 """
@@ -19,6 +24,10 @@ import pytest
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 BACKEND_DIR = os.path.dirname(TESTS_DIR)
+{% if accounts %}
+#: The account the 'client' fixture is signed in with. It exists only in the temporary test database.
+FIRST_ACCOUNT = {"username": "first.account", "password": "only-for-these-tests"}
+{% endif %}
 
 
 def _main_api():
@@ -50,8 +59,32 @@ def client():
     engine = SessionLocal.kw["bind"]
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
+{% if accounts %}
+    import accounts
+
+    # No account, no session and no failed sign-in is left from the test before.
+    accounts._Base.metadata.drop_all(engine)
+    accounts._Base.metadata.create_all(engine)
+    accounts._limiter.storage.reset()
+{% endif %}
     with TestClient(app) as test_client:
+{% if accounts %}
+        opened = test_client.post("/auth/sign-up", json=FIRST_ACCOUNT)
+        assert opened.status_code == 201, opened.text
+        test_client.headers["Authorization"] = "Bearer " + opened.json()["access_token"]
+{% endif %}
         yield test_client
+{% if accounts %}
+
+
+@pytest.fixture
+def anonymous(client):
+    """A client of the same app and database, without a session."""
+    from fastapi.testclient import TestClient
+
+    with TestClient(client.app) as test_client:
+        yield test_client
+{% endif %}
 
 
 @pytest.fixture

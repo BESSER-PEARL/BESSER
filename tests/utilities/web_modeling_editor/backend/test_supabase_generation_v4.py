@@ -6,7 +6,7 @@ with generator='supabase' and exercises the user_root config contract:
 
 - valid user_root -> 200, stable HTTP filename supabase_output.sql, auth.users mirror
 - empty user_root -> 200, auth integration skipped (no mirror, every table read-only)
-- invalid user_root -> 400 with the exact router detail message
+- a user_root that is no class of the model -> 400 naming its classes
 """
 
 import asyncio
@@ -19,12 +19,6 @@ from httpx._transports.asgi import ASGITransport
 from besser.utilities.web_modeling_editor.backend.backend import app
 
 BASE_URL = "http://testserver"
-
-_INVALID_USER_ROOT_DETAIL = (
-    "Invalid user_root: must be a class name matching "
-    "[A-Za-z_][A-Za-z0-9_]{0,62} (or empty to skip auth integration)."
-)
-
 
 def _post(url: str, **kwargs) -> httpx.Response:
     async def _request():
@@ -149,14 +143,15 @@ class TestSupabaseGenerateOutputV4:
         assert 'CREATE TABLE IF NOT EXISTS public."note"' in body
 
     def test_generate_supabase_invalid_user_root_returns_400(self, supabase_input):
-        """An injection-shaped user_root is rejected at the HTTP boundary."""
+        """A user_root that is no class of the model is rejected, an injection-shaped one included."""
         payload = {**supabase_input, "config": {"user_root": 'Robert"; DROP'}}
         response = _post("/besser_api/generate-output", json=payload)
         assert response.status_code == 400
-        assert response.json()["detail"] == _INVALID_USER_ROOT_DETAIL
+        assert response.json()["detail"] == (
+            """user_root: the model has no class named 'Robert"; DROP'. Its classes: Note, User""")
 
     def test_generate_supabase_missing_user_root_defaults_to_user(self, supabase_input):
-        """Omitting user_root entirely falls back to DEFAULT_SUPABASE_USER_ROOT."""
+        """Omitting user_root entirely falls back to the default, User."""
         response = _post("/besser_api/generate-output", json=supabase_input)
         assert response.status_code == 200, response.text
         body = response.text

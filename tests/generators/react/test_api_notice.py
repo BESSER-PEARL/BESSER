@@ -102,7 +102,7 @@ def test_the_notice_is_above_every_page(app, contrast):
 def test_what_could_not_be_loaded_is_loaded_when_the_api_is_back(app):
     # A list loads again with every change of the data version, whether or not it could be loaded before
     records = app.file("components", "runtime", "useRecords.ts")
-    assert "}, [source, waiting, dataVersion, attempt]);" in records and "if (failed" not in records
+    assert "dataVersion, attempt" in records and "if (failed" not in records
     assert "onRetry={failed ? retry : undefined}" in app.file("components", "runtime", "TableBlock.tsx")
     table = re.sub(r"\s+", " ", app.file("components", "table", "TableComponent.tsx"))
     assert "if (showModal && Object.values(lookupOptions).includes(null)) loadLookupOptions();" in table

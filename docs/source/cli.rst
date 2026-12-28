@@ -1214,9 +1214,9 @@ files; at most 20 lines), so that nobody has to search for them or print them.
 For a member (``Agent.id``) these are the lines that name its class too; when
 more than five others have the word, their number and files are given instead.
 When a build changes the tables of a backend and an SQLite file of the app is
-still beside it (``data/*.db``), a warning names the file: the generated app
-creates missing tables and never alters one, so it would answer 500 on it.
-:doc:`besser migrate <cli/migrate>` keeps its rows.
+still beside it (``data/*.db``), a warning names the file: at its next start the
+generated app changes it and keeps its rows, or stops and says why. After a
+rename, :doc:`besser migrate <cli/migrate>` keeps its rows.
 In Git Bash on Windows, a route typed as ``/overview`` reaches the command
 rewritten as a Windows path; the command reads it as typed.
 Otherwise nothing is written: exit status 2 when a change does not apply

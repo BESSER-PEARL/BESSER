@@ -1,16 +1,60 @@
 Qiskit Generator
 ================
 
-The Qiskit Generator transforms a :doc:`Quantum Metamodel <../buml_language/model_types/quantum>` into executable Qiskit Python code. This allows you to design quantum circuits using BESSER and then run them on simulators or real quantum hardware via Qiskit.
+A `Qiskit <https://www.ibm.com/quantum/qiskit>`_ script for a :doc:`quantum circuit <../buml_language/model_types/quantum>`, which runs the circuit on a simulator or on a
+quantum computer.
 
-Supported Backends
-------------------
+What you get
+------------
 
-The generator supports the following backends:
+One file that builds the circuit, draws it, runs it and prints the counts. A circuit without a measurement is drawn as it is,
+and the script then measures every qubit, because only measured qubits give counts.
 
-* ``aer_simulator`` (Default): Uses the local Qiskit Aer simulator.
-* ``fake_backend``: Uses a fake backend for testing.
-* ``ibm_quantum``: Targets IBM Quantum hardware (requires credentials).
+.. code-block:: python
+    :caption: output/qiskit_circuit.py
+
+    qc.append(HGate(), [q[0]])
+
+    qc.append(XGate().control(1, ctrl_state='1'), [q[0], q[1]])
+
+    qc.measure(q[0], c[0])
+
+Smallest example
+----------------
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.quantum import ClassicalRegister, HadamardGate, Measurement, PauliXGate, QuantumCircuit
+    from besser.generators.qiskit import QiskitGenerator
+
+    circuit = QuantumCircuit(name="BellState", qubits=2)
+    circuit.add_creg(ClassicalRegister(name="c", size=2))
+    circuit.add_operation(HadamardGate(target_qubit=0))
+    circuit.add_operation(PauliXGate(target_qubit=1, control_qubits=[0]))   # controlled NOT
+    circuit.add_operation(Measurement(target_qubit=0, output_bit=0))
+    circuit.add_operation(Measurement(target_qubit=1, output_bit=1))
+
+    QiskitGenerator(circuit).generate()
+
+Run it with ``pip install qiskit qiskit-aer`` and ``python output/qiskit_circuit.py``.
+
+In the editor, open a quantum circuit diagram and choose **Generate > Qiskit Code**. In a terminal:
+``besser generate qiskit model.py -o out``.
+
+Options
+-------
+
+- ``model``: the circuit.
+- ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
+- ``backend_type``: where the circuit runs. ``aer_simulator`` (default) is the simulator on your computer, ``fake_backend``
+  imitates a real device, and ``ibm_quantum`` is a quantum computer of IBM, for which you need an account.
+- ``shots``: how often the circuit runs. Default: 1024.
+- ``provider``: ``ibm`` (default) or ``quobly``, see `Providers`_.
+
+What it does not do
+-------------------
+
+- **Write every gate.** An arithmetic or custom gate it does not know becomes a comment in the script, and a warning names it.
 
 Providers
 ---------
@@ -22,8 +66,6 @@ Providers
   ``aer_simulator`` runs it without noise and ``fake_backend`` with the noise model of the Pioneer P10.
   Quobly has no hardware backend here: ``ibm_quantum`` with ``quobly`` raises ``ValueError`` (HTTP 400 from
   the editor backend).
-
-In the web editor the Qiskit dialog offers the provider above the backend.
 
 Gate Mapping
 ------------
@@ -43,48 +85,12 @@ Qubits and classical bits are numbered across the registers of the circuit, what
 registers ``q`` of 2 qubits and ``anc`` of 1, qubit 2 is ``anc[0]``. An operation on a qubit or bit the circuit does
 not have raises ``ValueError``.
 
-Web Modeling Editor Support
----------------------------
-
-Quantum circuits can also be designed visually in the :doc:`BESSER Web Modeling Editor <../web_editor>`
-using the ``QuantumCircuitDiagram`` type. The backend converts the editor JSON to a
-``QuantumCircuit`` metamodel instance and passes it to the Qiskit generator. You can generate
-Qiskit code directly from the editor by selecting the **Qiskit** generator.
+Circuits from the editor
+------------------------
 
 A gate acts on all the wires it covers in the editor, and the controls of its column apply to it. A column that is no
 circuit, such as a gate drawn over another one, is refused with HTTP 400 and a message naming the column and the wire.
 A gate that reaches below the last wire adds the wires it needs, up to 16 in all.
-
-
-Usage
------
-
-To use the Qiskit Generator, you need a populated ``QuantumCircuit`` model.
-
-.. code-block:: python
-
-    from besser.generators.qiskit import QiskitGenerator
-
-    # Assuming 'quantum_circuit_model' is your BESSER QuantumCircuit object
-    generator = QiskitGenerator(
-        model=quantum_circuit_model,
-        backend_type="aer_simulator",
-        shots=1024,
-        provider="ibm",  # or "quobly"
-    )
-    generator.generate()
-
-Output
-------
-
-The generator produces a Python file (default: ``qiskit_circuit.py``) containing:
-
-1.  **Imports**: Necessary Qiskit modules.
-2.  **Function Definitions**: Helper functions for any ``FunctionGate`` used in the circuit.
-3.  **Circuit Construction**: Code to initialize registers and apply gates.
-4.  **Measurement**: The measurements of the circuit. Without one, the script draws the circuit as it is, says so, and
-    measures every qubit at the end, because only measured qubits give counts.
-5.  **Execution**: (Optional) Code to execute the circuit on the specified backend.
 
 Trace Links
 -----------

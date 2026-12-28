@@ -30,7 +30,7 @@ fills a database with linked objects of every class.
 
 A class for which no valid payload can be derived gets a skipped test that says why, never a failing one.
 The Spec-Driven Agent's ``validation/constructibility.py`` builds payloads too, but at run time from the
-running app's OpenAPI schemas; that is a different input, so nothing is shared with it.
+running app's OpenAPI schemas; it shares only ``rule_abiding_values``, because no schema states the OCL rules.
 """
 
 from __future__ import annotations
@@ -44,11 +44,13 @@ import re
 import types
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
-from typing import Any
+from typing import Any, Callable
 
 from jinja2 import Environment, FileSystemLoader
 
-from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Property
+from besser.BUML.metamodel.structural import (
+    UNLIMITED_MAX_MULTIPLICITY, AssociationClass, Class, DomainModel, Enumeration, Property,
+)
 from besser.generators.backend.api_generator import get_association_classes, get_pk_names
 from besser.generators.backend.ocl_invariants import collect_invariants
 from besser.generators.pydantic_classes.ocl_utils import build_constraints_map, skip_rules_on_server_owned_attributes
@@ -56,6 +58,7 @@ from besser.generators.structural_utils import (
     end_key,
     get_demanded_ends,
     is_password_field,
+    is_many_valued,
     is_server_owned_attribute,
     is_shadowed_by_association_end,
 )
@@ -131,6 +134,8 @@ def _type_name(attribute: Property) -> str:
 
 def _json_source(value: Any) -> str:
     """The python source of ``value`` as the JSON payload carries it."""
+    if isinstance(value, list):
+        return f"[{', '.join(map(_json_source, value))}]"
     if isinstance(value, enum.Enum):
         return repr(value.name)
     if isinstance(value, (date, datetime, time)):
@@ -268,6 +273,13 @@ def _fitted(text: str, attribute: Property) -> str:
 def _candidates(cls: Class, attribute: Property, ordinal: int, expressions: list[str]) -> list | None:
     """The values tried for ``attribute`` of an object numbered ``ordinal``, the likeliest first; None for a
     type no value is generated for."""
+    values = _single_values(cls, attribute, ordinal, expressions)
+    if values and is_many_valued(attribute):
+        return [[values[n % len(values)] for n in range(max(attribute.multiplicity.min, 1))]]
+    return values
+
+
+def _single_values(cls: Class, attribute: Property, ordinal: int, expressions: list[str]) -> list | None:
     kind = _type_name(attribute)
     numbers, strings, patterns = _constants(expressions)
     if kind == "enum":
@@ -332,10 +344,11 @@ def _class_constraints(cls: Class, constraints_map: dict) -> list[_Constraint]:
 
 def _holds(constraint: _Constraint, values: dict[str, Any]) -> bool:
     """Whether the validator the pydantic generator writes for ``constraint`` accepts ``values``. The source
-    passed its AST white-list (names ``v``, ``self``, ``re``; no calls but ``re.fullmatch``)."""
+    passed its AST white-list (names ``v``, ``self``, ``re``; no calls but ``re.fullmatch``, and ``round`` in a
+    rule checked at commit)."""
     if any(name not in values for name in constraint.attributes):
         return False
-    scope: dict[str, Any] = {"re": re}
+    scope: dict[str, Any] = {"re": re, "round": round}
     if constraint.on_value:
         scope["v"] = values[constraint.attributes[0]]
     else:
@@ -560,6 +573,51 @@ class _Planner:
         raise _Unbuildable(reason)
 
 
+def _read_together(constraints: list[_Constraint], names: set[str]) -> set[str]:
+    """``names`` and every attribute a chain of ``constraints`` ties to them."""
+    while more := {name for c in constraints if names & set(c.attributes) for name in c.attributes} - names:
+        names = names | more
+    return names
+
+
+def rule_abiding_values(model: DomainModel, classes: list[str], count: int,
+                        usual: Callable[[Class, Property, int], Any],
+                        constraints_map: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+    """For each of ``classes`` whose OCL constraints refuse a caller's ``usual`` values (of an attribute, for an
+    object by its number): up to ``count`` sets of JSON values that satisfy all of them together, each naming only
+    the attributes the refusing constraints depend on. The sets differ in a unique attribute; one set is enough for
+    a class without one. A class no values are found for is left out. ``constraints_map`` holds the constraints
+    (``build_constraints_map``), also those checked at commit."""
+    shape = _ApiShape(model, ["POST"])
+    skip_rules_on_server_owned_attributes(constraints_map, model)
+    shape.constraints_map = constraints_map
+    found: dict[str, list[dict[str, Any]]] = {}
+    for name in sorted(classes):
+        cls = shape.classes.get(name)
+        if cls is None or not shape.is_creatable(cls):
+            continue
+        attributes = shape.attributes(cls)
+        constraints = _class_constraints(cls, shape.constraints_map)
+        # The first and the last object: a usual value may grow with the number.
+        samples = [{a.name: usual(cls, a, ordinal) for a in attributes} for ordinal in (1, count)]
+        read = _read_together(constraints, {name for c in constraints for name in c.attributes
+                                            if not all(_holds(c, values) for values in samples)})
+        if not read:
+            continue
+        unique = any(a.is_id or a.is_external_id for a in attributes if a.name in read)
+        planner = _Planner(shape)
+        for ordinal in range(1, (count if unique else 1) + 1):
+            try:
+                values = planner.values(cls, ordinal)
+            except _Unbuildable as exc:
+                if ordinal == 1:
+                    logger.info("no values that satisfy the rules of %s: %s", name, exc)
+                break
+            found.setdefault(name, []).append({key: _json_value(value) for key, value in values.items()
+                                               if key in read})
+    return found
+
+
 def _update(shape: _ApiShape, planner: _Planner, obj: _Object) -> tuple[str, Any] | None:
     """An attribute of ``obj`` to change, and its new valid value; None when none can change."""
     constraints = _class_constraints(obj.cls, shape.constraints_map)
@@ -703,6 +761,8 @@ def _numbered_source(cls: Class, attribute: Property) -> str | None:
     """The source of a value of ``attribute`` that differs for each ``n``, as ``_candidates`` numbers its
     first choice; None for a type whose values are not numbered."""
     kind = _type_name(attribute)
+    if is_many_valued(attribute):
+        return None
     if kind in ("str", "string"):
         text = (f"{cls.name.lower()}-{attribute.name.lower()}-" if attribute.is_id
                 else f"{cls.name} {attribute.name} ")
@@ -737,8 +797,8 @@ def _sample(shape: _ApiShape, cls: Class) -> _Sample:
         near = next(end for end in association.ends if end is not far)
         end = {"end": name, "as": kind, "of": [by_var[target].cls.name.lower() for target in targets]}
         if kind == "id":
-            # Several objects may name the same one: seed() links to one that exists.
-            end["shared"] = near.multiplicity.max > 1
+            # Any number of objects may name the same one: seed() links to one that exists. Below a limit each gets its own.
+            end["shared"] = near.multiplicity.max >= UNLIMITED_MAX_MULTIPLICITY
         if kind == "links":
             end["with"] = [{attr: _json_value(value) for attr, value in attrs.items()} for attrs in link_values]
         ends.append(end)
@@ -806,17 +866,21 @@ def class_tests(model: DomainModel, http_methods: list[str]) -> list[_ClassTest]
     return tests
 
 
-def generate_api_tests(model: DomainModel, http_methods: list[str], output_dir: str) -> None:
+def generate_api_tests(model: DomainModel, http_methods: list[str], output_dir: str, accounts: bool = False) -> None:
     """Write ``tests/conftest.py``, ``tests/samples.py`` and ``tests/test_generated_api.py`` into the backend
-    folder ``output_dir``."""
+    folder ``output_dir``. With ``accounts``, the ``client`` fixture is signed in as the first account, and
+    ``tests/test_accounts.py`` checks who is let in."""
     folder = os.path.join(output_dir, TESTS_FOLDER)
     os.makedirs(folder, exist_ok=True)
     env = _env()
     with open(os.path.join(folder, "conftest.py"), mode="w", encoding="utf-8", newline="\n") as f:
-        f.write(env.get_template("tests_conftest.py.j2").render())
+        f.write(env.get_template("tests_conftest.py.j2").render(accounts=accounts))
     samples, unavailable = class_samples(model, http_methods)
     with open(os.path.join(folder, "samples.py"), mode="w", encoding="utf-8", newline="\n") as f:
         f.write(env.get_template("tests_samples.py.j2").render(model=model, samples=samples,
-                                                               unavailable=unavailable))
+                                                               unavailable=unavailable, accounts=accounts))
+    if accounts:
+        with open(os.path.join(folder, "test_accounts.py"), mode="w", encoding="utf-8", newline="\n") as f:
+            f.write(env.get_template("tests_accounts.py.j2").render())
     with open(os.path.join(folder, "test_generated_api.py"), mode="w", encoding="utf-8", newline="\n") as f:
         f.write(env.get_template("tests_api.py.j2").render(model=model, tests=class_tests(model, http_methods)))

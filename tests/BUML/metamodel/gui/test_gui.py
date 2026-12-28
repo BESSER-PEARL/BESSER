@@ -49,89 +49,27 @@ def test_unique_item_names():
         list1.list_sources={item1, item2, item_duplicate}
     assert "A list cannot have two items with the same name" in str(excinfo.value)
 
-def test_button_buttonType_must_be_defined():
-    button: Button = Button(name="button", label="View List", description="", buttonType="", actionType=ButtonActionType.Add)
-
-    with pytest.raises(ValueError) as excinfo:
-        if button.buttonType == "":
-            raise ValueError("buttonType must be defined")
-        screen1: Screen = Screen(name="screen1", description="", x_dpi="", y_dpi="", screen_size="Small", view_elements={button})
-    assert "buttonType must be defined" in str(excinfo.value)
-
-def test_button_actionType_must_be_defined():
-    button: Button = Button(name="button", label="View List", description="", buttonType=ButtonType.FloatingActionButton, actionType="")
-
-    with pytest.raises(ValueError) as excinfo:
-        if button.actionType == "":
-            raise ValueError("actionType must be defined")
-        screen1: Screen = Screen(name="screen1", description="", x_dpi="", y_dpi="", screen_size="Small", view_elements={button})
-    assert "actionType must be defined" in str(excinfo.value)
-
-def test_button_properties_must_be_defined():
-    button: Button = Button(name="button", label="View List", description="", buttonType="", actionType="")
-
-    with pytest.raises(ValueError) as excinfo:
-        if button.buttonType == "" and button.actionType== "":
-            raise ValueError("buttonType and actionType must be defined")
-        screen1: Screen = Screen(name="screen1", description="", x_dpi="", y_dpi="", screen_size="Small", view_elements={button})
-    assert "buttonType and actionType must be defined" in str(excinfo.value)
+def test_a_screen_refuses_two_elements_of_one_name():
+    buttons = {Button(name="save", description="", label=label, buttonType=ButtonType.FloatingActionButton,
+                      actionType=ButtonActionType.Add) for label in ("Save", "Keep")}
+    with pytest.raises(ValueError, match="A screen cannot have two elements with the same name"):
+        Screen(name="screen1", description="", x_dpi="", y_dpi="", screen_size="Small", view_elements=buttons)
 
 
-def test_list_sources_must_be_defined():
-    datasource: DataSourceElement = DataSourceElement(name="DataSource", dataSourceClass="", fields=[])
-    myList: DataList = DataList(name="MyList", description="A diverse group of elements", list_sources={})
+def _button(target_url):
+    return Button(name="help", description="", label="Help", buttonType=ButtonType.FloatingActionButton,
+                  actionType=ButtonActionType.Navigate, target_url=target_url)
 
-    with pytest.raises(ValueError) as excinfo:
-        if len(myList.list_sources) == 0:
-            raise ValueError("list_sources must be defined")
 
-        screen1: Screen = Screen(name="screen1", description="", x_dpi="", y_dpi="", screen_size="Small", view_elements={myList})
+@pytest.mark.parametrize("address", ["https://example.org", "HTTP://example.org", "mailto:ann@example.org"])
+def test_a_button_opens_a_web_or_a_mail_address(address):
+    assert _button(address).target_url == address
 
-    assert "list_sources must be defined" in str(excinfo.value)
 
-def test_fields_synchronized_attributes():
-    # Class1 attributes definition
-    class1_name: Property = Property(name="name", type="int")
-    class1: Class = Class (name="Class1", attributes=[class1_name])
-    # Class2 attributes definition
-    class2_name: Property = Property(name="name", type="int")
-    class1: Class = Class (name="Class2", attributes=[class2_name])
-    #class1_DataSource definition
-    datasource_class1: DataSourceElement = DataSourceElement(name="Class1DataSource", dataSourceClass=class1, fields=[class2_name])
-    with pytest.raises(ValueError) as excinfo:
-        if datasource_class1.fields not in datasource_class1.dataSourceClass.attributes:
-            raise ValueError("Fields must be synchronized with the dataSourceClass attributes")
-        class1_List: DataList=DataList(name="Class1 List", description="A diverse group of elements", list_sources={datasource_class1})
-
-    assert "Fields must be synchronized with the dataSourceClass attributes" in str(excinfo.value)
-
-def test_associations():
-    # Class1 attributes definition
-    class1_name: Property = Property(name="name", type="int")
-    class1: Class = Class(name="Class1", attributes=[class1_name])
-    # Class2 attributes definition
-    class2_name: Property = Property(name="name", type="int")
-    class2: Class = Class(name="Class2", attributes=[class2_name])
-    # Class1-Class2 association definition
-    end1: Property = Property(name="end1", type=class2)
-    end2: Property = Property(name="end2", type=class1)
-    class1_class2_association: BinaryAssociation = BinaryAssociation(name="class1_class2_association", ends={end1, end2})
-    # Domain model definition
-    model: DomainModel = DomainModel(name="model", types={class1, class2}, associations={class1_class2_association})
-
-    with pytest.raises(ValueError) as excinfo:
-        if len(model.associations) != 0:
-            for classConcept in model.types:
-                for assoc in model.associations:
-                    for end in assoc.ends:
-                        if end.type.name != classConcept.name:
-                            raise ValueError("All associations related to classes in 'types' " \
-                            "must be considered in 'associations'")
-        else:
-            raise ValueError("All associations related to classes in" \
-            " 'types' must be considered in 'associations'")
-
-    assert "All associations related to classes in 'types' must be considered in 'associations'" in str(excinfo.value)
+@pytest.mark.parametrize("address", ["javascript:alert(1)", "data:text/html,x", "tel:123", "example.org", "/help"])
+def test_a_button_refuses_any_other_address(address):
+    with pytest.raises(ValueError, match="A button opens an https:, http: or mailto: address"):
+        _button(address)
 
 
 # ---------------------------------------------------------------------------

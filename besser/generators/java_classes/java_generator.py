@@ -10,7 +10,10 @@ from besser.generators.association_classes import (
     class_links, linked_rows, method_name, unused_name, with_association_class_links,
 )
 from besser.generators.generator_interface import InvalidIdentifierError, require_valid_identifiers
+from besser.generators.java_names import qualify_library_types
 from besser.generators.python_classes.python_classes_generator import with_usable_members
+from besser.generators.python_names import UnusableModelError
+from besser.generators.spring.java_types import validate_java_package
 from besser.utilities import sort_by_timestamp
 from besser.utilities.generation_trace import trace_source, traced_environment
 
@@ -50,6 +53,15 @@ def _require_usable_getters(model: DomainModel) -> None:
                  or (end.name == "Class" and association in linked)]
     if problems:
         raise InvalidIdentifierError("\n".join(problems))
+
+
+def _require_one_parent(model: DomainModel) -> None:
+    """Refuse a class with several parents: ``extends A, B`` does not compile."""
+    problems = [f"Class '{cls.name}' specializes {' and '.join(repr(parent.name) for parent in _parents(cls))}, and a "
+                "Java class can only extend one of them. Keep one generalization and make the others associations."
+                for cls in sorted(model.get_classes(), key=lambda cls: cls.name) if len(cls.parents()) > 1]
+    if problems:
+        raise UnusableModelError("\n".join(problems))
 
 
 @lru_cache(maxsize=1)
@@ -92,11 +104,13 @@ class JavaGenerator(GeneratorInterface):
 
     def __init__(self, model: DomainModel, output_dir: str = None, package_name: str = None):
         super().__init__(model, output_dir)
-        self.package_name = package_name
+        self.package_name = validate_java_package(package_name) if package_name else None
 
     def generate(self):
         require_valid_identifiers(self.model)
         _require_usable_getters(self.model)
+        _require_one_parent(self.model)
+        types = {type_.name for type_ in (*self.model.get_classes(), *self.model.get_enumerations())}
         # An end ``class`` that is left has no getter of that name, and gets its own from association_classes.py.
         model, model_names = with_usable_members(
             self.model, lambda name: _is_reserved_word(name) and name != "class")
@@ -119,6 +133,7 @@ class JavaGenerator(GeneratorInterface):
                                              parent_members=_constructor_members(_parents(class_obj)),
                                              processed_associations=processed_associations,
                                              model_names=model_names,
-                                             package_name=package_name)
+                                             model_types=types, package_name=package_name)
+            generated_code = qualify_library_types(generated_code, types)
             self._write_traced(file_name, generated_code, trace_source(class_obj, "java_template.py.j2#file"))
             logger.info("Code generated in the location: %s", self.build_generation_path(file_name=file_name))

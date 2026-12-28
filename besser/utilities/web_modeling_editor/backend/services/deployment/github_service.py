@@ -23,6 +23,7 @@ import httpx
 from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
 
 from besser.utilities.provenance import readme_about
+from besser.utilities.three_way_merge import lf
 from besser.utilities.web_modeling_editor.backend.services.deployment.render_blueprint import RENDER_DEPLOY_URL
 from besser.utilities.web_modeling_editor.backend.services.deployment.repo_model import (
     MODEL_FILE,
@@ -435,6 +436,22 @@ class GitHubService:
             )
             return response.status_code == 204
 
+    async def _stores_as_lf(self, owner: str, repo_name: str, path: str, ref: str, received: Optional[str]) -> bool:
+        """Whether the text file ``path``, now with CRLF line endings, goes back into the repository with LF.
+
+        A repo can mark a path ``eol=crlf`` in ``.gitattributes``: its archive, which a run
+        starts from, then has CRLF, and git stores the file with LF again on commit.
+        A run that ``received`` (its ``content_hash``) the LF text itself has converted the file: that is a change.
+        """
+        try:
+            held = await self.get_file_content(owner, repo_name, path, ref=ref)
+        except (httpx.HTTPError, UnicodeDecodeError):
+            logger.warning("Could not read %s of %s/%s; pushing it with its CRLF line endings", path, owner,
+                           repo_name, exc_info=True)
+            return False
+        content = (held or {}).get("content") or ""
+        return "\n" in content and "\r\n" not in content and content_hash(content.encode("utf-8")) != received
+
     async def push_directory_to_repo(
         self,
         owner: str,
@@ -516,10 +533,15 @@ class GitHubService:
                                    exc_info=True)
                     current = None
                 unchanged = same_model_file(current and current.get("content"), content)
+            text = _as_text(content)
+            if (not unchanged and old and text is not None and b"\r\n" in content
+                    and await self._stores_as_lf(owner, repo_name, path, parent_sha, base_hashes.get(path))):
+                content = lf(content)
+                text = _as_text(content)
+                unchanged = old["sha"] == git_blob_sha(content)
             if unchanged and old["mode"] == mode:
                 continue
             uploaded.append(path)
-            text = _as_text(content)
             if text is not None and inlined + len(content) <= _MAX_INLINE_BYTES:
                 inlined += len(content)
                 tree_entries.append({"path": path, "mode": mode, "type": "blob", "content": text})
@@ -561,7 +583,7 @@ class GitHubService:
         directory = Path(directory_path).resolve()
         files: Dict[str, tuple[bytes, bool]] = {}
         skipped_unsafe = 0
-        for candidate in directory.rglob("*"):
+        for candidate in sorted(directory.rglob("*")):
             if candidate.is_symlink():
                 skipped_unsafe += 1
                 continue

@@ -1,95 +1,72 @@
 Backend example
 ==================
 
-This example showcases the BESSER backend generator's capability to produce essential components for a backend service, based on the Library example B-UML model.
+The :doc:`../generators/backend` turns the :doc:`library model <library_example>` into an API with a database. This page starts
+it and creates a book in it.
 
-The generator creates a modular backend — a slim ``main_api.py`` entry point, one router module
-per class under ``routers/``, the shared ``database.py`` session setup, plus the ORM and
-validation models. Here's a snippet from the generated files:
+Generate and start it
+---------------------
 
-``main_api.py``: The FastAPI application entry point that wires in one router per class:
+The script of the :doc:`library example <library_example>` writes the backend to ``output_backend``. Install its packages and
+start it:
+
+.. code-block:: console
+
+   cd output_backend
+   pip install -r requirements.txt
+   python main_api.py
+
+Open ``http://localhost:8000/docs``: it lists the routes of ``Library``, ``Book`` and ``Author``, and you can try each one there.
+The first start creates the database, the file ``data/Library_model.db``.
+
+Create a library, an author and a book
+--------------------------------------
+
+In the model, a book is in one library and has at least one author, so these two come first. In another terminal:
+
+.. code-block:: console
+
+   curl -X POST http://localhost:8000/library/ -H "Content-Type: application/json" \
+        -d '{"name": "City Library", "address": "1 Main Street"}'
+   curl -X POST http://localhost:8000/author/ -H "Content-Type: application/json" \
+        -d '{"name": "Frank Herbert", "email": "frank@example.org"}'
+   curl -X POST http://localhost:8000/book/ -H "Content-Type: application/json" \
+        -d '{"title": "Dune", "pages": 412, "release": "1965-08-01", "locatedIn": 1, "writtenBy": [1]}'
+
+The last one answers with the stored book and the ids of its authors:
+
+.. code-block:: json
+
+   {"book": {"title": "Dune", "pages": 412, "locatedIn_id": 1, "release": "1965-08-01", "id": 1}, "author_ids": [1]}
+
+The rules of the model hold. A book without an author (``"writtenBy": []``) is refused with *At least 1 Author(s) required*, and
+the library cannot be deleted while a book is in it: *Cannot delete Library 1: Book 1 requires at least 1 locatedIn*.
+
+Where it comes from
+-------------------
+
+Each class has its routes in a file of its own, such as ``routers/book.py``, its table in ``sql_alchemy.py`` and the check of what
+a client sends in ``pydantic_classes.py``:
 
 .. code-block:: python
-
-   app = FastAPI(title="Library model API", ...)
-
-   ############################################
-   #   Routers
-   ############################################
-
-   app.include_router(library_router.router)
-   app.include_router(book_router.router)
-   app.include_router(author_router.router)
-
-``routers/book.py``: All of the ``Book`` endpoints live in their own router module:
-
-.. code-block:: python
-
-   from database import get_db
-
-   router = APIRouter()
-
-   @router.get("/book/", response_model=None, tags=["Book"])
-   def get_all_book(detailed: bool = False, database: Session = Depends(get_db)) -> list:
-       book_list = database.query(Book).all()
-       return book_list
-
-``database.py``: The shared engine and session setup (the SQLite file defaults to
-``data/Library_model.db`` and can be overridden with the ``DATABASE_URL`` environment variable):
-
-.. code-block:: python
-
-   def init_db():
-       SQLALCHEMY_DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./data/Library_model.db")
-       ...
-       SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-       Base.metadata.create_all(bind=engine)
-       return SessionLocal
-
-
-``sql_alchemy.py``:  This file includes the SQLAlchemy ORM models that map Python classes to database tables:
-
-.. code-block:: python
+   :caption: output_backend/sql_alchemy.py
 
    class Book(Base):
-    __tablename__ = "book"
-    id: Mapped[int] = mapped_column(primary_key=True)
-    pages: Mapped[int] = mapped_column(Integer)
-    title: Mapped[str] = mapped_column(Text().with_variant(String(4000), "oracle"))
-    release: Mapped[datetime] = mapped_column(DateTime)
-
-
-   #--- Foreign keys and relationships of the library table
-   Library.has: Mapped[List["Book"]] = relationship("Book", back_populates="locatedIn")
-
-``pydantic_classes.py`` : Comprises Pydantic models for data validation and serialization:
+       __tablename__ = "book"
+       id: Mapped_[int] = mapped_column(primary_key=True)
+       title: Mapped_[str] = mapped_column(Text_().with_variant(String_(4000), "oracle"))
+       pages: Mapped_[int] = mapped_column(Integer_)
+       release: Mapped_[dt_date] = mapped_column(Date_)
+       locatedIn_id: Mapped_[int] = mapped_column(ForeignKey_("library.id"), index=True)
 
 .. code-block:: python
+   :caption: output_backend/pydantic_classes.py
 
-  class BookCreate(BaseModel):
-    pages: int
-    title: str
-    release: datetime
-    library_id: int
-    authors: Optional[List[Union["AuthorCreate", int]]] = None
+   class BookCreate(BaseModel):
+       pages: int
+       release: date
+       title: str
+       writtenBy: List[int]  # N:M Relationship
+       locatedIn: int  # N:1 Relationship (mandatory)
 
-After installing the dependencies (``pip install -r requirements.txt``) and launching the main_api.py file
-(``python main_api.py``), the server will be up and running, and the client can interact with the backend service through the defined REST API endpoints.
-It will create a SQLite database according to the defined models in the sql_alchemy.py file.
-
-.. image:: ../img/library_database.png
-  :width: 250
-  :alt: SQLite Database Structure for a Library
-  :align: center
-
-After doing POST request to the endpoint, the database will be updated with the new book information:
-
-.. image:: ../img/book_table_backend.png
-  :width: 600
-  :alt: Book Table in the Database
-  :align: center
-
-
-.. note::
-    It is important to note that the generated code is a starting point and can be further customized to meet the specific requirements of the backend service.
-
+:doc:`../generators/backend` explains every file and route, and how to add your own code.

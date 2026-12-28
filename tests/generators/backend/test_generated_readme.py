@@ -1,6 +1,7 @@
 """The generated backend has a README, and what it says to type works."""
 import json
 import logging
+import os
 import re
 import shlex
 from pathlib import Path
@@ -349,18 +350,31 @@ def test_what_it_says_about_a_model_change_is_true(tmp_path):
 
 
 def test_what_it_says_about_the_old_data_is_true(tmp_path):
+    if not os.environ.get("CI"):
+        pytest.importorskip("alembic")
     readme = _generate(tmp_path, _library(), tests=True)
-    assert "A data file made by the old model may no longer fit; deleting it deletes its records." in readme
+    text = " ".join(readme.split())
+    assert "It changes the data to the new model, after a copy of the file, and keeps the records" in text
     with booted(tmp_path) as (client, _):
         _curl(client, _command_blocks(readme)[1][0])
+    database = tmp_path / "boot_gate.db"
+    before = database.read_bytes()
 
-    create, read = _command_blocks(_generate(tmp_path, _library(isbn=StringType), tests=True))[1]
+    assert "where it cannot know what to do, it says so and changes nothing" in text
+    _generate(tmp_path, _library(isbn=StringType), tests=True)
+    with pytest.raises(SystemExit, match="Book.isbn is new and required, and 1 record has no value for it"):
+        with booted(tmp_path):
+            pass
+    assert database.read_bytes() == before
+
+    model = _library(isbn=StringType)
+    [isbn] = [attribute for attribute in model.get_class_by_name("Book").attributes if attribute.name == "isbn"]
+    isbn.is_optional = True
+    read = _command_blocks(_generate(tmp_path, model, tests=True))[1][1]
     with booted(tmp_path) as (client, _):
-        assert client.get("/book/").status_code == 500
-    (tmp_path / "boot_gate.db").unlink()
-    with booted(tmp_path) as (client, _):
-        assert _curl(client, read) == []
-        assert _curl(client, create)["isbn"]
+        [book] = _curl(client, read)
+        assert book["isbn"] is None
+    assert (tmp_path / "boot_gate.backup-1.db").read_bytes()
 
 
 OURS = "# Ours\n\nPrint labels with F8.\n"

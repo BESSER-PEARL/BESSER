@@ -442,6 +442,12 @@ const failures: Record<string, any> = {
   invalid: { status: 422, data: { detail: [{ loc: ["body", "title"], msg: "Field required", type: "missing" }] } },
   missing: { status: 404, data: { error: "Book not found", message: "Book not found", detail: "Book not found" } },
   crashed: { status: 500, data: "Internal Server Error" },
+  named: { status: 422, data: { detail: [{ loc: ["body"], type: "value_error",
+    msg: "Value error, Constraint 'endAfterStart' violated: self.endsAt > self.startsAt" }] } },
+  described: { status: 422, data: { detail: [{ loc: ["body"], type: "value_error",
+    msg: "Value error, The end must be after the start." }] } },
+  committed: { status: 422, data: { detail: "Room 1 breaks the rule no_overlap: context Room inv no_overlap: self.x" } },
+  explained: { status: 422, data: { detail: "Room 1 breaks the rule no_overlap: Two bookings overlap" } },
 };
 const out: Record<string, any> = {};
 for (const [name, response] of Object.entries(failures)) {
@@ -460,6 +466,12 @@ console.log(JSON.stringify(out));
         "missing": [True, 404, "Book not found", {}, "This book does not exist any more."],
         "crashed": [True, 500, "Internal Server Error", {},
                     "Something went wrong on the server. Please try again in a moment."],
+        "named": [True, 422, "This is not allowed: end after start", {"body": "This is not allowed: end after start"},
+                  'This is not allowed: "End after start".'],
+        "described": [True, 422, "The end must be after the start.", {"body": "The end must be after the start."},
+                      "The end must be after the start."],
+        "committed": [True, 422, "This is not allowed: no overlap", {}, 'This is not allowed: "No overlap".'],
+        "explained": [True, 422, "Two bookings overlap", {}, "Two bookings overlap."],
         "network": "The server cannot be reached. Check your connection and try again.",
     }
 

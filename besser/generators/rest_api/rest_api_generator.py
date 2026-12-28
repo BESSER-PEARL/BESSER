@@ -17,6 +17,9 @@ from besser.utilities.template_cache import CachedEnvironment
 logger = logging.getLogger(__name__)
 
 HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
+#: What database_update.py of a generated backend needs installed: every file of an app that names Alembic takes it from
+#: here. A range, as the images differ in their Python: Alembic 1.20 needs 3.10, and one image has 3.9.
+ALEMBIC_REQUIREMENT = "alembic>=1.13.1,<2"
 #: The routers of the full backend have no PATCH route.
 BACKEND_HTTP_METHODS = ("GET", "POST", "PUT", "DELETE")
 
@@ -51,7 +54,7 @@ def _key_name(cls: Class) -> str:
 
 def _related_ends(cls: Class) -> list:
     """The ends of ``cls``, its parents' included, that name records of their own: the ids of a many-to-many
-    end, and the record of a many-to-one end."""
+    end, and the record of a many-to-one end. Only navigable ends: the Pydantic class has a field for no other."""
     ends = {}
     for owner in (cls, *cls.all_parents()):
         for association in owner.associations:
@@ -59,7 +62,7 @@ def _related_ends(cls: Class) -> list:
                 continue
             for end in association.ends:
                 other = end.opposite_end()
-                if other.type.name == owner.name and other.multiplicity.max > 1:
+                if end.is_navigable and other.type.name == owner.name and other.multiplicity.max > 1:
                     records = [f"*{kind.name.lower()}_list" for kind in (
                         end.type, *sorted(end.type.all_specializations(), key=lambda kind: kind.name))]
                     ends[end.name] = {
@@ -98,9 +101,12 @@ class RESTAPIGenerator(GeneratorInterface):
         self.nested_creations = nested_creations
         self.port = port
 
-    def generate_requirements(self):
+    def generate_requirements(self, extra: tuple = ()):
         """
         Generates requirements.txt file with necessary dependencies
+
+        Args:
+            extra (tuple, optional): Requirements added after the usual ones.
         """
         requirements = [
             "fastapi>=0.110.0",
@@ -108,8 +114,11 @@ class RESTAPIGenerator(GeneratorInterface):
             "pydantic>=2.0.0",
             "typing-extensions>=4.6.0",
             "sqlalchemy>=2.0.0",
-            "python-multipart>=0.0.6"
+            "python-multipart>=0.0.6",
         ]
+        if self.backend:
+            requirements.append(ALEMBIC_REQUIREMENT)
+        requirements.extend(extra)
 
         file_path = self.build_generation_path(file_name="requirements.txt")
         with open(file_path, "w") as f:

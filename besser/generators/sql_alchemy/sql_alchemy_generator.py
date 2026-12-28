@@ -2,7 +2,8 @@ import logging
 import os
 from functools import partial
 from besser.generators.default_literals import register_default_literals, server_default
-from besser.BUML.metamodel.structural import AssociationClass, DomainModel, Property
+from besser.generators.structural_utils import is_server_stamped
+from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Property
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_database_file_name, require_valid_identifiers
 from besser.generators.sql_alchemy.ocl_check_constraints import (
@@ -20,6 +21,7 @@ from besser.generators.structural_utils import (
     get_deferred_fk_associations,
     get_foreign_keys,
     is_alternate_key,
+    is_many_valued,
     is_shadowed_by_association_end,
     is_tableless,
     key_attribute,
@@ -437,6 +439,20 @@ class SQLAlchemyGenerator(GeneratorInterface):
         def column(name: str) -> str:
             return beside_key.get(name) or model_names.get(name, name)
 
+        def on_delete(end: Property) -> str:
+            """What a key to the whole of a composition adds in a script: the classes delete the parts themselves.
+            SQL Server refuses a table that two such keys can reach."""
+            return ', ondelete="CASCADE"' if end.is_composite and not methods and dbms != "mssql" else ""
+
+        foreign_keys = get_foreign_keys(self.model)
+
+        def on_delete_of_parent(parent: Class) -> str:
+            """What the key of a subclass to the table of ``parent`` adds: the row of a part that is deleted with its
+            whole takes the rows of its subclasses with it."""
+            return next(filter(None, (
+                on_delete(end) for cls in (parent, *parent.all_parents()) for end in cls.association_ends()
+                if foreign_keys.get(end.owner.name) == [cls.name, end.name])), "")
+
         index_names = set()
 
         def has_free_index_name(table: str, column_name: str) -> bool:
@@ -449,7 +465,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
         classes, asso_classes = self.separate_classes()
         concrete_parents = self.get_concrete_table_inheritance()
         external_id_keys, composite_keys = self.get_external_id_keys(
-            classes + asso_classes, concrete_parents, get_foreign_keys(self.model), self.get_ids())
+            classes + asso_classes, concrete_parents, foreign_keys, self.get_ids())
         unique_attributes = {}
         for _, attribute in self.get_unique_invariants():
             unique_attributes.setdefault(attribute.owner.name, set()).add(attribute.name)
@@ -463,10 +479,12 @@ class SQLAlchemyGenerator(GeneratorInterface):
                            is_alternate_key=is_alternate_key,
                            end_hidden_by_attribute=end_hidden_by_attribute,
                            has_free_index_name=has_free_index_name,
+                           on_delete=on_delete, on_delete_of_parent=on_delete_of_parent, tables_only=not methods,
                            string_type=partial(self.get_string_type, dbms=dbms),
                            orm_names=orm_names,
                            share_objects=share_objects)
         # The mapped attribute name of a model attribute (see orm_attribute_names)
+        env.tests['many_valued'] = is_many_valued
         env.filters['orm'] = lambda name: orm_names.get(name, name)
         env.filters['column'] = column
         env.filters['discriminator_name'] = discriminator_name
@@ -475,6 +493,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
         # used to be interpolated raw into the generated module — which
         # SQLGenerator then EXECUTES. These emit literals, never expressions.
         register_default_literals(env)
+        env.globals['is_server_stamped'] = is_server_stamped
         # A modelled default is also written as a DEFAULT clause of the DDL, for the target database
         env.filters['server_default'] = partial(server_default, dbms=dbms)
         template = env.get_template('sql_alchemy_template.py.j2')
@@ -483,6 +502,8 @@ class SQLAlchemyGenerator(GeneratorInterface):
             asso_classes=asso_classes,
             referenced_asso=self.get_referenced_association_classes(asso_classes),
             types=self.TYPES,
+            has_floats=any(attribute.type.name == "float" for cls in self.model.get_classes()
+                           for attribute in cls.attributes),
             associations=self.model.associations,
             enumerations=self.model.get_enumerations(),
             mapper_name=free_name("_Mapper", {type_.name for type_ in self.model.types}),

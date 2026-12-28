@@ -7,6 +7,23 @@ v4 node and never mutate their input.
 
 from __future__ import annotations
 
+from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
+
+_ROWS, _OBJECT, _TEXT, _KEY = "a list of objects", "an object", "text", "text or a number"
+_ANY = ""  # anything: only what it holds is checked
+#: What the fields that hold the structure of a class or object diagram are in its JSON.
+_DIAGRAM_SHAPES = {
+    "title": _TEXT, "model": _OBJECT, "nodes": _ROWS, "edges": _ROWS, "data": _OBJECT, "position": _OBJECT,
+    "attributes": _ROWS, "methods": _ROWS, "parameters": _ANY, "id": _KEY, "name": _TEXT,
+    "stereotype": _TEXT, "sourceRole": _TEXT, "targetRole": _TEXT, "classId": _KEY, "attributeId": _KEY,
+    "associationId": _KEY,
+}
+#: The same of the pages of a GUI diagram.
+GUI_SHAPES = {
+    "pages": _ROWS, "frames": _ROWS, "component": _OBJECT, "components": "a list or text", "attributes": _OBJECT,
+    "styles": _ROWS, "name": _KEY,
+}
+
 
 def node_data(node: dict) -> dict:
     """Return the ``data`` dict of a node (always a dict, never ``None``)."""
@@ -85,6 +102,32 @@ def node_layout(node: dict, nodes_by_id: dict) -> dict:
     return layout
 
 
+def reject_wrong_shapes(value: object, shapes: dict[str, str], owner: str = "the diagram", ids: tuple = ()) -> None:
+    """Raise ``ConversionError`` for a field of ``value`` that is not what ``shapes`` says, naming the field and
+    the element it belongs to. An empty value passes: the converters read it as an absent one."""
+    if isinstance(value, list):
+        for item in value:
+            reject_wrong_shapes(item, shapes, owner, ids)
+    if not isinstance(value, dict):
+        return
+    name, own_id = value.get("name"), value.get("id")
+    if isinstance(own_id, str):
+        owner, ids = f"the element '{own_id}'", (own_id, *ids)
+    if isinstance(name, str) and name:
+        owner = f"'{name}'"
+    for key, shape in shapes.items():
+        field = value.get(key)
+        if not field:
+            continue
+        fits = {
+            _ANY: True, _ROWS: isinstance(field, list) and all(isinstance(item, dict) for item in field),
+            _OBJECT: isinstance(field, dict), _TEXT: isinstance(field, str), _KEY: isinstance(field, (str, int, float)),
+        }.get(shape, isinstance(field, (list, str)))
+        if not fits:
+            raise ConversionError(f"'{key}' of {owner} has to be {shape} in the JSON of the diagram.", ids)
+        reject_wrong_shapes(field, shapes, owner, ids)
+
+
 def reject_unreadable_model(json_data: object, diagram_type: str) -> None:
     """Raise ``ConversionError`` for a legacy v3 or malformed diagram, which
     would otherwise convert to an empty or broken model."""
@@ -95,3 +138,5 @@ def reject_unreadable_model(json_data: object, diagram_type: str) -> None:
     if isinstance(json_data, dict):
         title = json_data.get("title") if isinstance(json_data.get("title"), str) else None
         ensure_diagram_not_legacy(json_data.get("model"), diagram_type=diagram_type, title=title)
+        if diagram_type in ("ClassDiagram", "ObjectDiagram"):
+            reject_wrong_shapes(json_data, _DIAGRAM_SHAPES)

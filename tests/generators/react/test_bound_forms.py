@@ -87,7 +87,7 @@ def test_a_bound_form_posts_to_the_class_endpoint(build_app, jsx):
     assert "e.preventDefault(); }}" not in page
     # Real labels: <label for> or the preceding label; an input drawn with only a placeholder shows only that.
     assert '{"Your name"}<span' in page and '{"Age"}<span' in page
-    assert '"aria-label": "Email"' in page and '{"Email"}' not in page
+    assert 'aria-label="Email"' in page and '{"Email"}' not in page
 
     block = app.file("components", "runtime", "FormBlock.tsx")
     assert 'await apiRequest("POST", endpoint, { body: payload });' in block

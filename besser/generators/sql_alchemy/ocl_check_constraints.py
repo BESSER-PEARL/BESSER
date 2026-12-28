@@ -2,15 +2,16 @@
 
 Only a deliberately small, safe subset of OCL is translated: an invariant whose
 context is a class with its own table and whose body is a comparison between
-``self.<attribute>`` and a literal, or an ``and`` of such comparisons::
+``self.<attribute>`` and a literal or another attribute of the class, or an ``and`` of such comparisons::
 
     context Book inv: self.pages > 0
     context Book inv: self.pages >= 1 and self.pages <= 1000
     context Book inv: self.title <> ''
     context Book inv: 0 < self.price
+    context Loan inv: self.lentOn <= self.dueOn
 
 Anything else (``or``, ``not``, navigation, collection operations, enum literals,
-attribute-to-attribute comparisons, inherited or derived attributes, ...) is
+inherited or derived attributes, ...) is
 skipped silently, with a debug log entry: a constraint that cannot be enforced
 by the database is still enforced by the application-level validators.
 
@@ -69,6 +70,9 @@ _ALLOWED_BY_TYPE = {
     "str": ((StringLiteralExpression,), {"==", "!="}),
     "bool": ((BooleanLiteralExpression,), {"==", "!="}),
 }
+
+#: Attribute types whose columns every database orders, by what they can be compared with.
+_ORDERED = {"int": "number", "float": "number", "date": "date", "datetime": "datetime", "time": "time"}
 
 _INVARIANT_HEADER = re.compile(r"^\s*context\s+(\w+)\s+inv\b")
 
@@ -252,6 +256,8 @@ def _translate_comparison(expression, context: Class, types: Dict[str, str]) -> 
     if len(expression.arguments) != 3:
         raise _NotTranslatable("unexpected comparison shape")
     left, _, right = expression.arguments
+    if _is_self_attribute(left) and _is_self_attribute(right):
+        return _translate_pair(*(_own_attribute(context, side.property) for side in (left, right)), operator, types)
     if _is_self_attribute(left):
         prop_call, literal = left, right
     elif _is_self_attribute(right):
@@ -273,6 +279,14 @@ def _translate_comparison(expression, context: Class, types: Dict[str, str]) -> 
 
     value = _literal_value(literal, type_name)
     return f"_sa_column({attribute.name!r}, {types[type_name]}) {operator} {value!r}"
+
+
+def _translate_pair(left: Property, right: Property, operator: str, types: Dict[str, str]) -> str:
+    kinds = {_ORDERED.get(attribute.type.name) for attribute in (left, right)}
+    if None in kinds or len(kinds) > 1:
+        raise _NotTranslatable(f"{left.name!r} and {right.name!r} are not compared alike by every database")
+    left, right = (f"_sa_column({attribute.name!r}, {types[attribute.type.name]})" for attribute in (left, right))
+    return f"{left} {operator} {right}"
 
 
 def _is_self_attribute(expression) -> bool:

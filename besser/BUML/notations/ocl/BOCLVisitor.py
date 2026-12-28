@@ -1,4 +1,4 @@
-# Generated from ./BOCL.g4 by ANTLR 4.13.2
+# Generated from BOCL.g4 by ANTLR 4.13.1
 from antlr4 import *
 if "." in __name__:
     from .BOCLParser import BOCLParser
@@ -14,13 +14,13 @@ class BOCLVisitor(ParseTreeVisitor):
         return self.visitChildren(ctx)
 
 
-    # Visit a parse tree produced by BOCLParser#preCondition.
-    def visitPreCondition(self, ctx:BOCLParser.PreConditionContext):
+    # Visit a parse tree produced by BOCLParser#operationContract.
+    def visitOperationContract(self, ctx:BOCLParser.OperationContractContext):
         return self.visitChildren(ctx)
 
 
-    # Visit a parse tree produced by BOCLParser#postCondition.
-    def visitPostCondition(self, ctx:BOCLParser.PostConditionContext):
+    # Visit a parse tree produced by BOCLParser#operationCondition.
+    def visitOperationCondition(self, ctx:BOCLParser.OperationConditionContext):
         return self.visitChildren(ctx)
 
 
@@ -64,18 +64,38 @@ class BOCLVisitor(ParseTreeVisitor):
         return self.visitChildren(ctx)
 
 
+    # Visit a parse tree produced by BOCLParser#name.
+    def visitName(self, ctx:BOCLParser.NameContext):
+        return self.visitChildren(ctx)
+
+
+    # Visit a parse tree produced by BOCLParser#keyword.
+    def visitKeyword(self, ctx:BOCLParser.KeywordContext):
+        return self.visitChildren(ctx)
+
+
     # Visit a parse tree produced by BOCLParser#iteratorVarDecl.
     def visitIteratorVarDecl(self, ctx:BOCLParser.IteratorVarDeclContext):
         return self.visitChildren(ctx)
 
 
-    # Visit a parse tree produced by BOCLParser#iteratorOp.
-    def visitIteratorOp(self, ctx:BOCLParser.IteratorOpContext):
+    # Visit a parse tree produced by BOCLParser#iteratorVar.
+    def visitIteratorVar(self, ctx:BOCLParser.IteratorVarContext):
         return self.visitChildren(ctx)
 
 
-    # Visit a parse tree produced by BOCLParser#compOp.
-    def visitCompOp(self, ctx:BOCLParser.CompOpContext):
+    # Visit a parse tree produced by BOCLParser#letVar.
+    def visitLetVar(self, ctx:BOCLParser.LetVarContext):
+        return self.visitChildren(ctx)
+
+
+    # Visit a parse tree produced by BOCLParser#collectionItem.
+    def visitCollectionItem(self, ctx:BOCLParser.CollectionItemContext):
+        return self.visitChildren(ctx)
+
+
+    # Visit a parse tree produced by BOCLParser#iteratorOp.
+    def visitIteratorOp(self, ctx:BOCLParser.IteratorOpContext):
         return self.visitChildren(ctx)
 
 
@@ -134,6 +154,11 @@ class BOCLVisitor(ParseTreeVisitor):
         return self.visitChildren(ctx)
 
 
+    # Visit a parse tree produced by BOCLParser#letExpr.
+    def visitLetExpr(self, ctx:BOCLParser.LetExprContext):
+        return self.visitChildren(ctx)
+
+
     # Visit a parse tree produced by BOCLParser#arrowIncludes.
     def visitArrowIncludes(self, ctx:BOCLParser.ArrowIncludesContext):
         return self.visitChildren(ctx)
@@ -164,6 +189,11 @@ class BOCLVisitor(ParseTreeVisitor):
         return self.visitChildren(ctx)
 
 
+    # Visit a parse tree produced by BOCLParser#arrowNamedCall.
+    def visitArrowNamedCall(self, ctx:BOCLParser.ArrowNamedCallContext):
+        return self.visitChildren(ctx)
+
+
     # Visit a parse tree produced by BOCLParser#intersection.
     def visitIntersection(self, ctx:BOCLParser.IntersectionContext):
         return self.visitChildren(ctx)
@@ -186,11 +216,6 @@ class BOCLVisitor(ParseTreeVisitor):
 
     # Visit a parse tree produced by BOCLParser#addSubExpr.
     def visitAddSubExpr(self, ctx:BOCLParser.AddSubExprContext):
-        return self.visitChildren(ctx)
-
-
-    # Visit a parse tree produced by BOCLParser#dotClosureNavigation.
-    def visitDotClosureNavigation(self, ctx:BOCLParser.DotClosureNavigationContext):
         return self.visitChildren(ctx)
 
 
@@ -229,11 +254,6 @@ class BOCLVisitor(ParseTreeVisitor):
         return self.visitChildren(ctx)
 
 
-    # Visit a parse tree produced by BOCLParser#dotDateNavigation.
-    def visitDotDateNavigation(self, ctx:BOCLParser.DotDateNavigationContext):
-        return self.visitChildren(ctx)
-
-
     # Visit a parse tree produced by BOCLParser#arrowIsEmpty.
     def visitArrowIsEmpty(self, ctx:BOCLParser.ArrowIsEmptyContext):
         return self.visitChildren(ctx)
@@ -264,13 +284,23 @@ class BOCLVisitor(ParseTreeVisitor):
         return self.visitChildren(ctx)
 
 
-    # Visit a parse tree produced by BOCLParser#dotSizeNavigation.
-    def visitDotSizeNavigation(self, ctx:BOCLParser.DotSizeNavigationContext):
+    # Visit a parse tree produced by BOCLParser#atPre.
+    def visitAtPre(self, ctx:BOCLParser.AtPreContext):
         return self.visitChildren(ctx)
 
 
     # Visit a parse tree produced by BOCLParser#mulDivExpr.
     def visitMulDivExpr(self, ctx:BOCLParser.MulDivExprContext):
+        return self.visitChildren(ctx)
+
+
+    # Visit a parse tree produced by BOCLParser#arrowNamedIterator.
+    def visitArrowNamedIterator(self, ctx:BOCLParser.ArrowNamedIteratorContext):
+        return self.visitChildren(ctx)
+
+
+    # Visit a parse tree produced by BOCLParser#dotKeywordNavigation.
+    def visitDotKeywordNavigation(self, ctx:BOCLParser.DotKeywordNavigationContext):
         return self.visitChildren(ctx)
 
 
@@ -326,6 +356,11 @@ class BOCLVisitor(ParseTreeVisitor):
 
     # Visit a parse tree produced by BOCLParser#parenExpr.
     def visitParenExpr(self, ctx:BOCLParser.ParenExprContext):
+        return self.visitChildren(ctx)
+
+
+    # Visit a parse tree produced by BOCLParser#collectionLiteral.
+    def visitCollectionLiteral(self, ctx:BOCLParser.CollectionLiteralContext):
         return self.visitChildren(ctx)
 
 

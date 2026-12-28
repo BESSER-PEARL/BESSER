@@ -2383,9 +2383,11 @@ def _literal_texts(editor: ModelEditor, literal: EnumerationLiteral) -> tuple[di
         if quoted not in (constraint.expression or ""):
             continue
         tokens = _ocl_tokens(constraint.expression)
-        mine, doubt = [], False
+        quotes = [token for token in tokens if token.type == BOCLLexer.STRING_LITERAL and token.text == quoted]
+        mine = _literal_occurrences(editor, literal, constraint, quotes)
+        doubt = False
         for index, token in enumerate(tokens):
-            if token.type != BOCLLexer.STRING_LITERAL or token.text != quoted:
+            if token not in quotes or token in mine:
                 continue
             navigation = _compared_navigation(tokens, index)
             if navigation is not None and navigation[0] == "self" and len(navigation) == 2:
@@ -2401,9 +2403,34 @@ def _literal_texts(editor: ModelEditor, literal: EnumerationLiteral) -> tuple[di
                 mine.append(token)
         if doubt:
             unclear.append(constraint.name)
-        elif mine:
+        if mine:
             found[constraint.name] = mine
     return found, unclear
+
+
+def _literal_occurrences(editor: ModelEditor, literal: EnumerationLiteral, constraint: Constraint,
+                         candidates: list[Any]) -> list[Any]:
+    """Which of ``candidates`` (its quoted name) the parser compares to the enumeration of ``literal``.
+
+    The parser refuses text that is no literal of the enumeration it is compared to. So with ``literal`` renamed to
+    a name nothing else has, the fewest tokens to rename for the constraint to parse are those that mean it.
+    """
+    text = invariant_text(constraint)
+    shift = len(text) - len(constraint.expression)
+    if len(candidates) > _MAX_OCL_OCCURRENCES or not isinstance(constraint.context, Class) \
+            or not _parses(text, editor.model, constraint.context):
+        return []
+    old = literal.name
+    literal.name = _OCL_PROBE
+    try:
+        for size in range(len(candidates) + 1):
+            for chosen in itertools.combinations(candidates, size):
+                spans = [(token.start + shift, token.stop + shift) for token in chosen]
+                if _parses(_replace_tokens(text, spans, f"'{_OCL_PROBE}'"), editor.model, constraint.context):
+                    return list(chosen)
+    finally:
+        literal.name = old
+    return []
 
 
 def _rename_literal_texts(editor: ModelEditor, literal: EnumerationLiteral, new: str) -> str:

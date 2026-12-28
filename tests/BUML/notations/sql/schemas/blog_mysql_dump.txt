@@ -1,0 +1,27 @@
+class Comments
+  text: str
+class Posts
+  title: str max_length=200
+  body: str?
+  rating: float? default_value=0.0
+  published_at: datetime?
+  flags: str?
+class Tags
+  name: str is_id max_length=30
+  group: str? max_length=30
+class Users
+  username: str max_length=50
+  email: str? max_length=120
+  role: UsersRole default_value='reader'
+  active: bool default_value=True
+  last_login: datetime?
+enum UsersRole: admin, editor, reader
+link Comments_parent: Comments.parent 0..1 -- Comments.parent_comments 0..*
+link Comments_post: Posts.post 1..1 -- Comments.comments 0..*
+link Posts_author: <>Users.author 1..1 -- Posts.posts 0..*
+link followers: Users.followers 0..* -- Users.followeds 0..*
+link post_tags: Posts.posts 0..* -- Tags.tags 0..*
+rule context Users inv Users_email_unique: Users.allInstances()->isUnique(email)
+rule context Users inv Users_username_unique: Users.allInstances()->isUnique(username)
+left out Defaults and values the database computes were left out: posts.published_at
+left out Types the model does not have became text: posts.flags (SET('pinned', 'hidden'))

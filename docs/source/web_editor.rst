@@ -8,10 +8,10 @@ download generated code. Open `editor.besser-pearl.org
 Start using the editor
 ----------------------
 
-* :doc:`start/browser`: create a project and download your first code.
+* :doc:`start/browser`: go from a model to a running app.
 * `Editor user guide <https://besser.readthedocs.io/projects/besser-web-modeling-editor/en/latest/>`_:
   diagram tools, project backups, display settings, and AI features.
-* :doc:`guides/choose-generator`: choose an output for your model.
+* :doc:`guides/choose-generator`: choose a generator or the agent for your model.
 * :doc:`guides/build-with-ai`: review a model and generate an application.
 
 The editor guide is the reference for interface instructions and screenshots.
@@ -69,6 +69,24 @@ of the attribute, becomes ``Property.max_length`` in B-UML (:doc:`buml_language/
 is enforced by the SQL, SQLAlchemy, Django, Pydantic, FastAPI backend, Spring, Supabase and JSON Schema
 generators (the generated React app relies on the backend's check). The assistant reads and sets lengths too,
 and the traceability recording lists a length change as an update of the attribute.
+
+.. _import_sql_plantuml_drawio:
+
+Class diagram from SQL, PlantUML or draw.io
+-------------------------------------------
+
+**File > Import > SQL, PlantUML or draw.io…** adds a class diagram to the open project from something you already have:
+
+* the ``CREATE TABLE`` statements of a database (``.sql``): PostgreSQL, MySQL, SQLite, SQL Server or Oracle,
+* a class diagram written with PlantUML (``.puml``, ``.plantuml``),
+* a class diagram drawn with draw.io (``.drawio``, ``.xml``).
+
+Choose a file, drop it on the dialog, or paste the text. The diagram is arranged and opened as a new tab. When the file says
+something that a class diagram has no place for, such as a view of the database or a note of the drawing, the dialog lists it.
+The SQL is read, never executed, and nothing connects to your database.
+
+:doc:`buml_language/model_building/sql_structural`, :doc:`buml_language/model_building/plantuml_structural` and
+:doc:`buml_language/model_building/drawio_structural` say what is read.
 
 Knowledge-graph diagrams
 ------------------------

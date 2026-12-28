@@ -54,7 +54,7 @@ _NEVER = frozenset({"id", "type", "list", "dict", "set", "filter", "map",
 # backends, and importing one has no side effect. Never an arbitrary stdlib name: ``email``,
 # ``token``, ``code`` and ``string`` are far likelier to be an undefined variable.
 _STDLIB_IMPORTABLE = frozenset({
-    "base64", "collections", "copy", "csv", "decimal", "enum", "functools", "hashlib", "hmac",
+    "base64", "collections", "copy", "csv", "datetime", "decimal", "enum", "functools", "hashlib", "hmac",
     "io", "itertools", "json", "logging", "math", "os", "pathlib", "random", "re", "secrets",
     "shutil", "statistics", "sys", "textwrap", "traceback", "uuid", "warnings", "zlib",
 })
@@ -111,6 +111,30 @@ def _used_only_as_module(tree: ast.AST, name: str) -> bool:
     attribute_bases = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
     uses = [node for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id == name]
     return bool(uses) and all(id(node) in attribute_bases for node in uses)
+
+
+def _called_or_decorating(tree: ast.AST, name: str) -> bool:
+    """Whether every load of ``name`` calls it or decorates a definition."""
+    used_so = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    used_so |= {id(decorator) for node in ast.walk(tree) for decorator in getattr(node, "decorator_list", [])}
+    uses = [node for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id == name]
+    return bool(uses) and all(id(node) in used_so for node in uses)
+
+
+def _used_as_exported(tree: ast.AST, name: str, module_name: str) -> bool:
+    """Whether the file uses ``name`` as what ``module_name`` exports under it.
+
+    Every attribute the file reads from it exists there, a module is used only through its
+    attributes and a function is only called. Else the name is likelier a value the file never
+    defined: a bare ``false`` or a renamed variable would get sqlalchemy's ``false`` or ``text``,
+    the undefined name would no longer be reported, and the code would run with a function
+    where it meant a value."""
+    value = getattr(importlib.import_module(module_name), name)
+    if not all(hasattr(value, attribute) for attribute in _attributes_read(tree, name)):
+        return False
+    if inspect.ismodule(value):
+        return _used_only_as_module(tree, name)
+    return not inspect.isroutine(value) or _called_or_decorating(tree, name)
 
 
 def _local_module(root: str, path: str, name: str) -> bool:
@@ -209,6 +233,8 @@ def repair_missing_imports(path: str, content: str, root: str | None = None) -> 
     modules_to_import: list[str] = []
     for name in sorted(missing):
         modules = _exporting_modules(name, _attributes_read(tree, name))
+        if len(modules) == 1 and not _used_as_exported(tree, name, modules[0]):
+            modules = []
         # A stdlib module used as one (``re.findall``) is imported as itself.
         if not modules and _stdlib_module_use(tree, name, root, path):
             modules_to_import.append(name)

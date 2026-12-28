@@ -56,6 +56,29 @@ def _break(tmp_path, handler: str, statement: str) -> None:
     router.write_text(text.replace(head, head + f"    {statement}\n", 1), encoding="utf-8")
 
 
+@pytest.mark.parametrize("handler, method, wording", [
+    ("update_order", "PUT", "Updating order"), ("delete_order", "DELETE", "Deleting order")])
+def test_an_update_or_delete_that_crashes_is_an_observed_failure(tmp_path, handler, method, wording):
+    workspace = _scaffold(tmp_path)
+    assert collect_constructibility_report(workspace)["issues"] == []
+    _break(tmp_path, handler, 'raise RuntimeError("no such column")')
+
+    [issue] = collect_constructibility_report(workspace)["issues"]
+
+    assert issue.startswith(f"{READ_PREFIX} app/backend: {method} /order/{{order_id}}/ - ")
+    assert "RuntimeError: no such column" in issue and f"Fix site: {handler}" in issue
+    assert unresolved_defects([issue]) == [issue]
+    assert _finding_key(issue) == ("read contract", "app/backend", f"{method} /order/{{order_id}}/")
+    assert user_sentence(issue).startswith(wording) and method in user_sentence(issue)
+
+
+def test_an_update_the_app_refuses_is_no_finding(tmp_path):
+    workspace = _scaffold(tmp_path)
+    _break(tmp_path, "update_order", 'raise HTTPException(status_code=409, detail="orders are final")')
+    _break(tmp_path, "delete_order", 'raise HTTPException(status_code=403, detail="not yours")')
+    assert collect_constructibility_report(workspace)["issues"] == []
+
+
 def test_a_backend_whose_reads_all_fail_is_an_observed_failure(tmp_path):
     workspace = _scaffold(tmp_path)
     _break(tmp_path, "get_order", 'raise RuntimeError("reads fail")')

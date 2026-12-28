@@ -25,6 +25,18 @@ Builds the app for production to the `build` folder.
 
 Serves the production build locally for a quick smoke test.
 
+{% if accounts %}
+## Accounts
+
+People sign in before they see the app (`src/accounts`). Every request sent with axios or the client in
+`src/api/generated` carries the sign-in. A request of your own made with `fetch` adds the header itself:
+
+```ts
+import { getToken } from "./accounts/session";
+fetch(url, { headers: { Authorization: `Bearer ${getToken()}` } });
+```
+
+{% endif %}
 ## Environment Variables
 
 The app calls port [[ api_port ]] of the host it was opened on.

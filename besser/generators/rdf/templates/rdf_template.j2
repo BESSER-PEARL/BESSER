@@ -40,7 +40,7 @@
         rdfs:range xsd:{{ types[property.type.name] }}{% if property.metadata and property.metadata.description %} ;
         rdfs:comment "{{ property.metadata.description | ttl_str }}"{% endif %} ;
         {% else %}
-        rdfs:range xsd:{{ property.type.name | ttl_local }}{% if property.metadata and property.metadata.description %} ;
+        rdfs:range {% if property.type in model.get_enumerations() %}{{ vocab.uri_or_prefixed(property.type) }}{% else %}xsd:{{ property.type.name | ttl_local }}{% endif %}{% if property.metadata and property.metadata.description %} ;
         rdfs:comment "{{ property.metadata.description | ttl_str }}"{% endif %} ;
         {% endif %}
         rdfs:label "{{ property.name | ttl_str }}" .
@@ -57,37 +57,11 @@
             {% set ns.end1=end if loop.index == 1 else ns.end1 %}
             {% set ns.end2=end if loop.index == 2 else ns.end2 %}
         {% endfor %}
-        {% set class1_name = ns.end1.type.name %}
-        {% set class2_name = ns.end2.type.name %}
-        {% if ns.end1.multiplicity.max > 1 and ns.end2.multiplicity.max > 1 %}
-        {# N:M #}
 {{ vocab.uri_or_prefixed(ns.end2) }} rdf:type rdf:Property ;
     rdfs:domain {{ vocab.uri_or_prefixed(ns.end1.type) }} ;
     rdfs:range {{ vocab.uri_or_prefixed(ns.end2.type) }}{% if association.metadata and association.metadata.description %} ;
     rdfs:comment "{{ association.metadata.description | ttl_str }}"{% endif %} ;
     rdfs:label "{{ ns.end2.name | ttl_str }}" .
-        {% elif ns.end1.multiplicity.max > 1 and ns.end2.multiplicity.max == 1 %}
-        {# N:1 #}
-{{ vocab.uri_or_prefixed(ns.end2) }} rdf:type rdf:Property ;
-    rdfs:domain {{ vocab.uri_or_prefixed(ns.end1.type) }} ;
-    rdfs:range {{ vocab.uri_or_prefixed(ns.end2.type) }}{% if association.metadata and association.metadata.description %} ;
-    rdfs:comment "{{ association.metadata.description | ttl_str }}"{% endif %} ;
-    rdfs:label "{{ ns.end2.name | ttl_str }}" .
-        {% elif ns.end1.multiplicity.max == 1 and ns.end2.multiplicity.max > 1 %}
-        {# 1:N #}
-{{ vocab.uri_or_prefixed(ns.end2) }} rdf:type rdf:Property ;
-    rdfs:domain {{ vocab.uri_or_prefixed(ns.end2.type) }} ;
-    rdfs:range {{ vocab.uri_or_prefixed(ns.end1.type) }}{% if association.metadata and association.metadata.description %} ;
-    rdfs:comment "{{ association.metadata.description | ttl_str }}"{% endif %} ;
-    rdfs:label "{{ ns.end2.name | ttl_str }}" .
-        {% elif ns.end1.multiplicity.max == 1 and ns.end2.multiplicity.max == 1 %}
-        {# 1:1 Relationship: Add unique reference to one of the ends #}
-{{ vocab.uri_or_prefixed(ns.end2) }} rdf:type rdf:Property ;
-    rdfs:domain {{ vocab.uri_or_prefixed(ns.end1.type) }} ;
-    rdfs:range {{ vocab.uri_or_prefixed(ns.end2.type) }}{% if association.metadata and association.metadata.description %} ;
-    rdfs:comment "{{ association.metadata.description | ttl_str }}"{% endif %} ;
-    rdfs:label "{{ ns.end2.name | ttl_str }}" .
-        {% endif %}
     {% endif %}
     {% endtrace %}
 {%- endfor %}

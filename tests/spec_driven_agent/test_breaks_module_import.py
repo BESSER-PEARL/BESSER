@@ -110,3 +110,40 @@ def test_the_range_editor_is_guarded_too(executor):
 
     assert result.get("rejection_kind") == "breaks_import", result
     assert on_disk(executor) == GOOD_ORM
+
+
+PYDANTIC_MODELS = (
+    "from pydantic import BaseModel, field_validator\n"
+    "\n"
+    "class BookingCreate(BaseModel):\n"
+    "    guests: int\n"
+    "\n"
+    "    @field_validator('guests')\n"
+    "    @classmethod\n"
+    "    def positive(cls, value):\n"
+    "        return value\n"
+)
+
+
+@pytest.mark.parametrize("old, new, named", [
+    ("    guests: int\n", "    visitors: int\n", ["positive", "field"]),
+    ("    guests: int\n", "    guests: int\n    note = ''\n", ["note", "annotat"]),
+    ("    guests: int\n", "    guests: Optionl[int]\n", ["Optionl"]),
+])
+def test_the_refusal_says_what_the_module_complains_about(tmp_path, old, new, named):
+    """Pydantic ends its errors with a line that is only a web address."""
+    (tmp_path / "pydantic_classes.py").write_text(PYDANTIC_MODELS, encoding="utf-8")
+    executor = ToolExecutor(workspace=str(tmp_path))
+
+    result = call(executor, "modify_file", path="pydantic_classes.py", old_text=old, new_text=new)
+
+    assert result.get("rejection_kind") == "breaks_import", result
+    reason = result["error"].split("importable (", 1)[1].split("Every router", 1)[0]
+    assert all(word in reason for word in named), reason
+    assert len(reason) < 700
+
+
+def test_the_refusal_keeps_the_spelling_python_suggests(executor):
+    result = call(executor, "modify_file", path="sql_alchemy.py",
+                  old_text="    label = Column(String)", new_text="    label = Colum(String)")
+    assert "NameError: name 'Colum' is not defined. Did you mean: 'Column'?" in result["error"]

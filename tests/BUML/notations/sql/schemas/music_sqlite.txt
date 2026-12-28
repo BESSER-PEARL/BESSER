@@ -1,0 +1,20 @@
+class Albums
+  Title: str max_length=160
+  Released: date?
+class Artists
+  Name: str? max_length=120
+class Playlists
+  name: str?
+class Tracks
+  index: int min_value=1
+  title: str
+  explicit: bool default_value=False
+  rating: float? default_value=-1.5
+  extra: str?
+link Albums_artist: Artists.artist 1..1 -- Albums.albums 0..*
+link Tracks_album: Albums.album 0..1 -- Tracks.tracks 0..*
+link playlist_track: Playlists.playlists 0..* -- Tracks.tracks 0..*
+rule context Playlists inv Playlists_name_unique: Playlists.allInstances()->isUnique(name)
+left out The database's functions, procedures and triggers were left out: line 31
+left out Keys the database numbers are not attributes, the generated app has its own id: artists.ArtistId, albums.AlbumId, tracks.TrackId
+left out Deletes that cascade to other objects were left out: tracks.AlbumId

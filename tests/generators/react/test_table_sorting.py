@@ -143,7 +143,7 @@ def test_the_table_downloads_as_csv(table_data, build_app):
     ]
     # The file holds what the filters and the sort leave, on all pages.
     table = build_app(CLASSES, PAGES, ASSOCIATIONS).file("components", "table", "TableComponent.tsx")
-    assert "new Blob([toCsv(sortedAndFilteredRows, columns)]" in table and "onClick={downloadCsv}" in table
+    assert "new Blob([toCsv(sortedAndFilteredRows, columns)]" in table and "onClick={() => setCsvAsked(true)}" in table
 
 
 def test_the_cells_the_filter_and_the_sort_read_one_value(build_app):

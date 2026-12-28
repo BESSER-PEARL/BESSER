@@ -19,7 +19,7 @@ def test_parameters_are_shown_by_a_readable_label_without_their_type(build_app):
     label = button[button.index("{parameters.map(param => ("):]
     label = label[label.index("<label"):label.index("</label>")]
     assert "{humanize(param.name)}" in label
-    assert "param.type" not in label and "{param.name}" not in label
+    assert "param.type" not in label and ">{param.name}" not in label and " {param.name}" not in label
 
     # One label rule for the table dialog and the method dialog.
     shared = app.file("components", "runtime", "humanize.ts")

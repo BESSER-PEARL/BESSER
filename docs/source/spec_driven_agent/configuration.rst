@@ -335,14 +335,10 @@ Context and token budgets
   Replace stale file bodies and old check results in older messages by stubs
   that say how to get them again, so they are not sent again on every turn.
   Each batch of stubs makes the provider re-read the rest of the prompt
-  uncached, so it pays only on runs long enough to earn that back. Replaying
-  138 traced runs (December 2026) through this module, with batches from loop
-  call 20: free-tier runs sent 10% fewer tokens for 2.5% less cost, OpenAI
-  runs 14% fewer tokens for 6% less cost, and runs of 60 calls or more 16%
-  fewer tokens for 5.5% less cost. On Anthropic a rewrite costs 1.25 times
-  the input price and also drops every thinking block of the history; no
-  replayed Claude run (all under 41 calls) reached a batch, and without the
-  call gate they paid 0.6% more, so the default leaves it off there.
+  uncached, so it pays only on runs long enough to earn that back, and the
+  batches start at loop call 20. On Anthropic a rewrite costs 1.25 times the
+  input price and also drops every thinking block of the history, so the
+  default leaves it off there.
   Stale is a ``read_file`` result whose lines a later read shows again or
   whose file a later ``write_file`` or ``delete_file`` replaced; a read of a
   file edited since, once eight turns old; an applied edit's body once eight
@@ -448,6 +444,10 @@ changes: ``removals``, ``renames``, ``type_changes``,
 ``constraints``, ``derived_values``, ``gui`` and ``other_diagrams``) and, on
 ``llm_error``, the ``error_code`` above. When the answer proposed elements the run
 left out, ``left_out`` lists each as ``{"element", "reason"}``.
+``made_optional`` lists the attributes and association ends
+the answer added to a class that exists without calling them optional, which the run made
+optional because the records of the app have no value for them; the run's list of changes
+names each. ``without_value`` lists those the user wants in every record.
 
 A user who did not load an earlier run's synced model sends a diagram without what
 that sync added, while the generator output stored with the app came from the synced
@@ -527,8 +527,8 @@ Storage and lifecycle
   that is set (see :ref:`spec-driven-run-evidence`); the hourly cleanup removes
   older files. ``0`` (or a negative value) keeps no record.
 - ``BESSER_LLM_DOWNLOAD_TTL_SECONDS`` (10800, 3 hours) -- How long a finished
-  run's workspace stays: the window in which a modify run can edit it, a push
-  can send it to GitHub and its events stay replayable. The editor reads it as
+  run's workspace stays and its events stay replayable. A modify run and a push
+  to GitHub read the workspace, and after it the run's ZIP download. The editor reads it as
   ``download_ttl_seconds`` from ``GET /spec-driven/config``. Once a packaged
   run has freed its concurrency slot, what it installed and built (the folders
   the download leaves out: ``node_modules``, virtual environments, ``dist``,
@@ -540,13 +540,17 @@ Storage and lifecycle
   call for a finished run) the worker logs a warning and the agent is told to
   install them again with ``run_command`` before validating. A run
   interrupted before packaging keeps them. The run's status record is kept for
-  24 hours, as long as its workspace can be resumed.
+  24 hours, as long as its workspace can be resumed, and longer when
+  ``BESSER_LLM_ARCHIVE_TTL_SECONDS`` is.
 - ``BESSER_LLM_ARCHIVE_TTL_SECONDS`` (86400, 24 hours) -- How long the
   output stays downloadable (``archive_ttl_seconds`` in the config). The
   archive is small, so it outlives the workspace; it is never shorter than
-  ``BESSER_LLM_DOWNLOAD_TTL_SECONDS`` and never longer than 24 hours, the age at
-  which the hourly cleanup of BESSER temp folders removes run folders (a larger
-  value is lowered to it, and the config reports the value in force).
+  ``BESSER_LLM_DOWNLOAD_TTL_SECONDS``. The hourly cleanup of BESSER temp folders,
+  which removes what is older than 24 hours, keeps a finished run's folders for
+  these two settings when they are longer; a failed or interrupted run's go after
+  24 hours. Set both alike on the backend and the worker: each removes what its
+  own values allow. To keep runs for weeks, raise this one and leave the
+  workspace's: a modify run and a push both start from the ZIP.
 - ``BESSER_LLM_CANCEL_ABANDONED_RUNS`` (on) and
   ``BESSER_LLM_DISCONNECTED_GRACE_SECONDS`` (``300``) -- How long a run with no
   subscribers keeps going before it is cooperatively cancelled through the

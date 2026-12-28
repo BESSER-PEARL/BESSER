@@ -15,16 +15,17 @@ from besser.BUML.metamodel.ocl.ocl import (
     PropertyCallExpression, VariableExp, TypeExp,
     IntegerLiteralExpression, RealLiteralExpression,
     BooleanLiteralExpression, StringLiteralExpression, DateLiteralExpression,
-    EnumLiteralExpression, InfixOperator,
+    EnumLiteralExpression, InfixOperator, CollectionLiteralExp, CollectionRange,
 )
 
 
 # Precedence — higher binds tighter.
 _PREC_TOP = 0
 _PREC_IMPLIES = 10
-_PREC_OR = 20
-_PREC_XOR = 30
+_PREC_XOR = 20
+_PREC_OR = 30
 _PREC_AND = 40
+_PREC_EQUAL = 45
 _PREC_COMP = 50
 _PREC_ADD = 60
 _PREC_MUL = 70
@@ -54,6 +55,18 @@ _ARROW_OPS = {
     "ASSET": "asSet",
     "INTERSECTION": "intersection",
     "ISUNIQUE": "isUnique",
+    "COUNT": "count",
+    "INCLUDESALL": "includesAll",
+    "EXCLUDESALL": "excludesAll",
+    "INCLUDING": "including",
+    "EXCLUDING": "excluding",
+    "AT": "at",
+    "MAX": "max",
+    "MIN": "min",
+    "FLATTEN": "flatten",
+    "ASSEQUENCE": "asSequence",
+    "ASBAG": "asBag",
+    "ASORDEREDSET": "asOrderedSet",
 }
 
 _OP_PREC = {
@@ -62,7 +75,7 @@ _OP_PREC = {
     "xor": _PREC_XOR,
     "and": _PREC_AND,
     "<": _PREC_COMP, ">": _PREC_COMP, "<=": _PREC_COMP, ">=": _PREC_COMP,
-    "=": _PREC_COMP, "<>": _PREC_COMP,
+    "=": _PREC_EQUAL, "<>": _PREC_EQUAL,
     "+": _PREC_ADD, "-": _PREC_ADD,
     "*": _PREC_MUL, "/": _PREC_MUL,
 }
@@ -90,8 +103,8 @@ def _paren(text: str, child_prec: int, parent_prec: int) -> str:
 
 
 def _render(node, parent_prec: int) -> str:
-    if node is None:
-        return ""
+    if node is None:  # the parser builds null as None
+        return "null"
     if isinstance(node, OperationCallExpression):
         return _render_operation(node, parent_prec)
     if isinstance(node, LoopExp):
@@ -110,6 +123,8 @@ def _render(node, parent_prec: int) -> str:
         # A negative number is written with the unary minus.
         prec = _PREC_UNARY if str(node.value).startswith("-") else _PREC_POSTFIX
         return _paren(str(node.value), prec, parent_prec)
+    if isinstance(node, CollectionLiteralExp):
+        return f"{node.kind}{{{', '.join(_render_item(item) for item in node.collectionItems)}}}"
     if isinstance(node, StringLiteralExpression):
         return f"'{node.value}'"
     if isinstance(node, DateLiteralExpression):
@@ -121,6 +136,12 @@ def _render(node, parent_prec: int) -> str:
     if hasattr(node, "name"):
         return str(node.name)
     return repr(node)
+
+
+def _render_item(item) -> str:
+    if isinstance(item, CollectionRange):
+        return f"{_render(item.first, _PREC_ADD)}..{_render(item.last, _PREC_ADD)}"
+    return _render(item.value, _PREC_TOP)
 
 
 def _render_boolean(value) -> str:
@@ -148,6 +169,9 @@ def _render_operation(node: OperationCallExpression, parent_prec: int) -> str:
         if operand.startswith("-"):  # "--" starts a comment in the editor's OCL box
             operand = f"({operand})"
         return _paren(f"-{operand}", _PREC_UNARY, parent_prec)
+
+    if op == "ATPRE":
+        return f"{_render(node.source, _PREC_POSTFIX)}@pre"
 
     if op == "ALLInstances":
         # OCL spec uses ``::`` for class-scoped operations.

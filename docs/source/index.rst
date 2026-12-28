@@ -4,25 +4,25 @@
 BESSER documentation
 ====================
 
-Build software from a model. Draw your system in the browser or define it in
-Python, then generate the code for your application.
+Build software from a model. Describe your system in the browser or in Python, and generate the code of your
+application.
 
 .. container:: doc-lead
 
-   **New to BESSER?** Start in the
-   `online editor <https://editor.besser-pearl.org>`_. You do not need to
-   install anything or write Python to create your first model.
+   **New to BESSER?** Follow :doc:`one path from a model to a running app <start/browser>`: draw or describe two classes in
+   the `online editor <https://editor.besser-pearl.org>`_, generate a web app, start it with one command. The model and the
+   code need no installation, no account and no AI key.
 
 Choose your starting point
 --------------------------
 
 .. container:: doc-path
 
-   .. rubric:: 01 / Use the editor
+   .. rubric:: 01 / Make a model and run the app
 
-   Create a project, draw or describe a model, and download generated code.
+   Draw, describe or import a class diagram, then generate and start a web app.
 
-   :doc:`Start in the browser <start/browser>`
+   :doc:`From a model to a running app <start/browser>`
 
 .. container:: doc-path
 
@@ -34,16 +34,17 @@ Choose your starting point
 
 .. container:: doc-path
 
-   .. rubric:: 03 / Build an application with AI
+   .. rubric:: 03 / Go beyond the generators
 
-   Review your model, ask for an application, and follow a Spec-Driven Agent run.
+   Ask the Spec-Driven Agent for what the model cannot say.
 
-   :doc:`Generate with the agent <guides/build-with-ai>`
+   :doc:`Build with AI <guides/build-with-ai>`
 
 Find what you need
 ------------------
 
-* :doc:`guides/index` — choose a generator, import models, or generate an app.
+* :doc:`guides/choose-generator` — generator or agent: when to use which, and what it costs.
+* :doc:`guides/index` — task guides, and ways to import a model.
 * :doc:`concepts/index` — understand models, diagrams, and generation.
 * :doc:`reference/index` — look up model types, generator options, and APIs.
 * :doc:`operations/index` — install locally or deploy the services.

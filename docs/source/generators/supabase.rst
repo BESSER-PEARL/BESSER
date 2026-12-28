@@ -3,31 +3,49 @@ Supabase Schema Generator
 
 .. warning::
 
-   **Experimental.** This generator is in preview. It targets the most common
-   Supabase patterns (UUID primary keys, ``auth.users`` mirroring, per-user
-   RLS) but has known gaps -- see :ref:`supabase-limitations` below.
+   **Experimental.** The generator covers the common Supabase patterns (UUID keys, a table of users, rows that belong to a
+   user) and has :ref:`known limitations <supabase-limitations>`.
 
-The Supabase generator produces a single migration-style
-``<YYYYMMDDHHMMSS>_<model>.sql`` file you can either paste into the Supabase
-SQL Editor or drop straight into ``supabase/migrations/`` for the CLI. It
-emits Postgres DDL plus the Supabase-specific pieces: ``auth.users``
-cascading, a ``handle_new_user`` trigger, denormalized ``user_id`` columns
-on per-user tables, explicit ``GRANT``\ s, and Row Level Security policies
-that follow Supabase's documented best practices.
+The database of a :doc:`class diagram <../buml_language/model_types/structural>` as a migration for `Supabase
+<https://supabase.com/>`_, closed by default: a user reaches only what a policy allows.
 
-Quick start
------------
+What you get
+------------
+
+One file, ``<YYYYMMDDHHMMSS>_<model>.sql``, that you can run again. Next to the tables it has a trigger that adds a new
+user to your table of users, a ``user_id`` on the tables that belong to a user, and row level security policies.
+
+.. code-block:: sql
+    :caption: output/\*_library.sql
+
+    CREATE TABLE IF NOT EXISTS public."book" (
+        "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        "title" TEXT NOT NULL,
+        "pages" INTEGER NOT NULL
+    );
+
+Smallest example
+----------------
 
 .. code-block:: python
 
+    from besser.BUML.metamodel.structural import Class, DomainModel, IntegerType, Property, StringType
     from besser.generators.supabase import SupabaseGenerator
 
-    generator = SupabaseGenerator(
-        model=my_model,
-        output_dir="output",
-        user_root="User",  # class name that maps to auth.users
-    )
-    generator.generate()
+    book = Class(name="Book", attributes={Property(name="title", type=StringType),
+                                          Property(name="pages", type=IntegerType)})
+    library_model = DomainModel(name="Library", types={book})
+
+    SupabaseGenerator(library_model).generate()
+
+This model has no class for the users, so every signed-in user can read the books and nobody can change them through the
+API. The generator says so in a warning. Name your user class ``User``, or set ``user_root``, and link the other classes to
+it: each user then owns their rows.
+
+In the editor: **Generate > Database > Supabase**. In a terminal: ``besser generate supabase model.py -o out``.
+
+Apply it
+~~~~~~~~
 
 The generator writes a migration-ready filename like
 ``20260511132351_supplementassistant.sql``. You have two ways to apply it:
@@ -60,15 +78,24 @@ The same SQL works in both places; only the apply mechanism differs. The
 generated file's header comment summarizes both paths so you don't need to
 keep this doc open.
 
-Parameters
-----------
+Options
+-------
 
-- ``model``: The input B-UML structural model.
-- ``output_dir``: Optional output directory (default: ``output/`` in the current directory).
-- ``user_root``: Name of the class that should mirror ``auth.users`` (default:
-  ``"User"``). Pass ``None`` for a schema without a user table and sign-up trigger.
-  With ``None``, or when the model has no class of this name, every table is a
-  shared table: the generator logs a warning and writes it at the top of the file.
+- ``model``: the class diagram.
+- ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
+- ``user_root``: the class of the users, tied to Supabase's ``auth.users``. Default: ``"User"``. With ``None``, or when the
+  model has no class of this name, every table is a shared table: the generator logs a warning and writes it at the top of
+  the file.
+
+What it does not do
+-------------------
+
+- **Decide who may write to shared data.** A table without an owner is read-only through the API until you
+  :ref:`add a policy <supabase-shared-tables>`.
+- **Store association classes with attributes.** Only the plain link is written, without a warning.
+- **Create the application.** It writes the database only.
+
+:ref:`supabase-limitations` has the full list.
 
 What gets generated
 -------------------
@@ -86,6 +113,15 @@ Three terms used throughout:
 
 A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) becomes ``VARCHAR(n)``;
 without one it stays ``TEXT``.
+
+The rules of the class diagram are part of the tables, as the browser writes to them directly:
+
+- The **default** of an attribute is the ``DEFAULT`` of its column. A date and time without a time zone is in UTC. A
+  default that is no value of the type stops the generation; "now" for a date gives a warning and no ``DEFAULT``.
+- A **value range** (``min_value``, ``max_value``) is a ``CHECK``.
+- An **external id** is ``UNIQUE``, and several of one class are unique together. In a per-user table each user has
+  values of their own (``UNIQUE ("user_id", "ref")``): two users can both store an order ``A-1``.
+- The foreign key of a **one-to-one** association is ``UNIQUE``.
 
 **For the user-root class:**
 
@@ -129,6 +165,10 @@ without one it stays ``TEXT``.
   (so table order doesn't matter), plus a ``CREATE INDEX IF NOT EXISTS`` for
   the FK column. FKs pointing **at** the user-root are suppressed -- the
   denormalized ``user_id`` covers them.
+- What deleting the referenced row does: it deletes the parts of a composition
+  (``ON DELETE CASCADE``), empties an optional reference (``ON DELETE SET NULL``),
+  and is refused while a required one points at the row. Deleting an account still
+  deletes all rows of that user.
 
 **For each M:N association:**
 
@@ -252,7 +292,7 @@ A single ``<timestamp>_<slug>.sql`` file with sections in this order:
    applicable
 5. ``handle_new_user`` function + trigger on ``auth.users``
 6. Association FKs via ``ALTER TABLE``, each followed by an index on the FK
-   column
+   column (that of a one-to-one association has the index of its ``UNIQUE``)
 
 .. _supabase-shared-tables:
 
@@ -395,9 +435,13 @@ Known limitations
    ``ALTER PUBLICATION supabase_realtime ADD TABLE public."<table>";``
    manually after generation.
 
-9. **``ON DELETE CASCADE`` on every FK.** Ownership cascades are correct;
-   non-ownership cascades (e.g., deleting a parent record wipes children
-   that merely reference it) may be more aggressive than intended.
+9. **OCL constraints are not enforced.** Only the value range of an attribute is.
+   Add a ``CHECK`` or a trigger by hand for other rules.
+
+10. **A table that exists keeps its columns.** Defaults, checks, unique keys and
+    delete rules are only in the tables and foreign keys the file creates. Change
+    an older table in a migration of your own, for example
+    ``ALTER TABLE public."review" ADD CHECK ("stars" BETWEEN 1 AND 5);``.
 
 .. _supabase-existing-tables:
 

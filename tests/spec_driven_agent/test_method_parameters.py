@@ -135,7 +135,7 @@ def test_a_method_button_component_the_app_changed_is_not_assumed_to_send_scalar
     """An app whose MethodButton sends what it parses from a JSON field got a blocker it could not
     clear: the check assumed the generated component without reading it."""
     component = GENERATED_METHOD_BUTTON.replace(
-        "onChange={(e) => handleParamChange(param.name, e.target.value)}",
+        "onChange={(e) => handleParamChange(param.name, typed(e.target.value))}",
         "onChange={(e) => handleParamChange(param.name, JSON.parse(e.target.value))}", 1)
     assert component != GENERATED_METHOD_BUTTON
     assert collect_method_parameter_issues(_app(tmp_path, REFUSES_AN_ID, component=component)) == []

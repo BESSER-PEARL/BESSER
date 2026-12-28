@@ -73,9 +73,9 @@ def type_names(contract: dict) -> dict:
     return names
 
 
-def api_client_context(model: DomainModel) -> dict:
+def api_client_context(model: DomainModel, list_search: bool = False) -> dict:
     """Template context of the client: the contract, the backend's port, and each class's routes grouped by kind."""
-    contract = build_api_contract(model)
+    contract = build_api_contract(model, list_search=list_search)
     by_entity = {entity["name"]: {"crud": {}, "relations": {}, "methods": []} for entity in contract["entities"]}
     for route in contract["routes"]:
         if route["entity"] is None:

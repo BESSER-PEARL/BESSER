@@ -5,8 +5,7 @@ They follow the conditions of ``templates/router.py.j2`` and ``templates/router_
 class is addressed by the ids of its two ends and has no bulk routes, a read-only class has no update or delete
 routes, an abstract class no route that creates, and ``/search/`` exists only when the class or a parent has an
 attribute it filters on. The relationship routes under ``/x/{x_id}/<end>/`` are those of the API contract (``api_contract.py``).
-The generator's ``http_methods`` leave out the routes of the other methods, with two exceptions: the bulk delete
-comes and goes with the routes that create, and the relationship routes are always there.
+The generator's ``http_methods`` leave out the routes of the other methods, except that the relationship routes are always there.
 ``tests/generators/backend/test_endpoints.py`` checks each one against the generated routers.
 """
 
@@ -60,14 +59,12 @@ def class_endpoints(cls: Class, model: DomainModel,
     routes = [*creates, f"GET {path}", f"GET {item}"]
     if not cls.is_read_only:
         routes += [f"PUT {item}", f"DELETE {item}"]
-    bulk_delete = f"DELETE {path}bulk/"
     if not isinstance(cls, AssociationClass):
-        routes += [*(f"{create}bulk/" for create in creates), bulk_delete]
+        routes += [*(f"{create}bulk/" for create in creates), f"DELETE {path}bulk/"]
     routes += [f"GET {path}count/", f"GET {path}paginated/"]
     if searchable_attributes(cls):
         routes.append(f"GET {path}search/")
-    routes = [route for route in routes
-              if ("POST" if route == bulk_delete else route.partition(" ")[0]) in http_methods]
+    routes = [route for route in routes if route.partition(" ")[0] in http_methods]
     routes += [f"{route['method']} {route['path']}" for route in relationship_routes(cls, model)]
     for method in sorted(cls.methods, key=lambda method: method.name) if "POST" in http_methods else ():
         target = path if is_class_level(getattr(method, "code", "") or "") else item

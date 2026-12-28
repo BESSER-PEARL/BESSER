@@ -3,6 +3,7 @@ This module generates Django code using Jinja2 templates based on BUML models.
 """
 import copy
 import importlib.util
+import keyword
 import logging
 import os
 import re
@@ -11,19 +12,20 @@ import subprocess
 import sys
 from besser.BUML.metamodel.gui import GUIModel, Module, Button, DataList, DataSourceElement
 from besser.BUML.metamodel.structural import (
-    AssociationClass, Class, DomainModel, Enumeration, PrimitiveDataType, Property,
+    AssociationClass, Class, Constraint, DomainModel, Enumeration, Method, PrimitiveDataType, Property,
+    UNLIMITED_MAX_MULTIPLICITY,
 )
 from besser.generators.association_classes import (
-    class_links, linked_rows, unused_name, with_association_class_links,
+    _member_names, class_links, linked_rows, unused_name, with_association_class_links,
 )
 from besser.generators.attribute_defaults import TEMPORAL_TYPES, has_default, temporal_default
-from besser.generators.default_literals import register_default_literals
+from besser.generators.default_literals import enum_member, register_default_literals
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
-from besser.generators.pydantic_classes.ocl_utils import build_constraints_map
+from besser.generators.pydantic_classes.ocl_utils import build_constraints_map, rule_attributes
 from besser.generators.python_names import _rename_in_code, free_name, is_reserved_word
 from besser.generators.sql_alchemy.ocl_check_constraints import constraint_name, get_unique_invariants
-from besser.generators.structural_utils import external_id_key, normalize_method_code
+from besser.generators.structural_utils import external_id_key, is_many_valued, normalize_method_code
 from besser.utilities import sort_by_timestamp
 from besser.utilities.generation_trace import traced_environment, trace_source
 from besser.utilities.subprocess_env import safe_subprocess_env
@@ -48,28 +50,120 @@ _FIELD_CLASSES = {
 _LABEL_NAMES = ("name", "title", "label", "email")
 
 
+def _check_names(project_name: str, app_name: str) -> None:
+    """Refuse names Django cannot create a project and an app from.
+
+    Raises:
+        ValueError: Saying which name to change.
+    """
+    for kind, name in (("project", project_name), ("app", app_name)):
+        if not name.isidentifier() or keyword.iskeyword(name):
+            raise ValueError(f"The Django {kind} cannot be named {name!r}. Use letters, digits and underscores, "
+                             "start with a letter, and avoid the words Python reserves, for example 'class'.")
+    if project_name == app_name:
+        raise ValueError(f"The Django project and its app cannot both be named {app_name!r}.")
+
+
+def _is_model_member(name: str) -> bool:
+    """Whether every Django model has a member of this name, such as ``save``, ``check`` or ``pk``."""
+    from django.db import models  # Django is an extra; it is there when this generator runs
+
+    return hasattr(models.Model, name)
+
+
 def _field_renames(model: DomainModel) -> dict[str, str]:
-    """``{"from": "from_field"}`` for the attributes named like a Python keyword. The other generators write
-    ``from_``, but Django refuses a field name that ends with an underscore."""
-    members = [member for cls in model.get_classes()
-               for member in (*cls.attributes, *cls.association_ends(), *cls.methods)]
-    taken = {member.name for member in members}
+    """``{"from": "from_field"}`` for the attributes and association ends with a name that Python or Django keeps for
+    itself, or that Django forbids: it ends with an underscore, or has two in a row. An end is ``linked_from``, as
+    in ``with_association_class_links``; one name has one new name, because the code of the model uses it as well."""
+    attributes = {attribute.name for cls in model.get_classes() for attribute in cls.attributes}
+    ends = {end.name for association in model.associations for end in association.ends}
+    taken = attributes | ends | {method.name for cls in model.get_classes() for method in cls.methods}
     renames = {}
-    for name in sorted({attribute.name for cls in model.get_classes() for attribute in cls.attributes
-                        if is_reserved_word(attribute.name)}):
-        field = first = f"{name.strip('_')}_field"
+    for name in sorted(attributes | ends):
+        if not (is_reserved_word(name) or name == "objects" or name.endswith("_") or "__" in name
+                or _is_model_member(name)):
+            continue
+        base = re.sub("_+", "_", name).strip("_")
+        field = first = f"{base}_field" if name in attributes else f"linked_{base}"
         number = 2
         while field in taken:
             field, number = f"{first}_{number}", number + 1
         renames[name] = field
+        taken.add(field)
     return renames
+
+
+def _literal_member(literal: str, enumeration: Enumeration) -> str:
+    """The name of ``literal`` in its ``TextChoices`` class: ``values_`` for one that Python or Django uses there. The
+    stored value is the literal."""
+    from django.db import models
+
+    if is_reserved_word(literal) or hasattr(type(models.TextChoices), literal):
+        return free_name(literal, {other.name for other in enumeration.literals})
+    return literal
+
+
+def _enum_default(attribute: Property, *, owner: str = "") -> str:
+    enumeration = attribute.type
+    member = enum_member(attribute.default_value, enumeration.name, members=enumeration.literals, owner=owner)
+    return f"{enumeration.name}.{_literal_member(member, enumeration)}"
+
+
+def _is_only_reverse(end: Property) -> bool:
+    """Whether ``end`` belongs to an association of a class with itself and gets no field: the class has both ends, so
+    the other one is the field and this one its ``related_name``. The field is the end with one object, else the end of
+    the whole, whose parts are deleted with it, else the one that demands more, else the first by name."""
+    ends = end.owner.ends
+    if any(other.type is not end.type for other in ends):
+        return False
+    return end is not min(ends, key=lambda other: (other.multiplicity.max > 1, not other.is_composite,
+                                                   -other.multiplicity.min, other.name))
+
+
+def _meets(cls: Class, has_same_name) -> bool:
+    """Whether a class extends ``cls`` together with a class whose key ``has_same_name``. Django gives a class the
+    fields of all its ancestors and refuses two of one name. Only these keys get another name, because a key that is
+    renamed cuts the records of an existing database from their links."""
+    return any(has_same_name(other) for child in cls.all_specializations()
+               for other in (child, *child.all_parents()) if other is not cls)
+
+
+def _has_id(cls: Class) -> bool:
+    """Whether the key of ``cls`` is called ``id``: the one that Django adds, or an identifier of that name."""
+    keys = [attribute.name for attribute in cls.attributes if attribute.is_id]
+    return "id" in keys if keys else not cls.parents()
+
+
+def _own_key(cls: Class) -> str | None:
+    """The name of the key that the model of ``cls`` writes itself instead of Django's ``id``."""
+    if cls.parents() or any(attribute.is_id for attribute in cls.attributes) or not _meets(cls, _has_id):
+        return None
+    return unused_name(f"{cls.name.lower()}_id", _member_names(cls))
+
+
+def _parent_links(cls: Class) -> list[tuple[str, Class, bool]]:
+    """The links to its parents that the model of ``cls`` writes itself: the name, the parent, and whether the parent
+    has its reverse.
+
+    Django adds the link, and gives the parent the lower-case name of ``cls`` as an attribute (``person.student``). It
+    refuses the model when a member of the parent, or of a class that extends it, has that name, or every model has.
+    """
+    links = []
+    for parent in sorted(cls.parents(), key=lambda parent: parent.name):
+        members = _member_names(parent)
+        shared = _meets(cls, lambda other, parent=parent: parent in other.parents())
+        has_reverse = cls.name.lower() not in members and not _is_model_member(cls.name.lower())
+        if shared or not has_reverse:
+            prefix = f"{cls.name.lower()}_" if shared else ""
+            links.append((unused_name(f"{prefix}{parent.name.lower()}_ptr", members), parent, has_reverse))
+    return links
 
 
 def _label_attribute(cls: Class) -> str | None:
     """The attribute ``__str__`` returns when ``cls`` has no external id: a well-known one, own or inherited, else the
     first of its own."""
     attributes = [attribute for attribute in sort_by_timestamp(cls.all_attributes())
-                  if isinstance(attribute.type, PrimitiveDataType)]
+                  if isinstance(attribute.type, PrimitiveDataType) and not is_many_valued(attribute)]
     known = [attribute for name in _LABEL_NAMES for attribute in attributes if attribute.name.lower() == name]
     own = [attribute for attribute in attributes if attribute in cls.attributes]
     return next((attribute.name for attribute in known + own), None)
@@ -95,6 +189,11 @@ def _temporal_literal(raw, type_name: str, *, owner: str = "") -> str:
     return repr(temporal_default(raw, type_name, owner=owner)).replace("datetime.", "_datetime.")
 
 
+def _needs_arguments(method: Method) -> bool:
+    """Whether ``method`` cannot be called without a value: an admin action has none to give."""
+    return any(parameter.default_value is None for parameter in method.parameters)
+
+
 def _signature_types(model: DomainModel) -> list[str]:
     """The names of ``datetime`` types that the parameters and results of the methods use."""
     methods = [method for cls in model.get_classes() for method in cls.methods]
@@ -108,9 +207,41 @@ def _has_field_default(attribute: Property) -> bool:
     return has_default(attribute) and attribute.multiplicity.max <= 1
 
 
+def _list_default_name(attribute: Property) -> str:
+    """The function that returns the default of an attribute of several values: Django takes no list as one."""
+    return f"_{attribute.owner.name}_{attribute.name}_default".lower()
+
+
 def _has_temporal_default(model: DomainModel) -> bool:
-    return any(attribute.type.name in TEMPORAL_TYPES and _has_field_default(attribute)
+    return any(attribute.type.name in TEMPORAL_TYPES and has_default(attribute)
                for cls in model.get_classes() for attribute in cls.attributes)
+
+
+def _rules_of(model: DomainModel, enforced: set[Constraint]) -> dict[str, list[dict]]:
+    """Class name -> its OCL rules, for ``models.py.j2``: those ``clean()`` checks, then a notice for each of the
+    others, except the ``enforced`` ones."""
+    rules = build_constraints_map(model, include_model_level=True, include_skipped=True, text_enumerations=True,
+                                  from_tree=True)
+    found = {}
+    for cls in model.get_classes():
+        attributes = {attribute.name for attribute in cls.all_attributes()}
+        checked, notices = [], []
+        for rule in rules.get(cls.name, []):
+            name = rule["constraint_name"]
+            if not (rule.get("skipped") or rule.get("rejected")) and rule_attributes(rule) <= attributes:
+                checked.append(rule)
+            elif rule.get("constraint") not in enforced:
+                expression = rule["expression"] if rule.get("rejected") else rule["constraint"].expression
+                reason = rule.get("reason", "it needs more than a comparison of the fields of one record")
+                logger.warning("The OCL constraint '%s' of %s is not checked by the Django project: %s.",
+                               name, cls.name, reason)
+                text = (f"TODO: the OCL constraint '{name}' is NOT checked in this project.\nOCL: {expression}\n"
+                        f"Reason: {reason}\nFix: check it in clean() of this class.")
+                notices.append({"notice": [f"# {line}".rstrip() for line in text.splitlines()],
+                                "constraint_name": name, "reason": reason})
+        if checked or notices:
+            found[cls.name] = checked + notices
+    return found
 
 
 class DjangoGenerator(GeneratorInterface):
@@ -138,6 +269,7 @@ class DjangoGenerator(GeneratorInterface):
                  gui_model: GUIModel = None, containerization: bool = False,
                  module: Module = None, output_dir: str = None):
         super().__init__(model, output_dir)
+        _check_names(project_name, app_name)
         self.project_name: str = project_name
         self.app_name: str = app_name
         self.containerization: bool = containerization
@@ -153,10 +285,14 @@ class DjangoGenerator(GeneratorInterface):
         self.env = traced_environment(templates_path, trim_blocks=True,
                                       lstrip_blocks=True, extensions=['jinja2.ext.do'])
         self.env.globals.update(normalize_code=normalize_method_code, sort_by_timestamp=sort_by_timestamp,
-                                linked_rows=linked_rows, unused_name=unused_name)
+                                linked_rows=linked_rows)
         self.env.globals.update(TEMPORAL_TYPES=TEMPORAL_TYPES, field_class=_field_class,
                                 temporal_literal=_temporal_literal, has_temporal_default=_has_temporal_default,
-                                signature_types=_signature_types, label_attribute=_label_attribute)
+                                signature_types=_signature_types, label_attribute=_label_attribute,
+                                list_default_name=_list_default_name, UNLIMITED=UNLIMITED_MAX_MULTIPLICITY,
+                                parent_links=_parent_links, own_key=_own_key,
+                                is_model_member=_is_model_member, literal_member=_literal_member,
+                                field_enum_default=_enum_default)
         register_default_literals(self.env)
         # Register custom Jinja2 tests once for all methods
         self.env.tests['is_Button'] = self.is_button
@@ -165,6 +301,9 @@ class DjangoGenerator(GeneratorInterface):
         self.env.tests['is_primitive_data_type'] = self.is_primitive_data_type
         self.env.tests['is_enumeration'] = self.is_enumeration
         self.env.tests['has_field_default'] = _has_field_default
+        self.env.tests['many_valued'] = is_many_valued
+        self.env.tests['needing_arguments'] = _needs_arguments
+        self.env.tests['only_reverse'] = _is_only_reverse
 
     def _linked_model(self) -> DomainModel:
         """The model with the foreign keys of its association classes and the field names of ``_field_renames``. The GUI
@@ -177,6 +316,8 @@ class DjangoGenerator(GeneratorInterface):
                     if attribute.name in renames:
                         attribute.traced_as = copy.copy(attribute)  # keeps the name of the model, for the column
                         attribute.name = renames[attribute.name]
+            for end in [end for association in model.associations for end in association.ends]:
+                end.name = renames.get(end.name, end.name)
             _rename_in_code(model, renames)
         return with_association_class_links(model, keep_direct=True, key_fields=True)
 
@@ -306,7 +447,7 @@ class DjangoGenerator(GeneratorInterface):
         """The association ends for which the model of ``cls`` has a foreign key or one-to-one field."""
         return [end for end in cls.association_ends()
                 if (fkeys.get(end.owner.name) == cls.name and end.multiplicity.max <= 1)
-                or one_to_one.get(end.owner.name) == cls.name]
+                or (one_to_one.get(end.owner.name) == cls.name and not _is_only_reverse(end))]
 
     @staticmethod
     def get_external_id_keys(model: DomainModel, fkeys: dict, one_to_one: dict) -> dict:
@@ -388,25 +529,22 @@ class DjangoGenerator(GeneratorInterface):
                 else:
                     many_to_many[association.name] = ends[0].type.name
 
-        for cls in model.classes_sorted_by_inheritance():
-            for attribute in sort_by_timestamp(cls.attributes):
-                if has_default(attribute) and not _has_field_default(attribute):
-                    logger.warning("%s.%s holds several values and its Django field one: its default is left out.",
-                                   cls.name, attribute.name)
-
         file_path = os.path.join(self._app_dir(), "models.py")
         template = self.env.get_template('models.py.j2')
 
         # Build constraints map for OCL validation (reuses the same OCL parser
         # as PydanticGenerator; see ocl_utils.py for the extraction logic).
-        constraints_map = build_constraints_map(model)
         # Every class has a table of its own (multi-table inheritance).
         unique_fields = {}
-        for _, attribute in get_unique_invariants(model, list(model.get_classes())):
+        unique_rules = get_unique_invariants(model, list(model.get_classes()))
+        for _, attribute in unique_rules:
             unique_fields.setdefault(attribute.owner.name, set()).add(attribute.name)
+        constraints_map = _rules_of(model, {rule for rule, _ in unique_rules})
 
         external_id_keys = self.get_external_id_keys(model, self.fkeys, self.one_to_one)
         generated_code = template.render(model=model,
+                                         lists=[attribute for cls in model.get_classes()
+                                                for attribute in cls.attributes if is_many_valued(attribute)],
                                          through=self.through,
                                          link_keys=self.get_link_keys(model, external_id_keys),
                                          sort_by_timestamp=sort_by_timestamp,
@@ -427,7 +565,8 @@ class DjangoGenerator(GeneratorInterface):
             return free_name(name, type_names) if name in type_names else name
 
         def is_text(attribute: Property) -> bool:
-            return isinstance(attribute.type, PrimitiveDataType) and attribute.type.name == "str"
+            return (isinstance(attribute.type, PrimitiveDataType) and attribute.type.name == "str"
+                    and not is_many_valued(attribute))
 
         def searchable_links(cls: Class) -> list[str]:
             # Django refuses the search of a class that is not registered or has no search_fields.
@@ -449,6 +588,8 @@ class DjangoGenerator(GeneratorInterface):
             for owner in lineage:
                 if owner is cls or owner.is_abstract:
                     for method in sort_by_timestamp(owner.methods):
+                        if _needs_arguments(method):
+                            continue
                         actions.setdefault(method.name, f"{owner.name.lower()}_{method.name}_action")
             options[cls.name] = {
                 "name": admin_name(f"{cls.name}Admin"),
@@ -456,11 +597,13 @@ class DjangoGenerator(GeneratorInterface):
                     "list_display": [attribute.name for attribute in attributes],
                     "search_fields": [attribute.name for attribute in attributes if is_text(attribute)],
                     "list_filter": [attribute.name for attribute in attributes
-                                    if isinstance(attribute.type, Enumeration)
-                                    or attribute.type.name in ("bool", "date", "datetime")],
+                                    if not is_many_valued(attribute)
+                                    and (isinstance(attribute.type, Enumeration)
+                                         or attribute.type.name in ("bool", "date", "datetime"))],
                     "autocomplete_fields": searchable_links(cls),
                 },
                 "actions": list(actions.values()),
+                "keys": tuple(attribute.name for attribute in attributes if attribute.is_id),
                 "inlines": [{
                     "name": admin_name(cls.name + "".join(word[:1].upper() + word[1:]
                                                           for word in link.rows.name.split("_")) + "Inline"),
@@ -476,7 +619,8 @@ class DjangoGenerator(GeneratorInterface):
         """Generate ``admin.py``. Call ``generate_models`` first: it decides which class holds each foreign key."""
         model = self._linked_model()
         generated_code = self.env.get_template("admin.py.j2").render(
-            app_name=self.app_name, model=model, admin_options=self._admin_options(model), sort=sort_by_timestamp)
+            app_name=self.app_name, model=model, admin_options=self._admin_options(model), sort=sort_by_timestamp,
+            actions=any(not _needs_arguments(method) for cls in model.get_classes() for method in cls.methods))
         self._write_rendered(os.path.join(self._app_dir(), "admin.py"), generated_code)
 
     ## DjangoGeneratorURLsFile:
@@ -822,12 +966,34 @@ class DjangoGenerator(GeneratorInterface):
         generated_code = template.render(app=self.app_name)
         self._write_rendered(file_path, generated_code)
 
+    def _has_pages(self) -> bool:
+        """Whether a screen of the GUI model has a ``DataList`` with a source: the pages are made for nothing else.
+        The card list of the editor has a data binding and no source."""
+        return self.gui_model is not None and any(
+            self.is_model_element(source) for module in self.gui_model.modules for screen in module.screens
+            for component in screen.view_elements if self.is_list(component) for source in component.list_sources)
+
+    def open_on_the_admin(self):
+        """Send ``/`` to the admin in the ``urls.py`` of ``startproject``, which has no page there. The two additions
+        stay away from the lines a project edits, so that generating it again merges them."""
+        file_path = os.path.join(self._project_dir(), self.project_name, "urls.py")
+        with open(file_path, encoding="utf-8") as file:
+            content = file.read()
+        admin_import = "from django.contrib import admin\n"
+        content = content.replace(admin_import, "from django.views.generic import RedirectView\n" + admin_import, 1)
+        content += ("\n# The site opens on the admin. A home page in the list above comes before this line.\n"
+                    "urlpatterns += [path('', RedirectView.as_view(pattern_name='admin:index'))]\n")
+        with open(file_path, "w", encoding="utf-8") as file:
+            file.write(content)
+
     def create_file_from_template(self, template_name, output_name):
         """Create a file from a Jinja2 template."""
         template = self.env.get_template(template_name)
         file_path = os.path.join(self._project_dir(), output_name)
         self._write_rendered(file_path, template.render(app_name=self.app_name,
                                                         project_name=self.project_name,
+                                                        containerization=self.containerization,
+                                                        has_pages=self._has_pages(),
                                                         model=self.model,
                                                         sort=sort_by_timestamp))
 
@@ -1012,17 +1178,18 @@ JAZZMIN_SETTINGS = {{
             from besser.generators.settings import subprocess_timeout  # pydantic-settings is slow to load
 
             subprocess.run([sys.executable, '-P', '-m', 'django', 'startproject', self.project_name],
-                           cwd=base_dir, check=True, env=subprocess_env,
+                           cwd=base_dir, check=True, env=subprocess_env, stderr=subprocess.PIPE, text=True,
                            timeout=subprocess_timeout())
             subprocess.run([sys.executable, 'manage.py', 'startapp',
-                                self.app_name], cwd=project_dir, check=True,
+                                self.app_name], cwd=project_dir, check=True, stderr=subprocess.PIPE, text=True,
                            env=subprocess_env, timeout=subprocess_timeout())
 
             # Step 2: Update settings.py
             self.update_settings()
 
-            # Step 3: Create requirements.txt
+            # Step 3: Create requirements.txt and the instructions
             self.create_file_from_template('requirements.txt.j2', 'requirements.txt')
+            self.create_file_from_template('readme.md.j2', 'README.md')
 
             # Step 4: Generate containerization files if enabled
             if self.containerization:
@@ -1037,7 +1204,7 @@ JAZZMIN_SETTINGS = {{
             self.generate_admin()
 
             # Step 6: Generate either admin panel or GUI-based components
-            if self.gui_model:
+            if self._has_pages():
                 self.generate_urls()
                 self.generate_forms(one_to_one=self.one_to_one,
                                     many_to_many=self.many_to_many,
@@ -1052,10 +1219,18 @@ JAZZMIN_SETTINGS = {{
                                               many_to_many=self.many_to_many,
                                               fkeys=self.fkeys)
                 self.generate_project_urls()
+            else:
+                if self.gui_model:
+                    logger.warning("No screen of the GUI model has a DataList with a data source: the Django project "
+                                   "gets its admin only.")
+                self.open_on_the_admin()
 
             logger.info("Django project generation completed successfully!")
 
         except subprocess.CalledProcessError as e:
+            refusal = re.search(r"CommandError: (.+)", e.stderr or "")
+            if refusal:  # e.g. the name of an installed Python module
+                raise ValueError(f"Django refused the project or app name: {refusal[1]}") from e
             # Re-raised so callers never package a half-written project as success.
             logger.error("Error during project generation: %s", e)
             raise

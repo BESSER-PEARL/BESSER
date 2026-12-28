@@ -11,6 +11,7 @@ Children-visiting policy:
 - ``LoopExp`` / ``IteratorExp``: visit ``source`` (if not None), then each
   expression in ``body``. ``iterator`` (variable declarations) is not visited.
 - ``IfExp``: visit ``ifCondition``, ``thenExpression``, ``elseCondition``.
+- ``CollectionLiteralExp``: visit the value of each item, or both ends of a range.
 - ``PropertyCallExpression``: visit ``source`` only. ``property`` is a
   metamodel ``Property`` reference and is not recursed into.
 - All literal types, ``VariableExp``, ``TypeExp``, and bare ``Property``: leaf.
@@ -18,7 +19,7 @@ Children-visiting policy:
 
 from besser.BUML.metamodel.ocl.ocl import (
     OperationCallExpression, LoopExp, IfExp, PropertyCallExpression,
-    InfixOperator,
+    InfixOperator, CollectionLiteralExp, CollectionRange,
 )
 
 
@@ -51,6 +52,11 @@ def walk(node):
     elif isinstance(node, PropertyCallExpression):
         if node.source is not None:
             yield from walk(node.source)
+        yield node
+    elif isinstance(node, CollectionLiteralExp):
+        for item in node.collectionItems:
+            for value in (item.first, item.last) if isinstance(item, CollectionRange) else (item.value,):
+                yield from walk(value)
         yield node
     else:
         yield node

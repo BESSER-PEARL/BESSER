@@ -306,6 +306,11 @@ def _attach_chart_metadata(chart, component: Dict[str, Any]) -> None:
     chart.custom_attributes = html_attributes(attributes)
 
 
+def _title_without_text(raw_title: Any, name: str) -> str:
+    """An emptied title is no title; without the setting the element is called by its name."""
+    return '' if raw_title is not None else name.replace('_', ' ').title()
+
+
 def parse_line_chart(view_comp: Dict[str, Any], class_model, domain_model) -> LineChart:
     """
     Parses a line chart component, resolving data binding from class_model and domain_model.
@@ -327,7 +332,7 @@ def parse_line_chart(view_comp: Dict[str, Any], class_model, domain_model) -> Li
     if not chart_title:
         chart_title = 'LineChart'
     if not title_value:
-        title_value = chart_title.replace('_', ' ').title()
+        title_value = _title_without_text(raw_title, chart_title)
 
     primary_color = _chosen_color(attrs, 'chart-color')
 
@@ -374,7 +379,7 @@ def parse_bar_chart(view_comp: Dict[str, Any], class_model, domain_model) -> Bar
     if not chart_title:
         chart_title = 'BarChart'
     if not title_value:
-        title_value = chart_title.replace('_', ' ').title()
+        title_value = _title_without_text(raw_title, chart_title)
 
     primary_color = _chosen_color(attrs, 'chart-color')
 
@@ -422,7 +427,7 @@ def parse_pie_chart(view_comp: Dict[str, Any], class_model, domain_model) -> Pie
     if not chart_title:
         chart_title = 'PieChart'
     if not title_value:
-        title_value = chart_title.replace('_', ' ').title()
+        title_value = _title_without_text(raw_title, chart_title)
 
     primary_color = _chosen_color(attrs, 'chart-color')
 
@@ -489,7 +494,7 @@ def parse_radar_chart(view_comp: Dict[str, Any], class_model, domain_model) -> R
     if not chart_title:
         chart_title = 'RadarChart'
     if not title_value:
-        title_value = chart_title.replace('_', ' ').title()
+        title_value = _title_without_text(raw_title, chart_title)
 
     primary_color = _chosen_color(attrs, 'chart-color')
 
@@ -535,7 +540,7 @@ def parse_radial_bar_chart(view_comp: Dict[str, Any], class_model, domain_model)
     if not chart_title:
         chart_title = 'RadialBarChart'
     if not title_value:
-        title_value = chart_title.replace('_', ' ').title()
+        title_value = _title_without_text(raw_title, chart_title)
 
     primary_color = _chosen_color(attrs, 'chart-color')
 
@@ -713,7 +718,7 @@ def parse_table(view_comp: Dict[str, Any], class_model, domain_model) -> Table:
     """
     Parses a table component, resolving data binding, columns, and presentation options.
     """
-    attrs = view_comp.get('attributes', {})
+    attrs = view_comp.get('attributes') or {}
 
     owner = f"table {attrs.get('chart-title') or attrs.get('id')!r}"
     data_binding = _build_data_binding(attrs, class_model, domain_model, owner=owner, reads_endpoint=False)
@@ -726,8 +731,7 @@ def parse_table(view_comp: Dict[str, Any], class_model, domain_model) -> Table:
     if not chart_title:
         chart_title = 'Table'
     if not title_value:
-        # An emptied title is no title; without the setting the table is called by its name
-        title_value = '' if raw_title is not None else chart_title.replace('_', ' ').title()
+        title_value = _title_without_text(raw_title, chart_title)
 
     primary_color = attrs.get('chart-color')
     if not isinstance(primary_color, str) or not primary_color.strip():

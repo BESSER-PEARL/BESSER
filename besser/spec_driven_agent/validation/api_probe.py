@@ -565,8 +565,12 @@ def _reads_back(created, observed, keys=("id",)) -> bool:
     return False
 
 
-def probe_api_scenario(output_dir: str, requests: list[dict], *, backend: str | None = None) -> dict:
+def probe_api_scenario(output_dir: str, requests: list[dict], *, backend: str | None = None,
+                       database: str | None = None, keep_database: str | None = None) -> dict:
     """Run a scenario in one fresh app/database; the caller owns runtime opt-in.
+
+    ``database``: the SQLite file whose copy the app starts with, in place of no database.
+    ``keep_database``: where to save the database as the scenario left it.
 
     ``backend`` selects a relative service directory when a workspace contains
     multiple deterministic FastAPI backends. References such as ``{{0.room.id}}``
@@ -605,6 +609,8 @@ def probe_api_scenario(output_dir: str, requests: list[dict], *, backend: str | 
                 return excluded
 
             shutil.copytree(folder, app_dir, ignore=ignore)
+            if database:
+                shutil.copyfile(database, scratch / "probe.db")
             env = _safe_subprocess_env()
             env.update(DATABASE_URL="sqlite:///" + (scratch / "probe.db").as_posix(),
                        BESSER_API_PROBE_SCRATCH=str(scratch), TMP=str(scratch), TEMP=str(scratch), TMPDIR=str(scratch))
@@ -626,6 +632,8 @@ def probe_api_scenario(output_dir: str, requests: list[dict], *, backend: str | 
                 if line.startswith(_MARKER):
                     report = json.loads(line[len(_MARKER):])
                     report["backend"] = relative
+                    if keep_database and (scratch / "probe.db").is_file():
+                        shutil.copyfile(scratch / "probe.db", keep_database)
                     return report
             return _error((result.stderr or "child returned no scenario report")[-2000:], "probe_error", backend=relative)
     except (OSError, ValueError, TypeError, RecursionError) as exc:

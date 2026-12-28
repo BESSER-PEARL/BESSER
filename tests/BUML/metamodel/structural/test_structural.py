@@ -135,6 +135,13 @@ def _navigability_ends(a_navigable=True, b_navigable=True, a_composite=False, b_
     return whole, part, end_a, end_b
 
 
+# A composition has one whole: the association refuses it on both ends
+def test_binary_association_refuses_composition_on_both_ends():
+    _, _, end_a, end_b = _navigability_ends(a_composite=True, b_composite=True)
+    with pytest.raises(ValueError, match="composition attribute cannot be tagged at both ends"):
+        BinaryAssociation(name="Contains", ends={end_a, end_b})
+
+
 # Testing that a binary association needs at least one navigable end
 def test_binary_association_requires_a_navigable_end():
     _, _, end_a, end_b = _navigability_ends(a_navigable=False, b_navigable=False)

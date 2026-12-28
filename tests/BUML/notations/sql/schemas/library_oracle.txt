@@ -1,0 +1,16 @@
+class Books
+  ISBN: str is_id max_length=13
+  TITLE: str max_length=200
+  SUMMARY: str?
+  KIND: BooksKind default_value='F'
+class Loans on LOANS
+  DUE_ON: date
+class Members
+  FULL_NAME: str max_length=100
+  JOINED: date
+  FEE: float?
+enum BooksKind: F, N
+link LOANS: Members.members 0..* -- Books.books 0..*
+left out The database's functions, procedures and triggers were left out: line 25
+left out Keys the database numbers are not attributes, the generated app has its own id: MEMBERS.MEMBER_ID
+left out Defaults and values the database computes were left out: MEMBERS.JOINED

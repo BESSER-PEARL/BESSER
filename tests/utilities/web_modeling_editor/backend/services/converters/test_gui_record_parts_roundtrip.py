@@ -340,6 +340,30 @@ def test_the_context_end_survives_python_code(record_class, bound, reference, ex
     assert stored in (edge["data"]["sourceRole"], edge["data"]["targetRole"])
 
 
+def test_a_class_is_reached_through_an_end_that_leads_to_its_parent():
+    """A team has members who are persons; its record page lists the authors among them."""
+    diagram = {"version": "4.0.0", "type": "ClassDiagram", "title": "Domain",
+               "nodes": [_class("Person", "name"), _class("Author", "pen_name"), _class("Team", "title")],
+               "edges": [_edge("isa", "Author", "Person", kind="ClassInheritance"),
+                         _edge("member", "Team", "Person", sourceRole="team", targetRole="members")]}
+    page = _page("record", _component("table", "t", data_source="cls-Author", context_end="members"),
+                 record_class="cls-Team")
+
+    end = _element(_read({"pages": [page, _page("home")]}, diagram), "t").data_binding.context_end
+
+    assert (end.name, end.type.name) == ("members", "Person")
+
+
+def test_a_field_named_twice_in_record_details_is_shown_once():
+    page = _page("record", _component("record-details", "d", data_source="cls-Author", fields=[
+        "pen_name", {"field": "pen_name", "fieldId": "attr-Author-pen_name"}, "books", "books"]),
+        record_class="cls-Author")
+
+    details = _element(_read({"pages": [page, _page("home")]}), "d")
+
+    assert [field.name for field in details.fields] == ["pen_name", "books"]
+
+
 def test_lookup_columns_follow_each_end_of_a_class_linked_to_itself():
     columns = [{"columnType": "lookup", "label": end, "field": end, "lookupEntity": "cls-Category", "lookupField": "label"}
                for end in ("children", "parent")]

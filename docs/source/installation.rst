@@ -91,6 +91,9 @@ Optional dependencies
    # The Docker SDK, for the DockerHub build and push of BackendGenerator
    python -m pip install "besser[docker]"
 
+   # The GitHub client, for `besser push`
+   python -m pip install "besser[github]"
+
    # PostgreSQL, MySQL, Oracle and SQL Server drivers, to run generated apps
    # against those databases from the same environment
    python -m pip install "besser[db]"
@@ -98,7 +101,8 @@ Optional dependencies
    # pytest, to run the test suite of a source checkout
    python -m pip install -e ".[dev]"
 
-Extras combine: ``pip install "besser[agents,django]"``.
+Extras combine: ``pip install "besser[agents,django]"``. ``besser[all]`` installs every extra but
+``dev``, the neural-network packages included.
 
 .. versionchanged:: 8.7.0
    pytest, Django, docker, bocl, tiktoken, uvicorn, python-multipart and the

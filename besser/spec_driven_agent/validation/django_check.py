@@ -40,7 +40,7 @@ _COMMANDS = (("check", "--tag", "models"), ("check",), ("makemigrations", "--noi
 # The settings module the copy is started with: the project's own, on a scratch SQLite database.
 _SETTINGS_MODULE = "besser_check_settings"
 _SETTINGS_RE = re.compile(r"""DJANGO_SETTINGS_MODULE['"]\s*,\s*['"]([\w.]+)['"]""")
-_FRAME_RE = re.compile(r'^\s*File "(?P<file>[^"]+)", line (?P<line>\d+)', re.M)
+_FRAME_RE = re.compile(r'^[^\S\n]*File "(?P<file>[^"]+)", line (?P<line>\d+)', re.M)
 _MISSING_MODULE_RE = re.compile(r"No module named '([\w.]+)'")
 _SKIP_DIRS = frozenset({"node_modules", "__pycache__", ".besser_snapshot", "dist", "build", "data", "venv", ".venv"})
 _ERROR_CHARS = 600

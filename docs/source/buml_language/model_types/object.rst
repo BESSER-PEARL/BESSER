@@ -23,7 +23,7 @@ Supported notations
 To create an object model, you can use any of these notations:
 
 * :doc:`Coding in Python Using the B-UML python library <../model_building/buml_core>`
-* :doc:`Using PlantUML to design you object model <../model_building/plantuml_object>`
+* :doc:`Using PlantUML to design your object model <../model_building/plantuml_object>`
 
 Why Object Models?
 ------------------

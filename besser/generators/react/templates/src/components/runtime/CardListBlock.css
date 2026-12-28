@@ -107,6 +107,21 @@ button.card-list-item:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.card-list-search {
+  display: block;
+  width: 100%;
+  max-width: 320px;
+  min-height: 40px;
+  margin: 0 0 16px;
+  padding: 6px 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--ds-border, var(--bsr-border, #cbd5e1));
+  border-radius: 6px;
+  background: var(--ds-surface, var(--bsr-surface, #ffffff));
+  color: inherit;
+  font: inherit;
+}
+
 .card-list-subtitle,
 .card-list-note {
   color: var(--ds-muted, var(--bsr-muted, #64748b));
@@ -128,4 +143,13 @@ button.card-list-item:focus-visible {
   color: inherit;
   font: inherit;
   cursor: pointer;
+}
+
+@media (max-width: 640px) {
+  .card-list-search {
+    max-width: none;
+    min-height: 44px;
+    /* Below 16px a phone zooms in on the field. */
+    font-size: 16px;
+  }
 }

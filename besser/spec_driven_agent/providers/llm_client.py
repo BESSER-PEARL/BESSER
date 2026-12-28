@@ -72,6 +72,7 @@ from besser.spec_driven_agent.providers.model_settings import (
     sampling_kwargs,
     thinking_can_be_disabled,
 )
+from besser.spec_driven_agent.agent.compaction import MIN_OUTPUT_TOKENS
 from besser.spec_driven_agent.agent.history_eviction import _THINKING_BLOCK_TYPES
 from besser.spec_driven_agent.agent.tools import INVALID_ARGUMENTS_KEY, dumps_for_model
 from besser.spec_driven_agent.providers.tool_input import normalize_tool_blocks, tool_input_object
@@ -443,6 +444,12 @@ class LLMProvider(ABC):
 
     # The credentials this provider sends; its constructor sets them.
     _secrets: tuple[str, ...] = ()
+    # The endpoint, when it is not the vendor's own.
+    _base_url: str | None = None
+    # (model, endpoint) -> the output limit named by a refusal.
+    _output_limits: dict[tuple[str, str | None], int] = {}
+    # Models that refused a tool_choice naming a tool: their forced calls ask with ``auto`` instead.
+    _auto_tool_choice_models: frozenset[str] = frozenset()
 
     def _redacted(self, error: BaseException) -> str:
         """``error``'s text for a log line or an error message, without this
@@ -495,9 +502,31 @@ class LLMProvider(ABC):
         """Output ceiling for one call. A planning call on a cheaper sibling
         keeps to that model's own ceiling: the agent loop's raised ceiling
         (32768) is a 400 on a model that allows less (gpt-4o-mini: 16384)."""
-        if not model_override:
-            return self._max_tokens
-        return min(self._max_tokens, max_output_tokens(model_override))
+        limit = self._output_limits.get(self._limit_key(model_override), self._max_tokens)
+        if model_override:
+            limit = min(limit, max_output_tokens(model_override))
+        return min(self._max_tokens, limit)
+
+    def _limit_key(self, model_override: str | None) -> tuple[str, str | None]:
+        return model_override or self.model, self._base_url
+
+    @property
+    def output_limit(self) -> int | None:
+        """The output limit the endpoint named when it refused ``max_tokens`` for the current model."""
+        return self._output_limits.get(self._limit_key(None))
+
+    def _learn_output_limit(self, error: Exception, model_override: str | None) -> bool:
+        """Whether ``error`` names a lower output limit than was asked for. It then holds for the
+        rest of the run, apart from ``max_tokens``, which the loops set and put back around a call."""
+        sent = self._request_max_tokens(model_override)
+        limit = _refused_output_limit(error, sent)
+        if limit is None:
+            return False
+        model, _ = key = self._limit_key(model_override)
+        self._output_limits = {**self._output_limits, key: limit}
+        logger.warning("Model %s allows %d output tokens, not %d: asking for that many from now on.",
+                       model, limit, sent)
+        return True
 
     @abstractmethod
     def chat(
@@ -993,6 +1022,21 @@ def _context_overflow(error: Exception) -> bool:
     return any(phrase in text for phrase in _CONTEXT_OVERFLOW_PHRASES)
 
 
+def _refused_output_limit(error: Exception, sent: int) -> int | None:
+    """The output limit named by a refusal of ``sent`` output tokens, or None.
+
+    The largest number below ``sent``: "supports at most 16384 completion tokens", "[1, 8192]", "32768 > 32000 ...
+    for claude-opus-4-1-20250805". One under ``MIN_OUTPUT_TOKENS`` is no limit an app can be built with, so rather
+    a number of something else."""
+    if _status_code(error) not in (400, 422) or _context_overflow(error):
+        return None
+    text = f"{error} {getattr(error, 'body', None) or ''}"
+    if not re.search(r"max_(?:completion_|output_)?tokens", text):
+        return None
+    numbers = (int(number.replace(",", "")) for number in re.findall(r"\d+(?:,\d{3})*", text))
+    return max((n for n in numbers if MIN_OUTPUT_TOKENS <= n < sent), default=None)
+
+
 def _call_failed(message: str, error: Exception) -> UpstreamLLMError:
     """The error for a call that ended on ``error``: a
     :class:`RequestRejectedError` when the endpoint refused this request."""
@@ -1089,6 +1133,10 @@ def _rejects_forced_tool_choice(error: Exception) -> bool:
     ``auto`` (GLM, DeepSeek in thinking mode, Muse Spark on the free tier's gateway)."""
     return "tool_choice" in str(error).lower() and (
         _status_code(error) in (400, 422) or _is_tools_unsupported_error(error))
+
+
+_FORCED_TOOL_REFUSED = ("Model %s refused a request forcing %s; asking with tool_choice auto and an instruction "
+                        "for the rest of the run: %s")
 
 
 def _tools_unsupported_message(model: str) -> str:
@@ -1208,10 +1256,14 @@ class ClaudeLLMClient(LLMProvider):
         # is a 25% surcharge nothing reads back unless the caller opts in.
         # ``cache_system``: only the tools and system prompt, which later calls repeat (the judge's).
         cache_prefix = cache_system or cache_messages or not (force_tool and len(messages) == 1)
-        if force_tool and not forced_tool_choice_supported(effective_model):
+        def via_auto() -> dict[str, Any]:
             return self._chat_forced_via_auto(
                 system, messages, tools, force_tool, model_override, cache_prefix,
                 cache_history=cache_messages or len(messages) != 1)
+
+        if force_tool and (effective_model in self._auto_tool_choice_models
+                           or not forced_tool_choice_supported(effective_model)):
+            return via_auto()
         extra: dict[str, Any] = {}
         if force_tool:
             extra["tool_choice"] = {"type": "tool", "name": force_tool}
@@ -1219,11 +1271,19 @@ class ClaudeLLMClient(LLMProvider):
             # where the model allows turning it off at all.
             if thinking_can_be_disabled(effective_model):
                 extra["thinking"] = {"type": "disabled"}
-        # A forced tool_choice does not read the conversation cache unless the
-        # caller opted in (``cache_messages=True``).
-        return self._create(system, messages, tools, tools, model_override, extra,
-                            cache_prefix=cache_prefix,
-                            cache_messages=cache_messages or not force_tool)
+        try:
+            # A forced tool_choice does not read the conversation cache unless the
+            # caller opted in (``cache_messages=True``).
+            return self._create(system, messages, tools, tools, model_override, extra,
+                                cache_prefix=cache_prefix,
+                                cache_messages=cache_messages or not force_tool)
+        except RequestRejectedError as exc:
+            # A model newer than the settings table, where the last releases refuse both.
+            if not force_tool or not re.search(r"tool_choice|thinking", str(exc)):
+                raise
+            logger.warning(_FORCED_TOOL_REFUSED, effective_model, force_tool, str(exc)[:200])
+            self._auto_tool_choice_models |= {effective_model}
+            return via_auto()
 
     def _chat_forced_via_auto(
         self,
@@ -1352,6 +1412,9 @@ class ClaudeLLMClient(LLMProvider):
                     continue
                 if _is_auth_error(e):
                     raise InvalidApiKeyError(f"Claude API rejected the key: {last_error}") from None
+                if self._learn_output_limit(e, model_override):
+                    return self._create(system, messages, request_tools, tools, model_override, extra,
+                                        cache_prefix=cache_prefix, cache_messages=cache_messages)
                 raise _call_failed(f"Claude API call failed: {last_error}", e) from None
 
         raise UpstreamLLMError(f"Claude API call failed after {self._max_retries + 1} attempts: {last_error}") from None
@@ -1375,7 +1438,7 @@ class ClaudeLLMClient(LLMProvider):
                     with _guarded_request():  # the request is sent, and its headers read, on enter
                         stream = exits.enter_context(self._client.messages.stream(
                             model=self._model,
-                            max_tokens=self._max_tokens,
+                            max_tokens=self._request_max_tokens(None),
                             system=_with_cache_control(system),
                             messages=_with_message_cache(messages),
                             tools=_with_tool_cache(tools),
@@ -1418,6 +1481,9 @@ class ClaudeLLMClient(LLMProvider):
                     continue
                 if _is_auth_error(e):
                     raise InvalidApiKeyError(f"Claude API rejected the key: {last_error}") from None
+                if self._learn_output_limit(e, None):
+                    yield from self.chat_stream(system, messages, tools)
+                    return
                 if _context_overflow(e):
                     raise ContextWindowExceeded(f"Claude API streaming failed: {last_error}") from None
                 raise UpstreamLLMError(f"Claude API streaming failed: {last_error}") from None
@@ -2224,9 +2290,6 @@ class OpenAIProvider(LLMProvider):
         self._on_fallback = False
         self.fallback_reason: str | None = None
         self._warned_no_usage = False
-        # Models that refused a tool_choice naming a tool: their forced calls go through
-        # _chat_forced_via_auto for the rest of the run.
-        self._auto_tool_choice_models: set[str] = set()
 
     # True on a vendor that only serves paid API models (Mistral, Nebius).
     _PAID_VENDOR = False
@@ -2643,10 +2706,8 @@ class OpenAIProvider(LLMProvider):
                 if force_tool and _rejects_forced_tool_choice(e):
                     # Without this the planning callers took the refusal as "no checklist",
                     # "no ledger", "no generator choice", and the run card said nothing.
-                    logger.warning("Model %s refused tool_choice naming %s; asking with tool_choice auto "
-                                   "and an instruction for the rest of the run: %s",
-                                   effective_model, force_tool, last_error[:200])
-                    self._auto_tool_choice_models.add(effective_model)
+                    logger.warning(_FORCED_TOOL_REFUSED, effective_model, force_tool, last_error[:200])
+                    self._auto_tool_choice_models |= {effective_model}
                     return self._chat_forced_via_auto(system, messages, tools, force_tool, model_override)
                 if _is_tools_unsupported_error(e):
                     raise RequestRejectedError(_tools_unsupported_message(effective_model)) from None
@@ -2657,6 +2718,8 @@ class OpenAIProvider(LLMProvider):
                         system, messages, tools,
                         force_tool=force_tool, model_override=model_override,
                     )
+                if self._learn_output_limit(e, model_override):
+                    return self.chat(system, messages, tools, force_tool=force_tool, model_override=model_override)
                 raise _call_failed(f"OpenAI API call failed: {last_error}", e) from None
 
         raise UpstreamLLMError(f"OpenAI API call failed after {self._max_retries + 1} attempts: {last_error}") from None
@@ -2713,7 +2776,7 @@ class OpenAIProvider(LLMProvider):
                 tok_key = _openai_max_tokens_key(self._model)
                 kwargs: dict[str, Any] = {
                     "model": self._model,
-                    tok_key: self._max_tokens,
+                    tok_key: self._request_max_tokens(None),
                     "messages": api_messages,
                     **options,
                 }
@@ -2777,6 +2840,9 @@ class OpenAIProvider(LLMProvider):
                         and self._activate_fallback(e)):
                     # Re-stream from the top on the fallback endpoint, without
                     # streaming again what was already shown (as a retry above).
+                    yield from self.chat_stream(system, messages, tools, shown_text=shown)
+                    return
+                if self._learn_output_limit(e, None):
                     yield from self.chat_stream(system, messages, tools, shown_text=shown)
                     return
                 if _context_overflow(e):

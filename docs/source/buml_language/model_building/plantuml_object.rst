@@ -23,9 +23,9 @@ To Parse and Load the objects you can create the test case using the following c
 .. code-block:: python
 
     from antlr4 import *
-    from besser.BUML.notations.od.ODLexer import ODLexer
-    from besser.BUML.notations.od.ODParser import ODParser
-    from besser.BUML.notations.od.ODListener import ODListener
+    from besser.BUML.notations.objectPlantUML.ODLexer import ODLexer
+    from besser.BUML.notations.objectPlantUML.ODParser import ODParser
+    from besser.BUML.notations.objectPlantUML.ODListener import ODListener
     def test_number_of_objects():
         od = "path to Object diagram"
         all_objs = []
@@ -38,3 +38,14 @@ To Parse and Load the objects you can create the test case using the following c
         walker = ParseTreeWalker()
         walker.walk(listener, tree)
         assert ....
+
+What is read:
+
+* ``Object ada : Author { ... }``: the object, and a class of that name as its ``classifier``. Objects written with the
+  same class name share the class. Without a class name, the classifier is the text ``not found``.
+* Values: text in double quotes, whole and decimal numbers, ``true`` and ``false``, and dates written ``31/12/2026``.
+  A bare word is text.
+* ``ada -- dune : writes``: a link and its name. A link without a name is called after its two objects (``ada_dune``).
+  Both objects have to be declared before the link.
+
+A negative number is not read yet.

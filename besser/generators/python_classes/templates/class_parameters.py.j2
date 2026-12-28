@@ -1,7 +1,21 @@
 {# Template for class parameters #}
+{#- The type of an attribute. An expression is quoted: in the body of the class, a property called ``date`` or
+    ``list`` hides the type. -#}
+{%- macro attribute_type(attribute, can_be_none) -%}
+    {%- set several = attribute is many_valued -%}
+    {%- set quote = '"' if several or can_be_none -%}
+    {{ quote }}{{ "list[" if several }}{{ attribute.type.name }}{{ "]" if several }}{{ " | None" if can_be_none }}{{ quote }}
+{%- endmacro %}
+{#- Python makes a default once for all calls, so a list is made in the body. -#}
+{%- macro optional_parameter(attribute) -%}
+    {%- set several = attribute is many_valued -%}
+    {{ attribute.name }}: {{ attribute_type(attribute, several or can_be_none(attribute)) }} = {{ "None" if several else default_source(attribute) }}
+{%- endmacro %}
+{#- What an object needs comes first: Python takes no parameter without a default after one with a default. -#}
 {%- macro init_parameters(class, sort_by_timestamp) %}self
-    {%- for attribute in sort_by_timestamp(class.all_attributes()) %}, {{ attribute.name }}: {{ attribute.type.name }}{% endfor %}
+    {%- for attribute in sort_by_timestamp(class.all_attributes()) if not may_be_left_out(attribute) %}, {{ attribute.name }}: {{ attribute_type(attribute, false) }}{% endfor %}
     {%- for link in class_links(class, inherited=true) %}, {{ link.role.name }}: "{{ link.role.type.name }}"{% endfor %}
+    {%- for attribute in sort_by_timestamp(class.all_attributes()) if may_be_left_out(attribute) %}, {{ optional_parameter(attribute) }}{% endfor %}
     {%- for end in sort_by_timestamp(navigable_ends(class)) %}, {{ end.name }}: {% if end.multiplicity.max > 1 %}set["{{ end.type.name }}"] = None
     {%- else %}"{{ end.type.name }}" = None{%- endif %}{%- endfor %}
     {%- for parent in sort_by_timestamp(class.all_parents()) %}
@@ -21,7 +35,7 @@
             {%- for name in names %}{{ name }}={{ name }}{{ ", " if not loop.last }}{% endfor %})
         {% endif %}
         {%- endfor %}
-        {%- for attribute in sort_by_timestamp(class.attributes) %}self.{{ attribute.name }} = {{ attribute.name }}
+        {%- for attribute in sort_by_timestamp(class.attributes) %}self.{{ attribute.name }} = {{ attribute.name }}{% if attribute is many_valued and may_be_left_out(attribute) %} if {{ attribute.name }} is not None else {{ default_source(attribute) or "[]" }}{% endif %}
         {% endfor %}
         {%- set links = class_links(class) %}
         {%- if links %}{% for link in links %}self.__{{ link.role.name }} = {% endfor %}None

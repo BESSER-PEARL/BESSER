@@ -516,23 +516,42 @@ def test_rename_a_literal_renames_its_quoted_name_where_it_is_compared(project, 
 
     # Before: the constraint kept 'Done', which no status is any longer: it held for every book.
     assert run.returncode == 0, run.stderr
-    assert run.stdout == "model.py: renamed Status.Done to Status.Finished; constraint not_done: 'Done' -> 'Finished'\n"
+    # all_open: b is a Book, which the parser knows, though an Author has a status too.
+    assert run.stdout == ("model.py: renamed Status.Done to Status.Finished; constraint all_open, not_done: "
+                          "'Done' -> 'Finished'\n")
+    assert run.stderr == ""
     removed, added = _changed_lines(before, project())
-    assert [line for line in added if "not_done" in line] == [line.replace("<> 'Done'", "<> 'Finished'")
-                                                             for line in removed if "not_done" in line]
+    for name in ("not_done", "all_open"):
+        assert [line for line in added if name in line] == [line.replace("<> 'Done'", "<> 'Finished'")
+                                                            for line in removed if name in line]
     assert "self.status <> 'Done'\", language=\"OCL\")" in project()  # Author's status is text
-    # b.status: Book's or Author's status, which the text does not tell: the file keeps it, a warning names it.
-    assert ("warning: constraint all_open holds 'Done' where it may not mean Status.Done: check it says 'Finished' "
-            "where it should") in run.stderr
     assert besser("validate", "model.py", "--ocl").returncode == 0
+
+
+def test_rename_a_literal_leaves_the_same_text_where_it_is_compared_to_something_else(project, change, besser):
+    change("batch", stdin=STATUS + """\
+set-enum Stage Done Draft
+add-attribute Library stage:Stage=Draft
+add-constraint Library "self.stage <> 'Done' and self.books->forAll(b | b.status <> 'Done')" --name both
+add-constraint Library "self.books->forAll(b | b.status <> 'Done' and b.title.concat('') <> 'Done')" --name title
+""")
+
+    run = besser("model", "rename", "Status.Done", "Finished", output=None)
+
+    assert run.returncode == 0, run.stderr
+    assert "self.stage <> 'Done' and self.books->forAll(b | b.status <> 'Finished')" in project()
+    assert "b.status <> 'Finished' and b.title.concat('') <> 'Done'" in project()
+    # The rename is made where it is known, and the warning names only the constraint with a text left to check.
+    assert run.stderr == ("warning: constraint title holds 'Done' where it may not mean Status.Done: check it says "
+                          "'Finished' where it should\n")
 
 
 @pytest.mark.parametrize("args", [("remove", "Status.Done"), ("set-enum", "Status", "Open")])
 def test_a_literal_a_constraint_compares_to_is_not_removed(project, change, refused, args):
     change("batch", stdin=STATUS)
 
-    assert ("constraint not_done compares to Status.Done: change it first, or remove it "
-            "(besser model remove not_done)") in refused(*args)
+    assert ("constraint all_open, not_done compares to Status.Done: change it first, or remove it "
+            "(besser model remove all_open)") in refused(*args)
 
 
 # The GUI starter, with Book a Work whose code its table shows.

@@ -397,7 +397,7 @@ class TestParseMultiplicity:
 
     def test_single_zero_raises(self):
         """Single '0' means 0..0 which is invalid (max must be > 0)."""
-        with pytest.raises(ValueError):
+        with pytest.raises(ConversionError, match="at least 1"):
             parse_multiplicity("0")
 
     @pytest.mark.parametrize("mult_str, expected", [

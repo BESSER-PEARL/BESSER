@@ -1,0 +1,25 @@
+class Aircraft
+  registration: str is_id max_length=10
+  seats: int min_value=1 max_value=900
+  status: AircraftStatus default_value='active'
+class Airport
+  iata: str is_id max_length=3
+  city: str max_length=60
+  latitude: float?
+  opened: timedelta?
+class Booking
+  reference: str is_id max_length=6
+  passenger: str max_length=100
+  seat: str? max_length=4
+class Flight
+  flight_no: str is_external_id max_length=8
+  departs_on: date is_external_id
+enum AircraftStatus: active, in_repair, retired
+link Booking_flight: Flight.flight 1..1 -- Booking.bookings 0..*
+link Flight_aircraft: Aircraft.aircraft 0..1 -- Flight.flights 0..*
+link Flight_destination: Airport.destination 1..1 -- Flight.destination_flights 0..*
+link Flight_diverted_to: Airport.diverted_to 0..1 -- Flight.diverted_to_flights 0..*
+link Flight_origin: Airport.origin 1..1 -- Flight.origin_flights 0..*
+left out Values were renamed to be names of a model: 'in repair' (in_repair)
+left out Conditions the model has no place for were left out: flight (origin <> destination)
+left out Rules that several columns are unique together were left out: booking (flight_no, departs_on, seat)

@@ -375,6 +375,9 @@ class DoneEvent(BaseSseEvent):
     # True when the run ended because a cancel request was honoured after it
     # had written files: the output is what it had made by then.
     cancelled: bool = False
+    # ``abandoned`` on a ``cancelled`` run the server stopped because nobody was
+    # connected to it any more, as on the ``CANCELLED`` error. Additive.
+    reason: Optional[Literal["user", "abandoned"]] = None
     # True when the user asked the run to finish early ("Finish now"): it stopped working,
     # ran its final checks on what it had, and its open checklist items are not done. Additive.
     finishedEarly: bool = False
@@ -494,7 +497,7 @@ class ErrorEvent(BaseSseEvent):
     ones that end a run the server process stopped, with ``resumeAvailable``
     and ``cause``: ``shutdown`` when a SIGTERM ended the live run, and
     ``worker_lost`` when the next start found it without a terminal frame
-    (the process was killed). ``cause`` is additive: a client that ignores it
+    (the process was killed), or the next read did (the event store had failed). ``cause`` is additive: a client that ignores it
     reads the frame as before.
     """
 

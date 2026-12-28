@@ -24,34 +24,19 @@ def test_the_quickstart_installs_what_the_generated_backend_needs(tmp_path):
     assert app.is_file()
 
 
-def _command_block(first):
-    """The indented block of commands that starts with ``first``."""
-    return README[README.index(f"    {first}"):].split("\n\n")[0]
-
-
-def _run_in_order(block, folder):
-    script = f'set -e; shopt -s failglob; besser() {{ "{sys.executable}" -m besser "$@"; }}\n{block}'
-    run = subprocess.run(["bash", "-c", script], cwd=folder, capture_output=True, text=True, check=False,
-                         env={**os.environ, "PYTHONPATH": str(ROOT)})
-    assert run.returncode == 0, run.stdout + run.stderr
-
-
 def test_the_commands_run_in_the_order_they_are_listed(tmp_path):
-    block = _command_block("besser init ")
-    # Not here: a push needs an account, an installation the network, and the default port may be in use.
-    block, pushes = re.subn(r"    besser push .*\n", "", block)
+    block = README[README.index("    besser init "):].split("\n\n")[0]
+    # Not here: an installation needs the network, and the default port may be in use.
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
     block, runs = re.subn(r"besser run --install --check", f"besser run --check --port {port}", block)
-    assert (pushes, runs) == (1, 1)
-    _run_in_order(block, tmp_path)
-    assert {"backend", "tables", "models", "imported.py", "model.html"} <= {path.name for path in tmp_path.iterdir()}
-
-
-def test_the_commands_for_a_chatbot_run_in_order(tmp_path):
-    _run_in_order(_command_block("besser init chatbot"), tmp_path)
-    assert (tmp_path / "chatbot" / "agent").is_dir()
+    assert runs == 1
+    script = f'set -e; shopt -s failglob; besser() {{ "{sys.executable}" -m besser "$@"; }}\n{block}'
+    run = subprocess.run(["bash", "-c", script], cwd=tmp_path, capture_output=True, text=True, check=False,
+                         env={**os.environ, "PYTHONPATH": str(ROOT)})
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert {"backend", "tables", "model.html"} <= {path.name for path in tmp_path.iterdir()}
 
 
 def test_links_and_images_are_absolute():

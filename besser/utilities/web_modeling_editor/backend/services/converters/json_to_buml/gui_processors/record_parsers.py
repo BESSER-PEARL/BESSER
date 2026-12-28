@@ -9,7 +9,7 @@ from besser.BUML.metamodel.gui.graphical_ui import LIST_LAYOUTS
 from besser.BUML.metamodel.structural import AssociationClass, Class, Property
 
 from .chart_parsers import _attach_chart_metadata, _build_data_binding, parse_sort
-from .utils import find_attribute, get_element_by_id, parse_choice, record_ends
+from .utils import find_attribute, get_element_by_id, parse_bool, parse_choice, record_ends
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +65,7 @@ def parse_card_list(component: Dict[str, Any], class_model, domain_model) -> Dat
         name="CardList",
         data_binding=binding,
         layout=parse_choice(attrs, "layout", LIST_LAYOUTS, "cards"),
+        searchable=parse_bool(attrs.get("searchable"), False),
         **{field: find_attribute(domain_class, class_model, attrs.get(key)) for field, key in _CARD_FIELDS.items()},
         **parse_sort(attrs, domain_class, class_model),
     )

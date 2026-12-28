@@ -16,6 +16,8 @@ import httpx
 import pytest
 from httpx._transports.asgi import ASGITransport
 
+from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
+from besser.generators.backend import BackendGenerator
 from besser.utilities.web_modeling_editor.backend.backend import app
 from besser.utilities.web_modeling_editor.backend.routers import spec_driven_router
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import github_sync
@@ -223,6 +225,26 @@ def test_a_repo_without_a_deployable_app_says_why(monkeypatch, tmp_path):
     assert r.json()["detail"]["code"] == "not_fastapi"
 
 
+def test_an_app_whose_people_sign_in_does_not_go_live(monkeypatch, tmp_path):
+    """Render's free plan loses the accounts, and the next visitor would become the administrator."""
+    model = DomainModel(name="Library", types={Class(name="Book", attributes={Property(name="title", type=StringType)})})
+    BackendGenerator(model=model, output_dir=str(tmp_path / "backend"), accounts=True).generate()
+    fake = _RepoGitHub(str(tmp_path))
+
+    r = _go_live(monkeypatch, fake)
+
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "accounts"
+    assert "would become its administrator" in r.json()["detail"]["message"]
+    assert fake.commit is None
+
+
+def test_accounts_the_option_did_not_write_are_no_reason_to_refuse(monkeypatch, tmp_path):
+    _web_app(str(tmp_path))
+    _write(str(tmp_path), "web_app/backend/accounts.py", "class Account: ...\n")
+
+    assert _go_live(monkeypatch, _RepoGitHub(str(tmp_path))).status_code == 200
+
+
 @pytest.mark.parametrize("extra, code", [
     ([], "no_app"),
     ([".github/workflows/ci.yml", "LICENSE", "render.yaml"], "no_app"),
@@ -311,6 +333,21 @@ def test_an_agent_push_keeps_the_live_apps_deploy_files(monkeypatch, tmp_path):
     assert "staticPublishPath: web_app/frontend/build" in fake.files["render.yaml"]
     assert "room-booking-backend-fed456" in fake.files["render.yaml"]  # same services, same URLs
     assert "room-booking-backend-fed456" in fake.files["web_app/frontend/.env.production"]
+
+
+@pytest.mark.parametrize("render_yaml, status", [
+    (render_blueprint.MANAGED_MARKER + "\nservices: []\n", 422), ("services: []\n", 200), (None, 200)])
+def test_an_app_with_accounts_is_not_pushed_over_a_live_one(monkeypatch, tmp_path, render_yaml, status):
+    """Render publishes each push, and its database starts empty: the next to open the app became its administrator."""
+    _write(str(tmp_path / "run"), "web_app/backend/accounts.py", "TABLE = 'besser_account'\n")
+    fake = _PushGitHub(render_yaml)
+
+    r = _push_run(monkeypatch, tmp_path, fake)
+
+    assert r.status_code == status, r.text
+    assert (fake.files is None) == (status == 422)
+    if status == 422:
+        assert "Nothing was pushed" in r.json()["detail"] and "save it to a new repository" in r.json()["detail"]
 
 
 def test_an_agent_push_leaves_a_repo_that_never_went_live_alone(monkeypatch, tmp_path):

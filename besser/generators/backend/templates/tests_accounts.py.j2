@@ -1,0 +1,128 @@
+"""Who the API lets in (accounts.py): nobody without a session, a member everywhere but in the accounts.
+
+'client' is signed in as the first account, the administrator; 'anonymous' has no session (conftest.py).
+"""
+
+import pytest
+
+from conftest import FIRST_ACCOUNT
+
+MEMBER = {"username": "a.member", "password": "a-member-password"}
+
+
+def _closed_routes(client):
+    """(method, path) of every route the OpenAPI document marks as needing a session."""
+    paths = client.get("/openapi.json").json()["paths"]
+    return [(method.upper(), path) for path, operations in sorted(paths.items())
+            for method, operation in sorted(operations.items()) if operation.get("security")]
+
+
+def _open_routes(client):
+    paths = client.get("/openapi.json").json()["paths"]
+    return {(method.upper(), path) for path, operations in paths.items()
+            for method, operation in operations.items() if not operation.get("security")}
+
+
+def _call(client, method, path, **options):
+    # Any value in place of a path parameter: the session is checked before the route looks at it.
+    for name in path.split("{")[1:]:
+        path = path.replace("{" + name.split("}")[0] + "}", "1")
+    return client.request(method, path, **options)
+
+
+def _member(client, anonymous):
+    created = client.post("/auth/accounts", json=MEMBER)
+    assert created.status_code == 201, created.text
+    opened = anonymous.post("/auth/sign-in", json=MEMBER)
+    assert opened.status_code == 200, opened.text
+    anonymous.headers["Authorization"] = "Bearer " + opened.json()["access_token"]
+    return anonymous
+
+
+def test_only_the_named_routes_are_open(client):
+    assert _open_routes(client) == {("GET", "/"), ("GET", "/health"), ("GET", "/auth/status"),
+                                    ("POST", "/auth/sign-up"), ("POST", "/auth/sign-in")}
+
+
+def test_no_route_answers_without_a_session(client, anonymous):
+    closed = _closed_routes(client)
+    assert closed
+    for method, path in closed:
+        assert _call(anonymous, method, path).status_code == 401, f"{method} {path} answers without a session"
+
+
+@pytest.mark.parametrize("token", ["", "not-a-token", "Bearer", "0" * 43])
+def test_no_route_answers_to_a_made_up_token(client, anonymous, token):
+    for method, path in _closed_routes(client):
+        answer = _call(anonymous, method, path, headers={"Authorization": f"Bearer {token}"})
+        assert answer.status_code == 401, f"{method} {path} answers to the token {token!r}"
+
+
+def test_a_session_ends_at_sign_out_and_when_its_time_is_over(client, anonymous):
+    import accounts
+
+    member = _member(client, anonymous)
+    assert member.get("/auth/account").json()["username"] == MEMBER["username"]
+    with accounts._Sessions() as db:
+        for session in db.query(accounts._SessionRow).filter_by(account_id=2):
+            session.expires_at = accounts._now()
+        db.commit()
+    assert member.get("/auth/account").status_code == 401
+
+    assert client.post("/auth/sign-out").status_code == 204
+    assert client.get("/auth/account").status_code == 401
+
+
+def test_a_member_uses_the_data_and_not_the_accounts(client, anonymous):
+    member = _member(client, anonymous)
+    assert member.get("/statistics").status_code == 200
+    assert member.get("/auth/accounts").status_code == 403
+    assert member.post("/auth/accounts", json={"username": "another", "password": "another-password"}).status_code == 403
+    assert member.put("/auth/accounts/1", json={"role": "member"}).status_code == 403
+    assert member.put("/auth/accounts/2", json={"role": "administrator"}).status_code == 403
+    assert member.delete("/auth/accounts/1").status_code == 403
+
+
+def test_sign_up_makes_only_the_first_account(client, anonymous):
+    assert anonymous.get("/auth/status").json() == {"sign_up_open": False}
+    assert anonymous.post("/auth/sign-up", json=MEMBER).status_code == 403
+
+
+def test_an_unknown_name_and_a_wrong_password_get_the_same_answer(anonymous, client):
+    wrong = anonymous.post("/auth/sign-in", json={**FIRST_ACCOUNT, "password": "not-the-password"})
+    unknown = anonymous.post("/auth/sign-in", json={"username": "nobody.here", "password": "not-the-password"})
+    assert wrong.status_code == unknown.status_code == 401
+    assert wrong.json() == unknown.json()
+
+
+def test_sign_in_attempts_are_limited(anonymous, client):
+    for _ in range(5):
+        assert anonymous.post("/auth/sign-in", json={**FIRST_ACCOUNT, "password": "a-guess"}).status_code == 401
+    refused = anonymous.post("/auth/sign-in", json=FIRST_ACCOUNT)
+    assert refused.status_code == 429
+    assert int(refused.headers["Retry-After"]) > 0
+
+
+def test_a_password_change_ends_the_sessions_and_the_old_password(client, anonymous):
+    new = "a-new-password"
+    wrong = client.post("/auth/password", json={"current_password": "not-the-password", "new_password": new})
+    assert wrong.status_code == 401
+    assert client.get("/auth/account").status_code == 200
+    assert client.post("/auth/password", json={"current_password": FIRST_ACCOUNT["password"],
+                                               "new_password": new}).status_code == 204
+    assert client.get("/auth/account").status_code == 401
+    assert anonymous.post("/auth/sign-in", json=FIRST_ACCOUNT).status_code == 401
+    assert anonymous.post("/auth/sign-in", json={**FIRST_ACCOUNT, "password": new}).status_code == 200
+
+
+def test_the_last_administrator_stays(client):
+    assert client.put("/auth/accounts/1", json={"role": "member"}).status_code == 409
+    assert client.delete("/auth/accounts/1").status_code == 409
+    assert client.get("/auth/account").json()["role"] == "administrator"
+
+
+def test_no_answer_holds_a_password_or_its_hash(client):
+    client.post("/auth/accounts", json=MEMBER)
+    for path in ("/auth/account", "/auth/accounts"):
+        assert "password" not in client.get(path).text.lower()
+        assert "argon2" not in client.get(path).text

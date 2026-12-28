@@ -559,6 +559,25 @@ def test_samples_make_two_valid_objects_of_every_class(name, tmp_path):
     assert "2 passed" in _write_and_run(tmp_path, _EVERY_SAMPLE_TEST)
 
 
+def test_seed_stays_below_the_limit_of_links_of_a_parent(tmp_path):
+    """More samples than a parent may have: each gets a parent of its own, and none is refused."""
+    tandem = Class("Tandem", {Property("name", StringType)})
+    rider = Class("Rider", {Property("name", StringType)})
+    rides = _assoc("rides", Property("tandem", tandem, multiplicity=_one()),
+                   Property("riders", rider, multiplicity=Multiplicity(0, 2)))
+    model = DomainModel("Tandems", types={tandem, rider}, associations={rides})
+    BackendGenerator(model, output_dir=str(tmp_path), tests=True).generate()
+
+    assert "1 passed" in _write_and_run(tmp_path, '''
+import samples
+
+
+def test_seed(client):
+    made, refused = samples.seed(client, per_class=3)
+    assert refused == {} and len(made["rider"]) == 3
+''')
+
+
 def test_make_creates_the_required_objects_and_takes_your_values(tmp_path):
     backend = tmp_path / "app" / "backend"
     BackendGenerator(_string_key_model(), output_dir=str(backend), tests=True).generate()

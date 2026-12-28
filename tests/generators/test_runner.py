@@ -117,7 +117,7 @@ def test_a_missing_model_is_named_before_anything_is_written(simple_library_book
 
 @pytest.mark.parametrize("generator, options, message", [
     ("python", {"dbms": "sqlite"}, r"unknown option\(s\) for the 'python' generator: dbms \(it takes no options\)"),
-    ("sqlalchemy", {"dmbs": "sqlite"}, r"unknown option\(s\) for the 'sqlalchemy' generator: dmbs \(it takes dbms\)"),
+    ("sqlalchemy", {"dmbs": "sqlite"}, r"unknown option\(s\) for the 'sqlalchemy' generator: dmbs \(it takes dbms, .*\)"),
     ("sqlalchemy", {"dbms": "db2"}, "dbms must be one of sqlite, postgresql, .*, got 'db2'"),
     ("pydantic", {"backend": "yes"}, "backend must be true or false, got str"),
     ("qiskit", {"shots": True}, "shots must be an integer, got bool"),

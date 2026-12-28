@@ -21,6 +21,7 @@ from besser.BUML.metamodel.gui import (
     Menu,
     MenuItem,
     RecordDetails,
+    SelectOption,
     Text,
     ViewComponent,
     ViewContainer,
@@ -50,6 +51,7 @@ from besser.BUML.metamodel.gui.events_actions import (
 from besser.BUML.metamodel.structural import Association, AssociationClass, Class, Enumeration, Property
 from besser.generators.backend.api_generator import sent_parameters
 from besser.generators.backend.endpoints import searchable_attributes
+from besser.generators.attribute_defaults import default_values
 from besser.generators.structural_utils import (
     display_attribute,
     end_key,
@@ -59,8 +61,10 @@ from besser.generators.structural_utils import (
     heading_attribute,
     is_alternate_key,
     is_linked_end,
+    is_many_valued,
     is_password_field,
     is_server_owned_attribute,
+    is_shadowed_by_association_end,
     key_attribute,
     needs_a_value,
     settable_ends,
@@ -68,7 +72,7 @@ from besser.generators.structural_utils import (
 )
 from besser.utilities import sort_by_timestamp
 from besser.utilities.app_name import resolve_app_name
-from besser.utilities.gui_forms import elements_in_order, field_labels, form_inputs, submit_button
+from besser.utilities.gui_forms import control_for, elements_in_order, field_labels, form_inputs, submit_button
 from besser.utilities.provenance import get_besser_version
 from besser.utilities.utils import display_order_key
 
@@ -91,6 +95,11 @@ _PERSONALIZATION_FONT_STYLESHEETS = (
      "&family=Lexend:wght@400;700&family=Fredoka:wght@400;700&display=swap"),
     (("OpenDyslexic",), "https://cdn.jsdelivr.net/npm/@fontsource/opendyslexic@5.3.0/index.css"),
 )
+
+
+def _not_a_field(attribute: Property) -> bool:
+    """Whether the API takes no value for ``attribute``: the server sets it, or a relation has its name."""
+    return is_server_owned_attribute(attribute) or is_shadowed_by_association_end(attribute)
 
 
 def _enum_options(enumeration: Enumeration) -> List[str]:
@@ -156,6 +165,13 @@ def _default_text(value: Any) -> Any:
     return getattr(value, "name", None) or str(value)
 
 
+def _default_of(attribute: Property) -> Any:
+    """The default of an attribute as an input holds it: several values are one text ("a, b")."""
+    if is_many_valued(attribute):
+        return ", ".join(str(_default_text(value)) for value in default_values(attribute)) or None
+    return _default_text(attribute.default_value)
+
+
 def _validation_rules(rules: Optional[str]) -> Dict[str, str]:
     """``InputField.validationRules`` by rule name; the pattern may itself hold commas."""
     parts = re.split(r",(?=(?:required|pattern|min|max|minlength|maxlength)(?:[:,]|$))", rules or "")
@@ -212,6 +228,8 @@ class GuiSerializationMixin:
             "model": self.gui_model,
             "components_json": self._to_pretty_json(components_payload),
             "styles_json": self._to_pretty_json(styles_payload),
+            "many_valued": any(is_many_valued(attribute) for cls in self.model.get_classes()
+                               for attribute in cls.attributes),
             "main_page_id": meta.get("main_page_id"),
             "main_page_name": meta.get("main_page_name"),
             "pages_meta": meta.get("pages", []),
@@ -222,6 +240,7 @@ class GuiSerializationMixin:
             "besser_version": get_besser_version(),
             "font_stylesheets": font_stylesheets,
             "currency": self.gui_model.currency,
+            "accounts": self.accounts,
         }
 
     def _serialize_gui_model(self) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
@@ -589,6 +608,7 @@ class GuiSerializationMixin:
                         "badgeOptions": _enum_options(element.badge_field.type)
                         if element.badge_field and isinstance(element.badge_field.type, Enumeration) else None,
                         "fieldTypes": {field.name: self._field_type(field) for field in shown if field is not None},
+                        "searchable": element.searchable or None,
                         **self._record_collection_options(element),
                     }
                 )
@@ -603,7 +623,7 @@ class GuiSerializationMixin:
             node["fields"] = self._record_detail_fields(element, node.get("title_field"))
 
         if isinstance(element, LineChart):
-            node["title"] = element.title or self._humanize(element.name)
+            node["title"] = self._shown_title(element.title, element)
             node["chart"] = self._clean_dict(
                 {
                     "lineWidth": element.line_width,
@@ -625,7 +645,7 @@ class GuiSerializationMixin:
                 node["series"] = series_list
 
         if isinstance(element, BarChart):
-            node["title"] = element.title or self._humanize(element.name)
+            node["title"] = self._shown_title(element.title, element)
             node["chart"] = self._clean_dict(
                 {
                     "barWidth": element.bar_width,
@@ -648,7 +668,7 @@ class GuiSerializationMixin:
                 node["series"] = series_list
 
         if isinstance(element, PieChart):
-            node["title"] = element.title or self._humanize(element.name)
+            node["title"] = self._shown_title(element.title, element)
             node["chart"] = self._clean_dict(
                 {
                     "showLegend": element.show_legend,
@@ -669,7 +689,7 @@ class GuiSerializationMixin:
                 node["series"] = series_list
 
         if isinstance(element, RadarChart):
-            node["title"] = element.title or self._humanize(element.name)
+            node["title"] = self._shown_title(element.title, element)
             node["chart"] = self._clean_dict(
                 {
                     "showGrid": element.show_grid,
@@ -689,7 +709,7 @@ class GuiSerializationMixin:
                 node["series"] = series_list
 
         if isinstance(element, RadialBarChart):
-            node["title"] = element.title or self._humanize(element.name)
+            node["title"] = self._shown_title(element.title, element)
             node["chart"] = self._clean_dict(
                 {
                     "startAngle": element.start_angle,
@@ -708,8 +728,7 @@ class GuiSerializationMixin:
                 node["series"] = series_list
 
         if isinstance(element, Table):
-            # An empty title is a table without one
-            node["title"] = element.title if element.title is not None else self._humanize(element.name)
+            node["title"] = self._shown_title(element.title, element)
             node["chart"] = self._clean_dict(
                 {
                     "showHeader": element.show_header,
@@ -732,6 +751,8 @@ class GuiSerializationMixin:
                 column_dict = {"label": col.label}
 
                 if isinstance(col, FieldColumn):
+                    if isinstance(col.field, Property) and is_shadowed_by_association_end(col.field):
+                        continue  # A record holds the relation under this name
                     column_dict["column_type"] = "field"
                     column_dict["field"] = col.field.name if hasattr(col.field, "name") else str(col.field)
 
@@ -795,7 +816,7 @@ class GuiSerializationMixin:
                 attributes = list(domain_concept.all_attributes())
                 attributes = sort_by_timestamp(attributes) if attributes else []
                 for attr in attributes:
-                    if is_server_owned_attribute(attr):
+                    if _not_a_field(attr):
                         continue
                     field_type = getattr(attr, "type", None)
                     column_dict = {
@@ -821,6 +842,9 @@ class GuiSerializationMixin:
                         if multiplicity and getattr(multiplicity, "min", 0) > 0:
                             column_dict["required"] = True
 
+                    if is_many_valued(attr):
+                        # An empty box of several values is an empty list
+                        column_dict.update(type="list", nullable=False, defaultValue=_default_of(attr))
                     column_dict.update(_value_range_keys(attr))
                     form_columns.append(column_dict)
 
@@ -847,6 +871,12 @@ class GuiSerializationMixin:
                         column["fixed"] = True  # The edit dialog shows it, the add dialog asks for it
 
             if form_columns:
+                # An empty table names the page to go to first, when a new record needs a record of another class
+                for column in form_columns:
+                    listed, listed_class = self._screen_to_add_on(column.get("entity") if column.get("required") else None)
+                    if listed is not None:
+                        column["listPath"] = listed.route_path or page_route(listed.name)
+                        column["listEntity"] = listed_class.name
                 node["chart"]["formColumns"] = form_columns
             if domain_concept is not None and domain_concept.is_abstract:
                 node["chart"]["canCreate"] = False  # its records are made as one of its subclasses
@@ -856,7 +886,7 @@ class GuiSerializationMixin:
                 node["attributes"] = {k: v for k, v in node["attributes"].items() if k != "columns"}
 
         if isinstance(element, MetricCard):
-            node["title"] = element.metric_title or self._humanize(element.name)
+            node["title"] = self._shown_title(element.metric_title, element)
             node["metric"] = self._clean_dict(
                 {
                     "metricTitle": element.metric_title,
@@ -872,7 +902,7 @@ class GuiSerializationMixin:
             node["color"] = element.primary_color or element.value_color or "#2c3e50"
 
         if isinstance(element, Map):
-            node["title"] = element.title or self._humanize(element.name)
+            node["title"] = self._shown_title(element.title, element)
             node["map_config"] = self._clean_dict(
                 {
                     "centerLatitude": element.center_latitude,
@@ -1140,7 +1170,8 @@ class GuiSerializationMixin:
         the inputs, their labels and the submit button as nodes of their own) and what it does."""
         fields = form_inputs(form)
         inputs = {field: self._form_input(form, field) for field in fields}
-        automatic = self._required_end_inputs(form, list(inputs.values()))
+        automatic = self._required_attribute_inputs(form, list(inputs.values()))
+        automatic += self._required_end_inputs(form, [*inputs.values(), *automatic])
         submit = submit_button(form)
 
         parts: Dict[Any, Dict[str, Any]] = {field: {"type": "form-field", "field": data} for field, data in inputs.items()}
@@ -1282,7 +1313,7 @@ class GuiSerializationMixin:
         if form is None or form.data_binding is None:
             return {}
         attribute = getattr(getattr(input_field, "data_binding", None), "data_field", None)
-        if attribute is None or is_server_owned_attribute(attribute):
+        if attribute is None or _not_a_field(attribute):
             return {}
         fixed = (form.mode == "edit"
                  and attribute.name in self._kept_by_updates(form.data_binding.domain_concept)) or None
@@ -1298,7 +1329,7 @@ class GuiSerializationMixin:
         is_bool = type_name in ("bool", "boolean")
         many = None
         several = input_field.field_type in _MULTIPLE_CHOICE or input_field.multiple  # Several files
-        if attribute.multiplicity.max > 1:
+        if is_many_valued(attribute):
             many = "list"
         elif several and type_name == "str":
             many = "text"
@@ -1315,7 +1346,7 @@ class GuiSerializationMixin:
             "nullable": attribute.is_optional or None,
             "many": many,
             "range": _value_range_keys(attribute),
-            "default": _default_text(attribute.default_value),
+            "default": _default_of(attribute),
         })
 
     @staticmethod
@@ -1339,6 +1370,28 @@ class GuiSerializationMixin:
                 "targetType": column["target_type"],
             },
         }
+
+    def _required_attribute_inputs(self, form: Form, inputs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """An input for each attribute a new record is refused without and that no input of the bound form
+        supplies: without it every submit fails on a field the form does not show."""
+        domain_class = getattr(form.data_binding, "domain_concept", None)
+        if domain_class is None or form.mode == "edit":
+            return []  # An update sends the stored values back
+        supplied = {field.get("field") for field in inputs}
+        taken = {field.get("id") for field in inputs}
+        added = []
+        for attribute in sort_by_timestamp(list(domain_class.all_attributes())):
+            if attribute.name in supplied or not needs_a_value(attribute):
+                continue
+            name = attribute.name if attribute.name not in taken else f"{attribute.name}_value"
+            control = InputField(name=name, description="", field_type=control_for(attribute))
+            if isinstance(attribute.type, Enumeration):
+                control.options = [SelectOption(value=value, label=value) for value in _enum_options(attribute.type)]
+            control.data_binding = DataBinding(domain_concept=domain_class, data_field=attribute, name=f"{name}_binding")
+            logger.warning("The form %r has no field for %s.%s, which a new record needs: the app adds one.",
+                           form.name, domain_class.name, attribute.name)
+            added.append(self._form_input(form, control))
+        return added
 
     def _required_end_inputs(self, form: Form, inputs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """A choice of records for each end a new record needs (an order's customer, a book's authors)
@@ -1368,7 +1421,7 @@ class GuiSerializationMixin:
         kept = [
             {"field": attribute.name}
             for attribute in sort_by_timestamp(list(domain_class.all_attributes()))
-            if attribute.name not in changed and not is_server_owned_attribute(attribute)
+            if attribute.name not in changed and not _not_a_field(attribute)
         ]
         for end in self._settable_ends(domain_class):
             column = self._lookup_form_column(end, is_association_row=is_linked_end(domain_class, end))
@@ -1390,6 +1443,8 @@ class GuiSerializationMixin:
         The button's ``instance_source`` names it; otherwise it is the table
         bound to the button's entity on the same screen, else on another
         screen (create only: the app navigates there and opens its dialog).
+        A delete button without a table, on the page of one record of its
+        entity, acts on that record (``onOpenRecord``).
         """
         action = self._enum_value(getattr(button, "actionType", None))
         if action not in ("create", "update", "delete"):
@@ -1425,7 +1480,14 @@ class GuiSerializationMixin:
             if candidates:
                 table_screen, table = candidates[0]
                 table_id = table.component_id or table.name
+        confirm_message = (button.confirmation_message or "Are you sure?") \
+            if getattr(button, "confirmation_required", False) else None
         if not table_id:
+            # Without a table of the class, a delete on the page of one record works on that record
+            if action == "delete" and entity is not None \
+                    and self._is_kind_of(getattr(current, "record_class", None), entity):
+                return self._clean_dict({"action": action, "onOpenRecord": True, "entity": entity.name,
+                                         "confirmMessage": confirm_message})
             return None
         target_path = None
         if table_screen is not None and table_screen is not current:
@@ -1438,10 +1500,7 @@ class GuiSerializationMixin:
                 "tableId": table_id,
                 "entity": getattr(entity, "name", None),
                 "targetPath": target_path,
-                "confirmMessage": (
-                    (button.confirmation_message or "Are you sure?")
-                    if getattr(button, "confirmation_required", False) else None
-                ),
+                "confirmMessage": confirm_message,
             }
         )
 
@@ -1449,6 +1508,19 @@ class GuiSerializationMixin:
         """(screen, table) for every table of the GUI model, in page order."""
         return [(screen, table) for module in self._sorted_by_name(self.gui_model.modules)
                 for screen in self._sorted_by_name(module.screens) for table in self._elements_of(screen, Table)]
+
+    def _screen_to_add_on(self, class_name: Optional[str]) -> Tuple[Optional[Any], Optional[Class]]:
+        """The first other screen with a table that adds records of the class called ``class_name``, and that class;
+        else one that adds those of a subclass: an abstract class has no records of its own, and a record of a
+        subclass is one of its records. A record page is open for one record only."""
+        lists = [(screen, table.data_binding.domain_concept) for screen, table in self._tables_by_screen()
+                 if class_name and screen is not self._current_screen and screen.record_class is None
+                 and table.action_buttons and table.data_binding is not None
+                 and isinstance(table.data_binding.domain_concept, Class)
+                 and not table.data_binding.domain_concept.is_abstract]
+        return next((found for found in lists if found[1].name == class_name),
+                    next((found for found in lists if class_name in {parent.name for parent in found[1].all_parents()}),
+                         (None, None)))
 
     def _class_of_table(self, source: Any) -> Optional[Class]:
         """The class a table shows, found by the table itself or its id."""
@@ -1460,7 +1532,7 @@ class GuiSerializationMixin:
         """The elements of a kind in a screen or container, in page order."""
         found: List[Any] = []
         for element in sorted(container.view_elements or [],
-                              key=lambda e: (e.display_order is None, e.display_order or 0, e.name)):
+                              key=lambda e: (*display_order_key(e), e.name)):
             if isinstance(element, kind):
                 found.append(element)
             if isinstance(element, ViewContainer):
@@ -1472,7 +1544,7 @@ class GuiSerializationMixin:
         for button in self._elements_of(self._current_screen, Button):
             crud = self._crud_button_target(button)
             if crud:
-                if crud["action"] != "create" and crud["tableId"] in (table.component_id, table.name):
+                if crud["action"] != "create" and crud.get("tableId") in (table.component_id, table.name):
                     return True
             elif button.method_btn and button.instance_source and button.instance_source in (table, table.component_id):
                 _, class_level = self._method_route(button.method_btn.owner.name, button.method_btn.name.split("(")[0])
@@ -1604,7 +1676,8 @@ class GuiSerializationMixin:
         if binding.domain_concept is None or binding.endpoint or not (binding.filter_expression or binding.data_filter):
             return None
         return {attribute.name: attribute.type.name
-                for attribute in sort_by_timestamp(searchable_attributes(binding.domain_concept))} or None
+                for attribute in sort_by_timestamp(searchable_attributes(binding.domain_concept))
+                if not is_many_valued(attribute)} or None
 
     @staticmethod
     def _field_type(attribute: Property) -> str:
@@ -1797,6 +1870,10 @@ class GuiSerializationMixin:
                 aggregation = self._enum_value(getattr(binding, "aggregation", None))
                 if aggregation:
                     series_data["aggregation"] = aggregation
+
+                if binding.context_end is not None:
+                    series_data["context"] = self._record_context(binding)
+                    series_data["rowKeyFields"] = self._row_key_fields(domain)
 
             serialized.append(self._clean_dict(series_data))
 
@@ -2151,7 +2228,7 @@ class GuiSerializationMixin:
 
         fields: List[Dict[str, Any]] = []
         for attr in attributes:
-            if is_server_owned_attribute(attr):
+            if _not_a_field(attr):
                 continue
             attr_type = getattr(attr, "type", None)
             field_dict: Dict[str, Any] = {"name": attr.name, "type": "str"}
@@ -2168,6 +2245,8 @@ class GuiSerializationMixin:
                 if multiplicity and getattr(multiplicity, "min", 0) > 0:
                     required = True
             field_dict["required"] = required
+            if is_many_valued(attr):
+                field_dict["type"] = "list"
             if attr.is_optional and not attr.is_id:
                 field_dict["nullable"] = True
 
@@ -2179,7 +2258,7 @@ class GuiSerializationMixin:
         if not items:
             return []
         # Sort by display_order if available (preserves JSON order), otherwise by name
-        return sorted(items, key=lambda item: (*display_order_key(item), getattr(item, "name", "").lower()))
+        return sorted(items, key=lambda item: (*display_order_key(item)[:2], getattr(item, "name", "").lower()))
 
     @staticmethod
     def _sorted_menu_items(items: Iterable[MenuItem]) -> List[MenuItem]:
@@ -2272,6 +2351,10 @@ class GuiSerializationMixin:
                 if trimmed:
                     return trimmed
         return GuiSerializationMixin._humanize(element.name)
+
+    def _shown_title(self, title: Optional[str], element: Any) -> str:
+        """``title``, or the name of ``element`` when the model gives none. An empty title is an element without one."""
+        return title if title is not None else self._humanize(element.name)
 
     @staticmethod
     def _humanize(value: Optional[str]) -> str:

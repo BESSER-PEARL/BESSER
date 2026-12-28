@@ -19,12 +19,30 @@ import urllib.request
 
 import pytest
 
+try:
+    import fcntl
+except ImportError:  # Windows, where the tests that need it are skipped
+    fcntl = None
+
 from besser.BUML.metamodel.gui import GUIModel, Module, Screen
 from besser.BUML.metamodel.state_machine.agent import Agent
 from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
 from besser.generators.web_app import WebAppGenerator
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="the stand-ins for npm and node are POSIX scripts")
+
+# Every stand-in begins with this. start.py gives the backend and npm process groups of their own, which nobody stops
+# when start.py or pytest is killed. So they end themselves once the test's lock is free: the system frees it however
+# pytest ends.
+ENDS_WITH_THE_TEST = """
+import fcntl, os, signal, threading
+def end_with_the_test():
+    try:
+        fcntl.flock(os.open({lock!r}, os.O_RDONLY), fcntl.LOCK_SH)  # waits as long as the test has it
+    finally:
+        os.kill(0, signal.SIGKILL)  # the whole process group
+threading.Thread(target=end_with_the_test, daemon=True).start()
+"""
 
 # Answers on a port, and starts a process of its own that would go on when only its parent is stopped.
 SERVER = """
@@ -65,6 +83,9 @@ class App:
         self.folder = _generate(folder / "my app", *agent_names)  # a space, as in "web_app (1)"
         self.tools = folder / "tools"
         self.tools.mkdir()
+        self.lock = (self.tools / "test.lock").open("w")
+        fcntl.flock(self.lock, fcntl.LOCK_EX)
+        self.ends_with_the_test = ENDS_WITH_THE_TEST.format(lock=self.lock.name)
         self.backend_port, self.frontend_port = _free_port(), _free_port()
         start = self.folder / "start.py"
         text = start.read_text(encoding="utf-8")
@@ -87,12 +108,23 @@ else:
         self.tool("browser", f'import sys; open({str(self.tools / "opened")!r}, "a").write(sys.argv[1] + "\\n")')
         self.process = None
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        """Stop the app, also when the test failed."""
+        try:
+            if self.process and self.process.poll() is None:
+                self.interrupt(signal.SIGTERM)
+        finally:
+            self.lock.close()
+
     def backend(self, source):
-        (self.folder / "backend" / "main_api.py").write_text(source, encoding="utf-8")
+        (self.folder / "backend" / "main_api.py").write_text(self.ends_with_the_test + source, encoding="utf-8")
 
     def tool(self, name, source):
         path = self.tools / name
-        path.write_text(f"#!{sys.executable}\n{source}\n", encoding="utf-8")
+        path.write_text(f"#!{sys.executable}\n{self.ends_with_the_test}\n{source}\n", encoding="utf-8")
         path.chmod(0o755)
 
     def start(self, **env):
@@ -107,8 +139,13 @@ else:
         try:
             return self.process.communicate(timeout=60)[0]
         except subprocess.TimeoutExpired:
-            self.process.kill()
-            pytest.fail(f"start.py still runs: {self.process.communicate()[0]}")
+            self.process.terminate()  # it stops what it started
+            try:
+                printed = self.process.communicate(timeout=15)[0]
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                printed = self.process.communicate()[0]
+            pytest.fail(f"start.py still runs: {printed}")
 
     def opened(self):
         """The addresses the browser was given; waits for the first of this start."""
@@ -153,10 +190,8 @@ def _status(port):
 
 @pytest.fixture
 def app(tmp_path):
-    made = App(tmp_path)
-    yield made
-    if made.process and made.process.poll() is None:
-        made.interrupt(signal.SIGTERM)
+    with App(tmp_path) as made:
+        yield made
 
 
 # ── The file ────────────────────────────────────────────────────────────────
@@ -232,6 +267,21 @@ def test_nothing_goes_on_when_the_terminal_is_closed(app, signum):
     app.start().opened()
 
     app.interrupt(signum)
+    assert app.left_running() == []
+
+
+@posix_only
+def test_nothing_goes_on_when_the_test_is_cut_short(tmp_path):
+    """About 95 servers of these tests still ran after three days: nobody was left to stop them."""
+    with App(tmp_path) as app:
+        app.start().opened()
+        assert len(app.left_running()) == 4
+        app.process.kill()
+        app.process.wait()
+
+    deadline = time.monotonic() + 10
+    while app.left_running() and time.monotonic() < deadline:
+        time.sleep(0.05)
     assert app.left_running() == []
 
 
@@ -326,10 +376,10 @@ if sys.argv[1] == "install":
 
 @posix_only
 def test_it_says_that_it_starts_no_agent(tmp_path):
-    app = App(tmp_path, "Helper")
-    app.start().opened()
+    with App(tmp_path, "Helper") as app:
+        app.start().opened()
+        printed = app.interrupt()
 
-    printed = app.interrupt()
     assert "Its agents are not started: the readme.txt of each agent, in the folder agents, says how to" in printed
     assert "README.md" not in printed  # that of a repository the editor pushed to has no such command
     assert "To start the agent for the web app" in (app.folder / "agents" / "helper" / "readme.txt").read_text("utf-8")

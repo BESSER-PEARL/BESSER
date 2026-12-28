@@ -1605,7 +1605,7 @@ Files that differ from that model's output are listed in a warning and count
 as your edits from then on. Another version of BESSER generates other code: a
 directory that one made is refused, with nothing written, when it lacks files
 that this version generates. Adopt it with that version, as in
-:ref:`regenerating-another-version`. ``--adopt`` on a directory that has its record is
+:ref:`these steps <regenerating-another-version>`. ``--adopt`` on a directory that has its record is
 refused: ``out already has .besser_generated.json: there is nothing to adopt;
 run it without --adopt``.
 

@@ -32,10 +32,11 @@ print(json.dumps([book["title"] for book in client.get("/book/").json()]))
 class App:
     """A backend in the folder ``api`` of ``root``."""
 
-    def __init__(self, root, model_name="Library"):
-        self.root, self.folder = root, root / "api"
+    def __init__(self, root, model_name="Library", folder="api", attributes=("title",)):
+        self.root, self.folder = root, root / folder
         self.own, self.above = (folder / "data" / f"{model_name}.db" for folder in (self.folder, root))
-        BackendGenerator(DomainModel(model_name, types={Class("Book", attributes={Property("title", StringType)})}),
+        BackendGenerator(DomainModel(model_name, types={Class("Book", attributes={
+            Property(name, StringType) for name in attributes})}),
                          output_dir=str(self.folder)).generate()
 
     def run(self, started_from, *titles, code=START, url=None):
@@ -50,10 +51,9 @@ class App:
         self.log = done.stderr
         return json.loads(done.stdout.splitlines()[-1])
 
-    def move_up(self):
-        """The database where an earlier version made it when it was started from the folder above."""
-        self.above.parent.mkdir()
-        shutil.move(self.own, self.above)
+    def by_an_earlier_version(self, started_from, *titles):
+        """Posts these books to the database of an earlier version, which was in the folder it was started from."""
+        self.books(started_from, *titles, url=f"sqlite:///./data/{self.own.name}")
 
 
 @pytest.fixture
@@ -72,16 +72,15 @@ def test_the_same_records_wherever_it_is_started_from(app, tmp_path):
 
 
 def test_records_that_an_earlier_version_kept_in_the_folder_above(app):
-    app.books(app.folder, "Dune")
-    app.move_up()
+    app.by_an_earlier_version(app.root, "Dune")
 
     assert app.books(app.folder) == ["Dune"]
     assert f"uses the database {app.above}" in app.log and f"move the file to {app.own}" in app.log
     assert app.books(app.root, "Emma") == ["Dune", "Emma"]
     assert not app.own.exists()
-    # A start from its own folder made an empty database there.
-    with contextlib.closing(sqlite3.connect(app.own)) as empty:
-        empty.execute("CREATE TABLE book (id INTEGER PRIMARY KEY, title TEXT NOT NULL)")
+    # A start of the earlier version from its own folder made an empty database there.
+    app.by_an_earlier_version(app.folder)
+    assert app.own.exists()
     assert app.books(app.folder) == app.books(app.root) == ["Dune", "Emma"]
     # What the message says to do.
     shutil.move(app.above, app.own)
@@ -90,29 +89,57 @@ def test_records_that_an_earlier_version_kept_in_the_folder_above(app):
 
 
 def test_records_in_the_folder_it_is_started_from(app, tmp_path):
-    app.books(app.folder, "Dune")
     elsewhere = tmp_path / "elsewhere"
-    (elsewhere / "data").mkdir(parents=True)
-    shutil.move(app.own, elsewhere / "data" / "Library.db")
+    elsewhere.mkdir()
+    app.by_an_earlier_version(elsewhere, "Dune")
 
     assert app.books(elsewhere) == ["Dune"]
 
 
-def test_its_own_records_come_first(app):
-    app.books(app.folder, "Dune")
-    app.move_up()
-    shutil.copy(app.above, app.own)
-    app.books(app.folder)
-    with contextlib.closing(sqlite3.connect(app.own)) as own, own:
-        own.execute("UPDATE book SET title = 'Emma'")
+def test_an_earlier_version_with_records_in_both_folders(app):
+    """Each start shows what it showed before, and the log names the other file."""
+    app.by_an_earlier_version(app.root, "Dune", "Emma")
+    app.by_an_earlier_version(app.folder, "test")
 
-    assert app.books(app.root) == app.books(app.folder) == ["Emma"]
+    assert app.books(app.root) == ["Dune", "Emma"]
+    assert app.books(app.folder) == ["test"]
     assert f"The records in {app.above} are not shown." in app.log
 
 
-def test_a_renamed_model_does_not_start_empty_from_another_folder(app):
+@pytest.mark.parametrize("other_folder", [".", "v1", "v1/backend"])
+@pytest.mark.parametrize("attributes", [("title",), ("title", "isbn")])
+def test_the_records_of_another_app_in_the_folder_above(tmp_path, other_folder, attributes):
+    """An earlier version of the app, or another app whose model has the same name, is kept beside this one."""
+    other = App(tmp_path, folder=other_folder)
+    file = tmp_path / "data" / "Library.db"
+    other.by_an_earlier_version(tmp_path, "Dune")
+    before = file.read_bytes()
+    app = App(tmp_path, folder="v2", attributes=attributes)
+
+    assert app.books(app.folder) == []
+    assert f"The records in {file} are not shown." in app.log
+    with contextlib.closing(sqlite3.connect(app.own)) as own, own:
+        own.execute("INSERT INTO book ({}) VALUES ({})".format(
+            ", ".join(attributes), ", ".join("'Emma'" for _ in attributes)))
+    assert app.books(app.folder) == app.books(app.root) == ["Emma"]
+    assert file.read_bytes() == before and other.books(tmp_path) == ["Dune"]
+
+
+def test_the_last_record_is_deleted(app):
+    """The list stays empty, whatever is in the folder above."""
     app.books(app.folder, "Dune")
-    app.move_up()
+    with contextlib.closing(sqlite3.connect(app.own)) as own, own:
+        own.execute("DELETE FROM book")
+    app.above.parent.mkdir()
+    shutil.copy(app.own, app.above)
+    with contextlib.closing(sqlite3.connect(app.above)) as above, above:
+        above.execute("INSERT INTO book (title) VALUES ('Old')")
+
+    assert app.books(app.folder) == []
+
+
+def test_a_renamed_model_does_not_start_empty_from_another_folder(app):
+    app.by_an_earlier_version(app.root, "Dune")
     renamed = App(app.root, "Bookshop")
 
     refused = renamed.run(app.root)

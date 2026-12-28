@@ -25,6 +25,8 @@ CLASS_OF_RECORD = "type_spec"
 WAIT_SECONDS = 60
 # Any number, as long as every process of the app takes the same one: PostgreSQL knows a lock by its number.
 LOCK_NUMBER = 7238419
+# The application_id in the header of an SQLite file that default_file made in the folder of the app.
+MADE_HERE = 0x42455352
 NO_VALUE = object()
 # Whole numbers up to this one stay the same when a column takes decimal ones.
 EXACT_IN_A_FLOAT = 2 ** 53
@@ -78,25 +80,52 @@ def default_file(name):
     """The SQLite file of an app without DATABASE_URL: ``data/<name>.db`` in the folder of the app, wherever it is
     started from.
 
-    Earlier versions had it in the folder they were started from. While the app has no records in its own folder, it
-    uses a file with records in the folder it is started from, or in the parent of its own.
+    Earlier versions had it in the folder they were started from, and another app can have a file of that name there.
+    So a file with records in the folder the app is started from is used as before, unless the app has records in a file
+    that this version made. The one in the folder above its own is used only while the app has neither records nor a file
+    that this version made, and no other app is there that it can belong to.
     """
     app_folder = Path(os.path.abspath(__file__)).parent
     file, start_file, parent_file = (
         folder / "data" / f"{name}.db" for folder in (app_folder, Path.cwd(), app_folder.parent))
     others = [other for other in dict.fromkeys((start_file, parent_file))
               if os.path.isfile(other) and not (file.exists() and other.samefile(file)) and _has_records(other)]
-    if file.exists() and _has_records(file):
-        for other in others:
-            logger.warning("The app uses the database %s. The records in %s are not shown.", file, other)
-        return file
-    if others:
+    made_here, has_records = _made_here(file), file.exists() and _has_records(file)
+    if start_file in others and not (made_here and has_records):
+        used = start_file
+    elif parent_file in others and not (made_here or has_records or _other_app_beside(app_folder)):
+        used = parent_file
+    else:
+        used = file
+    for other in others:
+        if other != used:
+            logger.warning("The app uses the database %s. The records in %s are not shown. If the app should show "
+                           "them, stop it and replace %s with that file.", used, other, file)
+    if used != file:
         logger.warning("The app uses the database %s, where an earlier version of it kept the records. To have it in "
-                       "the folder of the app, stop the app and move the file to %s.", others[0], file)
-        return others[0]
-    refuse_new_file(file)
-    refuse_new_file(start_file, file)
-    return file
+                       "the folder of the app, stop the app and move the file to %s. If the records are of another app, "
+                       "set DATABASE_URL to another file.", used, file)
+    elif not file.exists():
+        refuse_new_file(file)
+        refuse_new_file(start_file, file)
+        file.parent.mkdir(exist_ok=True)
+        with contextlib.closing(sqlite3.connect(file)) as connection:
+            connection.execute(f"PRAGMA application_id = {MADE_HERE}")
+    return used
+
+
+def _made_here(file):
+    """Whether default_file made this SQLite file. Its header says so, which can be read while a program locks it."""
+    if not file.exists():
+        return False
+    with file.open("rb") as header:
+        return header.read(72)[68:] == MADE_HERE.to_bytes(4, "big")
+
+
+def _other_app_beside(app_folder):
+    """Whether another generated app is in the folder above this one, or in a folder of it."""
+    return any(not main.parent.samefile(app_folder) for pattern in ("main_api.py", "*/main_api.py", "*/*/main_api.py")
+               for main in app_folder.parent.glob(pattern))
 
 
 def refuse_new_file(file, new_file=None):

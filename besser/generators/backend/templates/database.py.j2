@@ -43,9 +43,7 @@ def init_db():
     url = os.getenv("DATABASE_URL")
     is_default = url is None
     if is_default:
-        file = default_file("{{name}}")
-        file.parent.mkdir(exist_ok=True)
-        url = URL.create("sqlite", database=str(file))
+        url = URL.create("sqlite", database=str(default_file("{{name}}")))
     elif url == "sqlite:///./data/{{name}}.db":  # docker-compose.yml sets it
         refuse_new_file(Path("data", "{{name}}.db"))
     is_sqlite = str(url).startswith("sqlite")

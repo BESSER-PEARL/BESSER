@@ -468,10 +468,21 @@ nothing happens. A newer version can add an index or a rule to the same model; t
     kept: added Book.pages (0 in 12 records); added Loan. As it was before:
     /home/ana/library/backend/data/Library.backup-1.db
 
-An application generated with BESSER 9.0 or earlier made the file under the folder it was started from. When its own
-folder has no records, the application uses such a file with records from the folder it is started from, or else from the
-folder above its own, and logs where that file is. To have one place, stop the application and move the file to the folder
-``data`` beside ``main_api.py``. When its own folder has records too, it uses those, and the log names the other file.
+An application generated with BESSER 9.0 or earlier made the file under the folder it was started from, and its records can
+still be there. The application logs which file it uses when that is not the one in its own folder, and names a file with
+records that it does not show:
+
+* A file with records in the folder it is started from is used as before, unless the application has records in a file
+  that this version made in its own folder.
+* The file in the folder above its own is used from everywhere else, while the application has no records and no file of
+  this version, and no other generated application is in that folder or up to two folders below it.
+
+To have one place, stop the application and move the file to the folder ``data`` beside ``main_api.py``. The file is only
+recognized by its name, so **it can be the file of another application whose model has the same name**, and the application
+would change its tables and records. When you keep two such applications side by side, start each from its own folder, or
+set ``DATABASE_URL`` to a file of its own for each, for example ``DATABASE_URL=sqlite:////home/ana/library/v2.db``. Set it
+too when the application cannot write to its own folder. ``python sql_alchemy.py``, run by itself, makes its tables in
+``data/<model name>.db`` under the folder it is started from.
 
 ``database_update.py`` does this when the application starts. It compares the database with ``sql_alchemy.py`` through
 `Alembic <https://alembic.sqlalchemy.org>`_, so it also sees a column you added there by hand.

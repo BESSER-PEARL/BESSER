@@ -7,7 +7,6 @@ import keyword
 import logging
 import os
 import re
-import shutil
 import subprocess
 import sys
 from besser.BUML.metamodel.gui import GUIModel, Module, Button, DataList, DataSourceElement
@@ -24,6 +23,7 @@ from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.pydantic_classes.ocl_utils import build_constraints_map, rule_attributes
 from besser.generators.python_names import _rename_in_code, free_name, is_reserved_word
+from besser.generators.regeneration import overwrite_output
 from besser.generators.sql_alchemy.ocl_check_constraints import constraint_name, get_unique_invariants
 from besser.generators.structural_utils import external_id_key, is_many_valued, normalize_method_code
 from besser.utilities import sort_by_timestamp
@@ -1130,22 +1130,23 @@ JAZZMIN_SETTINGS = {{
 
 
     def generate(self, *args):
-        """Generates the Django project, app, and necessary configurations."""
+        """Generates the Django project, app, and necessary configurations.
+
+        In a project that exists, it writes the generated files again and leaves every other file as it is: the
+        database, the migrations and the user's own.
+        """
         require_valid_identifiers(self.model)
 
         try:
-            # Step 1: Initialize Django project and app. Everything is anchored
-            # on the output directory; the caller's cwd is never touched.
+            # Everything is anchored on the output directory; the caller's cwd is never touched.
             base_dir = self._base_dir()
             project_dir = os.path.abspath(self._project_dir())
 
-            # Never create or delete anything outside the output directory.
+            # Never create anything outside the output directory.
             if project_dir == base_dir or os.path.commonpath([base_dir, project_dir]) != base_dir:
                 raise ValueError(f"Invalid Django project name: {self.project_name!r}")
 
-            # Remove a leftover generated project (startproject refuses to
-            # overwrite), but only if it has manage.py: anything else is the
-            # user's and is never deleted.
+            # Only a folder with manage.py is a project to generate again: anything else is the user's.
             if os.path.exists(project_dir):
                 if not os.path.isdir(project_dir):
                     raise ValueError(
@@ -1161,8 +1162,17 @@ JAZZMIN_SETTINGS = {{
                         f"aside, choose a different output directory, or pick "
                         f"a different project name."
                     )
-                shutil.rmtree(project_dir)
+        except Exception as e:
+            logger.error("Unexpected error: %s", e)
+            raise
 
+        if os.path.exists(project_dir):
+            # startproject refuses a folder that exists. This calls generate() again, with an empty output folder.
+            overwrite_output(self, base_dir)
+            return
+
+        try:
+            # Step 1: Initialize Django project and app.
             # The children get an allowlisted environment, never the server's
             # secrets (provider keys, OAuth secrets). It also sets
             # PYTHONDONTWRITEBYTECODE: startapp imports the new settings

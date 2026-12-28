@@ -147,6 +147,21 @@ The container serves plain HTTP. Behind a proxy that adds HTTPS, set ``CSRF_TRUS
 Generating an existing project again
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
+``generate()`` into a folder that has the project writes the generated files again. Every other file stays: the database
+(``db.sqlite3``, or ``data/db`` with containers), the migrations and the files you added. Then run ``makemigrations``
+and ``migrate``, or start the containers again.
+
+- Your edits **in generated files** are overwritten, ``settings.py``, ``views.py`` and ``tests.py`` included.
+  ``regenerate()`` keeps them, see :doc:`regenerating`.
+- ``settings.py`` gets a new ``SECRET_KEY``, which signs every user out, unless ``DJANGO_SECRET_KEY`` is set.
+- Files that the model or the options no longer produce stay too, such as the page of a removed class, or
+  ``docker-compose.yml`` without ``containerization``. Delete them yourself.
+- A project or app name that differs from the existing one in upper and lower case only is refused on a disk that ignores
+  case, as on macOS and Windows.
+
+.. versionchanged:: 9.1.0
+   ``generate()`` deleted the project folder first, with the database and the migrations.
+
 A project that keeps its migrations and its database needs a new migration for every column that is new in
 ``models.py``. Projects generated with version 9.0.3 or earlier have no columns for ``time``, ``timedelta`` and ``any``
 attributes, so these are new too. Django cannot add a column that is required and has no default without a value for the
@@ -188,7 +203,8 @@ association class, and its records without the two objects they belong to. For `
 
 Back up the database. With no data to keep, delete it and the migrations and start again. To keep the links, write the
 first migration by hand, then run ``makemigrations`` for the rest and ``migrate``. The old records of the association
-class cannot be matched to a link, so this one deletes them and gives each link the attribute values you choose:
+class cannot be matched to a link, so this one **deletes them, with their attribute values** (each ``quantity``), and
+gives each link the values you choose:
 
 .. code-block:: python
 

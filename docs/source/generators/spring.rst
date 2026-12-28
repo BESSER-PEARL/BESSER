@@ -106,6 +106,8 @@ What is Generated
   instead, and generalizations are emitted as Java ``extends``. The subclasses of a class that is not
   abstract are stored in its table (the ``SINGLE_TABLE`` strategy), so they have no ``@Table``.
 - **Attribute names**: characters Java does not accept become ``_``, and underscores at the start and end are left out.
+  A word Java reserves gets a ``_`` at the end (``class_``), and so does ``Class``, as every Java object has a
+  ``getClass()``.
   When two attributes of an object then have the same field, JSON or column name (``hidden`` and ``_hidden``, ``aB`` and
   ``a_b``), one of them gets a number, ``hidden2``, and ``GENERATION_WARNINGS.md`` says which.
 - **Default values**: the default of an attribute initialises its field, written as Java: ``9.99``,
@@ -138,7 +140,7 @@ What is Generated
 - **Repositories**: one ``I<Class>Repository extends JpaRepository`` per concrete
   class, with a derived finder for each simple attribute, plus a ``...Between``
   finder for date and time attributes. Where Spring Data would read the name of the finder as something else
-  (``web_page``, ``aB``, ``checkIn``), the method has a ``@Query``.
+  (``web_page``, ``aB``, ``checkIn``, ``like``), the method has a ``@Query`` that compares with the attribute.
 - **Services**: an ``I<Class>Service`` interface and a ``<Class>Service``
   implementation per concrete class, providing CRUD over the repository.
 - **Controllers**: a ``@RestController`` per concrete class, mapped at

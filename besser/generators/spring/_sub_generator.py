@@ -131,9 +131,12 @@ class SpringSubGenerator:
 
             finder_suffix = to_java_accessor_suffix(attr.name)
             field = to_java_field_name(attr.name)
-            query = f"select e from #{{#entityName}} e where e.{field}" if finder_needs_query(attr.name) else None
+            ranged = attr.type.name in RANGE_FINDER_TYPES
+            # Quoted, as a class can be called From and an attribute Null.
+            query = (f"select e from `#{{#entityName}}` e where e.`{field}`"
+                     if finder_needs_query(attr.name, ranged) else None)
 
-            if attr.type.name in RANGE_FINDER_TYPES:
+            if ranged:
                 methods.append({
                     "return_value": f"ArrayList<{class_name}>",
                     "name": f"findAllBy{finder_suffix}Between",

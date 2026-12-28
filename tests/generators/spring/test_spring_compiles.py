@@ -129,9 +129,13 @@ def test_an_operation_that_is_an_accessor_is_written_once(compile_project):
 
 def test_attributes_with_names_that_clash_or_that_spring_misreads(compile_project):
     page = _class("Page", *(Property(name, StringType) for name in (
-        "web_page", "webpage", "webPage", "hidden", "_hidden", "aB", "ab", "URL", "class", "class_", "_1st", "é", "ü")))
-    query = _class("Query", Property("opens_at", DateType), Property("_pages", StringType))
-    compile_project(DomainModel("Shop", types={page, query}, associations={_list_of(query, page)}))
+        "web_page", "webpage", "webPage", "hidden", "_hidden", "aB", "ab", "URL", "class", "class_", "Class", "_1st", "é", "ü")))
+    query = _class("Query", Property("opens_at", DateType), Property("_pages", StringType), Property("Class", IntegerType))
+    seat = _class("Seat")
+    compile_project(DomainModel("Shop", types={page, query, seat}, associations={
+        _list_of(query, page), BinaryAssociation("Seats", {
+            Property("Class", seat, multiplicity=Multiplicity(1, 1)),
+            Property("pages", page, multiplicity=Multiplicity(0, "*"))})}))
 
 
 def test_what_is_left_out_is_in_the_warnings(tmp_path):

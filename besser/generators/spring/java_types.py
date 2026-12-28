@@ -125,8 +125,10 @@ def to_java_class_name(name: str) -> str:
 
 
 def to_java_field_name(name: str) -> str:
-    """str: The sanitized Java field/parameter name for a B-UML name."""
-    return to_java_identifier(name)
+    """str: The sanitized Java field name for a B-UML name. ``Class`` gets an underscore as ``class`` does: its getter
+    would be the ``getClass()`` that every Java object has."""
+    field = to_java_identifier(name)
+    return f"{field}_" if field == "Class" else field
 
 
 def to_java_accessor_suffix(name: str) -> str:
@@ -142,20 +144,24 @@ def to_json_name(name: str) -> str:
     return suffix[:capitals].lower() + suffix[capitals:]
 
 
-#: Where Spring Data splits the name of a finder: ``findAllByCheckIn`` asks for a ``check`` in a list. The words of the
-#: last line are read as the attribute when they are its whole name.
-_FINDER_KEYWORDS = re.compile(
-    r"(?:And|Or)[A-Z]|OrderBy|Ignor(?:e|ing)Case|(?:Between|Empty|Exists|In|Matches|Near|Regex|Within)$|"
-    r".(?:After|Before|Contain(?:s|ing)|Equals|False|Is|Like|(?:Less|Greater)Than(?:Equal)?|Not|Null|True|"
-    r"(?:Start|End)(?:s|ing)With)$")
+#: Where Spring Data splits the name of a finder: ``findAllByBrandAndModel`` asks for a ``brand`` and a ``model``.
+_FINDER_SPLITS = re.compile(r"(?:And|Or|OrderBy)[A-Z]")
+#: The words it reads as a condition: ``findAllByCheckIn`` asks for a ``check`` in a list, ``findAllByLike`` for a
+#: pattern. ``Is`` and ``Equals`` alone ask for the attribute of that name.
+_FINDER_CONDITIONS = re.compile(
+    r"Ignor(?:e|ing)Case|.(?:Is|Equals)$|"
+    r"(?:After|Before|Between|Contain(?:s|ing)|Empty|Exists|False|In|Like|(?:Less|Greater)Than(?:Equal)?|Matches|Near|"
+    r"Not|Null|Regex|True|Within|(?:Start|End)(?:s|ing)With)$")
 
 
-def finder_needs_query(name: str) -> bool:
-    """bool: Whether Spring Data does not find the field of ``name`` from the name of its finder: it reads an underscore
-    as a path to a linked object, a keyword as a condition, and ``findAllByAB`` as ``AB``, never as ``aB``."""
-    field = to_java_field_name(name)
+def finder_needs_query(name: str, ranged: bool = False) -> bool:
+    """bool: Whether Spring Data reads the finder of ``name`` as something else than the field of that name: it reads an
+    underscore as a path to a linked object, a keyword as a condition, and ``findAllByAB`` as ``AB``, never as ``aB``.
+    An attribute that is ``ranged`` has a ``findAllBy...Between`` as well."""
+    field, suffix = to_java_field_name(name), to_java_accessor_suffix(name)
     return ("_" in field or field[0].isupper() != field[1:2].isupper()
-            or _FINDER_KEYWORDS.search(to_java_accessor_suffix(name)) is not None)
+            or _FINDER_CONDITIONS.search(suffix) is not None
+            or _FINDER_SPLITS.search(f"{suffix}Between" if ranged else suffix) is not None)
 
 
 def to_snake_case(name: str) -> str:
@@ -320,8 +326,8 @@ def _java_value(attribute: Property, raw: Any, java_type: str) -> str:
     owner = f"{attribute.owner.name}.{attribute.name}" if attribute.owner else attribute.name
 
     if isinstance(attribute.type, Enumeration):
-        constant = to_java_field_name(str(raw).strip().removeprefix(f"{type_name}."))
-        if constant not in {to_java_field_name(literal.name) for literal in attribute.type.literals}:
+        constant = to_java_identifier(str(raw).strip().removeprefix(f"{type_name}."))
+        if constant not in {to_java_identifier(literal.name) for literal in attribute.type.literals}:
             raise InvalidDefaultValueError(f"enum default {raw!r} for {owner} is not a member of {type_name}")
         return f"{to_java_class_name(type_name)}.{constant}"
     if type_name in TEMPORAL_TYPES:

@@ -142,6 +142,22 @@ def to_json_name(name: str) -> str:
     return suffix[:capitals].lower() + suffix[capitals:]
 
 
+#: Where Spring Data splits the name of a finder: ``findAllByCheckIn`` asks for a ``check`` in a list. The words of the
+#: last line are read as the attribute when they are its whole name.
+_FINDER_KEYWORDS = re.compile(
+    r"(?:And|Or)[A-Z]|OrderBy|Ignor(?:e|ing)Case|(?:Between|Empty|Exists|In|Matches|Near|Regex|Within)$|"
+    r".(?:After|Before|Contain(?:s|ing)|Equals|False|Is|Like|(?:Less|Greater)Than(?:Equal)?|Not|Null|True|"
+    r"(?:Start|End)(?:s|ing)With)$")
+
+
+def finder_needs_query(name: str) -> bool:
+    """bool: Whether Spring Data does not find the field of ``name`` from the name of its finder: it reads an underscore
+    as a path to a linked object, a keyword as a condition, and ``findAllByAB`` as ``AB``, never as ``aB``."""
+    field = to_java_field_name(name)
+    return ("_" in field or field[0].isupper() != field[1:2].isupper()
+            or _FINDER_KEYWORDS.search(to_java_accessor_suffix(name)) is not None)
+
+
 def to_snake_case(name: str) -> str:
     """str: The sanitized ``snake_case`` form of a name (column/table names)."""
     sanitized = to_java_identifier(name)

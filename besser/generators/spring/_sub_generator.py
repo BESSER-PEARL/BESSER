@@ -32,6 +32,7 @@ from besser.utilities.generation_trace import (
     FileTrace, TraceSource, extract_trace_regions, traced_environment,
 )
 from besser.generators.spring.java_types import (
+    finder_needs_query,
     is_many,
     java_type_for,
     java_type_import,
@@ -111,7 +112,8 @@ class SpringSubGenerator:
         The repository interface, the service interface and the service
         implementation all render the very same list, so that the delegation in
         the implementation always matches the repository signature. ``imports``
-        is extended in place with whatever the signatures need.
+        is extended in place with whatever the signatures need. ``query`` is the
+        JPQL of a method whose name Spring Data does not read as the attribute.
         """
         class_name = to_java_class_name(cls.name)
         methods: list[dict] = []
@@ -128,19 +130,23 @@ class SpringSubGenerator:
                 imports.add(type_import)
 
             finder_suffix = to_java_accessor_suffix(attr.name)
+            field = to_java_field_name(attr.name)
+            query = f"select e from #{{#entityName}} e where e.{field}" if finder_needs_query(attr.name) else None
 
             if attr.type.name in RANGE_FINDER_TYPES:
                 methods.append({
                     "return_value": f"ArrayList<{class_name}>",
                     "name": f"findAllBy{finder_suffix}Between",
                     "parameter": f"{parameter_type} start, {parameter_type} end",
+                    "query": query and f"{query} between ?1 and ?2",
                     "element": attr,
                 })
 
             methods.append({
                 "return_value": f"ArrayList<{class_name}>",
                 "name": f"findAllBy{finder_suffix}",
-                "parameter": f"{parameter_type} {to_java_field_name(attr.name)}",
+                "parameter": f"{parameter_type} {field}",
+                "query": query and f"{query} = ?1",
                 "element": attr,
             })
 

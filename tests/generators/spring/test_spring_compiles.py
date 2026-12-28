@@ -36,6 +36,7 @@ ANNOTATIONS = {
     **{WEB + name: "" for name in ("RestController", "PathVariable", "RequestBody")},
     **{WEB + name + "Mapping": "String[] value() default {};" for name in ("Request", "Get", "Post", "Put", "Delete")},
     "org.springframework.beans.factory.annotation.Autowired": "",
+    "org.springframework.data.jpa.repository.Query": "String value();",
     "org.springframework.stereotype.Service": "",
     "org.springframework.stereotype.Repository": "",
     "org.springframework.boot.autoconfigure.SpringBootApplication": "",
@@ -124,6 +125,13 @@ def test_an_operation_that_is_an_accessor_is_written_once(compile_project):
     assert re.findall(r"public (\S+) (get\w+)\(", entity) == [
         ("Integer", "getId"), ("String", "getName"), ("List<Task>", "getTasks")]
     assert "return this.name;" in entity
+
+
+def test_attributes_with_names_that_clash_or_that_spring_misreads(compile_project):
+    page = _class("Page", *(Property(name, StringType) for name in (
+        "web_page", "webpage", "webPage", "hidden", "_hidden", "aB", "ab", "URL", "class", "class_", "_1st", "é", "ü")))
+    query = _class("Query", Property("opens_at", DateType), Property("_pages", StringType))
+    compile_project(DomainModel("Shop", types={page, query}, associations={_list_of(query, page)}))
 
 
 def test_what_is_left_out_is_in_the_warnings(tmp_path):

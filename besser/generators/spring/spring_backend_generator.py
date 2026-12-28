@@ -1,16 +1,19 @@
 """Generates a complete, buildable Spring Boot backend from a B-UML domain model."""
 
 import copy
+import logging
 import os
 import shutil
 import stat
 from pathlib import Path
 
 from besser.BUML.metamodel.structural import DomainModel, IntegerType, Property
-from besser.generators.association_classes import with_association_class_links
+from besser.generators.association_classes import linked_rows, with_association_class_links
 from besser.generators.generator_interface import GeneratorInterface
 from besser.generators.spring._sub_generator import build_environment
-from besser.generators.spring.java_types import to_java_class_name, validate_java_package
+from besser.generators.spring.java_types import (
+    to_java_class_name, to_java_field_name, to_json_name, to_snake_case, validate_java_package,
+)
 from besser.generators.spring.spring_controller_generator import SpringControllerGenerator
 from besser.generators.spring.spring_controller_test_generator import SpringControllerTestGenerator
 from besser.generators.spring.spring_entity_generator import SpringEntityGenerator
@@ -18,6 +21,8 @@ from besser.generators.spring.spring_http_generator import SpringHttpGenerator
 from besser.generators.spring.spring_repository_generator import SpringRepositoryGenerator
 from besser.generators.spring.spring_service_generator import SpringServiceGenerator
 from besser.utilities.generation_trace import prefixed_traces
+
+logger = logging.getLogger(__name__)
 
 #: Defaults for the generated project. They live here rather than in the web
 #: editor's constants module so that the generator never has to import the web
@@ -57,6 +62,34 @@ def with_surrogate_ids(model: DomainModel) -> DomainModel:
         else:
             cls.add_attribute(Property(name=SURROGATE_ID_NAME, type=IntegerType, is_id=True))
     return model
+
+
+def clashing_attribute_names(model: DomainModel) -> dict[Property, str]:
+    """A name of its own for each attribute that would share its field, its JSON name or its column with another
+    attribute or a link of the same object, as ``hidden`` and ``_hidden`` do. The key and names that are Java names
+    already are kept; the other attribute gets a number: ``hidden2``."""
+    def written_as(name: str) -> set[tuple[str, str]]:
+        return {("json", to_json_name(name)), ("column", to_snake_case(name))}
+
+    renamed: dict[Property, str] = {}
+    for cls in model.classes_sorted_by_inheritance():
+        inherited = {renamed.get(attr, attr.name) for parent in cls.all_parents() for attr in parent.attributes}
+        links = [*cls.all_association_ends(), *(link.other.end for link in linked_rows(cls))]
+        taken = {("json", to_json_name(end.name)) for end in links if end.is_navigable}.union(
+            *map(written_as, inherited))
+        clashing = []
+        for attr in sorted(cls.attributes, key=lambda a: (not a.is_id, a.name != to_java_field_name(a.name), a.name)):
+            # An attribute that a subclass defines again is one field: JPA stores it once.
+            if attr.name not in inherited and written_as(attr.name) & taken:
+                clashing.append(attr)
+            taken |= written_as(attr.name)
+        for attr in clashing:
+            field, number = to_java_field_name(attr.name), 2
+            while written_as(f"{field}{number}") & taken:
+                number += 1
+            renamed[attr] = f"{field}{number}"
+            taken |= written_as(renamed[attr])
+    return renamed
 
 
 #: Written at the project root, only when the generated code leaves part of the model out.
@@ -125,6 +158,15 @@ class SpringBackendGenerator(GeneratorInterface):
         original_model = self.model
         self.model = with_association_class_links(with_surrogate_ids(original_model))
         self.warnings = []
+        clashing = clashing_attribute_names(self.model)
+        if clashing:
+            copies = {}
+            self.model = copy.deepcopy(self.model, copies)
+            for attr, name in clashing.items():
+                self.warnings.append(f"The name of {attr.owner.name}.{attr.name}: it is {name} in the project, where "
+                                     "another member of the class has the same field, JSON or column name")
+                logger.warning(self.warnings[-1])
+                copies[id(attr)].name = name
         try:
             self._generate_pom_file()
             self._generate_mvn_files()

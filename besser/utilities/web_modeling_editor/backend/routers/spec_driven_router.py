@@ -87,6 +87,7 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner im
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.run_manager import ServerStopping
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runtime import switched_off_tiers
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_access
+from besser.utilities.credential_digest import credential_digest
 from besser.utilities.workspace_fs import open_plain
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.github_sync import (
     MAX_GENERATED_CODE_BYTES,
@@ -320,17 +321,14 @@ def _record_idempotency_key(runtime: SpecDrivenRuntime, key: str, run_id: str, f
 
 
 def _request_fingerprint(request: SmartGenerateRequest, secret: bytes) -> str:
-    """Keyed hash of the canonical request body and of its credentials.
+    """Keyed hash of the canonical request body, and a digest of its credentials.
 
-    The body's secrets serialise masked, so the API key and demo token are
-    hashed separately; neither is stored, only this digest.
+    The body's secrets serialise masked, so the API key and demo token have a
+    digest of their own; neither is stored. Slow on purpose: call it in a thread.
     """
     body = json.dumps(request.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
-    digest = hmac.new(secret, body.encode("utf-8"), hashlib.sha256)
-    for credential in (request.resolved_api_key(), request.resolved_demo_token()):
-        raw = credential.encode("utf-8")
-        digest.update(b"\0" + str(len(raw)).encode("ascii") + b":" + raw)
-    return digest.hexdigest()
+    of_body = hmac.new(secret, body.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{of_body}:{credential_digest(request.resolved_api_key(), request.resolved_demo_token(), salt=secret)}"
 
 
 def _require_demo_token(request: SmartGenerateRequest) -> None:
@@ -480,8 +478,9 @@ async def smart_generate(
     # one. Checked before the slot is acquired so a retry cannot 429 against
     # the very run it is trying to rejoin.
     idem_key = (idempotency_key or "").strip()[:200]
-    fingerprint = _request_fingerprint(request, runtime.idempotency_secret) if idem_key else ""
+    fingerprint = ""
     if idem_key:
+        fingerprint = await asyncio.to_thread(_request_fingerprint, request, runtime.idempotency_secret)
         async with runtime.idempotency_lock:
             _prune_idempotency_keys(runtime.idempotent_runs, time.time())
             known = runtime.idempotent_runs.get(idem_key)

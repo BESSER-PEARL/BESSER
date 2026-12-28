@@ -8,6 +8,7 @@ walked the same chain from the top, because what a client learns lives on the
 client and each run builds its own. Consecutive runs were 862-896 s apart.
 """
 
+import hashlib
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -254,3 +255,18 @@ def test_a_huge_retry_after_alone_is_kept_only_for_the_memory_time(chain_env, mo
     requested.clear()
     _run()
     assert requested == [PRIMARY]
+
+
+def test_the_memory_holds_no_bearer_and_no_plain_hash_of_one():
+    """The marks outlive the run, and a plain SHA-256 of a key can be looked up or guessed fast."""
+    from besser.spec_driven_agent.providers import route_health
+
+    bearer = "sk-user-a-0000000000"
+    route_health.mark_spent("https://gateway", bearer, None, 60)
+    route_health.strike_unavailable("https://gateway", bearer, "some-model", 60)
+    kept = repr((route_health._marks, route_health._strikes))
+    assert bearer not in kept and hashlib.sha256(bearer.encode()).hexdigest()[:16] not in kept
+    assert route_health.known_down("https://gateway", bearer, "some-model") == route_health.QUOTA
+    assert route_health.known_down("https://gateway", "sk-user-b-1111111111", "some-model") is None
+    route_health.clear("https://gateway", bearer, "some-model")
+    assert route_health.known_down("https://gateway", bearer, "some-model") is None

@@ -433,21 +433,21 @@ def test_backend_sqlalchemy_and_main_api_share_one_database(simple_model, tmpdir
 
     url_pattern = r'os\.getenv\("DATABASE_URL",\s*"([^"]+)"\)'
     sqlalchemy_default = re.search(url_pattern, sqlalchemy_code)
-    database_default = re.search(r'default_url = "([^"]+)"\n\s*SQLALCHEMY_DATABASE_URL = '
-                                 r'os\.getenv\("DATABASE_URL", default_url\)', database_code)
+    # Where its own default is: test_database_wherever_started.py
+    database_default = re.search(r'url = os\.getenv\("DATABASE_URL"\).*?url == "([^"]+)"', database_code, re.S)
     assert sqlalchemy_default is not None, "sql_alchemy.py must read DATABASE_URL from the environment"
     assert database_default is not None, "database.py must read DATABASE_URL from the environment"
     assert sqlalchemy_default.group(1) == database_default.group(1) == "sqlite:///./data/Name.db"
 
     # check_same_thread is sqlite-only: database.py must guard it on the URL scheme
-    assert ('connect_args = {"check_same_thread": False} '
-            'if SQLALCHEMY_DATABASE_URL.startswith("sqlite") else {}') in database_code
+    assert 'is_sqlite = str(url).startswith("sqlite")' in database_code
+    assert 'connect_args = {"check_same_thread": False} if is_sqlite else {}' in database_code
     assert "connect_args=connect_args" in database_code
 
     # main_api.py gets its DB session exclusively from database.py, so both the
     # slim app and every router share the exact same engine/session.
     assert "from database import get_db" in api_code
-    assert "SQLALCHEMY_DATABASE_URL" not in api_code
+    assert "DATABASE_URL" not in api_code
 
     # Importing sql_alchemy.py must never create tables as a side effect
     assert "echo=True" not in sqlalchemy_code

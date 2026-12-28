@@ -74,11 +74,37 @@ def fit_database(engine, base):
     return differs
 
 
-def refuse_new_file(url):
-    """End the app when the SQLite file of ``url``, named after the model, is new and another one beside it has records:
-    the model can have had another name, and the app would look as if they were gone."""
-    file = Path(sa.engine.make_url(url).database)
-    if file.exists():
+def default_file(name):
+    """The SQLite file of an app without DATABASE_URL: ``data/<name>.db`` in the folder of the app, wherever it is
+    started from.
+
+    Earlier versions had it in the folder they were started from. While the app has no records in its own folder, it
+    uses a file with records in the folder it is started from, or in the one above the app.
+    """
+    home = Path(os.path.abspath(__file__)).parent
+    file, started, above = (folder / "data" / f"{name}.db" for folder in (home, Path.cwd(), home.parent))
+    others = [other for other in dict.fromkeys((started, above))
+              if os.path.isfile(other) and os.access(other, os.R_OK)
+              and not (file.exists() and other.samefile(file)) and _has_records(other)]
+    if file.exists() and _has_records(file):
+        for other in others:
+            logger.warning("The app uses the database %s. The records in %s are not shown.", file, other)
+        return file
+    if others:
+        logger.warning("The app uses the database %s, where an earlier version of it kept the records. To have it in "
+                       "the folder of the app, stop the app and move the file to %s.", others[0], file)
+        return others[0]
+    for folder_file in dict.fromkeys((file, started)):
+        refuse_new_file(folder_file, file)
+    return file
+
+
+def refuse_new_file(file, wanted=None):
+    """End the app when ``file``, named after the model, is new and another SQLite file beside it has records: the model
+    can have had another name, and the app would look as if they were gone. ``wanted`` is the file that a new database
+    gets, when that is another one."""
+    wanted = wanted or file
+    if file.exists() or wanted.exists():
         return
     others = [other.name for other in sorted(file.parent.glob("*.db"))
               if not re.search(r"\.backup-(\d+|unfinished)$", other.stem) and _has_records(other)]
@@ -87,7 +113,7 @@ def refuse_new_file(url):
             f"There is no database {file.name} in the folder {file.parent}, which has {' and '.join(others)}, with records. "
             "The file is named after the model. Nothing was changed, and the app did not start.\n"
             f"If the model had another name before, stop the app and rename its file to {file.name}. If the records are "
-            f"of another app, or to start with an empty database, make an empty file {file.name} there, or set "
+            f"of another app, or to start with an empty database, make an empty file {wanted}, or set "
             "DATABASE_URL to another file.")
 
 

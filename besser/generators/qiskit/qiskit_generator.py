@@ -235,6 +235,7 @@ class QiskitGenerator(GeneratorInterface):
 
             # Add nested gates
             for nested_gate in self._nested_operations(gate):
+                func_lines += [f"    {line}" for line in self._description(nested_gate)]
                 if as_gate and self._has_no_effect(nested_gate):
                     self._warn_left_out(nested_gate, self._get_nested_gate_code(nested_gate))
                     func_lines.append(f"    # No operation: {_comment_safe(nested_gate.name)}")
@@ -281,17 +282,28 @@ class QiskitGenerator(GeneratorInterface):
         lines = []
         for op in self.model.operations:
             line = self._map_operation(op)
-            if isinstance(op, DisplayOperation) and line in lines:
+            if line.startswith("qc.save_") and line in lines:
                 line = f"{line[:-1]}label='display_{len(lines)}')"  # Aer refuses two results of one name
             self._warn_left_out(op, line)
             lines.append(line)
-        return lines
+        return ["\n".join([*self._description(op), line]) for op, line in zip(self.model.operations, lines)]
+
+    @staticmethod
+    def _description(op) -> list[str]:
+        """The description of an operation as a comment line, none without one. The editor's converter describes a gate
+        that has lost something, such as an angle it cannot read."""
+        description = op.metadata.description if op.metadata else None
+        return [f"# {_comment_safe(description)}"] if description else []
 
     @staticmethod
     def _warn_left_out(op, line: str) -> None:
-        if line.startswith(("# Unsupported", "# Not possible", "# PostSelection")) or "create_placeholder(" in line:
-            logger.warning("%s '%s' does nothing in the script: the generator has no Qiskit gate for it",
-                           type(op).__name__, op.name)
+        if line.startswith("# Not saved"):
+            reason = "only aer_simulator saves the state of the qubits"
+        elif line.startswith(("# Unsupported", "# Not possible", "# PostSelection")) or "create_placeholder(" in line:
+            reason = "the generator has no Qiskit gate for it"
+        else:
+            return
+        logger.warning("%s '%s' does nothing in the script: %s", type(op).__name__, op.name, reason)
 
     def _map_operation(self, op, circuit: str = "qc",
                        qubit: Optional[Callable[[int], str]] = None) -> str:
@@ -524,14 +536,18 @@ class QiskitGenerator(GeneratorInterface):
             return f"create_placeholder({f'{type_name}({gate.parameter_expr})'!r}, {n_qubits})"
 
         elif isinstance(gate, DisplayOperation):
-            # For AerSimulator, we can use save functions
             if "Bloch" in gate.display_type or "State" in gate.display_type:
-                return "qc.save_statevector()"
+                save = "qc.save_statevector()"
             elif "Density" in gate.display_type:
-                return "qc.save_density_matrix()"
+                save = "qc.save_density_matrix()"
             elif "Prob" in gate.display_type:
-                return "qc.save_probabilities()"
-            return f"# Display: {_comment_safe(gate.display_type)}"
+                save = "qc.save_probabilities()"
+            else:
+                return f"# Display: {_comment_safe(gate.display_type)}"
+            # Only the plain AerSimulator has the save functions, and they need a qubit
+            if self.provider == "ibm" and self.backend_type == "aer_simulator" and self.model.num_qubits:
+                return save
+            return f"# Not saved on this backend: {_comment_safe(gate.display_type)}"
 
         elif isinstance(gate, InputGate):
             # InputGate logic is handled in _map_operation because it might involve multiple gates (X)

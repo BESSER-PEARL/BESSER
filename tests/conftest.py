@@ -20,6 +20,33 @@ import pytest
 # start that many, several times more threads than cores.
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
+#: What one ``pytest -n auto`` worker can grow to on the generator and agent suites.
+WORKER_MEMORY = 2 * 1024 ** 3
+
+
+def _free_memory():
+    """Bytes a new process can use: what Linux says is available, elsewhere all there is; None if not known."""
+    try:
+        with open("/proc/meminfo", encoding="ascii") as meminfo:
+            return next(int(line.split()[1]) * 1024 for line in meminfo if line.startswith("MemAvailable:"))
+    except (OSError, StopIteration):
+        pass
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, OSError, ValueError):  # Windows has no sysconf
+        return None
+
+
+@pytest.hookimpl(wrapper=True, optionalhook=True)
+def pytest_xdist_auto_num_workers():
+    """``-n auto`` starts no more workers than fit in memory: one per core took down machines that ran
+    several suites at once. ``-n <number>`` and ``PYTEST_XDIST_AUTO_NUM_WORKERS`` are used as they are."""
+    workers = yield
+    free = _free_memory()
+    if free is None or os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS"):
+        return workers
+    return max(1, min(workers, free // WORKER_MEMORY))
+
 from besser.BUML.metamodel.structural import (  # noqa: E402
     Class, DomainModel, Property, BinaryAssociation, Multiplicity,
     Enumeration, EnumerationLiteral,

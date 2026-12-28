@@ -1,13 +1,17 @@
 """PyTorch code generated based on BUML."""
-import torch
+
 from datetime import datetime
 
-from torch import nn
-import torch.nn.functional as F
-
-from torchvision import datasets, transforms
-
-from sklearn.metrics import classification_report 
+try:
+    import torch
+    from torch import nn
+    import torch.nn.functional as F
+    from torchvision import datasets, transforms
+    from sklearn.metrics import classification_report
+except ModuleNotFoundError as error:
+    if __name__ != "__main__" or error.name not in ["torch", "torchvision", "sklearn"]:
+        raise  # imported by another program, or the package is there but does not load: this error says why
+    raise SystemExit(f"This script needs more packages ({error}): pip install torch torchvision scikit-learn")
 
 # Define the network architecture
 class NeuralNetwork(nn.Module):

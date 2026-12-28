@@ -340,6 +340,12 @@ if hasattr(extensions, "setup"):
 # An abstract class without a table is mapped once its subclasses are known, those of extensions.py included:
 # until then a query for it fails.
 configure_mappers()
+{% if not classes | reject("tableless") | list %}
+# It does nothing while no class has a table: map them one by one.
+{% for class in classes %}
+{{ class.name }}.__declare_first__()
+{% endfor %}
+{% endif %}
 {% endif %}
 
 # What the database holds from an earlier version of the model, and the app does not show.

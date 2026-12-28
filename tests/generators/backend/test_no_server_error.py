@@ -59,7 +59,6 @@ def test_an_abstract_class_without_a_table_below_it_has_no_records(run_generated
 
 
 def test_a_subclass_added_by_hand_is_read_through_the_abstract_class(run_generated_backend, tmp_path):
-    """One without the mapping arguments of a concrete subclass worked before and still does."""
     (tmp_path / "extensions.py").write_text("""
 from sqlalchemy.orm import Mapped, mapped_column
 from database import SessionLocal

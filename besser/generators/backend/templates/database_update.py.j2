@@ -79,13 +79,13 @@ def default_file(name):
     started from.
 
     Earlier versions had it in the folder they were started from. While the app has no records in its own folder, it
-    uses a file with records in the folder it is started from, or in the one above the app.
+    uses a file with records in the folder it is started from, or in the parent of its own.
     """
-    home = Path(os.path.abspath(__file__)).parent
-    file, started, above = (folder / "data" / f"{name}.db" for folder in (home, Path.cwd(), home.parent))
-    others = [other for other in dict.fromkeys((started, above))
-              if os.path.isfile(other) and os.access(other, os.R_OK)
-              and not (file.exists() and other.samefile(file)) and _has_records(other)]
+    app_folder = Path(os.path.abspath(__file__)).parent
+    file, start_file, parent_file = (
+        folder / "data" / f"{name}.db" for folder in (app_folder, Path.cwd(), app_folder.parent))
+    others = [other for other in dict.fromkeys((start_file, parent_file))
+              if os.path.isfile(other) and not (file.exists() and other.samefile(file)) and _has_records(other)]
     if file.exists() and _has_records(file):
         for other in others:
             logger.warning("The app uses the database %s. The records in %s are not shown.", file, other)
@@ -94,17 +94,17 @@ def default_file(name):
         logger.warning("The app uses the database %s, where an earlier version of it kept the records. To have it in "
                        "the folder of the app, stop the app and move the file to %s.", others[0], file)
         return others[0]
-    for folder_file in dict.fromkeys((file, started)):
-        refuse_new_file(folder_file, file)
+    refuse_new_file(file)
+    refuse_new_file(start_file, file)
     return file
 
 
-def refuse_new_file(file, wanted=None):
+def refuse_new_file(file, new_file=None):
     """End the app when ``file``, named after the model, is new and another SQLite file beside it has records: the model
-    can have had another name, and the app would look as if they were gone. ``wanted`` is the file that a new database
-    gets, when that is another one."""
-    wanted = wanted or file
-    if file.exists() or wanted.exists():
+    can have had another name, and the app would look as if they were gone. ``new_file`` is where the app would make a
+    new database, when that is another file."""
+    new_file = new_file or file
+    if file.exists() or new_file.exists():
         return
     others = [other.name for other in sorted(file.parent.glob("*.db"))
               if not re.search(r"\.backup-(\d+|unfinished)$", other.stem) and _has_records(other)]
@@ -113,7 +113,7 @@ def refuse_new_file(file, wanted=None):
             f"There is no database {file.name} in the folder {file.parent}, which has {' and '.join(others)}, with records. "
             "The file is named after the model. Nothing was changed, and the app did not start.\n"
             f"If the model had another name before, stop the app and rename its file to {file.name}. If the records are "
-            f"of another app, or to start with an empty database, make an empty file {wanted}, or set "
+            f"of another app, or to start with an empty database, make an empty file {new_file}, or set "
             "DATABASE_URL to another file.")
 
 

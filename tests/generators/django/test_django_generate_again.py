@@ -1,0 +1,149 @@
+"""``generate()`` on a project that exists: the database, the migrations and the user's own files stay."""
+
+import contextlib
+import importlib.util
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+
+import pytest
+
+from besser.BUML.metamodel.structural import (
+    Class, DomainModel, IntegerType, Multiplicity, Property, StringType,
+)
+from besser.generators.django import DjangoGenerator
+from besser.utilities.subprocess_env import safe_subprocess_env
+from tests.generators.regenerable_builders import library_gui
+
+pytestmark = pytest.mark.skipif(importlib.util.find_spec("django") is None, reason="needs Django")
+
+# Two packages are not in the test environment.
+_SETTINGS = """
+from shopsite.settings import *
+INSTALLED_APPS = [app for app in INSTALLED_APPS if app != "jazzmin"]
+MIDDLEWARE = [name for name in MIDDLEWARE if not name.startswith("whitenoise")]
+"""
+
+
+def _generate(folder, *attributes, **options):
+    """A project for ``Book`` with a title and these optional numbers."""
+    numbers = {Property(name=name, type=IntegerType, multiplicity=Multiplicity(0, 1)) for name in attributes}
+    book = Class(name="Book", attributes={Property(name="title", type=StringType), *numbers})
+    options = {"project_name": "shopsite", "app_name": "shop", **options}
+    DjangoGenerator(DomainModel(name="Shop", types={book}), output_dir=str(folder), **options).generate()
+    return folder / options["project_name"]
+
+
+def _manage(project, *command):
+    done = subprocess.run([sys.executable, "manage.py", *command, "--settings", "own_settings"], cwd=project,
+                          capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+                          env=safe_subprocess_env())
+    assert done.returncode == 0, done.stderr[-3000:]
+
+
+def _files(folder):
+    """The content of each file, without the key that ``startproject`` draws in each run."""
+    return {path.relative_to(folder).as_posix(): re.sub(rb"django-insecure-[^'\"]+", b"", path.read_bytes())
+            for path in folder.rglob("*") if path.is_file()}
+
+
+def test_records_migrations_and_own_files_stay_and_the_database_migrates(tmp_path):
+    project = _generate(tmp_path)
+    (project / "own_settings.py").write_text(_SETTINGS, encoding="utf-8")
+    (project / "shop" / "services.py").write_text("# mine\n", encoding="utf-8")
+    _manage(project, "makemigrations")
+    _manage(project, "migrate")
+    with contextlib.closing(sqlite3.connect(project / "db.sqlite3")) as database, database:
+        database.execute("INSERT INTO shop_book (title) VALUES ('Dune')")
+    first_migration = (project / "shop" / "migrations" / "0001_initial.py").read_bytes()
+
+    _generate(tmp_path, "pages")
+
+    assert "pages" in (project / "shop" / "models.py").read_text(encoding="utf-8")
+    assert (project / "shop" / "services.py").read_text(encoding="utf-8") == "# mine\n"
+    assert (project / "shop" / "migrations" / "0001_initial.py").read_bytes() == first_migration
+    _manage(project, "makemigrations")
+    _manage(project, "migrate")
+    with contextlib.closing(sqlite3.connect(project / "db.sqlite3")) as database:
+        assert database.execute("SELECT title, pages FROM shop_book").fetchall() == [("Dune", None)]
+
+
+def test_the_database_folder_of_the_containers_stays(tmp_path):
+    database = _generate(tmp_path, containerization=True) / "data" / "db"
+    database.mkdir(parents=True)
+    (database / "PG_VERSION").write_text("17", encoding="utf-8")
+    database.chmod(0)  # as PostgreSQL leaves it on Linux: another user's, closed to this one
+    try:
+        project = _generate(tmp_path, "pages", containerization=True)
+    finally:
+        database.chmod(0o700)
+    assert (database / "PG_VERSION").read_text(encoding="utf-8") == "17"
+    assert "pages" in (project / "shop" / "models.py").read_text(encoding="utf-8")
+
+
+def test_without_django_the_project_is_unchanged(tmp_path, monkeypatch):
+    before = _files(_generate(tmp_path))
+    monkeypatch.setitem(sys.modules, "django", None)
+    with pytest.raises(RuntimeError, match=r"besser\[django\]"):
+        _generate(tmp_path, "pages")
+    assert _files(tmp_path / "shopsite") == before
+
+
+def test_a_second_run_writes_the_files_of_a_first_one(tmp_path):
+    first = _files(_generate(tmp_path / "once", "pages"))
+    _generate(tmp_path / "twice")
+    assert _files(_generate(tmp_path / "twice", "pages")) == first
+
+
+@pytest.fixture
+def ignores_case(tmp_path, monkeypatch):
+    """A disk that finds a file under its name in any case, as on macOS and Windows; other disks are made to."""
+    (tmp_path / "probe").touch()
+    if (tmp_path / "PROBE").exists():
+        return
+
+    def on_disk(path):
+        parent, name = os.path.split(os.fspath(path))
+        if not name or lexists(path):
+            return path
+        parent = on_disk(parent)
+        names = listdir(parent) if isdir(parent) else []
+        return os.path.join(parent, next((found for found in names if found.casefold() == name.casefold()), name))
+
+    lexists, isdir, listdir = os.path.lexists, os.path.isdir, os.listdir
+    monkeypatch.setattr(os, "listdir", lambda path=".": listdir(on_disk(path)))
+    for check in ("lexists", "exists", "isdir", "isfile"):
+        monkeypatch.setattr(os.path, check, lambda path, real=getattr(os.path, check): real(on_disk(path)))
+
+
+@pytest.mark.parametrize("old", [{"project_name": "ShopSite"}, {"app_name": "Shop"}])
+def test_a_project_or_app_name_that_differs_in_case_only_is_refused(tmp_path, ignores_case, old):
+    """The files went into the folder of the old name, where Python does not find them under the new one."""
+    project = _generate(tmp_path, **old)
+    before = _files(project)
+    with pytest.raises(ValueError, match=f"Generate with the name '{next(iter(old.values()))}'"):
+        _generate(tmp_path)
+    assert _files(project) == before
+
+
+def _generate_with_pages(folder, class_name):
+    model = DomainModel(name="Shop", types={
+        Class(name=name, attributes={Property(name="title", type=StringType)}) for name in ("Book", class_name)})
+    DjangoGenerator(model, project_name="shopsite", app_name="shop", gui_model=library_gui(model),
+                    output_dir=str(folder)).generate()
+    return folder / "shopsite"
+
+
+def test_the_pages_of_a_class_renamed_in_case_only_get_the_new_name(tmp_path, ignores_case):
+    project = _generate_with_pages(tmp_path / "again", "Orderline")
+    (project / "db.sqlite3").write_bytes(b"the records")
+    (project / "README.md").rename(project / "readme.md")
+
+    _generate_with_pages(tmp_path / "again", "OrderLine")
+
+    assert (project / "db.sqlite3").read_bytes() == b"the records"
+    (project / "db.sqlite3").unlink()
+    # The names as the disk lists them: the project may be started on one that tells case apart.
+    assert _files(project) == _files(_generate_with_pages(tmp_path / "once", "OrderLine"))

@@ -15,7 +15,7 @@ from besser.generators.spring.java_types import (
     java_type_import,
     to_java_accessor_suffix,
     to_java_class_name,
-    to_java_field_name,
+    to_java_identifier,
     validate_java_package,
 )
 
@@ -157,7 +157,7 @@ class SpringControllerTestGenerator(SpringSubGenerator):
             if is_many(attr.multiplicity) or (attr.is_id and java_type in GENERATED_ID_TYPES):
                 continue
             if isinstance(attr.type, Enumeration) and attr.type.literals:
-                literal = sorted(to_java_field_name(literal.name) for literal in attr.type.literals)[0]
+                literal = sorted(to_java_identifier(literal.name) for literal in attr.type.literals)[0]
                 sample = f"{java_type}.{literal}"
                 imports.add(f"{self.entity_package_name}.{java_type}")
             elif (short_name := java_type.rsplit(".", 1)[-1]) in SAMPLE_JAVA_VALUES:

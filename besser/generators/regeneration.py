@@ -270,6 +270,33 @@ def record_output(generator: GeneratorInterface) -> list[str]:
     return sorted(output)
 
 
+def overwrite_output(generator: GeneratorInterface, folder: str) -> None:
+    """Write what ``generator`` generates over the files in ``folder``, without a record or a header. Files it does
+    not produce are left alone, and nothing is written when it fails: for a ``generate()`` that needs an empty folder.
+
+    Raises:
+        RegenerationError: A folder or link is where a file goes; nothing was written.
+    """
+    output, modes = generate_in_scratch(generator, mark=False)
+    _require_writable_paths(folder, output)
+    for rel, content in sorted(output.items()):
+        parent, name = os.path.split(os.path.join(folder, *rel.split("/")))
+        found = name_on_disk(parent, name)
+        if found != name:
+            # Writing keeps the old name, and the code would not find the file on a disk that tells case apart.
+            os.rename(os.path.join(parent, found), os.path.join(parent, name))
+        _write(folder, rel, content, modes.get(rel, _DEFAULT_MODE))
+
+
+def name_on_disk(folder: str, name: str) -> str:
+    """How ``name`` is written in ``folder``: a disk that ignores case finds ``Shop`` under ``shop`` too. ``name``
+    itself when nothing is there."""
+    if not os.path.lexists(os.path.join(folder, name)):
+        return name
+    names = os.listdir(folder)
+    return name if name in names else next((found for found in names if found.casefold() == name.casefold()), name)
+
+
 def preview_output(generator: GeneratorInterface, record: bool = False) -> dict[str, str]:
     """What generating into the output folder would write, without writing it: path -> ``NEW``, ``CHANGED``
     or ``UNCHANGED``, sorted. With ``record``, as :func:`record_output` would, record included.
@@ -400,10 +427,12 @@ def _require_writable_paths(folder: str, output: dict[str, bytes]) -> None:
             raise RegenerationError(f"Cannot write {rel}: a folder or link is already at that path.")
 
 
-def generate_in_scratch(generator: GeneratorInterface) -> tuple[dict[str, bytes], dict[str, int]]:
+def generate_in_scratch(generator: GeneratorInterface,
+                        mark: bool = True) -> tuple[dict[str, bytes], dict[str, int]]:
     """Run the generator elsewhere, as its ``generate()`` may overwrite or delete the output folder.
 
-    Each file it writes is marked as generated (:func:`besser.generators.generated_header.mark_generated`).
+    With ``mark``, each file it writes is marked as generated
+    (:func:`besser.generators.generated_header.mark_generated`).
     A README, or the ``start.py`` of a web app, is left out where the output folder has the user's own, as
     ``generate()`` leaves that one alone; a README has the name the user gave BESSER's.
 
@@ -426,7 +455,9 @@ def generate_in_scratch(generator: GeneratorInterface) -> tuple[dict[str, bytes]
         for rel in sorted(generator._users_files(output_dir) & files.keys()):
             logger.warning("%s was not written by BESSER and is kept as it is.", os.path.join(output_dir, rel))
             del files[rel], modes[rel]
-        return mark_generated(files, generator.extension_file, generator.frontend_extension_file), modes
+        if mark:
+            files = mark_generated(files, generator.extension_file, generator.frontend_extension_file)
+        return files, modes
     finally:
         generator.output_dir = output_dir
         shutil.rmtree(scratch, ignore_errors=True)

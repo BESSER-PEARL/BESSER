@@ -4,8 +4,8 @@ DjangoGenerator.generate() shells out to ``python -m django startproject`` /
 ``manage.py startapp`` and writes many template files. These tests pin down
 that every one of those filesystem effects lands under the generator's own
 output_dir — never in the calling process's current working directory — and
-that regenerating into the same output_dir is idempotent (a leftover project
-directory from a previous run must not hard-fail the generation).
+that a second generation into the same output_dir works and keeps the files that
+are not generated.
 """
 
 import importlib.util
@@ -210,8 +210,9 @@ def test_second_generate_into_same_output_dir_succeeds(
     gen.generate()
 
     project_dir = output_dir / PROJECT_NAME
-    leftover = project_dir / "leftover_from_crashed_run.txt"
-    leftover.write_text("stale", encoding="utf-8")
+    own = project_dir / "own.txt"
+    own.write_text("mine", encoding="utf-8")
+    (project_dir / APP_NAME / "models.py").write_text("", encoding="utf-8")
 
     # A fresh generator into the same output_dir (the live failure mode:
     # "CommandError: '<name>' already exists") must regenerate cleanly.
@@ -223,9 +224,9 @@ def test_second_generate_into_same_output_dir_succeeds(
     )
     gen2.generate()
 
-    assert not leftover.exists(), "stale project dir was not cleaned before regeneration"
+    assert own.read_text(encoding="utf-8") == "mine"
     assert (project_dir / "manage.py").exists()
-    assert (project_dir / APP_NAME / "models.py").exists()
+    assert "class Item" in (project_dir / APP_NAME / "models.py").read_text(encoding="utf-8")
     # Two generate() calls -> four subprocess invocations, all with cwd set.
     assert len(calls) == 4
     assert all(c["cwd"] is not None for c in calls)
@@ -235,7 +236,7 @@ def test_second_generate_into_same_output_dir_succeeds(
 def test_leftover_dir_outside_output_dir_is_never_deleted(
     domain_model, tmp_path, monkeypatch
 ):
-    """The clean-regeneration rmtree must stay inside output_dir."""
+    """A project folder of the same name in the caller's folder is another one."""
     foreign_cwd, output_dir = _make_isolated_dirs(tmp_path, monkeypatch)
     calls = []
     monkeypatch.setattr(subprocess, "run", _fake_subprocess_run(calls))
@@ -279,8 +280,8 @@ def test_real_generate_twice_with_foreign_cwd(domain_model, tmp_path, monkeypatc
 
     # Second generation into the same output_dir must succeed (this exact
     # sequence used to crash with "CommandError: '<name>' already exists").
-    sentinel = project_dir / "stale_marker.txt"
-    sentinel.write_text("stale", encoding="utf-8")
+    own = project_dir / "own.txt"
+    own.write_text("mine", encoding="utf-8")
 
     gen2 = DjangoGenerator(
         model=domain_model,
@@ -290,7 +291,7 @@ def test_real_generate_twice_with_foreign_cwd(domain_model, tmp_path, monkeypatc
     )
     gen2.generate()
 
-    assert not sentinel.exists()
+    assert own.read_text(encoding="utf-8") == "mine"
     assert (project_dir / "manage.py").exists()
     assert (project_dir / APP_NAME / "models.py").exists()
     settings = (project_dir / PROJECT_NAME / "settings.py").read_text(encoding="utf-8")

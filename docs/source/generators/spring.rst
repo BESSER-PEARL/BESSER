@@ -105,6 +105,11 @@ What is Generated
   An abstract class becomes a ``@MappedSuperclass``
   instead, and generalizations are emitted as Java ``extends``. The subclasses of a class that is not
   abstract are stored in its table (the ``SINGLE_TABLE`` strategy), so they have no ``@Table``.
+- **Attribute names**: characters Java does not accept become ``_``, and underscores at the start and end are left out.
+  A word Java reserves gets a ``_`` at the end (``class_``), and so does ``Class``, as every Java object has a
+  ``getClass()``.
+  When two attributes of an object then have the same field, JSON or column name (``hidden`` and ``_hidden``, ``aB`` and
+  ``a_b``), one of them gets a number, ``hidden2``, and ``GENERATION_WARNINGS.md`` says which.
 - **Default values**: the default of an attribute initialises its field, written as Java: ``9.99``,
   ``LocalDate.of(2024, 1, 31)``, ``Duration.ofSeconds(5400)``. Dates and times are read from their ISO text
   (``2024-01-31``, ``2024-01-31T08:30``, ``08:30``), a duration from ``1:30:00``, ``PT1H30M`` or a number of
@@ -134,7 +139,8 @@ What is Generated
   :ref:`Python classes <python_association_classes>`.
 - **Repositories**: one ``I<Class>Repository extends JpaRepository`` per concrete
   class, with a derived finder for each simple attribute, plus a ``...Between``
-  finder for date and time attributes.
+  finder for date and time attributes. Where Spring Data would read the name of the finder as something else
+  (``web_page``, ``aB``, ``checkIn``, ``like``), the method has a ``@Query`` that compares with the attribute.
 - **Services**: an ``I<Class>Service`` interface and a ``<Class>Service``
   implementation per concrete class, providing CRUD over the repository.
 - **Controllers**: a ``@RestController`` per concrete class, mapped at

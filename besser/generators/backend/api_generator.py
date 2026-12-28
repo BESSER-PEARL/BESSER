@@ -460,6 +460,7 @@ def generate_modular_api(
     env.tests['class_level'] = is_class_level
     env.tests['many_valued'] = lambda attribute: not isinstance(attribute, dict) and is_many_valued(attribute)
     env.tests['reserved_word'] = is_reserved_word
+    env.tests['tableless'] = is_tableless
     env.globals['method_route_code'] = lambda cls, method: method_route_code(model, cls, method, nn_modules)
 
     routers_dir = os.path.join(output_dir, "routers")

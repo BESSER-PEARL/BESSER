@@ -164,6 +164,10 @@ Limit = Annotated[int, Query(ge=1, le=1000)]
 {% set kind_argument = ', ' ~ kind_variable ~ (': str = None' if kind_variable == kind else ': str = ' ~ ('Query' | own) ~ '(None, alias="' ~ kind ~ '")') if kind else '' %}
 {%- macro own_record(id) -%}{% if kind %}abstract_record(database, "{{ class.name }}", [{{ class.name | tables_of_records }}], "{{ pk }}", {{ id }}, "{{ kind }}", {{ kind_variable }}){% else %}database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ id }}).first(){% endif %}{%- endmacro -%}
 {%- macro key_holder(data) -%}{% set root = class.name | shares_key_of %}abstract_record(database, "{{ root }}", [{{ root | tables_of_records }}], "{{ root | pk }}", {{ data }}.{{ root | pk }}, "{{ root | kind_parameter }}"){%- endmacro -%}
+{# A related record without its links: one of the same class or family can be in the list itself, with the related
+   records loaded for it, which can lead back to it #}
+{%- macro loaded_columns(record) -%}{key: value for key, value in {{ record }}.__dict__.items()
+                    if key in {{ record }}.__mapper__.column_attrs}{%- endmacro -%}
 {%- macro own_records(records) -%}{% if kind %}[with_type(record, "{{ kind }}") for record in {{ records }}]{% else %}{{ records }}{% endif %}{%- endmacro -%}
 {# Far end of each association, own or inherited -> the key its links hold for this class: the key of the class
    the association is with. Below a class with its own identifier that is not the key of this one. #}
@@ -390,8 +394,7 @@ def get_all_{{ class.name | lower}}(detailed: bool = False, skip: Skip = 0, limi
                 # its own loaded relationships, which can lead back to this one.
                 related_dict = {attr.key: getattr(related_obj, attr.key) for attr in related_obj.__mapper__.column_attrs}
                 {% else %}
-                related_dict = related_obj.__dict__.copy()
-                related_dict.pop('_sa_instance_state', None)
+                related_dict = {{ loaded_columns('related_obj') }}
                 {% endif %}
                 item_dict['{{ x[2] }}'] = related_dict
             else:
@@ -411,15 +414,13 @@ def get_all_{{ class.name | lower}}(detailed: bool = False, skip: Skip = 0, limi
             {% for x in ns.end_name_multiple %}
             item_dict['{{x[3]}}'] = []
             for {{ mn_var[x[3]] }}_obj in {{x[3]}}_links.get(db_{{ class.name | lower}}.{{ link_keys[x[3]] }}, []):
-                {{ mn_var[x[3]] }}_dict = {{ mn_var[x[3]] }}_obj.__dict__.copy()
-                {{ mn_var[x[3]] }}_dict.pop('_sa_instance_state', None)
+                {{ mn_var[x[3]] }}_dict = {{ loaded_columns(mn_var[x[3]] ~ '_obj') }}
                 item_dict['{{x[3]}}'].append({{ mn_var[x[3]] }}_dict)
             {% endfor %}
             {% for x in ns.one_to_many %}
             item_dict['{{x[2]}}'] = []
             for related_{{x[0] | lower}}_obj in {{x[2]}}_links.get(db_{{ class.name | lower}}.{{ link_keys[x[2]] }}, []):
-                related_{{x[0] | lower}}_dict = related_{{x[0] | lower}}_obj.__dict__.copy()
-                related_{{x[0] | lower}}_dict.pop('_sa_instance_state', None)
+                related_{{x[0] | lower}}_dict = {{ loaded_columns('related_' ~ x[0] | lower ~ '_obj') }}
                 item_dict['{{x[2]}}'].append(related_{{x[0] | lower}}_dict)
             {% endfor %}
             {% endif %}
@@ -433,8 +434,7 @@ def get_all_{{ class.name | lower}}(detailed: bool = False, skip: Skip = 0, limi
                 item_dict['{{x[3]}}_links'].append(link_dict)
             item_dict['{{x[3]}}'] = []
             for related_{{x[1] | lower}}_obj in {{x[3]}}_links.get(db_{{ class.name | lower}}.{{ link_keys[x[3]] }}, []):
-                related_{{x[1] | lower}}_dict = related_{{x[1] | lower}}_obj.__dict__.copy()
-                related_{{x[1] | lower}}_dict.pop('_sa_instance_state', None)
+                related_{{x[1] | lower}}_dict = {{ loaded_columns('related_' ~ x[1] | lower ~ '_obj') }}
                 item_dict['{{x[3]}}'].append(related_{{x[1] | lower}}_dict)
             {% endfor %}
             {% endif %}

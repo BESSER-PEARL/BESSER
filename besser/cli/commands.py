@@ -1791,9 +1791,9 @@ _REPORT_WARNINGS = {
     ),
     "differs_from_model": (
         "these files differ from this model's output and count as your edits from now on "
-        "(a long list usually means it is not the model they were generated from)",
+        "(a long list usually means it is not the model, or the version of BESSER, they were generated with)",
         "these files differ from this model's output and would count as your edits from then on "
-        "(a long list usually means it is not the model they were generated from)",
+        "(a long list usually means it is not the model, or the version of BESSER, they were generated with)",
     ),
 }
 # Report list -> its label in the text report. These lists are the files the run changes.
@@ -1809,7 +1809,7 @@ def _regeneration_refusal(exc: regeneration.RegenerationError, spec: GeneratorSp
         adopt = _regenerate_command(spec, None, output_dir, option_assignments, given.use, adopt=True)
         return (f"{output_dir} holds generated files ({exc.named_files()}) but no {regeneration.RECORD_FILENAME}, "
                 "so your edits cannot be told from generated code. Record it once with the model those files came "
-                f"from: {adopt}, then regenerate with the changed model.")
+                f"from, and the version of BESSER that generated them: {adopt}, then regenerate with the changed model.")
     if isinstance(exc, regeneration.ConflictsPendingError):
         paths = ", ".join(Path(output_dir, rel).as_posix() for rel in exc.files)
         holds = "holds" if len(exc.files) == 1 else "hold"

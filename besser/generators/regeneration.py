@@ -275,14 +275,26 @@ def overwrite_output(generator: GeneratorInterface, folder: str) -> None:
     not produce are left alone, and nothing is written when it fails: for a ``generate()`` that needs an empty folder.
 
     Raises:
-        RegenerationError: A folder or link is where a file goes, or a name there differs in upper and lower case only;
-            nothing was written.
+        RegenerationError: A folder or link is where a file goes; nothing was written.
     """
     output, modes = generate_in_scratch(generator, mark=False)
     _require_writable_paths(folder, output)
-    _require_same_case(folder, output)
     for rel, content in sorted(output.items()):
+        parent, name = os.path.split(os.path.join(folder, *rel.split("/")))
+        found = name_on_disk(parent, name)
+        if found != name:
+            # Writing keeps the old name, and the code would not find the file on a disk that tells case apart.
+            os.rename(os.path.join(parent, found), os.path.join(parent, name))
         _write(folder, rel, content, modes.get(rel, _DEFAULT_MODE))
+
+
+def name_on_disk(folder: str, name: str) -> str:
+    """How ``name`` is written in ``folder``: a disk that ignores case finds ``Shop`` under ``shop`` too. ``name``
+    itself when nothing is there."""
+    if not os.path.lexists(os.path.join(folder, name)):
+        return name
+    names = os.listdir(folder)
+    return name if name in names else next((found for found in names if found.casefold() == name.casefold()), name)
 
 
 def preview_output(generator: GeneratorInterface, record: bool = False) -> dict[str, str]:
@@ -413,20 +425,6 @@ def _require_writable_paths(folder: str, output: dict[str, bytes]) -> None:
         path = os.path.join(current, parts[-1])
         if is_link(path) or os.path.isdir(path):
             raise RegenerationError(f"Cannot write {rel}: a folder or link is already at that path.")
-
-
-def _require_same_case(folder: str, output: dict[str, bytes]) -> None:
-    """On a disk that ignores case, a file written to ``shop/`` goes into the ``Shop/`` that is there, and code that
-    imports ``shop`` does not find it."""
-    for path in sorted({"/".join(rel.split("/")[:end]) for rel in output for end in range(1, rel.count("/") + 2)}):
-        parent, name = os.path.split(os.path.join(folder, *path.split("/")))
-        if not os.path.lexists(os.path.join(parent, name)):
-            continue
-        names = os.listdir(parent)
-        found = next((other for other in names if other.casefold() == name.casefold()), None)
-        if name not in names and found:
-            raise RegenerationError(f"Cannot write {path}: {parent} has {found!r}, which differs "
-                                    "in upper and lower case only. Generate with that name, or into another folder.")
 
 
 def generate_in_scratch(generator: GeneratorInterface,

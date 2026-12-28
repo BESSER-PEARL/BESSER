@@ -23,7 +23,7 @@ from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import require_valid_identifiers
 from besser.generators.pydantic_classes.ocl_utils import build_constraints_map, rule_attributes
 from besser.generators.python_names import _rename_in_code, free_name, is_reserved_word
-from besser.generators.regeneration import overwrite_output
+from besser.generators.regeneration import name_on_disk, overwrite_output
 from besser.generators.sql_alchemy.ocl_check_constraints import constraint_name, get_unique_invariants
 from besser.generators.structural_utils import external_id_key, is_many_valued, normalize_method_code
 from besser.utilities import sort_by_timestamp
@@ -1162,6 +1162,14 @@ JAZZMIN_SETTINGS = {{
                         f"aside, choose a different output directory, or pick "
                         f"a different project name."
                     )
+                # The files would go into the package of the old name, where Python does not find them.
+                for name in (self.project_name, self.app_name):
+                    found = name_on_disk(project_dir, name)
+                    if found != name:
+                        raise ValueError(
+                            f"Cannot generate {name!r}: {project_dir!r} has {found!r}, which differs in upper and "
+                            f"lower case only. Generate with the name {found!r}, or into another folder."
+                        )
         except Exception as e:
             logger.error("Unexpected error: %s", e)
             raise

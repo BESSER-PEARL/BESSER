@@ -151,13 +151,14 @@ Generating an existing project again
 (``db.sqlite3``, or ``data/db`` with containers), the migrations and the files you added. Then run ``makemigrations``
 and ``migrate``, or start the containers again.
 
-- Your edits **in generated files** are overwritten, ``settings.py``, ``views.py`` and ``tests.py`` included.
-  ``regenerate()`` keeps them, see :doc:`regenerating`.
+- Your edits **in generated files** are overwritten, ``settings.py``, ``views.py``, ``tests.py`` and ``README.md``
+  included. ``regenerate()`` keeps them, see :doc:`regenerating`.
 - ``settings.py`` gets a new ``SECRET_KEY``, which signs every user out, unless ``DJANGO_SECRET_KEY`` is set.
 - Files that the model or the options no longer produce stay too, such as the page of a removed class, or
   ``docker-compose.yml`` without ``containerization``. Delete them yourself.
-- A project or app name that differs from the existing one in upper and lower case only is refused on a disk that ignores
-  case, as on macOS and Windows.
+- On a disk that ignores case, as on macOS and Windows, a project or app name that differs from the existing one in upper
+  and lower case only is refused. A class can be renamed that way: its pages get the new name.
+- A symbolic link in the place of a generated file, or of a folder that holds one, is refused.
 
 .. versionchanged:: 9.1.0
    ``generate()`` deleted the project folder first, with the database and the migrations.

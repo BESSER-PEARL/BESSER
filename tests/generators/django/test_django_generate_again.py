@@ -2,6 +2,7 @@
 
 import contextlib
 import importlib.util
+import os
 import re
 import sqlite3
 import subprocess
@@ -13,8 +14,8 @@ from besser.BUML.metamodel.structural import (
     Class, DomainModel, IntegerType, Multiplicity, Property, StringType,
 )
 from besser.generators.django import DjangoGenerator
-from besser.generators.regeneration import RegenerationError
 from besser.utilities.subprocess_env import safe_subprocess_env
+from tests.generators.regenerable_builders import library_gui
 
 pytestmark = pytest.mark.skipif(importlib.util.find_spec("django") is None, reason="needs Django")
 
@@ -96,13 +97,53 @@ def test_a_second_run_writes_the_files_of_a_first_one(tmp_path):
     assert _files(_generate(tmp_path / "twice", "pages")) == first
 
 
+@pytest.fixture
+def ignores_case(tmp_path, monkeypatch):
+    """A disk that finds a file under its name in any case, as on macOS and Windows; other disks are made to."""
+    (tmp_path / "probe").touch()
+    if (tmp_path / "PROBE").exists():
+        return
+
+    def on_disk(path):
+        parent, name = os.path.split(os.fspath(path))
+        if not name or lexists(path):
+            return path
+        parent = on_disk(parent)
+        names = listdir(parent) if isdir(parent) else []
+        return os.path.join(parent, next((found for found in names if found.casefold() == name.casefold()), name))
+
+    lexists, isdir, listdir = os.path.lexists, os.path.isdir, os.listdir
+    monkeypatch.setattr(os, "listdir", lambda path=".": listdir(on_disk(path)))
+    for check in ("lexists", "exists", "isdir", "isfile"):
+        monkeypatch.setattr(os.path, check, lambda path, real=getattr(os.path, check): real(on_disk(path)))
+
+
 @pytest.mark.parametrize("old", [{"project_name": "ShopSite"}, {"app_name": "Shop"}])
-def test_a_name_that_differs_in_case_only_is_refused(tmp_path, old):
+def test_a_project_or_app_name_that_differs_in_case_only_is_refused(tmp_path, ignores_case, old):
     """The files went into the folder of the old name, where Python does not find them under the new one."""
     project = _generate(tmp_path, **old)
-    if not (tmp_path / "shopsite" / "SHOPSITE").exists():
-        pytest.skip("needs a disk that ignores case")
     before = _files(project)
-    with pytest.raises(RegenerationError, match="upper and lower case only"):
+    with pytest.raises(ValueError, match=f"Generate with the name '{next(iter(old.values()))}'"):
         _generate(tmp_path)
     assert _files(project) == before
+
+
+def _generate_with_pages(folder, class_name):
+    model = DomainModel(name="Shop", types={
+        Class(name=name, attributes={Property(name="title", type=StringType)}) for name in ("Book", class_name)})
+    DjangoGenerator(model, project_name="shopsite", app_name="shop", gui_model=library_gui(model),
+                    output_dir=str(folder)).generate()
+    return folder / "shopsite"
+
+
+def test_the_pages_of_a_class_renamed_in_case_only_get_the_new_name(tmp_path, ignores_case):
+    project = _generate_with_pages(tmp_path / "again", "Orderline")
+    (project / "db.sqlite3").write_bytes(b"the records")
+    (project / "README.md").rename(project / "readme.md")
+
+    _generate_with_pages(tmp_path / "again", "OrderLine")
+
+    assert (project / "db.sqlite3").read_bytes() == b"the records"
+    (project / "db.sqlite3").unlink()
+    # The names as the disk lists them: the project may be started on one that tells case apart.
+    assert _files(project) == _files(_generate_with_pages(tmp_path / "once", "OrderLine"))

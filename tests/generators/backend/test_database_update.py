@@ -820,6 +820,24 @@ def test_a_file_that_can_only_be_read(sqlite_app):
     assert "The database has the table tag" in app.log
 
 
+def test_an_app_that_was_started_from_the_folder_above(sqlite_app):
+    """Version 9.0 said to start it as ``python library_api/main_api.py``. The README says where the records are."""
+    app = sqlite_app
+    app.folder = app.folder / "api"
+    app.file = app.folder / "data" / "Shop.db"
+    app.generate(cls("Book", text("title")))
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(app.folder)}
+    env.pop("DATABASE_URL", None)
+    subprocess.run([sys.executable, "-c", CLIENT], cwd=app.folder.parent, env=env, input=json.dumps([BOOK]), text=True,
+                   check=True, capture_output=True, timeout=120)
+
+    readme = " ".join((app.folder / "README.md").read_text(encoding="utf-8").split())
+    assert ("If you started the app from another folder before, your records are in the folder `data` there: move it "
+            "here, or start the app from there again.") in readme
+    (app.folder.parent / "data").rename(app.folder / "data")
+    assert app.start(BOOKS) == [[{"id": 1, "title": "Dune"}]]
+
+
 def test_what_someone_added_to_a_table_stays(sqlite_app):
     app = sqlite_app
     app.generate(cls("Book", text("title")), cls("Note", text("words"))).first(BOOK)

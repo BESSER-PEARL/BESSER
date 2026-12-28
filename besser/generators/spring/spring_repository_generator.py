@@ -38,6 +38,8 @@ class SpringRepositoryGenerator(SpringSubGenerator):
             f"{self.entity_package_name}.{class_name}",
         }
         methods = self.derived_finder_methods(cls, self.entity_package_name, imports)
+        if any(method["query"] for method in methods):
+            imports.add("org.springframework.data.jpa.repository.Query")
         id_attr = get_id_attribute(cls)
 
         context = {

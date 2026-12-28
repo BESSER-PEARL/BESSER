@@ -14,8 +14,6 @@ from besser.BUML.metamodel.state_machine import State, StateMachine, Transition
 from besser.BUML.metamodel.structural import Method
 from besser.generators.spring.java_types import (
     java_string_literal,
-    to_java_accessor_suffix,
-    to_java_field_name,
     to_java_identifier,
     to_snake_case,
 )
@@ -46,7 +44,7 @@ def prepare_state_machine(method: Method, owner: str, warn: Callable[[str], None
         warn: Called with each warning message.
     """
     machine: StateMachine = method.state_machine
-    name = to_java_field_name(method.name)
+    name = to_java_identifier(method.name)
     prefix = f"{owner}.{method.name}()"
     constants = state_constants(machine)
     has_event = any(parameter.name == EVENT_PARAMETER for parameter in method.parameters)
@@ -77,7 +75,7 @@ def prepare_state_machine(method: Method, owner: str, warn: Callable[[str], None
             warn(f"{prefix}: the fallback body of state {state.name} is Python code, which is not translated "
                  "to Java; it is left out")
 
-    accessor = to_java_accessor_suffix(method.name)
+    accessor = name[0].upper() + name[1:]
     return {
         "element": method,
         "enum_name": f"{accessor}State",

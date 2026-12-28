@@ -29,6 +29,7 @@ from besser.generators.spring.java_types import (
     to_java_accessor_suffix,
     to_java_class_name,
     to_java_field_name,
+    to_java_identifier,
     to_json_name,
     to_snake_case,
     validate_java_package,
@@ -394,7 +395,7 @@ class SpringEntityGenerator(SpringSubGenerator):
         for method in sorted(cls.methods, key=lambda m: m.name):
             parameters = [
                 {
-                    "name": to_java_field_name(parameter.name),
+                    "name": to_java_identifier(parameter.name),
                     "type": java_type_for(parameter.type, self.model_type_names),
                 }
                 for parameter in method.parameters
@@ -409,7 +410,7 @@ class SpringEntityGenerator(SpringSubGenerator):
 
             methods.append({
                 "element": method,
-                "name": to_java_field_name(method.name),
+                "name": to_java_identifier(method.name),
                 "visibility": java_visibility(method.visibility) or "public",
                 "return_type": java_type_for(method.type, self.model_type_names) if method.type else "void",
                 "unsupported": unsupported,
@@ -468,7 +469,7 @@ class SpringEntityGenerator(SpringSubGenerator):
             "name": enum_name,
             # ``literals`` is a set: sorting keeps consecutive runs identical.
             "literals": sorted(
-                (to_java_field_name(literal.name) for literal in enum.literals)
+                (to_java_identifier(literal.name) for literal in enum.literals)
             ),
         }
 

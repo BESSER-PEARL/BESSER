@@ -217,12 +217,25 @@ def test_several_values_without_a_default_start_empty(kind, default):
     assert "default_value" not in generator._build_generation_context()["components_json"]
 
 
-def test_values_left_alone_are_sent_back_as_stored(build_app):
+def test_values_left_alone_are_sent_back_as_stored(build_app, run_ts):
     """A stored value that holds a comma was split when somebody changed only another field."""
-    submit = _submit_handler(build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx"))
-    kept = submit.index("if (Array.isArray(stored) && value === stored.join(', ')) {")
-    assert "processedValues[col.field] = stored; return; }" in submit[kept:]
-    assert kept < submit.index("value.split(',')")
+    table = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx")
+    start = table.index("if (col.type === 'list') {", table.index("// Process form values based on column types"))
+    branch = table[start:table.index("} else if (col.type === 'int'", start)]
+    sent = run_ts("""
+const col = { type: 'list', field: 'tags' };
+const sent = (modalMode: string, editRowData: any, value: any) => {
+  const processedValues: any = {};
+  (() => { """ + branch + """ } })();
+  return processedValues.tags;
+};
+const row = { tags: ['a, b', 'c'] };
+console.log(JSON.stringify([
+  sent('edit', row, 'a, b, c'), sent('edit', row, 'a, b, c, d'), sent('edit', { tags: [] }, ''),
+  sent('edit', { tags: null }, 'x'), sent('add', row, 'a, b, c'),
+]));
+""")
+    assert sent == [["a, b", "c"], ["a", "b", "c", "d"], [], ["x"], ["a", "b", "c"]]
 
 
 @pytest.mark.parametrize("field", ["age", None])

@@ -397,8 +397,9 @@ Generated web apps
   sorts. A record page asks for its own records only.
 * Tables have a **Download CSV** button. "Item 9" comes before "Item 10", and a double-click on Save creates one record.
 * The packages are up to date (Vite 6, React Router 7), a ``package-lock.json`` gives every install the same versions, and
-  a ``.gitignore`` leaves out local databases and ``.env`` files. Lines you add to it stay when you generate
-  again, and a ``.gitignore`` of your own from before gets the missing lines, with ``besser regenerate`` too.
+  a ``.gitignore`` leaves out local databases and ``.env`` files. ``generate()`` and
+  ``besser regenerate`` keep the lines you add to it, and give a ``.gitignore`` of your own from before the missing ones.
+  ``besser generate --force`` replaces it.
 * The agents of an app can run side by side without Docker; the app's ``README.md`` gives the commands, and says where the
   bot token of an agent on Telegram goes. A chat that names an agent the app cannot reach says so. Before, another agent
   could answer in it.

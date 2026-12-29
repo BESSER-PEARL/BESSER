@@ -244,8 +244,9 @@ Generated Output Structure
 
 ``.gitignore`` and a ``.dockerignore`` beside each Dockerfile keep the local database, ``node_modules``, virtual
 environments and ``.env`` files out of git and out of the images. The exception is the frontend's ``.env`` files, which its
-build reads. Generating again keeps the lines you add to them, and puts back a generated line you deleted: to track a file
-that one of them leaves out, add a line such as ``!demo.db``.
+build reads. ``generate()`` and ``regenerate()`` keep the lines you add to them; ``generate()`` puts back a generated line
+you deleted. To track a file that one of them leaves out, add a line such as ``!demo.db``. ``besser generate --force``
+replaces these files like the others, so use ``besser regenerate`` once you have changed them.
 
 What the app does
 -----------------

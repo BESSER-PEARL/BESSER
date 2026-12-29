@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 from besser.generators.generated_header import (
     README_FILE, README_MARKER, find_readme, mark_generated, without_header,
 )
+from besser.generators.ignore_files import joined_with_users
 from besser.utilities.provenance import ATTRIBUTION_FILENAME, GENERATOR_OUTPUT_FILENAME, get_besser_version
 from besser.utilities.three_way_merge import MergeUnavailableError, lf, merge_trees, same_text, with_endings_of
 from besser.utilities.workspace_fs import (
@@ -256,7 +257,7 @@ def regenerate_output(generator: GeneratorInterface, adopt: bool = False) -> Reg
             rel for rel in set(base) - in_record if _is_edited(current.get(rel), base[rel]))
         joined = {}
         for rel in sorted((new.keys() & current.keys()) - base.keys()):
-            both = generator._joined_with_users(rel, current[rel], new[rel])
+            both = joined_with_users(rel, current[rel], new[rel])
             if both is None:
                 continue
             if not same_text(current[rel], both):

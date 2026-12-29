@@ -16,6 +16,7 @@ from besser.BUML.metamodel.structural import (
     StringType,
 )
 from besser.generators.django import DjangoGenerator
+from besser.generators.regeneration import RECORD_FILENAME, preview_regeneration
 from besser.utilities.subprocess_env import safe_subprocess_env
 from tests.generators.regenerable_builders import library_gui
 
@@ -186,3 +187,33 @@ def test_the_pages_of_a_class_renamed_in_case_only_get_the_new_name(tmp_path, ig
     (project / "db.sqlite3").unlink()
     # The names as the disk lists them: the project may be started on one that tells case apart.
     assert _files(project) == _files(_generate_with_pages(tmp_path / "once", "OrderLine"))
+
+
+def test_a_project_recorded_before_there_was_a_dockerignore_keeps_that_of_the_user(tmp_path):
+    """BESSER 9.0.3 wrote none, so regenerate() wrote conflict markers into the user's own."""
+    model = DomainModel(name="Shop", types={Class(name="Book", attributes={Property(name="title", type=StringType)})})
+
+    def generator():
+        return DjangoGenerator(model, project_name="shopsite", app_name="shop", containerization=True,
+                               output_dir=str(tmp_path))
+
+    generator().regenerate()
+    rel = "shopsite/.dockerignore"
+    file, record = tmp_path / rel, tmp_path / RECORD_FILENAME
+    generated = file.read_bytes().splitlines()
+    data = json.loads(record.read_text(encoding="utf-8"))
+    del data["files"][rel]
+    record.write_text(json.dumps(data), encoding="utf-8")
+    file.write_bytes(b"secrets/\n.env\n!data/\n")
+
+    preview = preview_regeneration(generator())
+    report = generator().regenerate()
+
+    assert preview == report
+    assert (report.merged, report.conflicted, report.not_merged) == ([rel], [], [])
+    assert file.read_bytes().splitlines() == [line for line in generated if line != b".env"] + [
+        b"secrets/", b".env", b"!data/"]
+    before = _files(tmp_path)
+    report = generator().regenerate()
+    assert not (report.merged or report.conflicted or report.written)
+    assert _files(tmp_path) == before

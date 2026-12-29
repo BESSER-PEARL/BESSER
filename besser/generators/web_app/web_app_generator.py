@@ -10,6 +10,7 @@ from besser.generators.react import ReactGenerator
 from besser.generators import GeneratorInterface
 from besser.generators.generated_header import without_header
 from besser.generators.generator_interface import require_database_file_name
+from besser.generators.ignore_files import with_missing_lines
 from besser.generators.agents.baf_generator import start_command
 from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
 from besser.generators.web_app import start_file
@@ -17,7 +18,6 @@ from besser.generators.web_app.streamlit_ports import DEFAULT_PORT, assign_ports
 from besser.utilities.app_name import is_default_name, resolve_app_name
 from besser.utilities.buml_code_builder.common import safe_var_name
 from besser.utilities.template_cache import CachedEnvironment
-from besser.utilities.three_way_merge import lf
 
 logger = logging.getLogger(__name__)
 
@@ -73,13 +73,6 @@ def resolve_intent_recognition_technology(agent_config) -> str:
             return nested_value.strip().lower()
 
     return ""
-
-
-def _with_missing_lines(kept: str, generated: str) -> str:
-    """``kept``, an ignore file, with the lines of ``generated`` that it lacks above its own."""
-    lines = {line.rstrip() for line in kept.splitlines()}
-    missing = "\n".join(line for line in generated.splitlines() if line not in lines)
-    return f"{missing}\n{kept}" if missing and kept else missing or kept
 
 
 ##############################
@@ -197,13 +190,6 @@ class WebAppGenerator(GeneratorInterface):
         if without_header(content) == content:  # as in a download: the header is not a line that the user deleted
             before = without_header(before)
         return {**recorded, name: before}
-
-    def _joined_with_users(self, rel: str, found: bytes, generated: bytes) -> "bytes | None":
-        if rel.rpartition("/")[2] not in (".gitignore", ".dockerignore"):
-            return None
-        kept = lf(found.decode("utf-8-sig", errors="surrogateescape").encode("utf-8", errors="surrogateescape"))
-        joined = _with_missing_lines(kept.decode("utf-8", errors="surrogateescape"), generated.decode("utf-8"))
-        return joined.encode("utf-8", errors="surrogateescape")
 
     @property
     def agent_model(self):
@@ -464,15 +450,14 @@ class WebAppGenerator(GeneratorInterface):
                                 env.get_template('dockerignore.j2').render(frontend=folder == 'frontend'))
 
     def _write_ignore_file(self, relative_path, generated):
-        """Write an ignore file. One that is there keeps every line and gets those it lacks above them: the last line
-        that matches a file decides, so a line of the user's own wins."""
+        """Write an ignore file. One that is there keeps every line and gets those it lacks."""
         path = os.path.join(self.output_dir, relative_path)
         kept = ""
         if os.path.exists(path):
             # Any bytes: the names in it can be in another encoding
             with open(path, encoding="utf-8-sig", errors="surrogateescape") as f:
                 kept = f.read()
-        content = _with_missing_lines(kept, generated)
+        content = with_missing_lines(kept, generated)
         if content != kept:
             with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
                 f.write(content)

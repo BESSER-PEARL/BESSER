@@ -130,7 +130,7 @@ def test_defaults_become_values_of_the_type_or_are_named():
     ("date", "DATE", "2026-01-01", "2026-12-25"), ("size", "INT", 1, 2), ("first", "TEXT", "a", "b"),
     ("set", "TEXT", "a", "b"), ("name", "TEXT", "a", "b")])
 def test_a_unique_column_named_like_a_word_of_ocl_is_unique_in_the_backend(column, type_, first, second, tmp_path):
-    """``isUnique(date)`` is no OCL: the backend stored the second equal value."""
+    """``isUnique(size)`` is no OCL: the rule was lost, and the backend stored the second equal value."""
     model, left_out = read_sql(f"CREATE TABLE holiday (id SERIAL PRIMARY KEY, {column} {type_} UNIQUE);")
     (rule,) = model.constraints
     assert [attribute.name for attribute in parse_ocl(rule.expression, model).ast.arguments] == [column]

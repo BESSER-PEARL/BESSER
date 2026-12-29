@@ -199,7 +199,8 @@ export interface TagsInputProps {
   id?: string;
   name?: string;
   placeholder?: string;
-  defaultValue?: string;
+  // The stored values of a record, or one text ("a, b")
+  defaultValue?: string | string[];
   disabled?: boolean;
   required?: boolean;
 }
@@ -207,7 +208,8 @@ export interface TagsInputProps {
 export function TagsInput({
   id, name, placeholder = "Add tags…", defaultValue = "", disabled, required,
 }: TagsInputProps) {
-  const [tags, setTags] = useState<string[]>(() => defaultValue.split(",").map((tag) => tag.trim()).filter(Boolean));
+  const [tags, setTags] = useState<string[]>(() => (
+    Array.isArray(defaultValue) ? defaultValue : defaultValue.split(",").map((tag) => tag.trim()).filter(Boolean)));
   const [inputValue, setInputValue] = useState("");
 
   const addTag = (raw: string) => {

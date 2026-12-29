@@ -485,8 +485,8 @@ nothing happens. A newer version can add an index or a rule to the same model; t
    * - A whole number that is a decimal number now
      - The column is changed.
    * - An attribute with one value that holds several now (``0..*``)
-     - The column is changed, and each value is read as a list with that value. With a value of the type ``any``, the
-       application does not start.
+     - The column is changed, and each value is read as a list with that value. With a value of the type ``any``, or a
+       number or date that becomes a text, the application does not start.
    * - A longer text, a new value of an enumeration, an attribute or link that is optional now
      - The column is changed.
    * - An attribute or link that is required now

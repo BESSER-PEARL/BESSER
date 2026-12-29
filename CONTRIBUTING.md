@@ -319,12 +319,13 @@ python -m pytest tests/workflows -m e2e
 
 CI runs every group on Python 3.12, and on 3.11 too for pushes and pull requests
 into `master`. To reproduce a job, replace
-`quick` with `cli`, `agent-1`, `agent-2`, `agent-3` or `other` and install that
-group's dependencies from `.github/workflows/ci.yml`. The cli group holds the
-tests of the `besser` command (`tests/cli`). Agent groups distribute
+`quick` with `cli`, `agent-1`, `agent-2`, `agent-3`, `backend` or `other` and
+install that group's dependencies from `.github/workflows/ci.yml`. The cli group
+holds the tests of the `besser` command (`tests/cli`), the backend group those of
+the FastAPI generator (`tests/generators/backend`). Agent groups distribute
 sorted test files round-robin, keeping the three most expensive modules
 on separate runners. The other group collects everything outside
-the agent, cli and quick groups. Append `--collect-only` to inspect membership.
+the agent, cli, backend and quick groups. Append `--collect-only` to inspect membership.
 Each job reports every test phase that takes at least one second, including fixture setup.
 
 While iterating, target the area you are changing:

@@ -300,7 +300,7 @@ a generator that runs on it when one reads its kind.
 A ``.py`` file is a B-UML script, the format to write and edit. A ``.json``
 file is the same starter as an editor project (``besser new model.json --kind
 bpmn``), written as ``besser convert`` writes one, so the same kind and file
-name always give the same bytes. It needs the :ref:`backend packages <cli-model-files>`; the editor
+name always give the same bytes. The editor
 has no diagram for the ``deployment`` and ``feature`` kinds, which are ``.py``
 only. An existing file is kept unless you pass ``--force``.
 

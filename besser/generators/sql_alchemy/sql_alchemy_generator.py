@@ -504,6 +504,8 @@ class SQLAlchemyGenerator(GeneratorInterface):
             types=self.TYPES,
             has_floats=any(attribute.type.name == "float" for cls in self.model.get_classes()
                            for attribute in cls.attributes),
+            has_decimals=any(attribute.precision and not is_many_valued(attribute)
+                             for cls in self.model.get_classes() for attribute in cls.attributes),
             associations=self.model.associations,
             enumerations=self.model.get_enumerations(),
             mapper_name=free_name("_Mapper", {type_.name for type_ in self.model.types}),

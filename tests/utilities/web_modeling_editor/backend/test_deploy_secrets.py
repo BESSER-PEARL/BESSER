@@ -72,8 +72,9 @@ def _agent(config_yaml, title="Helper") -> dict:
     return {**copy.deepcopy(AGENT_DIAGRAM), "id": title, "title": title, "configYaml": config_yaml}
 
 
-def _publish(fake, agents, target, use_existing=False, **body):
-    """Publish and return the answer and the files of the repository, by path."""
+def _publish(fake, agents, target, after=None):
+    """Publish as the editor does, again when ``after`` is the answer of the last time; returns the answer and the
+    files of the repository, by path."""
     diagrams = {"AgentDiagram": agents}
     if target == "webapp":
         gui = copy.deepcopy(GUI_DIAGRAM)
@@ -82,9 +83,14 @@ def _publish(fake, agents, target, use_existing=False, **body):
             for place, agent in enumerate(agents)]
         diagrams.update({"ClassDiagram": [{"id": "cd1", "title": "Library", "model": CLASS_DIAGRAM_MODEL}],
                          "GUINoCodeDiagram": [gui]})
+    indices = {key: 0 for key in diagrams}
+    again = {"use_existing": True, "deploy_commit_shas": [after["own_commit_sha"]]} if after else {}
     answer = _call("POST", "/besser_api/github/deploy-webapp", headers=SESSION, json={
-        "name": "bot", "diagrams": diagrams, "currentDiagramIndices": {key: 0 for key in diagrams}, **body,
-        "deploy_config": {"target": target, "repo_name": "bot", "use_existing": use_existing},
+        "name": "bot", "diagrams": diagrams, "currentDiagramIndices": indices,
+        "projectExport": {"version": "2.0.0", "exportedAt": "2026-12-01T00:00:00Z", "project": {
+            "id": "p1", "type": "BesserProject", "name": "bot", "createdAt": "2026-12-01T00:00:00Z",
+            "diagrams": diagrams, "currentDiagramIndices": indices}},
+        "deploy_config": {"target": target, "repo_name": "bot", **again},
     })
     assert answer.status_code == 200, answer.text
     return answer.json(), {path: content for path, (_, content) in fake.files(fake.repos["ana/bot"]).items()}
@@ -214,12 +220,26 @@ def test_publishing_again_replaces_the_keys_and_still_asks_for_them(github):  # 
     repo = github.repos["ana/bot"]
     github.commit_files(repo, {"README.md": "# Ours\n"}, "Our own README")
 
-    again, files = _publish(github, [_agent(_config(*["[REDACTED]"] * 3))], "agent", use_existing=True)
+    agent = _agent(_config(*["[REDACTED]"] * 3).replace("language: en", "language: fr"))
+    again, files = _publish(github, [agent], "agent", after=first)
 
-    assert again["warnings"][:1] == first["warnings"]
+    assert again["success"] and again["warnings"] == first["warnings"]
+    assert yaml.safe_load(files["config.yaml"])["nlp"]["language"] == "fr"
     assert _asked(_service(files, "-chatbot-")) == list(KEYS)
     assert yaml.safe_load(files["config.yaml"])["platforms"]["telegram"]["token"] == "${TELEGRAM_TOKEN}"
     assert files["README.md"] == b"# Ours\n"
+
+
+def test_publishing_over_an_agent_that_was_published_with_its_keys(github, monkeypatch):  # noqa: F811
+    with monkeypatch.context() as earlier_version:
+        earlier_version.setattr(github_deploy_api, "_without_keys", lambda diagram: diagram)
+        first, before = _publish(github, [_agent(WITH_KEYS)], "agent")
+    assert _holding(before, API_KEY) == ["config.yaml"]
+
+    answer, files = _publish(github, [_agent(WITH_KEYS)], "agent", after=first)
+
+    assert answer["success"] and answer["conflict_branch"] is None
+    assert _holding(files, *KEYS.values()) == [] and _asked(_service(files, "-chatbot-")) == list(KEYS)
 
 
 def test_a_key_in_the_code_of_a_tool_is_not_committed_and_the_user_is_told(github):  # noqa: F811

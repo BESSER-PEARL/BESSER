@@ -1,5 +1,5 @@
 import React, { CSSProperties, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { apiRequest } from "../../api/generated/client";
 import { TableActionName, useTableContext } from "../../contexts/TableContext";
 import { crudQuestion } from "./crudQuestion";
@@ -19,7 +19,7 @@ export interface CrudButtonProps {
   // A delete button without a table, on the page of one record: it deletes that record
   onOpenRecord?: boolean;
   entity?: string;
-  // Route of the table's page when it is not on this one (create only)
+  // Route of the table's page when it is not on this one (create, and a delete with onOpenRecord)
   targetPath?: string;
   confirmMessage?: string;
   className?: string;
@@ -48,6 +48,7 @@ export const CrudButton: React.FC<CrudButtonProps> = ({
 }) => {
   const { runTableAction } = useTableContext();
   const navigate = useNavigate();
+  const { key } = useLocation();
   const open = useRecord();
   const [message, setMessage] = useState<string | null>(null);
 
@@ -61,7 +62,9 @@ export const CrudButton: React.FC<CrudButtonProps> = ({
     if (!window.confirm(crudQuestion(confirmMessage, "", `Delete this ${name}? This cannot be undone.`))) return;
     apiRequest("DELETE", `/${(open.cls || "").toLowerCase()}/${open.id}/${open.query ?? ""}`)
       .then(() => {
-        navigate(-1);
+        // Opened by its address, the page has none of the app before it: "default" is the key of such a page
+        if (key === "default") navigate(targetPath || "/", { replace: true });
+        else navigate(-1);
         notifyDataChanged();
       })
       .catch((err) => setMessage(errorText(err)));

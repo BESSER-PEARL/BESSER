@@ -70,15 +70,37 @@ What it refuses
 - a file another program is writing to.
 
 A table the model does not have, such as one of your own, is left as it is with a warning, unless ``--drop`` names
-it.
+it. The tables of an app's accounts, ``besser_account`` and ``besser_session``, always stay, and are not named.
 
 Do not count on an index you added to a table of the model: a table that differs from ``sql_alchemy.py`` is made
 anew without it, also when the model did not change, as the index can be the difference. Warnings name such indexes,
 in a ``--dry-run`` too, but not one on a removed column alone, nor a plain one (not unique, without a ``WHERE``) on
 the same columns as an index of BESSER's own. The copy of the database still has them: create those you need again.
 
-The database a web app started with Docker keeps in a volume is not reached. A renamed *model* reads another file: rename
-the old one first.
+A renamed *model* reads another file: rename the old one first.
+
+.. _migrate-docker:
+
+A web app in Docker
+-------------------
+
+Started with Docker, a web app keeps its database in a volume, which this command does not reach. Copy it out, migrate it
+and copy it back. Stop the app, and run in the folder of ``docker-compose.yml``:
+
+.. code-block:: console
+
+   $ docker compose create backend
+   $ docker compose cp backend:/app/data/. backend/data
+   $ besser migrate backend
+   error: Book.title is not in the model any more, and 3 rows hold a value: --rename Book.title=name if it was renamed, --drop Book.title to delete the values
+   error: with these answers, after you checked them: besser migrate backend --rename Book.title=name
+   $ besser migrate backend --rename Book.title=name
+   $ docker compose cp backend/data/. backend:/app/data
+
+Then start the app again, with ``besser run`` or ``docker compose up --build``. The first command makes the container
+that the copies need, and starts nothing. The second replaces files of the same name in ``backend/data``: that is where
+the app has its database without Docker, so move one you need first. Copy the database out again before each migration,
+since the app does not write to the copy.
 
 Another database than SQLite
 ----------------------------

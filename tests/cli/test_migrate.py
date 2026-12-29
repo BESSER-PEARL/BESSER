@@ -542,6 +542,27 @@ def test_tables_that_are_not_of_the_model_are_kept(shop):
     assert shop.sql("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name") == [("audit",), ("book",)]
 
 
+def test_the_tables_of_accounts_are_never_offered_to_be_dropped(shop):
+    """They are not of the model either, but without them whoever comes first becomes administrator."""
+    shop.generate(book(text("title")), book(text("reader"), name="LoanCard"))
+    shop.fill("INSERT INTO loancard VALUES (1, 'Ana')", "CREATE TABLE besser_account (id INTEGER PRIMARY KEY)",
+              "CREATE TABLE besser_session (account_id INTEGER REFERENCES besser_account (id))",
+              "CREATE INDEX ix_besser_session_account_id ON besser_session (account_id)",
+              "INSERT INTO besser_account VALUES (1)")
+    before = shop.hash()
+    nothing = shop.migrate()
+    assert nothing["ok"] and nothing["changes"] == nothing["warnings"] == []
+    assert shop.migrate("--drop", "Besser_account")["errors"] == [
+        "--drop Besser_account matches nothing that changed in the database"]
+    shop.assert_untouched(before)
+
+    shop.generate(book(text("title")))
+    warning, = shop.migrate()["warnings"]
+    assert warning.startswith("loancard (1 row) is not a table of the model") and "--drop Loancard" in warning
+    assert shop.migrate("--drop", "Loancard")["changes"] == ["dropped Loancard (1 row)"]
+    assert shop.sql("SELECT id FROM besser_account") == [(1,)]
+
+
 def test_a_rule_that_changed_reaches_the_table(shop):
     from besser.BUML.metamodel.structural import Constraint
 
@@ -752,7 +773,7 @@ def test_a_database_server_gets_sql_and_no_secret_is_shown(shop, monkeypatch):
     import sqlalchemy
 
     shop.generate(book(text("title"), text("note", is_optional=True)))
-    shop.fill("INSERT INTO book VALUES (1, 'Dune', 'old')")
+    shop.fill("INSERT INTO book VALUES (1, 'Dune', 'old')", "CREATE TABLE besser_account (id INTEGER)")
     before = shop.hash()
     shop.generate(book(text("title"), number("pages"), Property("printed", DateType), text("about", is_optional=True)))
     generated = migrate_command._generated_code
@@ -777,6 +798,7 @@ def test_a_database_server_gets_sql_and_no_secret_is_shown(shop, monkeypatch):
         "UPDATE book SET printed='2024-01-02' WHERE book.printed IS NULL;",
         "ALTER TABLE book ALTER COLUMN printed SET NOT NULL;", "ALTER TABLE book ADD COLUMN about TEXT;",
         "ALTER TABLE book DROP COLUMN note;"]
+    assert printed["warnings"] == []  # nor are the tables of the accounts named here
     assert not any(secret in json.dumps([refused, printed]) for secret in ("secret", "admin", "db.internal", "5432"))
     asked = shop.migrate("--dry-run")["errors"]
     assert "besser migrate" not in asked[-1] and "ALTER TABLE book RENAME COLUMN" in asked[-1]
@@ -791,6 +813,21 @@ def test_a_folder_without_tables_and_a_project_without_a_database(shop, write):
     assert "backend has no sql_alchemy.py" in shop.migrate()["errors"][0]
     write("besser.toml", 'model = "model.py"\n[output.web]\ngenerator = "react"\ndir = "web"\n')
     assert main(["migrate", "--json"]) == 2
+
+
+@pytest.mark.parametrize("output, where", [("backend", "this folder"), ("web", "web")])
+def test_without_a_file_a_web_app_is_told_how_to_reach_the_volume_of_docker(shop, capsys, output, where):
+    shop.generate(book(text("title")))
+    assert shop.migrate()["warnings"] == []  # a backend alone
+    app = shop.folder if output == "backend" else shop.folder / "web"
+    if output == "web":
+        app.mkdir()
+        (shop.folder / "backend").rename(app / "backend")
+    (app / "frontend").mkdir()
+    (app / "docker-compose.yml").write_text("services: {}\n")
+    assert main(["migrate", output, "--json"]) == 0
+    warning, = json.loads(capsys.readouterr().out)["warnings"]
+    assert f"run in {where}:\n  docker compose create backend\n" in warning
 
 
 def test_the_error_without_alembic_says_what_to_install(shop, monkeypatch):

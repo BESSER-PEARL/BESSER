@@ -129,7 +129,7 @@ Before you put the app online:
   backend's environment variable `FORWARDED_ALLOW_IPS` to the proxy's address, or every visitor counts as the proxy
   and 60 attempts lock everybody out.
 - Keep the database private: it holds the password hashes (argon2), in the table `besser_account`. `besser migrate`
-  names that table and `besser_session` as not of the model and leaves them: never give it `--drop` for them.
+  leaves that table and `besser_session` as they are.
 {% if agent_models %}
 - An agent of this app answers anyone who reaches its port, signed in or not, and can read the backend's database
   file. Keep the agent ports closed to the outside, or run the app without an agent.

@@ -114,8 +114,8 @@ starts it (`--check`: a try on an empty database); after a model change it updat
 """
 
 # What GUIDE says about pages, in place of which a project with an output that reads a GUI model (``web_app``)
-# reads GUI_GUIDE: every other project would pay for those lines in each session's context. Without this pointer
-# sessions asked for a web app read the help of every operation.
+# reads GUI_GUIDE: every other project would pay for those lines in each session's context. This pointer
+# saves an agent asked for a web app from reading the help of every operation.
 _NO_GUI_GUIDE = GUIDE[GUIDE.index("Web pages (React)"):GUIDE.index("Then one command, `besser apply`")]
 # The line on hand-written UI: only where an output's frontend loads such a file (not flutter).
 _OWN_UI_GUIDE = '''\
@@ -231,8 +231,8 @@ def _builtin_guide(generated: "Sequence[GeneratedDir]") -> str:
     files = sorted({f"{output.path}/{output.extension_file}" for output in generated if output.extension_file})
     if len(files) == 1:
         text = text.replace(_EXTENSION_FILE, f"`{files[0]}`", 1)
-        # ... and wherever else the guide names it or the database beside it: 'in its folder' sent sessions
-        # looking for both.
+        # ... and wherever else the guide names it or the database beside it: 'in its folder' does not
+        # say where that is.
         folder = files[0].rsplit("/", 1)[0]
         text = text.replace("`extensions.py`", f"`{files[0]}`")
         text = text.replace("(`data/*.db` there)", f"(`{folder}/data/*.db`)")

@@ -58,13 +58,18 @@ Options
 - ``built_with_besser``: show a small "Built with BESSER" link at the foot of the app. Default: ``True``.
 - ``read_aloud_audio``, ``openai_api_key`` and ``read_aloud_budget``: recorded speech for a read-aloud button, described
   below.
+- ``accounts``: people sign in before they see the app, for a backend generated with ``accounts``. Default: ``False``. See
+  :ref:`backend-accounts`.
+- ``list_search``: whether the backend is generated with ``list_search``, for the types of the API client. Default:
+  ``False``.
+- ``chats``: by the name of the agent of a chat, why the chat has no agent to talk to; it shows that instead of connecting.
 
 What it does not do
 -------------------
 
 - **Work without the API.** It expects the routes of the :doc:`backend` generator, with every HTTP method.
 - **Create screens from your classes.** It needs a GUI model; the editor can make one for you.
-- **Sign people in.** The pages are open to everyone who can reach them.
+- **Sign people in,** unless you turn ``accounts`` on. Without it the pages are open to everyone who can reach them.
 
 Menus that pages share
 ----------------------
@@ -285,7 +290,8 @@ with no such table on its screen navigates to the first screen that has one
 (a record page is left out: it opens only for a record) and opens its dialog there. Update and delete report "Select a row in the
 table first" when nothing is selected; the confirmation prompt comes only once
 the action can run. A delete button with no bound table, on the page of one record of its
-class (or of a subclass), deletes that record after the question and goes back to the page before. Any other
+class (or of a subclass), deletes that record after the question and goes back to the page before; when the record page
+was opened by its address, to the first page with a table of the class, or without one to the start page. Any other
 CRUD button with no bound table is rendered as a plain button, which the log names.
 
 A button of a web editor project that names a table which is not on its page (the table was deleted or

@@ -128,6 +128,22 @@ def test_capital_n_and_non_breaking_spaces_in_labels(tmp_path, style, label, nam
 
 
 @EVERY_KIND_OF_EDGE
+@pytest.mark.parametrize("label", ["N", "M", "<b>N</b>", "[N]", "[M]"])
+def test_an_n_or_m_at_an_end_is_many(tmp_path, style, label):
+    """A bare ``N`` or ``M`` became the name of the association, and the end had multiplicity 1."""
+    order, line = _association(tmp_path, style, label)
+    assert (line.name, line.multiplicity.min, line.multiplicity.max) == ("Line", 0, 9999)
+    assert line.owner.name == "Order_Line"
+
+
+@EVERY_KIND_OF_EDGE
+@pytest.mark.parametrize("label", ["Manages", "NM", "Many", "Near"])
+def test_a_longer_word_with_a_capital_at_an_end_names_the_association(tmp_path, style, label):
+    _, line = _association(tmp_path, style, label)
+    assert (line.owner.name, line.multiplicity.max) == (label, 1)
+
+
+@EVERY_KIND_OF_EDGE
 @pytest.mark.parametrize("label", ["0..x", "0..", "1,*", "**"])
 def test_label_that_starts_like_a_multiplicity_but_is_not_one_is_named(tmp_path, style, label):
     """Without a space in it, such a label became the name of the end, with multiplicity 1."""

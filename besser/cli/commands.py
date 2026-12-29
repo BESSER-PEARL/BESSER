@@ -471,7 +471,7 @@ def validate(model_paths: Sequence[str], strict: bool = False, exec_py: bool = F
 
 def _starter_hint(model_path: str, loaded: LoadedModels) -> str | None:
     """A line for a model file still as ``besser new`` or ``besser init`` wrote it: how to make it one's own.
-    Without it a session read the file, then its summary, to learn which classes to remove."""
+    It saves reading the file to learn which classes to remove."""
     path = Path(model_path)
     try:
         text = path.read_text(encoding="utf-8").replace("\r\n", "\n")

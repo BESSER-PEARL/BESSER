@@ -12,11 +12,13 @@ import pytest
 pytest.importorskip("sqlglot")
 
 from besser.BUML.metamodel.structural import AssociationClass  # noqa: E402
+from besser.BUML.notations.ocl import parse_ocl  # noqa: E402
 from besser.BUML.notations.sql import SQLImportError, read_sql  # noqa: E402
 from besser.BUML.notations.sql.script import MAX_TABLES, read_script  # noqa: E402
 from besser.generators.backend import BackendGenerator  # noqa: E402
 from besser.generators.sql import SQLGenerator  # noqa: E402
 from tests.BUML.notations.sql.outline import outline  # noqa: E402
+from tests.generators.backend.generated_app import booted  # noqa: E402
 
 SCHEMAS = sorted((Path(__file__).parent / "schemas").glob("*.sql"))
 DIALECTS = {"shop_postgres_dump": "postgres", "blog_mysql_dump": "mysql", "music_sqlite": "sqlite",
@@ -122,6 +124,32 @@ def test_defaults_become_values_of_the_type_or_are_named():
     assert values == {"i": 5, "f": 1.0, "n": -3, "b": False, "d": "2024-01-31", "e": "", "z": None, "wrong": None,
                       "computed": None}
     assert left_out == ["Defaults and values the database computes were left out: a.wrong, a.computed"]
+
+
+@pytest.mark.parametrize("column, type_, first, second", [
+    ("date", "DATE", "2026-01-01", "2026-12-25"), ("size", "INT", 1, 2), ("first", "TEXT", "a", "b"),
+    ("set", "TEXT", "a", "b"), ("name", "TEXT", "a", "b")])
+def test_a_unique_column_named_like_a_word_of_ocl_is_unique_in_the_backend(column, type_, first, second, tmp_path):
+    """``isUnique(size)`` is no OCL: the rule was lost, and the backend stored the second equal value."""
+    model, left_out = read_sql(f"CREATE TABLE holiday (id SERIAL PRIMARY KEY, {column} {type_} UNIQUE);")
+    (rule,) = model.constraints
+    assert [attribute.name for attribute in parse_ocl(rule.expression, model).ast.arguments] == [column]
+    assert left_out == []
+
+    BackendGenerator(model, output_dir=str(tmp_path), tests=True).generate()
+    with booted(tmp_path) as (client, _):
+        answers = [client.post("/holiday/", json={column: value}).status_code for value in (first, first, second)]
+    assert answers == [200, 409, 200]
+
+
+@pytest.mark.parametrize("table, column", [("date", "email"), ("bag", "size"), ("holiday", '"self"'),
+                                           ("holiday", '"null"'), ("holiday", "größe")])
+def test_a_unique_column_ocl_cannot_name_is_left_out_and_named(table, column):
+    model, left_out = read_sql(f"CREATE TABLE {table} (id SERIAL PRIMARY KEY, {column} TEXT UNIQUE);")
+    assert model.constraints == set()
+    shown = column.strip('"')
+    assert left_out == ["Rules that one column is unique were left out, OCL cannot read the name of the column or its "
+                        f"table: {table}.{shown}"]
 
 
 def test_checks_become_enumerations_and_ranges_or_are_named():

@@ -329,9 +329,8 @@ signed-in account on every route:
 
 The generated ``README.md`` tells how the first account is made, what to do when the only administrator forgets the
 password, and what to check before the API is put online. There
-are two roles and no rights per class or per record yet. ``besser migrate`` names ``besser_account`` and
-``besser_session`` as tables that are not of the model and leaves them as they are: never answer it with ``--drop``
-for them, which removes every account and opens sign-up again.
+are two roles and no rights per class or per record yet. ``besser migrate`` leaves ``besser_account`` and
+``besser_session`` as they are.
 
 Extending the Generated Backend
 -------------------------------
@@ -485,6 +484,9 @@ nothing happens. A newer version can add an index or a rule to the same model; t
      - It is added, and the records that exist get that value.
    * - A whole number that is a decimal number now
      - The column is changed.
+   * - An attribute with one value that holds several now (``0..*``)
+     - The column is changed, and each value is read as a list with that value. With a value of the type ``any``, the
+       application does not start.
    * - A longer text, a new value of an enumeration, an attribute or link that is optional now
      - The column is changed.
    * - An attribute or link that is required now
@@ -541,10 +543,11 @@ that start at the same time make them once.
 It stops because in these cases it would fail on your records or show them as if their values were gone, and records you
 add then would make it harder to go back. The message names :doc:`besser migrate <../cli/migrate>` where it can help: it
 asks what was renamed and which value to use. Its ``--drop`` deletes values. With Docker Compose, the file is in a volume.
-Copy it out, migrate it, and copy it back, in the folder of ``docker-compose.yml``:
+Copy it out, migrate it, and copy it back, in the folder of ``docker-compose.yml`` (see :ref:`migrate-docker`):
 
 .. code-block:: console
 
+    docker compose create backend
     docker compose cp backend:/app/data/. backend/data
     besser migrate backend --rename Book.title=name
     docker compose cp backend/data/. backend:/app/data

@@ -56,7 +56,8 @@ What a script becomes
      - The description of the class
 
 ``left_out`` names what the model does not hold: views, functions and triggers, types without an equivalent (they become
-text), values the database computes (``now()``), rules over several columns, and links to tables that are not in the
+text), values the database computes (``now()``), rules over several columns, a unique column that OCL cannot name (in a
+table called ``date`` or ``set``, for example), and links to tables that are not in the
 script. Of a column or a constraint, only the words that cannot be read are left out, and named with their line. Data in the
 script is ignored. The model is what the script leaves at its end: a table or column it drops is not there, and a renamed one
 has its last name. A change of a table that is not applied, such as ``DROP CONSTRAINT``, is named. Of a migration file

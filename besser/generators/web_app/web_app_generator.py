@@ -440,11 +440,25 @@ class WebAppGenerator(GeneratorInterface):
 
     def _generate_ignore_files(self, env):
         """Keep what a local run leaves behind (database, virtualenv, node_modules) out of git and of the images."""
-        with open(os.path.join(self.output_dir, '.gitignore'), 'w') as f:
-            f.write(env.get_template('gitignore.j2').render())
+        self._write_ignore_file('.gitignore', env.get_template('gitignore.j2').render())
         for folder in ['frontend', 'backend', *(os.path.join('agents', agent_slug(agent)) for agent in self.agent_models)]:
             self._generate_dockerignore(env, folder)
 
     def _generate_dockerignore(self, env, folder):
-        with open(os.path.join(self.output_dir, folder, '.dockerignore'), 'w') as f:
-            f.write(env.get_template('dockerignore.j2').render(frontend=folder == 'frontend'))
+        self._write_ignore_file(os.path.join(folder, '.dockerignore'),
+                                env.get_template('dockerignore.j2').render(frontend=folder == 'frontend'))
+
+    def _write_ignore_file(self, relative_path, generated):
+        """Write an ignore file. One that is there keeps every line and gets those it lacks above them: the last line
+        that matches a file decides, so a line of the user's own wins."""
+        path = os.path.join(self.output_dir, relative_path)
+        kept = ""
+        if os.path.exists(path):
+            # Any bytes: the names in it can be in another encoding
+            with open(path, encoding="utf-8-sig", errors="surrogateescape") as f:
+                kept = f.read()
+        lines = {line.rstrip() for line in kept.splitlines()}
+        missing = "\n".join(line for line in generated.splitlines() if line not in lines)
+        if missing:
+            with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
+                f.write(f"{missing}\n{kept}" if kept else missing)

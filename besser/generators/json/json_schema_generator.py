@@ -63,11 +63,13 @@ class JSONSchemaGenerator(GeneratorInterface):
     @staticmethod
     def _decimal_bounds(attr) -> dict:
         """The bounds of a float with a precision: a value has at most ``precision - scale`` digits before the point,
-        so it lies strictly between -10^(precision - scale) and 10^(precision - scale). None for any other attribute."""
+        so it lies strictly between -10^(precision - scale) and 10^(precision - scale). With scale 0 it is whole.
+        Other scales are not in the schema: validators compute ``multipleOf`` in binary, and 0.01 would refuse 19.99.
+        Empty for any other attribute."""
         if attr.type.name != "float" or attr.precision is None:
             return {}
         limit = 10 ** (attr.precision - attr.scale)
-        return {"exclusiveMinimum": -limit, "exclusiveMaximum": limit}
+        return {"exclusiveMinimum": -limit, "exclusiveMaximum": limit, **({} if attr.scale else {"multipleOf": 1})}
 
     @staticmethod
     def _json_default(attr):
@@ -597,7 +599,7 @@ class JSONSchemaGenerator(GeneratorInterface):
             return sort_by_timestamp(attr.type.literals)[0].name if attr.type.literals else "enum-value"
         if attr.type.name == "float" and attr.precision is not None:
             # An example that fits the DECIMAL(precision, scale) the value is stored in
-            largest = 10 ** (attr.precision - attr.scale) - 10 ** -attr.scale
+            largest = 10 ** min(attr.precision - attr.scale, 1) - 10 ** -attr.scale
             return round(min(self.EXAMPLES["float"], largest), attr.scale)
         return self.EXAMPLES.get(attr.type.name, f"example-{attr.name}")
 

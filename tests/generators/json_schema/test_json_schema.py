@@ -85,6 +85,7 @@ def test_precision_and_scale_bound_the_number(tmpdir, mode):
 
     item = Class(name="Item", attributes={
         Property(name="price", type=FloatType, precision=10, scale=2),
+        Property(name="whole", type=FloatType, precision=3),
         Property(name="ratio", type=FloatType),
     })
     output_dir = tmpdir.mkdir(f"decimal_{mode}")
@@ -99,7 +100,7 @@ def test_precision_and_scale_bound_the_number(tmpdir, mode):
     def walk(node):
         if isinstance(node, dict):
             if isinstance(node.get("price"), dict):
-                properties.append((node["price"], node.get("ratio")))
+                properties.append((node["price"], node["whole"], node["ratio"]))
             for value in node.values():
                 walk(value)
         elif isinstance(node, list):
@@ -108,7 +109,9 @@ def test_precision_and_scale_bound_the_number(tmpdir, mode):
 
     walk(schema)
     assert properties
-    for price, ratio in properties:
+    for price, whole, ratio in properties:
+        assert "multipleOf" not in price  # validators compute it in binary: 0.01 would refuse 19.99
+        assert (whole["multipleOf"], whole["exclusiveMaximum"]) == (1, 1000)
         assert price["exclusiveMinimum"] == -10 ** 8 and price["exclusiveMaximum"] == 10 ** 8
         assert "exclusiveMaximum" not in ratio
 

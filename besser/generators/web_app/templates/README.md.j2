@@ -156,7 +156,7 @@ secret{{ 's' if providers | length > 1 }} out of the code and out of git.
 The first account is still made with a user name and a password. That administrator then adds people under **Manage
 accounts**, **Add person by e-mail**: having a {{ labels }} account alone lets nobody in. An account that
 exists already gets an address there too, under **E-mail address**. The first sign-in ties the account to that person
-at the provider; a new address in **Manage accounts** undoes it.
+at that provider{{ ', and the other one no longer opens it' if providers | length > 1 }}. Saving the address again under **E-mail address** undoes it.
 
 {% if 'Google' in providers %}
 **Google.** In the [Google Cloud console](https://console.cloud.google.com/auth/clients), under **Google Auth Platform**,

@@ -229,12 +229,22 @@ def test_a_code_the_api_refuses_is_told(returned):
     assert log == ["at /customers?page=2"] and state == {"busy": False, "problem": "error 400"}
 
 
-@pytest.mark.parametrize("reason, said", [("not_invited", "Ask its administrator"), ("cancelled", "You stopped"),
+@pytest.mark.parametrize("reason, said", [("not_invited", "sign in the same way as then"), ("cancelled", "You stopped"),
                                           ("failed", "did not work"), ("constructor", "did not work")])
 def test_a_reason_is_told_in_words(returned, reason, said):
     log, sent, state, kept = returned(f"#sign-in-problem={reason}")
     assert log == ["at /customers?page=2"] and sent == [] and kept == {}
     assert said in state["problem"], state
+
+
+def test_nobody_is_told_that_they_have_no_account_or_that_any_provider_will_do(generate):
+    """With an account tied to Google, whoever chose Microsoft read that they have none, and the administrator that the
+    person can use either."""
+    src = generate({"Home": [login()]}) / "accounts"
+    assert "You have no account" not in (src / "providers.ts").read_text(encoding="utf-8")
+    dialogs = (src / "AccountDialogs.tsx").read_text(encoding="utf-8")
+    assert 'offered.length > 1 ? " Whichever is used first stays the only one." : ""' in dialogs
+    assert dialogs.count("can now sign in with ${providers}") == dialogs.count(".${onlyFirst}`") == 2
 
 
 def test_an_ordinary_address_is_left_alone(returned):

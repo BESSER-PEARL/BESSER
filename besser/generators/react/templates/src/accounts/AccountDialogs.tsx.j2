@@ -100,6 +100,8 @@ export const ManageAccounts: React.FC<{ own: Account; onOwnChanged: () => void; 
   const [accounts, setAccounts] = useState<ListedAccount[]>();
   const [offered, setOffered] = useState<OfferedProvider[]>([]);
   const providers = offered.map(({ label }) => label).join(" or ");
+  // The first sign-in ties the account to the person at that provider
+  const onlyFirst = offered.length > 1 ? " Whichever is used first stays the only one." : "";
   // The form that is open: to add an account or a person, or for a new password or the address of the account with this id
   const [form, setForm] = useState<"add" | "person" | number | `email-${number}` | null>(null);
 {% else %}
@@ -159,8 +161,8 @@ export const ManageAccounts: React.FC<{ own: Account; onOwnChanged: () => void; 
 {% if login_providers %}
   const changeEmail = (account: ListedAccount, email: string) => {
     if (account.email_used && !window.confirm(
-      `Somebody signs in to the account ${account.username} with ${account.email}. Only the person with ${email} will be able to. Continue?`)) return;
-    change(() => accountsApi.changeEmail(account.id, email), `${account.username} can now sign in with ${providers} as ${email}.`);
+      `Somebody signs in to the account ${account.username} with ${account.email}. That ends, and the next person to sign in with ${email} gets the account. Continue?`)) return;
+    change(() => accountsApi.changeEmail(account.id, email), `${account.username} can now sign in with ${providers} as ${email}.${onlyFirst}`);
   };
 
 {% endif %}
@@ -265,7 +267,7 @@ export const ManageAccounts: React.FC<{ own: Account; onOwnChanged: () => void; 
           <h3>Add a person by e-mail</h3>
           <AccountForm submitLabel="Add person" busy={busy} problem={problem} onCancel={() => open(null)}
             onSubmit={({ email, role }) => change(() => accountsApi.addByEmail(email, role as Role),
-              `${email} can now sign in with ${providers}.`)}>
+              `${email} can now sign in with ${providers}.${onlyFirst}`)}>
             <EmailField providers={providers} />
             <div className="bsr-field">
               <label className="bsr-label" htmlFor={roleId}>Role</label>

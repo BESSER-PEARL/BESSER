@@ -621,7 +621,8 @@ def add_account_by_email(body: NewPerson):
     with _Sessions() as db:
         row = add_person(db, body.email, body.role)
         if row is None:
-            raise HTTPException(status_code=409, detail="An account with this user name or address already exists")
+            raise HTTPException(status_code=409, detail="An account with this user name or address already exists. "
+                                                        "To let this person sign in, save the address in that account.")
         return _listed(db, row)
 
 

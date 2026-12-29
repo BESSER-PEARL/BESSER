@@ -252,8 +252,12 @@ def _account_for(db, provider: Provider, claims: dict) -> int:
     db.add(accounts._IdentityRow(account_id=account_id, identity=identity))
     try:
         accounts._save(db)
-    except IntegrityError:  # somebody else signed in with this address before: it opens the account to nobody else
-        raise _Refused("not_invited") from None
+    except IntegrityError:
+        # The account is tied to another identity: of somebody else, or of this person at another provider. The page is
+        # told the same as for an address without an account: whether there is one is only for the administrator.
+        raise _Refused("not_invited", f"Account {account_id} is tied to another sign-in than this one with "
+                                      f"{provider.label}. Saving its e-mail address again under Manage accounts "
+                                      "undoes that.") from None
     return account_id
 
 

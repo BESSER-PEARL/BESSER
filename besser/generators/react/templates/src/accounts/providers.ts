@@ -21,7 +21,7 @@ const PROBLEMS = new Map([
   ["cancelled", "You stopped signing in."],
   ["not_ready", "This app has no account yet. Create the first one with a user name and a password."],
   ["unverified", "This e-mail address is not confirmed as yours, so the app cannot let you in. Ask its administrator for help."],
-  ["not_invited", "You have no account in this app yet. Ask its administrator to add your e-mail address."],
+  ["not_invited", "This sign-in opens no account in this app. If you have used the app before, sign in the same way as then. If not, ask its administrator to add your e-mail address."],
 ]);
 
 /** The providers that this app is set up for. */

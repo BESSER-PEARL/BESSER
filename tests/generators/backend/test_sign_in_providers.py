@@ -174,6 +174,38 @@ def test_the_address_opens_an_account_only_the_first_time(app):
     assert app.sign_in()["id"] == 2  # the same person, with another address
 
 
+def test_another_provider_does_not_open_the_account_and_only_the_log_says_why(app, caplog):
+    """The person read that they have no account, which adding the address again denied."""
+    app.invite()
+    assert app.sign_in()["id"] == 2
+    app.module._documents.clear()
+    caplog.clear()
+    _microsoft(app, xms_edov=True)
+    tied = app.back(app.at_provider("microsoft"))
+    assert "Account 2 is tied to another sign-in" in caplog.text and "bob" not in caplog.text
+    _microsoft(app, xms_edov=True, sub="m2", email="eve@example.org")
+    assert app.back(app.at_provider("microsoft")) == tied == ("sign-in-problem", "not_invited")
+
+    assert "save the address in that account" in app.invite().json()["detail"]
+    app.client.put("/auth/accounts/2/email", json={"email": "bob@example.org"}, headers=app.admin)
+    _microsoft(app, xms_edov=True)
+    assert app.sign_in("microsoft")["id"] == 2
+    app.server.reset()
+    app.module._documents.clear()
+    assert app.sign_in() == "not_invited"  # now it is Google that opens nothing
+
+
+def test_the_oldest_pyjwt_an_app_accepts_takes_the_keys_it_is_given(folder):
+    """2.8 refuses a PyJWK as the key."""
+    import configparser
+    from pathlib import Path
+
+    setup = configparser.ConfigParser()
+    setup.read(Path(__file__).parents[3] / "setup.cfg")
+    for named in ((folder / "requirements.txt").read_text(encoding="utf-8"), str(dict(setup["options.extras_require"]))):
+        assert "pyjwt[crypto]>=2.9" in named
+
+
 def test_the_same_subject_at_another_issuer_is_somebody_else(app):
     app.invite()
     assert app.sign_in()["id"] == 2

@@ -379,7 +379,8 @@ The ``README.md`` of a web app gives the steps at Google and at Microsoft.
   the single tenant in ``MICROSOFT_TENANT``.
 - **The address counts once,** and only when the provider says that it is verified. The first sign-in ties the account to
   the person at the provider (issuer and subject). After that the address opens it to nobody else, and a changed address at
-  the provider changes nothing. Setting the address again undoes the tie and ends the sessions of the account.
+  the provider changes nothing. Whoever first signed in with Google cannot use Microsoft later, and reads the same as
+  somebody without an account. Setting the address again undoes the tie and ends the sessions of the account.
 - **Microsoft does not verify addresses by itself.** Its tokens say so only with the claim ``xms_edov``, when the domain of
   the address belongs to the person's organisation. Without that claim nobody signs in for the first time.
 - **The backend does the sign-in:** the authorization code flow of OpenID Connect with PKCE, ``state`` and ``nonce``.

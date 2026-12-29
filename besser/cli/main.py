@@ -749,8 +749,8 @@ def build_parser() -> argparse.ArgumentParser:
         "same lines, conflict markers are written and the exit status is 1; resolve them, then run\n"
         "the command again.\n\n"
         "'besser generate' starts the record too. A directory generated without one (by an older\n"
-        "BESSER, or by other means) needs one run with --adopt and the model it was generated from,\n"
-        "before changing the model.\n\n"
+        "BESSER, or by other means) needs one run with --adopt, with the model and the version of\n"
+        "BESSER it was generated with, before changing the model.\n\n"
         "Merging an edited file with a changed one needs pygit2 (pip install \"besser[regen]\");\n"
         "'besser generators' says which generators support it.\n\n" + _EXECUTES_PYTHON,
     )

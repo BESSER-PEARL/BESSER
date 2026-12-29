@@ -807,7 +807,7 @@ class Comparison:
 
     def apply(self, engine):
         """Make the changes in the transaction of the connection."""
-        broken = self._broken_references()
+        broken, unusable = self._broken_references()
         self._add_literals(engine)
         for name in self.emptied_keys:
             self.op.drop_table(name)
@@ -825,7 +825,8 @@ class Comparison:
         else:
             self._alter_tables()
         again = Comparison(self.connection, self.base)
-        if again.changes or again.problems or self._broken_references() > broken:
+        broken_now, unusable_now = self._broken_references()
+        if again.changes or again.problems or broken_now > broken or unusable_now - unusable:
             raise CannotChange("its tables would still differ from the model: "
                                + "; ".join([*again.changes, *again.problems] or ["records refer to missing ones"]))
 
@@ -848,7 +849,19 @@ class Comparison:
                 logger.info("The table %s could not be marked as left over or not: %s", name, _reason(exc))
 
     def _broken_references(self):
-        return len(self.connection.exec_driver_sql("PRAGMA foreign_key_check").all()) if self.sqlite else 0
+        """How many records of an SQLite file refer to a missing one, and the tables with a link to a column that is not
+        unique. Version 9.0 made those for a class with an identifier below another; SQLite refuses to check them, and
+        every record in them."""
+        broken, unusable = 0, set()
+        quote = self.connection.dialect.identifier_preparer.quote
+        for name in sa.inspect(self.connection).get_table_names() if self.sqlite else ():
+            try:
+                broken += len(self.connection.exec_driver_sql(f"PRAGMA foreign_key_check({quote(name)})").all())
+            except SQLAlchemyError as exc:
+                if "foreign key mismatch" not in str(exc):
+                    raise
+                unusable.add(name)
+        return broken, unusable
 
     def _add_literals(self, engine):
         """PostgreSQL uses a new literal only once it is committed. It harms nothing if the rest then fails."""

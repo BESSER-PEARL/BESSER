@@ -678,19 +678,66 @@ def test_an_identifier_that_got_shorter(app):
     """Up to 9.0 a class with its own identifier, below a class with a table, had the primary key (id, identifier)."""
     person, employee = cls("Person", text("name")), cls("Employee", text("badge", is_id=True))
     app.generate(person, employee, generalizations=[Generalization(person, employee)])
-    source = app.folder / "sql_alchemy.py"
-    code = source.read_text(encoding="utf-8")
-    [line] = [line for line in code.splitlines() if line.strip().startswith("badge: Mapped")]
-    source.write_text(code.replace(line, line.replace("unique=True", "primary_key=True")), encoding="utf-8")
+    code = as_9_0_made_it(app)
     ben = {"badge": "b1", "name": "Ben", "type_spec": "employee", "id": 1}
     app.first(["POST", "/employee/", {"name": "Ben", "badge": "b1"}])
     assert app.primary_key("employee") == {"id", "badge"}
 
-    source.write_text(code, encoding="utf-8")
+    (app.folder / "sql_alchemy.py").write_text(code, encoding="utf-8")
     assert app.updated(["GET", "/employee/", None]) == [[ben]]
     assert "Employee has a shorter identifier; Employee.badge is unique now" in app.said
     assert app.primary_key("employee") == {"id"}
     app.quiet()
+
+
+def staff(app):
+    """Employee, with its own identifier below Person, and two classes that link to it."""
+    person, employee = cls("Person", text("name")), cls("Employee", text("badge", is_id=True))
+    task, project = cls("Task", text("title")), cls("Project", text("code"))
+    return app.generate(person, employee, task, project, generalizations=[Generalization(person, employee)], associations=[
+        link("does", ("worker", employee), ("tasks", task), to_one=(0, 1)),
+        link("staffs", ("members", employee), ("projects", project), to_one=(0, "*"))])
+
+
+def as_9_0_made_it(app):
+    """The code of ``app`` with the primary key (id, identifier). Returns the code of this version."""
+    source = app.folder / "sql_alchemy.py"
+    code = source.read_text(encoding="utf-8")
+    [line] = [line for line in code.splitlines() if line.strip().startswith("badge: Mapped")]
+    source.write_text(code.replace(line, line.replace("unique=True", "primary_key=True")), encoding="utf-8")
+    return code
+
+
+def test_a_link_to_a_class_whose_identifier_got_shorter(sqlite_app):
+    """SQLite cannot check such a link of version 9.0, to a column that was not unique by itself. PostgreSQL did not
+    even create the table."""
+    app = staff(sqlite_app)
+    code = as_9_0_made_it(app)
+    app.first(["POST", "/employee/", {"name": "Ben", "badge": "b1"}], ["POST", "/project/", {"code": "garden"}])
+
+    def records():
+        return [app.sql(f"SELECT * FROM {table}") for table in ("person", "employee", "project")]
+    before = records()
+    with pytest.raises(sa.exc.OperationalError, match="foreign key mismatch"):
+        app.sql("PRAGMA foreign_key_check")
+
+    (app.folder / "sql_alchemy.py").write_text(code, encoding="utf-8")
+    app.updated(["POST", "/task/", {"title": "Dig", "worker": "b1"}])
+    assert records() == before
+    assert app.sql("SELECT title, worker_id FROM task") == [("Dig", "b1")]
+    assert app.sql("PRAGMA foreign_key_check") == []
+
+
+def test_a_link_to_nobody_in_a_table_that_could_not_be_checked(sqlite_app):
+    """Another program can have written what the app could not: a link to a missing record is no reason to go on."""
+    app = staff(sqlite_app)
+    code = as_9_0_made_it(app)
+    app.start(["POST", "/employee/", {"name": "Ben", "badge": "b1"}])
+    app.sql("INSERT INTO task (title, worker_id) VALUES ('Dig', 'nobody')")
+    before = app.dump()
+    (app.folder / "sql_alchemy.py").write_text(code, encoding="utf-8")
+    assert "could not be changed: its tables would still differ from the model: records refer to missing ones" in stopped(app)
+    assert app.dump() == before and app.copies() == []
 
 
 def test_an_attribute_that_moved_to_the_parent_class(app):
@@ -771,6 +818,24 @@ def test_a_file_that_can_only_be_read(sqlite_app):
     app.file.chmod(0o400)
     app.start(BOOKS)
     assert "The database has the table tag" in app.log
+
+
+def test_an_app_that_was_started_from_the_folder_above(sqlite_app):
+    """Version 9.0 said to start it as ``python library_api/main_api.py``. The README says where the records are."""
+    app = sqlite_app
+    app.folder = app.folder / "api"
+    app.file = app.folder / "data" / "Shop.db"
+    app.generate(cls("Book", text("title")))
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": str(app.folder)}
+    env.pop("DATABASE_URL", None)
+    subprocess.run([sys.executable, "-c", CLIENT], cwd=app.folder.parent, env=env, input=json.dumps([BOOK]), text=True,
+                   check=True, capture_output=True, timeout=120)
+
+    readme = " ".join((app.folder / "README.md").read_text(encoding="utf-8").split())
+    assert ("If you started the app from another folder before, your records are in the folder `data` there: move it "
+            "here, or start the app from there again.") in readme
+    (app.folder.parent / "data").rename(app.folder / "data")
+    assert app.start(BOOKS) == [[{"id": 1, "title": "Dune"}]]
 
 
 def test_what_someone_added_to_a_table_stays(sqlite_app):

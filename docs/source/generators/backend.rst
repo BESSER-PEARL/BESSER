@@ -456,7 +456,8 @@ the generated ``Dockerfile`` copies ``extensions.py`` into the image when it exi
 The Database After a Model Change
 ---------------------------------
 Without ``DATABASE_URL`` the application keeps its data in the SQLite file ``data/<model name>.db``, under the
-folder it is started from. The file keeps that name while the model does. So change the model, generate
+folder it is started from. Started from another folder than before, it has no records there: move the folder ``data``
+along, or start it where it was started before. The file keeps that name while the model does. So change the model, generate
 the application over its old version (or pull it), install its packages again (``pip install -r requirements.txt``;
 ``start.py`` and ``docker compose up --build`` do it) and start it: **it changes the tables of an SQLite or PostgreSQL
 database to the new model by itself, and the records stay.** When neither the model nor the version of BESSER changed,

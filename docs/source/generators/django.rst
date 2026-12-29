@@ -175,6 +175,10 @@ rows that exist: ``makemigrations`` asks for one, and fails in the container, wh
 
     docker-compose run --rm --entrypoint python web manage.py makemigrations
 
+An attribute with several values (``tags: str [0..*]``) was a field for one value in version 9.0.3 and earlier.
+``makemigrations`` and ``migrate`` turn its column into a list, and each value is kept as a list with that value: ``red``
+becomes ``["red"]``, and an empty text ``[]``. The code for it is ``_ValueToList`` in ``models.py``.
+
 A containerized project that has a database already keeps the password that database was made with: the PostgreSQL image
 reads ``POSTGRES_PASSWORD`` only when it creates the database. Start with the old password in the variable, or change it
 in the database first (``ALTER USER postgres PASSWORD '...'``).

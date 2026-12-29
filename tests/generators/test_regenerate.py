@@ -420,8 +420,51 @@ def test_adopting_says_which_files_differ_from_that_model(tmp_path):
     out.mkdir()
     (out / "app.txt").write_bytes(APP + b"# mine\n")
     (out / "same.txt").write_bytes(b"s = 1\n")
-    report = regen(out, {"app.txt": APP, "same.txt": b"s = 1\n", "absent.txt": b"x = 1\n"}, adopt=True)
+    report = regen(out, {"app.txt": APP, "same.txt": b"s = 1\n"}, adopt=True)
     assert report.differs_from_model == ["app.txt"]
+
+
+@pytest.mark.parametrize("preview", [False, True])
+def test_adopting_the_output_of_another_version_is_refused(tmp_path, preview):
+    """All its code read as edits: nothing of the new version arrived, and a later model change ended in conflicts."""
+    out = tmp_path / "out"
+    old = {"app.txt": APP, "same.txt": b"s = 1\n"}
+    FilesGenerator(old, output_dir=str(out)).generate()
+    edit(out, b"return 1\n", b"return 1  # mine\n")
+    new = {**old, "app.txt": APP.replace(b"return 3", b"return 33"), "update.txt": b"u = 1\n"}
+    before = {path.name: path.read_bytes() for path in out.iterdir()}
+
+    with pytest.raises(regeneration_module.NotThisOutputError) as refusal:
+        if preview:
+            regeneration_module.preview_regeneration(FilesGenerator(new, output_dir=str(out)), adopt=True)
+        else:
+            regen(out, new, adopt=True)
+
+    assert {path.name: path.read_bytes() for path in out.iterdir()} == before
+    assert (refusal.value.folder, refusal.value.missing, refusal.value.differing) == (
+        str(out), ["update.txt"], ["app.txt"])
+    assert f"{out} is not what this version of BESSER generates from this model: it lacks update.txt" in str(refusal.value)
+
+    # What the message says to do: the version that made it adopts it.
+    assert regen(out, old, adopt=True).differs_from_model == ["app.txt"]
+    report = regen(out, new)
+    assert (report.merged, report.written, report.conflicted) == (["app.txt"], ["update.txt"], [])
+    assert b"# mine" in read(out) and b"return 33" in read(out)
+
+
+def test_a_file_without_the_first_line_of_besser_is_no_edit(tmp_path):
+    """``generate()`` writes none. When the model changed the lines below, each file of an adopted folder had a conflict."""
+    out = tmp_path / "out"
+    old = {"a.py": b"import os\n\n\nx = 1\n", "b.py": b"import os\n\n\nx = 1\n"}
+    FilesGenerator(old, output_dir=str(out)).generate()
+    edit(out, b"x = 1", b"x = 1  # mine", rel="b.py")
+    assert regen(out, old, adopt=True).differs_from_model == ["b.py"]
+    assert regen(out, old) == regeneration_module.RegenerationReport()
+
+    report = regen(out, {rel: b"import asyncio\n" + content for rel, content in old.items()})
+    assert (report.written, report.merged, report.conflicted) == (["a.py"], ["b.py"], [])
+    assert read(out, "a.py") == b"import asyncio\nimport os\n\n\nx = 1\n"
+    assert read(out, "b.py") == b"import asyncio\nimport os\n\n\nx = 1  # mine\n"
 
 
 def test_adopting_writes_the_files_a_stopped_generation_left_out(tmp_path):

@@ -410,6 +410,12 @@ Generated web apps
   a ``.gitignore`` leaves out local databases and ``.env`` files. ``generate()`` and
   ``besser regenerate`` keep the lines you add to it, and give a ``.gitignore`` of your own from before the missing ones.
   ``besser generate --force`` replaces it.
+* **Each new project keeps its own records in Docker.** All projects of ``besser init`` shared one volume, so one app could
+  show the records of another. An app you already have keeps its volume; ``docker_name`` gives it one of its own, see
+  :doc:`../../generators/full_web_app`.
+* With ``uniform_responses``, ``(await bookApi.create(...)).id`` is the id of the new record, and ``API.md`` shows the answer.
+* An edit form of a class opens on the page of a record of its subclass. Changing one field in a table no longer turns an
+  unanswered yes/no into No.
 * The agents of an app can run side by side without Docker; the app's ``README.md`` gives the commands, and says where the
   bot token of an agent on Telegram goes. A chat that names an agent the app cannot reach says so. Before, another agent
   could answer in it.
@@ -786,6 +792,9 @@ named after the ends of the association, two objects are linked once (which Pyda
 each linked class lists its links
 (``student.enrollments``). See :ref:`the Python page <python_association_classes>` for the names.
 
+The FastAPI backend stores the further lists of an association class, such as the discounts of an order line; it accepted
+and dropped them before.
+
 **Generating an existing application again.** Models without association classes give the same code as before. With one:
 
 * **Django** needs a migration written by hand to keep the links, see :ref:`this example <django_association_class_migration>`. The one
@@ -859,7 +868,9 @@ Other generators
 ~~~~~~~~~~~~~~~~
 
 **SQL.** The default value of an attribute is written into the script as a ``DEFAULT`` clause, so a row inserted by plain SQL
-gets it too, and so is an index for each foreign key. See :doc:`../../generators/sql`.
+gets it too, and so is an index for each foreign key. A link that closes a circle of tables, such as the required manager of
+an employee, has its foreign key, and PostgreSQL runs a script with an enumeration in several columns. See
+:doc:`../../generators/sql`.
 
 **MySQL and MariaDB.** A ``float`` attribute is a ``DOUBLE`` column: ``FLOAT`` rounded ``199999.99`` to ``200000``.
 

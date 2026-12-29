@@ -44,10 +44,11 @@
 {%- endif -%}
 {%- endmacro -%}
 {#- An update that leaves a required link out keeps it, one with null would empty it. `linked`: whether the record
-    has that link, `keys`: the arguments that hold the key of the record. #}
-{% macro refuse_null(end_name, linked, keys=none) -%}
+    has that link. #}
+{% macro refuse_null(end_name, linked) -%}
+{%- set keys = [ac_ends[0].name ~ '_id', ac_ends[1].name ~ '_id'] if is_assoc_class else [class.name | lower ~ '_id'] -%}
 if '{{ end_name }}' in {{ class.name | lower }}_data.model_fields_set and {{ class.name | lower }}_data.{{ end_name }} is None and {{ linked }}:
-        raise HTTPException(status_code=409, detail="{{ class.name }} " + {% for key in keys or [class.name | lower ~ '_id'] %}str({{ key }}) + {% if not loop.last %}", " + {% endif %}{% endfor %}" requires a {{ end_name | model_name }}: reassign it instead of removing it")
+        raise HTTPException(status_code=409, detail="{{ class.name }} " + {% for key in keys %}str({{ key }}) + {% if not loop.last %}", " + {% endif %}{% endfor %}" requires a {{ end_name | model_name }}: reassign it instead of removing it")
 {%- endmacro %}
 {#- `records` leave the `one` their foreign key `key` names, whose `links` may need them. In a block of a route #}
 {% macro refuse_if_short(records, one, key, links, least) -%}
@@ -713,6 +714,8 @@ async def get_{{ class.name | lower}}({{ own_argument }}{{ kind_argument }}, dat
 {# An abstract class has no instances of its own: no route creates one. Records of
    its subclasses are still read, changed, linked and deleted through its routes. #}
 {% if "POST" in http_methods and not class.is_abstract %}
+{# Whether a new record comes with links that need its key #}
+{% set has_lists = ns.one_to_many or ns.reverse_one or ns.assoc_links or ns.end_name_multiple %}
 {% if is_assoc_class %}
 {% set ac_ends = assoc_classes[class.name].ends %}
 @router.post("/{{ class.name | lower}}/", response_model=None, tags=["{{ class.name }}"])
@@ -735,23 +738,6 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     if {{ class.name | lower}}_data.{{x[2]}} is not None and not database.query({{x[0]}}).filter({{x[0]}}.{{ x[0] | pk }} == {{ class.name | lower}}_data.{{x[2]}}).first():
         raise HTTPException(status_code=400, detail="{{x[0]}} not found")
     {% endfor %}
-
-    db_{{ class.name | lower}} = {{ class.name }}(
-        {% for end in ac_ends %}
-        {{ end.name }}_id={{ end.name }}_target,
-        {% endfor %}
-        {% for x in ns.end_name_one if fkeys.get(x[3]) == [class.name, x[2]] %}
-        {{x[2]}}_id={{ class.name | lower}}_data.{{x[2]}},
-        {% endfor %}
-        {% for attribute in assoc_classes[class.name].attributes|sort(attribute='name') %}
-        {{ attribute.name | orm }}={% if attribute.is_enum %}{{ _enum_name(class.name | lower ~ '_data.' ~ attribute.name, attribute) }}{% else %}{{ class.name | lower}}_data.{{ attribute.name }}{% endif %}{% if not loop.last %},{% endif %}
-        {% endfor %}
-        )
-
-    database.add(db_{{ class.name | lower}})
-    database.commit()
-    database.refresh(db_{{ class.name | lower}})
-    return db_{{ class.name | lower}}
 {% else %}
 @router.post("/{{ class.name | lower}}/", response_model=None, tags=["{{ class.name }}"])
 async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.name }}Create, database: Session = Depends(get_db)) -> {{ class.name }}:
@@ -778,6 +764,7 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     {% endif -%}
     {% endfor -%}
     {%- endif %}
+{% endif %}
     {# Self-association: the N:1 end of a 1:N is a FK column on this class #}
     {% for x in ns.one_to_many if x[4] and x[0] == class.name %}
     if {{ class.name | lower}}_data.{{x[1]}} is not None:
@@ -785,7 +772,7 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
             raise HTTPException(status_code=400, detail="{{x[0]}} not found")
     {% endfor %}
     {# Validate inherited mandatory relationships #}
-    {% for parent in all_parents %}
+    {% for parent in all_parents if not is_assoc_class %}
     {% for association in parent.associations|sort(attribute='name') %}
         {% if association.ends|length == 2 %}
             {% set plns = namespace(end1=None, end2=None) %}
@@ -887,6 +874,24 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
        isn't here), and `.value` in a write context is what taught the LLM to
        write `.value` in READ-direction comparisons too, where it is always
        false/true (a loaded Enum column holds the member, never the string). #}
+    {% if is_assoc_class %}
+    db_{{ class.name | lower}} = {{ class.name }}(
+        {% for end in ac_ends %}
+        {{ end.name }}_id={{ end.name }}_target,
+        {% endfor %}
+        {% for x in ns.end_name_one if fkeys.get(x[3]) == [class.name, x[2]] %}
+        {{x[2]}}_id={{ class.name | lower}}_data.{{x[2]}},
+        {% endfor %}
+        {% for x in ns.one_to_many if x[4] and x[0] == class.name %}
+        {{x[1]}}_id={{ class.name | lower}}_data.{{x[1]}},
+        {% endfor %}
+        {% for attribute in assoc_classes[class.name].attributes|sort(attribute='name') %}
+        {{ attribute.name | orm }}={% if attribute.is_enum %}{{ _enum_name(class.name | lower ~ '_data.' ~ attribute.name, attribute) }}{% else %}{{ class.name | lower}}_data.{{ attribute.name }}{% endif %}{% if not loop.last %},{% endif %}
+        {% endfor %}
+        )
+
+    database.add(db_{{ class.name | lower}})
+    {% else %}
     {% set ns_args = namespace(args=[]) %}
     {% for parent in all_parents %}
     {% for attrparent in parent.attributes|sort(attribute='name') %}
@@ -957,6 +962,8 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
         )
 
     database.add(db_{{ class.name | lower}})
+    {% endif %}
+    {% if has_lists or not is_assoc_class %}
     database.flush()
     database.refresh(db_{{ class.name | lower}})
 
@@ -1061,9 +1068,10 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     {% endfor %}
     {% endif %}
 
+    {% endif %}
     {# uniform_responses: answer what GET /x/{x_id}/ answers whatever the class's ends;
        without it the wrapped shape only when there is a to-many end (the historical contract). #}
-    {% if uniform_responses or ns.end_name_multiple or ns.one_to_many or ns.assoc_links %}
+    {% if not is_assoc_class and (uniform_responses or ns.end_name_multiple or ns.one_to_many or ns.assoc_links) %}
     {# Return response with relationship IDs like GET endpoint #}
     {% for x in ns.end_name_multiple %}
     {{ mn_var[x[3]] }}_ids = database.query({{x[4]}}.c["{{x[3]}}"]).filter({{x[4]}}.c["{{x[2]}}"] == db_{{ class.name | lower}}.{{ link_keys[x[3]] }}).all()
@@ -1095,7 +1103,6 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     database.refresh(db_{{ class.name | lower}})
     return db_{{ class.name | lower}}
     {% endif %}
-{% endif %}
 
 {% endif %}
 
@@ -1351,14 +1358,11 @@ async def update_{{ class.name | lower }}({{ path_argument(ac_ends[0].name ~ '_i
     {% if x[3] in deferred_fks %}
     if {{ class.name | lower }}_data.{{x[2]}} is not None:
         db_{{ class.name | lower }}.{{x[2]}}_id = {{ class.name | lower }}_data.{{x[2]}}
-    {{ refuse_null(x[2], 'db_' ~ class.name | lower ~ '.' ~ x[2] ~ '_id is not None', [ac_ends[0].name ~ '_id', ac_ends[1].name ~ '_id']) }}
+    {{ refuse_null(x[2], 'db_' ~ class.name | lower ~ '.' ~ x[2] ~ '_id is not None') }}
     {% else %}
     db_{{ class.name | lower }}.{{x[2]}}_id = {{ class.name | lower }}_data.{{x[2]}}
     {% endif %}
     {% endfor %}
-    database.commit()
-    database.refresh(db_{{ class.name | lower }})
-    return db_{{ class.name | lower }}
 {% else %}
 @router.put("/{{ class.name | lower }}/{{ own_path }}/", response_model=None, tags=["{{ class.name }}"])
 async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lower }}_data: {{ put_body }}{{ kind_argument }}, database: Session = Depends(get_db)) -> {{ class.name }}:
@@ -1410,6 +1414,7 @@ async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lo
     {% endif -%}
     {% endfor -%}
     {% endif %}
+{% endif %}
     {# Self-association: the N:1 end of a 1:N is a FK column on this class -#}
     {% for x in ns.one_to_many if x[4] %}
     {% if x[5] > 0 %}
@@ -1596,7 +1601,7 @@ async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lo
 
     {# uniform_responses: answer what GET /x/{x_id}/ answers whatever the class's ends;
        without it the wrapped shape only when there is a to-many end (the historical contract). #}
-    {% if uniform_responses or ns.end_name_multiple or ns.one_to_many or ns.assoc_links %}
+    {% if not is_assoc_class and (uniform_responses or ns.end_name_multiple or ns.one_to_many or ns.assoc_links) %}
     {# Return response with relationship IDs like GET endpoint #}
     {% for x in ns.end_name_multiple %}
     {{ mn_var[x[3]] }}_ids = database.query({{x[4]}}.c["{{x[3]}}"]).filter({{x[4]}}.c["{{x[2]}}"] == db_{{ class.name | lower}}.{{ link_keys[x[3]] }}).all()
@@ -1623,7 +1628,6 @@ async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lo
     {% else %}
     return db_{{ class.name | lower }}
     {% endif %}
-{% endif %}
 {% endif %}
 
 

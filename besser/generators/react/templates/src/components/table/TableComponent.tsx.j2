@@ -74,6 +74,8 @@ interface TableColumn {
   // The attribute's value range (an int or float attribute); either bound can be missing
   minValue?: number;
   maxValue?: number;
+  // The step of a float with a precision: one unit of its scale ("0.01"); "any" without
+  step?: string;
 }
 
 interface TableOptions {
@@ -380,6 +382,7 @@ export const TableComponent: React.FC<Props> = ({
           listEntity: (col as any).listEntity,
           minValue: toBound((col as any).minValue ?? (col as any).min_value),
           maxValue: toBound((col as any).maxValue ?? (col as any).max_value),
+          step: (col as any).step,
         };
       });
   };
@@ -1797,7 +1800,7 @@ export const TableComponent: React.FC<Props> = ({
                         id={`modal-input-${col.field}`}
                         {...controlState(`modal-input-${col.field}`, col.required)}
                         type={inputType(col.type)}
-                        step={col.type === 'float' ? 'any' : undefined}
+                        step={col.type === 'float' ? (col.step ?? 'any') : undefined}
                         min={col.type === 'int' || col.type === 'float' ? col.minValue : undefined}
                         max={col.type === 'int' || col.type === 'float' ? col.maxValue : undefined}
                         value={formValues[col.field] ?? ""}

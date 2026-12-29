@@ -376,6 +376,9 @@ class SpringEntityGenerator(SpringSubGenerator):
                 "is_optional": attr.is_optional,
                 # A str column's maximum length (@Column(length = n)); a collection has no single column
                 "max_length": attr.max_length if not is_list else None,
+                # A float column with a precision is a DECIMAL(p, s); the Java type stays Float
+                "decimal": (f"DECIMAL({attr.precision}, {attr.scale})"
+                            if attr.precision is not None and not is_list else None),
                 "is_enum": is_enum,
                 "is_list": is_list,
                 # Rendered as a prefix so that package-private access (which has

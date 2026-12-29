@@ -61,6 +61,15 @@ class JSONSchemaGenerator(GeneratorInterface):
         return self.TYPES.get(property_type.name, "string"), self.FORMATS.get(property_type.name)
 
     @staticmethod
+    def _decimal_bounds(attr) -> dict:
+        """The bounds of a float with a precision: a value has at most ``precision - scale`` digits before the point,
+        so it lies strictly between -10^(precision - scale) and 10^(precision - scale). None for any other attribute."""
+        if attr.type.name != "float" or attr.precision is None:
+            return {}
+        limit = 10 ** (attr.precision - attr.scale)
+        return {"exclusiveMinimum": -limit, "exclusiveMaximum": limit}
+
+    @staticmethod
     def _json_default(attr):
         """The default of ``attr`` as the JSON value its schema accepts. A date-time or time needs an offset
         there: one without is written as UTC.
@@ -162,6 +171,7 @@ class JSONSchemaGenerator(GeneratorInterface):
                 prop_def["format"] = prop_format
             if attr.max_length is not None:
                 prop_def["maxLength"] = attr.max_length
+            prop_def.update(self._decimal_bounds(attr))
 
             # Use the proper description format
             prop_def["description"] = self._get_property_description(attr, prop_type)
@@ -268,6 +278,7 @@ class JSONSchemaGenerator(GeneratorInterface):
                     prop_def.update({keyword: bound for keyword, bound in bounds.items() if bound is not None})
                 if attr.max_length is not None:
                     prop_def["maxLength"] = attr.max_length
+                prop_def.update(self._decimal_bounds(attr))
                 if attr.multiplicity.max > 1:
                     prop_def = {"type": "array", "items": prop_def, **item_count(attr)}
                 described = {"description": attr.metadata.description} if (
@@ -584,6 +595,10 @@ class JSONSchemaGenerator(GeneratorInterface):
         """Get example value for a specific attribute."""
         if isinstance(attr.type, Enumeration):
             return sort_by_timestamp(attr.type.literals)[0].name if attr.type.literals else "enum-value"
+        if attr.type.name == "float" and attr.precision is not None:
+            # An example that fits the DECIMAL(precision, scale) the value is stored in
+            largest = 10 ** (attr.precision - attr.scale) - 10 ** -attr.scale
+            return round(min(self.EXAMPLES["float"], largest), attr.scale)
         return self.EXAMPLES.get(attr.type.name, f"example-{attr.name}")
 
     @staticmethod

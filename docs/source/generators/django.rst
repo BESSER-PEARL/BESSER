@@ -372,6 +372,9 @@ Maximum Length
 A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) becomes
 ``models.CharField(max_length=n)``. Without one the field keeps ``max_length=255``.
 
+A ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) becomes
+``models.DecimalField(max_digits=p, decimal_places=s)``; without a precision it stays a ``FloatField``.
+
 Trace Links
 -----------
 

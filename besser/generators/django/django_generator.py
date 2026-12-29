@@ -170,13 +170,15 @@ def _label_attribute(cls: Class) -> str | None:
 
 
 def _field_class(attribute: Property) -> str:
-    """The class of the model field that stores ``attribute``.
+    """The class of the model field that stores ``attribute``: a ``DecimalField`` for a float with a precision.
 
     Raises:
         ValueError: The attribute's type is a class: a model field cannot hold one.
     """
     if isinstance(attribute.type, Enumeration):
         return "CharField"
+    if attribute.type.name == "float" and attribute.precision is not None:
+        return "DecimalField"
     if attribute.type.name not in _FIELD_CLASSES:
         raise ValueError(f"Attribute '{attribute.owner.name}.{attribute.name}' has type '{attribute.type.name}', "
                          "which no Django field stores: draw an association to that class instead.")

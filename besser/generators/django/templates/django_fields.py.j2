@@ -28,6 +28,7 @@
 {%- macro _field(attribute, owner, unique) %}
     {%- set options = [] %}
     {%- if attribute.type.name == "str" %}{% do options.append("max_length=" ~ (attribute.max_length or 255)) %}{% endif %}
+    {%- if attribute.type.name == "float" and attribute.precision is not none %}{% do options.extend(["max_digits=" ~ attribute.precision, "decimal_places=" ~ attribute.scale]) %}{% endif %}
     {%- if attribute.type is is_enumeration %}{% do options.extend(["max_length=255", "choices=" ~ attribute.type.name ~ ".choices"]) %}{% endif %}
     {%- if attribute.is_id %}{% do options.append("primary_key=True") %}
     {%- elif unique %}{% do options.append("unique=True") %}{% endif %}

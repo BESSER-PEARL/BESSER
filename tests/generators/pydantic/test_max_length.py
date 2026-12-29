@@ -12,7 +12,7 @@ import pytest
 from pydantic import ValidationError
 
 from besser.BUML.metamodel.structural import (
-    Class, DomainModel, Enumeration, EnumerationLiteral, IntegerType, Property, StringType,
+    Class, DomainModel, Enumeration, EnumerationLiteral, FloatType, IntegerType, Property, StringType,
 )
 from besser.generators.pydantic_classes import PydanticGenerator
 
@@ -80,3 +80,39 @@ def test_a_type_of_the_model_named_like_what_the_limit_uses(tmpdir, kind, name):
     assert module.Acre(id=1, label="abcde").label == "abcde"
     with pytest.raises(ValidationError, match="at most 5"):
         module.Acre(id=1, label="abcdef")
+
+
+def _decimal_model() -> DomainModel:
+    item = Class(name="Item", attributes={
+        Property(name="price", type=FloatType, precision=5, scale=2),
+        Property(name="whole", type=FloatType, is_optional=True, precision=3),
+        Property(name="ratio", type=FloatType),
+    })
+    return DomainModel(name="Shop", types={item})
+
+
+@pytest.mark.parametrize("backend, cls_name", [(False, "Item"), (True, "ItemCreate")])
+def test_a_float_that_does_not_fit_the_precision_is_refused(tmpdir, backend, cls_name):
+    module, code = _generate(tmpdir, f"decimal_module_{backend}", backend, _decimal_model())
+    cls = getattr(module, cls_name)
+    assert "AfterValidator" in code
+
+    extra = {} if backend else {"id": 1}  # the plain classes get a generated id
+    item = cls(price=999.99, whole=None, ratio=1e30, **extra)
+    assert item.price == 999.99 and item.ratio == 1e30
+    cls(price=-999.994, whole=999, ratio=0.5, **extra)
+    cls(price=0.001, ratio=0.5, **extra)
+    for payload in ({"price": 1000.0, "ratio": 1.0},
+                    {"price": 999.996, "ratio": 1.0},  # rounds to 1000.00
+                    {"price": 1.0, "whole": 1000.0, "ratio": 1.0}):
+        with pytest.raises(ValidationError, match="digits before the decimal point"):
+            cls(**payload, **extra)
+
+
+def test_no_precision_leaves_the_module_unchanged(tmpdir):
+    plain = Class(name="Note", attributes={Property(name="ratio", type=FloatType)})
+    output_dir = tmpdir.mkdir("plain_float_module")
+    PydanticGenerator(model=DomainModel(name="N", types={plain}), output_dir=str(output_dir)).generate()
+    with open(os.path.join(str(output_dir), "pydantic_classes.py"), encoding="utf-8") as f:
+        code = f.read()
+    assert "AfterValidator" not in code and "Annotated" not in code and "_fits_decimal" not in code

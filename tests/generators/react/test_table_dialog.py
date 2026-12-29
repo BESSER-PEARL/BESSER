@@ -379,3 +379,23 @@ def test_a_required_checkbox_is_not_marked_as_one_to_tick(build_app):
     checkbox = checkbox[:checkbox.index("</label>")]
 
     assert "{col.label}" in checkbox and "col.required" not in checkbox
+
+
+def test_a_float_with_a_precision_is_bound_by_what_its_column_holds():
+    price = Property(name="price", type=FloatType, precision=5, scale=2, max_value=50)
+    whole = Property(name="whole", type=FloatType, precision=3)
+    ratio = Property(name="ratio", type=FloatType)
+    item = Class(name="Item", attributes={price, whole, ratio})
+    table = Table(name="ItemTable", title="Items", action_buttons=True,
+                  columns=[FieldColumn(label="Price", field=price), FieldColumn(label="Whole", field=whole),
+                           FieldColumn(label="Ratio", field=ratio)],
+                  data_binding=DataBinding(name="item_binding", domain_concept=item))
+    generator = ReactGenerator(model=DomainModel(name="Shop", types={item}), gui_model=_gui(table))
+    chart = _table_charts(generator)[0]
+
+    for columns in ({column["field"]: column for column in chart["columns"]}, _form_columns(generator)):
+        assert (columns["price"]["minValue"], columns["price"]["maxValue"], columns["price"]["step"]) == (
+            -999.99, 50, "0.01")
+        assert (columns["whole"]["minValue"], columns["whole"]["maxValue"], columns["whole"]["step"]) == (
+            -999, 999, "1")
+        assert not {"minValue", "maxValue", "step"} & columns["ratio"].keys()

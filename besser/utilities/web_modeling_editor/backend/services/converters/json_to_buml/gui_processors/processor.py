@@ -41,6 +41,7 @@ from .chart_parsers import (
     parse_agent_component,
     parse_bar_chart,
     parse_line_chart,
+    parse_login_component,
     parse_map,
     parse_metric_card,
     parse_pie_chart,
@@ -533,6 +534,13 @@ def process_gui_diagram(gui_diagram, class_model, domain_model, title=None):
                     element.styling = styling
                 element.name = get_unique_name(component, element.name or "AgentComponent")
                 attach_meta(element, meta)
+            return element
+
+        if comp_type == "login":
+            element = parse_login_component(component)
+            element.styling = styling
+            element.name = get_unique_name(component, element.name)
+            attach_meta(element, meta)
             return element
 
         # === RECORD PARSERS (the details of one record, a list of cards) ===

@@ -6,6 +6,7 @@ from besser.BUML.metamodel.gui.style import Alignment
 from besser.BUML.metamodel.gui.binding import DataBinding
 from besser.BUML.metamodel.gui.style import Styling
 from besser.BUML.metamodel.structural import Property
+from besser.utilities.utils import display_order_key, sort_screens
 
 DEFAULT_AGENT_TITLE = "BESSER Agent"
 """The title the web editor gives every new agent component: one its user has not titled."""
@@ -50,6 +51,85 @@ class AgentComponent(ViewComponent):
     @agent_title.setter
     def agent_title(self, value: Optional[str]):
         self._agent_title = value
+
+
+LOGIN_PROVIDERS = ("google", "microsoft")
+"""The OpenID providers a ``LoginComponent`` can offer."""
+
+
+class LoginComponent(ViewComponent):
+    """Where people sign in to the app. An app with one on any of its pages asks for a signed-in person on all of them.
+
+    The client ids and secrets of the providers are no part of the model: the generated app reads them from its
+    environment.
+
+    Args:
+        name (str): The name of the login component.
+        providers (Sequence[str]): The OpenID providers to choose from, out of ``LOGIN_PROVIDERS``. Defaults to none.
+        password (bool): Whether it also asks for a user name and a password. Defaults to True.
+        title (str | None): Its heading. ``None`` is the generated app's own, ``""`` none.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        providers: Sequence[str] = (),
+        password: bool = True,
+        title: Optional[str] = None,
+        **kwargs,
+    ):
+        super().__init__(name, **kwargs)
+        self.providers = providers
+        self.password = password
+        self.title = title
+
+    @property
+    def providers(self) -> list[str]:
+        """list[str]: The OpenID providers to choose from, each once, in the order they are shown."""
+        return list(self._providers)
+
+    @providers.setter
+    def providers(self, value: Sequence[str]):
+        if isinstance(value, str):
+            raise ValueError(f"providers must be a list, not the text {value!r}")
+        self._providers = list(dict.fromkeys(_require_choice(item, LOGIN_PROVIDERS, "providers") for item in value or ()))
+
+    @property
+    def password(self) -> bool:
+        """bool: Whether it asks for a user name and a password."""
+        return self._password
+
+    @password.setter
+    def password(self, value: bool):
+        if not isinstance(value, bool):
+            raise ValueError(f"password must be True or False, got {value!r}")
+        self._password = value
+
+    @property
+    def title(self) -> Optional[str]:
+        """Optional[str]: Its heading."""
+        return self._title
+
+    @title.setter
+    def title(self, value: Optional[str]):
+        self._title = value
+
+
+def login_components(gui_model) -> list[LoginComponent]:
+    """The login components of a GUI model, at any depth, in the order of its pages. None for no GUI model."""
+    found = []
+
+    def look(elements):
+        for element in sorted(elements or (), key=lambda element: (*display_order_key(element), element.name)):
+            if isinstance(element, LoginComponent):
+                found.append(element)
+            look(getattr(element, "view_elements", None))
+
+    for module in sorted(getattr(gui_model, "modules", None) or (), key=lambda module: module.name):
+        for screen in sort_screens(module.screens):
+            look(screen.view_elements)
+    return found
+
 
 class Series(ViewComponent):
     """Represents a data series in a chart.

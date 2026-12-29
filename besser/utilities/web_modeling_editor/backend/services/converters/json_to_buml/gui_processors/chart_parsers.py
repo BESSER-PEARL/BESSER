@@ -15,8 +15,8 @@ from besser.BUML.metamodel.gui import (
     Color, Position, Size, Styling, MetricCard
 )
 from besser.BUML.metamodel.gui.dashboard import (
-    DEFAULT_AGENT_TITLE, AgentComponent, COLUMN_FORMATS, Column, FieldColumn, LookupColumn, ExpressionColumn,
-    Map, MapLayer, MapLayerType,
+    DEFAULT_AGENT_TITLE, LOGIN_PROVIDERS, AgentComponent, COLUMN_FORMATS, Column, FieldColumn, LookupColumn,
+    ExpressionColumn, LoginComponent, Map, MapLayer, MapLayerType,
 )
 from besser.BUML.metamodel.gui.dashboard import Series
 from besser.BUML.metamodel.gui.binding import DATE_PERIODS, DataAggregation, is_valid_endpoint
@@ -982,3 +982,21 @@ def parse_agent_component(view_comp: Dict[str, Any], class_model, domain_model) 
     _attach_chart_metadata(agent_component, view_comp)
 
     return agent_component
+
+
+def parse_login_component(view_comp: Dict[str, Any]) -> LoginComponent:
+    """Parse a ``login`` component: ``data-providers`` (a comma list), ``data-password`` and ``data-title``."""
+    attrs = view_comp.get("attributes", {})
+    named = [name.strip().lower() for name in str(attrs.get("data-providers") or "").split(",") if name.strip()]
+    unknown = [name for name in named if name not in LOGIN_PROVIDERS]
+    if unknown:
+        logger.warning("The login component offers no sign-in with %s: only %s can be chosen.",
+                       ", ".join(unknown), " and ".join(LOGIN_PROVIDERS))
+    login = LoginComponent(
+        name="Login",
+        providers=[name for name in named if name in LOGIN_PROVIDERS],
+        password=parse_bool(attrs.get("data-password"), True),
+        title=attrs.get("data-title"),
+    )
+    _attach_chart_metadata(login, view_comp)
+    return login

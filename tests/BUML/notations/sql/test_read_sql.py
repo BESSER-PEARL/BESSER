@@ -152,6 +152,64 @@ def test_a_unique_column_ocl_cannot_name_is_left_out_and_named(table, column):
                         f"table: {table}.{shown}"]
 
 
+PERSON = "CREATE TABLE person (id SERIAL PRIMARY KEY, status text, name text NOT NULL);"
+
+
+@pytest.mark.parametrize("child, lost", [
+    ("(id int PRIMARY KEY REFERENCES person (id), status varchar(20) NOT NULL DEFAULT 'hired')", ["employee.status"]),
+    # Two columns of the database, also when they are declared alike; INHERITS makes one of them.
+    ("(id int PRIMARY KEY REFERENCES person (id), status text)", ["employee.status"]),
+    ("(status text, pay int) INHERITS (person)", []),
+    ("(status text DEFAULT 'hired') INHERITS (person)", ["employee.status"])])
+def test_a_column_the_extended_table_has_too_is_named(child, lost):
+    """The model has a name once in a hierarchy, so the column of the subclass is not in it."""
+    model, left_out = read_sql(f"{PERSON} CREATE TABLE employee {child};")
+    assert "status" not in {attribute.name for attribute in model.get_class_by_name("Employee").attributes}
+    assert left_out == [f"Columns were left out, the table they extend has one of the same name: {column}"
+                        for column in lost]
+
+
+@pytest.mark.parametrize("script, message", [
+    ("CREATE TABLE u (id SERIAL PRIMARY KEY, email text); CREATE UNIQUE INDEX i ON u (lower(email));",
+     "Conditions the model has no place for were left out: u (unique LOWER(email))"),
+    ("CREATE TABLE u (id SERIAL PRIMARY KEY, email text); CREATE UNIQUE INDEX i ON u (email) NULLS NOT DISTINCT;",
+     "Not understood: line 1 (CREATE UNIQUE INDEX i ON u (email) NULLS NOT DISTINCT)"),
+    ("CREATE TABLE `u` (`id` int NOT NULL AUTO_INCREMENT PRIMARY KEY, `n` varchar(300), UNIQUE KEY `k` (`n`(191))) "
+     "ENGINE=InnoDB;", "Conditions the model has no place for were left out: u (unique `n`(191))"),
+])
+def test_a_unique_index_the_model_cannot_hold_is_named(script, message):
+    model, left_out = read_sql(script)
+    assert model.constraints == set() and left_out == [message]
+
+
+def test_the_unique_indexes_of_sql_server_are_rules():
+    model, _ = read_sql("""CREATE TABLE [u] ([id] [int] IDENTITY(1,1) PRIMARY KEY, [a] [int] NOT NULL, [b] [int] NOT NULL)
+GO
+CREATE UNIQUE NONCLUSTERED INDEX [i] ON [u] ([a] ASC)
+GO
+CREATE UNIQUE NONCLUSTERED INDEX [j] ON [u] ([b] ASC)
+GO""")
+    assert {rule.name for rule in model.constraints} == {"U_a_unique", "U_b_unique"}
+
+
+MOOD = "CREATE TYPE mood AS ENUM ('ok', 'glad'); CREATE TABLE p (id SERIAL PRIMARY KEY, m mood NOT NULL);"
+
+
+@pytest.mark.parametrize("change, literals", [
+    ("ADD VALUE 'sad'", "ok, glad, sad"), ("ADD VALUE IF NOT EXISTS 'sad' BEFORE 'glad'", "ok, sad, glad"),
+    ("ADD VALUE 'view' AFTER 'ok'", "ok, view, glad"), ("ADD VALUE IF NOT EXISTS 'ok'", "ok, glad"),
+    ("OWNER TO ann", "ok, glad")])
+def test_a_value_added_to_an_enumeration_later_is_a_literal(change, literals):
+    model, left_out = read_sql(f"{MOOD} ALTER TYPE public.mood {change};")
+    assert f"enum Mood: {literals}" in outline(model).splitlines()
+    assert left_out == []
+
+
+@pytest.mark.parametrize("change", ["RENAME VALUE 'ok' TO 'fine'", "RENAME TO feeling"])
+def test_another_change_of_an_enumeration_is_named(change):
+    assert read_sql(f"{MOOD} ALTER TYPE mood {change};")[1] == [f"Not understood: line 1 (ALTER TYPE mood {change})"]
+
+
 def test_checks_become_enumerations_and_ranges_or_are_named():
     model, left_out = read_sql("""CREATE TABLE a (
         s text CHECK (s = 'a' OR s = 'b'), p numeric(4,2) CHECK (p BETWEEN 0 AND 99.99), q int CHECK (0 < q),

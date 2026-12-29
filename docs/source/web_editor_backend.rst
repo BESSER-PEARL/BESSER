@@ -926,7 +926,8 @@ Conversion
   Of an XLSX file the first worksheet is read: its first row that is not blank is the header, blank rows and columns are
   left out, a value in a column without a header is a 400 naming the cell, and so is a worksheet that unpacks to too much.
   A CSV file is UTF-8, with or without a byte order mark, and separated by ``,`` or by ``;``, in which case ``2,5`` is
-  read as a decimal number. Columns with a blank header and cells beyond the header are ignored. A header or file name
+  read as a decimal number. Columns with a blank header and cells beyond the header are ignored. In a file with a header row only, keys are read
+  as numbers and the other columns as text. A header or file name
   that is not an identifier is turned into one (``first name`` becomes ``first_name``)
 - ``POST /text-to-domain-model`` -- One file, a SQL script (``.sql``, ``.ddl``), a PlantUML class diagram (``.puml``,
   ``.plantuml``, ``.pu``) or a draw.io class diagram (``.drawio``, ``.xml``), to domain model JSON, same response as

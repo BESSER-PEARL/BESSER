@@ -96,6 +96,29 @@ def test_lines_and_their_labels():
         assert (generalization.specific.name, generalization.general.name) == ("A", "B")
 
 
+@pytest.mark.parametrize("label, role, least, most", [
+    ("books", "books", 0, 9999), ("name", "name", 0, 9999), ("books2", "books2", 0, 9999),
+    ("2..5", "Book", 2, 5), ("books [2..5]", "books", 2, 5), ("books 2..5", "books", 2, 5)])
+def test_a_role_at_a_crows_foot_end_keeps_its_multiplicity(label, role, least, most):
+    """The role took the place of the crow's foot: the end was read as 1..1."""
+    model, _ = read_drawio(_graph(_box("a", "Author"), _box("b", "Book"), _line(
+        "e", "startArrow=ERmandOne;endArrow=ERzeroToMany;", "a", "b", (0.8, label))))
+    (association,) = model.associations
+    assert {(end.name, end.multiplicity.min, end.multiplicity.max) for end in association.ends} == {
+        ("Author", 1, 1), (role, least, most)}
+
+
+@pytest.mark.parametrize("title, is_abstract", [
+    ("Shape {abstract}", True), ("Shape<br>{Abstract}", True), ("{abstract}<br>Shape", True), ("<i>Shape</i>", True),
+    ("<b><em>Shape</em></b>", True), ('<span style="font-style: italic;">Shape</span>', True),
+    ("&lt;&lt;entity&gt;&gt; <i>Shape</i>", True), ("<i>&lt;&lt;entity&gt;&gt;</i><br>Shape", False), ("Shape", False)])
+def test_an_abstract_class_is_marked_by_a_property_or_by_italics_of_its_text(title, is_abstract):
+    model, left_out = read_drawio(_graph(_box("a", title), _box("a1", "+ <i>area(): int</i>", ROW, "a")))
+    (shape,) = model.get_classes()
+    assert (shape.name, shape.is_abstract) == ("Shape", is_abstract)
+    assert not any("abstract" in message for message in left_out)
+
+
 def test_a_line_to_a_line_is_an_association_class():
     model, _ = read_drawio(_graph(_box("a", "Student"), _box("b", "Course"), _box("c", "Grade"),
                                   _box("c1", "points: int", ROW, "c"), _line("e", "endArrow=none;", "a", "b"),

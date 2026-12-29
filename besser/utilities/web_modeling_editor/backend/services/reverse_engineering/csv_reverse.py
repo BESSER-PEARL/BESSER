@@ -2,6 +2,7 @@ __all__ = ["csv_to_domain_model"]
 
 import csv
 import io
+import logging
 import os
 import re
 from besser.BUML.metamodel.structural.structural import (
@@ -10,6 +11,8 @@ from besser.BUML.metamodel.structural.structural import (
     UNLIMITED_MAX_MULTIPLICITY
 )
 from besser.utilities.identifiers import sanitize_identifier
+
+logger = logging.getLogger(__name__)
 
 def infer_type(values):
     """Infer the BUML type from a list of values."""
@@ -63,8 +66,13 @@ def _identifier(text: str, fallback: str, taken) -> str:
         counter += 1
     return candidate
 
+def _is_key(column: str) -> bool:
+    return column.lower() == "id" or column.lower().endswith("_id")
+
 def _read_table(source) -> dict:
-    """The columns of a CSV file (a path or an open text file) and their types, ``{}`` without data rows.
+    """The columns of a CSV file (a path or an open text file) and their types, ``{}`` for an empty file.
+
+    Without data rows nothing says the types: keys are read as numbers, the other columns as text.
 
     Reads what Excel writes: an optional byte order mark, and ``;`` with decimal commas in most
     European locales. Columns with a blank header, and cells beyond the header, are ignored.
@@ -81,8 +89,6 @@ def _read_table(source) -> dict:
 
     delimiter = max((',', ';'), key=lambda d: len(next(rows(d), [])))
     header, *records = [*rows(delimiter)] or [[]]
-    if not records:
-        return {}
     types = {}
     for index, title in enumerate(header):
         if not title.strip():
@@ -90,8 +96,16 @@ def _read_table(source) -> dict:
         values = [row[index] if index < len(row) else None for row in records]
         if delimiter == ';':
             values = [value and value.replace(',', '.') for value in values]
-        types[_identifier(title.strip(), "column", types)] = infer_type(values)
+        name = _identifier(title.strip(), "column", types)
+        types[name] = infer_type(values) if records or _is_key(name) else StringType
+    if not records:
+        logger.warning("%s", f"{_file_name(source)} has no data rows: the types of its columns are not known, keys "
+                             "were read as numbers and the others as text" if types else
+                             f"{_file_name(source)} is empty, no class was made of it")
     return types
+
+def _file_name(source) -> str:
+    return os.path.basename(source if isinstance(source, str) else getattr(source, 'name', 'CSVTable'))
 
 def csv_to_domain_model(csv_paths, model_name=None) -> DomainModel:
     """
@@ -113,11 +127,10 @@ def csv_to_domain_model(csv_paths, model_name=None) -> DomainModel:
         types = _read_table(csv_path)
         if not types:
             continue
-        file_name = os.path.basename(csv_path if isinstance(csv_path, str) else getattr(csv_path, 'name', 'CSVTable'))
-        class_name = _identifier(os.path.splitext(file_name)[0].strip(), "Table", field_types)
+        class_name = _identifier(os.path.splitext(_file_name(csv_path))[0].strip(), "Table", field_types)
         field_types[class_name] = types
         first_field = next(iter(types))
-        id_field = first_field if first_field.lower() == "id" or first_field.lower().endswith("_id") else None
+        id_field = first_field if _is_key(first_field) else None
         if id_field:
             id_fields[class_name] = id_field
         fk_candidates[class_name] = {field for field in types if (field.endswith('_id') or field.lower().endswith('id')) and field != id_field}

@@ -219,3 +219,37 @@ def test_the_model_output_alone_holds_every_backend_and_client_file(domain_model
     expected = {rel: content for rel, content in written(tmp_path / "all").items()
                 if f"web_app/{rel}".startswith(prefixes)}
     assert written(tmp_path / "model") == expected
+
+
+IGNORE_FILES = (".gitignore", "frontend/.dockerignore", "backend/.dockerignore")
+
+
+def test_the_ignore_files_keep_the_lines_of_the_user(domain_model, gui_model, tmp_path):
+    """generate() replaced them, so a file of secrets the user had listed could be committed."""
+    files = [tmp_path / name for name in IGNORE_FILES]
+
+    def generate():
+        WebAppGenerator(domain_model, gui_model, output_dir=str(tmp_path)).generate()
+        return [file.read_bytes() for file in files]
+
+    first = generate()
+    assert generate() == first
+    for file, content in zip(files, first):
+        file.write_bytes(content + b"\n# Ours\nsecrets.json\n!demo.log\n")
+    edited = [file.read_bytes() for file in files]
+    assert generate() == edited
+
+
+def test_an_ignore_file_of_the_user_gets_the_generated_lines_above_its_own(domain_model, gui_model, tmp_path):
+    """The last line that matches a file decides: a file the user tracks stays tracked."""
+    file = tmp_path / ".gitignore"
+    WebAppGenerator(domain_model, gui_model, output_dir=str(tmp_path / "new")).generate()
+    generated = (tmp_path / "new" / ".gitignore").read_text(encoding="utf-8").splitlines()
+
+    # As Notepad saves it, with a name in another encoding
+    file.write_bytes(b"\xef\xbb\xbfsecrets.json\n*.db\n!demo.db\ncaf\xe9/\n")
+    WebAppGenerator(domain_model, gui_model, output_dir=str(tmp_path)).generate()
+
+    lines = file.read_bytes().splitlines()
+    assert lines[-4:] == [b"secrets.json", b"*.db", b"!demo.db", b"caf\xe9/"]
+    assert lines[:-4] == [line.encode() for line in generated if line != "*.db"]

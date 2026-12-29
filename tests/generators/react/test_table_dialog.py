@@ -414,4 +414,6 @@ def test_the_dialog_steps_by_the_scale_of_an_attribute_and_of_a_link(build_app):
                         [("writes", ("Author", "authors", "0..*"), ("Book", "books", "0..*"))], {"writes": "Contract"})
         dialog, page = app.file("components", "table", "TableComponent.tsx"), app.page("Authors")
         assert f"step={{linkField.type === 'float' ? {step} : undefined}}" in dialog
-        assert ("step?: string" in dialog) == ('"step": "0.01"' in page) == (fields is link)
+        # A browser counts the steps from the minimum, and without one from the value typed: it took 5.555
+        assert ("min={linkField.minValue}" in dialog) == ("step?: string" in dialog) == (fields is link)
+        assert ('"step": "0.01"' in page) == ('"minValue": -9999.99' in page) == (fields is link)

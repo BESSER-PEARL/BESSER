@@ -33,6 +33,9 @@ interface AssociationClassField {
   nullable?: boolean;
   options?: string[];
 {% if has_decimals %}
+  // Of a float with a precision
+  minValue?: number;
+  maxValue?: number;
   step?: string;
 {% endif %}
 }
@@ -1682,6 +1685,10 @@ export const TableComponent: React.FC<Props> = ({
                                           {...controlState(linkInputId, linkField.required)}
                                           type={inputType(linkField.type)}
                                           step={linkField.type === 'float' ? {% if has_decimals %}(linkField.step ?? 'any'){% else %}'any'{% endif %} : undefined}
+{% if has_decimals %}
+                                          min={linkField.minValue}
+                                          max={linkField.maxValue}
+{% endif %}
                                           value={linkValue ?? ""}
                                           onChange={e => setLinkAttrValue(col.field, String(targetId), linkField.name, e.target.value)}
                                           style={linkControlStyle}

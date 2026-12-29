@@ -2296,7 +2296,8 @@ class GuiSerializationMixin:
             if is_many_valued(attr):
                 field_dict["type"] = "list"
             if _decimal_step(attr):
-                field_dict["step"] = _decimal_step(attr)
+                # With its range: without a minimum a browser counts the steps from the value typed, and takes any
+                field_dict.update(_value_range_keys(attr), step=_decimal_step(attr))
             if attr.is_optional and not attr.is_id:
                 field_dict["nullable"] = True
 

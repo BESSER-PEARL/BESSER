@@ -10,6 +10,7 @@ from besser.generators.react import ReactGenerator
 from besser.generators import GeneratorInterface
 from besser.generators.generated_header import without_header
 from besser.generators.generator_interface import require_database_file_name
+from besser.generators.ignore_files import with_missing_lines
 from besser.generators.agents.baf_generator import start_command
 from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
 from besser.generators.web_app import start_file
@@ -449,16 +450,14 @@ class WebAppGenerator(GeneratorInterface):
                                 env.get_template('dockerignore.j2').render(frontend=folder == 'frontend'))
 
     def _write_ignore_file(self, relative_path, generated):
-        """Write an ignore file. One that is there keeps every line and gets those it lacks above them: the last line
-        that matches a file decides, so a line of the user's own wins."""
+        """Write an ignore file. One that is there keeps every line and gets those it lacks."""
         path = os.path.join(self.output_dir, relative_path)
         kept = ""
         if os.path.exists(path):
             # Any bytes: the names in it can be in another encoding
             with open(path, encoding="utf-8-sig", errors="surrogateescape") as f:
                 kept = f.read()
-        lines = {line.rstrip() for line in kept.splitlines()}
-        missing = "\n".join(line for line in generated.splitlines() if line not in lines)
-        if missing:
+        content = with_missing_lines(kept, generated)
+        if content != kept:
             with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
-                f.write(f"{missing}\n{kept}" if kept else missing)
+                f.write(content)

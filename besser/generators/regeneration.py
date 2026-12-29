@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 from besser.generators.generated_header import (
     README_FILE, README_MARKER, find_readme, mark_generated, without_header,
 )
+from besser.generators.ignore_files import joined_with_users
 from besser.utilities.provenance import ATTRIBUTION_FILENAME, GENERATOR_OUTPUT_FILENAME, get_besser_version
 from besser.utilities.three_way_merge import MergeUnavailableError, lf, merge_trees, same_text, with_endings_of
 from besser.utilities.workspace_fs import (
@@ -254,11 +255,23 @@ def regenerate_output(generator: GeneratorInterface, adopt: bool = False) -> Reg
             del base[readme], current[readme]
         report.differs_from_model = sorted(
             rel for rel in set(base) - in_record if _is_edited(current.get(rel), base[rel]))
+        joined = {}
+        for rel in sorted((new.keys() & current.keys()) - base.keys()):
+            both = joined_with_users(rel, current[rel], new[rel])
+            if both is None:
+                continue
+            if not same_text(current[rel], both):
+                joined[rel] = with_endings_of(current[rel], both)
+            # From now on the lines of the user are edits of the generated file
+            base[rel], current[rel] = new[rel], joined.get(rel, current[rel])
         report.kept_removed_from_model.extend(_follow_case_renames(folder, base, current, new))
         # ``generate()`` writes no header, but the record has it: that is no edit, and must not clash with the first lines.
         bare = {rel for rel in current.keys() & base.keys() if without_header(base[rel]) != base[rel]
                 and without_header(current[rel]) == current[rel]}
         _apply(folder, _without_headers(base, bare), current, _without_headers(new, bare), modes, report, save)
+        for rel, content in joined.items():  # after the merge, which can be refused
+            _write(folder, rel, content, _DEFAULT_MODE)
+            report.merged.append(rel)
         _write_binaries(folder, output, new, modes, report)
         report.kept_removed_from_model.extend(
             rel for rel in (record or {}).get("binaries", []) if rel not in output

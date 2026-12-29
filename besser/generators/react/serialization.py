@@ -51,7 +51,7 @@ from besser.BUML.metamodel.gui.events_actions import (
 from besser.BUML.metamodel.structural import Association, AssociationClass, Class, Enumeration, Property
 from besser.generators.backend.api_generator import sent_parameters
 from besser.generators.backend.endpoints import searchable_attributes
-from besser.generators.attribute_defaults import default_values
+from besser.generators.attribute_defaults import default_values, has_default
 from besser.generators.structural_utils import (
     display_attribute,
     end_key,
@@ -166,7 +166,9 @@ def _default_text(value: Any) -> Any:
 
 
 def _default_of(attribute: Property) -> Any:
-    """The default of an attribute as an input holds it: several values are one text ("a, b")."""
+    """The default of an attribute as an input holds it: several values are one text ("a, b"), none is ``None``."""
+    if not has_default(attribute):
+        return None
     if is_many_valued(attribute):
         return ", ".join(str(_default_text(value)) for value in default_values(attribute)) or None
     return _default_text(attribute.default_value)

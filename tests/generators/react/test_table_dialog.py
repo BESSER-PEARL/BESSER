@@ -4,10 +4,13 @@ import re
 
 import pytest
 
-from besser.BUML.metamodel.gui import DataBinding, GUIModel, Module, Screen
+from besser.BUML.metamodel.gui import (
+    DataBinding, Form, GUIModel, InputField, InputFieldType, Module, Screen,
+)
 from besser.BUML.metamodel.gui.dashboard import FieldColumn, Table
 from besser.BUML.metamodel.structural import (
-    Class, DomainModel, FloatType, IntegerType, Multiplicity, Property, StringType,
+    BooleanType, Class, DateTimeType, DateType, DomainModel, Enumeration, EnumerationLiteral, FloatType, IntegerType,
+    Multiplicity, Property, StringType, TimeType,
 )
 from besser.generators.react import ReactGenerator
 
@@ -188,6 +191,51 @@ def test_the_dialog_of_a_table_takes_several_values(tmp_path):
     runtime = tmp_path / "src/components/runtime"
     assert "Array.isArray(value)" in (runtime / "humanize.ts").read_text(encoding="utf-8")
     assert "too_long: `choose at most ${ctx.max_length}`" in (runtime / "errorText.ts").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("kind", [StringType, IntegerType, FloatType, BooleanType, DateType, DateTimeType, TimeType,
+                                  Enumeration("Kind", {EnumerationLiteral("News"), EnumerationLiteral("None")})],
+                         ids=lambda kind: kind.name)
+@pytest.mark.parametrize("default", [None, "", []], ids=["none", "empty text", "empty list"])
+def test_several_values_without_a_default_start_empty(kind, default):
+    """The fields opened with the text "None", which was refused, or stored as a tag."""
+    values = Property(name="values", type=kind, multiplicity=Multiplicity(0, "*"))
+    values.default_value = default
+    box = Class(name="Box", attributes={values, Property(name="label", type=StringType)})
+    binding = DataBinding(name="box_binding", domain_concept=box)
+    types = {box} | ({kind} if isinstance(kind, Enumeration) else set())
+    table = Table(name="BoxTable", title="Boxes", action_buttons=True, data_binding=binding,
+                  columns=[FieldColumn(label="Values", field=values)])
+    column = _form_columns(ReactGenerator(model=DomainModel(name="Boxes", types=types), gui_model=_gui(table)))["values"]
+    assert column["type"] == "list" and column.get("defaultValue") is None
+
+    field = InputField(name="values", description="", field_type=InputFieldType.Text,
+                       data_binding=DataBinding(name="values_binding", domain_concept=box, data_field=values))
+    form = Form(name="BoxForm", description="", inputFields={field})
+    form.data_binding = binding
+    generator = ReactGenerator(model=DomainModel(name="Boxes", types=types), gui_model=_gui(form))
+    assert "default_value" not in generator._build_generation_context()["components_json"]
+
+
+def test_values_left_alone_are_sent_back_as_stored(build_app, run_ts):
+    """A stored value that holds a comma was split when somebody changed only another field."""
+    table = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx")
+    end = table.index("} else if (col.type === 'int'", table.index("// Process form values based on column types"))
+    branch = table[table.rindex("if (col.type === 'list') {", 0, end):end]
+    sent = run_ts("""
+const col = { type: 'list', field: 'tags' };
+const sent = (modalMode: string, editRowData: any, value: any) => {
+  const processedValues: any = {};
+  (() => { """ + branch + """ } })();
+  return processedValues.tags;
+};
+const row = { tags: ['a, b', 'c'] };
+console.log(JSON.stringify([
+  sent('edit', row, 'a, b, c'), sent('edit', row, 'a, b, c, d'), sent('edit', { tags: [] }, ''),
+  sent('edit', { tags: null }, 'x'), sent('add', row, 'a, b, c'),
+]));
+""")
+    assert sent == [["a, b", "c"], ["a", "b", "c", "d"], [], ["x"], ["a", "b", "c"]]
 
 
 @pytest.mark.parametrize("field", ["age", None])

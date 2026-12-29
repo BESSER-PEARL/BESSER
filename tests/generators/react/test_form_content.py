@@ -253,6 +253,15 @@ def test_every_chosen_value_is_sent(form_data):
         "colours": "Red, Blue", "authors": [1, 2], "tags": ["a", "b"], "lent": True, "price": 9.99}
 
 
+def test_a_tags_box_opens_with_the_stored_values(build_app, run_ts):
+    """It took one text only: the page of a record with several values stayed blank."""
+    source = build_app(CLASSES, {"Home": []}).file("components", "InputComponents.tsx")
+    start = re.search(r"const \[tags, setTags\] = useState<string\[\]>\((.*?)\);\n", source, re.DOTALL).group(1)
+    assert run_ts(f"const start = (defaultValue: string | string[]) => ({start})();\n"
+                  "console.log(JSON.stringify([start(['a, \"b\"', 'c']), start([]), start('a, b,'), start('')]));") == [
+        ['a, "b"', "c"], [], ["a", "b"], []]
+
+
 def test_a_number_is_saved_as_typed_or_not_at_all(form_data):
     """A number was cut at the first character that is no digit and saved without a word: "1,5" as 1,
     "12 000" as 12, "1e3" (which a number field accepts) as 1; and whatever was typed for a yes/no was "yes"."""

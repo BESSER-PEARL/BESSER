@@ -68,6 +68,8 @@ Options
 - ``list_search``: the lists also take one text to look for in every text attribute, and for each number its range.
   Default: ``False``. See `Generated API Endpoints`_.
 - ``accounts``: people sign in, and every route needs a signed-in account. Default: ``False``. See :ref:`backend-accounts`.
+- ``sign_in_providers``: with ``accounts``, the providers people can sign in with: ``"google"``, ``"microsoft"``. Default: none.
+  See :ref:`backend-providers`.
 - ``port``: the port the application starts on. Default: 8000.
 - ``api_title``, ``api_description`` and ``api_version``: what ``/docs`` and the ``/`` route show. See `The name of the API`_.
 - ``readme``: write a ``README.md``. Default: ``True``.
@@ -329,8 +331,67 @@ signed-in account on every route:
 
 The generated ``README.md`` tells how the first account is made, what to do when the only administrator forgets the
 password, and what to check before the API is put online. There
-are two roles and no rights per class or per record yet. ``besser migrate`` leaves ``besser_account`` and
-``besser_session`` as they are.
+are two roles and no rights per class or per record yet. ``besser migrate`` leaves the tables of the accounts as they are.
+
+.. _backend-providers:
+
+Sign in with Google or Microsoft
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+A backend with ``accounts`` can also let people sign in at an OpenID provider. The :doc:`full_web_app` generator asks for
+it when a page has a :ref:`login component <gui-login>` with providers; for a backend alone, name them:
+
+.. code-block:: python
+
+    BackendGenerator(model=library_model, output_dir="backend", accounts=True,
+                     sign_in_providers=("google", "microsoft")).generate()
+
+The generator then also writes ``sign_in_providers.py``. **A provider is on once its variables are set** where the backend
+runs. Without them the app starts all the same, offers no such sign-in, and its log names what is missing:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 66
+
+   * - Variable
+     - What it is
+   * - ``GOOGLE_CLIENT_ID``, ``GOOGLE_CLIENT_SECRET``
+     - Of a client of the type *Web application* in the `Google Cloud console
+       <https://console.cloud.google.com/auth/clients>`_. Register the redirect address
+       ``<API_URL>/auth/providers/google/callback`` there.
+   * - ``MICROSOFT_CLIENT_ID``, ``MICROSOFT_CLIENT_SECRET``, ``MICROSOFT_TENANT``
+     - Of an app registration in the `Microsoft Entra admin center <https://entra.microsoft.com>`_, with the *Web* redirect
+       address ``<API_URL>/auth/providers/microsoft/callback``. The tenant is the ID of your organisation, or
+       ``organizations`` or ``common`` for more than one. The registration has to send the optional claims ``email`` and
+       ``xms_edov`` in the ID token.
+   * - ``APP_URL``
+     - Where people open the app, and the only address they are sent back to. Default: ``http://localhost:3000``.
+   * - ``API_URL``
+     - Where this backend answers. Default: ``http://localhost:8000``.
+   * - ``SIGN_IN_DOMAINS``
+     - Domains whose people get an account by signing in, with commas between them. Default: none.
+
+The ``README.md`` of a web app gives the steps at Google and at Microsoft.
+
+- **A Google or Microsoft account alone opens nothing.** The first account is still the administrator, made with a user
+  name and a password. The administrator then adds a person by e-mail address (``POST /auth/accounts/by-email``), or gives
+  an account an address (``PUT /auth/accounts/{id}/email``). With ``SIGN_IN_DOMAINS``, whoever has an account that
+  the organisation of such a domain manages is added as a member by signing in: one of its Google Workspace, or one of
+  the single tenant in ``MICROSOFT_TENANT``.
+- **The address counts once,** and only when the provider says that it is verified. The first sign-in ties the account to
+  the person at the provider (issuer and subject). After that the address opens it to nobody else, and a changed address at
+  the provider changes nothing. Setting the address again undoes the tie and ends the sessions of the account.
+- **Microsoft does not verify addresses by itself.** Its tokens say so only with the claim ``xms_edov``, when the domain of
+  the address belongs to the person's organisation. Without that claim nobody signs in for the first time.
+- **The backend does the sign-in:** the authorization code flow of OpenID Connect with PKCE, ``state`` and ``nonce``.
+  `PyJWT <https://pyjwt.readthedocs.io>`_ checks the ID token with the provider's keys. The page gets a code that is good
+  once, for a minute, and exchanges it for a session like any other. No secret and no token of the provider reaches the
+  browser, an address or the log, and none is stored.
+- **Attempts are limited** to 60 per address in 15 minutes at each step.
+
+What it does not do: there are no rights per class or per record, and the policy language is not connected to it. Signing
+out ends the session in the app, not the one at the provider. Whoever leaves the organisation keeps the account until the
+administrator removes it, and a session lasts up to 12 hours. An account is tied to one person at one provider. The
+agents of an app do not ask who is calling.
 
 Extending the Generated Backend
 -------------------------------

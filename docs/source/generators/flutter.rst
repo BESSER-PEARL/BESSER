@@ -60,6 +60,7 @@ What it does not do
 -------------------
 
 - **Share data between phones.** Each phone has its own database.
+- **Sign people in.** It leaves out a :ref:`login component <gui-login>`, with a warning.
 - **Show markers or other layers on a map.** The :doc:`react` generator does.
 
 Map Component

@@ -220,8 +220,8 @@ def test_several_values_without_a_default_start_empty(kind, default):
 def test_values_left_alone_are_sent_back_as_stored(build_app, run_ts):
     """A stored value that holds a comma was split when somebody changed only another field."""
     table = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx")
-    start = table.index("if (col.type === 'list') {", table.index("// Process form values based on column types"))
-    branch = table[start:table.index("} else if (col.type === 'int'", start)]
+    end = table.index("} else if (col.type === 'int'", table.index("// Process form values based on column types"))
+    branch = table[table.rindex("if (col.type === 'list') {", 0, end):end]
     sent = run_ts("""
 const col = { type: 'list', field: 'tags' };
 const sent = (modalMode: string, editRowData: any, value: any) => {

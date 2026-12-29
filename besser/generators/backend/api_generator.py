@@ -94,7 +94,7 @@ ACCOUNTS_REQUIREMENTS = ("argon2-cffi>=23.1.0", "limits>=3.13")
 #: Written beside it when people can also sign in with a provider: the OpenID sign-in.
 PROVIDERS_FILE = "sign_in_providers.py"
 PROVIDERS_TABLES = ("besser_email", "besser_identity", "besser_sign_in")
-PROVIDERS_REQUIREMENTS = ("pyjwt[crypto]>=2.8", "httpx>=0.27.0")
+PROVIDERS_REQUIREMENTS = ("pyjwt[crypto]>=2.9", "httpx>=0.27.0")
 PROVIDER_LABELS = {"google": "Google", "microsoft": "Microsoft"}
 #: What each needs in the environment: the client id, the secret, and any other.
 PROVIDER_VARIABLES = {

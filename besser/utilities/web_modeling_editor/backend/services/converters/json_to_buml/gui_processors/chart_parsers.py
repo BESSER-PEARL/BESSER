@@ -985,9 +985,12 @@ def parse_agent_component(view_comp: Dict[str, Any], class_model, domain_model) 
 
 
 def parse_login_component(view_comp: Dict[str, Any]) -> LoginComponent:
-    """Parse a ``login`` component: ``data-providers`` (a comma list), ``data-password`` and ``data-title``."""
+    """Parse a ``login`` component: ``data-providers`` (a comma list, or a JSON one), ``data-password`` and
+    ``data-title``."""
     attrs = view_comp.get("attributes", {})
-    named = [name.strip().lower() for name in str(attrs.get("data-providers") or "").split(",") if name.strip()]
+    # A JSON list, also as a text, is a comma list between brackets and quotes
+    named = [name.strip(" []\"'").lower() for name in str(attrs.get("data-providers") or "").split(",")]
+    named = [name for name in named if name]
     unknown = [name for name in named if name not in LOGIN_PROVIDERS]
     if unknown:
         logger.warning("The login component offers no sign-in with %s: only %s can be chosen.",

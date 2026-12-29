@@ -42,6 +42,14 @@ def test_the_settings_are_kept(tmp_path, attributes, providers, password, title)
     assert (again.providers, again.password, again.title) == (providers, password, title)
 
 
+@pytest.mark.parametrize("providers", [
+    ["google", "microsoft"], ["Google ", "Microsoft"], '["google", "microsoft"]', "['google','microsoft']"])
+def test_the_providers_as_a_json_list_are_the_same(caplog, providers):
+    [login] = login_components(_read({"data-providers": providers}))
+    assert login.providers == ["google", "microsoft"] and "offers no sign-in" not in caplog.text
+    assert login_components(_read({"data-providers": []}))[0].providers == []
+
+
 def test_a_change_in_python_wins_over_what_the_editor_stored(tmp_path):
     gui_model = _read({"data-providers": "google", "data-title": "Old"})
     [login] = login_components(gui_model)

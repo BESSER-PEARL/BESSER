@@ -261,3 +261,17 @@ def picture(tmp_path):
         return target.read_bytes()
 
     return run
+
+
+@pytest.fixture
+def printed(tmp_path):
+    """The PDF file, as bytes and without its dates, of ``body`` with ``css`` in a headless browser."""
+    def run(css, body):
+        target = tmp_path / "printed.pdf"
+        target.unlink(missing_ok=True)
+        result = _headless(tmp_path, f'<!DOCTYPE html><meta charset="utf-8"><style>{css}</style><body>{body}',
+                           "--no-pdf-header-footer", f"--print-to-pdf={target}")
+        assert target.is_file(), result.stderr[-2000:]
+        return re.sub(rb"/(?:Creation|Mod)Date \([^)]*\)", b"", target.read_bytes())
+
+    return run

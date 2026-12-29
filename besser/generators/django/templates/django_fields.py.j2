@@ -7,10 +7,11 @@
     {{ attribute.default_value | python_default(attribute.type.name, owner=owner) }}
 {%- endif -%}
 {%- endmacro -%}
-{#- The arguments of the field of one value: its length, or the literals of its enumeration. -#}
+{#- The arguments of the field of one value: its length, its digits, or the literals of its enumeration. -#}
 {%- macro _value_options(attribute) -%}
     {%- if attribute.type.name == "str" %}max_length={{ attribute.max_length or 255 }}{% endif %}
     {%- if attribute.type is is_enumeration %}max_length=255, choices={{ attribute.type.name }}.choices{% endif %}
+    {%- if attribute.precision is not none %}max_digits={{ attribute.precision }}, decimal_places={{ attribute.scale }}{% endif %}
 {%- endmacro -%}
 {%- macro get_field(attribute, owner, unique=False) %}
 {%- if attribute is many_valued %}{{ _list_field(attribute, owner) }}{% else %}{{ _field(attribute, owner, unique) }}{% endif %}
@@ -22,13 +23,13 @@
     {%- set options = [] %}
     {%- if default %}{% do options.append("default=" ~ list_default_name(attribute)) %}{% elif attribute.is_optional %}{% do options.append("default=_empty_list") %}{% endif %}
     {%- if attribute.is_optional %}{% do options.append("blank=True") %}{% endif %}
-    {%- do options.append("validators=[_ListOf(models." ~ field_class(attribute) ~ "(" ~ _value_options(attribute) ~ ")" ~ (", least=" ~ least if least > 1) ~ (", most=" ~ most if most < UNLIMITED) ~ ")]") %}
+    {%- do options.append("validators=[_ListOf(" ~ field_class(attribute) ~ "(" ~ _value_options(attribute) ~ ")" ~ (", least=" ~ least if least > 1) ~ (", most=" ~ most if most < UNLIMITED) ~ ")]") %}
  _ListField({{ options | join(", ") }})
 {%- endmacro %}
 {%- macro _field(attribute, owner, unique) %}
     {%- set options = [] %}
     {%- if attribute.type.name == "str" %}{% do options.append("max_length=" ~ (attribute.max_length or 255)) %}{% endif %}
-    {%- if attribute.type.name == "float" and attribute.precision is not none %}{% do options.extend(["max_digits=" ~ attribute.precision, "decimal_places=" ~ attribute.scale]) %}{% endif %}
+    {%- if attribute.precision is not none %}{% do options.extend(["max_digits=" ~ attribute.precision, "decimal_places=" ~ attribute.scale]) %}{% endif %}
     {%- if attribute.type is is_enumeration %}{% do options.extend(["max_length=255", "choices=" ~ attribute.type.name ~ ".choices"]) %}{% endif %}
     {%- if attribute.is_id %}{% do options.append("primary_key=True") %}
     {%- elif unique %}{% do options.append("unique=True") %}{% endif %}
@@ -36,5 +37,5 @@
     {%- if attribute is has_field_default %}{% do options.append("default=" ~ _default(attribute, owner)) %}{% endif %}
     {#- A field that could not have the name of the model, such as "from". #}
     {%- if attribute.traced_as %}{% do options.extend(["db_column='" ~ attribute.traced_as.name ~ "'", "verbose_name='" ~ attribute.traced_as.name ~ "'"]) %}{% endif %}
- models.{{ field_class(attribute) }}({{ options | join(", ") }})
+ {{ field_class(attribute) }}({{ options | join(", ") }})
 {%- endmacro %}

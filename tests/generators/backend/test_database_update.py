@@ -198,7 +198,8 @@ class App:
                        for column in inspector.get_columns(table)),
                 sorted(map(str, inspector.get_foreign_keys(table))),
                 sorted(str(sorted(unique["column_names"])) for unique in inspector.get_unique_constraints(table)),
-                sorted(map(str, connection.execute(sa.text(f'SELECT * FROM "{table}"')).all())),
+                sorted(str([bytes(value) if isinstance(value, memoryview) else value for value in row])  # PostgreSQL
+                       for row in connection.execute(sa.text(f'SELECT * FROM "{table}"'))),
             ) for table in inspector.get_table_names()}
 
 

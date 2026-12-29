@@ -838,20 +838,23 @@ class PageBuilderMixin:
         of ``src/extensions.tsx`` follow them, with the class of the last one that is not the current page."""
         links = []
 
+        def parts(element: Dict[str, Any]) -> List[Dict[str, Any]]:
+            # The spaces between the links are no content, nor is the button that opens them
+            return [child for child in element.get("children") or [] if child.get("type") != "menu-button"
+                    and (child.get("tag") != LOOSE_TEXT_TAG or child.get("content", "").strip())]
+
         def only_links(element: Dict[str, Any]) -> bool:
             if self._is_link(element):
                 links.append(element)
                 return True
-            # The spaces between the links are no content, nor is the button that opens them
-            children = [child for child in element.get("children") or [] if child.get("type") != "menu-button"
-                        and (child.get("tag") != LOOSE_TEXT_TAG or child.get("content", "").strip())]
+            children = parts(element)
             return bool(children) and element.get("type") == "container" and all(map(only_links, children))
 
         if not only_links(node):
             return
         host = node
         while not any(self._is_link(child) or child.get("tag") == "li" for child in host["children"]):
-            host = host["children"][-1]
+            host = parts(host)[-1]
         classes = next((link["class_list"] for link in reversed(links)
                         if link.get("class_list") and "aria-current" not in (link.get("attributes") or {})
                         and not any(name == "active" or name.endswith("-current") for name in link["class_list"])), [])

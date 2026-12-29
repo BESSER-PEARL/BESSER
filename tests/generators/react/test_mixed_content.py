@@ -193,6 +193,17 @@ def test_a_bar_that_holds_only_links_keeps_their_look_and_order(build_app, tmp_p
         assert bar.endswith(f"{extras}</{tag}>")
 
 
+@pytest.mark.parametrize("tag", ["nav", "ul"])
+def test_a_menu_with_a_line_break_after_its_box_of_links_is_generated(build_app, tag):
+    """The break was taken for the box around the links, and the generation failed."""
+    links = [_el("a", name, attributes={"href": f"/{name.lower()}"}) for name in ("Home", "About")]
+    box = _el("div", *links, element_id="links")
+    app = build_app(CLASSES, {"Home": [_el(tag, box, {"tagName": "br"}, element_id="bar")], "About": []})
+
+    # The entries of src/extensions.tsx follow the links
+    assert "<MenuExtras" in _html(app.page("Home"), "links")
+
+
 # ---------------------------------------------------------------- buttons
 
 def _button(**attributes):

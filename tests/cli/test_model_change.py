@@ -99,6 +99,33 @@ def test_the_defaults_the_backend_applies_are_accepted(project, change):
                     "created_at:datetime")
 
 
+@pytest.mark.parametrize("typed, stored", [
+    # Read as Python before: "1.5", "(1, 2)", "16", "1000.0" and "False" were stored, and the answer said 1.50.
+    ("1.50", "1.50"), ("1,2", "1,2"), ("0x10", "0x10"), ("1e3", "1e3"), ("false", "false"),
+    ("'1.50'", "1.50"), ('"a b"', "a b"), ("007", "007"), ("it's", "it's"), ("", ""),
+])
+def test_the_default_of_a_text_is_stored_as_typed(project, change, typed, stored):
+    code = f'type=StringType, default_value={json.dumps(stored)})'
+
+    assert change("add-attribute", "Book", f"code:str={typed}") == f"model.py: added Book.code:str={typed}"
+    assert f'Property(name="code", {code}' in project()
+    change("add-attribute", "Book", "other:str=x")
+    if typed:  # '=' alone drops a default
+        change("set-attribute", "Book.other", f"={typed}")
+        assert f'Property(name="other", {code}' in project()
+    change("add-method", "Book", f"tag(code:str={typed.replace(',', ';')})")
+    assert f'Parameter(name="code", {code.replace(",2", ";2")}' in project()
+
+
+def test_the_defaults_of_the_other_types_are_stored_as_values(project, change):
+    change("add-attribute", "Book", "a:int=0x10", "b:float=0.50", "c:float=2", "d:bool=False", "e:date='2024-01-31'",
+           "f:time=10:00")
+
+    text = project()
+    for stored in ("16", "0.5", "2", "False", '"2024-01-31"', '"10:00:00"'):
+        assert f"default_value={stored})" in text
+
+
 # ── the generated backend, run on the changed model ─────────────────────────
 
 # Creates a library and an author, then POSTs the book of argv[1] (JSON); prints the status and the body.

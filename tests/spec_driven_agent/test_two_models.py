@@ -247,6 +247,40 @@ def test_a_step_the_second_model_fails_goes_to_the_first_once(tmp_path, failure)
     assert [(call["model"], call["asked"]) for call in failed] == [(FIRST, [SECOND, FIRST])] * 2
 
 
+BESIDE_THE_POINT = {
+    # Passes the router's first look; only the step finds nothing in it to use.
+    "verdicts on requirements nobody asked about": ("requirements_judge", Step(calls=[("submit_verdicts", {
+        "verdicts": [{"id": 99, "status": "implemented"}]})])),
+    "all implemented, no line cited": ("requirements_judge", Step(calls=[("submit_verdicts", {
+        "verdicts": [{"id": number, "status": "implemented"} for number in (1, 2)]})])),
+    "tasks that fight the scaffold": ("gap_analysis", Step(calls=[("submit_tasks", {
+        "tasks": [{"task": "Delete the backend", "kind": "removes_scaffold"}]})])),
+}
+
+
+@pytest.mark.parametrize("answer", BESIDE_THE_POINT)
+def test_an_answer_the_step_cannot_use_is_told_and_redone_once(tmp_path, answer):
+    step, reply = BESIDE_THE_POINT[answer]
+    two = [{"text": f"GET /health answers ok{more}", "kind": "action", "subject": "app", "met_by": "code"}
+           for more in ("", ", also twice")]
+    client, first = first_model(Script(write_health(), wrong={
+        "requirements_extraction": Step(calls=[("submit_requirements", {"requirements": two, "states_nothing": False})]),
+        "requirements_judge": Step(calls=[("submit_verdicts", {"verdicts": [IMPLEMENTED, {**IMPLEMENTED, "id": 2}]})])}))
+    second, simple = second_model(Script(wrong={step: reply}))
+    orch = orchestrator(tmp_path, client, second)
+    orch.run(REQUEST)
+
+    assert simple.model.asked.count(step) == 1 and step in first.model.asked
+    assert second.failures[0] == {"step": SIMPLE_STEPS[step].label, "reason": "its answer was not usable"}
+    assert len(second.notices) == 1 and "its answer was not usable" in second.notices[0]
+    recipe = recipe_of(orch)
+    assert recipe["simple_llm"]["steps_done_by_first_model"] == second.failures
+    assert recipe["requirements"][0]["status"] == "implemented"
+    call = next(call for call in llm_calls(orch) if call["purpose"] == step)
+    assert (call["asked"], call["second_model_failed"], call["outcome"]) == (
+        [SECOND, FIRST], "its answer was not usable", "ok")
+
+
 def test_a_request_too_long_for_the_second_model_goes_to_the_first(tmp_path, monkeypatch):
     from besser.spec_driven_agent.agent import compaction
 
@@ -278,6 +312,9 @@ def test_a_refused_key_is_named_and_not_tried_again(tmp_path, caplog):
                        "the simple steps of this run instead. Check that key before the next run."]
     recipe = recipe_of(orch)
     assert recipe["simple_llm"]["key_refused"] and recipe["requirements"][0]["status"] == "implemented"
+    assert recipe["simple_llm"]["steps_done_by_first_model"] == [
+        {"step": SIMPLE_STEPS[step].label, "reason": "its API key was refused"}
+        for step in ("gap_analysis", "requirements_judge")]
     assert_no_key(orch.output_dir, caplog.text, json.dumps(told))
 
 
@@ -310,6 +347,35 @@ def test_the_record_shows_each_model_s_share_and_they_add_up(tmp_path):
         sum(share["estimated_cost_usd"] for share in shares.values()), abs=2e-4)
     # What the cost cap reads.
     assert client.usage.estimated_cost == pytest.approx(usage["estimated_cost_usd"], abs=1e-4)
+
+
+@pytest.mark.parametrize("planning, cheaper", [(None, False), ("primary", True)])
+def test_a_second_model_saves_money_only_without_a_planning_model(tmp_path, monkeypatch, planning, cheaper):
+    """What the documentation and the option's help say of the price, with equal tokens in every call."""
+    if planning:
+        monkeypatch.setenv("BESSER_LLM_PLANNING_MODEL", planning)
+
+    def cost(name, second=None):
+        client, _first = first_model()
+        orchestrator(tmp_path / name, client, second).run(REQUEST)
+        return client.usage.estimated_cost
+
+    alone, both = cost("one"), cost("two", second_model()[0])
+    assert (both < alone) is cheaper and both != alone
+
+
+def test_every_place_that_offers_a_second_model_says_it_can_cost_more(capsys):
+    from besser.cli.main import main
+    from besser.utilities.web_modeling_editor.backend.models.spec_driven import SimpleLLM, SmartGenerateRequest
+
+    with pytest.raises(SystemExit):
+        main(["spec-driven", "--help"])
+    texts = {"help": capsys.readouterr().out, "LLMGenerator": LLMGenerator.__doc__,
+             "request": SmartGenerateRequest.__doc__, "SimpleLLM": SimpleLLM.__doc__}
+    for page in ("cli/spec_driven", "spec_driven_agent/models", "spec_driven_agent/api", "spec_driven_agent/usage"):
+        texts[page] = (_REPO / f"docs/source/{page}.rst").read_text(encoding="utf-8")
+    for place, text in texts.items():
+        assert re.search(r"cost\s+more,\s+not\s+less|usually\s+costs?\s+more", text), place
 
 
 def test_the_second_model_s_cost_reaches_the_cap(tmp_path):

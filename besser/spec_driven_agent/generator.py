@@ -92,7 +92,8 @@ class LLMGenerator(GeneratorInterface):
             slower and dependent on what the host happens to have.
         simple_llm: A second, cheaper model for the simple steps of the run: a dict with ``provider``,
             ``llm_model``, ``api_key`` and ``base_url``, each as the argument of that name. Left out,
-            the first model's provider picks its own cheap model for planning calls.
+            the first model's provider picks its own cheap model for planning calls. Where it has one
+            (Claude, OpenAI, Mistral), a second model usually makes the run cost more, not less.
     """
 
     def __init__(

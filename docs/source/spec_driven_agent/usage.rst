@@ -63,6 +63,9 @@ as ``simple_llm``, with the same names as the arguments of the first:
        simple_llm={"provider": "mistral", "llm_model": "mistral-small-latest"},  # and api_key, base_url
    )
 
+With a Claude, OpenAI or Mistral first model, as here, the run usually costs more, not less:
+:ref:`when a second model saves money <spec-driven-two-models-cost>`.
+
 A domain model is not required — a run can also be driven from a ``gui_model``,
 ``agent_model``, ``object_model``, ``quantum_circuit``, or a non-empty
 ``state_machines`` list, passed as the corresponding keyword argument. At least

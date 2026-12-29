@@ -431,6 +431,46 @@ It can be of another provider, with a key of its own. Name its model too: left o
 default, which is seldom the cheap one. There are exactly two: the planning model above is then not used,
 nor is ``BESSER_LLM_PLANNING_MODEL``. Without a second model nothing changes.
 
+.. _spec-driven-two-models-cost:
+
+**A second model does not always save money.** It depends on whether the first model has a planning model:
+
+- **It has one: the run usually costs more.** This is the default for Claude, OpenAI and Mistral. In a run with one
+  model, that cheap planning model already does the simple steps, and also chooses the generator, reads the
+  requirements, plans, and checks requirements again. With a second model, the first model does all of these but the
+  simple steps itself, at its own price. That holds even when the second model is the planning model itself.
+- **It has none, and its price is higher than the second model's: the run usually costs less**, because the simple steps
+  would otherwise run on the first model. This is so for a large Nebius model, and for a large model of any provider
+  when ``BESSER_LLM_PLANNING_MODEL`` is ``primary``.
+- **It has none, and it is as cheap as the second model or free** (a Claude Haiku model, the default Nebius model, a
+  server of your own, the ``free`` tier): there is nothing to save.
+
+The same small run, with scripted answers, list prices, tokens estimated from the length of the prompts and no prompt
+caching, and ``claude-sonnet-5`` as the first model:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 52 24 24
+
+   * - Second model
+     - First model plans on Claude Haiku (default)
+     - First model has no planning model
+   * - none
+     - $0.050
+     - $0.088
+   * - ``claude-haiku-5-5``
+     - $0.057
+     - $0.057
+   * - ``mistral-small-latest``
+     - $0.058
+     - $0.058
+   * - ``mistral-small-latest``, which calls one requirement missing
+     - $0.070
+     - $0.070
+
+To see whether your first model has one, look at the run log of a run with one model: its ``llm_call`` records then name
+a ``planning_model``. The recipe's ``usage`` shows what each run cost.
+
 A step counts as simple only when a check follows it that catches a wrong answer:
 
 .. _two-models-table:
@@ -453,7 +493,7 @@ A step counts as simple only when a check follows it that catches a wrong answer
    * - ``requirements_rejudge``: checking those again
      - first
      - Its answer is final: it starts a repair or settles a requirement.
-   * - ``routing``: choosing the generator and the kind of app
+   * - ``routing``: choosing the generator and the kind of app (``routing_target`` when only the kind is open)
      - first
      - The whole app is built on it, and nothing questions it later.
    * - ``requirements_extraction``: reading the requirements in the request

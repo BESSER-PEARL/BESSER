@@ -51,6 +51,12 @@ the requirements; ``--llm`` still writes and repairs the code (:ref:`which step 
 endpoint. Its key comes from its provider's variable. ``BESSER_API_KEY`` goes to one provider only: when the first
 model uses it, a second model of another provider needs its own variable. Both models count against ``--max-cost``.
 
+.. important::
+   With a Claude, OpenAI or Mistral model as ``--llm``, ``--simple-llm`` usually makes the run cost more, not less.
+   Without it, the provider's own cheap model already does the simple steps and several others, which ``--llm`` then
+   does itself. It saves money only when ``--llm`` has no such cheap model and costs more than the second one, as a
+   large Nebius model does. See :ref:`the comparison <spec-driven-two-models-cost>`.
+
 A model on your own computer
 ----------------------------
 

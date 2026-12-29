@@ -144,7 +144,10 @@ def add_parser(add_command: Callable[[str, str, str], argparse.ArgumentParser]) 
     parser.add_argument("--base-url", metavar="URL",
                         help="another endpoint for the provider; with local, the server's address")
     parser.add_argument("--simple-llm", metavar="NAME",
-                        help="a second, cheaper language model for the simple steps of the run (default: none)")
+                        help="a second, cheaper language model for the simple steps of the run (default: none). With a "
+                             "Claude, OpenAI or Mistral --llm the run usually costs more, not less: their own cheap "
+                             "model already does these steps. It saves money only when --llm has none and costs more "
+                             "than this one, as a large nebius model does")
     parser.add_argument("--simple-provider", metavar="NAME", help="its provider (default: that of --provider)")
     parser.add_argument("--simple-base-url", metavar="URL",
                         help="its endpoint (default: that of --base-url for the same provider)")

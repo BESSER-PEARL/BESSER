@@ -12,6 +12,9 @@ every other step     first        nothing after it notices a wrong answer, or it
 generators, checks   none         deterministic tools
 ==================== ============ ==========================================================
 
+A run does not always cost less with it: the provider's own cheap planning model, which did more than the simple
+steps, is then not used (``docs/source/spec_driven_agent/models.rst`` says when it saves money).
+
 A simple step the second model does not do (an error, a refusal, an unusable answer, a request too long for it)
 goes to the first model, once. With no second model nothing here runs: the steps get the first client itself.
 The user's version of the table is in ``docs/source/spec_driven_agent/models.rst``.
@@ -125,8 +128,8 @@ class StepClient:
     """The client of one step in a run with two models: the first model's, except that ``planning_model``, which
     a step's caller asks first, is the second model in a simple step and nothing in any other.
 
-    A failure of the second model is raised, and the caller then asks again without ``planning_model``: the first
-    model. Every later call of the step goes there too.
+    The second model is asked once. A failure of it is raised, and the caller then asks again; so does a caller that
+    cannot use its answer. Every such later call goes to the first model.
     """
 
     def __init__(self, first: LLMProvider, second: SecondModel, purpose: str):
@@ -152,6 +155,11 @@ class StepClient:
     def max_tokens(self, value: int) -> None:
         self._first.max_tokens = value
 
+    @property
+    def second_answered(self) -> bool:
+        """The second model's answer is the last one the step got."""
+        return self.planning_model is not None and bool(self._asked)
+
     def who(self) -> dict[str, Any]:
         """What the run log says of the step: the model that answered, all that were asked, and the failure."""
         asked = {"asked": list(self._asked)} if len(self._asked) > 1 else {}
@@ -160,9 +168,11 @@ class StepClient:
 
     def chat(self, *args, model_override: str | None = None, cache_system: bool = False, **call) -> dict:
         second = self._second.client
-        if self.planning_model is None or model_override is None:
-            if self.planning_model is not None and not self._asked:
-                self._fail("the request is too long for it")  # the caller's check of its window refused it
+        if self.planning_model is None or model_override is None or self._asked:
+            if self._step is not None and not self._failure:  # why the first model gets a simple step
+                self._fail("its API key was refused" if self._second.key_refused
+                           else "its answer was not usable" if self._asked
+                           else "the request is too long for it")  # the caller's check of its window refused it
             return self._send(self._first, args, call, cache_system)
         own_limit = second.max_tokens
         second.max_tokens = min(own_limit, self._first.max_tokens)  # what the caller fitted to its window

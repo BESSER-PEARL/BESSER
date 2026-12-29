@@ -20,6 +20,7 @@ Phase 3 (validation & fix):
 
 import contextlib
 import contextvars
+import functools
 import hashlib
 import json
 import logging
@@ -2383,7 +2384,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 if self._modify_mode:  # the carried requirements the planner was handed as delivered, not as work
                     call["delivered_requirements"] = [
                         item["id"] for item in self._split_delivered(self._requirements_for_validation())[1]]
-                gap_tasks = analyze_gaps_via_llm(
+                list_the_work = functools.partial(
+                    analyze_gaps_via_llm,
                     # The user's words; the notes go apart, as the ledger reads them.
                     instructions=_requirements_ledger.original_request(planner_instructions),
                     assistant_notes=_requirements_ledger.assistant_notes(planner_instructions),
@@ -2406,6 +2408,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     routed_stack=self._unsupported_stack,
                     previous_target=self._previous_target,
                 )
+                gap_tasks = list_the_work()
+                if (gap_tasks is None and self._step is not None and self._step.second_answered
+                        and self._verification_call_allowed()):
+                    gap_tasks = list_the_work()  # no task of the second model's list was usable: the first one's turn
                 call["outcome"] = "failed" if gap_tasks is None else "ok"
                 call["tasks"] = len(gap_tasks or [])
             self._gap_analysis_kind = "failed" if gap_tasks is None else "tasks" if gap_tasks else "empty"
@@ -5598,7 +5604,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             return []
         digest, digest_gaps, _shown = _requirements_ledger.judge_digest_details(
             # Sized for the first model, which gets the step when the code is too long for the second.
-            self.output_dir, requirements, self._step_client("judge_digest"), original_spec=self._judge_scope_authority(),
+            self.output_dir, requirements, self._step_client("judge_digest"),
+            original_spec=self._judge_scope_authority(),
             stylesheets=_requirements_ledger.shows_stylesheets(requirements))
         cache_key = self._requirement_cache_key(requirements)
         imports = self._import_index(cache_key)
@@ -5639,7 +5646,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     f"checking {counted(len(to_judge), 'requirement')} against the code")
             with self._traced_llm_call("requirements_judge") as call:
                 verdicts = _requirements_ledger.judge_coverage(
-                    to_judge, digest, self._step_client("requirements_judge"), original_spec=self._judge_scope_authority(),
+                    to_judge, digest, self._step_client("requirements_judge"),
+                    original_spec=self._judge_scope_authority(),
                     can_call=self._verification_call_allowed, element_names=self._model_element_names(),
                 ) if to_judge else []
                 call.update(_judge_outcome(to_judge, verdicts))
@@ -5814,13 +5822,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 previous = [{**checked[rid], **({_requirements_ledger.ATTEMPT_OBSERVED: observed} if observed else {})}
                             for rid in batch]
                 focused_digest, gaps, shown = _requirements_ledger.judge_digest_details(
-                    self.output_dir, to_rejudge, self._step_client("judge_digest"), original_spec=self._judge_scope_authority(),
+                    self.output_dir, to_rejudge, self._step_client("judge_digest"),
+                    original_spec=self._judge_scope_authority(),
                     previous_verdicts=previous, focus_paths=focus_paths)
                 self._report_round_step(
                     f"checking {counted(len(to_rejudge), 'requirement')} again with the relevant files shown")
                 with self._traced_llm_call("requirements_rejudge") as call:
                     repair = _requirements_ledger.judge_coverage(
-                        to_rejudge, focused_digest, self._step_client("requirements_rejudge"), original_spec=self._judge_scope_authority(),
+                        to_rejudge, focused_digest, self._step_client("requirements_rejudge"),
+                        original_spec=self._judge_scope_authority(),
                         previous_verdicts=previous, can_call=self._verification_call_allowed,
                         element_names=self._model_element_names(),
                     )
@@ -6022,12 +6032,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 self._previous_verdicts = None
                 self._requirement_extraction_attempts += 1
                 self._requirements = _requirements_ledger.extract_requirements(
-                    instructions, self._step_client("requirements_extraction"), can_call=self._verification_call_allowed,
+                    instructions, self._step_client("requirements_extraction"),
+                    can_call=self._verification_call_allowed,
                     element_names=self._model_element_names(),
                     last_attempt=self._requirement_extraction_attempts >= 2, domain_model=self.domain_model)
             elif not previous:
                 self._requirements = _requirements_ledger.extract_requirements(
-                    instructions, self._step_client("requirements_extraction"), can_call=self._verification_call_allowed,
+                    instructions, self._step_client("requirements_extraction"),
+                    can_call=self._verification_call_allowed,
                     element_names=self._model_element_names(),
                     last_attempt=self._requirement_extraction_attempts >= 2, domain_model=self.domain_model)
             call["outcome"] = "failed" if self._requirements is None else "ok"

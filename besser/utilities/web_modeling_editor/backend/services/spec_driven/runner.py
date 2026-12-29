@@ -2065,7 +2065,8 @@ class SmartGenerationRunner:
         # open an arbitrary user URL is an SSRF surface on a shared box, so it
         # is opt-in per deploy (local / on-prem set the flag). Fail fast
         # with a clear, actionable message.
-        if any(choice.base_url for choice in self.request.llm_choices()) and not get_settings().llm_allow_custom_base_url:
+        if (any(choice.base_url for choice in self.request.llm_choices())
+                and not get_settings().llm_allow_custom_base_url):
             yield self._sse(ErrorEvent(
                 code="BAD_REQUEST",
                 message=(

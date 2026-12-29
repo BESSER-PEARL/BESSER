@@ -325,8 +325,9 @@ Request body
        ``{provider, llm_model, api_key, base_url}``, each under the rules of the
        field of that name above, so it needs a key of its own unless its provider
        is a keyless tier, and ``sponsored`` needs the ``demo_token``. An error names
-       the field (``simple_llm``). Left out or ``null``, the run uses one model. See
-       :ref:`spec-driven-two-models`.
+       the field (``simple_llm``). Left out or ``null``, the run uses one model. With a
+       Claude, OpenAI or Mistral first model it usually makes the run cost more, not
+       less. See :ref:`spec-driven-two-models`.
    * - ``max_cost_usd``
      - float
      - Soft spend cap for all the run's models together, clamped to the server hard cap (default 5.0, max 5.0).

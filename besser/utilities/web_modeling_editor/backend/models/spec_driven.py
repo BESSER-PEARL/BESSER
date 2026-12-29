@@ -211,7 +211,10 @@ class _LLMChoice(BaseModel):
 
 
 class SimpleLLM(_LLMChoice):
-    """A run's second, cheaper model, which does its simple steps (``simple_llm``)."""
+    """A run's second, cheaper model, which does its simple steps (``simple_llm``).
+
+    With a Claude, OpenAI or Mistral first model it usually makes the run cost more, not less.
+    """
 
 
 class SmartGenerateRequest(_LLMChoice, _PlanOverrides):
@@ -236,7 +239,9 @@ class SmartGenerateRequest(_LLMChoice, _PlanOverrides):
     simple_llm
         Optional second, cheaper model for the simple steps of the run: an
         object with ``provider``, ``llm_model``, ``api_key`` and ``base_url``
-        under the same rules. Left out or null, the run uses one model.
+        under the same rules. Left out or null, the run uses one model. With
+        a Claude, OpenAI or Mistral first model, whose provider's own cheap
+        model already does these steps, the run usually costs more, not less.
     max_cost_usd
         Soft cap for LLM spend in USD. Clamped to the server hard cap.
     max_runtime_seconds

@@ -307,6 +307,36 @@ def test_the_icon_of_a_date_field_is_seen(app, picture, device, part, field):
     assert picture(css + icon % "visible", body) != picture(css + icon % "hidden", body)
 
 
+BACKGROUNDS = pytest.mark.parametrize("design", [
+    "html { background: #fde68a }",
+    ":root { background-color: #fde68a }",
+    "html { background: linear-gradient(#fde68a, #1e3a8a) }",
+    "body { background: #fde68a; margin: 20px }",
+    ".app-main > div { background: #fde68a }",
+], ids=["html", "root", "gradient", "body", "page"])
+PAGE = '<div class="app-container"><main class="app-main"><div style="height: 50px"></div></main></div>'
+PAGE_LAYOUT = "body { margin: 0 } .app-main > div { min-height: 100vh } "
+
+
+def _light(app):
+    return app.file("index.css").replace('@import "tailwindcss";', "").replace("color-scheme: light dark", "color-scheme: light")
+
+
+@BACKGROUNDS
+def test_a_background_of_the_design_is_seen_in_the_light(app, picture, design):
+    """One on html alone was under the white of the body; with that white on html, one on body ended with the body."""
+    assert picture(_light(app) + design, PAGE) == picture(PAGE_LAYOUT + design, PAGE)
+
+
+@BACKGROUNDS
+def test_a_background_of_the_design_is_printed_over_a_white_body(app, printed, design):
+    """The white that is under the design on a screen hid its backgrounds in print and PDF."""
+    paper = printed(_light(app) + design, PAGE)
+
+    assert paper == printed(PAGE_LAYOUT + "body { background-color: #fff } " + design, PAGE)
+    assert paper != printed(PAGE_LAYOUT, PAGE)  # it is in the PDF
+
+
 # Just enough of a browser for surfaces.ts: elements with the colours a browser would compute for them.
 BROWSER = """
 type Styles = { color?: string; backgroundColor?: string; backgroundImage?: string; opacity?: string };

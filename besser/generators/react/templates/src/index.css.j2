@@ -62,9 +62,24 @@ code {
 }
 
 @layer components {
-  /* White in the light as well: the icon of a see-through date field takes its colour from what is under it. */
-  body {
-    background-color: var(--bsr-page, #fff);
+  /* In the light, white where the design paints nothing: the icon of a see-through date field takes its colour from
+     what is under it. Multiplied, white changes no background of the design. A background on body would hide one on
+     html; one on html would end a background on body with the body, where a wide part goes on. */
+  @media screen {
+    html::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      background-color: light-dark(#fff, transparent);
+      mix-blend-mode: multiply;
+    }
+  }
+  /* On paper that white would hide the backgrounds of the design. */
+  @media print {
+    body {
+      background-color: var(--bsr-page, #fff);
+    }
   }
 
   /* A page fills the window above the footer, so its background does too. */
@@ -369,6 +384,7 @@ code {
   /* In a layer: the colours of the design win. */
   @layer components {
     body {
+      background-color: var(--bsr-page, #fff);
       color: var(--bsr-text, #000);
     }
     /* The text of a light part, and a text of the design too dark for a dark page (surfaces.ts gives both colours). */

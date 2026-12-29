@@ -22,7 +22,7 @@ from besser.BUML.notations.left_out import LeftOut
 from besser.BUML.notations.structuralPlantUML import read_plantuml_leniently
 from besser.utilities import domain_model_to_code
 
-__all__ = ["DrawIOError", "read_drawio", "structural_drawio_to_buml"]
+__all__ = ["DrawIOError", "read_drawio", "read_drawio_file", "structural_drawio_to_buml"]
 
 #: Pages can be compressed; all of them together may unpack to this much.
 _MAX_UNPACKED = 10 * 1024 * 1024
@@ -91,17 +91,22 @@ def structural_drawio_to_buml(drawio_file_path: str, buml_file_path: str = None)
     Raises:
         DrawIOError: The file is no drawing, or it holds no class.
     """
-    try:
-        with open(drawio_file_path, encoding="utf-8-sig") as file:
-            text = file.read()
-    except UnicodeDecodeError as exc:
-        raise DrawIOError("The file is not UTF-8 text.") from exc
-    model, messages = read_drawio(text)
+    model, messages = read_drawio_file(drawio_file_path)
     for message in messages:
         warnings.warn(message, UserWarning, stacklevel=2)
     if buml_file_path:
         domain_model_to_code(model, buml_file_path)
     return model
+
+
+def read_drawio_file(path: str) -> tuple[DomainModel, list[str]]:
+    """:func:`read_drawio` of the file at ``path``."""
+    try:
+        with open(path, encoding="utf-8-sig") as file:
+            text = file.read()
+    except UnicodeDecodeError as exc:
+        raise DrawIOError("The file is not UTF-8 text.") from exc
+    return read_drawio(text)
 
 
 def read_drawio(text: str) -> tuple[DomainModel, list[str]]:
@@ -352,10 +357,11 @@ class _Labels:
         names = []
         for label in (edge, *edge.children):  # a line has a text of its own, which can stand at an end too
             text = " ".join(label.lines).replace('"', "'")
-            # By the convention of this importer a word with a capital names the association, wherever it stands.
+            # By the convention of this importer a word with a capital names the association, wherever it stands;
+            # an N or M alone at an end is "many".
             if label.x == 0 and _MULTIPLICITY.fullmatch(text):
                 left_out.add("Multiplicities in the middle of a line were left out, they are for no end", text)
-            elif text[:1].isupper() or label.x == 0:
+            elif label.x == 0 or text[:1].isupper() and text not in ("N", "M"):
                 names.append(text)
             elif text:
                 ends[label.x >= 0].append(_end_label(text))

@@ -17,6 +17,7 @@ from besser.BUML.metamodel.structural import (
     Enumeration, EnumerationLiteral, FloatType, Generalization, IntegerType, Metadata, Multiplicity, Property,
     StringType, TimeDeltaType, TimeType, Type, UNLIMITED_MAX_MULTIPLICITY,
 )
+from besser.BUML.notations.ocl import BOCLSyntaxError, parse_ocl
 from besser.utilities.identifiers import sanitize_identifier
 
 from .script import CHECKS, Column, ForeignKey, Script, Table, key_of, read_script
@@ -29,6 +30,7 @@ _AS_TEXT = "Types the model does not have became text"
 _DEFAULTS = "Defaults and values the database computes were left out"
 _KEYS = "Keys the database numbers are not attributes, the generated app has its own id"
 _KEYS_TOGETHER = "Rules that several columns are unique together were left out"
+_KEY_ALONE = "Rules that one column is unique were left out, OCL cannot read the name of the column or its table"
 _RENAMED = "Names were changed, a model has letters, digits and _ only"
 _LITERALS = "Values were renamed to be names of a model"
 #: The column that tells the subclasses apart in the tables BESSER generates.
@@ -86,7 +88,7 @@ class _ModelBuilder:
         self.enumerations: dict[str, Enumeration] = {}  # the types of the script, by name
         self.literals: dict[Enumeration, dict[str, str]] = {}  # {value of the script: name of the literal}
         self.associations: list[BinaryAssociation] = []
-        self.constraints: list[Constraint] = []
+        self.unique: list[tuple[Class, Property, str]] = []  # what is unique on its own, and how the script calls it
 
     def build(self, name: str) -> DomainModel:
         tables = self.script.tables
@@ -116,9 +118,11 @@ class _ModelBuilder:
         link_classes = [self._join(table, references[id(table)]) for table in joins]
 
         types: list[Type] = [*self.classes.values(), *filter(None, link_classes)]
-        return DomainModel(sanitize_identifier(name, strip_underscores=True, empty="ImportedModel"),
-                           types={*types, *self.literals}, associations=set(self.associations),
-                           generalizations=set(generalizations), constraints=set(self.constraints))
+        model = DomainModel(sanitize_identifier(name, strip_underscores=True, empty="ImportedModel"),
+                            types={*types, *self.literals}, associations=set(self.associations),
+                            generalizations=set(generalizations))
+        model.constraints = self._unique_rules(model)
+        return model
 
     # -- how the tables relate ---------------------------------------------------------------------------------
 
@@ -306,13 +310,29 @@ class _ModelBuilder:
             elif only and not any(attribute.is_optional for attribute in attributes):
                 for attribute in attributes:
                     attribute.is_external_id = True
-            elif len(columns) == 1 and (cls.name + attributes[0].name).isascii():
-                name = f"{cls.name}_{attributes[0].name}_unique"
-                self.constraints.append(Constraint(
-                    name, cls, f"context {cls.name} inv {name}: "
-                               f"{cls.name}.allInstances()->isUnique({attributes[0].name})", "OCL"))
+            elif len(columns) == 1:
+                self.unique.append((cls, attributes[0], _shown(table, columns)))
             else:
                 self.left_out.add(_KEYS_TOGETHER, _shown(table, columns))
+
+    def _unique_rules(self, model: DomainModel) -> set[Constraint]:
+        """An ``isUnique`` rule for each attribute that is unique on its own, as the OCL parser reads it: a word of
+        OCL, such as ``date``, is a name only behind a dot."""
+        rules = set()
+        for cls, attribute, shown in self.unique:
+            name = f"{cls.name}_{attribute.name}_unique"
+            for key in (attribute.name, f"x | x.{attribute.name}"):
+                text = f"context {cls.name} inv {name}: {cls.name}.allInstances()->isUnique({key})"
+                try:
+                    read = parse_ocl(text, model, context_class=cls).ast
+                except BOCLSyntaxError:
+                    continue
+                if read.arguments == [attribute]:  # ``self`` is read, as the object
+                    rules.add(Constraint(name, cls, text, "OCL"))
+                    break
+            else:
+                self.left_out.add(_KEY_ALONE, shown)
+        return rules
 
     def _checks(self, table: Table, cls: Class) -> None:
         """A list of allowed values becomes an enumeration, limits of a number its range."""

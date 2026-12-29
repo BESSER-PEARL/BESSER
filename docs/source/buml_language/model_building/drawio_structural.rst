@@ -71,8 +71,9 @@ What is read
 * **Enumerations**, a class with ``<<enumeration>>`` above its name, **interfaces**, and **abstract classes**, whose name is
   in italics. Interfaces become abstract classes.
 * **Associations**: a line between two classes, with any arrow or none. A filled diamond is a composition, whichever side it
-  is on. Text near an end gives its multiplicity (``0..*``, ``1``), its name (``books``) or both (``books [0..*]``).
-  Text in the middle, and text that starts with a capital, is the name of the association. Crow's foot ends are read as
+  is on. Text near an end gives its multiplicity (``0..*``, ``1``, ``N``), its name (``books``) or both (``books [0..*]``).
+  Text in the middle, and text that starts with a capital, is the name of the association; an ``N`` or ``M`` alone near an end is
+  "many". Crow's foot ends are read as
   multiplicities.
 * **Generalizations**, an empty arrow head, also with a dashed line.
 * **Association classes**, a line from a class to the line between two others.

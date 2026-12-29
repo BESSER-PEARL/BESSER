@@ -72,9 +72,9 @@ def _read_plantuml(paths: Sequence[Path]) -> _Imported:
 
 
 def _read_drawio(paths: Sequence[Path]) -> _Imported:
-    from besser.BUML.notations.structuralDrawIO.structural_drawio_to_buml import structural_drawio_to_buml
+    from besser.BUML.notations.structuralDrawIO import read_drawio_file
 
-    return structural_drawio_to_buml(str(paths[0])), []
+    return read_drawio_file(str(paths[0]))
 
 
 def _read_csv(paths: Sequence[Path]) -> _Imported:
@@ -169,8 +169,8 @@ def import_models(fmt: ImportFormat, inputs: Sequence[str]) -> tuple[LoadedModel
     try:
         with _logged_warnings() as logged:
             model, warnings = fmt.read(paths)
-        # What an importer only logs (a dangling draw.io edge, the file cap of a code import) is a warning of
-        # the result, which a --json or MCP caller reads; a message it also returns is not repeated.
+        # What an importer only logs (the file cap of a code import) is a warning of the result, which a --json or
+        # MCP caller reads; a message it also returns is not repeated.
         warnings = [*warnings, *(message for message in logged
                                  if not any(message == said or message.endswith(f": {said}") for said in warnings))]
     except ModelLoadError:

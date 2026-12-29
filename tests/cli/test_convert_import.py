@@ -64,6 +64,22 @@ def test_a_drawio_class_diagram_becomes_a_buml_file(besser):
     assert "Book" in _classes(besser, "drawn.py")
 
 
+def test_what_a_drawio_drawing_has_and_the_model_does_not_is_a_warning(besser, write):
+    """Before: a Python warning on standard error, and an empty list in the result."""
+    def box(cell_id, name):
+        return f'<mxCell id="{cell_id}" value="{name}" style="swimlane;" vertex="1" parent="1"/>'
+
+    write("shop.drawio", f"""<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>{box("a", "Order")}
+        {box("b", "Line")}<mxCell id="e" edge="1" parent="1" source="a" target="b" value="Has"/>
+        <mxCell id="f" edge="1" parent="1" source="a" value="ships to"/></root></mxGraphModel>""")
+
+    said = "Lines that do not connect two classes were left out: ships to"
+    assert besser("convert", "shop.drawio", "-o", "shop.py", "--json").json["warnings"] == [said]
+    text = besser("convert", "shop.drawio", "-o", "shop.py")
+    assert text.returncode == 0
+    assert text.stderr == f"warning: {said}\n"
+
+
 def test_csv_files_become_classes_linked_by_their_id_columns(besser, write):
     write("author.csv", "id,name\n1,Ada\n2,Bo\n")
     write("book.csv", "id,title,pages,author_id\n1,Notes,120,1\n2,Poems,80,2\n")

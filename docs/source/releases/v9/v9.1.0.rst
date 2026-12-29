@@ -532,6 +532,10 @@ GitHub
 * If the repository's model has elements your project does not have, and the editor cannot know whether you removed them,
   the deploy waits on such a branch too, and the editor names them.
 * The last deploy is also found from another browser, for apps deployed with BESSER 8.11.0 or later.
+* **The keys, tokens and passwords of an agent stay out of the repository.** Render asks for them when it creates the
+  service. For an agent that is online already, deploy it again and enter them on the Environment page of its service, under
+  the names in the repository's ``render.yaml``. If you deployed an agent with keys before, the history of its
+  repository still has them: replace them with new ones at the provider.
 * **GitHub sign-in finishes in the browser tab that started it.** Editor tabs opened before the update can still sign in
   with this version of the backend.
 

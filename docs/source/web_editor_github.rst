@@ -149,6 +149,19 @@ written, by every path including ``/github/deploy-webapp``; the editor keeps the
 (``shared/utils/redactedSecrets.ts``). New repositories are private unless the
 user asks otherwise.
 
+``/github/deploy-webapp`` generates the code from the same redacted diagram, so
+no generated file holds a credential either. In the agent's ``config.yaml`` each
+one is an environment variable, named after its place there: ``nlp.openai.api_key``
+is ``${OPENAI_API_KEY}``, ``platforms.telegram.token`` ``${TELEGRAM_TOKEN}`` and the
+password of the database ``shop`` ``${SQL_SHOP_DB_PASSWORD}``. ``render.yaml`` lists
+them with ``sync: false``, so Render asks for the values when it creates the
+service (for an existing service they are entered on its Environment page), and
+its start command writes them into ``config.yaml`` there. ``warnings`` of the
+answer names the settings of each service, and so does the README of a new
+repository. A credential in another place, such as the code of a tool, is
+``[REDACTED]`` in the generated file, which ``warnings`` names too. An agent without
+credentials is deployed with the ``config.yaml`` the user wrote.
+
 Sign-in and the session
 -----------------------
 

@@ -845,7 +845,8 @@ Changes the domain model, the screens or the :ref:`conversational agent
 <cli/state_machine>`, or :doc:`a model of another kind <cli/model_elements>`) with one command per change,
 so that a coding agent does not read the file or write a script that patches
 it. The file is the one named by ``-f FILE`` (``--file``, ``--model``), else the ``model`` of
-``besser.toml``, else ``model.py``; ``--use NAME`` picks the domain model when
+``besser.toml``, else ``model.py``. When ``besser.toml`` has a mistake and no ``-f`` is given, no file is
+changed and the mistake is named (exit status 2). ``--use NAME`` picks the domain model when
 the file holds several, and the GUI model ``add-screen`` adds to (repeat it to
 name one of each).
 
@@ -902,7 +903,8 @@ name one of each).
    * - ``add-association NAME END END [--composite]``
      - A binary association; each end is ``role:Class[multiplicity]`` with
        ``[1]``, ``[0..1]``, ``[*]``, ``[1..*]`` or ``[n..m]``. ``--composite``
-       makes the first end the whole.
+       makes the first end the whole. When the file has objects that now
+       lack a required link, a warning names them; ``connect`` adds the link.
    * - ``add-association-class NAME END END [ATTRIBUTE...]``
      - A class that is an association: one object per linked pair, with
        attributes of its own, such as the grade of an enrollment

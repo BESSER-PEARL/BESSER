@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import uuid
+from typing import Sequence
 
 from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
 from besser.generators.agents.agent_dependencies import baf_dependency_extras
@@ -58,6 +59,24 @@ def agent_needs_torch(base_dir: str, agent_file: str, ic_tech: str) -> bool:
         return ic_tech == "classical"
 
 
+def load_config_code(settings: Sequence[str] = ()) -> str:
+    """The Python of a start command that reads ``config.yaml`` into ``c``. ``settings`` names the environment
+    variables whose values take the place of the ``${NAME}`` texts in it; one that is not set stays a text.
+
+    It stands between double quotes of a shell in a plain YAML text: no ``$``, no ``"`` and no colon before a space.
+    """
+    if not settings:
+        return "c = yaml.safe_load(open('config.yaml')); "
+    return (
+        "f = lambda v:({k:f(x) for k, x in v.items()} if isinstance(v, dict) else [f(x) for x in v] "
+        "if isinstance(v, list) else os.path.expandvars(v) if isinstance(v, str) else v); "
+        "c = f(yaml.safe_load(open('config.yaml'))); "
+        # The editor leaves out what is off, and the rest of the command sets values in these.
+        "[c.setdefault(a, {}).setdefault(b, {}) for a, b in (('platforms', 'websocket'), ('db', 'monitoring'), "
+        "('db', 'streamlit'), ('nlp', 'openai'))]; "
+    )
+
+
 def _has_personalization(agent_config: object) -> bool:
     """Return True if the agent config carries a non-empty personalization mapping.
 
@@ -97,6 +116,7 @@ def add_chatbot_deployment_configs(
     agent_model,
     agent_config: object = None,
     service_suffix: str | None = None,
+    settings: Sequence[str] = (),
 ) -> None:
     """Add a Render blueprint for deploying one standalone chatbot service.
 
@@ -106,6 +126,9 @@ def add_chatbot_deployment_configs(
     In that case we also provision a Render-managed Postgres in the blueprint
     and wire its credentials into ``STREAMLIT_DB_*`` env vars on the web service
     so the deployed agent can connect without any manual setup.
+
+    ``settings`` names the environment variables ``config.yaml`` takes keys from (``${NAME}``):
+    Render asks for each.
     """
     if not service_suffix:
         service_suffix = uuid.uuid4().hex[:6]
@@ -141,7 +164,7 @@ def add_chatbot_deployment_configs(
     # DB env vars are present (e.g. no personalization), keep the DB disabled.
     yaml_patch = (
         "import yaml, os; "
-        "c = yaml.safe_load(open('config.yaml')); "
+        f"{load_config_code(settings)}"
         "c['platforms']['websocket']['host'] = '0.0.0.0'; "
         "c['platforms']['websocket']['port'] = 8765; "
         "ws = c['platforms']['websocket']; "
@@ -189,6 +212,10 @@ def add_chatbot_deployment_configs(
                 f"          name: {db_name}",
                 f"          property: {prop}",
             ]
+
+    for name in settings:
+        if f"      - key: {name}" not in env_var_lines:
+            env_var_lines += [f"      - key: {name}", "        sync: false"]
 
     env_vars_block = "\n".join(env_var_lines)
 

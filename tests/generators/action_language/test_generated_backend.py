@@ -162,3 +162,21 @@ def test_a_record_is_known_by_its_own_key(app, author, isbn):
     second = _post(app, "book", isbn=f"{isbn}-2", title="Second")["isbn"]
     call(app, "author", author, "replace", b=second)
     assert _books(app, author) == [second]
+
+
+def test_a_class_with_an_accented_name_reads_and_writes_its_links(tmp_path):
+    """The functions its methods call were only imported when their names had no accent."""
+    team = Class("Équipe", {Property("name", StringType)})
+    book = Class("Book", {Property("isbn", StringType, is_id=True)})
+    add_bal_method(team, "publish", None, "this.books.add(b);", [Parameter("b", book)])
+    add_bal_method(team, "how_many", IntegerType, "return this.books.size();")
+    add_bal_method(team, "one_more", IntegerType, "return this.how_many() + 1;")
+    writes = BinaryAssociation("writes", {Property("writer", team, multiplicity=OPTIONAL),
+                                          Property("books", book, multiplicity=MANY)})
+    BackendGenerator(DomainModel("Shop", types={team, book}, associations={writes}),
+                     output_dir=str(tmp_path), tests=True).generate()
+    with booted(tmp_path) as (client, _):
+        writer = _post(client, "équipe", name="Zoë")["id"]
+        _post(client, "book", isbn="b1")
+        call(client, "équipe", writer, "publish", b="b1")
+        assert call(client, "équipe", writer, "one_more") == "2"

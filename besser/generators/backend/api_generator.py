@@ -284,7 +284,7 @@ def cross_router_calls(method_code: str, current_class_name: str, class_names: L
         return []
 
     current_lower = current_class_name.lower()
-    candidate_names = set(re.findall(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(", method_code))
+    candidate_names = set(re.findall(r"\b(\w+)\s*\(", method_code))
 
     found = set()
     for target in class_names:

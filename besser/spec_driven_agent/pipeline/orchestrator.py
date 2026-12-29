@@ -492,6 +492,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     # ...and hands off: Phase 3 builds, boots and checks the app, so verifying is left to it.
     _MODIFY_QUIET_HANDOFF_CALLS = 24
 
+    simple_llm: SecondModel | None = None
+    # The client of the step that runs now, or ran last: which model answered goes to the run log.
+    _step: StepClient | None = None
+
     def __init__(
         self,
         llm_client: ClaudeLLMClient,
@@ -553,8 +557,6 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     ):
         self.client = llm_client
         self.simple_llm = simple_llm
-        # The client of the step that runs now, or ran last: which model answered goes to the run log.
-        self._step: StepClient | None = None
         if simple_llm is not None:
             simple_llm.on_notice = self._report_second_model
             simple_llm.client.usage.count_into(llm_client.usage, simple_llm.provider)

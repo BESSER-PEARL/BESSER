@@ -715,8 +715,10 @@ class Comparison:
     def _keeps_values(self, column, old):
         """Whether each value stays as it is: a whole number that becomes a decimal one, and text that fits the new
         length. The literals of an enumeration are compared elsewhere. An attribute with several values keeps those that
-        it reads as a list of one."""
+        it reads as a list of one. One of texts or of any type reads every text, so it keeps only what was a text."""
         if hasattr(column.type, "of"):  # _Several of sql_alchemy.py
+            if isinstance(old, sa.LargeBinary) or (column.type.of in (str, object) and not _is_text(old)):
+                return False
             if isinstance(old, sa.Float):
                 self.decimals.append((column.table.name, column.name))
             return self._reads_as_list(column)

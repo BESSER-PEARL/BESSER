@@ -125,7 +125,8 @@ step cannot wait, and if you edited an app that you want to generate again, do :
    An attribute such as ``tags: str [0..*]`` was one value in the generated code. It is a list now in the Python classes,
    Pydantic, SQLAlchemy, the FastAPI backend, Django and the web app, where the form takes the values with commas between
    them. The database keeps the list as text. SQLAlchemy reads a value saved before as a list of one. The FastAPI backend
-   changes the column when it starts, in SQLite and PostgreSQL. For MySQL, and for SQLAlchemy classes used on their own in
+   changes the column when it starts, in SQLite and PostgreSQL; with records that have a value of the type ``any`` there,
+   it does not start and changes nothing. For MySQL, and for SQLAlchemy classes used on their own in
    PostgreSQL, change the column to ``TEXT`` first unless it is that already: a number, a date, an enumeration or a text
    with a maximum length has no room for a list. These statements were not tried on every type of column:
 

@@ -23,9 +23,9 @@ import pytest
 import sqlalchemy as sa
 
 from besser.BUML.metamodel.structural import (
-    AssociationClass, BinaryAssociation, BooleanType, Class, Constraint, DateTimeType, DateType, DomainModel, Enumeration,
-    EnumerationLiteral, FloatType, Generalization, IntegerType, Multiplicity, Property, StringType, TimeDeltaType,
-    TimeType,
+    AnyType, AssociationClass, BinaryAssociation, BooleanType, Class, Constraint, DateTimeType, DateType, DomainModel,
+    Enumeration, EnumerationLiteral, FloatType, Generalization, IntegerType, Multiplicity, Property, StringType,
+    TimeDeltaType, TimeType,
 )
 from besser.generators.backend import BackendGenerator
 from tests.generators.backend.generated_app import forget_app_modules
@@ -543,7 +543,10 @@ def test_a_decimal_number_in_a_list_keeps_its_digits(sqlite_app):
 
 
 @pytest.mark.parametrize("before, value, now", [
-    (IntegerType, 7, BooleanType), (FloatType, 3.7, IntegerType), (IntegerType, 20240131, DateType)])
+    (IntegerType, 7, BooleanType), (FloatType, 3.7, IntegerType), (IntegerType, 20240131, DateType),
+    # A value of any type is stored as bytes, and a list of texts or of any type reads whatever text they become.
+    (AnyType, "x", AnyType), (AnyType, 7, StringType), (AnyType, 7, IntegerType),
+    (FloatType, 1.5, StringType), (BooleanType, True, StringType), (BooleanType, True, AnyType)])
 def test_one_value_that_a_list_of_another_type_does_not_read(app, before, value, now):
     with_book(app, Property("mark", before), record={"mark": value})
     app.generate(cls("Book", Property("mark", now, multiplicity=Multiplicity(0, "*"))))

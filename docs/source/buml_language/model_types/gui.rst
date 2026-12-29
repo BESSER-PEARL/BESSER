@@ -244,7 +244,8 @@ Sign-in
 -------
 
 A ``LoginComponent`` is the place on a page where people sign in. An app with one on any of its pages asks for a
-signed-in person on **all** of them: whoever is signed out sees only the pages with the component.
+signed-in person on **all** of them: whoever is signed out sees only the pages with the component. On those, everything
+that reads or saves records (a table, a chart, a bound form, a section of ``src/extensions.tsx``) appears after signing in.
 
 .. code-block:: python
 

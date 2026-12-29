@@ -67,6 +67,82 @@ def test_a_page_called_as_the_panel_gets_another_name(generate):
     assert "const SignInPanelPage: React.FC" in (src / "pages" / "SignInPanelPage.tsx").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("accounts", [False, True])
+def test_without_the_component_a_page_of_that_name_keeps_it(generate, accounts):
+    src = generate({"Sign in panel": [], "Signed in only": []}, accounts=accounts)
+    assert sorted(path.name for path in (src / "pages").iterdir()) == ["SignInPanel.tsx", "SignedInOnly.tsx"]
+
+
+def test_the_forms_of_the_panel_have_a_place_of_their_own_inside_a_form_of_the_page(generate):
+    """A browser stops the submit event of a form inside another at the outer one, before React hears of it: the browser
+    sent the form itself, with the password in the address. React also listens at the place of a portal."""
+    form = {"type": "form", "tagName": "form", "components": [
+        {"tagName": "input", "type": "input", "attributes": {"name": "code"}}, {"tagName": "div", "components": [login()]}]}
+    src = generate({**PAGES, "Welcome": [form]})
+    page = (src / "pages" / "Welcome.tsx").read_text(encoding="utf-8")
+    assert page.index("<FormBlock") < page.index("<SignInPanel") < page.index("</FormBlock>")
+    panel = (src / "accounts" / "SignInPanel.tsx").read_text(encoding="utf-8")
+    assert "<div ref={setPlace}>{place && createPortal(children, place)}</div>" in panel
+    # Both forms, to sign in and for the first account, are in SignedOut
+    assert panel.count("<SignedOut ") == panel.count("<OwnForms><SignedOut {...shown} /></OwnForms>") == 1
+
+
+# ── what a page to sign in on shows to whoever is signed out ────────────────
+def _input(name):
+    return {"tagName": "input", "type": "input", "attributes": {"name": name, "placeholder": name}}
+
+
+def _customer_form(*components):
+    return {"type": "form", "tagName": "form", "components": list(components),
+            "attributes": {"id": "form", "data-gui-type": "Form", "data-source": "cls-Customer"}}
+
+
+SOURCE = {"data-source": "cls-Customer"}
+ASKING = {
+    "TableBlock": PAGES["Customers"][0],
+    **{f"ChartBlock {kind}": {"type": f"{kind}-chart", "attributes": {"id": kind, **SOURCE}}
+       for kind in ("bar", "line", "pie", "radar", "radial-bar")},
+    "MetricCardBlock": {"type": "metric-card", "attributes": {"id": "count", "aggregation": "count", **SOURCE}},
+    "DataListBlock": {"type": "data-list", "attributes": {"id": "names", "fields": "name", **SOURCE}},
+    "CardListBlock": {"type": "card-list", "attributes": {"id": "cards", **SOURCE}},
+    "RecordDetails": {"type": "record-details", "attributes": {"id": "one", "data-gui-type": "RecordDetails", **SOURCE}},
+    "MapBlock": {"type": "map", "attributes": {"id": "places", "map-title": "Places"}},
+    "CrudButton": {"tagName": "div", "components": [PAGES["Customers"][0], {
+        "type": "action-button", "tagName": "button", "components": [{"type": "textnode", "content": "Add"}],
+        "attributes": {"id": "add", "data-action-type": "create", "data-entity-class": "cls-Customer",
+                       "data-instance-source": "customers"}}]},
+    "MethodButton": {"type": "action-button", "tagName": "button", "attributes": {"id": "run", "endpoint": "/run/"}},
+    "FormBlock": _customer_form(_input("name")),
+}
+
+
+def _signed_out(page):
+    """The page without what only somebody signed in sees."""
+    return re.sub(r"<SignedInOnly>.*?</SignedInOnly>", "", page[page.index("return ("):], flags=re.S)
+
+
+@pytest.mark.parametrize("asking", ASKING)
+def test_whoever_is_signed_out_sees_nothing_that_asks_for_records(generate, asking):
+    """The API refuses them: each such part said that its data could not be loaded, with a button to try again."""
+    text = {"tagName": "p", "type": "text", "components": [{"type": "textnode", "content": "Hello"}]}
+    parts = [text, {"tagName": "div", "components": [ASKING[asking]]}]
+    page = (generate({"Home": [login(), *parts]}) / "pages" / "Home.tsx").read_text(encoding="utf-8")
+    other = (generate({"Home": [login()], "Other": parts}) / "pages" / "Other.tsx").read_text(encoding="utf-8")
+
+    tag = f"<{asking.split()[0]} "
+    assert tag in page and 'import { SignedInOnly } from "../accounts/AccountGate";' in page
+    shown = _signed_out(page)
+    assert re.findall(r"<([A-Z]\w*)", shown) == ["SignInPanel"] and '{"Hello"}' in shown  # nor a section of extensions.tsx
+    assert tag in other and "SignedInOnly" not in other
+
+
+def test_a_form_around_the_component_shows_whoever_is_signed_out_only_that(generate):
+    page = (generate({"Home": [_customer_form(_input("name"), login())]}) / "pages" / "Home.tsx").read_text(encoding="utf-8")
+    assert "<input" in page and "<FormSubmit />" in page and "appendSubmit={false}" in page
+    shown = _signed_out(page)
+    assert re.findall(r"<([A-Z]\w*)", shown) == ["FormBlock", "SignInPanel"] and "<input" not in shown
+
+
 def test_only_on_the_page_of_a_record_the_app_keeps_its_own_screen(generate, caplog):
     record = {"id": "page-customer", "record_class": "cls-Customer", "route_path": "/customer", "components": [login()]}
     src = generate({**PAGES, "Customer": record})

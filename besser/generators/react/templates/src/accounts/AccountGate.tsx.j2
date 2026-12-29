@@ -1,5 +1,5 @@
 {% if has_login %}
-import React, { createContext, useEffect, useState, useSyncExternalStore } from "react";
+import React, { createContext, useContext, useEffect, useState, useSyncExternalStore } from "react";
 {% if login_pages %}
 import { Navigate, matchRoutes, useLocation } from "react-router-dom";
 {% endif %}
@@ -32,6 +32,10 @@ export const NEXT_PAGE: { path: string; name: string } | null = [[ next_page | t
 
 /** The account of whoever is signed in. */
 export const SignedInAccount = createContext<Account | null>(null);
+
+/** What a page to sign in on shows only to whoever is signed in: the API refuses its requests to anybody else. */
+export const SignedInOnly: React.FC<{ children: React.ReactNode }> = ({ children }) =>
+  useContext(SignedInAccount) ? <>{children}</> : null;
 {% endif %}
 
 /** What `ask` answers for `subject`. It is asked again by `retry`, and when an API that was silent answers again. */

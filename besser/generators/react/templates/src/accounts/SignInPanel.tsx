@@ -1,4 +1,5 @@
 import React, { useContext, useState } from "react";
+import { createPortal } from "react-dom";
 import { Link, useHref, useLocation } from "react-router-dom";
 import { NEXT_PAGE, SignedInAccount, useAnswer } from "./AccountGate";
 import { AccountForm, Field, NOT_REPEATED, NewPasswordField, Problem, RepeatField, UserNameField, isRepeated, useRequest } from "./AccountForm";
@@ -124,6 +125,16 @@ const SignedOut: React.FC<Omit<SignInPanelProps, "id" | "className">> = ({ title
   ) : <p role="status" className="accounts-loading">Loading...</p>;
 };
 
+/**
+ * Lets the forms of the panel stand inside a form of the page. A browser keeps the submit of an inner form from what is
+ * around the outer one, where React listens: it would send the inner form itself, with the password in the address.
+ * React listens at the place of a portal too, and that is inside the outer form.
+ */
+const OwnForms: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [place, setPlace] = useState<HTMLDivElement | null>(null);
+  return <div ref={setPlace}>{place && createPortal(children, place)}</div>;
+};
+
 /** Where people sign in, on a page of the app; to whoever is signed in it says so. */
 export const SignInPanel: React.FC<SignInPanelProps> = ({ id, className = "", ...shown }) => {
   const account = useContext(SignedInAccount);
@@ -137,7 +148,7 @@ export const SignInPanel: React.FC<SignInPanelProps> = ({ id, className = "", ..
             <button type="button" className="accounts-button" onClick={accountsApi.signOut}>Sign out</button>
           </div>
         </>
-      ) : <SignedOut {...shown} />}
+      ) : <OwnForms><SignedOut {...shown} /></OwnForms>}
     </section>
   );
 };

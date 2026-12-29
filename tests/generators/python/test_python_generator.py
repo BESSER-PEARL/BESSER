@@ -1,5 +1,6 @@
 import os
 import pytest
+from besser.BUML.metamodel.structural import Class, DomainModel, Generalization
 from besser.generators.python_classes import PythonGenerator
 
 
@@ -101,3 +102,14 @@ def test_bidirectional_consistency(domain_model, tmpdir):
     book.writtenBy = book.writtenBy | {author2}
     assert author2 in book.writtenBy
     assert book in author2.Book_end
+
+
+def test_an_abstract_class_without_members_cannot_be_created(tmp_path):
+    shape, dot = Class("Shape", is_abstract=True), Class("Dot")
+    PythonGenerator(DomainModel("Shapes", types={shape, dot}, generalizations={Generalization(shape, dot)}),
+                    output_dir=str(tmp_path)).generate()
+    classes = {}
+    exec((tmp_path / "classes.py").read_text(encoding="utf-8"), classes)
+    with pytest.raises(TypeError, match="Shape is abstract"):
+        classes["Shape"]()
+    assert isinstance(classes["Dot"](), classes["Shape"])

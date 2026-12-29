@@ -67,6 +67,14 @@ class TerraformGenerator(GeneratorInterface):
             return value.value
         return str(value)
 
+    @staticmethod
+    def address_service(services):
+        """The number, in the generated code, of the service with the address of the cluster: the first by name that has
+        the ingress, else the first load balancer."""
+        ordered = sorted(services, key=lambda service: service.name)
+        return next((number for type_ in (ServiceType.ingress, ServiceType.lb)
+                     for number, service in enumerate(ordered, 1) if service.type is type_), 1)
+
     def generate(self):
         """
         Generates Terraform code based on the provided B-UML model and saves it to the specified output directory.
@@ -108,7 +116,8 @@ class TerraformGenerator(GeneratorInterface):
                     logger.exception("Error loading template %s", template_name)
                     raise
 
-                rendered = template.render(public_cluster=public_cluster, config_lines=config_lines)
+                rendered = template.render(public_cluster=public_cluster, config_lines=config_lines,
+                                           address_service=self.address_service(public_cluster.services))
                 try:
                     self._write_traced(os.path.relpath(file_path, output_base_dir), rendered,
                                        trace_source(public_cluster, f"{template_name}#cluster"),

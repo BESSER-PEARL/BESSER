@@ -485,6 +485,8 @@ nothing happens. A newer version can add an index or a rule to the same model; t
      - It is added, and the records that exist get that value.
    * - A whole number that is a decimal number now
      - The column is changed.
+   * - An attribute with one value that holds several now (``0..*``)
+     - The column is changed, and each value is read as a list with that value.
    * - A longer text, a new value of an enumeration, an attribute or link that is optional now
      - The column is changed.
    * - An attribute or link that is required now

@@ -5,8 +5,8 @@ import textwrap
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, DateType, DomainModel, Enumeration, EnumerationLiteral, IntegerType, Multiplicity, Property,
-    StringType,
+    BinaryAssociation, Class, DateType, DomainModel, Enumeration, EnumerationLiteral, IntegerType, Multiplicity,
+    Property, StringType,
 )
 from besser.BUML.notations.ocl import parse_ocl
 from besser.cli.importing import import_format, import_models
@@ -35,7 +35,8 @@ def _read(root, files):
 
 
 def _attributes(model, name):
-    return {a.name: (a.type.name, a.multiplicity.min, a.multiplicity.max) for a in model.get_class_by_name(name).attributes}
+    return {attribute.name: (attribute.type.name, attribute.multiplicity.min, attribute.multiplicity.max)
+            for attribute in model.get_class_by_name(name).attributes}
 
 
 def _ends(model):
@@ -81,8 +82,8 @@ def test_the_lists_of_typed_columns_hold_several_values(tmp_path):
             id: Mapped[int] = mapped_column(primary_key=True)
             name: Mapped[str]
     ''')})
-    assert _attributes(model, "Book") == {"tags": ("str", 0, MANY), "years": ("int", 0, MANY), "rooms": ("int", 0, MANY),
-                                          "counts": ("str", 1, 1)}
+    assert _attributes(model, "Book") == {"tags": ("str", 0, MANY), "years": ("int", 0, MANY),
+                                          "rooms": ("int", 0, MANY), "counts": ("str", 1, 1)}
     assert left_out == ["types the model does not have became text: Book.counts (Dict)"]
 
 
@@ -161,10 +162,11 @@ def test_a_unique_column_named_like_a_word_of_ocl_has_a_rule_that_is_read(tmp_pa
             code = models.CharField(max_length=9, unique=True)
             null = models.IntegerField(unique=True)
     ''')})
-    assert {argument.name for rule in model.constraints for argument in parse_ocl(rule.expression, model).ast.arguments} \
-        == {"date", "size", "code"}
+    read = [parse_ocl(rule.expression, model).ast.arguments for rule in model.constraints]
+    assert {attribute.name for (attribute,) in read} == {"date", "size", "code"}
     assert model.validate(raise_exception=False)["errors"] == []
-    assert left_out == ["unique columns were left out, OCL cannot read the name of the column or its class: Report.null"]
+    assert left_out == ["unique columns were left out, OCL cannot read the name of the column or its class: "
+                        "Report.null"]
 
 
 # -- classes -------------------------------------------------------------------------------------------------------

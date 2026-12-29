@@ -848,7 +848,7 @@ def _place_without_fields(classes: list[_Entity], candidates: dict[str, list[_En
     Status(Base, NamedMixin)``, ``class Genre(Named): pass``. Returns the others that extend a data class, by its kind.
 
     A base is the class of that name in the same file, else the only kind of data class that has the name."""
-    declared = {(e.source, e.name) for e in classes} | {(e.source, e.name) for found in candidates.values() for e in found}
+    declared = {(e.source, e.name) for found in (classes, *candidates.values()) for e in found}
     named: dict[str, list[tuple[str, _Entity]]] = {}  # the data classes of each name, with their kinds
     for kind, found in candidates.items():
         for e in found:
@@ -998,10 +998,11 @@ def _build_model(entities: list[_Entity], module: _Module, left_out: dict[str, l
                 left_out.setdefault(_FORMATS, []).append(f"{entity.name}.{f.name}")
             if computed and not f.is_id and f.name.replace("_", "").lower() not in _STAMPED:
                 left_out.setdefault(_DEFAULTS, []).append(f"{entity.name}.{f.name}")
+            least, most = f.items if f.many else (1, 1)
             attribute = Property(
                 name=f.name, type=kind, owner=owner, is_id=f.is_id and not composite,
                 is_external_id=f.is_id and composite,
-                multiplicity=Multiplicity(0 if f.optional else f.items[0] if f.many else 1, f.items[1] if f.many else 1),
+                multiplicity=Multiplicity(0 if f.optional else least, most),
                 max_length=f.max_length if kind is StringType and not f.around else None,
                 default_value=default,
             )

@@ -605,8 +605,8 @@ class _Reader:
             table.primary = self._key(table, item.expressions or (indexed.this if indexed else None)) or table.primary
         elif isinstance(item, exp.UniqueColumnConstraint):
             inner = item.this if item.this is not None else indexed
-            columns = self._key(table, inner.this if isinstance(inner, _CLUSTERED) else inner.expressions if inner else None)
-            if columns:
+            items = inner.this if isinstance(inner, _CLUSTERED) else inner.expressions if inner else None
+            if columns := self._key(table, items):
                 table.uniques.append(columns)
         elif isinstance(item, exp.ForeignKey) and isinstance(item.args.get("reference"), exp.Reference):
             self._foreign_key(table, _column_names(item.expressions), item.args["reference"])

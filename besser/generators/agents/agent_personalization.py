@@ -546,11 +546,9 @@ def configure_agent(agent, config, openai_api_key: str = None):
 
     for action, parts, first, count in slots:
         if parts is _OPTIONS_LABEL:
-            # the rewriting steps pre-escape quotes for plain replies; the generator escapes itself
-            action.label = personalized_messages[first].replace("\\'", "'")
+            action.label = personalized_messages[first]
         elif parts is None:
             action.message = personalized_messages[first]
-            action.message = action.message.replace("'", "\\'")
         else:
             action.message = join_markdown(parts, personalized_messages[first:first + count])
 
@@ -609,7 +607,6 @@ def _keep_markdown_markup(before: list[str], after: list[str], markdown_flags) -
     kept = []
     for old, new, is_markdown in zip(before, after, markdown_flags):
         if is_markdown:
-            new = new.replace("\\'", "'") if isinstance(new, str) else new
             if not same_inline_markup(old, new):
                 logger.debug("Personalization changed Markdown formatting; keeping %r", old)
                 new = old
@@ -787,21 +784,13 @@ def replace_content_profile_batch(messages: list[str], config: dict, openai_api_
             results = [text for _, text in valid_entries]
 
         for (msg_idx, original_text), rewritten in zip(valid_entries, results):
-            final_text = rewritten if rewritten else original_text
-            if isinstance(final_text, str):
-                final_text = final_text.replace("'", "\\'")
-            personalized_messages[msg_idx] = final_text
+            personalized_messages[msg_idx] = rewritten if rewritten else original_text
     except EnvironmentKeyRefused:
         raise  # the caller is told, not given the unadapted replies
     except Exception as exc:
         logger.error("Content profile adaptation failed: %s", exc, exc_info=True)
         for msg_idx, original_text in valid_entries:
-            fallback_text = (
-                original_text.replace("'", "\\'")
-                if isinstance(original_text, str)
-                else original_text
-            )
-            personalized_messages[msg_idx] = fallback_text
+            personalized_messages[msg_idx] = original_text
 
     return personalized_messages
 

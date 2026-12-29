@@ -825,6 +825,9 @@ These methods are refused with a message now:
 
 Comments (``//`` and ``/* */``) work. A comment emptied the method, also the one the editor writes in a new method. The
 quality check of a class diagram warns about each method that the backend generator would refuse.
+
+A method that calls another one gets its value: ``if (this.is_full())`` was always true, and ``this.total() + 1`` stopped
+with an error. ``this.books.add(b);`` and ``this.books.remove(b);`` save the link; they changed nothing.
 See :doc:`../../besser_action_language/overview`.
 
 Quantum circuits
@@ -836,6 +839,7 @@ Quantum circuits
 * The script of a circuit without a measurement measures all qubits at the end. It stopped with an error, and so did an
   empty circuit, and a Bloch or density display on another backend than ``aer_simulator``.
 * A function gate that uses a qubit its function does not have is refused with a message.
+* ``fake_backend`` runs a circuit of more than 5 qubits.
 * A saved circuit opens with the gates as you drew them. The last edit before you leave the diagram is saved, in a knowledge
   graph too.
 

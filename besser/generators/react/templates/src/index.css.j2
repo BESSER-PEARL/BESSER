@@ -62,6 +62,11 @@ code {
 }
 
 @layer components {
+  /* White in the light as well: the icon of a see-through date field takes its colour from what is under it. */
+  body {
+    background-color: var(--bsr-page, #fff);
+  }
+
   /* A page fills the window above the footer, so its background does too. */
   .app-container, .app-main {
     display: flex;
@@ -118,8 +123,10 @@ code {
     accent-color: var(--ds-primary, auto);
   }
 
-  /* The browser draws the icon of a date field black: this shows it white on a dark field. */
+  /* The icon of a date or time field in the opposite of the colour under it: white on a dark field, black on a light
+     one. This needs the black icon, and the browser draws a white one where the page is dark. */
   ::-webkit-calendar-picker-indicator {
+    color-scheme: light;
     filter: invert(1);
     mix-blend-mode: difference;
   }
@@ -362,7 +369,6 @@ code {
   /* In a layer: the colours of the design win. */
   @layer components {
     body {
-      background-color: var(--bsr-page, #fff);
       color: var(--bsr-text, #000);
     }
     /* The text of a light part, and a text of the design too dark for a dark page (surfaces.ts gives both colours). */

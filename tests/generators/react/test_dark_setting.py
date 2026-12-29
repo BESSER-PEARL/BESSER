@@ -285,6 +285,28 @@ def test_the_marks_of_a_page_reach_its_elements(build_app, lay_out):
     assert colours == ["rgb(1, 2, 3)", "rgb(4, 5, 6)"]
 
 
+@pytest.mark.parametrize("field", [
+    "",
+    "background: transparent",
+    "background: #fff; color: #000",
+    "background: #0f172a; color: #fff",
+], ids=["default", "see-through", "white", "dark"])
+@pytest.mark.parametrize("part", ["", "data-surface", 'style="background: #0f172a"'], ids=["page", "light part", "dark part"])
+@pytest.mark.parametrize("device", ["light", "dark"])
+def test_the_icon_of_a_date_field_is_seen(app, picture, device, part, field):
+    """The browser draws it white where the page is dark. Inverted for a black one, it had the colour of the field."""
+    css = app.file("index.css").replace('@import "tailwindcss";', "").replace("color-scheme: light dark", f"color-scheme: {device}")
+    if device == "dark":
+        css = css.replace("@media (prefers-color-scheme: dark)", "@media all")
+    css += "[data-surface] { background: #fff }"
+    body = f"""<div class="app-container"><main class="app-main"><div {part}>
+<input class="bsr-control" type="date" style="{field}"><input class="bsr-control" type="time" style="{field}">
+</div></main></div>"""
+    icon = "::-webkit-calendar-picker-indicator { visibility: %s !important }"
+
+    assert picture(css + icon % "visible", body) != picture(css + icon % "hidden", body)
+
+
 # Just enough of a browser for surfaces.ts: elements with the colours a browser would compute for them.
 BROWSER = """
 type Styles = { color?: string; backgroundColor?: string; backgroundImage?: string; opacity?: string };

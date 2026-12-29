@@ -114,7 +114,7 @@ Three terms used throughout:
 A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) becomes ``VARCHAR(n)``;
 without one it stays ``TEXT``.
 A ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) becomes ``NUMERIC(p, s)``;
-without one it stays ``DOUBLE PRECISION``.
+without one it stays ``DOUBLE PRECISION``. PostgreSQL rounds further digits after the point.
 
 The rules of the class diagram are part of the tables, as the browser writes to them directly:
 

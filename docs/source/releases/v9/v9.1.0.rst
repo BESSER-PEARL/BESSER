@@ -342,8 +342,16 @@ about a default, minimum or maximum that does not fit the pair. See
 
    * The SQL and SQLAlchemy generators write ``DECIMAL(p, s)`` on every
      database; the Python values stay ``float`` (``asdecimal=False``). See
-     :doc:`../../generators/sql` and :doc:`../../generators/alchemy`. The other
-     generators do not use the pair yet.
+     :doc:`../../generators/sql` and :doc:`../../generators/alchemy`.
+   * Supabase writes ``NUMERIC(p, s)`` and Django a ``DecimalField``
+     (``max_digits``, ``decimal_places``). Spring writes
+     ``columnDefinition = "DECIMAL(p, s)"``, and its generated controller test
+     sends a value that fits. Pydantic and the FastAPI backend refuse a number
+     with more digits before the decimal point than the column holds (HTTP 422),
+     and the generated API tests and ``samples.py`` send values that fit. JSON
+     Schema gets ``exclusiveMinimum`` and ``exclusiveMaximum``. The React forms
+     and tables step by one unit of the scale and are bound by what the column
+     holds, and the test-case generator draws values that fit.
 
 .. admonition:: Editor and tooling
    :collapsible:

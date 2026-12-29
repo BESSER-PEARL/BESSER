@@ -286,7 +286,12 @@ def _candidates(cls: Class, attribute: Property, ordinal: int, expressions: list
         return _unique([ordinal, *derived, 0, 1, 10, 100, 1000, -1, ordinal + 1000])
     if kind == "float":
         derived = [float(v) for n in numbers for v in (n + ordinal, n, n + 0.5, n - 0.5, n + 1, n - 1, n * 2, n + 10)]
-        return _unique([ordinal + 0.5, *derived, 0.5, 1.0, 10.0, 100.0, 0.0, -1.0, ordinal + 1000.5])
+        floats = _unique([ordinal + 0.5, *derived, 0.5, 1.0, 10.0, 100.0, 0.0, -1.0, ordinal + 1000.5])
+        if attribute.precision is None:
+            return floats
+        # A float stored in DECIMAL(precision, scale) must fit it, and read back as sent.
+        room = 10 ** (attribute.precision - attribute.scale)
+        return [value for value in floats if round(value, attribute.scale) == value and abs(value) < room]
     if kind in ("bool", "boolean"):
         return [True, False]
     if kind == "date":
@@ -710,7 +715,12 @@ def _numbered_source(cls: Class, attribute: Property) -> str | None:
     if kind in ("int", "integer"):
         return "n"
     if kind == "float":
-        return "n + 0.5"
+        if attribute.precision is None:
+            return "n + 0.5"
+        # Fewer digits before the point than the column holds, whatever n is, and none after it that the
+        # column would round.
+        room = 10 ** (attribute.precision - attribute.scale)
+        return f"n % {room} + 0.5" if attribute.scale else f"float(n % {room})"
     if kind == "date":
         return "_day(n)"
     if kind == "datetime":

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from decimal import Decimal
 from enum import Enum
 from functools import cached_property
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
@@ -98,15 +99,36 @@ def _enum_options(enumeration: Enumeration) -> List[str]:
     return [literal.name for literal in sort_by_timestamp(enumeration.literals)]
 
 
+def _decimal_limit(attribute: Any) -> float | None:
+    """The largest magnitude a float with a precision holds in its DECIMAL(precision, scale) column; None otherwise."""
+    if not isinstance(attribute, Property) or attribute.precision is None:
+        return None
+    return float(Decimal(10) ** (attribute.precision - attribute.scale) - Decimal(1).scaleb(-attribute.scale))
+
+
+def _decimal_step(attribute: Any) -> str | None:
+    """The step of the input of a float with a precision: one unit of its scale (0.01 for a scale of 2, 1 for 0)."""
+    if not isinstance(attribute, Property) or attribute.precision is None:
+        return None
+    return f"{Decimal(1).scaleb(-attribute.scale):f}"
+
+
 def _value_range_keys(attribute: Any) -> Dict[str, Any]:
     """``minValue`` / ``maxValue`` of an attribute's value range, only for the bounds that are set.
 
     Empty for an attribute without a range invariant (derived or multi-valued), as in the backend,
-    and for a ``FieldColumn.field`` that is not a ``Property``.
+    and for a ``FieldColumn.field`` that is not a ``Property``. A float with a precision is also bound by what
+    its DECIMAL column holds.
     """
-    if not isinstance(attribute, Property) or attribute.value_range_constraint() is None:
+    if not isinstance(attribute, Property) or attribute.is_derived or attribute.multiplicity.max > 1:
+        return {}
+    limit = _decimal_limit(attribute)
+    if limit is None and attribute.value_range_constraint() is None:
         return {}
     bounds = {"minValue": attribute.min_value, "maxValue": attribute.max_value}
+    if limit is not None:
+        bounds = {"minValue": max(-limit, bounds["minValue"]) if bounds["minValue"] is not None else -limit,
+                  "maxValue": min(limit, bounds["maxValue"]) if bounds["maxValue"] is not None else limit}
     return {key: bound for key, bound in bounds.items() if bound is not None}
 
 
@@ -750,6 +772,8 @@ class GuiSerializationMixin:
                     else:
                         column_dict["required"] = False
                     column_dict.update(_value_range_keys(col.field))
+                    if _decimal_step(col.field):
+                        column_dict["step"] = _decimal_step(col.field)
 
                 elif isinstance(col, LookupColumn):
                     column_dict["column_type"] = "lookup"
@@ -822,6 +846,8 @@ class GuiSerializationMixin:
                             column_dict["required"] = True
 
                     column_dict.update(_value_range_keys(attr))
+                    if _decimal_step(attr):
+                        column_dict["step"] = _decimal_step(attr)
                     form_columns.append(column_dict)
 
                 # Display fields the user configured on the table's lookup columns:
@@ -1234,9 +1260,10 @@ class GuiSerializationMixin:
             min_value = max((v for v in (min_value, low) if v is not None), default=None)
             max_value = min((v for v in (max_value, high) if v is not None), default=None)
         step = input_field.step
+        decimal_step = binding.pop("decimal_step", None)
         if binding.get("field_type") in _FRACTIONAL_TYPES and (
                 step is None or (input_field.field_type == InputFieldType.Spinner and step == 1)):
-            step = "any"  # Without it a browser refuses 2.5
+            step = decimal_step or "any"  # Without it a browser refuses 2.5
         default_value = input_field.default_value
         if default_value is None:
             default_value = binding.pop("default", None)
@@ -1310,6 +1337,7 @@ class GuiSerializationMixin:
             "nullable": attribute.is_optional or None,
             "many": many,
             "range": _value_range_keys(attribute),
+            "decimal_step": _decimal_step(attribute),
             "default": _default_text(attribute.default_value),
         })
 

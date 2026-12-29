@@ -97,6 +97,8 @@ safe_text = st.text(
         safe_text
         {%- elif attr.type.name == "int" %}
         st.integers()
+        {%- elif attr.type.name == "float" and attr.precision is not none %}
+        st.integers(min_value=0, max_value={{ 10 ** attr.precision - 1 }}).map(lambda n: n / {{ 10 ** attr.scale }})
         {%- elif attr.type.name == "float" %}
         st.floats(min_value=0, max_value=1000,allow_nan=False, allow_infinity=False)
         {%- elif attr.type.name == "bool" %}

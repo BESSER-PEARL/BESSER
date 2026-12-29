@@ -15,7 +15,9 @@ The generated ``test_hypothesis.py`` contains three sections:
   are checked for their literals.
 - **Property-based tests** — build instances with ``hypothesis.strategies.builds``
   and assert instantiation, attribute setter round-trips, and association
-  multiplicity contracts.
+  multiplicity contracts. A ``float`` attribute with a ``precision`` and ``scale`` (see
+  :ref:`buml-property-precision-scale`) gets values that fit it, from 0 to the largest number of
+  its ``DECIMAL(precision, scale)``; any other ``float`` gets 0 to 1000.
 - **OCL post-condition tests** — for each method post-condition, a test calls the
   operation with sample arguments and asserts the post-condition, translated from
   OCL to Python (``@pre`` capture, collection operations such as ``->size()`` /

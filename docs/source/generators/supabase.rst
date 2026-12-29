@@ -86,6 +86,8 @@ Three terms used throughout:
 
 A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) becomes ``VARCHAR(n)``;
 without one it stays ``TEXT``.
+A ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) becomes ``NUMERIC(p, s)``;
+without one it stays ``DOUBLE PRECISION``.
 
 **For the user-root class:**
 

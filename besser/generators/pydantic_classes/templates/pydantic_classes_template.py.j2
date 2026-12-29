@@ -1,4 +1,4 @@
-{% set ocl_ns = namespace(needs_re=false, needs_model_validator=false, needs_length=false, needs_storable=false) -%}
+{% set ocl_ns = namespace(needs_re=false, needs_model_validator=false, needs_length=false, needs_decimal=false, needs_storable=false) -%}
 {#- Not empty when the create schema of `class` carries a number: an attribute, or the key of a linked record #}
 {% macro carries_number(class) -%}
 {% for attribute in class.attributes if attribute.type.name in ('int', 'float') and not is_server_owned_attribute(attribute) and not is_shadowed_by_association_end(attribute) %}x{% endfor -%}
@@ -17,10 +17,14 @@
     {% set ocl_ns.needs_storable = true -%}
 {% endfor -%}
 {#- A str attribute with a max_length is written Annotated[str, Field(max_length=n)] #}
+{#- A float attribute with a precision is written Annotated[float, AfterValidator(_fits_decimal(p, s))] #}
 {% for cls_ in domain.get_classes() -%}
     {% for attr_ in cls_.attributes -%}
         {% if attr_.max_length is not none -%}
             {% set ocl_ns.needs_length = true -%}
+        {% endif -%}
+        {% if attr_.type.name == 'float' and attr_.precision is not none -%}
+            {% set ocl_ns.needs_decimal = true -%}
         {% endif -%}
     {% endfor -%}
 {% endfor -%}
@@ -39,14 +43,17 @@
 {% if ocl_ns.needs_re %}
 import re
 {% endif %}
-{% if ocl_ns.needs_storable %}
+{% if ocl_ns.needs_storable or ocl_ns.needs_decimal %}
 from math import isfinite
 {% endif %}
+{% if ocl_ns.needs_decimal %}
+from decimal import Decimal as _Decimal, localcontext as _localcontext
+{% endif %}
 from datetime import datetime, date, time{{ ', timedelta' if uses_timedelta }}
-from typing import Any, List, Optional, Union, Set{% if ocl_ns.needs_length %}, Annotated{% endif %}
+from typing import Any, List, Optional, Union, Set{% if ocl_ns.needs_length or ocl_ns.needs_decimal %}, Annotated{% endif %}
 
 from enum import Enum
-from pydantic import BaseModel, {% if model_names %}ConfigDict, {% endif %}{% if uses_temporal_default or ocl_ns.needs_length %}Field, {% endif %}field_validator{% if ocl_ns.needs_model_validator %}, model_validator{% endif %}{% if ocl_ns.needs_storable %}, ValidationError{% endif %}
+from pydantic import {% if ocl_ns.needs_decimal %}AfterValidator, {% endif %}BaseModel, {% if model_names %}ConfigDict, {% endif %}{% if uses_temporal_default or ocl_ns.needs_length %}Field, {% endif %}field_validator{% if ocl_ns.needs_model_validator %}, model_validator{% endif %}{% if ocl_ns.needs_storable %}, ValidationError{% endif %}
 
 
 {% set ns = namespace(abstract_found=false, id_found = false, same_name_found = false, has_field = false )-%}
@@ -84,6 +91,24 @@ def _storable_numbers(value):
 
 
 {% endif %}
+{% if ocl_ns.needs_decimal %}
+def _fits_decimal(precision: int, scale: int):
+    """A check for a float stored in DECIMAL(precision, scale): rounded to ``scale`` digits, it has at most
+    ``precision`` digits in all."""
+    def check(value: float) -> float:
+        if not isfinite(value):
+            return value
+        with _localcontext() as context:
+            context.prec = 1000
+            rounded = round(_Decimal(repr(value)), scale)
+        digits_before_point = max(rounded.adjusted() + 1, 0) if rounded != 0 else 0
+        if digits_before_point > precision - scale:
+            raise ValueError(f"must have at most {precision - scale} digits before the decimal point")
+        return value
+    return check
+
+
+{% endif %}
 ############################################
 # Enumerations are defined here
 ############################################
@@ -109,6 +134,9 @@ class {{ enum.name }}({% if backend and enum.name in pk_types.values() %}str, {%
 {%- set type_name = ('Any' | own) if attribute.type.name == 'any' else attribute.type.name -%}
 {%- if attribute.max_length is not none -%}
 {%- set type_name = ('Annotated' | own) ~ '[str, ' ~ ('Field' | own) ~ '(max_length=' ~ attribute.max_length ~ ')]' -%}
+{%- endif -%}
+{%- if attribute.type.name == 'float' and attribute.precision is not none -%}
+{%- set type_name = ('Annotated' | own) ~ '[float, ' ~ ('AfterValidator' | own) ~ '(_fits_decimal(' ~ attribute.precision ~ ', ' ~ attribute.scale ~ '))]' -%}
 {%- endif -%}
 {%- set optional = attribute.is_optional and not attribute.is_id -%}
 {{ attribute.name }}: {% if optional %}Optional[{{ type_name }}]{% else %}{{ type_name }}{% endif %}

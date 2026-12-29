@@ -115,6 +115,9 @@ Dynamic data tables with:
   becomes ``min`` and ``max`` on the number input, and a value outside it is
   refused by the dialog ("Age must be between 0 and 130") before the request
   is sent
+- A ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) is also bound by what its
+  ``DECIMAL`` column holds (a ``precision`` of 5 and a ``scale`` of 2 give -999.99 to 999.99), and its input steps by
+  one unit of the scale (``"step"`` of ``"0.01"`` in ``formColumns``)
 - A mandatory link that can wait because it closes a circle of mandatory links
   (``"deferred": true`` in ``formColumns``, see :ref:`links that can wait <links-that-can-wait>`) is marked
   "can be added later" instead of required. Once a record has it, the dialog asks for
@@ -264,7 +267,7 @@ it opens the record just saved.
 An input is required when it says so or when its attribute is mandatory without a
 default (a yes/no field never is), and it shows the attribute's default. Its rows,
 length, range, step and accepted file types come from the model; without a step a
-decimal attribute takes any decimal. A colour stays empty until one is chosen.
+decimal attribute takes any decimal, or hundredths when its ``scale`` is 2. A colour stays empty until one is chosen.
 
 A form of mode ``edit`` changes the record its page shows (``useRecord`` of
 ``runtime/recordContext.tsx``): it opens with the values of the record and PUTs

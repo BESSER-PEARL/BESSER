@@ -67,6 +67,8 @@ interface TableColumn {
   // The attribute's value range (an int or float attribute); either bound can be missing
   minValue?: number;
   maxValue?: number;
+  // The step of a float with a precision: one unit of its scale ("0.01"); "any" without
+  step?: string;
 }
 
 interface TableOptions {
@@ -360,6 +362,7 @@ export const TableComponent: React.FC<Props> = ({
           nullable: Boolean((col as any).nullable),
           minValue: toBound((col as any).minValue ?? (col as any).min_value),
           maxValue: toBound((col as any).maxValue ?? (col as any).max_value),
+          step: (col as any).step,
         };
       });
   };
@@ -1774,7 +1777,7 @@ export const TableComponent: React.FC<Props> = ({
                           col.type === 'time' ? 'time' : 
                           'text'
                         }
-                        step={col.type === 'float' ? 'any' : undefined}
+                        step={col.type === 'float' ? (col.step ?? 'any') : undefined}
                         min={col.type === 'int' || col.type === 'float' ? col.minValue : undefined}
                         max={col.type === 'int' || col.type === 'float' ? col.maxValue : undefined}
                         value={formValues[col.field] ?? ""}

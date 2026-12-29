@@ -71,6 +71,9 @@ What is Generated
 - **Maximum length**: a ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) is
   annotated ``@Column(name = "...", length = n)``, so Hibernate creates a ``VARCHAR(n)`` column. Without one the
   column keeps JPA's default length of 255.
+- **Precision and scale**: a ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) is annotated
+  ``@Column(name = "...", columnDefinition = "DECIMAL(p, s)")``, so Hibernate creates a ``DECIMAL(p, s)`` column;
+  the Java type stays ``Float``. The generated controller test sends a value that fits the pair.
 - **Enumerations**: each enumeration becomes a Java ``enum``, and attributes typed by
   it are annotated ``@Enumerated(EnumType.STRING)``.
 - **Associations**: the multiplicity of each end decides the JPA annotation —

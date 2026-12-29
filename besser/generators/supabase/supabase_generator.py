@@ -153,6 +153,8 @@ class SupabaseGenerator(GeneratorInterface):
             return f'"{self._safe_ident(attr.type.name.lower())}"'
         if attr.type.name == "str" and attr.max_length is not None:
             return f"VARCHAR({attr.max_length})"
+        if attr.type.name == "float" and attr.precision is not None:
+            return f"NUMERIC({attr.precision}, {attr.scale})"
         return self.POSTGRES_TYPES.get(attr.type.name, "TEXT")
 
     def _classes_for_emit(self, user_root):

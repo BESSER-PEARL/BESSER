@@ -95,7 +95,7 @@ def _storable_numbers(value):
 def _fits_decimal(precision: int, scale: int):
     """A check for a float stored in DECIMAL(precision, scale): the database would round it, or refuse it."""
     def check(value: float) -> float:
-        number = _Decimal(repr(value)).normalize()
+        number = _Decimal(f"{value:.15g}").normalize()  # the digits a float keeps: 0.1 + 0.2 is 0.3
         if number and number.is_finite() and (
                 number.adjusted() >= precision - scale or -number.as_tuple().exponent > scale):
             raise ValueError(

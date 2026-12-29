@@ -214,7 +214,7 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
                                                    "that holds it, null for the model; a collection of over 50 is "
                                                    "in counts only, without --all); "
                                                    "a domain model's classes (attributes with name, "
-                                                   "type, optional, default, derived, read_only, max_length when it has one, and "
+                                                   "type, optional, default, derived, read_only, max_length when it has one, precision and scale when it has them, and "
                                                    "unique when it is: the attributes unique together, itself "
                                                    "included; an association class has association, the name of "
                                                    "its association), "

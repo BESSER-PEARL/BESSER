@@ -834,6 +834,26 @@ def test_a_text_attribute_takes_the_most_characters_it_holds(edit, besser):
         assert refused.returncode == 2 and said in refused.stderr and after == text
 
 
+def test_retyping_a_float_away_drops_its_precision_and_scale_and_other_edits_keep_them(edit, besser):
+    priced = INLINE.replace("StringType,\n)", "StringType,\n    FloatType,\n)", 1).replace(
+        '    Property(name="pages", type=IntegerType),\n',
+        '    Property(name="pages", type=IntegerType),\n'
+        '    Property(name="price", type=FloatType, precision=10, scale=2),\n', 1)
+    assert "precision=10, scale=2" in priced
+
+    # Another change of the attribute keeps the pair, and info shows it.
+    run, kept = edit(priced, "set-attribute", "Book.price", ":float?", output=None)
+    assert run.returncode == 0, run.stderr
+    assert "precision=10, scale=2" in kept and "is_optional=True" in kept
+    assert "price:float? (precision 10, scale 2)" in besser("info", "model.py").stdout
+
+    # Retyped away from float, the pair goes with the type.
+    run, retyped = edit(priced, "set-attribute", "Book.price", ":int", output=None)
+    assert run.returncode == 0, run.stderr
+    assert "precision" not in retyped and "scale" not in retyped
+    assert 'name="price", type=IntegerType' in retyped
+
+
 def test_set_attribute_sets_the_flag_where_the_file_writes_the_attribute(edit):
     # An attribute with a variable of its own (besser convert), and a batch line.
     run, text = edit(VARIABLES, "batch", stdin="set-attribute Book.title --read-only\n", output=None)

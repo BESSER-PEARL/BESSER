@@ -47,7 +47,8 @@ How each part is written
      - ``@startuml Library`` (``DomainModel`` when the file gives none)
    * - Attribute
      - ``- code : int [0..1] = 3 {readOnly, min=0, max=9}``, ``+ name : str {maxLength=50}``; a derived one starts with ``/``. The
-       properties are ``id``, ``externalId``, ``readOnly``, ``min`` and ``max``.
+        properties are ``id``, ``externalId``, ``readOnly``, ``min``, ``max``, ``maxLength``, ``precision`` and ``scale``
+        (``+ price : float {precision=10, scale=2}``).
    * - Method
      - ``+ {abstract} greet(name : str = "you") : str``
    * - Association

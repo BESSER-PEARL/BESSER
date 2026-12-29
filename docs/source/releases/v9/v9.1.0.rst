@@ -358,6 +358,13 @@ A ``str`` attribute can have a maximum length: ``str(50)`` in the class diagram,
 nothing changes. A longer value is refused by the FastAPI backend (HTTP 422), Pydantic, Django, Spring and JSON Schema, and
 the SQL, SQLAlchemy and Supabase columns are ``VARCHAR(n)``. See :doc:`../../buml_language/model_types/structural`.
 
+Precision and scale of a number
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A ``float`` attribute can have a ``precision`` (all digits) and a ``scale`` (digits after the point), for example 10 and 2 for a
+price. Without them nothing changes. The SQL and SQLAlchemy columns are ``DECIMAL(precision, scale)``, and the values in Python
+stay ``float``. See :doc:`../../buml_language/model_types/structural`.
+
 Easier to use
 -------------
 

@@ -834,24 +834,42 @@ def test_a_text_attribute_takes_the_most_characters_it_holds(edit, besser):
         assert refused.returncode == 2 and said in refused.stderr and after == text
 
 
-def test_retyping_a_float_away_drops_its_precision_and_scale_and_other_edits_keep_them(edit, besser):
-    priced = INLINE.replace("StringType,\n)", "StringType,\n    FloatType,\n)", 1).replace(
-        '    Property(name="pages", type=IntegerType),\n',
-        '    Property(name="pages", type=IntegerType),\n'
-        '    Property(name="price", type=FloatType, precision=10, scale=2),\n', 1)
-    assert "precision=10, scale=2" in priced
+def test_a_number_takes_its_digits_and_how_many_are_after_the_point(edit, besser):
+    """``float(10,2)`` sets the precision and the scale, ``float(5)`` means no digits after the point."""
+    run, text = edit(INLINE, "add-attribute", "Book", "price:float(10,2)=9.5", "stars:float(1)?", "weight:float")
+    assert run.stdout == "model.py: added Book.price:float(10,2)=9.5, stars:float(1,0)?, weight:float\n"
+    assert 'Property(name="price", type=FloatType, precision=10, scale=2, default_value=9.5)' in text
+    assert 'Property(name="stars", type=FloatType, precision=1, scale=0, is_optional=True)' in text
+    assert "price:float(10,2)=9.5, stars:float(1,0)?, weight:float" in besser("info", "model.py").stdout
+    shown = {attribute["name"]: attribute for attribute in next(
+        cls for cls in besser("info", "model.py", "--json").json["models"][0]["classes"] if cls["name"] == "Book")["attributes"]}
+    assert (shown["price"]["precision"], shown["price"]["scale"]) == (10, 2) and "precision" not in shown["weight"]
 
-    # Another change of the attribute keeps the pair, and info shows it.
-    run, kept = edit(priced, "set-attribute", "Book.price", ":float?", output=None)
-    assert run.returncode == 0, run.stderr
-    assert "precision=10, scale=2" in kept and "is_optional=True" in kept
-    assert "price:float? (precision 10, scale 2)" in besser("info", "model.py").stdout
+    for path, change, said in [
+        ("Book.price", ":float(12, 3)", "from float(10,2)=9.5 to float(12,3)=9.5"),
+        ("Book.price", "=", "from float(12,3)=9.5 to float(12,3)"),  # the digits stay
+        ("Book.weight", ":float(6)?", "from float to float(6,0)?"),
+        ("Book.price", ":float", "from float(12,3) to float"),
+        ("Book.weight", ":int", "from float(6,0)? to int"),
+        ("Book.stars", ":str(4)", "from float(1,0)? to str(4)"),
+        ("Book.stars", ":float(3,1)", "from str(4) to float(3,1)"),
+    ]:
+        run = besser("model", "set-attribute", path, change)
+        assert run.returncode == 0 and said in run.stdout, run.stderr
+    assert "price:float, stars:float(3,1), weight:int" in besser("info", "model.py").stdout
 
-    # Retyped away from float, the pair goes with the type.
-    run, retyped = edit(priced, "set-attribute", "Book.price", ":int", output=None)
-    assert run.returncode == 0, run.stderr
-    assert "precision" not in retyped and "scale" not in retyped
-    assert 'name="price", type=IntegerType' in retyped
+
+@pytest.mark.parametrize("spec, said", [
+    ("price:float(2,5)", "The scale of 'price' must be between 0 and its precision (2); got 5."),
+    ("price:float(0)", "The precision of 'price' must be at least 1; got 0."),
+    ("price:float(5,-1)", "The scale of 'price' must be between 0 and its precision (5); got -1."),
+    ("price:int(10,2)", "'int(10,2)' is not a type"), ("price:str(10,2)", "'str(10,2)' is not a type"),
+])
+def test_digits_that_a_number_cannot_have_are_refused(edit, besser, spec, said):
+    run, text = edit(INLINE, "add-attribute", "Book", spec)
+    assert run.returncode == 2 and said in run.stderr and "price" in run.stderr and text == INLINE
+    run = besser("model", "set-attribute", "Book.pages", spec.removeprefix("price"))
+    assert run.returncode == 2 and said.replace("price", "pages") in run.stderr
 
 
 def test_set_attribute_sets_the_flag_where_the_file_writes_the_attribute(edit):

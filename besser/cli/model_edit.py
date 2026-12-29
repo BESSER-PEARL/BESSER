@@ -99,13 +99,16 @@ _ADDERS = {
 
 # A name, as Python and the metamodel take it: a letter of any alphabet or _, then also digits.
 _NAME = r"[^\W\d]\w*"
-# ``str(50)``: a text of at most 50 characters.
-_ATTRIBUTE_TYPE = rf"(?P<type>{_NAME})(?:\(\s*(?P<length>\d+)\s*\))?(?P<optional>\?)?"
+# ``str(50)``: a text of at most 50 characters. ``float(10,2)``: a number of 10 digits, 2 of them after the point.
+_ATTRIBUTE_TYPE = (rf"(?P<type>{_NAME})(?:\(\s*(?P<size>-?\d+)\s*(?:,\s*(?P<scale>-?\d+)\s*)?\))?"
+                   r"(?P<optional>\?)?")
 _ATTRIBUTE = re.compile(rf"^(?P<name>{_NAME})\s*:\s*{_ATTRIBUTE_TYPE}(?:\s*=\s*(?P<default>.*))?$")
 # What set-attribute changes: the attribute notation without its name, ``:type``, ``:type?``, ``=default``
 # (``=`` alone drops it), in any combination.
 _ATTRIBUTE_CHANGE = re.compile(
     rf"^(?:(?P<name>{_NAME})\s*)?(?::\s*{_ATTRIBUTE_TYPE})?\s*(?:=(?P<default>.*))?$")
+# What the brackets of a type set: the fields of Property, in the order they are written.
+_SIZE_FIELDS = ("max_length", "precision", "scale")
 _END = re.compile(
     rf"^(?P<name>{_NAME})\s*:\s*(?P<type>{_NAME})\s*\[(?P<low>\d+|\*)(?:\.\.(?P<high>\d+|\*))?\]$")
 _MULTIPLICITY = re.compile(r"^\[?\s*(?P<low>\d+|\*)\s*(?:\.\.\s*(?P<high>\d+|\*)\s*)?\]?$")
@@ -522,15 +525,31 @@ def _items(container: ast.AST) -> list[ast.expr]:
     return list(container.elts) if isinstance(container, (ast.Set, ast.List, ast.Tuple)) else []
 
 
-def _length(match: re.Match) -> int | None:
-    """The length of ``str(50)``."""
-    if match["length"] is None:
-        return None
-    if _TYPE_ALIASES.get(match["type"], match["type"]) != "str":
-        raise EditError(f"'{match['type']}({match['length']})' is not a type: only a str has a length, as in str(50)")
-    if int(match["length"]) < 1:
+def _size(match: re.Match, name: str) -> dict[str, int]:
+    """What the brackets of ``str(50)`` or ``float(10,2)`` set of the attribute ``name``: the fields of its
+    Property, none without brackets."""
+    if match["size"] is None:
+        return {}
+    type_name, size, scale = _TYPE_ALIASES.get(match["type"], match["type"]), int(match["size"]), match["scale"]
+    if type_name == "float":
+        fields = {"precision": size, "scale": int(scale or 0)}
+        try:
+            Property(name=name, type=structural_metamodel.FloatType, **fields)
+        except ValueError as exc:
+            raise EditError(str(exc)) from None
+        return fields
+    if type_name != "str" or scale is not None:
+        raise EditError(f"'{match['type']}({match['size']}{f',{scale}' if scale else ''})' is not a type: only a str has "
+                        "a length, as in str(50), and only a float has digits, as in float(10,2)")
+    if size < 1:
         raise EditError("the length of a str is at least 1")
-    return int(match["length"])
+    return {"max_length": size}
+
+
+def _size_of(attribute: Property) -> dict[str, int]:
+    """``_size`` of an attribute of the model."""
+    return {field_name: value for field_name in _SIZE_FIELDS
+            if (value := getattr(attribute, field_name)) is not None}
 
 
 def refuse_longer(path: str, value: Any, length: int | None) -> None:
@@ -540,13 +559,14 @@ def refuse_longer(path: str, value: Any, length: int | None) -> None:
                         f"(str({length}))")
 
 
-def parse_attribute(spec: str) -> tuple[str, str, bool, str | None, int | None]:
-    """``name:type``, ``name:type?`` (optional), ``name:str(50)`` or ``name:type = default`` -> its parts."""
+def parse_attribute(spec: str) -> tuple[str, str, bool, str | None, dict[str, int]]:
+    """``name:type``, ``name:type?`` (optional), ``name:str(50)``, ``name:float(10,2)`` or ``name:type = default``
+    -> its parts, the last what the brackets set."""
     match = _ATTRIBUTE.match(spec.strip())
     if not match:
         raise EditError(f"'{spec}' is not an attribute: write name:type, name:type? (optional) or name:type=default "
                         f"(types: {', '.join(PRIMITIVE_TYPES)}, or an enumeration of the model)")
-    return match["name"], match["type"], bool(match["optional"]), match["default"], _length(match)
+    return match["name"], match["type"], bool(match["optional"]), match["default"], _size(match, match["name"])
 
 
 def parse_end(spec: str) -> tuple[str, str, int, int]:
@@ -875,7 +895,7 @@ class ModelEditor:
         ``besser info`` prints it. ``derived``: the server computes it, so clients never send it.
         ``read_only``: only the server sets it (its default, then your code), a sent value is ignored.
         ``unique``: it is part of the class's key (``Property.is_external_id``)."""
-        name, type_name, optional, default, length = parse_attribute(spec)
+        name, type_name, optional, default, size = parse_attribute(spec)
         if name in existing:
             raise EditError(f"'{name}' exists already; rename or remove it first")
         type_name = _TYPE_ALIASES.get(type_name, type_name)
@@ -883,13 +903,12 @@ class ModelEditor:
         if unique and optional:
             raise EditError(_optional_unique(owner, name))
         code = f"{self._structural('Property')}(name={_q(name)}, type={self.type_code(type_name, (Enumeration,))}"
-        if length is not None:
-            code += f", max_length={length}"
+        code += "".join(f", {field_name}={value}" for field_name, value in size.items())
         if optional:
             code += ", is_optional=True"
         if default is not None:
             default_code = self.default_code(type_name, default.strip())
-            refuse_longer(f"{owner}.{name}", ast.literal_eval(default_code), length)
+            refuse_longer(f"{owner}.{name}", ast.literal_eval(default_code), size.get("max_length"))
             code += f", default_value={default_code}"
         if derived:
             code += ", is_derived=True"
@@ -897,7 +916,7 @@ class ModelEditor:
             code += ", is_read_only=True"
         if unique:
             code += ", is_external_id=True"
-        shown = f"{name}:{_attribute_text(type_name, length, optional, None if default is None else default.strip())}"
+        shown = f"{name}:{_attribute_text(type_name, size, optional, None if default is None else default.strip())}"
         return code + ")", name, shown + _marks({"derived": derived, "read_only": read_only, "unique": unique})
 
     def refuse_class_type(self, owner: str, name: str, type_name: str, optional: bool, first: str = "") -> None:
@@ -1616,7 +1635,7 @@ def _refuse_move(editor: ModelEditor, path: str, new_name: str) -> None:
         raise EditError(f"'{new_name}' is not a name: rename keeps {path} where it is; to move it, remove it and add "
                         f"it to {owner}")
     default = None if element.default_value is None else _default_text(element.default_value)
-    spec = _attribute_text(_type_name(element.type), element.max_length, element.is_optional, default)
+    spec = _attribute_text(_type_name(element.type), _size_of(element), element.is_optional, default)
     raise EditError(f"'{new_name}' is not a name: rename keeps an attribute in its class. To move it: besser model "
                     f"remove {path}, then besser model add-attribute {owner} \"{name}:{spec}\" (the values stored in "
                     f"{path} are lost)")
@@ -2633,9 +2652,9 @@ def _set_fields(editor: ModelEditor, element: Any, fields: Sequence[tuple[str, s
         editor.src.remove_items(call, arguments, dropped)
 
 
-def _attribute_text(type_name: str, length: int | None, optional: bool, default: str | None) -> str:
-    """An attribute's type, length, ``?`` and default as add-attribute writes them, without the name."""
-    return (type_name + (f"({length})" if length is not None else "") + ("?" if optional else "")
+def _attribute_text(type_name: str, size: dict[str, int], optional: bool, default: str | None) -> str:
+    """An attribute's type, length or digits, ``?`` and default as add-attribute writes them, without the name."""
+    return (type_name + (f"({','.join(map(str, size.values()))})" if size else "") + ("?" if optional else "")
             + (f"={default}" if default is not None else ""))
 
 
@@ -2678,13 +2697,12 @@ def set_attribute(editor: ModelEditor, path: str, spec: str | None = None, deriv
         raise EditError(f"'{spec}' names another attribute: write :type, :type? or =default, the name stays "
                         f"(besser model rename {path} {match['name']} renames it)")
     old_type, old_optional, old_default = attribute.type, attribute.is_optional, attribute.default_value
-    old_length = attribute.max_length
-    old_decimal = (attribute.precision, attribute.scale)
-    old_text = _attribute_text(_type_name(old_type), old_length, old_optional,
+    old_size = _size_of(attribute)
+    old_text = _attribute_text(_type_name(old_type), old_size, old_optional,
                                None if old_default is None else _default_text(old_default))
     type_name = _TYPE_ALIASES.get(match["type"], match["type"]) if match["type"] else _type_name(old_type)
     optional = bool(match["optional"]) if match["type"] else old_optional
-    length = _length(match) if match["type"] else old_length
+    size = _size(match, name) if match["type"] else old_size
     if optional and new_flags["unique"]:
         raise EditError(_optional_unique(cls.name, name)
                         + ("" if unique else f", after besser model set-attribute {path} --no-unique"))
@@ -2710,7 +2728,7 @@ def set_attribute(editor: ModelEditor, path: str, spec: str | None = None, deriv
             raise EditError(f"the default {default} of {path} does not fit {type_name} ({exc}): give one "
                             f"(besser model set-attribute {path} :{type_name}{q}=VALUE) or drop it "
                             f"(besser model set-attribute {path} :{type_name}{q}=)") from exc
-    new_text = _attribute_text(type_name, length, optional, default)
+    new_text = _attribute_text(type_name, size, optional, default)
     if new_text == old_text and not retyped and spec is not None:
         raise EditError(f"{path} is {old_text} already")
     changes: list[tuple[str, str | None, str]] = []  # the fields to set: name, code, the default's code
@@ -2726,28 +2744,27 @@ def set_attribute(editor: ModelEditor, path: str, spec: str | None = None, deriv
             raise EditError(f"object {', '.join(sorted(wrong))} holds no {type_name}: change the value first")
 
         def retype() -> None:
-            attribute.max_length = None  # only a str has one
-            attribute.precision = None  # only a float has one (and its scale)
+            for field_name in old_size:  # only a str has a length, only a float digits
+                setattr(attribute, field_name, None)
             attribute.type = new_type
 
         def undo() -> None:
             attribute.type = old_type
-            attribute.max_length = old_length
-            attribute.precision, attribute.scale = old_decimal
+            for field_name, value in old_size.items():
+                setattr(attribute, field_name, value)
 
         _refuse_breaking(editor, f"{path} is {type_name}", *_broken_by(editor, retype, undo))
         changes.append(("type", type_code, ""))
-        if old_decimal[0] is not None:  # a float's precision and scale go with its type
-            changes.extend([("precision", None, "None"), ("scale", None, "None")])
     wanted_default = None if default is None else (
         ast.literal_eval(default_code) if default_code is not None else old_default)
-    refuse_longer(path, wanted_default, length)
-    if length != old_length:
+    refuse_longer(path, wanted_default, size.get("max_length"))
+    if size != old_size:
         for _, obj in _objects(editor):
             for slot in obj.slots:
                 if slot.attribute is attribute:
-                    refuse_longer(f"{_object_name(obj)}.{name}", slot.value.value, length)
-        changes.append(("max_length", None if length is None else str(length), "None"))
+                    refuse_longer(f"{_object_name(obj)}.{name}", slot.value.value, size.get("max_length"))
+        changes += [(field_name, None if field_name not in size else str(size[field_name]), "None")
+                    for field_name in _SIZE_FIELDS if size.get(field_name) != old_size.get(field_name)]
     if optional != old_optional:
         changes.append(("is_optional", "True" if optional else None, "False"))
         if not optional and attribute.multiplicity.min == 0:  # a lower bound of 0 makes it optional too
@@ -2768,10 +2785,10 @@ def set_attribute(editor: ModelEditor, path: str, spec: str | None = None, deriv
             found = resolve(model, f"{cls.name}.{name}")
         except EditError as exc:
             return str(exc)
-        held = _attribute_text(_type_name(found.type), found.max_length, found.is_optional,
+        held = _attribute_text(_type_name(found.type), _size_of(found), found.is_optional,
                                None if found.default_value is None else _default_text(found.default_value))
         held += _marks({flag: bool(getattr(found, field_name)) for flag, (field_name, _) in _FLAGS.items()})
-        wanted = _attribute_text(type_name, length, optional,
+        wanted = _attribute_text(type_name, size, optional,
                                  None if wanted_default is None else _default_text(wanted_default))
         wanted += _marks(new_flags)
         return None if held == wanted else f"{cls.name}.{name} is {held}"

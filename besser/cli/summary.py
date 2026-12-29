@@ -278,14 +278,15 @@ def describe_model(loaded: LoadedModel, current: bool = False, everything: bool 
 
 
 def attribute_text(attribute: dict[str, Any]) -> str:
-    """An attribute as ``besser model add-attribute`` takes it: ``name:type``, ``str(50)``, ``?`` when optional, ``=default``;
-    one of several values, which only another tool or a script makes, as ``name:type[*]``."""
+    """An attribute as ``besser model add-attribute`` takes it: ``name:type``, ``str(50)``, ``float(10,2)``,
+    ``?`` when optional, ``=default``; one of several values, which only another tool or a script makes, as
+    ``name:type[*]``."""
     several = attribute.get("multiplicity")
     text = f"{attribute['name']}:{attribute['type']}"
     text += f"({attribute['max_length']})" if attribute.get("max_length") is not None else ""
+    text += f"({attribute['precision']},{attribute['scale']})" if attribute.get("precision") is not None else ""
     text += f"[{several}]" if several else "?" if attribute.get("optional") else ""
     text += f"={attribute['default']!r}" if attribute.get("default") is not None else ""
-    text += f" (precision {attribute['precision']}, scale {attribute['scale']})" if attribute.get("precision") is not None else ""
     text += (" (derived)" if attribute.get("derived") else "") + (" (read-only)" if attribute.get("read_only") else "")
     if attribute.get("unique"):
         others = [name for name in attribute["unique"] if name != attribute["name"]]

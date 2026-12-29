@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Sequence
 
 from besser.cli.config import CONFIG_FILENAME
 from besser.cli.output import EXIT_FAILED, EXIT_USAGE, Result, failure, plural, stdout_to_stderr
-from besser.cli.run_command import _CannotRun, _command_line, _find_output
+from besser.cli.run_command import _CannotRun, _command_line, _find_output, _is_web_app, migration_in_docker
 
 if TYPE_CHECKING:
     from sqlalchemy import Column, Connection, Engine, Table
@@ -163,9 +163,15 @@ class _Migration:
         from alembic.migration import MigrationContext
         from alembic.operations import Operations
 
+        from besser.generators.backend.api_generator import ACCOUNTS_TABLES
+
+        def is_compared(name: str | None, kind: str, _: Any) -> bool:
+            """Not the tables of accounts.py, which are no part of the model: without them, anybody can sign up."""
+            return kind != "table" or name not in ACCOUNTS_TABLES or name in model.tables
+
         self.connection, self.model, self.metadata, self.answers = connection, model, metadata, answers
         self.done = "would be" if dry_run else "was"  # what the warnings say was dropped, or left
-        self.context = MigrationContext.configure(connection, opts={"compare_type": True})
+        self.context = MigrationContext.configure(connection, opts={"compare_type": True, "include_name": is_compared})
         self.op = Operations(self.context)
         self.changes: list[str] = []
         self.warnings: list[str] = []
@@ -989,9 +995,11 @@ def run(args: argparse.Namespace) -> Result:
             data["database"] = file.as_posix()
             if not file.is_file():
                 data.update(changes=[], backup=None)
+                app = folder.parent if folder.name == "backend" else folder.resolve().parent
                 return Result(command="migrate", data=data, text=(
-                    f"There is no {file.as_posix()}: nothing to migrate, the application makes it when it starts. (With "
-                    "Docker, a web app keeps its database in a volume, which 'besser migrate' does not reach.)"))
+                    f"There is no {file.as_posix()}: nothing to migrate, the application makes it when it starts."),
+                    warnings=[f"with Docker, this app has another database. {migration_in_docker(app)}"]
+                    if _is_web_app(app) else [])
             if not args.dry_run:
                 return _report(args, data, *_migrate_file(file, module, answers, base))
             with tempfile.TemporaryDirectory(prefix="besser_migrate_") as scratch:

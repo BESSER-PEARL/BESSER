@@ -31,7 +31,7 @@ from sqlalchemy import (
     Column as Column_, ForeignKey as ForeignKey_, Table as Table_,
     Text as Text_, Boolean as Boolean_, String as String_, Date as Date_,
     Time as Time_, DateTime as DateTime_,{% if not has_floats %} Float as Float_,{% endif %} Integer as Integer_,
-    Interval as Interval_, PickleType as PickleType_, DECIMAL as Decimal_,
+    Interval as Interval_, PickleType as PickleType_,{% if has_decimals %} DECIMAL as _DECIMAL,{% endif %}
 )
 {%- if classes | selectattr("is_abstract") | list | length > 0 %}
 from sqlalchemy.ext.declarative import AbstractConcreteBase
@@ -44,7 +44,7 @@ from sqlalchemy.orm import (
     relationship{% if deep_unions.values() | selectattr("elsewhere") | list %}, Mapper as {{ mapper_name }}{% endif %}
 )
 from sqlalchemy.sql.elements import Grouping as _sa_Grouping
-{%- if several %}
+{%- if several or has_decimals %}
 from sqlalchemy.types import TypeDecorator as _TypeDecorator
 {%- endif %}
 from datetime import datetime as dt_datetime, time as dt_time, date as dt_date, timedelta as dt_timedelta
@@ -83,6 +83,30 @@ def _configure_sqlite_engine(engine):
                     connection.autocommit = previous_autocommit
 
 
+{% if has_decimals -%}
+class _Decimal(_TypeDecorator):
+    """A number of ``precision`` digits, ``scale`` of them after the point, that is a float in Python. SQLite would
+    keep every digit it is given and hand out 12.00 as the whole number 12."""
+
+    impl = _DECIMAL
+    cache_ok = True
+    python_type = float
+
+    def __init__(self, precision, scale):
+        super().__init__(precision, scale, asdecimal=False)
+        self.precision, self.scale = precision, scale
+
+    def process_bind_param(self, value, dialect):
+        return None if value is None else round(value, self.scale)
+
+    def process_result_value(self, value, dialect):
+        return None if value is None else float(value)
+
+    def coerce_compared_value(self, op, value):
+        return self.impl.coerce_compared_value(op, value)  # the 1.055 of price * 1.055 keeps its digits
+
+
+{% endif -%}
 {% if several -%}
 class _Several(_TypeDecorator):
     """A column that holds several values of the Python type ``of``, as the text of a JSON list."""

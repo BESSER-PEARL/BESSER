@@ -142,7 +142,8 @@ the ``ocl_check_constraints`` flag.
 
 A ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) is written
 ``DECIMAL(precision, scale)`` on every dialect, for example ``DECIMAL(10, 2)``; a ``precision`` alone gives
-``DECIMAL(5, 0)``. Without a precision the column stays ``FLOAT``. The ``DEFAULT`` clause and the value range check
+``DECIMAL(5, 0)``. SQLite does not round to the scale; the other databases do. Without a precision the column stays
+``FLOAT`` (``DOUBLE`` on MySQL and MariaDB). The ``DEFAULT`` clause and the value range check
 of the attribute are written as for any other number.
 
 A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) is written ``VARCHAR(n)``

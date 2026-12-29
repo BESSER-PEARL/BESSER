@@ -182,9 +182,9 @@ MySQL and MariaDB, 900 on SQL Server, 4000 on Oracle. These limits are written i
 the one given as ``dbms`` has to shorten a length.
 
 A ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) is a
-``DECIMAL(precision, scale)`` column, written ``Decimal_(10, 2, asdecimal=False)`` in the module (``DECIMAL`` is
-imported as ``Decimal_``, a name a class or enumeration cannot take). ``asdecimal=False`` keeps the Python values
-``float``, as the model types them. Without a precision the column stays ``Float``.
+``DECIMAL(precision, scale)`` column, written ``_Decimal(10, 2)`` in the module. The value is rounded to the scale when it is
+saved, on SQLite too, which itself keeps every digit, and stays a ``float`` in Python. Arithmetic inside a query
+(``select(Item.price * 2)``) gives a Python ``Decimal``. Without a precision the column stays ``Float``.
 
 An attribute named ``metadata``, ``registry`` or ``_sa_registry`` keeps that column name, but its
 mapped attribute takes a trailing underscore (``metadata_``, another one while the model already

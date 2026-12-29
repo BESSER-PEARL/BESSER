@@ -130,7 +130,6 @@ class SQLAlchemyGenerator(GeneratorInterface):
         "String_",          # sqlalchemy.String
         "Integer_",         # sqlalchemy.Integer
         "Float_",           # sqlalchemy.Float
-        "Decimal_",         # sqlalchemy.DECIMAL
         "Date_",            # sqlalchemy.Date
         "Time_",            # sqlalchemy.Time
         "DateTime_",        # sqlalchemy.DateTime
@@ -272,14 +271,6 @@ class SQLAlchemyGenerator(GeneratorInterface):
                            f"the column gets {limits[dbms]} characters" if is_key or dbms == "oracle"
                            else "the column gets no length")
         return column
-
-    def get_decimal_type(self, attribute: Property) -> str:
-        """The column type of a ``float`` attribute: ``DECIMAL(precision, scale)`` when it has a precision, else ``Float``.
-
-        ``asdecimal=False`` keeps the Python values floats, as the model types them."""
-        if attribute.precision is None:
-            return self.TYPES["float"]
-        return f"Decimal_({attribute.precision}, {attribute.scale}, asdecimal=False)"
 
     def get_classes_linked_to_an_ancestor(self) -> set[str]:
         """Classes with a foreign key to or from the table of an ancestor (a folder that contains items and is
@@ -490,7 +481,6 @@ class SQLAlchemyGenerator(GeneratorInterface):
                            has_free_index_name=has_free_index_name,
                            on_delete=on_delete, on_delete_of_parent=on_delete_of_parent, tables_only=not methods,
                            string_type=partial(self.get_string_type, dbms=dbms),
-                           decimal_type=self.get_decimal_type,
                            orm_names=orm_names,
                            share_objects=share_objects)
         # The mapped attribute name of a model attribute (see orm_attribute_names)
@@ -514,6 +504,8 @@ class SQLAlchemyGenerator(GeneratorInterface):
             types=self.TYPES,
             has_floats=any(attribute.type.name == "float" for cls in self.model.get_classes()
                            for attribute in cls.attributes),
+            has_decimals=any(attribute.precision and not is_many_valued(attribute)
+                             for cls in self.model.get_classes() for attribute in cls.attributes),
             associations=self.model.associations,
             enumerations=self.model.get_enumerations(),
             mapper_name=free_name("_Mapper", {type_.name for type_ in self.model.types}),

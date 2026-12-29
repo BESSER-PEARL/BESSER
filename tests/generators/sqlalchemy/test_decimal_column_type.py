@@ -10,7 +10,9 @@ from sqlalchemy.dialects import mssql, mysql, oracle, postgresql, sqlite
 from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateTable
 
-from besser.BUML.metamodel.structural import Class, DomainModel, FloatType, IntegerType, Multiplicity, Property
+from besser.BUML.metamodel.structural import (
+    Class, DomainModel, FloatType, Generalization, IntegerType, Multiplicity, Property, StringType,
+)
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
 
 
@@ -40,21 +42,27 @@ def _generate(tmpdir, module_name: str):
 
 def test_the_module_writes_decimal_with_precision_and_scale(tmpdir):
     code, module = _generate(tmpdir, "decimal_text_module")
-    assert "DECIMAL as Decimal_" in code
-    assert "Decimal_(10, 2, asdecimal=False)" in code
-    assert "Decimal_(5, 0, asdecimal=False)" in code
-    assert "Decimal_(6, 3, asdecimal=False)" in code
+    assert "mapped_column(_Decimal(10, 2))" in code
+    assert "mapped_column(_Decimal(5, 0))" in code
+    assert "mapped_column(_Decimal(6, 3), nullable=True)" in code
     columns = module.Base.metadata.tables["item"].c
-    assert isinstance(columns.price.type, DECIMAL)
+    assert isinstance(columns.price.type.impl, DECIMAL)
     assert (columns.price.type.precision, columns.price.type.scale) == (10, 2)
     assert (columns.ratio.type.precision, columns.ratio.type.scale) == (5, 0)
-    assert columns.price.type.asdecimal is False
 
 
 def test_a_float_without_a_precision_stays_a_float(tmpdir):
     _, module = _generate(tmpdir, "decimal_plain_module")
     weight = module.Base.metadata.tables["item"].c.weight
     assert isinstance(weight.type, Float) and not isinstance(weight.type, DECIMAL)
+
+
+def test_a_model_without_a_precision_gives_the_module_it_gave_before(tmpdir):
+    """No import and no type for it, and ``Decimal_`` stays a name that a class can have."""
+    money = Class(name="Decimal_", attributes={Property(name="amount", type=FloatType)})
+    SQLAlchemyGenerator(model=DomainModel(name="Bank", types={money}), output_dir=str(tmpdir)).generate()
+    code = tmpdir.join("sql_alchemy.py").read_text("utf-8")
+    assert "DECIMAL" not in code and "_Decimal(" not in code and "class Decimal_(Base):" in code
 
 
 @pytest.mark.parametrize("dialect, decimal", [
@@ -68,10 +76,6 @@ def test_the_ddl_follows_the_dialect(tmpdir, dialect, decimal):
     assert f"weight {'DOUBLE' if dialect is mysql else 'FLOAT'} NOT NULL" in ddl
 
 
-def test_a_name_decimal_underscore_cannot_be_a_class_name():
-    assert "Decimal_" in SQLAlchemyGenerator.RESERVED_NAMES
-
-
 def test_sqlite_round_trip_returns_floats(tmpdir):
     _, module = _generate(tmpdir, "decimal_round_trip_module")
     engine = create_engine("sqlite://")
@@ -81,6 +85,37 @@ def test_sqlite_round_trip_returns_floats(tmpdir):
         session.commit()
         item = session.query(module.Item).one()
         assert item.price == 12.34 and isinstance(item.price, float)
-        assert item.ratio == 7  # SQLite stores a whole value of a scale 0 column as an integer
+        assert item.ratio == 7 and isinstance(item.ratio, float)  # SQLite reads a whole number as an int
         assert isinstance(item.weight, float)
         assert item.note is None
+
+
+@pytest.mark.parametrize("given, stored", [
+    (19.99, 19.99), (0.1 + 0.2, 0.3), (12, 12.0), (99999999.99, 99999999.99), (-0.01, -0.01), (0, 0.0), (1.239, 1.24)])
+def test_sqlite_keeps_a_price_to_the_cent(tmpdir, given, stored):
+    """SQLite itself keeps every digit, whatever the column says."""
+    _, module = _generate(tmpdir, "decimal_cent_module")
+    engine = create_engine("sqlite://")
+    module.Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(module.Item(price=given, ratio=1, weight=given))
+        session.commit()
+        item = session.query(module.Item).filter(module.Item.price == stored).one()
+        assert item.price == stored and isinstance(item.price, float)
+        assert item.weight == given  # a plain float keeps its digits
+        assert float(session.query(module.Item.price * 1.055).scalar()) == pytest.approx(stored * 1.055)
+
+
+def test_an_inherited_price_has_its_digits_in_the_table_that_holds_it(tmpdir):
+    """The columns of an abstract class are in the table of each subclass."""
+    item = Class(name="Item", is_abstract=True, attributes={
+        Property(name="price", type=FloatType, precision=10, scale=2, default_value=1.5)})
+    book = Class(name="Book", attributes={Property(name="title", type=StringType)})
+    model = DomainModel(name="Shop", types={item, book}, generalizations={Generalization(general=item, specific=book)})
+    SQLAlchemyGenerator(model=model, output_dir=str(tmpdir)).generate()
+    spec = importlib.util.spec_from_file_location("decimal_inherited_module", str(tmpdir.join("sql_alchemy.py")))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    ddl = str(CreateTable(module.Base.metadata.tables["book"]).compile(dialect=postgresql.dialect()))
+    assert "price DECIMAL(10, 2) DEFAULT 1.5 NOT NULL" in ddl

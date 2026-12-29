@@ -51,7 +51,8 @@ step cannot wait, and if you edited an app that you want to generate again, do :
 
 #. **Keep your edits:** ``generate()`` overwrites them. Record the app with 9.0.3 first. See :ref:`v910-keep-edits`.
 #. **Start a backend in the folder you started it in before**, or its data seems gone. See :ref:`v910-same-folder`.
-#. Generated web apps need **Node.js 22**, and ``npm run dev`` listens on the network. See :ref:`v910-web-apps`.
+#. Generated web apps need **Node.js 22**, and everybody in your network can open an app that ``start.py`` or
+   ``npm run dev`` started. See :ref:`v910-web-apps`.
 #. FastAPI backend: follow :ref:`the steps for models with inheritance <v910-upgrade-inheritance>`. Install the packages of
    ``requirements.txt`` again: the backend now changes the tables of its database itself, with the new package
    ``alembic``. See :ref:`v910-backend`.
@@ -68,8 +69,9 @@ step cannot wait, and if you edited an app that you want to generate again, do :
 
 **Your models**
 
-#. Some models that generated before are refused with a message, and some methods in the BESSER Action Language give
-   another result. See :ref:`the models that are refused <v910-refused>` and :ref:`v910-bal`.
+#. Some models that generated before are refused with a message. Some OCL rules and some methods in the BESSER Action
+   Language give another result. See :ref:`the models that are refused <v910-refused>`,
+   :ref:`the rules that apply now <v910-rules>` and :ref:`v910-bal`.
 
 .. _v910-refused:
 
@@ -97,9 +99,13 @@ step cannot wait, and if you edited an app that you want to generate again, do :
    * **Agents:** a state, intent or entity whose name is no Python name, an action that names an unknown LLM, and custom
      code that is not valid Python. Before, the generation succeeded and the agent failed when it started.
 
+.. _v910-rules:
+
 .. admonition:: Rules and checks that apply now
    :collapsible:
 
+   * **Check OCL rules without parentheses.** ``<``, ``<=``, ``>`` and ``>=`` are read before ``=`` and ``<>`` now, and
+     ``or`` before ``xor``. ``a = b < 3`` was read as ``(a = b) < 3`` and is ``a = (b < 3)``.
    * An OCL constraint with a ``--`` comment was skipped by the generated backend. It is enforced now, so a request that
      breaks it is refused.
    * More OCL rules are enforced by the generated FastAPI backend: those with ``let``, computations, dates, enumeration
@@ -125,9 +131,9 @@ step cannot wait, and if you edited an app that you want to generate again, do :
    An attribute such as ``tags: str [0..*]`` was one value in the generated code. It is a list now in the Python classes,
    Pydantic, SQLAlchemy, the FastAPI backend, Django and the web app, where the form takes the values with commas between
    them. The database keeps the list as text. SQLAlchemy reads a value saved before as a list of one. The FastAPI backend
-   changes the column when it starts, in SQLite and PostgreSQL; with records that have a value of the type ``any`` there,
-   it does not start and changes nothing. For MySQL, and for SQLAlchemy classes used on their own in
-   PostgreSQL, change the column to ``TEXT`` first unless it is that already: a number, a date, an enumeration or a text
+   changes the column when it starts, in SQLite and PostgreSQL. It cannot do that for a value of the type ``any``, or for a
+   number or date that becomes a text: then it does not start, changes nothing and names the attribute. For MySQL,
+   and for SQLAlchemy classes used on their own in PostgreSQL, change the column to ``TEXT`` first unless it is that already: a number, a date, an enumeration or a text
    with a maximum length has no room for a list. These statements were not tried on every type of column:
 
    .. code-block:: sql
@@ -214,6 +220,9 @@ the model, without a Python script:
 This makes a starter model, changes it, checks it and generates a backend, and starts that backend. ``besser init shop
 --kind gui`` starts with web pages too, and ``--kind agent`` with a chatbot.
 
+``besser model`` changes every kind of model: classes, pages, agents, state machines, processes and the others. When you
+rename an attribute, the rules, methods and tables that use it follow.
+
 .. list-table::
    :header-rows: 1
    :widths: 40 60
@@ -232,7 +241,7 @@ This makes a starter model, changes it, checks it and generates a backend, and s
      - ``besser run``, ``besser run --chat``
    * - Keep the records after a rename or another change only you can decide
      - ``besser migrate``
-   * - Convert a model to and from the editor's format, or import PlantUML, draw.io, CSV, RDF and Python code
+   * - Convert a model to and from the editor's format or PlantUML, or import draw.io, CSV, RDF and Python code
      - ``besser convert``
    * - Put the project on GitHub
      - ``besser push``
@@ -242,15 +251,19 @@ This makes a starter model, changes it, checks it and generates a backend, and s
 **It is made for coding agents too.** ``besser init`` writes a short guide to ``AGENTS.md``, so an agent does not have to read
 the documentation or the generated code. ``besser info`` shows the model without its file, ``besser model`` changes it with
 one command, and ``besser apply`` answers in one line when all is well. ``--json`` gives every answer in one documented
-format, for CI jobs too, and ``besser mcp`` offers the commands as tools to an agent that speaks MCP.
+format, for CI jobs too. ``besser mcp`` offers the commands that change, check and generate as tools to an agent that speaks
+MCP. It reads ``.json`` models; for a ``.py`` model, as ``besser init`` writes it, start it with ``--exec-py``.
 
 Good to know:
 
 * Only ``besser spec-driven run`` and ``besser convert --from image`` call a language model, with your own key.
 * A ``.py`` model is Python code, and the command executes it: use it only on projects you trust.
-* Commit ``.besser_generated.json`` with the generated code. ``besser regenerate`` needs it to keep your edits.
+* Commit ``.besser_generated.json`` with the generated code: ``besser apply`` and ``besser regenerate`` need it to keep your
+  edits. Install ``besser[regen]`` too, or they stop when you and the model changed the same file.
+* ``besser run`` starts a web app with Docker. Without Docker, use ``python3 start.py`` in the folder of the app.
 * ``besser migrate`` changes an SQLite database and asks before it drops a value. For another database, ``--dry-run`` prints
-  the SQL to run yourself.
+  the SQL to run yourself. The database of a web app in Docker is
+  :ref:`copied out first and back afterwards <migrate-docker>`.
 
 :doc:`../../cli` describes every command, and :doc:`../../cli/install` the extra packages some of them need.
 
@@ -266,7 +279,8 @@ The page editor covers the whole way from a class diagram to a finished app: cre
 in the chat, and generate an app that looks like the canvas.
 
 * **Create the screens of an app in one step:** an overview with counts and a chart, a list page for each class and a
-  page for each record. When you add a class later, "Generate" offers pages for it and keeps the pages you edited.
+  page for each record. When you add a class later, "Generate" offers pages for it and keeps the pages you edited. If you
+  replace all pages, you can restore the old ones until you close or reload the browser tab.
 * **Show one record.** A table or a list of cards opens the record you click, with its details, its related records and a
   form to edit it.
 * **Choose instead of typing.** Conditions read like a sentence ("Returned is No"); sort order, the format of a column
@@ -278,7 +292,7 @@ in the chat, and generate an app that looks like the canvas.
 * **Follow the class diagram.** A renamed attribute is renamed on the pages too. What was deleted is listed, with a
   choice to repair or remove it.
 * **Ask the assistant for one change.** It knows the open page and the selected element, changes only what you asked for,
-  says what it did, and can be undone from the chat.
+  says what it did, and can be undone from the chat until you reload the page.
 
 .. admonition:: Opening an existing GUI and generating it again
    :collapsible:
@@ -347,6 +361,15 @@ the SQL, SQLAlchemy and Supabase columns are ``VARCHAR(n)``. See :doc:`../../bum
 Easier to use
 -------------
 
+Drawing class diagrams
+~~~~~~~~~~~~~~~~~~~~~~
+
+* **A "+" on each side of a class** adds a connected class with a click, or draws a relation when you drag it. A line that you
+  drop on an empty place adds a class there.
+* **A new relation is one to many** (``1`` and ``0..*``) and says in words what it means. With inheritance, or between classes
+  that need each other, the ``1`` is ``0..1``.
+* An attribute can be moved to another class.
+
 .. _v910-web-apps:
 
 Generated web apps
@@ -367,12 +390,13 @@ Generated web apps
 * **They follow the dark setting of the device.** Colours you set in the editor stay, and a text that would not be
   readable on the dark page is adjusted.
 * **They can be opened from another device.** The app calls its backend and its agents on the host it was opened on, so
-  nothing has to be edited. ``VITE_API_URL`` still names another backend.
+  nothing has to be edited. ``VITE_API_URL`` still names another backend. Everybody in your network can open it too, so let
+  :ref:`people sign in <v910-accounts>` or use a network you trust.
 * **Long lists open faster.** A table loads its first 200 records and the others when somebody pages on, searches or
   sorts. A record page asks for its own records only.
 * Tables have a **Download CSV** button. "Item 9" comes before "Item 10", and a double-click on Save creates one record.
 * The packages are up to date (Vite 6, React Router 7), a ``package-lock.json`` gives every install the same versions, and
-  a ``.gitignore`` leaves out local databases and ``.env`` files.
+  a ``.gitignore`` leaves out local databases and ``.env`` files. Lines you add to it stay when you generate again.
 * The agents of an app can run side by side without Docker; the app's ``README.md`` gives the commands, and says where the
   bot token of an agent on Telegram goes. A chat that names an agent the app cannot reach says so. Before, another agent
   could answer in it.
@@ -385,8 +409,8 @@ Generated web apps
      one took it away from its owner, so set the link in the form of the payment.
    * The backend accepts a new record without the link that can be added later. ``api_contract.json`` shows it as not
      required. An existing database needs its column to be nullable when the link is a foreign key.
-   * ``npm run dev``, and the commands that the app's ``README.md`` gives for its agents, listen on the whole network,
-     without a login. Use them on a network you trust.
+   * ``npm run dev``, ``start.py`` and the commands that the app's ``README.md`` gives for its agents listen on the whole
+     network, the agents always without a login. Use them on a network you trust.
    * If ``regenerate()`` leaves conflict markers in ``package-lock.json``, resolve ``package.json`` first and run
      ``npm install``.
    * ``api_contract.json`` has ``contract_version`` 2. ``base_url`` holds a ``port``, and its ``default`` is no longer an
@@ -482,8 +506,9 @@ Django
 Options of the generators
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The *Generate* dialog of the editor shows the options of each generator, and the choice is kept with the project. They have
-the same names in Python, in the ``besser`` command and in the API of the server. See :doc:`../../generators/options`.
+The *Generate* dialog of the editor shows the options of the generators, and the choice is kept with the project. It counts
+too when you generate from the chat, where a value you name wins. Options have the same names in Python, in the ``besser``
+command and in the API of the server. See :doc:`../../generators/options`.
 
 .. _v910-github:
 
@@ -506,6 +531,7 @@ GitHub
      ``POST /github/auth/session`` exchanges for the session. A login without a ``challenge`` still works in this version.
    * ``POST /github/deploy-webapp`` answers ``status`` (``pushed``, ``merged`` or ``conflict``). On a conflict ``success``
      is false, ``conflict_branch`` names the branch, and ``missing_elements`` the elements it would remove.
+   * When "Go live" is refused with 422, ``detail`` is an object with ``code`` and ``message``. It was a text.
 
    See :doc:`../../web_editor_github`.
 
@@ -527,7 +553,8 @@ Agents
   repeat a part of the key, is left out. An Anthropic agent without a key uses another login that Anthropic's client finds,
   such as ``ANTHROPIC_AUTH_TOKEN``; everyone who can open the chat then uses that login. A fallback that asks another LLM,
   one that can answer, still does.
-* An agent whose intents have no training phrase starts, and recognizes each by its name.
+* An agent whose intents have no training phrase starts, and recognizes each by its name. When its usual port is in use, it
+  takes a free one and says which.
 * A condition on a session variable that is not set yet counts as not met. It stopped the conversation.
 
 See :doc:`../../generators/baf`.
@@ -539,9 +566,12 @@ The assistant
 ~~~~~~~~~~~~~
 
 The assistant answers an edit of a class diagram in a shorter form: about 66 instead of 217 tokens for one edit, counted on
-the text of the answer. What a whole conversation costs was not measured. It needs the modeling agent 8.4.0, where
-``BESSER_AGENT_COMPACT_SPEC=0`` turns it off. The edits are also checked before they are made, and the reply says what
-changed and what was left out.
+the text of the answer. What a whole conversation costs was not measured. With your own Anthropic, Mistral or custom key
+the answer keeps its earlier form. It needs the modeling agent 8.4.0, where ``BESSER_AGENT_COMPACT_SPEC=0`` turns it off.
+
+The edits are also checked before they are made. The reply says what changed and what was left out, and a button offers the
+next step, such as connecting a new class. After "Design a shop and generate PostgreSQL", a yes generates the SQL for
+PostgreSQL.
 
 Spec-Driven Agent
 ~~~~~~~~~~~~~~~~~
@@ -562,7 +592,9 @@ Spec-Driven Agent
   the default.
 * On your own server, downloads can be kept longer than a day: ``BESSER_LLM_ARCHIVE_TTL_SECONDS`` was cut to 24 hours. Set
   it alike on the backend and the worker. See :doc:`../../spec_driven_agent/configuration`.
-* When the provider starts to refuse your API key in the middle of a run, you get the files written so far.
+* When the provider starts to refuse your API key in the middle of a run, you get the files written so far. When only the
+  connection is lost, **Reconnect** follows the run again. Opening another project stops a run, so the editor asks first.
+* A run for a web app stops when its screens cannot be read, and says where. It built the app without them before.
 * **It repeats less.** A check that BESSER ran after the agent's last change counts, so the agent is not asked to run it
   again. A menu that several screens share is described to the model once.
 
@@ -570,12 +602,14 @@ Import and export
 ~~~~~~~~~~~~~~~~~
 
 * A B-UML file is opened as the diagram its model makes: a state machine no longer opens as an agent.
-* Object, user, deployment and knowledge graph diagrams exported as B-UML can be imported again.
+* Object, user, deployment and knowledge graph diagrams exported as B-UML can be imported again. The export starts with all
+  diagrams selected. An object diagram needs its class diagram with it: alone, it was left out without a message.
+* A class diagram read from a picture or a knowledge graph opens as a new diagram. It changed the one that was open.
 * When the editor reads a model from a GitHub repository BESSER did not create, the chat lists what the code has and the
   model cannot hold, such as check constraints and routes.
 * CSV files with semicolons, decimal commas or a byte order mark are read.
-* PlantUML: a label such as ``"0..* orders"`` gives the end its name, and text that cannot be read is reported with its
-  line.
+* PlantUML: a label such as ``"0..* orders"`` gives the end its name, and text that cannot be read is left out and reported
+  with its line.
 
 Python package
 ~~~~~~~~~~~~~~
@@ -589,7 +623,7 @@ Python package
   ``deep-translator``. ``besser[all]`` has them all.
 * ``besser`` can be installed beside packages that need ``httpx`` 0.28 or newer.
 * ``mockup_to_buml`` and ``mockup_to_structural`` find their prompt files after ``pip install besser``. The package left them
-  out.
+  out. ``image_to_buml`` no longer writes a file ``buml_model_from_image`` in the current folder.
 
 Your own server
 ---------------
@@ -799,6 +833,8 @@ Quantum circuits
 * The script of a circuit without a measurement measures all qubits at the end. It stopped with an error, and so did an
   empty circuit, and a Bloch or density display on another backend than ``aer_simulator``.
 * A function gate that uses a qubit its function does not have is refused with a message.
+* A saved circuit opens with the gates as you drew them. The last edit before you leave the diagram is saved, in a knowledge
+  graph too.
 
 .. _v910-other-generators:
 
@@ -833,7 +869,8 @@ compiles. The Python name gets an underscore (``from_``), and so does the Java f
 
 **TensorFlow and PyTorch.** Generated classifiers train, evaluate and save on CSV data. The scripts say in one sentence
 which packages to install when one is missing. A network in its text form keeps all its layers when some share a name, and
-its datasets are read. See :doc:`../../buml_language/model_building/nn_grammar`.
+its datasets are read. A PyTorch network with ``same`` padding in a pooling layer, or in a convolution with a stride above 1,
+needs ``besser`` installed where it runs. See :doc:`../../buml_language/model_building/nn_grammar`.
 
 .. admonition:: Generating an existing Django, Spring, REST API or JSON Schema project again
    :collapsible:
@@ -843,7 +880,9 @@ its datasets are read. See :doc:`../../buml_language/model_building/nn_grammar`.
      the rows that exist, and the container stops until it has one: see :ref:`django_required_columns`.
    * **Spring:** a foreign key column is named after the role, not after the class: ``origin_id``, not ``airport_id``. The
      join table of a many-to-many association changes in the same way. In a database you keep, rename the columns before
-     you start the new version, for example ``ALTER TABLE flights RENAME COLUMN airport_id TO origin_id;``. The column
+     you start the new version, for example ``ALTER TABLE flights RENAME COLUMN airport_id TO origin_id;``. The key of a
+     one-to-one association can now be in the other table, that of the class that requires the link: copy the links there.
+     The column
      of a required link is ``NOT NULL`` in new tables: give each record its link first. Java code of your own that reads a
      decimal number as ``Float`` needs ``Double``.
    * **MySQL and MariaDB:** a column that exists stays ``FLOAT``. Change it with

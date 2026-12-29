@@ -92,7 +92,8 @@ the model with the list of these messages:
 B-UML model source code
 -------------------------
 
-When you run this Draw.io to B-UML transformation, the file ``buml/buml_model.py`` will be created with the python code of your B-UML model definition. 
+With ``buml_file_path``, the transformation also writes a file with the Python code of your B-UML model definition. Without it,
+no file is written.
 You could directly reuse this code to make quick modifications to your model. For example, you could add more classes, properties, or update the name 
 of the ends of an association.
 

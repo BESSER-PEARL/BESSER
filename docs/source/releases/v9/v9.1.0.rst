@@ -362,8 +362,9 @@ Precision and scale of a number
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 A ``float`` attribute can have a ``precision`` (all digits) and a ``scale`` (digits after the point), for example 10 and 2 for a
-price. Without them nothing changes. The SQL and SQLAlchemy columns are ``DECIMAL(precision, scale)``, and the values in Python
-stay ``float``. See :doc:`../../buml_language/model_types/structural`.
+price: ``besser model add-attribute Book "price:float(10,2)"``. Without them nothing changes. The SQL and SQLAlchemy columns are
+``DECIMAL(precision, scale)``, and the values in Python stay ``float``. A generated backend keeps its records when an attribute
+gets them later, if every value fits. See :doc:`../../buml_language/model_types/structural`.
 
 Easier to use
 -------------

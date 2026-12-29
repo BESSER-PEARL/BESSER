@@ -741,8 +741,8 @@ class _Migration:
             if (scale := getattr(column.type, "scale", None)) is not None and (
                     round(value, scale) != value or abs(value) >= 10.0 ** min(column.type.precision - scale, 308)):
                 return (f"{self.model.label(column.table.name)}.{column.name} holds {value!r}, which does not fit "
-                        f"{column.type.precision} digits with {scale} after the point: correct the value in the database "
-                        "first, or keep the type")
+                        f"{column.type.precision} digits with {scale} after the point: correct the value in the "
+                        "database first, or keep the type")
         return None
 
     # Another database: the SQL.

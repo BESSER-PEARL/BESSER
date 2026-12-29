@@ -539,8 +539,8 @@ def _size(match: re.Match, name: str) -> dict[str, int]:
             raise EditError(str(exc)) from None
         return fields
     if type_name != "str" or scale is not None:
-        raise EditError(f"'{match['type']}({match['size']}{f',{scale}' if scale else ''})' is not a type: only a str has "
-                        "a length, as in str(50), and only a float has digits, as in float(10,2)")
+        raise EditError(f"'{match['type']}({match['size']}{f',{scale}' if scale else ''})' is not a type: only a str "
+                        "has a length, as in str(50), and only a float has digits, as in float(10,2)")
     if size < 1:
         raise EditError("the length of a str is at least 1")
     return {"max_length": size}

@@ -6,7 +6,7 @@ import pytest
 from besser.BUML.metamodel.gui import DataBinding, GUIModel, Module, Screen
 from besser.BUML.metamodel.gui.dashboard import Table
 from besser.BUML.metamodel.structural import (
-    AssociationClass, BinaryAssociation, Class, DateType, DomainModel, Enumeration, EnumerationLiteral,
+    AssociationClass, BinaryAssociation, BooleanType, Class, DateType, DomainModel, Enumeration, EnumerationLiteral,
     FloatType, Generalization, IntegerType, Multiplicity, Property, StringType,
 )
 from besser.generators.react import ReactGenerator
@@ -73,24 +73,27 @@ def test_an_empty_optional_value_of_a_link_is_sent_as_null(build_app, run_ts, ts
     enrollment = AssociationClass(name="Enrollment", association=enrolled, attributes={
         Property(name="grade", type=FloatType, is_optional=True), Property(name="until", type=DateType, is_optional=True),
         Property(name="note", type=StringType, is_optional=True), Property(name="level", type=level, is_optional=True),
+        Property(name="paid", type=BooleanType, is_optional=True), Property(name="active", type=BooleanType),
         Property(name="year", type=IntegerType)})
     domain = DomainModel(name="School", types={student, course, enrollment, level}, associations={enrolled})
     column = next(c for c in _chart(domain, "Student")["formColumns"] if c["field"] == "courses")
     fields = {field["name"]: field for field in column["association_class"]["fields"]}
-    assert {name for name, field in fields.items() if field.get("nullable")} == {"grade", "until", "note", "level"}
+    assert {name for name, field in fields.items() if field.get("nullable")} == {"grade", "until", "note", "level", "paid"}
 
     app = build_app(*TABLE_APP)
     table = app.file("components", "table", "TableComponent.tsx")
     coerce = (ts_modules(app, "components/runtime/formData.ts").replace("export ", "")
               + ts_function(table, "  const coerceLinkAttrValue = ("))
     values = [["grade", ""], ["until", ""], ["note", ""], ["level", ""], ["grade", 0], ["grade", "1.5"], ["year", ""],
-              ["until", "2026-01-02"], ["year", "2026.5"], ["grade", "1,5"]]
+              ["until", "2026-01-02"], ["year", "2026.5"], ["grade", "1,5"], ["paid", ""], ["paid", False], ["paid", True], ["active", ""], ["paid", None]]
     sent = run_ts(f"{coerce}\nconst fields: any = {json.dumps(fields)};\n"
                   f"console.log(JSON.stringify({json.dumps(values)}.map(([name, value]: any) => "
                   "({ sent: coerceLinkAttrValue(fields[name], value) }))));")
     # A value without a key is not in the request, so the backend applies its default
     assert sent == [{"sent": None}, {"sent": None}, {"sent": None}, {"sent": None}, {"sent": 0}, {"sent": 1.5}, {},
-                    {"sent": "2026-01-02"}, {"sent": "2026.5"}, {"sent": "1,5"}]
+                    {"sent": "2026-01-02"}, {"sent": "2026.5"}, {"sent": "1,5"},
+                    # Stored without an answer it stays so; the box of a new link that nobody ticked is "no"
+                    {"sent": None}, {"sent": False}, {"sent": True}, {"sent": False}, {"sent": False}]
 
 
 def test_a_row_opens_the_page_of_its_record(build_app, run_ts, ts_function):

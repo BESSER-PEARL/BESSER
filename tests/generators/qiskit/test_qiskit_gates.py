@@ -339,3 +339,18 @@ def test_a_circuit_with_a_measurement_is_measured_only_there(tmp_path):
     text = _script(_circuit(HadamardGate(0), CNOT(0, 1), Measurement(1, 0), qregs=[("q", 2)], cregs=[("c", 1)]), tmp_path)
     assert "measure_all" not in text and "has no measurement" not in text
     assert set(_run(text)[1]) == {"0", "1"}
+
+
+@pytest.mark.parametrize("qubits, device", [(5, "FakeManilaV2"), (6, "FakeSherbrooke")])
+def test_the_noisy_simulation_uses_a_device_with_enough_qubits(qubits, device, tmp_path):
+    """It always used a device of 5 qubits, which refuses a larger circuit."""
+    circuit = _circuit(HadamardGate(0), *(CNOT(0, i) for i in range(1, qubits)), qregs=[("q", qubits)], cregs=[])
+    text = _script(circuit, tmp_path, backend_type="fake_backend")
+    assert f"import {device}\n" in text and f"fake_backend = {device}()" in text
+
+
+def test_a_circuit_of_six_qubits_runs_with_noise(tmp_path):
+    pytest.importorskip("qiskit_ibm_runtime")
+    circuit = _circuit(HadamardGate(0), *(CNOT(0, i) for i in range(1, 6)), qregs=[("q", 6)], cregs=[])
+    _, counts = _run(_script(circuit, tmp_path, backend_type="fake_backend"))
+    assert sum(counts.values()) == 1024

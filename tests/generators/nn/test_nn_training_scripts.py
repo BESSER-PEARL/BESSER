@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from besser.BUML.metamodel.nn import NN, Configuration, Dataset, FlattenLayer, LinearLayer, TensorOp
+from besser.BUML.metamodel.nn import NN, Configuration, Dataset, DropoutLayer, FlattenLayer, LinearLayer, TensorOp
 from besser.BUML.notations.nn import buml_neural_network
 from besser.generators.generator_interface import InvalidIdentifierError
 from besser.generators.nn.pytorch.pytorch_code_generator import PytorchGenerator
@@ -24,6 +24,9 @@ TASKS = {
     "multi_class": ("crossentropy", 3, ["accuracy", "recall"]),
     "regression": ("mse", 1, ["mae"]),
 }
+# What a network can end in after its last LinearLayer
+LAST = {"dropout": DropoutLayer("drop", rate=0.1), "flatten": FlattenLayer("flat"),
+        "reshape": TensorOp("rows", tns_type="reshape", reshape_dim=[-1, 3])}
 
 
 def _model(task, activation=None, path="train.csv", last=None) -> NN:
@@ -54,10 +57,12 @@ def _code(*args, **kwargs) -> str:
 
 @pytest.mark.parametrize("style", STYLES)
 @pytest.mark.parametrize("framework", GENERATORS)
-@pytest.mark.parametrize("task, activation", [
-    ("binary", None), ("binary", "sigmoid"), ("multi_class", None), ("multi_class", "softmax"), ("regression", None),
+@pytest.mark.parametrize("task, activation, last", [
+    ("binary", None, None), ("binary", "sigmoid", None), ("multi_class", None, None), ("multi_class", "softmax", None),
+    ("regression", None, None), ("binary", None, "dropout"), ("multi_class", None, "flatten"),
+    ("regression", None, "dropout"),
 ])
-def test_generated_script_trains_evaluates_and_saves(tmp_path, framework, style, task, activation):
+def test_generated_script_trains_evaluates_and_saves(tmp_path, framework, style, task, activation, last):
     """No classifier finished: PyTorch refused float class labels in the cross-entropy loss, a last batch
     of one row changed shape, the binary report had '1.0' and not '1', the accuracy metric was read per
     class, and Keras 3 refused to save without a file extension."""
@@ -70,7 +75,7 @@ def test_generated_script_trains_evaluates_and_saves(tmp_path, framework, style,
         for row in range(33):  # batches of 16, 16 and 1
             label = random.random() if task == "regression" else row % TASKS[task][1] if task == "multi_class" else row % 2
             f.write(",".join(str(random.random()) for _ in range(4)) + f",{label}\n")
-    script = _generate(framework, _model(task, activation), tmp_path, style)
+    script = _generate(framework, _model(task, activation, last=LAST.get(last)), tmp_path, style)
     run = subprocess.run([sys.executable, script], cwd=tmp_path, capture_output=True, text=True, timeout=300,
                          env={**os.environ, "PYTHONPATH": os.getcwd(), "PYTHONIOENCODING": "utf-8"}, check=False)
     assert run.returncode == 0, run.stderr[-2000:]
@@ -283,3 +288,13 @@ def _lstm(source, tmp_path, monkeypatch) -> NN:
     if source == "python":
         return runpy.run_path(str(NETWORKS / "lstm.py"))["lstm_model"]
     return buml_neural_network(str(NETWORKS / "txt_notation" / "lstm.txt"), str(tmp_path / "buml"))[0]
+
+
+@pytest.mark.parametrize("style", STYLES)
+@pytest.mark.parametrize("last, depth", [
+    (None, "num_classes"), *((name, "outputs.shape[-1]") for name in LAST)])
+def test_tf_labels_have_the_classes_of_the_output_whatever_the_last_module_is(tmp_path, style, last, depth):
+    """The generator stopped with a template error unless the last module was a LinearLayer or a sub-network."""
+    code = _code("tensorflow", _model("multi_class", last=LAST.get(last)), tmp_path, style)
+    ast.parse(code)
+    assert code.count(f"tf.one_hot(labels, depth={depth})") == 2

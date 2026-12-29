@@ -63,8 +63,9 @@ def test_a_start_page_to_sign_in_on_is_the_first_and_leads_on(generate):
 
 
 def test_a_page_called_as_the_panel_gets_another_name(generate):
-    src = generate({"Sign in panel": [login()]})
-    assert "const SignInPanelPage: React.FC" in (src / "pages" / "SignInPanelPage.tsx").read_text(encoding="utf-8")
+    src = generate({"Sign in panel": [login()], "Signed in only": []})
+    for name in ("SignInPanelPage", "SignedInOnlyPage"):
+        assert f"const {name}: React.FC" in (src / "pages" / f"{name}.tsx").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("accounts", [False, True])

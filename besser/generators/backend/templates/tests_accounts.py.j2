@@ -41,7 +41,8 @@ def _member(client, anonymous):
 
 def test_only_the_named_routes_are_open(client):
     assert _open_routes(client) == {("GET", "/"), ("GET", "/health"), ("GET", "/auth/status"),
-                                    ("POST", "/auth/sign-up"), ("POST", "/auth/sign-in")}
+                                    ("POST", "/auth/sign-up"), ("POST", "/auth/sign-in"){% if sign_in_providers %},
+                                    ("GET", "/auth/providers"), ("POST", "/auth/exchange"){% endif %}}
 
 
 def test_no_route_answers_without_a_session(client, anonymous):

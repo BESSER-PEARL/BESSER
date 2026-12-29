@@ -36,7 +36,7 @@ import ast
 import logging
 import os
 import re
-from typing import Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from jinja2 import Environment
 from besser.utilities.generation_trace import trace_source, traced_environment
@@ -91,6 +91,11 @@ ACCOUNTS_FILE = "accounts.py"
 #: Its tables, beside those of the model, and what it needs installed.
 ACCOUNTS_TABLES = ("besser_account", "besser_session")
 ACCOUNTS_REQUIREMENTS = ("argon2-cffi>=23.1.0", "limits>=3.13")
+#: Written beside it when people can also sign in with a provider: the OpenID sign-in.
+PROVIDERS_FILE = "sign_in_providers.py"
+PROVIDERS_TABLES = ("besser_email", "besser_identity", "besser_sign_in")
+PROVIDERS_REQUIREMENTS = ("pyjwt[crypto]>=2.8", "httpx>=0.27.0")
+PROVIDER_LABELS = {"google": "Google", "microsoft": "Microsoft"}
 
 # Endpoint-name suffixes/prefixes that identify a function as belonging to a
 # given class's router. Used by ``cross_router_calls`` to detect when a
@@ -359,6 +364,7 @@ def generate_modular_api(
     uniform_responses: bool = False,
     list_search: bool = False,
     accounts: bool = False,
+    sign_in_providers: Sequence[str] = (),
 ) -> None:
     """Render ``main_api.py``, ``database.py``, ``database_update.py``, ``bal_stdlib.py`` and one
     ``routers/<class>.py`` per class into ``output_dir``; with ``accounts``, also ``accounts.py``
@@ -485,7 +491,11 @@ def generate_modular_api(
 
     if accounts:
         # The same file for every model: it has its own tables and reads no class.
-        write(ACCOUNTS_FILE, _make_env().get_template("accounts.py.j2").render())
+        labels = " or ".join(PROVIDER_LABELS[provider] for provider in sign_in_providers)
+        write(ACCOUNTS_FILE, _make_env().get_template("accounts.py.j2").render(providers=labels))
+        if sign_in_providers:
+            write(PROVIDERS_FILE, _make_env().get_template("sign_in_providers.py.j2").render(
+                providers=sign_in_providers, labels=labels, port=port))
 
     # bal_stdlib.py: BESSER Action Language standard-library helpers, shared
     # by any router whose class methods use them.

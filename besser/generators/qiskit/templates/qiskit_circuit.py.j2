@@ -10,7 +10,7 @@ from quobly_alloy import QPU
 from qiskit_aer import AerSimulator
 {% elif backend_type == 'fake_backend' %}
 from qiskit_aer import AerSimulator
-from qiskit_ibm_runtime.fake_provider import FakeManilaV2
+from qiskit_ibm_runtime.fake_provider import {{ fake_backend }}
 {% elif backend_type == 'ibm_quantum' %}
 from qiskit_ibm_runtime import QiskitRuntimeService, SamplerV2 as Sampler
 {% endif %}
@@ -179,8 +179,8 @@ counts = emulator.run_simulation(qc, shots={{ shots }}, noise=True)
 print("Counts:", counts)
 {% else %}
 # Execution (Fake Backend - simulates real hardware noise)
-print("Simulating circuit with Fake Backend (FakeManilaV2)...")
-fake_backend = FakeManilaV2()
+print("Simulating circuit with Fake Backend ({{ fake_backend }})...")
+fake_backend = {{ fake_backend }}()
 # Note: Fake backends simulate noise characteristics of real hardware
 transpiled_qc = transpile(qc, fake_backend)
 simulator = AerSimulator.from_backend(fake_backend)

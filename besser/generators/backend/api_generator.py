@@ -462,6 +462,10 @@ def generate_modular_api(
     env.tests['reserved_word'] = is_reserved_word
     env.tests['tableless'] = is_tableless
     env.globals['method_route_code'] = lambda cls, method: method_route_code(model, cls, method, nn_modules)
+    # The method routes that BAL code calls.
+    called = {route for cls in classes for method in cls.methods if method.implementation_type.name == "BAL"
+              for route in re.findall(r"\bexecute_\w+(?=\()", method_route_code(model, cls, method, nn_modules))}
+    env.tests['called_by_methods'] = lambda cls, name: f"execute_{cls.name.lower()}_{name}" in called
 
     routers_dir = os.path.join(output_dir, "routers")
     os.makedirs(routers_dir, exist_ok=True)

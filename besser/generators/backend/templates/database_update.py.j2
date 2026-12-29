@@ -713,8 +713,8 @@ class Comparison:
         return change
 
     def _keeps_values(self, column, old):
-        """Whether each value stays as it is: a number that fits the new digits or has no limit now, and text that fits
-        the new length. The literals of an enumeration are compared elsewhere. An attribute with several values keeps those that
+        """Whether each value stays as it is: a whole number that becomes a decimal one, and text that fits the new
+        length. The literals of an enumeration are compared elsewhere. An attribute with several values keeps those that
         it reads as a list of one. One of texts or of any type reads every text, so it keeps only what was a text."""
         if hasattr(column.type, "of"):  # _Several of sql_alchemy.py
             if isinstance(old, sa.LargeBinary) or (column.type.of in (str, object) and not _is_text(old)):
@@ -722,13 +722,15 @@ class Comparison:
             if isinstance(old, sa.Float):
                 self.decimals.append((column.table.name, column.name))
             return self._reads_as_list(column)
+{% if has_decimals %}
         scale = getattr(column.type, "scale", None)
         if scale is not None and isinstance(old, (sa.Integer, sa.Numeric, sa.Float)):  # _Decimal of sql_alchemy.py
             value = sa.cast(sa.column(column.name), sa.Numeric)
             return not self.count(column.table.name, sa.or_(
                 sa.func.round(value, scale) != value,
                 sa.func.abs(value) >= 10.0 ** min(column.type.precision - scale, 308)))
-        if isinstance(old, (sa.Integer, sa.Numeric)) and isinstance(column.type, sa.Float):
+{% endif %}
+        if isinstance(old, sa.Integer) and isinstance(column.type, sa.Float):
             return not self.count(column.table.name, sa.func.abs(sa.column(column.name)) > EXACT_IN_A_FLOAT)
         if not (_is_text(old) and _is_text(column.type)):
             return False

@@ -485,7 +485,7 @@ nothing happens. A newer version can add an index or a rule to the same model; t
    * - A whole number that is a decimal number now
      - The column is changed.
    * - A number that gets a precision and scale, or other ones
-     - The column is changed when every value fits. Else the application does not start.
+     - The column is changed when every value fits. Else, and when it has none any more, the application does not start.
    * - An attribute with one value that holds several now (``0..*``)
      - The column is changed, and each value is read as a list with that value. With a value of the type ``any``, or a
        number or date that becomes a text, the application does not start.

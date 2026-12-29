@@ -524,22 +524,20 @@ def test_a_whole_number_that_becomes_a_decimal_one(app):
     assert app.refused()[0].startswith("Book.price has another type now")
 
 
-def test_a_number_that_gets_or_loses_its_digits(app):
+def test_a_number_that_gets_its_digits(app):
     """A price that gets a precision and a scale once there are records."""
     def price(*digits):
-        return cls("Book", Property("price", FloatType, precision=digits[0] if digits else None,
-                                    scale=digits[1] if digits else None))
+        return cls("Book", Property("price", FloatType, **dict(zip(("precision", "scale"), digits))))
 
     with_book(app, Property("price", FloatType), record={"price": 19.99})
     app.generate(price(10, 2))
     _, listed = app.updated(["POST", "/book/", {"price": 0.1 + 0.2}], BOOKS)
     assert [book["price"] for book in listed] == [19.99, 0.3]
     app.generate(price(12, 3)).updated()
-    for digits in ((12, 1), (3, 2)):  # 19.99 has more digits after the point, or before it
+    for digits in ((12, 1), (3, 2), ()):  # 19.99 has more digits after the point, or before it; and without a limit
         app.generate(price(*digits))
         assert app.refused()[0].startswith("Book.price has another type now")
-    [listed] = app.generate(price()).updated(BOOKS)
-    assert [book["price"] for book in listed] == [19.99, 0.3]
+        assert "besser migrate" in app.log
 
 
 def test_one_value_that_becomes_a_list(app):

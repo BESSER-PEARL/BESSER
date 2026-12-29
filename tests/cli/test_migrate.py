@@ -869,6 +869,8 @@ def test_a_number_gets_its_digits_when_each_value_has_no_more(shop, value, fits)
     if fits:
         assert result["exit_code"] == 0, result
         assert shop.sql("SELECT price FROM book") == [(float(value),)]
+        shop.generate(book(Property("price", FloatType)))
+        assert shop.migrate()["exit_code"] == 0 and shop.sql("SELECT price FROM book") == [(float(value),)]
     else:
         assert result["exit_code"] == 1 and f"Book.price holds {value}, which does not fit 6 digits" in str(result)
         shop.assert_untouched(before)

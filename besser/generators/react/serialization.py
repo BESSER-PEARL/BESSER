@@ -1444,7 +1444,8 @@ class GuiSerializationMixin:
         bound to the button's entity on the same screen, else on another
         screen (create only: the app navigates there and opens its dialog).
         A delete button without a table, on the page of one record of its
-        entity, acts on that record (``onOpenRecord``).
+        entity, acts on that record (``onOpenRecord``); ``targetPath`` is then
+        the page with a table of the entity, if there is one.
         """
         action = self._enum_value(getattr(button, "actionType", None))
         if action not in ("create", "update", "delete"):
@@ -1463,6 +1464,7 @@ class GuiSerializationMixin:
         source = getattr(button, "instance_source", None)
         table_id = source if isinstance(source, str) and source else None
         table_screen = current
+        elsewhere = []
         if isinstance(source, Table):
             table_id = source.component_id or source.name
             table_screen = next((scr for scr, table in tables if table is source), current)
@@ -1486,8 +1488,9 @@ class GuiSerializationMixin:
             # Without a table of the class, a delete on the page of one record works on that record
             if action == "delete" and entity is not None \
                     and self._is_kind_of(getattr(current, "record_class", None), entity):
+                list_path = next((scr.route_path or page_route(scr.name) for scr, _ in elsewhere), None)
                 return self._clean_dict({"action": action, "onOpenRecord": True, "entity": entity.name,
-                                         "confirmMessage": confirm_message})
+                                         "targetPath": list_path, "confirmMessage": confirm_message})
             return None
         target_path = None
         if table_screen is not None and table_screen is not current:

@@ -65,7 +65,7 @@ def test_the_key_of_a_linked_object_fits(tmp_path, max_length, cut):
 
 
 def test_precision_and_scale_are_written_on_the_column(tmp_path):
-    """A float with a precision is a DECIMAL(p, s) column; the Java type stays Float."""
+    """A float with a precision is a DECIMAL(p, s) column; the Java type stays Double."""
     customer = Class(name="Customer", attributes={
         Property(name="id", type=IntegerType, is_id=True),
         Property(name="balance", type=FloatType, precision=10, scale=2),
@@ -76,11 +76,11 @@ def test_precision_and_scale_are_written_on_the_column(tmp_path):
     assert '@Column(name = "balance", columnDefinition = "DECIMAL(10, 2)", nullable = false)' in code
     assert '@Column(name = "count", columnDefinition = "DECIMAL(4, 0)", nullable = false)' in code
     assert '@Column(name = "ratio", nullable = false)' in code
-    assert "Float balance;" in code
+    assert "Double balance;" in code
 
 
 @pytest.mark.parametrize("precision, scale, sample", [
-    (10, 2, "1.5f"), (2, 0, "1f"), (3, 3, "0.5f"), (None, None, "1.5f"),
+    (10, 2, "1.5"), (2, 0, "1.0"), (3, 3, "0.5"), (None, None, "1.5"),
 ])
 def test_the_generated_test_writes_floats_that_fit(tmp_path, precision, scale, sample):
     booking = Class("Booking", {Property("id", IntegerType, is_id=True),

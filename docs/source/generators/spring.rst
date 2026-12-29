@@ -119,7 +119,7 @@ What is Generated
   column keeps JPA's default length of 255.
 - **Precision and scale**: a ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) is annotated
   ``@Column(name = "...", columnDefinition = "DECIMAL(p, s)")``, so Hibernate creates a ``DECIMAL(p, s)`` column;
-  the Java type stays ``Float``. The generated controller test sends a value that fits the pair.
+  the Java type stays ``Double``, and the database rounds further digits. The generated controller test sends a value that fits the pair.
 - **Enumerations**: each enumeration becomes a Java ``enum``, and attributes typed by
   it are annotated ``@Enumerated(EnumType.STRING)``.
 - **Associations**: the multiplicity of each end decides the JPA annotation —

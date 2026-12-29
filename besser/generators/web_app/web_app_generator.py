@@ -114,7 +114,7 @@ class WebAppGenerator(GeneratorInterface):
             foot of the web app (default ``True``).
         uniform_responses (bool, optional): Passed to the :class:`BackendGenerator` of
             ``backend/``: its ``POST`` and ``PUT`` answer what ``GET /x/{x_id}/`` answers
-            for every class. Defaults to False. The React app does not read those answers.
+            for every class. Defaults to False. The typed client of the React app reads the same.
         tests (bool, optional): Also write the backend's API tests in ``backend/tests/`` (see the
             ``tests`` option of :class:`BackendGenerator`). Defaults to False.
         list_search (bool, optional): Passed to the :class:`BackendGenerator` of ``backend/``: its lists
@@ -230,7 +230,7 @@ class WebAppGenerator(GeneratorInterface):
             self._generate_dockerignore(self.env, "backend")
             frontend_dir = os.path.join(self.output_dir, "frontend") if self.output_dir else "frontend"
             client = ReactGenerator(self.model, None, output_dir=frontend_dir, app_name=self.app_name,
-                                    accounts=self.accounts)
+                                    accounts=self.accounts, uniform_responses=self.uniform_responses)
             client.generate_api_client()
             self._merge_traced_files(client, "frontend")
 
@@ -241,7 +241,8 @@ class WebAppGenerator(GeneratorInterface):
                                       built_with_besser=self.built_with_besser,
                                   read_aloud_audio=self.read_aloud_audio, openai_api_key=self.openai_api_key,
                                   read_aloud_budget=self.read_aloud_budget, list_search=self.list_search,
-                                  accounts=self.accounts, chats=self._chats_and_reasons())
+                                  accounts=self.accounts, chats=self._chats_and_reasons(),
+                                  uniform_responses=self.uniform_responses)
         frontend_gen.generate()
         self._merge_traced_files(frontend_gen, "frontend")
 

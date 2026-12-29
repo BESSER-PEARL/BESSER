@@ -219,6 +219,11 @@ class GeneratorInterface(ABC):
         folder say of it themselves. ``generated`` is the new output."""
         return recorded
 
+    def _joined_with_users(self, rel: str, found: bytes, generated: bytes) -> "bytes | None":
+        """What ``generate()`` makes of the user's file ``found`` where the generator writes one too, and no earlier run
+        did: both, joined. ``None`` for a file that it replaces."""
+        return None
+
     @contextlib.contextmanager
     def _placeholders_pruned(self):
         """Run with ``self.model`` as ``DomainModel.without_placeholders()``: the classes and enumeration

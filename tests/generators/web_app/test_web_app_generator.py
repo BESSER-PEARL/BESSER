@@ -1,3 +1,4 @@
+import json
 import os
 import pytest
 from besser.BUML.metamodel.structural import (
@@ -5,6 +6,7 @@ from besser.BUML.metamodel.structural import (
     BinaryAssociation, Multiplicity
 )
 from besser.BUML.metamodel.gui import GUIModel, Module, Screen, Text
+from besser.generators.regeneration import RECORD_FILENAME, preview_regeneration
 from besser.generators.web_app import WebAppGenerator
 from besser.spec_driven_agent.pipeline.constants import REGENERATED_PATHS
 
@@ -253,3 +255,36 @@ def test_an_ignore_file_of_the_user_gets_the_generated_lines_above_its_own(domai
     lines = file.read_bytes().splitlines()
     assert lines[-4:] == [b"secrets.json", b"*.db", b"!demo.db", b"caf\xe9/"]
     assert lines[:-4] == [line.encode() for line in generated if line != "*.db"]
+
+
+def test_an_app_recorded_before_there_were_ignore_files_keeps_those_of_the_user(domain_model, gui_model, tmp_path):
+    """BESSER 9.0.3 wrote none, so regenerate() wrote conflict markers into the user's own."""
+    def generator(folder="app"):
+        return WebAppGenerator(domain_model, gui_model, output_dir=str(tmp_path / folder))
+
+    generator().regenerate()
+    generated = {name: (tmp_path / "app" / name).read_bytes() for name in IGNORE_FILES}
+    record = tmp_path / "app" / RECORD_FILENAME
+    data = json.loads(record.read_text(encoding="utf-8"))
+    for name in IGNORE_FILES:
+        del data["files"][name]
+        (tmp_path / "app" / name).write_bytes(b"secrets/\r\nnode_modules/\r\n!keep.db\r\ncaf\xe9/\r\n")
+    record.write_text(json.dumps(data), encoding="utf-8")
+
+    preview = preview_regeneration(generator())
+    report = generator().regenerate()
+
+    assert preview == report
+    assert (sorted(report.merged), report.conflicted, report.not_merged) == (sorted(IGNORE_FILES), [], [])
+    for name in IGNORE_FILES:
+        lines = (tmp_path / "app" / name).read_bytes().splitlines()
+        assert lines[-4:] == [b"secrets/", b"node_modules/", b"!keep.db", b"caf\xe9/"], name
+        assert lines[:-4] == [line for line in generated[name].splitlines() if line != b"node_modules/"], name
+
+    # From here on it is an edited file like any other: a line that the user deletes stays deleted
+    ours = tmp_path / "app" / ".gitignore"
+    ours.write_bytes(ours.read_bytes().replace(b"!keep.db\r\n", b"").replace(b"*.db\r\n", b""))
+    edited = ours.read_bytes()
+    report = generator().regenerate()
+    assert ours.read_bytes() == edited and b"*.db" not in edited.splitlines()
+    assert not (report.merged or report.conflicted or report.written)

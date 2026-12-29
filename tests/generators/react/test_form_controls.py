@@ -23,12 +23,12 @@ def _input(name, **attributes):
     return {"tagName": "input", "type": "input", "attributes": {"name": name, "id": f"in-{name}", **attributes}}
 
 
-def _page(tmp_path, inputs):
+def _page(tmp_path, inputs, literals=("EASY", "HARD")):
     classes = class_diagram({"Event": ATTRIBUTES})
     classes["nodes"].append({
         "id": "enum-Level", "type": "class", "position": {"x": 400, "y": 0}, "width": 200, "height": 120,
         "data": {"name": "Level", "stereotype": "Enumeration", "methods": [],
-                 "attributes": [{"id": f"lit-{name}", "name": name} for name in ("EASY", "HARD")]}})
+                 "attributes": [{"id": f"lit-{name}", "name": name} for name in literals]}})
     form = {"type": "gui-form", "tagName": "form",
             "attributes": {"id": "event-form", "data-gui-type": "Form", "data-source": "cls-Event"},
             "components": [*inputs, {"tagName": "button", "attributes": {"type": "submit"},
@@ -55,6 +55,14 @@ def test_an_input_without_a_type_gets_the_control_of_its_attribute(tmp_path):
     level = page[page.index('<select id="in-level"'):]
     level = level[:level.index("</select>")]
     assert 'value="EASY"' in level and 'value="HARD"' in level
+
+
+@pytest.mark.parametrize("control", ["select", "radio"])
+def test_an_attribute_without_a_default_chooses_no_option_named_none(tmp_path, control):
+    page = _page(tmp_path, [_input("level", **({"type": "radio"} if control == "radio" else {}))], ("None", "Low"))
+
+    assert 'value="None"' in page
+    assert 'defaultValue="None"' not in page and "defaultChecked" not in page
 
 
 def test_an_input_that_names_its_control_keeps_it(tmp_path):

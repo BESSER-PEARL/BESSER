@@ -1006,6 +1006,7 @@ class PageBuilderMixin:
             return f"{props} {self._format_prop(prop, value)}" if value not in (None, "", False) else props
 
         as_number = f'{initial} === "" ? undefined : Number({initial})'
+        default_text = None if default_value is None else str(default_value)  # "None" can be one of the options
         is_checked = str(default_value).lower() in ("true", "1", "yes")
         chosen = [item.strip() for item in str(default_value or "").split(",") if item.strip()]
         name = base_attrs.get("name") or component_id or None
@@ -1108,7 +1109,7 @@ class PageBuilderMixin:
 
         # Dropdown
         if input_type == "Dropdown":
-            literal = next((o["value"] for o in options if str(default_value) in (o["value"], o["label"])), None)
+            literal = next((o["value"] for o in options if default_text in (o["value"], o["label"])), None)
             props = defaults(self._build_element_props(
                 component_id, control_classes, style, base_attrs, None,
                 extra_props=ep(required=required or None),
@@ -1137,7 +1138,7 @@ class PageBuilderMixin:
             for o in options:
                 value = json.dumps(o.get("value", ""))
                 value_prop = self._format_prop("value", o.get("value", ""))
-                checked = defaults("", "defaultChecked", str(default_value) in (o.get("value"), o.get("label")),
+                checked = defaults("", "defaultChecked", default_text in (o.get("value"), o.get("label")),
                                    f"{initial} === {value}")
                 lines.append(
                     f'{indent_str}  <label {row_style}>'

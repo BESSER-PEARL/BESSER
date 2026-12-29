@@ -1385,6 +1385,12 @@ export const TableComponent: React.FC<Props> = ({
                         return;
                       }
                       if (col.type === 'list') {
+                        const stored = modalMode === 'edit' ? editRowData?.[col.field] : undefined;
+                        if (Array.isArray(stored) && value === stored.join(', ')) {
+                          // Left as it was: a stored value can hold a comma itself
+                          processedValues[col.field] = stored;
+                          return;
+                        }
                         // Convert comma-separated string to array
                         processedValues[col.field] = typeof value === 'string' 
                           ? value.split(',').map(item => item.trim()).filter(item => item !== '')

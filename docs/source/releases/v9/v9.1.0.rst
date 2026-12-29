@@ -130,7 +130,7 @@ step cannot wait, and if you edited an app that you want to generate again, do :
 
    An attribute such as ``tags: str [0..*]`` was one value in the generated code. It is a list now in the Python classes,
    Pydantic, SQLAlchemy, the FastAPI backend, Django and the web app, where the form takes the values with commas between
-   them. The database keeps the list as text. SQLAlchemy reads a value saved before as a list of one. The FastAPI backend
+   them. A value that holds a comma itself stays whole until you change that field. The database keeps the list as text. SQLAlchemy reads a value saved before as a list of one. The FastAPI backend
    changes the column when it starts, in SQLite and PostgreSQL. It cannot do that for a value of the type ``any``, or for a
    number or date that becomes a text: then it does not start, changes nothing and names the attribute. For MySQL,
    and for SQLAlchemy classes used on their own in PostgreSQL, change the column to ``TEXT`` first unless it is that already: a number, a date, an enumeration or a text
@@ -388,7 +388,8 @@ Generated web apps
 * **Tables and forms fit a phone.** A table shows each record as a card, forms have one column, and buttons and fields
   are large enough to touch.
 * **They follow the dark setting of the device.** Colours you set in the editor stay, and a text that would not be
-  readable on the dark page is adjusted.
+  readable on the dark page is adjusted. In CSS of your own, a background set only on ``html`` is shown on light screens
+  only; one on ``body`` works everywhere.
 * **They can be opened from another device.** The app calls its backend and its agents on the host it was opened on, so
   nothing has to be edited. ``VITE_API_URL`` still names another backend. Everybody in your network can open it too, so let
   :ref:`people sign in <v910-accounts>` or use a network you trust.
@@ -396,7 +397,8 @@ Generated web apps
   sorts. A record page asks for its own records only.
 * Tables have a **Download CSV** button. "Item 9" comes before "Item 10", and a double-click on Save creates one record.
 * The packages are up to date (Vite 6, React Router 7), a ``package-lock.json`` gives every install the same versions, and
-  a ``.gitignore`` leaves out local databases and ``.env`` files. Lines you add to it stay when you generate again.
+  a ``.gitignore`` leaves out local databases and ``.env`` files. Lines you add to it stay when you generate
+  again, and a ``.gitignore`` of your own from before gets the missing lines, with ``besser regenerate`` too.
 * The agents of an app can run side by side without Docker; the app's ``README.md`` gives the commands, and says where the
   bot token of an agent on Telegram goes. A chat that names an agent the app cannot reach says so. Before, another agent
   could answer in it.

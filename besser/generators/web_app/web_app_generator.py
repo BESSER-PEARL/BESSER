@@ -17,6 +17,7 @@ from besser.generators.web_app.streamlit_ports import DEFAULT_PORT, assign_ports
 from besser.utilities.app_name import is_default_name, resolve_app_name
 from besser.utilities.buml_code_builder.common import safe_var_name
 from besser.utilities.template_cache import CachedEnvironment
+from besser.utilities.three_way_merge import lf
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,13 @@ def resolve_intent_recognition_technology(agent_config) -> str:
             return nested_value.strip().lower()
 
     return ""
+
+
+def _with_missing_lines(kept: str, generated: str) -> str:
+    """``kept``, an ignore file, with the lines of ``generated`` that it lacks above its own."""
+    lines = {line.rstrip() for line in kept.splitlines()}
+    missing = "\n".join(line for line in generated.splitlines() if line not in lines)
+    return f"{missing}\n{kept}" if missing and kept else missing or kept
 
 
 ##############################
@@ -189,6 +197,13 @@ class WebAppGenerator(GeneratorInterface):
         if without_header(content) == content:  # as in a download: the header is not a line that the user deleted
             before = without_header(before)
         return {**recorded, name: before}
+
+    def _joined_with_users(self, rel: str, found: bytes, generated: bytes) -> "bytes | None":
+        if rel.rpartition("/")[2] not in (".gitignore", ".dockerignore"):
+            return None
+        kept = lf(found.decode("utf-8-sig", errors="surrogateescape").encode("utf-8", errors="surrogateescape"))
+        joined = _with_missing_lines(kept.decode("utf-8", errors="surrogateescape"), generated.decode("utf-8"))
+        return joined.encode("utf-8", errors="surrogateescape")
 
     @property
     def agent_model(self):
@@ -457,8 +472,7 @@ class WebAppGenerator(GeneratorInterface):
             # Any bytes: the names in it can be in another encoding
             with open(path, encoding="utf-8-sig", errors="surrogateescape") as f:
                 kept = f.read()
-        lines = {line.rstrip() for line in kept.splitlines()}
-        missing = "\n".join(line for line in generated.splitlines() if line not in lines)
-        if missing:
+        content = _with_missing_lines(kept, generated)
+        if content != kept:
             with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
-                f.write(f"{missing}\n{kept}" if kept else missing)
+                f.write(content)

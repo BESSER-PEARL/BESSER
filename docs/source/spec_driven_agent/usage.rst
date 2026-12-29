@@ -51,6 +51,18 @@ The agent is also a normal BESSER generator: ``LLMGenerator`` implements
    )
    output_path = gen.generate()
 
+To have a second, cheaper model do the simple steps of the run (:ref:`which ones <spec-driven-two-models>`), pass it
+as ``simple_llm``, with the same names as the arguments of the first:
+
+.. code-block:: python
+
+   gen = LLMGenerator(
+       model=library_model,
+       instructions="Build a FastAPI backend with JWT auth and PostgreSQL",
+       llm_model="claude-sonnet-5-5",
+       simple_llm={"provider": "mistral", "llm_model": "mistral-small-latest"},  # and api_key, base_url
+   )
+
 A domain model is not required — a run can also be driven from a ``gui_model``,
 ``agent_model``, ``object_model``, ``quantum_circuit``, or a non-empty
 ``state_machines`` list, passed as the corresponding keyword argument. At least
@@ -125,7 +137,9 @@ Troubleshooting a run
      - The customization loop was cut short (a provider rate-limit, the turn
        cap, or a provider failure or a refused key after files were already written), or it
        finished and validation left a defect that stops the app working, or a
-       fix run could not confirm the reported failure fixed. Output is still
+       fix run could not confirm the reported failure fixed. It also says that the
+       first model did a step of the second one (:ref:`spec-driven-two-models`), which
+       cuts nothing short. Output is still
        returned; the ``done`` event sets ``incomplete`` so the client can say so.
    * - ``UPSTREAM_LLM`` error
      - The provider failed before the run wrote any file (rate limit,

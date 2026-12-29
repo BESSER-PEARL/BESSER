@@ -42,6 +42,7 @@ from besser.spec_driven_agent.providers.llm_client import (
     LLMProvider,
     create_llm_client,
 )
+from besser.spec_driven_agent.pipeline.model_router import SecondModel
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.utilities.workspace_fs import walk_plain
 
@@ -89,6 +90,9 @@ class LLMGenerator(GeneratorInterface):
         enable_toolchain_validation: Let validation shell out to ``tsc`` /
             ``cargo`` / ``kotlinc`` / ``javac`` when they are installed. Off by default;
             slower and dependent on what the host happens to have.
+        simple_llm: A second, cheaper model for the simple steps of the run: a dict with ``provider``,
+            ``llm_model``, ``api_key`` and ``base_url``, each as the argument of that name. Left out,
+            the first model's provider picks its own cheap model for planning calls.
     """
 
     def __init__(
@@ -112,6 +116,7 @@ class LLMGenerator(GeneratorInterface):
         primary_kind: str | None = None,
         allow_shell_tools: bool = False,
         enable_toolchain_validation: bool = False,
+        simple_llm: dict | None = None,
     ):
         # ``model`` (DomainModel) is optional — generation
         # can also be driven from a state machine, agent, GUI, object,
@@ -157,6 +162,10 @@ class LLMGenerator(GeneratorInterface):
             model=llm_model,
             base_url=base_url,
         )
+        try:
+            self.simple_llm = SecondModel.create(**simple_llm) if simple_llm else None
+        except ValueError as exc:
+            raise type(exc)(f"simple_llm (the second model): {exc}") from exc
 
     def generate(self) -> str:
         """
@@ -192,6 +201,7 @@ class LLMGenerator(GeneratorInterface):
             primary_kind=self.primary_kind,
             allow_shell_tools=self.allow_shell_tools,
             enable_toolchain_validation=self.enable_toolchain_validation,
+            simple_llm=self.simple_llm,
         )
         result = self._orchestrator.run(self.instructions)
 

@@ -393,6 +393,7 @@ from besser.spec_driven_agent.pipeline.constants import (  # noqa: F401
 
 
 from besser.spec_driven_agent.pipeline.edit_loop_guards import EditLoopGuardsMixin
+from besser.spec_driven_agent.pipeline.model_router import SecondModel, StepClient
 from besser.spec_driven_agent.pipeline.modify_run import MODEL_SYNC_ERRORS, ModifyRunMixin, model_sync_record
 from besser.spec_driven_agent.pipeline.phase3_repair import Phase3RepairMixin, clip_finding, counted
 from besser.spec_driven_agent.pipeline.regeneration import (
@@ -547,8 +548,16 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         architecture: dict | None = None,
         # Given this run's plan record (``_architecture``) as soon as it is settled, and again by a resume.
         on_architecture: Callable[[dict], None] | None = None,
+        # The run's second, cheaper model for its simple steps (``pipeline/model_router.py``).
+        simple_llm: SecondModel | None = None,
     ):
         self.client = llm_client
+        self.simple_llm = simple_llm
+        # The client of the step that runs now, or ran last: which model answered goes to the run log.
+        self._step: StepClient | None = None
+        if simple_llm is not None:
+            simple_llm.on_notice = self._report_second_model
+            simple_llm.client.usage.count_into(llm_client.usage, simple_llm.provider)
         self.plan_architecture = plan_architecture
         self._project_architecture = architecture
         self.on_architecture = on_architecture
@@ -1940,7 +1949,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         if self._client_supports_structured_chat():
             # Both create and modify routing try the cheap planning model first,
             # falling back to the primary model on failure.
-            planning_model = getattr(self.client, "planning_model", None)
+            planning_model = getattr(self._step_client("routing"), "planning_model", None)
             for model_override in dict.fromkeys([planning_model, None]):
                 try:
                     response = self.client.chat(
@@ -2278,7 +2287,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             base = self._project_architecture or self._seed_architecture or scaffold
             with self._traced_llm_call("architecture", step=_architecture_planning.PLANNING_STEP) as call:
                 answer = _architecture_planning.plan_architecture(
-                    self.client, request=user_request(instructions),
+                    self._step_client("architecture"), request=user_request(instructions),
                     target=self.target.description if self.target else "",
                     generator=self._generator_used, inventory=self._inventory, plan=base,
                     edit=_requirements_ledger.latest_user_message(instructions) if self._modify_mode else "",
@@ -2380,7 +2389,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     domain_model=self.domain_model,
                     # The plan first: a long inventory is cut at its end.
                     inventory="\n\n".join(filter(None, (self._architecture_section(), self._inventory))),
-                    llm_client=self.client,
+                    # With no generated code the list is the plan of the whole project, which is no simple step.
+                    llm_client=self._step_client("gap_analysis" if self._generator_used else "project_plan"),
                     on_progress=self._planning_progress if self.on_progress else None,
                     on_phase_details=self.on_phase_details,
                     generator_failure=self._phase1_failure_reason,
@@ -5585,7 +5595,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         if not requirements:
             return []
         digest, digest_gaps, _shown = _requirements_ledger.judge_digest_details(
-            self.output_dir, requirements, self.client, original_spec=self._judge_scope_authority(),
+            # Sized for the first model, which gets the step when the code is too long for the second.
+            self.output_dir, requirements, self._step_client("judge_digest"), original_spec=self._judge_scope_authority(),
             stylesheets=_requirements_ledger.shows_stylesheets(requirements))
         cache_key = self._requirement_cache_key(requirements)
         imports = self._import_index(cache_key)
@@ -5626,7 +5637,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     f"checking {counted(len(to_judge), 'requirement')} against the code")
             with self._traced_llm_call("requirements_judge") as call:
                 verdicts = _requirements_ledger.judge_coverage(
-                    to_judge, digest, self.client, original_spec=self._judge_scope_authority(),
+                    to_judge, digest, self._step_client("requirements_judge"), original_spec=self._judge_scope_authority(),
                     can_call=self._verification_call_allowed, element_names=self._model_element_names(),
                 ) if to_judge else []
                 call.update(_judge_outcome(to_judge, verdicts))
@@ -5668,8 +5679,10 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # A partial that would block is one judgment: the focused re-judge, shown the gap it claims,
         # confirms it, so a blocker rests on two agreeing verdicts (b5 run 4: a partial whose own note
         # concluded "implemented" blocked, and no edit could retire it).
+        # In a run with two models the first model also confirms a "missing" of the second.
         confirm = {item["id"] for item in rejudgeable
-                   if item["status"] == "partial" and item.get(_requirements_ledger.COUNTEREXAMPLE)}
+                   if item["status"] == "partial" and item.get(_requirements_ledger.COUNTEREXAMPLE)
+                   or item["status"] == "missing" and self.simple_llm is not None}
         unknown_ids = {item["id"] for item in rejudgeable if item["status"] == "unverified"} | set(unseen) | confirm
         if (unknown_ids and cache_key not in self._requirement_evidence_retries
                 and len(self._requirement_judge_failures) < _requirements_ledger.JUDGE_FAILED_ROUNDS_PER_RUN
@@ -5799,13 +5812,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 previous = [{**checked[rid], **({_requirements_ledger.ATTEMPT_OBSERVED: observed} if observed else {})}
                             for rid in batch]
                 focused_digest, gaps, shown = _requirements_ledger.judge_digest_details(
-                    self.output_dir, to_rejudge, self.client, original_spec=self._judge_scope_authority(),
+                    self.output_dir, to_rejudge, self._step_client("judge_digest"), original_spec=self._judge_scope_authority(),
                     previous_verdicts=previous, focus_paths=focus_paths)
                 self._report_round_step(
                     f"checking {counted(len(to_rejudge), 'requirement')} again with the relevant files shown")
                 with self._traced_llm_call("requirements_rejudge") as call:
                     repair = _requirements_ledger.judge_coverage(
-                        to_rejudge, focused_digest, self.client, original_spec=self._judge_scope_authority(),
+                        to_rejudge, focused_digest, self._step_client("requirements_rejudge"), original_spec=self._judge_scope_authority(),
                         previous_verdicts=previous, can_call=self._verification_call_allowed,
                         element_names=self._model_element_names(),
                     )
@@ -5996,7 +6009,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         with self._traced_llm_call("requirements_extraction", step="Reading the requirements") as call:
             if previous:
                 follow_up = _requirements_ledger.extract_follow_up(
-                    previous, instructions, self._previous_instructions, self.client,
+                    previous, instructions, self._previous_instructions, self._step_client("requirements_extraction"),
                     can_call=self._verification_call_allowed, element_names=self._model_element_names(),
                     last_attempt=self._requirement_extraction_attempts >= 2, domain_model=self.domain_model)
                 self._requirements = follow_up["requirements"] if follow_up else None
@@ -6007,12 +6020,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 self._previous_verdicts = None
                 self._requirement_extraction_attempts += 1
                 self._requirements = _requirements_ledger.extract_requirements(
-                    instructions, self.client, can_call=self._verification_call_allowed,
+                    instructions, self._step_client("requirements_extraction"), can_call=self._verification_call_allowed,
                     element_names=self._model_element_names(),
                     last_attempt=self._requirement_extraction_attempts >= 2, domain_model=self.domain_model)
             elif not previous:
                 self._requirements = _requirements_ledger.extract_requirements(
-                    instructions, self.client, can_call=self._verification_call_allowed,
+                    instructions, self._step_client("requirements_extraction"), can_call=self._verification_call_allowed,
                     element_names=self._model_element_names(),
                     last_attempt=self._requirement_extraction_attempts >= 2, domain_model=self.domain_model)
             call["outcome"] = "failed" if self._requirements is None else "ok"
@@ -7049,6 +7062,17 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     # Model-switch visibility
     # ==================================================================
 
+    def _step_client(self, purpose: str):
+        """The client that does the step ``purpose``: the run's own without a second model."""
+        if self.simple_llm is None:
+            return self.client
+        self._step = StepClient(self.client, self.simple_llm, purpose)
+        return self._step
+
+    def _report_second_model(self, message: str) -> None:
+        """Tell the user that the first model did a step of the second one."""
+        self._emit_progress(0, "__second_model__", message)
+
     def _notify_model_switch(self) -> None:
         """Surface a mid-run model change to the progress channel.
 
@@ -7349,6 +7373,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         if step:
             self._emit_progress(0, "__llm_step__", step)
         before = self._usage_counters()
+        self._step = None
         call: dict = {"outcome": "ok"}
         try:
             yield call
@@ -7362,7 +7387,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 delta["cost_usd"] = round(delta["cost_usd"], 6)
             if delta.get("api_calls") or call["outcome"] != "ok":
                 models = {"model": getattr(self.client, "model", None)}
-                if planning := getattr(self.client, "planning_model", None):
+                if self.simple_llm is not None:
+                    models = self._step.who() if self._step is not None else models
+                elif planning := getattr(self.client, "planning_model", None):
                     models["planning_model"] = planning  # gap analysis and the judge try it first
                 self._trace.write(EVENT_LLM_CALL, purpose=purpose, **models, **call, **delta)
             self._notify_model_switch()
@@ -7960,6 +7987,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "record_run_id": self.run_id,
             "model": recipe_model,
             "llm_model": self.client.model,
+            **({"simple_llm": self.simple_llm.record()} if self.simple_llm is not None else {}),
             "generator_used": self._generator_used,
             "target": self.target.to_dict() if self.target else None,
             "routed_stack": self._unsupported_stack if self._routed else None,

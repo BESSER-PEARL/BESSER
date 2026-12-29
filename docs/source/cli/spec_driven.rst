@@ -37,6 +37,20 @@ command line stays in the shell history. The command names the variable it used 
 ``--llm`` chooses the language model. ``--base-url`` (or ``ANTHROPIC_BASE_URL``, ``OPENAI_BASE_URL``,
 ``MISTRAL_BASE_URL``) sends the calls, and the key, to another endpoint.
 
+A second model for the simple steps
+-----------------------------------
+
+``--simple-llm`` names a second, cheaper model for the simple steps of the run, such as listing the work and checking
+the requirements; ``--llm`` still writes and repairs the code (:ref:`which step goes where <spec-driven-two-models>`):
+
+.. code-block:: console
+
+    $ besser spec-driven run --model model.py --spec @spec.md -o app --simple-provider mistral --simple-llm mistral-small-latest
+
+``--simple-provider`` is needed only when it is another provider's, and ``--simple-base-url`` when it is at another
+endpoint. Its key comes from its provider's variable. ``BESSER_API_KEY`` goes to one provider only: when the first
+model uses it, a second model of another provider needs its own variable. Both models count against ``--max-cost``.
+
 A model on your own computer
 ----------------------------
 

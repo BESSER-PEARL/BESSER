@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import math
 import re
-from typing import Any, List, Literal, Optional, get_args
+from typing import Any, List, Literal, Optional, Tuple, get_args
 
 from pydantic import BaseModel, Field, PrivateAttr, SecretStr, field_validator, model_validator
 
@@ -123,7 +123,98 @@ class _PlanOverrides(BaseModel):
         return request
 
 
-class SmartGenerateRequest(_PlanOverrides):
+class _LLMChoice(BaseModel):
+    """A language model and the key that pays for it: the fields of a run's first model, and of its second."""
+
+    # Optional: the ``"free"`` provider needs no key (the server injects a
+    # hosted open-weight model). Every other provider requires a non-empty key,
+    # enforced provider-aware in ``_validate_key_matches_provider`` below.
+    api_key: Optional[SecretStr] = None
+    # "pia" and "gateway" are gateways whose endpoints come from the server's
+    # model catalog (BESSER_MODEL_CATALOG); a server without them rejects the run.
+    provider: Literal[
+        "anthropic", "openai", "mistral", "nebius", "free", "sponsored", "pia", "gateway"
+    ] = "anthropic"
+    llm_model: Optional[str] = Field(default=None, max_length=120)
+    # OpenAI-compatible base URL for the frontend's 'Local (self-hosted)'
+    # provider (arrives as provider="openai" + this URL). Passed to the OpenAI
+    # SDK. SECURITY: having the server open a user-supplied
+    # URL is an SSRF surface, so a request carrying base_url is REJECTED unless
+    # the deploy opts in via BESSER_LLM_ALLOW_CUSTOM_BASE_URL (see the runner) —
+    # these providers are meant for local / single-tenant use.
+    base_url: Optional[str] = Field(default=None, max_length=500)
+
+    @field_validator("base_url")
+    @classmethod
+    def _validate_base_url(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            return None
+        if not re.match(r"^https?://", value, re.IGNORECASE):
+            raise ValueError("base_url must be an http:// or https:// URL")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_key_matches_provider(self) -> "_LLMChoice":
+        # The keyless "free" tier must NOT carry a key (the server injects the
+        # hosted endpoint + token); every other provider requires a non-empty
+        # one. SecretStr accepts empty strings, so an empty/whitespace key would
+        # otherwise fall through to create_llm_client and produce a generic
+        # error — catch it here with a clear, provider-aware message.
+        has_key = bool(self.api_key and self.api_key.get_secret_value().strip())
+        if self.provider in ("free", "sponsored"):
+            # Ignore any accidentally-sent key rather than erroring — these
+            # server-configured tiers never use a client key. ``llm_model`` is
+            # deliberately KEPT: for "free" it may name the server's fallback
+            # model (the only id besides the primary the factory honors —
+            # anything else pins to the primary), and for "sponsored" it picks
+            # from the aggregator's catalog.
+            self.api_key = None
+        elif not has_key:
+            raise ValueError(
+                f"api_key is required for provider '{self.provider}'"
+            )
+        if self.provider in ("pia", "gateway"):
+            # The gateway's endpoint is the server's model catalog, never the
+            # request's, so a stray base_url must not trip the SSRF gate.
+            self.base_url = None
+        return self
+
+    @field_validator("llm_model")
+    @classmethod
+    def _validate_llm_model_format(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            return None
+        if not _LLM_MODEL_NAME_RE.match(value):
+            raise ValueError(
+                "llm_model must contain only letters, digits, dashes, dots, "
+                "underscores, or forward slashes"
+            )
+        return value
+
+    def resolved_api_key(self) -> str:
+        """Return the plaintext API key, or ``""`` for the keyless free tier.
+
+        Callers must pass the returned string directly to the LLM client
+        and never log, store, or echo it elsewhere. For ``provider == "free"``
+        there is no user key — the factory ignores this value and injects the
+        server-side hosted endpoint instead.
+        """
+        if self.api_key is None:
+            return ""
+        return self.api_key.get_secret_value()
+
+
+class SimpleLLM(_LLMChoice):
+    """A run's second, cheaper model, which does its simple steps (``simple_llm``)."""
+
+
+class SmartGenerateRequest(_LLMChoice, _PlanOverrides):
     """Body of ``POST /besser_api/spec-driven/generate``.
 
     Attributes
@@ -142,6 +233,10 @@ class SmartGenerateRequest(_PlanOverrides):
         Which provider the key is for.
     llm_model
         Optional model override (e.g. ``claude-sonnet-4-5``, ``gpt-4o``).
+    simple_llm
+        Optional second, cheaper model for the simple steps of the run: an
+        object with ``provider``, ``llm_model``, ``api_key`` and ``base_url``
+        under the same rules. Left out or null, the run uses one model.
     max_cost_usd
         Soft cap for LLM spend in USD. Clamped to the server hard cap.
     max_runtime_seconds
@@ -176,23 +271,8 @@ class SmartGenerateRequest(_PlanOverrides):
     actorName: Optional[str] = Field(default=None, max_length=TRACE_MAX_ACTOR_NAME_LENGTH)
     traceabilityEnabled: bool = False
     planArchitecture: bool = False
-    # Optional: the ``"free"`` provider needs no key (the server injects a
-    # hosted open-weight model). Every other provider requires a non-empty key,
-    # enforced provider-aware in ``_validate_key_matches_provider`` below.
-    api_key: Optional[SecretStr] = None
-    # "pia" and "gateway" are gateways whose endpoints come from the server's
-    # model catalog (BESSER_MODEL_CATALOG); a server without them rejects the run.
-    provider: Literal[
-        "anthropic", "openai", "mistral", "nebius", "free", "sponsored", "pia", "gateway"
-    ] = "anthropic"
-    llm_model: Optional[str] = Field(default=None, max_length=120)
-    # OpenAI-compatible base URL for the frontend's 'Local (self-hosted)'
-    # provider (arrives as provider="openai" + this URL). Passed to the OpenAI
-    # SDK. SECURITY: having the server open a user-supplied
-    # URL is an SSRF surface, so a request carrying base_url is REJECTED unless
-    # the deploy opts in via BESSER_LLM_ALLOW_CUSTOM_BASE_URL (see the runner) —
-    # these providers are meant for local / single-tenant use.
-    base_url: Optional[str] = Field(default=None, max_length=500)
+    # Its own key is sent only to its own provider, and is redacted wherever the first one is.
+    simple_llm: Optional[SimpleLLM] = None
     max_cost_usd: float = Field(default=get_settings().llm_default_max_cost_usd, gt=0.0)
     max_runtime_seconds: int = Field(default=get_settings().llm_default_max_runtime_seconds, gt=0)
     max_turns: int = Field(default=get_settings().llm_default_max_turns, gt=0)
@@ -271,18 +351,6 @@ class SmartGenerateRequest(_PlanOverrides):
         )
         return sanitize_participant(value)
 
-    @field_validator("base_url")
-    @classmethod
-    def _validate_base_url(cls, value: Optional[str]) -> Optional[str]:
-        if value is None:
-            return None
-        value = value.strip()
-        if not value:
-            return None
-        if not re.match(r"^https?://", value, re.IGNORECASE):
-            raise ValueError("base_url must be an http:// or https:// URL")
-        return value
-
     @field_validator("target_generator_override")
     @classmethod
     def _validate_target_generator(cls, value: Optional[str]) -> Optional[str]:
@@ -297,47 +365,6 @@ class SmartGenerateRequest(_PlanOverrides):
                 "target_generator_override"
             )
         return self
-
-    @model_validator(mode="after")
-    def _validate_key_matches_provider(self) -> "SmartGenerateRequest":
-        # The keyless "free" tier must NOT carry a key (the server injects the
-        # hosted endpoint + token); every other provider requires a non-empty
-        # one. SecretStr accepts empty strings, so an empty/whitespace key would
-        # otherwise fall through to create_llm_client and produce a generic
-        # error — catch it here with a clear, provider-aware message.
-        has_key = bool(self.api_key and self.api_key.get_secret_value().strip())
-        if self.provider in ("free", "sponsored"):
-            # Ignore any accidentally-sent key rather than erroring — these
-            # server-configured tiers never use a client key. ``llm_model`` is
-            # deliberately KEPT: for "free" it may name the server's fallback
-            # model (the only id besides the primary the factory honors —
-            # anything else pins to the primary), and for "sponsored" it picks
-            # from the aggregator's catalog.
-            self.api_key = None
-        elif not has_key:
-            raise ValueError(
-                f"api_key is required for provider '{self.provider}'"
-            )
-        if self.provider in ("pia", "gateway"):
-            # The gateway's endpoint is the server's model catalog, never the
-            # request's, so a stray base_url must not trip the SSRF gate.
-            self.base_url = None
-        return self
-
-    @field_validator("llm_model")
-    @classmethod
-    def _validate_llm_model_format(cls, value: Optional[str]) -> Optional[str]:
-        if value is None:
-            return None
-        value = value.strip()
-        if not value:
-            return None
-        if not _LLM_MODEL_NAME_RE.match(value):
-            raise ValueError(
-                "llm_model must contain only letters, digits, dashes, dots, "
-                "underscores, or forward slashes"
-            )
-        return value
 
     @field_validator("max_cost_usd")
     @classmethod
@@ -357,17 +384,13 @@ class SmartGenerateRequest(_PlanOverrides):
     def _validate_and_clamp_turns(cls, value: int) -> int:
         return min(value, get_settings().llm_max_turns_hard_cap)
 
-    def resolved_api_key(self) -> str:
-        """Return the plaintext API key, or ``""`` for the keyless free tier.
+    def llm_choices(self) -> List[_LLMChoice]:
+        """The run's models: the first, and the second when there is one."""
+        return [self, self.simple_llm] if self.simple_llm is not None else [self]
 
-        Callers must pass the returned string directly to the LLM client
-        and never log, store, or echo it elsewhere. For ``provider == "free"``
-        there is no user key — the factory ignores this value and injects the
-        server-side hosted endpoint instead.
-        """
-        if self.api_key is None:
-            return ""
-        return self.api_key.get_secret_value()
+    def resolved_api_keys(self) -> Tuple[str, ...]:
+        """The plaintext API keys of the run's models, to digest and to redact."""
+        return tuple(choice.resolved_api_key() for choice in self.llm_choices())
 
     def resolved_demo_token(self) -> str:
         """The plaintext demo token, or ``""`` when the request carries none."""

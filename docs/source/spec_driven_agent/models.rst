@@ -418,3 +418,78 @@ does not exist on that endpoint.
    serve. On such a deploy, set ``BESSER_LLM_PLANNING_MODEL`` explicitly: to
    another model id the gateway does serve, or to ``primary`` to disable cheap
    routing entirely and plan on the main model.
+
+.. _spec-driven-two-models:
+
+A second model for the simple steps
+-----------------------------------
+
+A run can use two models: the first one for the complex work, and a second, cheaper one for the simple steps.
+Name the second with the ``simple_llm`` field of the request (see :doc:`api`), the ``simple_llm`` argument of
+``LLMGenerator`` (see :doc:`usage`) or ``--simple-llm`` on the command line (see :doc:`../cli/spec_driven`).
+It can be of another provider, with a key of its own. Name its model too: left out, it is the provider's
+default, which is seldom the cheap one. There are exactly two: the planning model above is then not used,
+nor is ``BESSER_LLM_PLANNING_MODEL``. Without a second model nothing changes.
+
+A step counts as simple only when a check follows it that catches a wrong answer:
+
+.. _two-models-table:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 12 48
+
+   * - Step (``purpose`` in the run log)
+     - Model
+     - Why
+   * - ``gap_analysis``: listing the work left on the generated code
+     - second
+     - The first model writes the code from the request itself, not from the list alone, and the judge checks
+       the code for each requirement. Only the first model may answer that there is nothing to do.
+   * - ``requirements_judge``: checking the requirements against the code
+     - second
+     - BESSER looks up every line it cites in the code. What it could not show, and every requirement it calls
+       missing or partly done with an example, goes to ``requirements_rejudge``.
+   * - ``requirements_rejudge``: checking those again
+     - first
+     - Its answer is final: it starts a repair or settles a requirement.
+   * - ``routing``: choosing the generator and the kind of app
+     - first
+     - The whole app is built on it, and nothing questions it later.
+   * - ``requirements_extraction``: reading the requirements in the request
+     - first
+     - Nothing notices a requirement it missed.
+   * - ``model_deltas``: changing the class diagram in a modify run
+     - first
+     - It changes the user's model.
+   * - ``architecture``: planning the architecture, when the project asks for it
+     - first
+     - The code is written to the plan.
+   * - ``project_plan``: planning a project that no generator starts
+     - first
+     - The whole project is written along that plan (``gap_analysis`` in the run log).
+   * - Writing and repairing the code
+     - first
+     - The work itself.
+   * - The generators, a generator an approved plan names, requirements the editor sent, and the checks
+     - none
+     - Deterministic tools do them.
+
+.. end of the two-models table
+
+The judge is the one step whose check has a gap: a line that is really in the code, but does not do what the
+requirement says, passes. The planning model has the same limit in a run with one model. Name a second model
+you would trust to read code.
+
+**When the second model fails a step** (an error, a rate limit, a refusal, an answer that is cut off or not
+usable, a request too long for it), it is not retried: the first model does that step, once, and the run goes on.
+The run says so with one ``INCOMPLETE`` warning that names the second model, and the recipe's ``simple_llm`` lists
+each such step. When the provider refuses the second model's key, the warning says that, and the second model is not
+asked again in that run.
+
+**The cost cap covers both models.** The cost the run shows is their sum, each at its own price, and the recipe's
+``usage.by_model`` holds each one's calls, tokens and cost (see :doc:`runs`).
+
+The keys are kept apart: each goes only to its own provider, and neither is logged, stored in a checkpoint or
+written to a file. A resumed run therefore needs both again, as the same request, and then uses the same model for
+each step.

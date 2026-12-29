@@ -889,7 +889,8 @@ name one of each).
        inherited none yet).
        A default is a literal of the type (``0``, ``0.5``, ``true``, text, a
        literal's name, ``2024-01-31`` for a ``date``, ``2024-01-31T10:00`` for a
-       ``datetime``, ``10:00`` for a ``time``); a ``timedelta`` takes none. There
+       ``datetime``, ``10:00`` for a ``time``); a ``timedelta`` takes none. A text
+       is kept as typed (``version:str=1.50``), without the quotes around it. There
        is no ``now``: the generated backend stamps an attribute named
        ``created_at`` or ``updated_at`` itself.
    * - ``add-parent CLASS PARENT``
@@ -1009,7 +1010,8 @@ name one of each).
        then comes after what the screen shows.
    * - ``remove-page SCREEN``
      - Removes a screen (named by its name, title or route) with what it
-       shows, its link in the menu and the buttons that open it. A class
+       shows, its link in the menu and the buttons and links that open it (the
+       line names the links and their screens). A class
        whose table it showed stays, without a page (the line gives the
        ``add-screen`` that adds one again). When the main screen goes,
        another becomes the main page, as for ``remove``. The only screen of
@@ -1079,8 +1081,9 @@ name one of each).
        compares to, is not removed: the message names the
        constraint, the attribute or what has the filter. An attribute's columns go with it (in
        its subclasses' tables too); a
-       class's tables go with it, with the screens that show nothing else and
-       the buttons that open them. When the main screen goes, the first screen
+       class's tables go with it, with the screens that show no other table and
+       the buttons and links that open them; the line names all that such a screen
+       showed. When the main screen goes, the first screen
        left (by module, then name, the generator's order) becomes the main
        page, with a button to each other screen left (the line names it)
        unless a menu links them. A column that shows the removed attribute

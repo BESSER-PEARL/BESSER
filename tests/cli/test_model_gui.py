@@ -1070,6 +1070,63 @@ def test_removing_a_class_removes_the_cards_and_charts_of_it(overview, change, b
     assert 'id="authors"' in app()[0]["Overview"]
 
 
+def test_removing_a_class_names_all_that_goes_with_its_screen(starter, change, besser, app):
+    change("batch", stdin="add-card Books Writers count:Author\n"
+                          "add-chart Books 'By name' count:Author --by name\n"
+                          "add-link Books Help https://example.org/help\n")
+    text = starter.read_text(encoding="utf-8").replace(
+        'content="Books"), book_table', 'content="Books"), Text(name="intro", content="All we lend"), book_table')
+    starter.write_text(text, encoding="utf-8")
+    # Before: "...; and table book_table, screen Books, button to_books" and no word on the rest.
+    assert change("remove", "Book") == (
+        "model.py: removed Book and association book_authors; and table book_table, screen Books, chart 'By name', "
+        "link 'Help', text intro, card 'Writers', button to_books")
+    assert "Writers" not in starter.read_text(encoding="utf-8")
+    assert besser("validate", "model.py").returncode == 0 and list(app()[0]) == ["Authors"]
+
+
+@pytest.mark.parametrize("removal, answer", [
+    (("remove-page", "Books"),
+     "removed page Books (/Books) with 1 link, table book_table, button to_books (class Book keeps no page: "
+     "add-screen Book); and link 'All books', link 'By title' of screen Home"),
+    (("remove", "Book"),
+     "removed Book and association book_authors; and table book_table, screen Books, link 'Top', button to_books; "
+     "and card 'Pages', link 'All books', link 'By title' of screen Home"),
+])
+def test_the_links_to_a_removed_page_go_and_are_named(starter, change, besser, app, removal, answer):
+    change("batch", stdin="add-page Home --route /home\n"
+                          "add-link /home 'All books' /Books\n"
+                          "add-link /home 'By title' /books/?sort=title\n"  # the router ignores case and the last slash
+                          "add-link /home Shop https://example.org/Books\n"
+                          "add-link /home Other /booksellers\n"
+                          "add-link Books Top /books#top\n"
+                          + ("add-card /home Pages sum:Book.pages\n" if removal[0] == "remove" else ""))
+    # Before: the links stayed, to a page that is no more.
+    assert change(*removal) == f"model.py: {answer}"
+    info = besser("info", "model.py").stdout
+    assert "'All books'" not in info and "'By title'" not in info
+    page = app()[0]["Home"]
+    assert "https://example.org/Books" in page and '"/booksellers"' in page and "/books/" not in page.lower()
+
+
+def test_a_menu_item_to_a_removed_page_goes_however_its_address_is_written(starter, change, app):
+    change("add-menu")
+    text = starter.read_text(encoding="utf-8")
+    assert 'url="/Books"' in text
+    starter.write_text(text.replace('url="/Books"', 'url="/books/"'), encoding="utf-8")
+    change("remove-page", "Books")
+    assert _links(app()[0]["Authors"]) == [("/Authors", "Authors")]
+
+
+def test_a_menu_written_in_its_screen_loses_the_removed_page_too(starter, change, app):
+    with starter.open("a", encoding="utf-8") as model:
+        model.write('from besser.BUML.metamodel.gui import Menu, MenuItem\n'
+                    'author_screen.view_elements.add(Menu(name="top", description="Top", menuItems={\n'
+                    '    MenuItem(label="Books", url="/Books"), MenuItem(label="Authors", url="/Authors")}))\n')
+    change("remove-page", "Books")
+    assert _links(app()[0]["Authors"]) == [("/Authors", "Authors")]
+
+
 # Cards, a link and a second screen written inside their sets, with no variable of their own.
 INLINE_CARDS = '''\
 from besser.BUML.metamodel.gui import (

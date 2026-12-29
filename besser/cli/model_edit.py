@@ -945,7 +945,9 @@ class ModelEditor:
             raise EditError(f"default '{text}' is not a number (e.g. 0.5)")
         if type_name == "bool" and not isinstance(value, bool):
             raise EditError(f"default '{text}' is not true or false")
-        return repr(value) if type_name in ("int", "float", "bool") else _q(str(value))
+        if type_name in ("int", "float", "bool"):
+            return repr(value)
+        return _q(value if isinstance(value, str) else text)  # a text as typed: 1.50 is not 1.5
 
     def class_code(self, name: str, attributes: Sequence[str], abstract: bool, unique: Sequence[str] = (),
                    association: str | None = None) -> str:
@@ -1227,7 +1229,7 @@ def add_attribute(editor: ModelEditor, class_name: str, attributes: Sequence[str
 def add_class(editor: ModelEditor, name: str, attributes: Sequence[str], parent: str | None,
               abstract: bool, screen: bool, title: str | None = None, route: str | None = None,
               rows: int | None = None, unique: Sequence[str] | None = None) -> Edited:
-    # An option of the screen asks for the screen: refusing it cost a session its whole batch.
+    # An option of the screen asks for the screen: a refusal would undo the whole batch this line is part of.
     screen = screen or title is not None or route is not None or rows is not None
     if editor.model.get_type_by_name(name) is not None:
         raise EditError(f"{editor.model.name} has a type named '{name}' already")
@@ -1514,7 +1516,7 @@ def add_method(editor: ModelEditor, class_name: str, signature: str, code: str |
         found = model.get_class_by_name(class_name)
         return None if found and name in {m.name for m in found.methods} else f"{class_name} has no method {name}"
 
-    # Without code the generated route answers 501: a session found that out by reading the generated router.
+    # Without code the generated route answers 501: say so here, not only in the generated router.
     key = class_name.lower()
     bare = ("" if code else f" without code: a generated backend answers 501 on POST /{key}/{{{key}_id}}/methods/{name}/ "
             f"until it has some (--code 'def {name}(self, ...): ...', run on the object and saved)")
@@ -1560,7 +1562,7 @@ def add_constraint(editor: ModelEditor, class_name: str, expression: str, name: 
 def _backend_enforces(model: DomainModel, cls: Class, name: str, expression: str) -> str | None:
     """Where the backend generators check the invariant, by their own rules: ``"schema"`` (the request
     schemas), ``"commit"`` (database.py, when a change is committed), ``"column"`` (a unique column) or
-    ``"no"``; None when that cannot be told. Without it a session wrote a test to find out."""
+    ``"no"``; None when that cannot be told."""
     try:
         from besser.generators.backend.ocl_invariants import translate_invariant
         from besser.generators.pydantic_classes.ocl_utils import parse_ocl_constraint, rule_attributes
@@ -3072,8 +3074,9 @@ def remove(editor: ModelEditor, path: str) -> Edited:
     nouns = {Association: "association", Constraint: "constraint", AssociationClass: "association class"}
     also = [f"{noun} {item.name}" for item in outer[1:] for kind, noun in nouns.items() if isinstance(item, kind)]
     summary = f"removed {named}" + (f" and {', '.join(also)}" if also else "")
-    named_gui = [f"{type(item).__name__.lower()} {item.name}" for item in gui_removed
-                 if isinstance(item, (Screen, Table, Button))]
+    links = _links_elsewhere(editor, gui_removed)
+    named_gui = [_element_text(item) for item in _worth_naming(gui_removed)
+                 if not any(item is link for _, link in links)]
     if named_gui:
         summary += f"; and {', '.join(named_gui)}"
     if isinstance(element, Property) and isinstance(element.owner, Class):
@@ -3081,7 +3084,7 @@ def remove(editor: ModelEditor, path: str) -> Edited:
         summary += _key_note(element.owner.name, key, [name for name in key if name != element.name])
     if column_tables:
         summary += f"; its column from table {', '.join(column_tables)}"
-    summary += _metrics_removed(metrics) + main_pages
+    summary += _metrics_removed([*metrics, *links]) + main_pages
     for method in _methods_with_code(editor):
         if method not in members and method is not element:
             used = [editor.describe(item).strip("'") for item in dict.fromkeys([element, *outer, *members])
@@ -3452,7 +3455,7 @@ def _menu_items_to(editor: ModelEditor, literal: ast.AST, route: str) -> list[tu
         if isinstance(item, ast.Name):  # as besser convert writes them, a variable each
             item = getattr(editor.src.assignment(item.id), "value", None)
         url = _argument(item, "url", 1) if _callee(item) == "MenuItem" else None
-        if isinstance(url, ast.Constant) and url.value == route:
+        if isinstance(url, ast.Constant) and _opens(url.value, route):
             found.append((index, item))
     return found
 
@@ -3578,8 +3581,8 @@ def add_screen(editor: ModelEditor, class_name: str, title: str | None, route: s
 
 
 def _set_rows(editor: ModelEditor, cls: Class, rows: int) -> Edited:
-    """Set the rows a page of the tables of ``cls``: the argument of each Table, changed or added. A
-    session that thought of the rows after its screens were made set them with sed."""
+    """Set the rows a page of the tables of ``cls``, whose screens are there already: the argument of
+    each Table, changed or added."""
     names = []
     for table in editor.tables_of(cls):
         call = editor.call_of(table)
@@ -4176,7 +4179,7 @@ def _inherited_columns(editor: ModelEditor, cls: Class, parent: Class) -> str:
 
 def _gui_removals(editor: ModelEditor, classes: Sequence[Class]) -> list[Any]:
     """The GUI elements that go with ``classes``: their tables, the screens that show nothing else,
-    and the buttons that open those screens."""
+    and the buttons and links that open those screens."""
     tables = [table for cls in classes for table in editor.tables_of(cls)]
     removed: list[Any] = list(tables)
     screens = [screen for gui in editor.gui_models() for screen in _screens(gui)]
@@ -4188,7 +4191,8 @@ def _gui_removals(editor: ModelEditor, classes: Sequence[Class]) -> list[Any]:
 
 
 def _with_screen_contents(editor: ModelEditor, removed: list[Any]) -> list[Any]:
-    """``removed`` with what goes with the screens in it: what they hold, and the buttons that open them."""
+    """``removed`` with what goes with the screens in it: what they hold, and the buttons and links that open
+    them."""
     screens = [screen for gui in editor.gui_models() for screen in _screens(gui)]
     gone = [element for element in removed if isinstance(element, Screen)]
     # What the removed screens hold goes with them, as do the buttons elsewhere that open them. What a
@@ -4200,7 +4204,33 @@ def _with_screen_contents(editor: ModelEditor, removed: list[Any]) -> list[Any]:
     for element in [*held, *candidates]:
         if element not in removed and (element in held or isinstance(element, Button) and element.targetScreen in gone):
             removed.append(element)
+    for gui in editor.gui_models():  # a route is one of its own application
+        routes = [screen.route_path for screen in _screens(gui) if screen in gone]
+        for element in (item for screen in _screens(gui) for item in _contents(screen) if isinstance(item, Link)):
+            if element not in removed and any(_opens(element.url, route) for route in routes):
+                removed.append(element)
     return removed
+
+
+def _opens(url: str | None, route: str) -> bool:
+    """Whether a link to ``url`` opens the page at ``route``. The application's router ignores the case and a
+    slash at the end, and a query or fragment comes after the page's address."""
+    path = re.split(r"[?#]", url or "")[0]
+    return bool(path) and (path.rstrip("/") or "/").lower() == (route.rstrip("/") or "/").lower()
+
+
+def _links_elsewhere(editor: ModelEditor, removed: Sequence[Any]) -> list[tuple[Screen, Link]]:
+    """The links of ``removed`` on screens that stay, each with its screen."""
+    return [(screen, element) for gui in editor.gui_models() for screen in _screens(gui) if screen not in removed
+            for element in _contents(screen) if isinstance(element, Link) and element in removed]
+
+
+def _worth_naming(removed: Sequence[Any]) -> list[Any]:
+    """The GUI elements of ``removed`` a summary names: all but the layout and the headings that repeat the
+    title of a removed screen."""
+    titles = {title for screen in removed if isinstance(screen, Screen) for title in (screen.name, screen.description)}
+    return [element for element in removed if type(element) is not ViewContainer
+            and not (isinstance(element, Text) and element.content in titles)]
 
 
 def _remove_gui_elements(editor: ModelEditor, removed: Sequence[Any], drops: dict[int, tuple[ast.AST, set[int]]],
@@ -4209,8 +4239,12 @@ def _remove_gui_elements(editor: ModelEditor, removed: Sequence[Any], drops: dic
     leaves the menus, and when it was the main page another becomes it; returns that, for the summary."""
     for element in removed:
         _remove_gui_element(editor, element, drops, removed_vars)
+    inline = {id(item): item for gui in editor.gui_models() for screen in _screens(gui) for item in _contents(screen)
+              if isinstance(item, Menu) and editor.var_of(item) is None}
+    literals = [items for _, _, items in _menus(editor)]
+    literals += [items for items in (editor.collection(menu, "menuItems") for menu in inline.values()) if items is not None]
     for screen in (item for item in removed if isinstance(item, Screen)):
-        for _, _, items in _menus(editor):
+        for items in literals:
             for index, _ in _menu_items_to(editor, items, screen.route_path):
                 drops.setdefault(id(items), (items, set()))[1].add(index)
     return _new_main_pages(editor, removed, removed_vars)
@@ -4265,10 +4299,16 @@ def _metric_text(element: Any) -> str:
     return f"link '{element.label}'" if isinstance(element, Link) else f"chart '{element.title}'"
 
 
+def _element_text(element: Any) -> str:
+    """Any GUI element as a summary names it: ``card 'Paid'``, ``button to_books``."""
+    return _metric_text(element) if isinstance(element, (MetricCard, Chart, Link)) \
+        else f"{type(element).__name__.lower()} {element.name}"
+
+
 def _metrics_removed(metrics: Sequence[tuple[Screen | None, Any]]) -> str:
-    """The cards and charts that went, by screen, for a summary."""
+    """The cards, charts and links that went, by screen, for a summary."""
     return "".join(
-        "; and " + ", ".join(_metric_text(metric) for owner, metric in metrics if owner is screen)
+        "; and " + ", ".join(_metric_text(element) for owner, element in metrics if owner is screen)
         + (f" of screen {screen.name}" if screen is not None else "")
         for screen in dict.fromkeys(screen for screen, _ in metrics))
 
@@ -4351,14 +4391,16 @@ def remove_page(editor: ModelEditor, screen: str) -> Edited:
     removed_vars: list[str] = []
     main_pages = _remove_gui_elements(editor, removed, drops, removed_vars)
     _drop_items(editor, drops, removed_vars, f"screen {target.name}")
+    links = _links_elsewhere(editor, removed)
     held = []
     for noun, kind in (("card", MetricCard), ("chart", Chart), ("link", Link)):
-        count = sum(isinstance(element, kind) for element in removed)
+        count = sum(isinstance(element, kind) and not any(element is link for _, link in links) for element in removed)
         if count:
             held.append(f"{count} {noun}{'s' if count > 1 else ''}")
     tables = [element for element in removed if isinstance(element, Table)]
     held += [f"table {table.name}" for table in tables]
-    held += [f"button {element.name}" for element in removed if isinstance(element, Button)]
+    held += [_element_text(element) for element in _worth_naming(removed)
+             if not isinstance(element, (Screen, Table, MetricCard, Chart, Link))]
     summary = f"removed page {target.name} ({target.route_path})" + (f" with {', '.join(held)}" if held else "")
     # A class whose only table went has no page left: say how it gets one again.
     left = [table for table in editor.tables() if not any(table is gone for gone in tables)]
@@ -4367,6 +4409,7 @@ def remove_page(editor: ModelEditor, screen: str) -> Edited:
     if classes:
         summary += (f" (class {', '.join(classes)} keeps no page: "
                     f"{', '.join(f'add-screen {name}' for name in classes)})")
+    summary += _metrics_removed(links)
 
     def gui_check(guis: list[Any]) -> str | None:
         still = any(other.name == target.name for found in guis for other in _screens(found))

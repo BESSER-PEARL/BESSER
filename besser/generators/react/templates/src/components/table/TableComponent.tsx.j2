@@ -32,6 +32,9 @@ interface AssociationClassField {
   required?: boolean;
   nullable?: boolean;
   options?: string[];
+{% if has_decimals %}
+  step?: string;
+{% endif %}
 }
 
 // Association class attached to a list lookup column (e.g. Booking -> Room through ReservedRoom)
@@ -74,8 +77,10 @@ interface TableColumn {
   // The attribute's value range (an int or float attribute); either bound can be missing
   minValue?: number;
   maxValue?: number;
+{% if has_decimals %}
   // The step of a float with a precision: one unit of its scale ("0.01"); "any" without
   step?: string;
+{% endif %}
 }
 
 interface TableOptions {
@@ -382,7 +387,9 @@ export const TableComponent: React.FC<Props> = ({
           listEntity: (col as any).listEntity,
           minValue: toBound((col as any).minValue ?? (col as any).min_value),
           maxValue: toBound((col as any).maxValue ?? (col as any).max_value),
+{% if has_decimals %}
           step: (col as any).step,
+{% endif %}
         };
       });
   };
@@ -1674,7 +1681,7 @@ export const TableComponent: React.FC<Props> = ({
                                           id={linkInputId}
                                           {...controlState(linkInputId, linkField.required)}
                                           type={inputType(linkField.type)}
-                                          step={linkField.type === 'float' ? 'any' : undefined}
+                                          step={linkField.type === 'float' ? {% if has_decimals %}(linkField.step ?? 'any'){% else %}'any'{% endif %} : undefined}
                                           value={linkValue ?? ""}
                                           onChange={e => setLinkAttrValue(col.field, String(targetId), linkField.name, e.target.value)}
                                           style={linkControlStyle}
@@ -1800,7 +1807,7 @@ export const TableComponent: React.FC<Props> = ({
                         id={`modal-input-${col.field}`}
                         {...controlState(`modal-input-${col.field}`, col.required)}
                         type={inputType(col.type)}
-                        step={col.type === 'float' ? (col.step ?? 'any') : undefined}
+                        step={col.type === 'float' ? {% if has_decimals %}(col.step ?? 'any'){% else %}'any'{% endif %} : undefined}
                         min={col.type === 'int' || col.type === 'float' ? col.minValue : undefined}
                         max={col.type === 'int' || col.type === 'float' ? col.maxValue : undefined}
                         value={formValues[col.field] ?? ""}

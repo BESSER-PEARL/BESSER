@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 import logging
 import re
-from decimal import Decimal
+import sys
+from decimal import ROUND_CEILING, Decimal
 from enum import Enum
 from functools import cached_property
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
@@ -112,7 +113,8 @@ def _decimal_limit(attribute: Any) -> float | None:
     """The largest magnitude a float with a precision holds in its DECIMAL(precision, scale) column; None otherwise."""
     if not isinstance(attribute, Property) or attribute.precision is None:
         return None
-    return float(Decimal(10) ** (attribute.precision - attribute.scale) - Decimal(1).scaleb(-attribute.scale))
+    limit = Decimal(10) ** (attribute.precision - attribute.scale) - Decimal(1).scaleb(-attribute.scale)
+    return min(float(limit), sys.float_info.max)
 
 
 def _decimal_step(attribute: Any) -> str | None:
@@ -122,19 +124,28 @@ def _decimal_step(attribute: Any) -> str | None:
     return f"{Decimal(1).scaleb(-attribute.scale):f}"
 
 
-def _value_range_keys(attribute: Any) -> Dict[str, Any]:
+def _has_no_step(input_field: InputField) -> bool:
+    """Whether the design sets no step: the editor gives every spinner a step of 1."""
+    return input_field.step is None or (input_field.field_type == InputFieldType.Spinner and input_field.step == 1)
+
+
+def _value_range_keys(attribute: Any, typed: bool = True) -> Dict[str, Any]:
     """``minValue`` / ``maxValue`` of an attribute's value range, only for the bounds that are set.
 
     Empty for an attribute without a range invariant (derived or multi-valued), as in the backend,
-    and for a ``FieldColumn.field`` that is not a ``Property``. A float with a precision is also bound by what
-    its DECIMAL column holds.
+    and for a ``FieldColumn.field`` that is not a ``Property``. A float with a precision that is ``typed`` is also
+    bound by what its DECIMAL column holds: a slider or a rating with that range would be of no use.
     """
     if not isinstance(attribute, Property) or attribute.is_derived or attribute.multiplicity.max > 1:
         return {}
-    limit = _decimal_limit(attribute)
+    limit = _decimal_limit(attribute) if typed else None
     if limit is None and attribute.value_range_constraint() is None:
         return {}
     bounds = {"minValue": attribute.min_value, "maxValue": attribute.max_value}
+    if attribute.precision is not None and attribute.min_value is not None:
+        # A browser counts the steps from the minimum: from 0.005 on, hundredths would never reach 19.99
+        unit = Decimal(1).scaleb(-attribute.scale)
+        bounds["minValue"] = float((Decimal(repr(attribute.min_value)) / unit).to_integral_value(ROUND_CEILING) * unit)
     if limit is not None:
         bounds = {"minValue": max(-limit, bounds["minValue"]) if bounds["minValue"] is not None else -limit,
                   "maxValue": min(limit, bounds["maxValue"]) if bounds["maxValue"] is not None else limit}
@@ -254,6 +265,7 @@ class GuiSerializationMixin:
             "styles_json": self._to_pretty_json(styles_payload),
             "many_valued": any(is_many_valued(attribute) for cls in self.model.get_classes()
                                for attribute in cls.attributes),
+            "has_decimals": any(attribute.precision for cls in self.model.get_classes() for attribute in cls.attributes),
             "main_page_id": meta.get("main_page_id"),
             "main_page_name": meta.get("main_page_name"),
             "pages_meta": meta.get("pages", []),
@@ -1299,9 +1311,10 @@ class GuiSerializationMixin:
             max_value = min((v for v in (max_value, high) if v is not None), default=None)
         step = input_field.step
         decimal_step = binding.pop("decimal_step", None)
-        if binding.get("field_type") in _FRACTIONAL_TYPES and (
-                step is None or (input_field.field_type == InputFieldType.Spinner and step == 1)):
+        if binding.get("field_type") in _FRACTIONAL_TYPES and _has_no_step(input_field):
             step = decimal_step or "any"  # Without it a browser refuses 2.5
+            if decimal_step and input_field.field_type == InputFieldType.Slider:
+                step = float(decimal_step)  # SliderInput takes a number
         default_value = input_field.default_value
         if default_value is None:
             default_value = binding.pop("default", None)
@@ -1374,7 +1387,9 @@ class GuiSerializationMixin:
             "required": (needs_a_value(attribute) and not is_bool) or None,
             "nullable": attribute.is_optional or None,
             "many": many,
-            "range": _value_range_keys(attribute),
+            # A step of the design counts from its own minimum
+            "range": _value_range_keys(attribute, typed=_has_no_step(input_field) and input_field.field_type in (
+                InputFieldType.Number, InputFieldType.Spinner)),
             "decimal_step": _decimal_step(attribute),
             "default": _default_of(attribute),
         })
@@ -2280,6 +2295,8 @@ class GuiSerializationMixin:
             field_dict["required"] = required
             if is_many_valued(attr):
                 field_dict["type"] = "list"
+            if _decimal_step(attr):
+                field_dict["step"] = _decimal_step(attr)
             if attr.is_optional and not attr.is_id:
                 field_dict["nullable"] = True
 

@@ -47,8 +47,8 @@ folder without a record is recognised by its files.
      - ``spring-boot:run`` with the project's Maven wrapper; needs a JDK
      - default 8080
    * - ``web_app``, ``docker_compose``
-     - ``docker compose up --build``, then ``docker compose down``, which keeps the data. Without Docker, run
-       the ``backend`` and ``frontend`` folders of a web app, each in a terminal
+     - ``docker compose up --build``, then ``docker compose down``, which keeps the data. Without Docker,
+       ``python3 start.py`` in the folder of a web app installs and starts it
      - in the Compose file
    * - ``qiskit``
      - its script, which prints the counts and ends
@@ -89,6 +89,9 @@ Options
    for them, a start without ``--check`` needs yours, in the environment or in a ``.env`` file beside that file.
    A volume the Compose file gives a ``name`` is the same one in every project: when it exists already, the check is
    refused, because it would remove your data.
+
+   An app with ``accounts`` does not answer the lists without a sign-in. The check then only says that the app started,
+   and a warning says how many lists were not read.
 
    When the usual port is in use, the check takes another one, unless ``--port`` names it.
 
@@ -170,6 +173,8 @@ After a model change
 
      warning: backend/data/Library.db was made from an earlier version of the model, so requests can fail (500): stop the application, then 'besser migrate' keeps the rows, or delete that file to start with an empty database (its data is lost)
 
+- ``web_app``: the same, for its backend. With Docker the database is in a volume, which ``besser migrate`` does not
+  reach: the error has the commands of :ref:`migrate-docker`, which keep the rows.
 - ``django``: ``makemigrations`` migrates most changes. A new column without a value for the existing rows (a new
   or a renamed attribute) stops the run with exit status 1; the error names ``db.sqlite3`` and the migrations to
   delete, and the ``makemigrations`` command that asks for the value, to keep the data.

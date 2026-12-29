@@ -901,9 +901,9 @@ def _take_options(operation: Optional[str], args: argparse.Namespace, unknown: L
 
 def _unrecognized(operation: Optional[str], args: argparse.Namespace, unknown: List[str], words: List[str]) -> str:
     """What to say of the words ``unknown``, left over when ``words`` were parsed as ``args``. To an operation
-    that takes a title or a label, they are most often the rest of one written without quotes: a session read
-    the bare message as "a title is one word" and wrote Sales_overview. The message then shows the title
-    quoted (nothing is joined on the caller's behalf: the words may be something else)."""
+    that takes a title or a label, they are most often the rest of one written without quotes. The
+    bare message reads as "a title is one word", so the message then shows the title quoted (nothing is joined on
+    the caller's behalf: the words may be something else)."""
     message = f"unrecognized arguments: {' '.join(unknown)}"
     arguments = _MODEL_OPERATION_ARGUMENTS.get(operation or "", [])
     if any(word.startswith("-") for word in unknown):
@@ -1131,8 +1131,8 @@ def _use_utf8() -> None:
 def main(argv: Optional[List[str]] = None) -> int:
     """Run ``besser`` with ``argv`` (default: the process arguments) and return its exit status."""
     argv = sys.argv[1:] if argv is None else list(argv)
-    # An operation of 'besser model' typed as a command (besser add-menu) is run as one: refusing it cost a
-    # session a call, and no command has the name of an operation.
+    # An operation of 'besser model' typed as a command (besser add-menu) is run as one: no command has
+    # the name of an operation, so what is meant is clear.
     first = next((index for index, word in enumerate(argv) if not word.startswith("-")), None)
     if first is not None and argv[first] in OPERATIONS:
         argv.insert(first, "model")

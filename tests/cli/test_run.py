@@ -14,6 +14,7 @@ import sys
 import textwrap
 import threading
 import time
+import types
 import zipfile
 from pathlib import Path
 
@@ -44,7 +45,8 @@ if pathlib.Path("silent.txt").exists():
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         broken = pathlib.Path("broken.txt")
-        self.send_response(500 if broken.exists() and self.path == broken.read_text() else 200)
+        signed_out = pathlib.Path("accounts.txt").exists() and self.path != "/openapi.json"
+        self.send_response(500 if broken.exists() and self.path == broken.read_text() else 401 if signed_out else 200)
         self.end_headers()
         self.wfile.write(b"no such column" if self.path != "/openapi.json" else json.dumps({"paths": {
             "/book/": {"get": {"tags": ["Book"]}, "post": {"tags": ["Book"]}},
@@ -206,6 +208,14 @@ def test_a_check_fails_when_a_class_cannot_be_listed(project, capsys):
     assert result["errors"] == [f"the FastAPI backend started, and GET http://localhost:{port}/book/ answers 500: "
                                 "no such column"]
     assert_nothing_left(project / "api")
+
+
+def test_a_check_says_which_lists_it_could_not_read_without_a_sign_in(project, capsys):
+    assert run_json(capsys, "api", "--check", "--port", str(free_port()))["warnings"] == []
+    write(project / "api" / "accounts.txt", "")
+    result = run_json(capsys, "api", "--check", "--port", str(free_port()))
+    assert result["exit_code"] == 0 and result["answered"]
+    assert result["warnings"] == ["1 class list was not read, because it needs a sign-in (GET /book/ answers 401)"]
 
 
 def test_a_check_requests_no_route_of_yours(project, capsys):
@@ -832,6 +842,11 @@ def test_missing_tools_are_named(tmp_path, monkeypatch, capsys):
     message = error_of(capsys, str(tmp_path / "web"))
     assert message.startswith("the web app needs Docker, and 'docker' is not on the PATH; without Docker, ")
     assert "web/backend'" in message and "web/frontend'" in message
+    write(tmp_path / "web" / "start.py", "")  # an app of BESSER 9.0 has none
+    message, started = error_of(capsys, str(tmp_path / "web")), (tmp_path / "web" / "start.py").as_posix()
+    assert f"without Docker, 'python{'' if os.name == 'nt' else '3'} {started}' installs" in message
+    assert "web/backend" not in message
+    assert "web/backend'" in error_of(capsys, str(tmp_path / "web"), "--check")  # start.py is no check
     message = error_of(capsys, str(tmp_path / "web"), "--port", "9000")
     assert "takes no --port" in message and "web/backend'" in message
 
@@ -878,6 +893,42 @@ def test_containers_a_check_could_not_remove_are_named_without_its_folder(tmp_pa
     write(tmp_path / "web" / "docker-compose.yml", "services: {}\n")
     warning, = run_json(capsys, str(tmp_path / "web"), "--check")["warnings"]
     assert warning.endswith(f"compose --project-name besser-check-{os.getpid()} down --volumes --rmi local'")
+
+
+@posix_only
+@pytest.mark.parametrize("mount", ["volume", "bind"])
+def test_a_backend_in_docker_whose_records_do_not_fit_leads_to_a_migration_outside(generated, tmp_path, monkeypatch,
+                                                                                   capsys, mount):
+    """The backend names a command its container does not have, and the frontend goes on without it."""
+    monkeypatch.syspath_prepend(str(generated("backend", "domain")))
+    monkeypatch.delitem(sys.modules, "database_update", raising=False)
+    import database_update
+    import sqlalchemy
+
+    comparison = types.SimpleNamespace(problems=["Book.title is gone"], migrate_helps=True)
+    with pytest.raises(SystemExit) as refusal:
+        database_update._refuse(comparison, "database ./data/Shop.db", sqlalchemy.create_engine("sqlite:///data/Shop.db"))
+    monkeypatch.delitem(sys.modules, "database_update")
+
+    port, log = free_port(), tmp_path / "docker.log"
+    said = "".join(f"backend-1  | {line}\n" for line in str(refusal.value).splitlines())
+    script = FAKE_DOCKER.format(python=sys.executable, log=str(log), port=port)
+    script = script.replace('"services": {', f'"services": {{"backend": {{"volumes": [{{"type": "{mount}"}}]}}, ', 1)
+    # The frontend goes on for a while; without the fix 'besser run' stays with it.
+    up = f'elif "up" in arguments:\n    import time\n    print({said!r}, flush=True)\n    time.sleep({0 if mount == "bind" else 5})'
+    write(tmp_path / "bin" / "docker", script.replace('elif "up" in arguments:', f"{up}\n    sys.exit(1)"))
+    (tmp_path / "bin" / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.chdir(tmp_path)
+    write(tmp_path / "web" / "docker-compose.yml", "services: {}\n")
+    (tmp_path / "web" / "frontend").mkdir()
+    result = run_json(capsys, "web")
+    assert result["exit_code"] == 1 and log.read_text().splitlines()[-1] == "None compose down"
+    assert "Correct the model" in "".join(result["output_tail"])
+    steps = ["docker compose create backend", "docker compose cp backend:/app/data/. backend/data",
+             "besser migrate backend", "docker compose cp backend/data/. backend:/app/data"]
+    assert [line.strip() for line in result["errors"][0].splitlines()[1:5]] == (steps if mount == "volume" else [])
+    assert ("run in web:" in result["errors"][0]) == (mount == "volume")
 
 
 def compose_plan(folder: Path, monkeypatch, model: dict, existing_volume: str = "") -> run_command.App:

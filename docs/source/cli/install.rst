@@ -34,6 +34,10 @@ Some commands need an extra:
      - ``pip install "besser[django]"``
    * - keep the rows of a database after a model change (``besser migrate``)
      - ``pip install "besser[migrate]"``
+   * - put a project on GitHub (``besser push``)
+     - ``pip install "besser[github]"``
+   * - let a language model build on the generated code (``besser spec-driven run``)
+     - ``pip install "besser[agents]"``
    * - serve the commands to an AI agent (``besser mcp``)
      - ``pip install "besser[mcp]"``
 

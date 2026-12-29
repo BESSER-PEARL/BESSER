@@ -29,7 +29,7 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from besser.cli import agent_chat
 from besser.cli.config import CONFIG_FILENAME, ConfigError, OutputConfig, load_config
-from besser.cli.output import EXIT_FAILED, EXIT_USAGE, TERSE, Result, default_verbosity, failure
+from besser.cli.output import EXIT_FAILED, EXIT_USAGE, TERSE, Result, default_verbosity, failure, plural
 from besser.cli.processes import (
     ANSI,
     GRACE_SECONDS,
@@ -59,6 +59,8 @@ _COMPOSE_PROJECT = "COMPOSE_PROJECT_NAME"
 _NO_MODULE = re.compile(r"^(?:ModuleNotFoundError|.*[/\\]python[^/\\]*): No module named '?([\w.]+)'?")
 # What a generated backend logs when it starts on the SQLite file of an earlier model (its database.py).
 _OLD_DATABASE = re.compile(r"database (.+) was created from an earlier version of the model")
+# What it says when only a person can tell what to do with the records, before it stops.
+_NEEDS_MIGRATION = re.compile(r"run 'besser migrate \.'")
 # An error in the log of BAF, which answers nothing, or its fallback, and goes on.
 _BAF_ERROR = re.compile(r" - BESSER Agentic Framework - ERROR - (.+)")
 # What manage.py makemigrations says when the tables may have rows and a new column has no value for them.
@@ -107,6 +109,8 @@ class App:
     cleanup: list[str] | None = None
     check_timeout: float = _CHECK_TIMEOUT
     warnings: tuple[str, ...] = ()
+    # How to run 'besser migrate' for a backend in a container, which has no 'besser'.
+    migration: str = ""
 
     @property
     def address(self) -> str | None:
@@ -381,14 +385,33 @@ def _compose_file(folder: Path) -> Path | None:
     return next((folder / name for name in _COMPOSE_FILES if (folder / name).is_file()), None)
 
 
+def _is_web_app(folder: Path) -> bool:
+    """Whether ``folder`` has the files of a web app: a Compose file beside its two parts."""
+    return (folder / "frontend").is_dir() and _compose_file(folder) is not None
+
+
+def migration_in_docker(folder: Path) -> str:
+    """How the records of the web app in ``folder`` are kept when Docker has its database in a volume."""
+    where = "this folder" if folder == Path() else folder.as_posix()
+    # 'create': 'besser run' removes the containers when it ends, and 'cp' needs one. It starts nothing.
+    return (f"To keep the records, which Docker has in a volume, stop the app and run in {where}:\n"
+            "  docker compose create backend\n"
+            "  docker compose cp backend:/app/data/. backend/data\n"
+            "  besser migrate backend\n"
+            "  docker compose cp backend/data/. backend:/app/data\n"
+            "The second line replaces files of the same name in backend/data. 'besser migrate' can ask for answers: "
+            "run the last line once it has migrated, then start the app again.")
+
+
 def _web_app(request: _Request) -> App | None:
     return _compose(request, "the web app", main_service="frontend",
-                    without_docker=[request.folder / name for name in ("backend", "frontend")])
+                    without_docker=[request.folder / name for name in ("backend", "frontend")],
+                    migration=migration_in_docker(request.folder))
 
 
 def _compose(request: _Request, what: str = "the Docker Compose application", page: str = "/",
              main_service: str | None = None, without_docker: Sequence[Path] = (),
-             env: Mapping[str, str] | None = None) -> App | None:
+             env: Mapping[str, str] | None = None, migration: str = "") -> App | None:
     file = _compose_file(request.folder)
     if file is None:
         return None
@@ -398,6 +421,10 @@ def _compose(request: _Request, what: str = "the Docker Compose application", pa
         raise _CannotRun(f"{what} takes no --port: its ports are in {file.as_posix()}"
                          + (f"; to give one, {parts}" if without_docker else ""))
     instead = f"; without Docker, {parts}" if without_docker else ""
+    start = request.folder / "start.py"  # an app of BESSER 9.0 has none; it runs until Ctrl-C, so it is no check
+    if without_docker and start.is_file() and not request.check:
+        command = _command_line(["python" if os.name == "nt" else "python3", start.as_posix()])
+        instead = f"; without Docker, '{command}' installs what the app needs and starts it"
     try:
         docker = _tool("docker", f"{what} needs Docker")
         config = subprocess.run([docker, "compose", "config", "--format", "json"], cwd=request.folder, check=False,
@@ -419,6 +446,9 @@ def _compose(request: _Request, what: str = "the Docker Compose application", pa
     if request.check and not ports:
         raise _CannotRun(f"{file.as_posix()} publishes no port, so --check cannot tell whether it has started")
     main = next(iter(published.get(main_service or "") or ()), None)
+    mounts = ((model.get("services") or {}).get("backend") or {}).get("volumes") or ()
+    if not any(mount.get("type") == "volume" for mount in mounts):  # a folder of yours is there without Docker too
+        migration = ""
     env, down = dict(env or {}), [docker, "compose", "down"]
     if request.check:  # a project of its own: the containers, images and data of yours are left alone
         # Not --project-name: with it 'down' does not read the file, and leaves the images of a failed build.
@@ -434,7 +464,7 @@ def _compose(request: _Request, what: str = "the Docker Compose application", pa
                                  "would run on your data and remove it; run it without --check, or take the name out")
     return App(what, [docker, "compose", "up", "--build"], request.folder, env=env, port=main, page=page, probe=page,
                other_ports=tuple(port for port in ports if port != main), cleanup=down,
-               check_timeout=_CHECK_TIMEOUT_WITH_BUILD)
+               check_timeout=_CHECK_TIMEOUT_WITH_BUILD, migration=migration)
 
 
 def _last_line(text: str) -> str:
@@ -489,7 +519,7 @@ def _plan(request: _Request, generator_id: str | None) -> App:
     if spec is not None:
         raise _CannotRun(f"{folder} is the output of '{spec.id}' ({spec.summary}), which 'besser run' does not start: "
                          f"it starts the output of {', '.join(_PLANS)}")
-    if (request.folder / "frontend").is_dir() and _compose_file(request.folder):
+    if _is_web_app(request.folder):
         return _web_app(request)
     for known in _BY_FILES:
         app = _PLANS[known](request)
@@ -584,6 +614,7 @@ class _Process:
     def __init__(self, argv: Sequence[str], cwd: Path, env: Mapping[str, str], echo: bool):
         self.tail: collections.deque[str] = collections.deque(maxlen=_TAIL_LINES)
         self.old_database: str | None = None  # the file it says an earlier model made
+        self.needs_migration = False
         self.problems: list[str] = []  # the exceptions and errors an agent logs, and goes on
         self.exceptions: list[str] = []  # those of them it logs with a traceback
         self._popen = subprocess.Popen(list(argv), cwd=cwd, env={**os.environ, **env}, stdin=subprocess.DEVNULL,
@@ -614,6 +645,7 @@ class _Process:
                 self.problems.append(match[1])
             if match := _OLD_DATABASE.search(line):
                 self.old_database = match[1]
+            self.needs_migration = self.needs_migration or bool(_NEEDS_MIGRATION.search(line))
             if self.echo:
                 with contextlib.suppress(OSError, ValueError):  # the reader of besser's own output is gone
                     stderr.write(line)
@@ -705,9 +737,10 @@ def _not_started(app: App) -> str | None:
     return f"nothing listens on port {', '.join(silent)}" if silent else None
 
 
-def _broken_list(port: int) -> str | None:
-    """The first class whose list a generated API does not answer, in words. Its route is /<class>/, tagged with
-    the class."""
+def _read_lists(port: int) -> tuple[str | None, list[str]]:
+    """The first class whose list a generated API does not answer, in words, and the lists it refuses without a
+    sign-in. The route of a list is /<class>/, tagged with the class."""
+    refused = []
     status, schema = _http_get(port, "/openapi.json")
     paths = json.loads(schema)["paths"] if status == 200 else {}  # your code can turn it off
     for path, operations in paths.items():
@@ -715,8 +748,11 @@ def _broken_list(port: int) -> str | None:
             status, body = _http_get(port, path)
             if status is None or status >= 500:
                 said = f": {_last_line(body.decode(errors='replace'))}" if body else ""
-                return f"GET http://localhost:{port}{path} " + (f"answers {status}{said}" if status else "has no answer")
-    return None
+                return (f"GET http://localhost:{port}{path} "
+                        + (f"answers {status}{said}" if status else "has no answer")), refused
+            if status in (401, 403):
+                refused.append(f"GET {path} answers {status}")
+    return None, refused
 
 
 def _command_line(argv: Sequence[str]) -> str:
@@ -843,16 +879,25 @@ class _Run:
         while (code := process.exit_code) is None:
             if self.interrupt.requested:
                 return self._stopped()
+            if app.migration and process.needs_migration:  # the other containers go on without the backend
+                process.stop()
+                return self._failed(f"the backend of {app.what} did not start: its records do not fit the changed "
+                                    f"model. {app.migration}", process.tail)
             if serves and not self.result.data["answered"]:
                 waiting_for = _not_started(app)
                 # Still running: what answers is this application.
                 if waiting_for is None and process.exit_code is None:
                     self.result.data["answered"] = True
                     if check:
-                        broken = _broken_list(app.port) if app.lists_classes else None
+                        broken, refused = _read_lists(app.port) if app.lists_classes else (None, [])
                         if broken:
                             process.stop()
                             return self._failed(f"{app.what} started, and {broken}", process.tail)
+                        if refused:
+                            one = len(refused) == 1
+                            self.result.warnings.append(
+                                f"{plural(len(refused), 'class list')} {'was' if one else 'were'} not read, because "
+                                f"{'it needs' if one else 'they need'} a sign-in ({refused[0]})")
                         return self._converse(process, started) if self.args.say else self._succeeded(started)
                     stops = f"{agent_chat.QUIT}, Ctrl-D or Ctrl-C stop" if self.args.chat else "Ctrl-C stops"
                     self.say(f"Started: {', '.join([*app.checked_addresses, *app.also])} ({stops} it)")
@@ -1080,8 +1125,9 @@ def add_parser(add_command: Callable[[str, str, str], argparse.ArgumentParser]) 
                              "folder; later runs use it")
     parser.add_argument("--check", action="store_true",
                         help="start it, wait until it answers, stop it: exit 0 when it did. A backend and a Django "
-                             "project get an empty database of their own, and the list of each class has to answer; "
-                             "Docker runs in a project of its own, removed with its images and data")
+                             "project get an empty database of their own, and the list of each class has to answer, "
+                             "unless it needs a sign-in; Docker runs in a project of its own, removed with its images "
+                             "and data")
     parser.add_argument("--say", action="append", metavar="MESSAGE",
                         help="with --check, to an agent: say this once it has started, and print its replies; repeat it "
                              "for the next messages of the same conversation")

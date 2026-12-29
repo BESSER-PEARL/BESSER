@@ -170,17 +170,19 @@ def _label_attribute(cls: Class) -> str | None:
 
 
 def _field_class(attribute: Property) -> str:
-    """The class of the model field that stores ``attribute``.
+    """The class of the model field that stores ``attribute``, as models.py names it.
 
     Raises:
         ValueError: The attribute's type is a class: a model field cannot hold one.
     """
     if isinstance(attribute.type, Enumeration):
-        return "CharField"
+        return "models.CharField"
+    if attribute.precision is not None:
+        return "_DecimalField"
     if attribute.type.name not in _FIELD_CLASSES:
         raise ValueError(f"Attribute '{attribute.owner.name}.{attribute.name}' has type '{attribute.type.name}', "
                          "which no Django field stores: draw an association to that class instead.")
-    return _FIELD_CLASSES[attribute.type.name]
+    return f"models.{_FIELD_CLASSES[attribute.type.name]}"
 
 
 def _temporal_literal(raw, type_name: str, *, owner: str = "") -> str:
@@ -545,6 +547,8 @@ class DjangoGenerator(GeneratorInterface):
         generated_code = template.render(model=model,
                                          lists=[attribute for cls in model.get_classes()
                                                 for attribute in cls.attributes if is_many_valued(attribute)],
+                                         has_decimals=any(attribute.precision for cls in model.get_classes()
+                                                          for attribute in cls.attributes),
                                          through=self.through,
                                          link_keys=self.get_link_keys(model, external_id_keys),
                                          sort_by_timestamp=sort_by_timestamp,

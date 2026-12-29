@@ -223,6 +223,11 @@ A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) 
 ``Annotated[str, Field(max_length=n)]``, so a longer value is refused by Pydantic (HTTP 422 in the FastAPI
 :doc:`backend <backend>`). An optional attribute left empty (``None``) passes.
 
+A ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) is typed
+``Annotated[float, AfterValidator(_fits_decimal(p, s))]``: with 10 and 2, ``19.99`` is accepted, and ``19.999`` is refused
+with "must have at most 8 digits before the decimal point and 2 after it" (HTTP 422 in the FastAPI backend). The value
+stays a Python ``float``, and the 15 digits a ``float`` keeps are what counts: the sum ``0.1 + 0.2`` is accepted as ``0.3``.
+
 OCL constraint support details
 ------------------------------
 

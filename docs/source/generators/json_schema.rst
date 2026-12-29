@@ -192,6 +192,13 @@ class directory — nothing is written to the output root in ``smart_data`` mode
 A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) gets ``"maxLength": n`` in
 both modes; without one the property has no ``maxLength``.
 
+A ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) gets ``"exclusiveMinimum"`` and
+``"exclusiveMaximum"`` of minus and plus ``10^(precision - scale)`` in both modes: a number with more digits
+before the decimal point does not fit its ``DECIMAL(precision, scale)`` column. Without digits after the point it also gets
+``"multipleOf": 1``. A larger ``scale`` is not in the schema: validators compute ``multipleOf`` in binary, where
+``19.99 / 0.01`` is not a whole number, so they would refuse ``19.99``. The ``smart_data`` example of such
+an attribute is ``3.14`` cut to what the pair holds.
+
 Generator Parameters
 --------------------
 

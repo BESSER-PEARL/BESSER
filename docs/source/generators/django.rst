@@ -372,6 +372,11 @@ Maximum Length
 A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) becomes
 ``models.CharField(max_length=n)``. Without one the field keeps ``max_length=255``.
 
+A ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) becomes
+``_DecimalField(max_digits=p, decimal_places=s)``, a ``DecimalField`` of ``models.py`` whose value in Python is a ``float``,
+so methods and rules can compute with it. Without a precision it stays a ``FloatField``. ``makemigrations`` turns the
+column of an existing project into the new one; the database rounds the values it holds.
+
 Trace Links
 -----------
 

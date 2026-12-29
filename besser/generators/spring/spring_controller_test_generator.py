@@ -169,9 +169,19 @@ class SpringControllerTestGenerator(SpringSubGenerator):
                 continue
             if java_type == "String":
                 sample = f'"{sample[1:-1][:attr.max_length]}"'
+            elif java_type == "Double" and attr.precision is not None:
+                sample = self._decimal_sample(attr.precision, attr.scale)
             values.append({"accessor": to_java_accessor_suffix(attr.name), "literal": sample,
                            "type": java_type, "is_id": attr.is_id, "max_length": attr.max_length})
         return values
+
+    @staticmethod
+    def _decimal_sample(precision: int, scale: int) -> str:
+        """A Java ``Double`` literal that fits a DECIMAL(precision, scale) column: 1.5 when it has a digit before and
+        after the point, else the one digit that does."""
+        if precision == scale:
+            return "0.5"
+        return "1.5" if scale else "1.0"
 
     @staticmethod
     def _static_imports(asserts_a_value: bool) -> list[str]:

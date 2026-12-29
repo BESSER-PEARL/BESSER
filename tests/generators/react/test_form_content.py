@@ -375,3 +375,33 @@ def test_the_controls_show_the_record(form_data):
     ], { authors: [{ id: 1 }], library_id: 3, colours: "Red, Blue", lent: true,
          opened: "2026-01-02T10:00:00.123", notes: null })""") == {
         "a": ["1"], "l": "3", "c": ["Red", "Blue"], "v": True, "d": "2026-01-02T10:00:00", "n": ""}
+
+
+def test_a_float_with_a_precision_takes_the_step_and_range_of_its_column(build_app):
+    """A form field of a DECIMAL(5, 2) attribute takes hundredths and no more than 999.99."""
+    classes = {"Book": [("title", "str"), ("price", "float", {"precision": 5, "scale": 2}),
+                        ("weight", "float")]}
+    app = build_app(classes, {"Books": [_book_form(_block("number", "number", "price"),
+                                                     _block("number", "number", "weight"))], "Shelf": []})
+    source = app.page("Books")
+
+    price = jsx_tag(source, "input", 'id="price"')
+    assert 'step="0.01"' in price and "min={-999.99}" in price and "max={999.99}" in price
+    weight = jsx_tag(source, "input", 'id="weight"')
+    assert 'step="any"' in weight and "min=" not in weight
+
+
+def test_a_slider_and_a_rating_do_not_take_the_range_of_the_column(build_app):
+    """They got a range of -99999999.99 to 99999999.99, and one star for each number the column holds."""
+    decimal = {"precision": 10, "scale": 2}
+    classes = {"Book": [("price", "float", decimal), ("stars", "float", decimal), ("size", "float", decimal)]}
+    app = build_app(classes, {"Books": [_book_form(
+        _block("slider", "Slider", "price"), _block("rating", "Rating", "stars"),
+        _block("number", "Number", "size", data_step="0.5"))], "Shelf": []})
+    source = app.page("Books")
+
+    slider = jsx_tag(source, "SliderInput")
+    assert "min=" not in slider and "max=" not in slider and "step={0.01}" in slider  # a number, as its type says
+    assert "maxStars={5}" in jsx_tag(source, "RatingInput")
+    size = jsx_tag(source, "input", 'id="size"')
+    assert "step={0.5}" in size and "min=" not in size  # halves are not counted from -99999999.99

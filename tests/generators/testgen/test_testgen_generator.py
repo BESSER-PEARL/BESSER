@@ -53,3 +53,19 @@ def test_module_name_is_configurable(domain_model, tmp_path):
     source = _generate(domain_model, tmp_path, module_name="my_domain")
     assert "from my_domain import (" in source
     assert "from classes import (" not in source
+
+
+def test_a_float_with_a_precision_gets_a_strategy_that_fits_it(tmp_path):
+    from besser.BUML.metamodel.structural import Class, DomainModel, FloatType, Property
+
+    item = Class(name="Item", attributes={
+        Property(name="price", type=FloatType, precision=5, scale=2),
+        Property(name="whole", type=FloatType, precision=3),
+        Property(name="ratio", type=FloatType),
+    })
+    source = _generate(DomainModel(name="Shop", types={item}), tmp_path)
+    compile(source, "test_hypothesis.py", "exec")
+
+    assert "price=\n        st.integers(min_value=0, max_value=99999).map(lambda n: n / 100)" in source
+    assert "whole=\n        st.integers(min_value=0, max_value=999).map(lambda n: n / 1)" in source
+    assert "ratio=\n        st.floats(min_value=0, max_value=1000" in source

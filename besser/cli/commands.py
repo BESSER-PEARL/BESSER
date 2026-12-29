@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections
 import contextlib
 import dataclasses
+import hashlib
 import importlib.util
 import itertools
 import json
@@ -765,6 +766,24 @@ _INIT_OPTIONS = {"backend": "{ tests = true, uniform_responses = true }",
 _INIT_CONFTEST = "conftest.py"
 
 
+def _init_options(generator: str, root: Path, folder: str) -> str | None:
+    """The options of the output ``folder`` of a new project in ``root``; None when its generator has none to set. A web
+    app has a name of its own in Docker: every project has it in ``web_app/``, and Compose would give all of them one
+    volume. One that is there already keeps the name it has, or none, and so its records."""
+    options = _INIT_OPTIONS.get(generator)
+    if generator != "web_app":
+        return options
+    compose = root / folder / "docker-compose.yml"
+    if compose.is_file():
+        kept = re.search(r'^name: "([a-z0-9_-]+)"$', compose.read_text(encoding="utf-8", errors="replace"), re.M)
+        name = kept and kept.group(1)
+    else:
+        project = root.resolve()
+        own = hashlib.sha256(str(project).encode("utf-8", "surrogateescape")).hexdigest()[:6]
+        name = f'{re.sub(r"[^a-z0-9]+", "-", project.name.lower()).strip("-") or "app"}-{own}'
+    return options.replace(" }", f', docker_name = "{name}" }}') if name else options
+
+
 # Generators that write API tests (option 'tests'): the folder of their pytest fixtures in the output's dir.
 _INIT_TEST_FIXTURES = {"backend": ("tests",), "web_app": ("backend", "tests")}
 # What the generated API tests import; 'besser apply' runs them only when all are installed.
@@ -805,22 +824,23 @@ def _free_dir(root: Path, generator: str) -> str:
             return name
 
 
-def _init_config(kind: str, folder: str | None, can_test: bool = True) -> str | None:
-    """The ``besser.toml`` of a new project whose model is of ``kind``, with its output in ``folder``; None when
-    no generator reads it.
+def _init_config(kind: str, root: Path, folder: str | None, can_test: bool = True) -> str | None:
+    """The ``besser.toml`` of a new project in ``root`` whose model is of ``kind``, with its output in ``folder``; None
+    when no generator reads it.
     An output that can generate its API tests does, and ``test`` runs them unless ``can_test`` is false.
     An output whose generator cannot merge is overwritten, or every build but the first would refuse it."""
     generator = _init_generator(kind)
     if generator is None:
         return None
     tests = generator in _INIT_TEST_FIXTURES
+    options = _init_options(generator, root, folder)
     test = 'test = "python -m pytest -q"' if tests and can_test else '# test = "python -m pytest -q"'
     return (f'model = "{_INIT_MODEL}"\n'
             f"{test}   # what 'besser apply' runs after the build\n\n"
             f"[output.{generator}]\n"
             f'generator = "{generator}"\n'
             f'dir = "{folder}"\n'
-            + (f"options = {_INIT_OPTIONS[generator]}\n" if generator in _INIT_OPTIONS else "")
+            + (f"options = {options}\n" if options else "")
             + ("" if get_generator(generator).supports_regenerate else
                "overwrite = true   # a build replaces the files it generates: edits made in them are lost\n"))
 
@@ -915,7 +935,7 @@ def init(folder: str = ".", kind: str | None = None) -> Result:
         generator = _init_generator(kind)
         output_dir = _free_dir(root, generator) if generator else None
         planned = {_INIT_MODEL: starter_source(kind, _INIT_MODEL),
-                   CONFIG_FILENAME: _init_config(kind, output_dir, not missing),
+                   CONFIG_FILENAME: _init_config(kind, root, output_dir, not missing),
                    **STARTERS[kind].files}
         for name, text in planned.items():
             target = root / name
@@ -3072,7 +3092,8 @@ def _not_built(path: Path, kind: str, what: str, generator: str) -> list[str]:
                     f", then move your code out of {backend.output_dir}/ and delete it")
         return [f"no output of {CONFIG_FILENAME} builds {what}; change [output.{backend.name}] to "
                 f"generator = \"{generator}\", dir = \"{folder}\"{then}"]
-    options = f"\n  options = {_INIT_OPTIONS[generator]}" if generator in _INIT_OPTIONS else ""
+    options = _init_options(generator, Path(), folder)
+    options = f"\n  options = {options}" if options else ""
     return [f"no output of {CONFIG_FILENAME} builds {what}; add:\n  [output.{generator}]\n  "
             f"generator = \"{generator}\"\n  dir = \"{folder}\"{options}"]
 

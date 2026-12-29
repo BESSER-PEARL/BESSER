@@ -122,6 +122,10 @@ class WebAppGenerator(GeneratorInterface):
         accounts (bool, optional): People sign in. The backend answers only a signed-in account (see the
             ``accounts`` option of :class:`BackendGenerator`) and the React app shows a sign-in screen, a screen
             for the first account, an account menu and, for the administrator, the accounts. Defaults to False.
+        docker_name (str, optional): The name Docker Compose gives the app's containers and the volume with its
+            records: lowercase letters, digits, ``-`` and ``_``. Without it Compose names them after the folder of
+            ``docker-compose.yml``, so two apps in folders of the same name share one volume. ``besser init`` sets it.
+            Setting it for an app that has records in Docker starts it on a new, empty volume.
     """
 
     regenerable = True
@@ -137,8 +141,12 @@ class WebAppGenerator(GeneratorInterface):
                  built_with_besser: bool = True,
                  read_aloud_audio: bool = False, openai_api_key: str = None, read_aloud_budget=None,
                  uniform_responses: bool = False, tests: bool = False, list_search: bool = False,
-                 accounts: bool = False):
+                 accounts: bool = False, docker_name: str = None):
         super().__init__(model, output_dir)
+        if docker_name is not None and not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", docker_name):
+            raise ValueError(f"docker_name must be lowercase letters, digits, '-' and '_', and start with a letter or a "
+                             f"digit, as Docker Compose asks; got {docker_name!r}.")
+        self.docker_name = docker_name
         self.tests = tests
         self.list_search = list_search
         self.accounts = accounts
@@ -413,6 +421,7 @@ class WebAppGenerator(GeneratorInterface):
                 name=self.model.name,
                 link_agent_database=self.link_agent_database,
                 webapp_db_mount=WEBAPP_DB_MOUNT,
+                docker_name=self.docker_name,
             ))
 
         # Generate frontend Dockerfile

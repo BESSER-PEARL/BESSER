@@ -528,3 +528,31 @@ def test_the_providers_need_accounts_and_are_known(tmp_path):
         BackendGenerator(DomainModel(name="M"), output_dir=str(tmp_path), sign_in_providers=("google",))
     with pytest.raises(ValueError, match="not github"):
         BackendGenerator(DomainModel(name="M"), output_dir=str(tmp_path), accounts=True, sign_in_providers=("github",))
+
+
+def test_an_app_with_accounts_keeps_them_and_their_sessions_when_it_gets_providers(tmp_path, monkeypatch, server):
+    from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
+
+    for name, value in VARIABLES.items():
+        monkeypatch.setenv(name, value)
+
+    def generate(**options):
+        model = DomainModel(name="Library",
+                            types={Class(name="Book", attributes={Property(name="title", type=StringType)})})
+        BackendGenerator(model, output_dir=str(tmp_path), tests=True, accounts=True, **options).generate()
+
+    generate()
+    with booted(tmp_path) as (client, _):
+        ada = client.post("/auth/sign-up", json=ADMIN).json()["access_token"]
+        added = client.post("/auth/accounts", json={"username": "bob", "password": "bob-password", "role": "member"},
+                            headers={"Authorization": f"Bearer {ada}"})
+        assert added.status_code == 201, added.text
+
+    generate(sign_in_providers=("google",))
+    with booted(tmp_path) as (client, _):
+        ada = {"Authorization": f"Bearer {ada}"}
+        assert client.get("/auth/account", headers=ada).json() == {
+            "id": 1, "username": "ada", "role": "administrator", "provider_only": False}
+        assert client.post("/auth/sign-in", json={"username": "bob", "password": "bob-password"}).status_code == 200
+        assert client.get("/auth/status").json() == {"sign_up_open": False}
+        assert client.put("/auth/accounts/2/email", json={"email": "bob@example.org"}, headers=ada).status_code == 200

@@ -131,6 +131,13 @@ def login_components(gui_model) -> list[LoginComponent]:
     return found
 
 
+def login_providers(gui_model) -> list[str]:
+    """The OpenID providers that the login components of a GUI model offer, each once, in the order of
+    ``LOGIN_PROVIDERS``."""
+    chosen = {provider for component in login_components(gui_model) for provider in component.providers}
+    return [provider for provider in LOGIN_PROVIDERS if provider in chosen]
+
+
 class Series(ViewComponent):
     """Represents a data series in a chart.
 

@@ -100,7 +100,7 @@ PROVIDERS: Dict[str, Provider] = {
     "google": Provider(
         label="Google",
         address="https://accounts.google.com",
-        variables=("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"),
+        variables=("{{ variables["google"] | join('", "') }}"),
         is_verified=_says("email_verified"),
         # The address alone does not say so: anyone can make a Google account with an address of another provider,
         # and keeps it after losing the address. ``hd`` is there only for an account of a Google Workspace.
@@ -111,7 +111,7 @@ PROVIDERS: Dict[str, Provider] = {
     "microsoft": Provider(
         label="Microsoft",
         address=f"https://login.microsoftonline.com/{_TENANT}/v2.0",
-        variables=("MICROSOFT_CLIENT_ID", "MICROSOFT_CLIENT_SECRET", "MICROSOFT_TENANT"),
+        variables=("{{ variables["microsoft"] | join('", "') }}"),
         # Microsoft sends no ``email_verified``, and any tenant can write any address into ``email``. ``xms_edov``
         # says that the address is of a domain the tenant proved to own; the app registration has to ask for it.
         is_verified=_says("xms_edov"),

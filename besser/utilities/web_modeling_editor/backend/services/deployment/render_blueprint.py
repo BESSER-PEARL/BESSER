@@ -31,13 +31,13 @@ MANAGED_MARKER = "# Managed by BESSER: regenerated on every push from the editor
 # ones at dash boundaries, which drops the suffix that keeps them unique.
 RENDER_HOSTNAME_MAX = 40
 
-# Why an app whose people sign in (the ``accounts`` option) is refused. render.com/docs/free: a free service has no
+# Why an app whose people sign in (the ``accounts`` option, or a login component) is refused. render.com/docs/free: a free service has no
 # disk and loses its files "every time the service redeploys, restarts, or spins down".
 ACCOUNTS_NOT_KEPT = (
     "An app where people sign in cannot go online here: Render's free plan deletes its database, accounts included, "
     "each time the app sleeps, restarts or is published again, and the next person to open it would become its "
-    "administrator. Run it on a server of your own, or generate the web app with \"People sign in\" off (anyone who "
-    "has the address can then use it) and publish that."
+    "administrator. Run it on a server of your own, or generate the web app with \"People sign in\" off and without a "
+    "login component on its pages (anyone who has the address can then use it) and publish that."
 )
 
 # Saves that only touch these paths change the model, not the app; Render

@@ -96,6 +96,11 @@ PROVIDERS_FILE = "sign_in_providers.py"
 PROVIDERS_TABLES = ("besser_email", "besser_identity", "besser_sign_in")
 PROVIDERS_REQUIREMENTS = ("pyjwt[crypto]>=2.8", "httpx>=0.27.0")
 PROVIDER_LABELS = {"google": "Google", "microsoft": "Microsoft"}
+#: What each needs in the environment: the client id, the secret, and any other.
+PROVIDER_VARIABLES = {
+    "google": ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"),
+    "microsoft": ("MICROSOFT_CLIENT_ID", "MICROSOFT_CLIENT_SECRET", "MICROSOFT_TENANT"),
+}
 
 # Endpoint-name suffixes/prefixes that identify a function as belonging to a
 # given class's router. Used by ``cross_router_calls`` to detect when a
@@ -495,7 +500,7 @@ def generate_modular_api(
         write(ACCOUNTS_FILE, _make_env().get_template("accounts.py.j2").render(providers=labels))
         if sign_in_providers:
             write(PROVIDERS_FILE, _make_env().get_template("sign_in_providers.py.j2").render(
-                providers=sign_in_providers, labels=labels, port=port))
+                providers=sign_in_providers, labels=labels, port=port, variables=PROVIDER_VARIABLES))
 
     # bal_stdlib.py: BESSER Action Language standard-library helpers, shared
     # by any router whose class methods use them.

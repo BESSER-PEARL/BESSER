@@ -1,14 +1,41 @@
+{% if has_login %}
+import React, { createContext, useEffect, useState, useSyncExternalStore } from "react";
+{% if login_pages %}
+import { Navigate, matchRoutes, useLocation } from "react-router-dom";
+{% endif %}
+{% else %}
 import React, { useEffect, useState, useSyncExternalStore } from "react";
+{% endif %}
 import { askApi, useApiSilent } from "../components/runtime/apiStatus";
 import { errorText } from "../components/runtime/errorText";
 import { AccountBar } from "./AccountBar";
+{% if login_pages %}
+import { Problem } from "./AccountForm";
+import { Account, accountsApi } from "./accountsApi";
+import { useReturn } from "./providers";
+import { getToken, subscribe } from "./session";
+{% else %}
 import { AccountForm, Field, NOT_REPEATED, NewPasswordField, Problem, RepeatField, UserNameField, isRepeated, useRequest } from "./AccountForm";
-import { accountsApi } from "./accountsApi";
+import { [[ "Account, " if has_login ]]accountsApi } from "./accountsApi";
 import { getToken, subscribe, wasRefused } from "./session";
+{% endif %}
 import "./accounts.css";
+{% if login_pages %}
+
+/** The pages people sign in on, open to everybody. Whoever is signed out and opens another one is sent to the first. */
+const LOGIN_PAGES = [[ login_pages | tojson ]];
+const START_PAGE = [[ start_page | tojson ]];
+{% endif %}
+{% if has_login %}
+/** Where a page to sign in on leads whoever is signed in already. */
+export const NEXT_PAGE: { path: string; name: string } | null = [[ next_page | tojson ]];
+
+/** The account of whoever is signed in. */
+export const SignedInAccount = createContext<Account | null>(null);
+{% endif %}
 
 /** What `ask` answers for `subject`. It is asked again by `retry`, and when an API that was silent answers again. */
-const useAnswer = <T,>(ask: () => Promise<T>, subject: string) => {
+[[ "export " if has_login ]]const useAnswer = <T,>(ask: () => Promise<T>, subject: string) => {
   const silent = useApiSilent();
   const [answer, setAnswer] = useState<T>();
   const [problem, setProblem] = useState("");
@@ -56,6 +83,7 @@ const Waiting: React.FC<{ problem: string; silent: boolean; retry: () => void }>
   </Screen>
 );
 
+{% if not login_pages %}
 const SignedOut: React.FC = () => {
   const { answer: signUpOpen, retry, ...waiting } = useAnswer(accountsApi.isSignUpOpen, "");
   const { busy, problem, setProblem, run } = useRequest();
@@ -91,18 +119,55 @@ const SignedOut: React.FC = () => {
   );
 };
 
+{% endif %}
 const SignedIn: React.FC<{ token: string; children: React.ReactNode }> = ({ token, children }) => {
   // With another token (a new password, another tab) the account is asked again while the app stays as it is
   const { answer: account, retry, ...waiting } = useAnswer(accountsApi.own, token);
   if (!account) return <Waiting {...waiting} retry={retry} />;
   return (
+{% if has_login %}
+    <SignedInAccount.Provider value={account}>
+      <AccountBar account={account} onChanged={retry} />
+      {children}
+    </SignedInAccount.Provider>
+{% else %}
     <>
       <AccountBar account={account} onChanged={retry} />
       {children}
     </>
+{% endif %}
   );
 };
 
+{% if login_pages %}
+/**
+ * Shows the app to a person who is signed in, and to anybody else only its pages to sign in on. Signing in there leads
+ * to the page the person wanted, else to the one the app starts on.
+ */
+export const AccountGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const token = useSyncExternalStore(subscribe, getToken);
+  const { busy } = useReturn();
+  const location = useLocation();
+  const isLoginPage = (path: string) => matchRoutes(LOGIN_PAGES.map((page) => ({ path: page })), path) !== null;
+  const signInFor = (location.state as { signInFor?: string } | null)?.signInFor;
+
+  if (token) {
+    if (signInFor && isLoginPage(location.pathname)) return <Navigate to={signInFor} replace />;
+    return <SignedIn token={token}>{children}</SignedIn>;
+  }
+  if (busy) return <Screen><p role="status" className="accounts-loading">Signing in...</p></Screen>;
+  if (!isLoginPage(location.pathname)) {
+    const { pathname, search, hash } = location;
+    // With one slash at its start: with two it would be the address of another site
+    const wanted = (pathname + search + hash).replace(/^\/+/, "/");
+    return <Navigate to={LOGIN_PAGES[0]} replace state={{ signInFor: wanted }} />;
+  }
+  if (!signInFor && !isLoginPage(START_PAGE)) {
+    return <Navigate to={location} replace state={{ signInFor: START_PAGE }} />;
+  }
+  return <>{children}</>;
+};
+{% else %}
 /**
  * Shows the app to a person who is signed in, and to anybody else the screen to sign in, or to create the first
  * account. The address stays the same, so after signing in again a person is where they were.
@@ -111,3 +176,5 @@ export const AccountGate: React.FC<{ children: React.ReactNode }> = ({ children 
   const token = useSyncExternalStore(subscribe, getToken);
   return token ? <SignedIn token={token}>{children}</SignedIn> : <SignedOut />;
 };
+{% endif %}
+

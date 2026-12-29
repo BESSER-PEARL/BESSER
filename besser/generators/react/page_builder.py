@@ -13,6 +13,7 @@ from besser.utilities.generation_trace import trace_source, traced_environment
 from besser.utilities.provenance import BESSER_URL
 
 from .current_link import CURRENT_CLASS, mark_current_links
+from .login import NO_BACKEND
 from .menu_button import add_menu_buttons
 from .routes import page_route
 from .serialization import readable_name
@@ -54,6 +55,7 @@ _RESERVED_COMPONENT_NAMES = frozenset({
     "LookupSelect", "LookupMultiSelect",
     "AlertBlock", "ToggleInput", "SliderInput", "RatingInput", "TagsInput", "OTPInput", "DateRangeInput",
     "MultiSelectInput", "ColorInput", "RecordDetails", "RecordProvider", "MenuButton",
+    "SignInPanel",
 })
 _PLAIN_ATTRIBUTE = re.compile(r"(aria|data)(-[a-z0-9]+)+")
 """An HTML attribute that TSX takes on every element, whatever its name."""
@@ -321,6 +323,8 @@ class PageBuilderMixin:
             imports.append("import { RecordDetails } from \"../components/runtime/RecordDetails\";")
         if "AgentComponent" in context.imports:
             imports.append("import { AgentComponent } from \"../components/AgentComponent\";")
+        if "SignInPanel" in context.imports:
+            imports.append("import { SignInPanel } from \"../accounts/SignInPanel\";")
         if "MethodButton" in context.imports:
             imports.append("import { MethodButton } from \"../components/MethodButton\";")
         for module, names in (("FormBlock", ("FormBlock", "FormSubmit")),
@@ -724,6 +728,16 @@ class PageBuilderMixin:
                 include_class_name=False,
             )
             return f"{indent_str}<AgentComponent{props} />"
+
+        if comp_type == "login":
+            extra_props = {}
+            if self.accounts:
+                context.imports.add("SignInPanel")
+                login = node["login"]
+                extra_props = {"title": login.get("title"), "providers": login.get("providers") or None,
+                               "password": None if login["password"] else False}
+            props = self._build_component_props(component_id, class_list, style, extra_props, style_as_rule=True)
+            return f"{indent_str}<SignInPanel{props} />" if self.accounts else f"{indent_str}<p{props}>{NO_BACKEND}</p>"
 
         # Fallback
         tag = self._select_container_tag(node.get("tag"))

@@ -67,7 +67,8 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         ``read_aloud_budget``: the request's audio cap, shared by every app one request generates.
         ``list_search``: whether the backend is generated with it (the types of the API client).
         ``accounts``: people sign in before they see the app (``src/accounts``), for a backend generated with
-        ``accounts``, which answers only them.
+        ``accounts``, which answers only them. With a ``LoginComponent`` in the GUI model they do so on its page;
+        without ``accounts`` that component only says that it needs the backend.
         ``chats``: by the ``agent_name`` of a chat (``""`` without one), why it has no agent to talk to, which the
         chat then shows instead of connecting. A chat with ``None``, or not in here, connects.
         """
@@ -185,6 +186,8 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
     def _should_generate_file(self, rel_path: str, used_component_types: set) -> bool:
         """Determine if a file should be generated based on component usage."""
         if os.path.join("src", "accounts") + os.sep in rel_path:
+            if os.path.basename(rel_path) in ("SignInPanel.tsx", "providers.ts", "signIn.css"):
+                return self.accounts and "LoginComponent" in used_component_types
             return self.accounts
 
         # MapBlock (and its leaflet deps in package.json.j2) only ship when the

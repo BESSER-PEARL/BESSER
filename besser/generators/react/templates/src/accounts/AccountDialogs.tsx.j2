@@ -1,7 +1,12 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ApiError } from "../api/generated/client";
 import { AccountForm, Field, NOT_REPEATED, NewPasswordField, Problem, RepeatField, UserNameField, isRepeated, useRequest } from "./AccountForm";
+{% if login_providers %}
+import { Account, ListedAccount, Role, accountsApi } from "./accountsApi";
+import { OfferedProvider, offeredProviders } from "./providers";
+{% else %}
 import { Account, Role, accountsApi } from "./accountsApi";
+{% endif %}
 
 /** The browser's own modal dialog: it keeps the focus inside, and gives it back to what had it before. */
 const Dialog: React.FC<{ title: string; onClose: () => void; children: React.ReactNode }> = ({ title, onClose, children }) => {
@@ -81,21 +86,44 @@ const RoleOptions: React.FC = () => (
   </>
 );
 
+{% if login_providers %}
+const EmailField: React.FC<{ label?: string; providers: string; value?: string }> = ({ label = "E-mail address", providers, value }) => (
+  <Field label={label} name="email" type="email" autoComplete="off" maxLength={254} defaultValue={value} autoFocus
+    hint={`The one this person uses with ${providers}.`} />
+);
+
+{% endif %}
 /** For an administrator: the accounts of the app. */
 export const ManageAccounts: React.FC<{ own: Account; onOwnChanged: () => void; onClose: () => void }> = ({ own, onOwnChanged, onClose }) => {
   const { busy, problem, run } = useRequest();
+{% if login_providers %}
+  const [accounts, setAccounts] = useState<ListedAccount[]>();
+  const [offered, setOffered] = useState<OfferedProvider[]>([]);
+  const providers = offered.map(({ label }) => label).join(" or ");
+  // The form that is open: to add an account or a person, or for a new password or the address of the account with this id
+  const [form, setForm] = useState<"add" | "person" | number | `email-${number}` | null>(null);
+{% else %}
   const [accounts, setAccounts] = useState<Account[]>();
   // The form that is open: to add an account, or for a new password of the account with this id
   const [form, setForm] = useState<"add" | number | null>(null);
+{% endif %}
   const [done, setDone] = useState("");
   const roleId = useId();
 
+{% if login_providers %}
+  const load = async () => {
+    const [found, listed] = await Promise.all([offeredProviders(), accountsApi.list()]);
+    setOffered(found);
+    setAccounts(listed);
+  };
+{% else %}
   const load = async () => setAccounts(await accountsApi.list());
+{% endif %}
   useEffect(() => {
     run(load);
   }, []);
 
-  const open = (next: "add" | number | null) => {
+  const open = (next: [[ "typeof form" if login_providers else '"add" | number | null' ]]) => {
     setDone("");
     setForm(next);
   };
@@ -128,6 +156,14 @@ export const ManageAccounts: React.FC<{ own: Account; onOwnChanged: () => void; 
     else change(request, `${account.username} is now ${role === "administrator" ? "an administrator" : "a member"}.`);
   };
 
+{% if login_providers %}
+  const changeEmail = (account: ListedAccount, email: string) => {
+    if (account.email_used && !window.confirm(
+      `Somebody signs in to the account ${account.username} with ${account.email}. Only the person with ${email} will be able to. Continue?`)) return;
+    change(() => accountsApi.changeEmail(account.id, email), `${account.username} can now sign in with ${providers} as ${email}.`);
+  };
+
+{% endif %}
   const remove = (account: Account) => {
     open(null);
     const request = () => accountsApi.remove(account.id);
@@ -158,6 +194,14 @@ export const ManageAccounts: React.FC<{ own: Account; onOwnChanged: () => void; 
         {accounts.map((account) => (
           <li key={account.id}>
             <span className="accounts-who">{account.username}{account.id === own.id && " (you)"}</span>
+{% if login_providers %}
+            {account.email && (
+              <span className="accounts-email">
+                {account.email !== account.username && `${account.email}, `}
+                {account.email_used ? "has signed in with this address" : "has not signed in with this address yet"}
+              </span>
+            )}
+{% endif %}
             <select className="bsr-control" aria-label={`Role of ${account.username}`} value={account.role} disabled={busy}
               onChange={(event) => changeRole(account, event.target.value as Role)}>
               <RoleOptions />
@@ -168,6 +212,15 @@ export const ManageAccounts: React.FC<{ own: Account; onOwnChanged: () => void; 
                 New password
               </button>
             )}
+{% if login_providers %}
+            {providers && (
+              <button type="button" className="accounts-button" aria-label={`E-mail address of ${account.username}`}
+                aria-expanded={form === `email-${account.id}`} disabled={busy}
+                onClick={() => open(form === `email-${account.id}` ? null : `email-${account.id}`)}>
+                E-mail address
+              </button>
+            )}
+{% endif %}
             <button type="button" className="accounts-button" aria-label={`Remove ${account.username}`} disabled={busy}
               onClick={() => remove(account)}>
               Remove
@@ -179,6 +232,14 @@ export const ManageAccounts: React.FC<{ own: Account; onOwnChanged: () => void; 
                 <NewPasswordField label={`New password for ${account.username}`} autoFocus />
               </AccountForm>
             )}
+{% if login_providers %}
+            {form === `email-${account.id}` && (
+              <AccountForm submitLabel="Save address" busy={busy} problem={problem} onCancel={() => open(null)}
+                onSubmit={({ email }) => changeEmail(account, email)}>
+                <EmailField label={`E-mail address of ${account.username}`} providers={providers} value={account.email ?? ""} />
+              </AccountForm>
+            )}
+{% endif %}
           </li>
         ))}
       </ul>
@@ -198,7 +259,36 @@ export const ManageAccounts: React.FC<{ own: Account; onOwnChanged: () => void; 
             </div>
           </AccountForm>
         </section>
+{% if login_providers %}
+      ) : form === "person" ? (
+        <section>
+          <h3>Add a person by e-mail</h3>
+          <AccountForm submitLabel="Add person" busy={busy} problem={problem} onCancel={() => open(null)}
+            onSubmit={({ email, role }) => change(() => accountsApi.addByEmail(email, role as Role),
+              `${email} can now sign in with ${providers}.`)}>
+            <EmailField providers={providers} />
+            <div className="bsr-field">
+              <label className="bsr-label" htmlFor={roleId}>Role</label>
+              <select id={roleId} name="role" className="bsr-control">
+                <RoleOptions />
+              </select>
+            </div>
+          </AccountForm>
+        </section>
+      ) : (
+        <div className="accounts-actions">
+          {providers && (
+            <button type="button" className="bsr-submit" disabled={busy} onClick={() => open("person")}>Add person by e-mail</button>
+          )}
+          <button type="button" className={providers ? "accounts-button" : "bsr-submit"} disabled={busy} onClick={() => open("add")}>
+            Add account{providers && " with a password"}
+          </button>
+        </div>
+      )}
+{% else %}
       ) : <button type="button" className="bsr-submit" disabled={busy} onClick={() => open("add")}>Add account</button>}
+{% endif %}
     </Dialog>
   );
 };
+

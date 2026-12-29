@@ -172,5 +172,10 @@ def test_huge_value_does_not_break_validation():
     assert len(_validate(precision=4, scale=2, default_value=1e300)) == 1
 
 
+def test_a_pair_of_thousands_of_digits_does_not_break_validation():
+    assert _validate(precision=2000, scale=1500, default_value=1.5) == []
+    assert _validate(precision=10**9, scale=2, default_value=0.125) == []
+
+
 def test_no_precision_no_warning():
     assert _validate(default_value=1e12, max_value=1e15) == []

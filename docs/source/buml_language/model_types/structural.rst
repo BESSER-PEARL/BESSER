@@ -190,7 +190,8 @@ A ``float`` attribute can declare an exact number of digits with the optional ``
 ``Property`` (both ``None`` by default: a plain floating-point number). ``precision`` is the total number of digits
 and ``scale`` the number of them after the decimal point, so ``precision=10, scale=2`` holds values up to
 ``99999999.99``. The SQL and SQLAlchemy generators write the column ``DECIMAL(precision, scale)``; the Python value
-stays a ``float``.
+stays a ``float``, which is exact up to 15 digits in all. An attribute with several values keeps them as they are, in one text
+column.
 
 The setters fail fast with a ``ValueError`` when:
 
@@ -220,7 +221,8 @@ clear the precision first.
 In the web modeling editor's class diagram JSON, the pair is the optional ``precision`` and ``scale`` of a
 ``ClassAttribute``; both are written when a precision is set, and a value that is not a whole number, a scale outside
 ``0..precision``, a scale without a precision or a precision on a non-``float`` attribute makes the conversion fail
-with a message naming the class and the attribute. In PlantUML it is ``{precision=10, scale=2}``.
+with a message naming the class and the attribute. In PlantUML it is ``{precision=10, scale=2}``, and on the command line
+``besser model add-attribute Item "price:float(10,2)"``.
 
 Association Navigability
 ------------------------

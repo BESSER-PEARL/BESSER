@@ -3,7 +3,7 @@ from abc import ABC
 from collections import Counter as _Counter  # aliased: `from .structural import *` would re-export it
 from datetime import date as _date, time as _time  # aliased: `from .structural import *` would re-export it
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal as _Decimal, localcontext as _localcontext  # aliased: `from .structural import *` would re-export them
+from decimal import Decimal as _Decimal  # aliased: `from .structural import *` would re-export it
 from enum import Enum
 from typing import Any, Union, List, TYPE_CHECKING, Literal
 import keyword
@@ -810,10 +810,10 @@ def _check_max_length(attr_name: str, type_: Any, max_length: Any) -> int:
 
 def _fits_decimal(value: int | float, precision: int, scale: int) -> bool:
     """bool: Whether ``value``, rounded to ``scale`` digits, has at most ``precision`` digits in all."""
-    with _localcontext() as context:
-        context.prec = 1000  # a float has at most 309 digits before the point
-        rounded = round(_Decimal(repr(value)), scale)
-    digits_before_point = max(rounded.adjusted() + 1, 0) if rounded != 0 else 0
+    number = _Decimal(repr(value))
+    if scale < -number.as_tuple().exponent:  # it has more digits after the point
+        number = round(number, scale)
+    digits_before_point = max(number.adjusted() + 1, 0) if number else 0
     return digits_before_point <= precision - scale
 
 

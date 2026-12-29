@@ -151,7 +151,7 @@ resource "kubernetes_ingress_v1" "example" {
           path = "/*"
           backend {
             service {
-              name = kubernetes_service_v1.default-1.metadata.0.name
+              name = kubernetes_service_v1.default-{{loop.index}}.metadata.0.name
               port {
                 number = {{service.port}}
               }

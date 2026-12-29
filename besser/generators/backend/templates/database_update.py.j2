@@ -383,6 +383,7 @@ class Comparison:
         self.narrower_keys = {}  # table -> name of the key constraint it has
         self.new_columns = []
         self.values = []  # (column, value for the records that exist)
+        self.decimals = []  # (table, column) of decimal numbers that become a list
         self.new_literals = []  # (type, literal), for PostgreSQL
         self.broken_rules = []  # (table, columns) of unique rules that records break
         self.context = MigrationContext.configure(connection, opts={
@@ -713,7 +714,12 @@ class Comparison:
 
     def _keeps_values(self, column, old):
         """Whether each value stays as it is: a whole number that becomes a decimal one, and text that fits the new
-        length. The literals of an enumeration are compared elsewhere."""
+        length. The literals of an enumeration are compared elsewhere. An attribute with several values keeps those that
+        it reads as a list of one."""
+        if hasattr(column.type, "of"):  # _Several of sql_alchemy.py
+            if isinstance(old, sa.Float):
+                self.decimals.append((column.table.name, column.name))
+            return self._reads_as_list(column)
         if isinstance(old, sa.Integer) and isinstance(column.type, sa.Float):
             return not self.count(column.table.name, sa.func.abs(sa.column(column.name)) > EXACT_IN_A_FLOAT)
         if not (_is_text(old) and _is_text(column.type)):
@@ -721,6 +727,17 @@ class Comparison:
         length = None if isinstance(column.type, sa.Enum) else column.type.length
         return length is None or not self.count(
             column.table.name, sa.func.length(sa.cast(sa.column(column.name), sa.Text)) > length)
+
+    def _reads_as_list(self, column):
+        """Whether each value, as the text it becomes, is one of the type that the values of the attribute have."""
+        as_text = sa.cast(sa.column(column.name), sa.Text)
+        values = sa.select(as_text).distinct().select_from(sa.table(column.table.name)).where(as_text.is_not(None))
+        try:
+            for value in self.connection.execute(values).scalars():
+                column.type.process_bind_param(column.type.process_result_value(value, None), None)
+        except (TypeError, ValueError, KeyError):
+            return False
+        return True
 
     def _compare_added_rule(self, name, operation, existing):
         columns = [getattr(column, "name", column) for column in operation.columns]
@@ -821,6 +838,10 @@ class Comparison:
             self.connection.execute(sa.table(column.table.name, holder).update().where(holder.is_(None)).values(
                 {holder: value}))
         if self.sqlite:
+            for name, column in self.decimals:  # older versions of SQLite make a text of only 15 of their digits
+                holder = sa.column(column)
+                self.connection.execute(sa.table(name, holder).update().where(holder.is_not(None)).values(
+                    {column: sa.func.printf("[%!.17g]", holder)}))
             self._copy_into_new_tables()
         else:
             self._alter_tables()

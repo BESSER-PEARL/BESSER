@@ -523,6 +523,34 @@ def test_a_whole_number_that_becomes_a_decimal_one(app):
     assert app.refused()[0].startswith("Book.price has another type now")
 
 
+def test_one_value_that_becomes_a_list(app):
+    genre, many = enumeration("Genre", "NOVEL", "ESSAY"), Multiplicity(0, "*")
+    values = {"note": (StringType, "red"), "pages": (IntegerType, 600), "price": (FloatType, 0.1 + 0.2),
+              "sold": (BooleanType, True), "day": (DateType, "2024-01-31"), "at": (TimeType, "10:20:30"),
+              "seen": (DateTimeType, "2024-01-31T10:20:30"), "genre": (genre, "NOVEL")}
+    record = {name: value for name, (_, value) in values.items()}
+    with_book(app, *(Property(name, type_) for name, (type_, _) in values.items()), types=[genre], record=record)
+    app.generate(genre, cls("Book", *(Property(name, type_, multiplicity=many) for name, (type_, _) in values.items())))
+    [[book]] = app.updated(BOOKS)
+    assert {name: book[name] for name in values} == {name: [value] for name, value in record.items()}
+
+
+def test_a_decimal_number_in_a_list_keeps_its_digits(sqlite_app):
+    """SQLite before 3.53 makes a text of 15 digits of a decimal number: the list is written with all of them."""
+    with_book(sqlite_app, Property("price", FloatType), record={"price": 0.1 + 0.2})
+    sqlite_app.generate(cls("Book", Property("price", FloatType, multiplicity=Multiplicity(0, "*")))).updated()
+    assert sqlite_app.sql("SELECT price FROM book") == [("[0.30000000000000004]",)]
+
+
+@pytest.mark.parametrize("before, value, now", [
+    (IntegerType, 7, BooleanType), (FloatType, 3.7, IntegerType), (IntegerType, 20240131, DateType)])
+def test_one_value_that_a_list_of_another_type_does_not_read(app, before, value, now):
+    with_book(app, Property("mark", before), record={"mark": value})
+    app.generate(cls("Book", Property("mark", now, multiplicity=Multiplicity(0, "*"))))
+    [problem] = app.refused()
+    assert problem.startswith("Book.mark has another type now")
+
+
 def test_a_shorter_text(app):
     with_book(app, text("title", max_length=50), record={"title": "Foundation"})
     app.generate(cls("Book", text("title", max_length=5)))

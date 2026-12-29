@@ -1,4 +1,5 @@
 import os
+import re
 import tempfile
 import pytest
 from besser.BUML.metamodel.structural import (
@@ -126,3 +127,21 @@ def test_terraform_generator_template_map():
 
     unknown_map = TerraformGenerator.get_template_to_file_map("Unknown")
     assert unknown_map is None
+
+
+@pytest.mark.parametrize("provider, folder", [(Provider.google, "google"), (Provider.aws, "aws")])
+@pytest.mark.parametrize("api, web", [
+    (ServiceType.lb, ServiceType.ingress), (ServiceType.egress, ServiceType.lb)])
+def test_the_address_is_that_of_the_service_with_the_ingress(deployment_model, tmp_path, provider, folder, api, web):
+    """The ingress and the output named the first service by name."""
+    [cluster] = deployment_model.clusters
+    cluster.provider = provider
+    [service] = cluster.services
+    cluster.services = {Service(name=name, port=80, target_port=8080, type=type_, protocol=Protocol.http,
+                                application=service.application) for name, type_ in (("web", web), ("api", api))}
+    TerraformGenerator(deployment_model=deployment_model, output_dir=str(tmp_path)).generate()
+    files = sorted((tmp_path / f"{folder}_test_cluster").glob("*.tf"))
+    code = "".join(path.read_text(encoding="utf-8") for path in files)
+    named = set(re.findall(r"kubernetes_service_v1\.default-(\d+)\.", code))
+    assert re.search(r'"default-2" \{\s+metadata \{\s+name = "web"', code)
+    assert named == {"2"}

@@ -120,7 +120,7 @@ class _Several(_TypeDecorator):
     def _read(self, one):
         if issubclass(self.of, enum.Enum):
             return self.of[one]
-        if self.of is bool:
+        if self.of is bool and one in (0, 1):
             return bool(one)  # a single one was saved as 0 or 1
         if self.of is dt_timedelta:
             return self._duration(one) if isinstance(one, str) else dt_timedelta(seconds=one)

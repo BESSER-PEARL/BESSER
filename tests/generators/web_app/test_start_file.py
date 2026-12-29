@@ -63,6 +63,12 @@ def _free_port():
         return probe.getsockname()[1]
 
 
+def _default_signals():
+    """As in a terminal: what a script starts in the background ignores Ctrl+C, and so would start.py, as intended."""
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, signal.SIG_DFL)
+
+
 def _generate(folder, *agent_names):
     domain = DomainModel(name="Catalogue", types={Class(name="Book", attributes={
         Property(name="title", type=StringType)})})
@@ -131,7 +137,8 @@ else:
         env = {**os.environ, "PATH": str(self.tools), "BROWSER": f"{self.tools / 'browser'} %s", **env}
         self.process = subprocess.Popen([sys.executable, str(self.folder / "start.py")], env=env, text=True,
                                         cwd=self.tools, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                        stderr=subprocess.STDOUT, start_new_session=True)
+                                        stderr=subprocess.STDOUT, start_new_session=True,
+                                        preexec_fn=_default_signals)
         return self
 
     def output(self):

@@ -103,6 +103,10 @@ DECIMAL_SCRIPT = """
             "outside": client.post("/item/", json={"price": 1000.0, "ratio": 1.0}).status_code,
             "update_outside": client.put("/item/1/", json={"price": -1000.5, "ratio": 1.0}).status_code,
             "stored": client.get("/item/1/").json()["item"]["price"],
+            "bulk": client.post("/item/bulk/", json=[{"price": 19.999, "ratio": 1.0}]).status_code,
+            "infinite": client.post("/item/", content='{"price": 1e999, "ratio": 1.0}').status_code,
+            "problems": [problem["msg"] for problem in
+                         client.post("/item/", json={"price": 19.999, "ratio": 1.0}).json()["detail"]],
         }
     print(json.dumps(answers))
 """
@@ -114,7 +118,9 @@ def test_a_float_that_does_not_fit_the_precision_is_refused(run_generated_backen
         Property(name="ratio", type=FloatType),
     })
     answers = run_generated_backend(DomainModel(name="Shop", types={item}), DECIMAL_SCRIPT)
-    assert answers == {"inside": 200, "outside": 422, "update_outside": 422, "stored": 999.99}
+    assert answers == {
+        "inside": 200, "outside": 422, "update_outside": 422, "stored": 999.99, "bulk": 422, "infinite": 422,
+        "problems": ["Value error, must have at most 3 digits before the decimal point and 2 after it"]}
 
 
 def test_the_generated_tests_and_samples_send_floats_that_fit_the_precision(tmp_path):

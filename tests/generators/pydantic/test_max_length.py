@@ -100,13 +100,13 @@ def test_a_float_that_does_not_fit_the_precision_is_refused(tmpdir, backend, cls
     extra = {} if backend else {"id": 1}  # the plain classes get a generated id
     item = cls(price=999.99, whole=None, ratio=1e30, **extra)
     assert item.price == 999.99 and item.ratio == 1e30
-    cls(price=-999.994, whole=999, ratio=0.5, **extra)
-    cls(price=0.001, ratio=0.5, **extra)
-    for payload in ({"price": 1000.0, "ratio": 1.0},
-                    {"price": 999.996, "ratio": 1.0},  # rounds to 1000.00
-                    {"price": 1.0, "whole": 1000.0, "ratio": 1.0}):
-        with pytest.raises(ValidationError, match="digits before the decimal point"):
-            cls(**payload, **extra)
+    cls(price=-999.99, whole=999, ratio=0.5, **extra)
+    cls(price=19.99, whole=100, ratio=0.5, **extra)
+    cls(price=0, ratio=0.5, **extra)
+    for payload in ({"price": 1000.0}, {"price": 19.999}, {"price": 0.001}, {"price": 1e300}, {"price": 5e-324},
+                    {"price": 1.0, "whole": 1000.0}, {"price": 1.0, "whole": 0.5}):
+        with pytest.raises(ValidationError, match="must have at most 3 digits before the decimal point and [02] after"):
+            cls(ratio=1.0, **payload, **extra)
 
 
 def test_no_precision_leaves_the_module_unchanged(tmpdir):

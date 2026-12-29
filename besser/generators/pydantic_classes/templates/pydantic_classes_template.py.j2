@@ -43,11 +43,11 @@
 {% if ocl_ns.needs_re %}
 import re
 {% endif %}
-{% if ocl_ns.needs_storable or ocl_ns.needs_decimal %}
+{% if ocl_ns.needs_storable %}
 from math import isfinite
 {% endif %}
 {% if ocl_ns.needs_decimal %}
-from decimal import Decimal as _Decimal, localcontext as _localcontext
+from decimal import Decimal as _Decimal
 {% endif %}
 from datetime import datetime, date, time{{ ', timedelta' if uses_timedelta }}
 from typing import Any, List, Optional, Union, Set{% if ocl_ns.needs_length or ocl_ns.needs_decimal %}, Annotated{% endif %}
@@ -93,17 +93,13 @@ def _storable_numbers(value):
 {% endif %}
 {% if ocl_ns.needs_decimal %}
 def _fits_decimal(precision: int, scale: int):
-    """A check for a float stored in DECIMAL(precision, scale): rounded to ``scale`` digits, it has at most
-    ``precision`` digits in all."""
+    """A check for a float stored in DECIMAL(precision, scale): the database would round it, or refuse it."""
     def check(value: float) -> float:
-        if not isfinite(value):
-            return value
-        with _localcontext() as context:
-            context.prec = 1000
-            rounded = round(_Decimal(repr(value)), scale)
-        digits_before_point = max(rounded.adjusted() + 1, 0) if rounded != 0 else 0
-        if digits_before_point > precision - scale:
-            raise ValueError(f"must have at most {precision - scale} digits before the decimal point")
+        number = _Decimal(repr(value)).normalize()
+        if number and number.is_finite() and (
+                number.adjusted() >= precision - scale or -number.as_tuple().exponent > scale):
+            raise ValueError(
+                f"must have at most {precision - scale} digits before the decimal point and {scale} after it")
         return value
     return check
 

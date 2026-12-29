@@ -224,9 +224,9 @@ A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) 
 :doc:`backend <backend>`). An optional attribute left empty (``None``) passes.
 
 A ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) is typed
-``Annotated[float, AfterValidator(_fits_decimal(p, s))]``: a value that, rounded to ``scale`` digits, has more than
-``precision - scale`` digits before the decimal point is refused (HTTP 422 in the FastAPI backend). The value stays
-a Python ``float``.
+``Annotated[float, AfterValidator(_fits_decimal(p, s))]``: with 10 and 2, ``19.99`` is accepted, and ``19.999`` is refused
+with "must have at most 8 digits before the decimal point and 2 after it" (HTTP 422 in the FastAPI backend). The value
+stays a Python ``float``.
 
 OCL constraint support details
 ------------------------------

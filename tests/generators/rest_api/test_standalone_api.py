@@ -211,3 +211,13 @@ def test_no_supported_http_method_is_an_error(generator, options, methods):
     """The API was generated without a single route."""
     with pytest.raises(ValueError, match=f"{methods[0]}.*GET, POST, PUT"):
         generator(_company(), http_methods=methods, **options)
+
+
+def test_a_number_with_more_digits_than_its_precision_and_scale_is_refused(tmp_path):
+    item = Class("Item", attributes={Property("price", FloatType, precision=10, scale=2)})
+    RESTAPIGenerator(DomainModel("Shop", types={item}), output_dir=str(tmp_path)).generate()
+    assert _run(tmp_path, """
+        print(json.dumps([client.post("/item/", json={"id": n, "price": price}).status_code
+                          for n, price in enumerate((19.99, 19.999, 123456789))]
+                         + [client.get("/item/0/").json()["price"]]))
+    """) == [200, 422, 422, 19.99]

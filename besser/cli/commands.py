@@ -23,7 +23,7 @@ from besser.BUML.metamodel.deployment import DeploymentModel, Provider, PublicCl
 from besser.BUML.metamodel.gui import GUIModel, Link
 from besser.BUML.metamodel.quantum import QuantumCircuit
 from besser.BUML.metamodel.state_machine.agent import Agent
-from besser.BUML.metamodel.structural import Class, DomainModel
+from besser.BUML.metamodel.structural import Class, DomainModel, NamedElement
 from besser.cli import loading
 from besser.cli import schema as schema_module
 from besser.cli.agent_text import lost_in
@@ -2906,11 +2906,16 @@ DEFAULT_MODEL_FILE = "model.py"
 
 
 def default_model_path(config_path: str = CONFIG_FILENAME) -> str:
-    """The model file of ``besser.toml`` when it names one, else ``model.py``."""
-    try:
-        return load_default_model(config_path) or DEFAULT_MODEL_FILE
-    except ConfigError:
+    """The model file of ``besser.toml`` when it names one, else ``model.py``, also without a ``besser.toml``.
+
+    Raises:
+        ConfigError: The file has a mistake, so the model it means is not known for sure.
+    """
+    if not os.path.lexists(config_path):
         return DEFAULT_MODEL_FILE
+    with contextlib.suppress(NoOutputError):
+        load_config(config_path)
+    return load_default_model(config_path) or DEFAULT_MODEL_FILE
 
 
 def _read_model_text(path: Path) -> str:
@@ -3072,6 +3077,36 @@ def _not_built(path: Path, kind: str, what: str, generator: str) -> list[str]:
             f"generator = \"{generator}\"\n  dir = \"{folder}\"{options}"]
 
 
+def _name_problem(operation: Operation, kind: str) -> str | None:
+    """Why the class, association, enumeration or constraint ``operation`` adds cannot have the name it gives."""
+    name = operation.args.get("name")
+    if kind != "domain" or name is None:
+        return None
+    try:
+        NamedElement(name)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+_MAX_OBJECT_ERRORS = 5
+
+
+def _object_warnings(before: LoadedModels, after: LoadedModels) -> list[str]:
+    """One warning per object model of the file that a change of its classes made invalid. No refusal: the links a new
+    association requires can only be made once it is there."""
+    known = {error for model in before.of_kind("object") for error in _validate_model(model)["errors"]}
+    warnings = []
+    for model in after.of_kind("object"):
+        errors = sorted(error for error in _validate_model(model)["errors"] if error not in known)
+        if errors:
+            more = f"\n  and {len(errors) - _MAX_OBJECT_ERRORS} more" if len(errors) > _MAX_OBJECT_ERRORS else ""
+            warnings.append("\n  ".join([f"the objects of {model.name} now lack a link this change requires, so that model "
+                                         "is invalid ('besser model connect OBJECT OBJECT --as END' adds one):",
+                                         *errors[:_MAX_OBJECT_ERRORS]]) + more)
+    return warnings
+
+
 def _cut(line: str, width: int = 140) -> str:
     return line if len(line) <= width else line[:width - 3] + "..."
 
@@ -3082,7 +3117,11 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
     The file is written once, after every operation: when the new text loads, holds each change
     and has no validation error the old text did not have. Otherwise nothing is written.
     """
-    path = ShownPath(model_path or default_model_path())
+    try:
+        path = ShownPath(model_path or default_model_path())
+    except ConfigError as exc:
+        return failure("model", f"{exc}. No file was changed: correct {CONFIG_FILENAME}, or name the model file with "
+                                "-f FILE", data={"changes": []}, cause=exc)
     data: dict[str, Any] = {"model": path.as_posix(), "changes": []}
     try:
         with _alone("model", path, data):  # from the read to the write: an edit made in between would be lost
@@ -3129,6 +3168,8 @@ def _edit_model(operations: Sequence[Operation], path: Path, use: Sequence[str],
             all_after = load_python_text(path, edited.text)[0]
             changed[kind] = pick_model(all_after, use, kind)
         except (ModelLoadError, EditError) as exc:
+            if problem := _name_problem(operation, kind):
+                return failure("model", f"{operation.line}: {problem} ({path} not changed)", data=data, cause=exc)
             return failure("model", f"{operation.line}: the change would break {path} ({exc}); not changed: "
                                     "make it by hand", EXIT_FAILED, data, exc)
         # Checked on the model of this step: a later operation of a batch may rename or remove what it added.
@@ -3173,6 +3214,8 @@ def _edit_model(operations: Sequence[Operation], path: Path, use: Sequence[str],
     if "domain" in changed:
         before = pick_model(loaded_before, use, "domain").model if loaded_before.of_kind("domain") else None
         warnings += _left_behind(path, operations, before)
+        if "object" not in changed:  # else its errors were refused above
+            warnings += _object_warnings(loaded_before, all_after)
     for kind, loaded_model in changed.items():
         loose_ends = EDITORS[kind].loose_ends
         before = loose_ends(pick_model(loaded_before, use, kind).model) if loaded_before.of_kind(kind) else []

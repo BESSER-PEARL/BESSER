@@ -47,7 +47,7 @@ Options
 - ``model``: the circuit.
 - ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
 - ``backend_type``: where the circuit runs. ``aer_simulator`` (default) is the simulator on your computer, ``fake_backend``
-  imitates a real device, and ``ibm_quantum`` is a quantum computer of IBM, for which you need an account.
+  imitates a real device (of 5 qubits, or of 127 for a larger circuit), and ``ibm_quantum`` is a quantum computer of IBM, for which you need an account.
 - ``shots``: how often the circuit runs. Default: 1024.
 - ``provider``: ``ibm`` (default) or ``quobly``, see `Providers`_.
 

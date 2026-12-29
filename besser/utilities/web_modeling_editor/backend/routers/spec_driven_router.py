@@ -323,16 +323,16 @@ def _record_idempotency_key(runtime: SpecDrivenRuntime, key: str, run_id: str, f
 def _request_fingerprint(request: SmartGenerateRequest, secret: bytes) -> str:
     """Keyed hash of the canonical request body, and a digest of its credentials.
 
-    The body's secrets serialise masked, so the API key and demo token have a
+    The body's secrets serialise masked, so the API keys and demo token have a
     digest of their own; neither is stored. Slow on purpose: call it in a thread.
     """
     body = json.dumps(request.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
     of_body = hmac.new(secret, body.encode("utf-8"), hashlib.sha256).hexdigest()
-    return f"{of_body}:{credential_digest(request.resolved_api_key(), request.resolved_demo_token(), salt=secret)}"
+    return f"{of_body}:{credential_digest(*request.resolved_api_keys(), request.resolved_demo_token(), salt=secret)}"
 
 
 def _require_demo_token(request: SmartGenerateRequest) -> None:
-    """Reject a ``sponsored``-tier run that does not carry the demo secret.
+    """Reject a run that uses the ``sponsored`` tier, for either of its models, without the demo secret.
 
     The sponsored tier spends the ORG's credits (endpoint + token live in
     server env), so without this check any caller could POST
@@ -346,7 +346,7 @@ def _require_demo_token(request: SmartGenerateRequest) -> None:
     Compared as bytes: ``compare_digest`` raises TypeError on a non-ASCII
     ``str``, which would turn a junk token into a 500 instead of a 403.
     """
-    if request.provider != "sponsored":
+    if all(choice.provider != "sponsored" for choice in request.llm_choices()):
         return
     if not is_demo_token(request.resolved_demo_token()):
         logger.warning("Rejected a sponsored-tier run without a valid demo token")
@@ -357,16 +357,16 @@ def _require_demo_token(request: SmartGenerateRequest) -> None:
 
 
 def _refuse_switched_off_tier(request: SmartGenerateRequest, settings) -> bool:
-    """Read the tier kill switch now; 503 when it switched off the request's keyless tier.
+    """Read the tier kill switch now; 503 when it switched off a keyless tier the request uses.
 
     Returns whether it switched the shell off, which the run then starts without.
     """
     switched_off = switched_off_tiers(settings)
-    if request.provider in switched_off:
-        logger.warning("Refused a %s-tier run: the tier is switched off", request.provider)
+    if refused := next((c.provider for c in request.llm_choices() if c.provider in switched_off), None):
+        logger.warning("Refused a %s-tier run: the tier is switched off", refused)
         raise HTTPException(
             status_code=503,
-            detail={"code": "tier_disabled", "tier": request.provider},
+            detail={"code": "tier_disabled", "tier": refused},
             headers={"Retry-After": str(_TIER_DISABLED_RETRY_AFTER_SECONDS)},
         )
     return "shell" in switched_off

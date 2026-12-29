@@ -319,9 +319,18 @@ Request body
        the ids the server has configured are honoured (the primary, an entry in
        ``BESSER_FREE_LLM_ALT_MODELS``, or the fallback model); any other value
        is ignored and the run pins to the primary rather than erroring.
+   * - ``simple_llm``
+     - object (optional)
+     - A second, cheaper model for the simple steps of the run:
+       ``{provider, llm_model, api_key, base_url}``, each under the rules of the
+       field of that name above, so it needs a key of its own unless its provider
+       is a keyless tier, and ``sponsored`` needs the ``demo_token``. An error names
+       the field (``simple_llm``). Left out or ``null``, the run uses one model. With a
+       Claude, OpenAI or Mistral first model it usually makes the run cost more, not
+       less. See :ref:`spec-driven-two-models`.
    * - ``max_cost_usd``
      - float
-     - Soft spend cap, clamped to the server hard cap (default 5.0, max 5.0).
+     - Soft spend cap for all the run's models together, clamped to the server hard cap (default 5.0, max 5.0).
    * - ``max_runtime_seconds``
      - int
      - Soft runtime cap, clamped to the server hard cap (default 2400, max 2400).
@@ -640,7 +649,9 @@ SSE event types
        are non-terminal warnings emitted just before ``done``. Carries
        ``code`` and ``message``. A key refused after it answered earlier in the
        run is ``INCOMPLETE``, not ``INVALID_KEY``, when the run wrote files (a
-       resumed run keeps ``INVALID_KEY`` and its workspace). A run the server process stopped ends with
+       resumed run keeps ``INVALID_KEY`` and its workspace). A refused key of the second model
+       (``simple_llm``) is always ``INCOMPLETE``, and names that model: the first one does its
+       steps. A run the server process stopped ends with
        ``INTERNAL``, ``resumeAvailable`` and ``cause``: ``"shutdown"`` when a
        SIGTERM ended it (new starts then answer ``503`` with ``Retry-After``),
        ``"worker_lost"`` when the next start, or the next read after a store

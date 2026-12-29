@@ -56,6 +56,7 @@ from besser.utilities.workspace_fs import (
 )
 from besser.spec_driven_agent.providers.llm_client import (
     DEFAULT_MODELS,
+    SECOND_MODEL_SUFFIX,
     create_llm_client,
     default_model,
     free_alt_choice,
@@ -70,6 +71,7 @@ from besser.spec_driven_agent.pipeline.constants import (
     INSTALLED_AND_BUILT_DIRS,
     is_excluded_output_file as _is_excluded_output_file,
 )
+from besser.spec_driven_agent.pipeline.model_router import SecondModel
 from besser.spec_driven_agent.pipeline.modify_run import MODEL_SYNC_ERRORS
 from besser.spec_driven_agent.pipeline.orchestrator import FINISH_NOW_DETAIL, LLMOrchestrator
 from besser.spec_driven_agent.planning.model_rules import DROPPED, is_dropped_by_model_change
@@ -497,7 +499,10 @@ def _user_facing_cost(usage: Any, cost_usd: float) -> float:
 
     The keyless tier's estimate is real spend on org credits and still drives
     the cost cap, but the user pays nothing, so the card's "No cost" is right.
+    With two models it is the cost of those the user pays for.
     """
+    if getattr(usage, "other_payer_cost_usd", 0.0):
+        return round(usage.user_cost, 4)
     return round(cost_usd, 4) if getattr(usage, "billed_to_user", True) else 0.0
 
 
@@ -708,7 +713,11 @@ def redact_recipe_models(recipe: dict, provider: str) -> None:
     """Replace the recipe's model ids with the public label: the recipe goes into GitHub pushes.
 
     ``usage.by_model`` entries whose models share a label are summed; a rate they disagree on is dropped.
+    The run's second model has a provider of its own, and an entry of its own when both share a label.
     """
+    second = recipe.get("simple_llm")
+    if isinstance(second, dict):
+        second["model"] = agent_trace.normalize_model_id(second.get("provider"), second.get("model"))
     usage = recipe.get("usage")
     usage = usage if isinstance(usage, dict) else {}
     for holder, key in ((recipe, "llm_model"), (usage, "model")):
@@ -720,10 +729,15 @@ def redact_recipe_models(recipe: dict, provider: str) -> None:
     by_model = usage.get("by_model")
     if isinstance(by_model, dict):
         merged: dict = {}
+        first_labels = {agent_trace.normalize_model_id(provider, model) or provider for model, entry in by_model.items()
+                        if isinstance(entry, dict) and "provider" not in entry}
         for model, entry in by_model.items():
             if not isinstance(entry, dict):
                 continue
-            label = agent_trace.normalize_model_id(provider, model) or provider
+            route = entry.get("provider") or provider
+            label = agent_trace.normalize_model_id(route, model.removesuffix(SECOND_MODEL_SUFFIX)) or route
+            if "provider" in entry and label in first_labels:
+                label += SECOND_MODEL_SUFFIX
             if label not in merged:
                 merged[label] = dict(entry)
                 continue
@@ -1973,9 +1987,9 @@ class SmartGenerationRunner:
         return format_sse(event, secrets=self._secrets())
 
     def _secrets(self) -> tuple[str, ...]:
-        """The user's own key and the server's tokens: what the stream and the run record redact literally."""
+        """The user's own keys and the server's tokens: what the stream and the run record redact literally."""
         if self._secret_values is None:
-            self._secret_values = (self.request.resolved_api_key(), *server_secrets())
+            self._secret_values = (*self.request.resolved_api_keys(), *server_secrets())
         return self._secret_values
 
     def _run_totals(self) -> dict[str, Any]:
@@ -2051,7 +2065,8 @@ class SmartGenerationRunner:
         # open an arbitrary user URL is an SSRF surface on a shared box, so it
         # is opt-in per deploy (local / on-prem set the flag). Fail fast
         # with a clear, actionable message.
-        if self.request.base_url and not get_settings().llm_allow_custom_base_url:
+        if (any(choice.base_url for choice in self.request.llm_choices())
+                and not get_settings().llm_allow_custom_base_url):
             yield self._sse(ErrorEvent(
                 code="BAD_REQUEST",
                 message=(
@@ -2293,6 +2308,25 @@ class SmartGenerationRunner:
             self._cleanup_temp_dir()
             return
         self._t_client = client
+        second_model = None
+        if (simple := self.request.simple_llm) is not None:
+            try:
+                second_client = await self._runtime.run_blocking(
+                    create_llm_client, provider=simple.provider, api_key=simple.resolved_api_key(),
+                    model=simple.llm_model, base_url=simple.base_url, env_key_fallback=False,
+                    max_retries=0,  # the first model is the retry
+                )
+                second_model = SecondModel(second_client, simple.provider,
+                                           agent_trace.normalize_model_id(simple.provider, second_client.model))
+            except ValueError as exc:
+                yield self._sse(ErrorEvent(code="INVALID_KEY", message=f"The second model cannot be used: {exc}"))
+                self._cleanup_temp_dir()
+                return
+            except Exception:
+                logger.exception("Failed to build the client of the second model")
+                yield self._sse(ErrorEvent(code="INTERNAL", message="Internal server error"))
+                self._cleanup_temp_dir()
+                return
 
         # ---- 5. Build the orchestrator with thread-safe callbacks ------
         # Bounded queue so a runaway orchestrator can't pile up events
@@ -2516,6 +2550,10 @@ class SmartGenerationRunner:
                     ),
                 ))
                 return
+            if tool == "__second_model__":
+                # The first model did a simple step instead of the second one: the run goes on.
+                _put(ErrorEvent(code="INCOMPLETE", message=status))
+                return
             if tool == "__validating__":
                 # Phase 3 started. Fix-loop tool calls belong to this row:
                 # never open a customize row after it (a run that skipped Phase 2).
@@ -2656,6 +2694,7 @@ class SmartGenerationRunner:
             self._facts.warnings.append(SHELL_SWITCHED_OFF_WARNING)
         orchestrator = LLMOrchestrator(
             llm_client=client,
+            **({"simple_llm": second_model} if second_model is not None else {}),
             domain_model=assembled.domain_model,
             gui_model=assembled.gui_model,
             agent_model=assembled.agent_model,
@@ -2967,7 +3006,8 @@ class SmartGenerationRunner:
                 # A key that answered earlier in the run and is refused now (expired, revoked, over a
                 # gateway's limit) keeps what the run wrote. One refused from its first call is just a
                 # wrong key, whatever Phase 1 generated, and a resumed run's workspace is kept anyway.
-                if (not self._resume_run_id and getattr(client.usage, "api_calls", 0)
+                answered = getattr(client.usage, "api_calls", 0) - getattr(client.usage, "second_model_calls", 0)
+                if (not self._resume_run_id and answered
                         and _dir_has_user_output(self.temp_dir)):
                     result_path = self.temp_dir
                     self._facts.late_error = run_record.PROVIDER_ERROR
@@ -3566,7 +3606,7 @@ class SmartGenerationRunner:
         scrub = scrub_secret_files(
             result_path,
             excluded_names=_EXCLUDED_OUTPUT_DIRS,
-            secrets=(self.request.resolved_api_key(),),
+            secrets=self.request.resolved_api_keys(),
             also=kept_files(result_path),
         )
         if scrub.findings:
@@ -3628,11 +3668,17 @@ class SmartGenerationRunner:
         if callable(getattr(usage, "summary", None)):
             # This run's spend: a run that failed before writing its recipe leaves the seeded base's here.
             recipe["usage"] = usage.summary()
+        # As the usage: this run's second model, never the seeded base's.
+        second_model = getattr(self._t_orchestrator, "simple_llm", None)
+        recipe.pop("simple_llm", None)
+        if second_model is not None:
+            recipe["simple_llm"] = second_model.record()
         recipe["run"] = run_record.run_section(
             self._facts, self._t_orchestrator, provider=self.request.provider,
             models=getattr(usage, "served_models", None) or [getattr(self._t_client, "model", None)],
             request_chars=len(self.request.instructions), request=self.request.instructions,
             diagrams=self._trace_diagrams, usage=usage,
+            second=second_model,
         )
         recipe["run"]["excluded_from_delivery"] = _excluded_from_delivery(result_path)
         redact_recipe_models(recipe, self.request.provider)
@@ -3706,7 +3752,7 @@ class SmartGenerationRunner:
                 f"{call['generator_id']} {json.dumps(call['options'], sort_keys=True)}"
                 for call in recipe["run"].get("generators") or ()),
             "llm_model": recipe.get("llm_model"),
-        }, run_summary_markdown(recipe, verification, (self.request.resolved_api_key(),),
+        }, run_summary_markdown(recipe, verification, self.request.resolved_api_keys(),
                                 readme=os.path.isfile(os.path.join(result_path, "README.md")))))
 
         # The run's trace (a fragment of the project trace), from what the run
@@ -3866,7 +3912,7 @@ class SmartGenerationRunner:
             )
             if trace is None:
                 return None
-            data, _findings = redact_data(trace_buml_to_json(trace), (self.request.resolved_api_key(),))
+            data, _findings = redact_data(trace_buml_to_json(trace), self.request.resolved_api_keys())
             write_atomic_plain(path, json.dumps(data, ensure_ascii=False), root=result_path)
             return data
         except Exception:

@@ -143,6 +143,14 @@ def add_parser(add_command: Callable[[str, str, str], argparse.ArgumentParser]) 
     parser.add_argument("--llm", metavar="NAME", help="the language model (default: the provider's)")
     parser.add_argument("--base-url", metavar="URL",
                         help="another endpoint for the provider; with local, the server's address")
+    parser.add_argument("--simple-llm", metavar="NAME",
+                        help="a second, cheaper language model for the simple steps of the run (default: none). With a "
+                             "Claude, OpenAI or Mistral --llm the run usually costs more, not less: their own cheap "
+                             "model already does these steps. It saves money only when --llm has none and costs more "
+                             "than this one, as a large nebius model does")
+    parser.add_argument("--simple-provider", metavar="NAME", help="its provider (default: that of --provider)")
+    parser.add_argument("--simple-base-url", metavar="URL",
+                        help="its endpoint (default: that of --base-url for the same provider)")
     parser.add_argument("--max-cost", type=_positive, default=DEFAULT_MAX_COST_USD, metavar="USD",
                         help=f"stop before the run costs more (default: {DEFAULT_MAX_COST_USD:g})")
     parser.add_argument("--max-minutes", type=_positive, default=DEFAULT_MAX_MINUTES, metavar="N",
@@ -163,11 +171,14 @@ def run(args: argparse.Namespace) -> Result:
         spec = _specification(args.spec)
         _check_output_dir(args)
         client, about = _client(args)
+        second, about_second = _second_model(args, about)
         data.update(llm=client.model, base_url=about["base_url"], max_cost_usd=args.max_cost,
                     max_minutes=args.max_minutes)
         with stdout_to_stderr():  # what a .py model prints
             models, name, warnings = _models(args.model)
         _require_server(args.provider, about["base_url"])
+        if second is not None:
+            _require_server(second.provider, about_second["base_url"])
     except KeyboardInterrupt:
         return failure(COMMAND, "stopped with Ctrl-C: nothing was sent to a language model", EXIT_FAILED, data)
     except ImportError as exc:  # of the engine or of the provider's SDK
@@ -178,9 +189,9 @@ def run(args: argparse.Namespace) -> Result:
     except commands._Stopped as stopped:
         return stopped.result
     if prints_start():
-        print(_start_line(client, about, args), file=sys.stderr, flush=True)
+        print(_start_line(client, about, args, second, about_second), file=sys.stderr, flush=True)
     with _engine_log(shown=getattr(args, "verbose", False)):
-        return _run_agent(args, spec, client, models, name, warnings, data)
+        return _run_agent(args, spec, client, second, models, name, warnings, data)
 
 
 class _Refused(Exception):
@@ -227,9 +238,9 @@ def _check_output_dir(args: argparse.Namespace) -> None:
 # ── the language model ──────────────────────────────────────────────────────
 
 
-def _client(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
+def _client(args: argparse.Namespace, *, shared_key: bool = True, **options: Any) -> tuple[Any, dict[str, Any]]:
     """The client of the language model, and what is said of it: ``base_url`` (``None`` for the vendor's own)
-    and ``key_from``, the variable that holds the key (``None`` when none is needed)."""
+    and ``key_from``, the variable that holds the key (``None`` when none is needed). ``options`` go to the client."""
     from besser.llm.catalog import ModelCatalogError, load_model_catalog
 
     try:
@@ -244,15 +255,17 @@ def _client(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
     base_url = _base_url(args, catalog)
 
     try:
-        found = find_key(_KEY_VARIABLES.get(provider, ()))
+        found = find_key(_KEY_VARIABLES.get(provider, ()), shared=shared_key)
     except ValueError as exc:
         raise _Refused(str(exc)) from exc
+    if found is None and provider != LOCAL_PROVIDER and not shared_key:
+        own = f"set {_KEY_VARIABLES[provider][0]}, " if provider in _KEY_VARIABLES else ""
+        raise _Refused(f"no API key for {provider}: {own}{SHARED_VARIABLE} holds the key of the first model")
     if found is None and provider != LOCAL_PROVIDER:
         names = [*_KEY_VARIABLES.get(provider, ())[:1], SHARED_VARIABLE]
         raise _Refused(f"no API key for {provider}: set {' or '.join(names)} in the environment")
     key, key_from = found or (_NO_KEY, None)
 
-    options: dict[str, Any] = {}
     if provider in ("openai", LOCAL_PROVIDER) and base_url and not _is_own_network(base_url):
         # Without this the engine takes any other endpoint for a free local one, and the cost cap never trips.
         options["server_paid_routes"] = (base_url,)
@@ -269,6 +282,25 @@ def _client(args: argparse.Namespace) -> tuple[Any, dict[str, Any]]:
     except ValueError as exc:
         raise _Refused(str(exc)) from exc
     return client, {"base_url": _shown_url(base_url), "key_from": key_from}
+
+
+def _second_model(args: argparse.Namespace, about: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+    """The run's second model from the ``--simple-*`` options, and what is said of it as in :func:`_client`;
+    ``(None, {})`` without them. ``about`` is what is said of the first."""
+    if not (args.simple_llm or args.simple_provider or args.simple_base_url):
+        return None, {}
+    from besser.spec_driven_agent.pipeline.model_router import SecondModel
+
+    provider = args.simple_provider or args.provider
+    same = provider == args.provider
+    choice = argparse.Namespace(provider=provider, llm=args.simple_llm,
+                                base_url=args.simple_base_url or (args.base_url if same else None))
+    try:
+        # Another vendor never gets the first one's key. No retries: the first model is the retry.
+        client, said = _client(choice, shared_key=same or about["key_from"] != SHARED_VARIABLE, max_retries=0)
+    except _Refused as refused:
+        raise _Refused(f"the second model: {refused}") from refused.__cause__
+    return SecondModel(client, provider), said
 
 
 def _base_url(args: argparse.Namespace, catalog: Any) -> str | None:
@@ -337,12 +369,16 @@ def _require_server(provider: str, url: str | None) -> None:
                        "--base-url") from exc
 
 
-def _start_line(client: Any, about: dict[str, Any], args: argparse.Namespace) -> str:
-    where = f" at {about['base_url']}" if about["base_url"] else ""
-    key = f", key from {about['key_from']}" if about["key_from"] else ""
-    line = (f"spec-driven: {args.provider} {client.model}{where}{key}; "
+def _start_line(client: Any, about: dict[str, Any], args: argparse.Namespace, second: Any = None,
+                about_second: dict[str, Any] | None = None) -> str:
+    def said(provider: str, model: str, of: dict[str, Any]) -> str:
+        return (f"{provider} {model}" + (f" at {of['base_url']}" if of["base_url"] else "")
+                + (f", key from {of['key_from']}" if of["key_from"] else ""))
+
+    simple = f"; simple steps: {said(second.provider, second.client.model, about_second)}" if second else ""
+    line = (f"spec-driven: {said(args.provider, client.model, about)}{simple}; "
             f"at most ${args.max_cost:.2f} and {args.max_minutes:g} minutes")
-    if not any(client.usage.pricing.values()):
+    if not any(client.usage.pricing.values()) and not (second and any(second.client.usage.pricing.values())):
         line += " (this model is counted as free: only the time cap limits the run)"
     elif args.provider == LOCAL_PROVIDER:
         line += " (counted at a list price: raise --max-cost if nobody bills you for this model)"
@@ -477,7 +513,7 @@ class _Progress:
               file=sys.stderr, flush=True)
 
 
-def _run_agent(args: argparse.Namespace, spec: str, client: Any, models: dict[str, Any], name: str,
+def _run_agent(args: argparse.Namespace, spec: str, client: Any, second: Any, models: dict[str, Any], name: str,
                warnings: list[str], data: dict[str, Any]) -> Result:
     from besser.spec_driven_agent.execution.sandbox import sandbox_home
     from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
@@ -497,7 +533,7 @@ def _run_agent(args: argparse.Namespace, spec: str, client: Any, models: dict[st
     failed: BaseException | None = None
     with _Interrupt() as interrupt, stdout_to_stderr():
         orchestrator = LLMOrchestrator(
-            llm_client=client, output_dir=str(folder), max_cost_usd=args.max_cost,
+            llm_client=client, simple_llm=second, output_dir=str(folder), max_cost_usd=args.max_cost,
             max_runtime_seconds=math.ceil(args.max_minutes * 60),
             on_progress=_Progress(client) if prints_progress() else None,
             should_continue=lambda: not interrupt.asked,
@@ -526,7 +562,8 @@ def _run_agent(args: argparse.Namespace, spec: str, client: Any, models: dict[st
     usage = client.usage
     problems = _problems(args, outcome, usage, seconds, interrupt.asked, failed, bool(files))
     # No app, or only the generator's code because the language model never answered (a wrong key, an unknown model).
-    if not (before or args.modify) and (not after or problems and not usage.total_tokens and not interrupt.asked):
+    answered = usage.total_tokens and usage.api_calls > usage.second_model_calls
+    if not (before or args.modify) and (not after or problems and not answered and not interrupt.asked):
         _undo(folder, files, created)
         files, after = [], {}
     if interrupt.asked:
@@ -540,6 +577,8 @@ def _run_agent(args: argparse.Namespace, spec: str, client: Any, models: dict[st
         not_checked=[f"{check}: {reason}" for check, reason, _off in outcome.gaps],
         cost_usd=round(usage.estimated_cost, 6), tokens=usage.total_tokens, turns=orchestrator.total_turns,
         seconds=round(seconds, 1))
+    if second is not None:
+        warnings.extend(second.notices)
     warnings.extend(_model_warnings(args, getattr(orchestrator, "saved_recipe", None)))
 
     summary = (f"{plural(len(files), 'file')} {'changed' if args.modify else 'written'} in {args.output}, "

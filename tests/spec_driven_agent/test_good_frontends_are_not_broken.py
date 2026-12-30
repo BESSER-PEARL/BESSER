@@ -164,6 +164,23 @@ def test_a_good_vite_project_has_no_finding(tmp_path, monkeypatch):
     assert _tsc(tmp_path, monkeypatch, _VITE, {})[0] == []
 
 
+@pytest.mark.parametrize("source, spec, file", [
+    ("src/App.tsx", "./assets/hero.png", "src/assets/hero.png"),
+    ("src/App.tsx", "./App.module.css", "src/App.module.css"),
+    ("src/App.tsx", "../logo.svg?react", "logo.svg"),
+    ("app/(shop)/page.tsx", "./hero.png", "app/(shop)/hero.png"),
+])
+@pytest.mark.parametrize("there", [True, False])
+def test_an_import_whose_file_is_there_is_no_missing_file(tmp_path, monkeypatch, source, spec, file, there):
+    """Only a package's types say what an image is: without them tsc reports it as if it was missing."""
+    said = f"{source}(2,21): error TS2307: Cannot find module '{spec}' or its corresponding type declarations."
+    issues, _ = _tsc(tmp_path, monkeypatch, {**_VITE, source: "", **({file: "x"} if there else {})},
+                     {"tsconfig.app.json": said}, installed=False)
+
+    assert [_classify_issue(issue).severity for issue in issues if "TS2307" in issue] == [
+        "warning" if there else "blocker"]
+
+
 @pytest.mark.parametrize("files, expected", [
     ({"tsconfig.json": '{"include": ["src"], "references": [{"path": "./tsconfig.node.json"}]}'}, ["."]),
     ({"tsconfig.json": "{broken"}, ["."]),

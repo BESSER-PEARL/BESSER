@@ -315,7 +315,8 @@ Authorized TypeScript checks prefer the project's installed compiler over a
 potentially incompatible global version.
 Where ``tsconfig.json`` only refers to other projects (``npm create vite`` writes it so), those are
 checked too. That is not done for a frontend with ``.vue``, ``.svelte`` or ``.astro`` files of its own:
-``tsc`` cannot read them, so the app's own build judges its types.
+``tsc`` cannot read them, so the app's own build judges its types. While packages are missing, a relative import
+is a blocker only when its file is missing too.
 
 Frontend production builds are distinct from typechecking. A discovered app's
 configured ``npm run build`` is checked only when both toolchain validation and

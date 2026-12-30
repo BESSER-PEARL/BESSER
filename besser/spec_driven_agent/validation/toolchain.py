@@ -535,7 +535,8 @@ def _collect_tsc_issues(
             issues.append(f"tsc [{rel}]: {tail}")
             continue
         if not deps_installed:
-            err_lines = _demote_tsc_without_deps(err_lines, rel, issues, has_components)
+            err_lines = _demote_tsc_without_deps(
+                err_lines, rel, issues, "" if has_components else project_dir)
             if not err_lines:
                 continue
         # One name repeated 8 times would fill the cap and hide the other
@@ -725,8 +726,14 @@ def _is_real_undefined_name(line: str) -> bool:
     )
 
 
+def _import_is_there(project_dir: str, line: str, spec: str) -> bool:
+    """Whether the file a relative import names exists; a bundler's ``?react`` or ``?url`` is no part of its name."""
+    source = _re.split(r"\(\d+,\d+\): error ", line, maxsplit=1)[0]  # a folder may be named (shop)
+    return os.path.isfile(os.path.join(project_dir, os.path.dirname(source), spec.partition("?")[0]))
+
+
 def _demote_tsc_without_deps(
-    err_lines: list[str], rel: str, issues: list[str], has_components: bool = False
+    err_lines: list[str], rel: str, issues: list[str], project_dir: str = ""
 ) -> list[str]:
     """Keep only the tsc errors that survive a missing ``node_modules``.
 
@@ -743,17 +750,24 @@ def _demote_tsc_without_deps(
     Everything else is reported, but as advisory — it must not drive
     the Phase-3 fix loop, which would spend its budget "fixing"
     imports that are already correct.
+
+    ``project_dir`` is where an import's file is looked up: an image or a
+    stylesheet that is there only lacks the types of a missing package
+    (``vite/client``). Empty for an app with component files, whose own
+    build judges it: its imports and config options are judged by tsc's
+    words alone.
     """
     real: list[str] = []
     demoted = 0
     for line in err_lines:
         match = _TSC_MISSING_MODULE_RE.search(line)
-        if match and match.group("spec").startswith("."):
+        if match and match.group("spec").startswith(".") and not (
+                project_dir and _import_is_there(project_dir, line, match.group("spec"))):
             real.append(line)
         elif _is_real_undefined_name(line):
             real.append(line)
         elif (_TSC_SYNTAX_RE.search(line)
-              or (not has_components and _TSC_INVALID_OPTION_RE.search(line) and _TSC_PROBE_NAME + "(" not in line)):
+              or (project_dir and _TSC_INVALID_OPTION_RE.search(line) and _TSC_PROBE_NAME + "(" not in line)):
             # TS1xxx is the grammar, not the type system: an unparseable file
             # is unparseable installed or not. Invalid app options also stay
             # blockers, but an older compiler rejecting our probe's options

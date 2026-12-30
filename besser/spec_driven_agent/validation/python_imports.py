@@ -606,6 +606,7 @@ def _import_smoke_issues(output_dir: str) -> list[str]:
     import subprocess
 
     from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
+    from besser.spec_driven_agent.validation.app_environment import import_error, retried
 
     issues: list[str] = []
     for path in _python_files(output_dir):
@@ -622,10 +623,10 @@ def _import_smoke_issues(output_dir: str) -> list[str]:
             "configure_mappers()\n"
         )
         try:
-            result = run_confined(
+            result = retried(lambda env: run_confined(
                 [sys.executable, "-c", code], workspace=output_dir, cwd=folder,
-                timeout=_IMPORT_SMOKE_TIMEOUT_SECONDS, env=_safe_subprocess_env(),
-            )
+                timeout=_IMPORT_SMOKE_TIMEOUT_SECONDS, env=env,
+            ), folder, _safe_subprocess_env(), import_error)
         except SandboxUnavailable as exc:
             issues.append(_check_did_not_run(
                 "the import smoke check", str(exc),

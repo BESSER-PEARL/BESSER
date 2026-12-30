@@ -117,6 +117,7 @@ from besser.spec_driven_agent.state.generator_output import store_written_files
 from besser.spec_driven_agent.state.project_files import walk_project
 from besser.spec_driven_agent.state.trace_model import generator_output_record
 from besser.spec_driven_agent.validation import frontend_source
+from besser.spec_driven_agent.validation.app_environment import import_error, retried
 from besser.spec_driven_agent.validation.frontend_resolution import _strip_comments
 
 logger = logging.getLogger(__name__)
@@ -1043,10 +1044,10 @@ def _breaks_module_import(path: str, before: str, after: str,
             with open_plain_write(os.path.join(scratch, name), "w", root=work,
                                   encoding="utf-8", newline="\n") as handle:
                 handle.write(source)
-            result = run_confined(
+            result = retried(lambda env: run_confined(
                 [sys.executable, "-c", probe], workspace=workspace or folder, writable=[work],
-                cwd=scratch, timeout=_IMPORT_SMOKE_TIMEOUT, env=_safe_subprocess_env(),
-            )
+                cwd=scratch, timeout=_IMPORT_SMOKE_TIMEOUT, env=env,
+            ), scratch, _safe_subprocess_env(), import_error)
             return result.returncode == 0, "".join((result.stderr or "").strip().splitlines()[-1:])
         except SandboxUnavailable as exc:
             logger.warning("write-time import check skipped, sandbox unavailable: %s", exc)

@@ -80,6 +80,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 if __name__ == "__main__":  # the child, run by path beside api_probe.py and without ``besser``
     from api_probe import item_url, name_words as _name_tokens, record_keys
@@ -143,6 +144,7 @@ def collect_constructibility_report(output_dir: str, domain_model=None) -> dict:
     actually did instead of matching prefixes back out of the issue strings.
     """
     from besser.spec_driven_agent.execution.process import _safe_subprocess_env
+    from besser.spec_driven_agent.validation.app_environment import PLACEHOLDER
     from besser.spec_driven_agent.validation.invariant_rules import rule_cases, valid_values
 
     model_actions = _model_actions(domain_model)
@@ -155,7 +157,10 @@ def collect_constructibility_report(output_dir: str, domain_model=None) -> dict:
         rel = os.path.relpath(folder, output_dir).replace("\\", "/")
         report = _run_probe(folder, _safe_subprocess_env(), model_actions, abstract,
                             workspace=output_dir, rules=rules, values=values)
-        issues.extend(_issues_from_report(report, rel))
+        for issue in _issues_from_report(report, rel):
+            if PLACEHOLDER in issue:  # the app refused the check's value, not a real one
+                issue = _not_checked(f"{rel}: the app needs real values for the environment variables it reads")
+            issues.append(issue)
         backends.append({"backend": rel, **report})
     return {"issues": issues, "backends": backends}
 
@@ -282,7 +287,38 @@ def _run_probe(folder: str, env: dict, model_actions: dict | None = None,
     SQLite file path, keeps what the probe created for the caller. ``rules``
     are the model's invariants to test (``invariant_rules.rule_cases``), ``values``
     what satisfies them (``invariant_rules.valid_values``); ``screen_data``: see
-    ``_SCREEN_DATA_ENV``."""
+    ``_SCREEN_DATA_ENV``.
+
+    An app that fails and reads environment variables nothing sets is run once more with
+    placeholders for them (``placeholder_environment`` in the report)."""
+    from besser.spec_driven_agent.validation.app_environment import needs_values, placeholder_env
+
+    def run(env: dict, seconds: float) -> dict:
+        return _run_probe_once(folder, env, model_actions, abstract_entities, workspace=workspace,
+                               database=database, timeout=seconds, rules=rules, values=values,
+                               screen_data=screen_data)
+
+    started = time.monotonic()
+    report = run(env, timeout)
+    failed_start = report.get("boot") == "import_error"
+    if not failed_start and '"crashed"' not in json.dumps(report, default=str):
+        return report
+    error = str(report.get("error") or "")
+    extra = placeholder_env(folder, {**env, "DATABASE_URL": ""}, error)
+    if not extra:
+        return report
+    second = run({**env, **extra}, max(timeout - (time.monotonic() - started), 1))
+    if second.get("boot") == "import_error":
+        reason = needs_values(str(second.get("error") or ""), error)
+        second = second if reason is None else {"boot": "probe_error", "error": reason}
+    if second.get("boot") != "ok" and not failed_start:
+        return report
+    return {**second, "placeholder_environment": extra}
+
+
+def _run_probe_once(folder: str, env: dict, model_actions: dict | None, abstract_entities: list[str] | None, *,
+                    workspace: str | None, database: str | None, timeout: float, rules: list | None,
+                    values: dict | None, screen_data: bool) -> dict:
     from besser.spec_driven_agent.execution.process import timeout_cause
     from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
     from besser.utilities.workspace_fs import copytree_plain

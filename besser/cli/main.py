@@ -126,10 +126,10 @@ without a project:
 
 # tests/cli/test_help_examples.py runs each block as a shell script on the starter of the kind it names.
 _MODEL_EDIT_EXAMPLES = """\
-attributes are name:type, name:type? (optional), "name:str(50)" or name:type=default; types as 'besser info'
-prints them (str, int, float, bool, date, datetime, time, timedelta, any) or an enumeration of
-the model (a link to a class is an association); an association end is role:Class[multiplicity]
-([1], [0..1], [*], [1..*]). Quote what holds ? * [ ] < or >: a shell reads them itself.
+attributes are name:type, name:type? (optional), "name:str(50)", "price:float(10,2)" (10 digits, 2 after the
+point) or name:type=default; types as 'besser info' prints them (str, int, float, bool, date, datetime,
+time, timedelta, any) or an enumeration of the model (a link to a class is an association); an association
+end is role:Class[multiplicity] ([1], [0..1], [*], [1..*]). Quote what holds ? * [ ] < or >: a shell reads them itself.
 
 a class diagram and its pages (besser new model.py --kind gui):
   besser model add-class Loan number:str fee:float paid:bool=false

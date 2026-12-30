@@ -2355,7 +2355,7 @@ class ModifyRunMixin:
             "responsiveness, routing, copy, config, performance, a rule or a computation) or asks for "
             "what the model already holds. Empty lists are the common, expected answer."
         )
-        planning_model = getattr(self.client, "planning_model", None)
+        planning_model = getattr(self._step_client("model_deltas"), "planning_model", None)
         # The user's key may not reach the planning model: retry on the
         # primary, as the generator selection does.
         for model_override in dict.fromkeys([planning_model, None]):

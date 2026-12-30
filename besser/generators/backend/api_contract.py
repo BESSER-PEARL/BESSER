@@ -172,8 +172,9 @@ class _Relations:
 
 
 class _ContractBuilder:
-    def __init__(self, model: DomainModel, http_methods, list_search: bool = False):
+    def __init__(self, model: DomainModel, http_methods, list_search: bool = False, uniform_responses: bool = False):
         self.list_search = list_search
+        self.uniform_responses = uniform_responses
         model = with_required_ends_navigable(with_own_members_in_links(model))
         self.model = model
         self.http_methods = set(http_methods or ALL_HTTP_METHODS)
@@ -399,7 +400,7 @@ class _ContractBuilder:
             record_path = f"{base}{{{key_params[0]['name']}}}/"
         wrapped = {"kind": "wrapped_record", "entity": name, "key": lower}
         flat = {"kind": "record", "entity": name}
-        write_response = wrapped if relations.wraps_writes and not is_link else flat
+        write_response = wrapped if (relations.wraps_writes or self.uniform_responses) and not is_link else flat
         body = {"kind": "create", "entity": name}
         kind = self._kind_query(cls)
         routes = []
@@ -424,7 +425,10 @@ class _ContractBuilder:
             if (self.list_search and any(query["match"] == "contains" for query in filter_query)
                     and all(attribute.name != "search" for attribute in cls.all_attributes())):
                 filter_query.append({"name": "search", "type": "str", "default": None, "match": "any text"})
-            add("page", "GET", f"{base}paginated/", {"kind": "page", "entity": name},
+            page = {"kind": "page", "entity": name}
+            if self.uniform_responses and not is_link:
+                page["detailed"] = "wrapped_record"
+            add("page", "GET", f"{base}paginated/", page,
                 query=[{"name": "skip", "type": "int", "default": 0, "min": 0},
                        {"name": "limit", "type": "int", "default": 100, "min": 1, "max": PAGE_LIMIT},
                        {"name": "detailed", "type": "bool", "default": False},
@@ -624,15 +628,17 @@ class _ContractBuilder:
         ]
 
 
-def build_api_contract(model: DomainModel, http_methods=None, list_search: bool = False) -> dict:
+def build_api_contract(model: DomainModel, http_methods=None, list_search: bool = False,
+                       uniform_responses: bool = False) -> dict:
     """The routes ``BackendGenerator`` generates for ``model``, with their parameters and shapes.
 
     Args:
         model: The domain model the backend is generated from.
         http_methods: The HTTP methods the backend was generated with (default: all four).
         list_search: Whether the backend was generated with ``list_search``.
+        uniform_responses: Whether the backend was generated with ``uniform_responses``.
     """
-    return _ContractBuilder(model, http_methods, list_search).build()
+    return _ContractBuilder(model, http_methods, list_search, uniform_responses).build()
 
 
 def relationship_routes(cls: Class, model: DomainModel) -> List[dict]:
@@ -690,8 +696,9 @@ def _response_text(response: dict, entities: dict) -> str:
     if kind == "count":
         return '`{"count": int}`'
     if kind == "page":
-        return (f'`{{"total": int, "skip": int, "limit": int, "data": {entity}[]}}`; with `detailed=true` and '
-                f"relations each item of `data` is shaped like GET by id")
+        when = "`detailed=true`" if response.get("detailed") else "`detailed=true` and relations"
+        return (f'`{{"total": int, "skip": int, "limit": int, "data": {entity}[]}}`; with {when} '
+                f"each item of `data` is shaped like GET by id")
     if kind == "related":
         text = (f'`{{"{response["owner_key"]}": id, "{response["key"]}_count": int, '
                 f'"{response["key"]}": {entity}[]')

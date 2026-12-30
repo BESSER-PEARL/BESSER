@@ -11,7 +11,7 @@ import pytest
 
 from besser.BUML.metamodel.structural import (
     BinaryAssociation, Class, DomainModel, Enumeration, EnumerationLiteral,
-    IntegerType, Multiplicity, Property, StringType,
+    FloatType, IntegerType, Multiplicity, Property, StringType,
 )
 from besser.generators.supabase import SupabaseGenerator
 
@@ -252,3 +252,18 @@ def test_max_length_becomes_varchar(tmp_path):
     sql = _read_generated_sql(str(out))
     assert '"name" VARCHAR(50) NOT NULL' in sql
     assert '"bio" TEXT NOT NULL' in sql
+
+
+def test_precision_and_scale_become_numeric(tmp_path):
+    item = Class(name="Item", attributes={
+        Property(name="price", type=FloatType, precision=10, scale=2),
+        Property(name="whole", type=FloatType, precision=5),
+        Property(name="ratio", type=FloatType),
+    })
+    out = tmp_path / "out"
+    out.mkdir()
+    SupabaseGenerator(model=DomainModel(name="Shop", types={item}), output_dir=str(out)).generate()
+    sql = _read_generated_sql(str(out))
+    assert '"price" NUMERIC(10, 2) NOT NULL' in sql
+    assert '"whole" NUMERIC(5, 0) NOT NULL' in sql
+    assert '"ratio" DOUBLE PRECISION NOT NULL' in sql

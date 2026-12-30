@@ -386,7 +386,9 @@ neither a ``besser.toml`` nor the agent files, which describe the
 Both options are also on the ``web_app`` output of ``--kind gui``. ``uniform_responses`` makes
 ``POST /x/`` and ``PUT /x/{x_id}/`` of the generated API answer what
 ``GET /x/{x_id}/`` answers, for every class; it is off by default, for apps
-generated before it (see :ref:`backend-response-shapes`). ``.ignore`` then reads:
+generated before it (see :ref:`backend-response-shapes`). A web app also gets a ``docker_name`` made of the name of
+the project's folder and a short code, so that two projects do not share their records in Docker (see
+:doc:`generators/full_web_app`). ``.ignore`` then reads:
 
 .. code-block:: text
 
@@ -845,7 +847,8 @@ Changes the domain model, the screens or the :ref:`conversational agent
 <cli/state_machine>`, or :doc:`a model of another kind <cli/model_elements>`) with one command per change,
 so that a coding agent does not read the file or write a script that patches
 it. The file is the one named by ``-f FILE`` (``--file``, ``--model``), else the ``model`` of
-``besser.toml``, else ``model.py``; ``--use NAME`` picks the domain model when
+``besser.toml``, else ``model.py``. When ``besser.toml`` has a mistake and no ``-f`` is given, no file is
+changed and the mistake is named (exit status 2). ``--use NAME`` picks the domain model when
 the file holds several, and the GUI model ``add-screen`` adds to (repeat it to
 name one of each).
 
@@ -862,7 +865,9 @@ name one of each).
    * - ``add-attribute CLASS ATTRIBUTE... [--derived] [--read-only] [--unique]``
      - Attributes: ``name:type``, ``name:type?`` (optional) or
        ``name:type=default``. ``"name:str(50)"`` is a text of at most 50
-       characters (quote it: a shell reads the parentheses). With ``--derived`` the server computes them:
+       characters (quote it: a shell reads the parentheses), and
+       ``"price:float(10,2)"`` a number of 10 digits, 2 of them after the
+       point (:ref:`buml-property-precision-scale`). With ``--derived`` the server computes them:
        the generated API never takes them from a client (your code sets
        them, for example in a SQLAlchemy ``before_insert`` /
        ``before_update`` listener in ``extensions.py``), and ``besser info``
@@ -900,7 +905,8 @@ name one of each).
    * - ``add-association NAME END END [--composite]``
      - A binary association; each end is ``role:Class[multiplicity]`` with
        ``[1]``, ``[0..1]``, ``[*]``, ``[1..*]`` or ``[n..m]``. ``--composite``
-       makes the first end the whole.
+       makes the first end the whole. When the file has objects that now
+       lack a required link, a warning names them; ``connect`` adds the link.
    * - ``add-association-class NAME END END [ATTRIBUTE...]``
      - A class that is an association: one object per linked pair, with
        attributes of its own, such as the grade of an enrollment
@@ -1097,6 +1103,7 @@ name one of each).
        ``CHANGE`` is the ``add-attribute`` notation without the name, the parts
        to change only: ``:int`` (type, required), ``:int?`` (optional),
        ``:str(50)`` (at most 50 characters; ``:str`` drops the limit),
+       ``:float(10,2)`` (10 digits, 2 after the point; ``:float`` drops both),
        ``=0`` (default), ``=`` (no default), or together (``:int?=0``). Refused
        when a constraint uses the attribute as a value of another kind
        (``self.pages > 0`` for a ``str``), an object holds a value of another

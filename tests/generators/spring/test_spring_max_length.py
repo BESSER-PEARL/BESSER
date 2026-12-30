@@ -5,7 +5,8 @@ from pathlib import Path
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    AssociationClass, BinaryAssociation, Class, DomainModel, IntegerType, Multiplicity, Property, StringType,
+    AssociationClass, BinaryAssociation, Class, DomainModel, FloatType, IntegerType, Multiplicity, Property,
+    StringType,
 )
 from besser.generators.spring import SpringBackendGenerator
 
@@ -61,3 +62,28 @@ def test_the_key_of_a_linked_object_fits(tmp_path, max_length, cut):
     java = _controller_test(tmp_path, DomainModel("Hotel", types={room, guest, stay}, associations={stays}), "Stay")
 
     assert f"entity.setCode(java.util.UUID.randomUUID().toString(){cut});" in java
+
+
+def test_precision_and_scale_are_written_on_the_column(tmp_path):
+    """A float with a precision is a DECIMAL(p, s) column; the Java type stays Double."""
+    customer = Class(name="Customer", attributes={
+        Property(name="id", type=IntegerType, is_id=True),
+        Property(name="balance", type=FloatType, precision=10, scale=2),
+        Property(name="count", type=FloatType, precision=4),
+        Property(name="ratio", type=FloatType),
+    })
+    code = _entity(tmp_path, DomainModel(name="Shop", types={customer}))
+    assert '@Column(name = "balance", columnDefinition = "DECIMAL(10, 2)", nullable = false)' in code
+    assert '@Column(name = "count", columnDefinition = "DECIMAL(4, 0)", nullable = false)' in code
+    assert '@Column(name = "ratio", nullable = false)' in code
+    assert "Double balance;" in code
+
+
+@pytest.mark.parametrize("precision, scale, sample", [
+    (10, 2, "1.5"), (2, 0, "1.0"), (3, 3, "0.5"), (None, None, "1.5"),
+])
+def test_the_generated_test_writes_floats_that_fit(tmp_path, precision, scale, sample):
+    booking = Class("Booking", {Property("id", IntegerType, is_id=True),
+                                Property("price", FloatType, precision=precision, scale=scale)})
+    java = _controller_test(tmp_path, DomainModel("Hotel", types={booking}), "Booking")
+    assert f"entity.setPrice({sample});" in java

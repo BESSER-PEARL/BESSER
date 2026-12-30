@@ -492,7 +492,8 @@ def generate_modular_api(
         name=model.name, invariants=invariants, more_ocl_helpers=needs_more_helpers(invariants),
         link_limits=_link_limits(model, renamed, assoc_by_association)))
     # database_update.py: brings a database of an earlier model to this one when the app starts.
-    write("database_update.py", _make_env().get_template("database_update.py.j2").render())
+    write("database_update.py", _make_env().get_template("database_update.py.j2").render(
+        has_decimals=any(attribute.precision for cls in classes for attribute in cls.attributes)))
 
     if accounts:
         # The same file for every model: it has its own tables and reads no class.

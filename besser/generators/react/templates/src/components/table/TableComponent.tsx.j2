@@ -32,6 +32,12 @@ interface AssociationClassField {
   required?: boolean;
   nullable?: boolean;
   options?: string[];
+{% if has_decimals %}
+  // Of a float with a precision
+  minValue?: number;
+  maxValue?: number;
+  step?: string;
+{% endif %}
 }
 
 // Association class attached to a list lookup column (e.g. Booking -> Room through ReservedRoom)
@@ -74,6 +80,10 @@ interface TableColumn {
   // The attribute's value range (an int or float attribute); either bound can be missing
   minValue?: number;
   maxValue?: number;
+{% if has_decimals %}
+  // The step of a float with a precision: one unit of its scale ("0.01"); "any" without
+  step?: string;
+{% endif %}
 }
 
 interface TableOptions {
@@ -380,6 +390,9 @@ export const TableComponent: React.FC<Props> = ({
           listEntity: (col as any).listEntity,
           minValue: toBound((col as any).minValue ?? (col as any).min_value),
           maxValue: toBound((col as any).maxValue ?? (col as any).max_value),
+{% if has_decimals %}
+          step: (col as any).step,
+{% endif %}
         };
       });
   };
@@ -548,7 +561,8 @@ export const TableComponent: React.FC<Props> = ({
   const coerceLinkAttrValue = (field: { type?: string; nullable?: boolean }, value: any): any => {
     const { type } = field;
     if (value === "" || value === undefined || value === null) {
-      if (type === 'bool' || type === 'boolean') return false;
+      // A box that is not ticked is "no", but a link that was stored without a value keeps none
+      if (type === 'bool' || type === 'boolean') return value === "" && field.nullable ? null : false;
       return field.nullable ? null : undefined; // undefined is not sent: the backend applies its default
     }
 {% if many_valued %}
@@ -1355,7 +1369,7 @@ export const TableComponent: React.FC<Props> = ({
                             col.associationClass!.fields.forEach(linkField => {
                               link[linkField.name] = coerceLinkAttrValue(
                                 linkField,
-                                getLinkAttrValue(col.field, String(v), linkField.name)
+                                linkAttrValues[col.field]?.[String(v)]?.[linkField.name]
                               );
                             });
                             return link;
@@ -1373,6 +1387,11 @@ export const TableComponent: React.FC<Props> = ({
                       }
                     } else {
                       const value = formValues[col.field];
+                      if (modalMode === 'edit' && col.nullable && value === '') {
+                        // Stored without a value, or cleared: a box nobody ticked is not "no", nor is a default chosen
+                        processedValues[col.field] = null;
+                        return;
+                      }
                       if (col.type === 'enum' && (value === undefined || value === null || value === '')) {
                         // No literal chosen: leave the field out so the backend applies the
                         // attribute's default (or reports it missing) instead of rejecting ""
@@ -1671,7 +1690,11 @@ export const TableComponent: React.FC<Props> = ({
                                           id={linkInputId}
                                           {...controlState(linkInputId, linkField.required)}
                                           type={inputType(linkField.type)}
-                                          step={linkField.type === 'float' ? 'any' : undefined}
+                                          step={linkField.type === 'float' ? {% if has_decimals %}(linkField.step ?? 'any'){% else %}'any'{% endif %} : undefined}
+{% if has_decimals %}
+                                          min={linkField.minValue}
+                                          max={linkField.maxValue}
+{% endif %}
                                           value={linkValue ?? ""}
                                           onChange={e => setLinkAttrValue(col.field, String(targetId), linkField.name, e.target.value)}
                                           style={linkControlStyle}
@@ -1797,7 +1820,7 @@ export const TableComponent: React.FC<Props> = ({
                         id={`modal-input-${col.field}`}
                         {...controlState(`modal-input-${col.field}`, col.required)}
                         type={inputType(col.type)}
-                        step={col.type === 'float' ? 'any' : undefined}
+                        step={col.type === 'float' ? {% if has_decimals %}(col.step ?? 'any'){% else %}'any'{% endif %} : undefined}
                         min={col.type === 'int' || col.type === 'float' ? col.minValue : undefined}
                         max={col.type === 'int' || col.type === 'float' ? col.maxValue : undefined}
                         value={formValues[col.field] ?? ""}

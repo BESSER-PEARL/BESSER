@@ -115,7 +115,7 @@ class WebAppGenerator(GeneratorInterface):
             foot of the web app (default ``True``).
         uniform_responses (bool, optional): Passed to the :class:`BackendGenerator` of
             ``backend/``: its ``POST`` and ``PUT`` answer what ``GET /x/{x_id}/`` answers
-            for every class. Defaults to False. The React app does not read those answers.
+            for every class. Defaults to False. The typed client of the React app reads the same.
         tests (bool, optional): Also write the backend's API tests in ``backend/tests/`` (see the
             ``tests`` option of :class:`BackendGenerator`). Defaults to False.
         list_search (bool, optional): Passed to the :class:`BackendGenerator` of ``backend/``: its lists
@@ -125,6 +125,10 @@ class WebAppGenerator(GeneratorInterface):
             for the first account, an account menu and, for the administrator, the accounts. Defaults to False. A
             :class:`~besser.BUML.metamodel.gui.dashboard.LoginComponent` in the GUI model turns it on: people then sign
             in on its page, also with the OpenID providers it names, once the environment has their client id and secret.
+        docker_name (str, optional): The name Docker Compose gives the app's containers and the volume with its
+            records: lowercase letters, digits, ``-`` and ``_``. Without it Compose names them after the folder of
+            ``docker-compose.yml``, so two apps in folders of the same name share one volume. ``besser init`` sets it.
+            Setting it for an app that has records in Docker starts it on a new, empty volume.
     """
 
     regenerable = True
@@ -140,8 +144,12 @@ class WebAppGenerator(GeneratorInterface):
                  built_with_besser: bool = True,
                  read_aloud_audio: bool = False, openai_api_key: str = None, read_aloud_budget=None,
                  uniform_responses: bool = False, tests: bool = False, list_search: bool = False,
-                 accounts: bool = False):
+                 accounts: bool = False, docker_name: str = None):
         super().__init__(model, output_dir)
+        if docker_name is not None and not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", docker_name):
+            raise ValueError(f"docker_name must be lowercase letters, digits, '-' and '_', and start with a letter or a "
+                             f"digit, as Docker Compose asks; got {docker_name!r}.")
+        self.docker_name = docker_name
         self.tests = tests
         self.list_search = list_search
         self.accounts = accounts or bool(login_components(gui_model))
@@ -234,7 +242,7 @@ class WebAppGenerator(GeneratorInterface):
             self._generate_dockerignore(self.env, "backend")
             frontend_dir = os.path.join(self.output_dir, "frontend") if self.output_dir else "frontend"
             client = ReactGenerator(self.model, None, output_dir=frontend_dir, app_name=self.app_name,
-                                    accounts=self.accounts)
+                                    accounts=self.accounts, uniform_responses=self.uniform_responses)
             client.generate_api_client()
             self._merge_traced_files(client, "frontend")
 
@@ -245,7 +253,8 @@ class WebAppGenerator(GeneratorInterface):
                                       built_with_besser=self.built_with_besser,
                                   read_aloud_audio=self.read_aloud_audio, openai_api_key=self.openai_api_key,
                                   read_aloud_budget=self.read_aloud_budget, list_search=self.list_search,
-                                  accounts=self.accounts, chats=self._chats_and_reasons())
+                                  accounts=self.accounts, chats=self._chats_and_reasons(),
+                                  uniform_responses=self.uniform_responses)
         frontend_gen.generate()
         self._merge_traced_files(frontend_gen, "frontend")
 
@@ -428,6 +437,7 @@ class WebAppGenerator(GeneratorInterface):
                 name=self.model.name,
                 link_agent_database=self.link_agent_database,
                 webapp_db_mount=WEBAPP_DB_MOUNT,
+                docker_name=self.docker_name,
                 provider_variables=self._provider_variables(),
             ))
 

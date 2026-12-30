@@ -881,7 +881,8 @@ keys, always in this order:
   (``Generated app``, when both are editor defaults such as ``Class_Diagram_3``).
 - ``key_tier`` (``own key``, ``free`` or ``sponsored``, never the key),
   ``payer`` (who the estimated cost falls on: ``user`` for the user's own key,
-  ``org`` for the keyless tiers, ``none`` when the estimate is 0) and
+  ``org`` for the keyless tiers, ``user and org`` when a run's two models are
+  paid by both, ``none`` when the estimate is 0) and
   ``models``: the public model labels of the models that served a call (the
   name the provider reported for it, else the model billed), in the
   order they first did, by the rule the recipe's ``llm_model`` follows:
@@ -1057,8 +1058,9 @@ was read from: the vendored table, the catalog's rates, or the built-in table
 ``route_kind`` says who pays for the route the rate was priced for: ``vendor``,
 ``server_paid_gateway`` (only a ``:free`` / ``-free`` id is $0 there) or
 ``self_hosted`` (see :doc:`models`). Only when they apply:
-``by_model``, when another model was billed (a fallback or a per-call planning
-model), with each model's ``api_calls``, token counts, ``pricing`` and
+``by_model``, when another model was billed (a fallback, a per-call planning
+model or the run's second model, whose entry also names its ``provider`` and
+ends in ``(second model)`` when both have the same name), with each model's ``api_calls``, token counts, ``pricing`` and
 ``estimated_cost_usd`` (their costs plus ``seeded_cost_usd`` give the run's
 ``estimated_cost_usd``); ``model_hops``, each fallback switch as ``{"model",
 "reason", "from_api_call", "seconds"}`` (``seconds``: how long the call spent on
@@ -1077,7 +1079,10 @@ the characters sent and received; and ``reasoning_chars`` with
 (an OpenAI-compatible ``reasoning_content`` or ``reasoning`` field, an
 Anthropic ``thinking`` block) and the calls whose reply carried any. They say
 whether a route returns its reasoning at all; its tokens are already in
-``output_tokens``. Model names in ``usage`` follow the
+``output_tokens``. A run with a second model (:ref:`spec-driven-two-models`) also
+has ``simple_llm`` in its recipe: ``provider``, ``model``, ``key_refused``, and
+``steps_done_by_first_model``, each step the second model did not do with the
+``reason``. Model names in ``usage`` follow the
 ``models`` rule above; per-model entries that share a label are summed. The section
 holds fixed values and fixed sentences only, never an error's text, so it holds
 no key, no user e-mail, no server path and no host name. ``BESSER_GENERATION.md`` shows

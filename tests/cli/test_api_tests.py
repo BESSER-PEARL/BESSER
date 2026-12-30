@@ -89,7 +89,7 @@ def test_init_for_a_gui_project_tests_the_web_app_s_backend(besser, tmp_path):
     besser("init", "--kind", "gui")
     applied = besser("apply", output=None)
 
-    assert "options = { tests = true, uniform_responses = true }" in (tmp_path / "besser.toml").read_text()
+    assert "options = { tests = true, uniform_responses = true, docker_name = " in (tmp_path / "besser.toml").read_text()
     assert "from web_app.backend.tests.conftest import client" in (tmp_path / "conftest.py").read_text()
     assert applied.returncode == 0, applied.stdout + applied.stderr
     assert re.search(r"; tests: 2 passed(, \d+ warnings?)? in [\d.]+s$", applied.stdout.strip()), applied.stdout

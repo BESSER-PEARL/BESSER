@@ -546,6 +546,8 @@ nothing happens. A newer version can add an index or a rule to the same model; t
      - It is added, and the records that exist get that value.
    * - A whole number that is a decimal number now
      - The column is changed.
+   * - A number that gets a precision and scale, or other ones
+     - The column is changed when every value fits. Else, and when it has none any more, the application does not start.
    * - An attribute with one value that holds several now (``0..*``)
      - The column is changed, and each value is read as a list with that value. With a value of the type ``any``, or a
        number or date that becomes a text, the application does not start.
@@ -1029,7 +1031,8 @@ adds a key. The default is off because deployed apps and their clients read the
 historical shapes; ``besser init`` turns it on for a new project
 (``options = { uniform_responses = true }`` in its ``besser.toml``), and the
 :doc:`full_web_app` (``web_app``) takes the same option and passes it to the backend it
-writes (its React frontend reads only the status of a create or update, then the list).
+writes. The typed client of its frontend and ``API.md`` follow it: ``(await bookApi.create(...)).id`` is the new id
+with and without the option.
 
 The option changes nothing else: an association class is addressed by the ids of
 its two ends and answers the bare link on ``GET``, ``POST`` and ``PUT`` alike;
@@ -1088,7 +1091,9 @@ plain join table:
 - ``GET /booking/?detailed=true`` returns the linked records and, as ``<end>_links`` (``rooms_links``), the rows of the
   association class. On the association class itself it returns the two linked records under the names of the ends.
 - The association class has its own endpoints. Its create body holds one field per end plus its attributes, and a
-  single link is addressed by both keys (``/reservedroom/{bookings_id}/{rooms_id}/``).
+  single link is addressed by both keys (``/reservedroom/{bookings_id}/{rooms_id}/``). Further lists of the class, such as
+  the discounts of an order line, are stored with it: ``PUT`` replaces a list it is sent and keeps one left out, and an id
+  that does not exist is refused.
 - The id attribute of a linked class need not be called ``id``: ``Room.number`` is the key of its records.
 
 
@@ -1099,7 +1104,9 @@ An OCL invariant that compares attributes of one record, and does not compute wi
 :doc:`pydantic`), and so does the value range (``min_value`` / ``max_value``) of an ``int`` or ``float``
 attribute, which the API refuses with HTTP 422 when a value falls outside it (``null`` on an optional attribute is
 accepted). The ``max_length`` of a ``str`` attribute is enforced by the same schemas
-(``Field(max_length=n)``), and the SQLAlchemy column is a ``VARCHAR(n)`` (see :doc:`alchemy`). One that navigates associations needs other records, so ``database.py`` checks it before each commit
+(``Field(max_length=n)``), and the SQLAlchemy column is a ``VARCHAR(n)`` (see :doc:`alchemy`). A ``float`` with a
+``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) is refused the same way when it has more digits
+before or after the decimal point than its ``DECIMAL`` column holds, so the database rounds nothing, and the generated tests and ``samples.py`` send values that fit. One that navigates associations needs other records, so ``database.py`` checks it before each commit
 instead, and refuses a change that breaks it with HTTP 422 naming the rule:
 
 .. code-block:: text

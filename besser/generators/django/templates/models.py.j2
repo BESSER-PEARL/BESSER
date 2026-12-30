@@ -113,6 +113,23 @@ _pre_migrate.connect(_keep_values, dispatch_uid=f"{__name__}._keep_values")
 _empty_list = list
 
 {% endif %}
+{% if has_decimals %}
+
+class _DecimalField(models.DecimalField):
+    """A number of ``max_digits`` digits, ``decimal_places`` of them after the point, that is a float in Python: methods
+    and rules compute with it and compare it with other floats."""
+
+    def from_db_value(self, value, expression, connection):
+        return None if value is None else float(value)
+
+    def to_python(self, value):
+        return super().to_python(repr(value) if isinstance(value, float) else value)  # the digits of 19.99, not 19.9899...
+
+    def clean(self, value, instance):
+        value = super().clean(value, instance)
+        return None if value is None else float(value)
+
+{% endif %}
 
 {# Enumeration definition -#}
 {%- for enum in model.get_enumerations()|sort(attribute='name') %}

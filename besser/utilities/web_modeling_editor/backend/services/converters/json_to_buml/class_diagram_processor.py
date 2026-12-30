@@ -183,17 +183,18 @@ def _apply_value_range(property_: Property, attr: dict[str, Any], class_name: st
         raise ConversionError(f"Invalid value range in class '{class_name}': {e}") from e
 
 
-def _parse_max_length(value: Any, class_name: str, attr_name: str) -> Optional[int]:
-    """Read the optional ``maxLength`` of a ClassAttribute.
+def _parse_whole_number(value: Any, field: str, class_name: str, attr_name: str,
+                        lowest: Optional[int] = None) -> Optional[int]:
+    """Read the optional whole number ``field`` of a ClassAttribute, of at least ``lowest`` when given.
 
-    ``None`` and an empty string mean no length. A whole number is kept, and a numeric
-    string (an older or hand-written save) is parsed. Anything else is a ConversionError.
+    ``None`` and an empty string mean unset. A whole number is kept, and a numeric string (an
+    older or hand-written save) is parsed. Anything else is a ConversionError.
     """
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
     message = (
-        f"Invalid maxLength {value!r} for attribute '{attr_name}' in class '{class_name}': "
-        f"it must be a whole number of at least 1."
+        f"Invalid {field} {value!r} for attribute '{attr_name}' in class '{class_name}': "
+        f"it must be a whole number{'' if lowest is None else f' of at least {lowest}'}."
     )
     if isinstance(value, bool):
         raise ConversionError(message)
@@ -204,7 +205,7 @@ def _parse_max_length(value: Any, class_name: str, attr_name: str) -> Optional[i
             value = int(value.strip())
         except ValueError:
             raise ConversionError(message) from None
-    if not isinstance(value, int) or value < 1:
+    if not isinstance(value, int) or (lowest is not None and value < lowest):
         raise ConversionError(message)
     return value
 
@@ -216,11 +217,28 @@ def _apply_max_length(property_: Property, attr: dict[str, Any], class_name: str
         ConversionError: when the length is not a whole number of at least 1, or the
             attribute is not of type str.
     """
-    max_length = _parse_max_length(attr.get("maxLength"), class_name, property_.name)
+    max_length = _parse_whole_number(attr.get("maxLength"), "maxLength", class_name, property_.name, lowest=1)
     try:
         property_.max_length = max_length
     except ValueError as e:
         raise ConversionError(f"Invalid maximum length in class '{class_name}': {e}") from e
+
+
+def _apply_decimal(property_: Property, attr: dict[str, Any], class_name: str) -> None:
+    """Set the optional (precision, scale) of an attribute from its ``precision`` and ``scale``.
+
+    Raises:
+        ConversionError: when a value is not a whole number, the scale is out of range or has no
+            precision, or the attribute is not of type float.
+    """
+    precision = _parse_whole_number(attr.get("precision"), "precision", class_name, property_.name)
+    scale = _parse_whole_number(attr.get("scale"), "scale", class_name, property_.name)
+    try:
+        property_.precision = precision
+        if scale is not None:
+            property_.scale = scale
+    except ValueError as e:
+        raise ConversionError(f"Invalid precision or scale in class '{class_name}': {e}") from e
 
 
 def _rows(data: dict, key: str, owner: str) -> list[dict]:
@@ -464,6 +482,7 @@ def _process_classes(
                 )
                 _apply_value_range(property_, attr, class_name)
                 _apply_max_length(property_, attr, class_name)
+                _apply_decimal(property_, attr, class_name)
                 cls.add_attribute(property_)
 
         for method in _rows(data, "methods", class_name):

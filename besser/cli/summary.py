@@ -278,11 +278,13 @@ def describe_model(loaded: LoadedModel, current: bool = False, everything: bool 
 
 
 def attribute_text(attribute: dict[str, Any]) -> str:
-    """An attribute as ``besser model add-attribute`` takes it: ``name:type``, ``str(50)``, ``?`` when optional, ``=default``;
-    one of several values, which only another tool or a script makes, as ``name:type[*]``."""
+    """An attribute as ``besser model add-attribute`` takes it: ``name:type``, ``str(50)``, ``float(10,2)``,
+    ``?`` when optional, ``=default``; one of several values, which only another tool or a script makes, as
+    ``name:type[*]``."""
     several = attribute.get("multiplicity")
     text = f"{attribute['name']}:{attribute['type']}"
     text += f"({attribute['max_length']})" if attribute.get("max_length") is not None else ""
+    text += f"({attribute['precision']},{attribute['scale']})" if attribute.get("precision") is not None else ""
     text += f"[{several}]" if several else "?" if attribute.get("optional") else ""
     text += f"={attribute['default']!r}" if attribute.get("default") is not None else ""
     text += (" (derived)" if attribute.get("derived") else "") + (" (read-only)" if attribute.get("read_only") else "")
@@ -492,6 +494,7 @@ def _attribute(attribute: Any) -> dict[str, Any]:
             "default": _plain(attribute.default_value), "derived": bool(attribute.is_derived),
             "read_only": bool(attribute.is_read_only),
             **({"max_length": attribute.max_length} if attribute.max_length is not None else {}),
+            **({"precision": attribute.precision, "scale": attribute.scale} if attribute.precision is not None else {}),
             # The attributes unique together, itself included: alone, it is unique by itself.
             **({"unique": [attribute.name] if attribute.is_id else unique_key(attribute.owner)}
                if attribute.is_external_id else {}),

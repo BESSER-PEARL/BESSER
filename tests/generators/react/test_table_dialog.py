@@ -379,3 +379,62 @@ def test_a_required_checkbox_is_not_marked_as_one_to_tick(build_app):
     checkbox = checkbox[:checkbox.index("</label>")]
 
     assert "{col.label}" in checkbox and "col.required" not in checkbox
+
+
+def test_a_float_with_a_precision_is_bound_by_what_its_column_holds():
+    price = Property(name="price", type=FloatType, precision=5, scale=2, max_value=50)
+    # The steps of a browser start at the minimum: from 0.005 on it would refuse 19.99
+    discount = Property(name="discount", type=FloatType, precision=4, scale=2, min_value=0.005, max_value=19.99)
+    whole = Property(name="whole", type=FloatType, precision=3)
+    ratio = Property(name="ratio", type=FloatType)
+    item = Class(name="Item", attributes={price, discount, whole, ratio})
+    table = Table(name="ItemTable", title="Items", action_buttons=True,
+                  columns=[FieldColumn(label="Price", field=price), FieldColumn(label="Discount", field=discount),
+                           FieldColumn(label="Whole", field=whole),
+                           FieldColumn(label="Ratio", field=ratio)],
+                  data_binding=DataBinding(name="item_binding", domain_concept=item))
+    generator = ReactGenerator(model=DomainModel(name="Shop", types={item}), gui_model=_gui(table))
+    chart = _table_charts(generator)[0]
+
+    for columns in ({column["field"]: column for column in chart["columns"]}, _form_columns(generator)):
+        assert (columns["price"]["minValue"], columns["price"]["maxValue"], columns["price"]["step"]) == (
+            -999.99, 50, "0.01")
+        assert (columns["discount"]["minValue"], columns["discount"]["maxValue"]) == (0.01, 19.99)
+        assert (columns["whole"]["minValue"], columns["whole"]["maxValue"], columns["whole"]["step"]) == (
+            -999, 999, "1")
+        assert not {"minValue", "maxValue", "step"} & columns["ratio"].keys()
+
+
+def test_the_dialog_steps_by_the_scale_of_an_attribute_and_of_a_link(build_app):
+    """Only a model with a precision changes the dialog."""
+    link = [("fee", "float", {"precision": 6, "scale": 2}), ("bonus", "float")]
+    for fields, step in ((link, "(linkField.step ?? 'any')"), ([("fee", "float")], "'any'")):
+        app = build_app({"Author": [("name", "str")], "Book": [("title", "str")], "Contract": fields},
+                        {"Authors": [{"type": "table", "attributes": {"id": "t", "data-source": "cls-Author"}}]},
+                        [("writes", ("Author", "authors", "0..*"), ("Book", "books", "0..*"))], {"writes": "Contract"})
+        dialog, page = app.file("components", "table", "TableComponent.tsx"), app.page("Authors")
+        assert f"step={{linkField.type === 'float' ? {step} : undefined}}" in dialog
+        # A browser counts the steps from the minimum, and without one from the value typed: it took 5.555
+        assert ("min={linkField.minValue}" in dialog) == ("step?: string" in dialog) == (fields is link)
+        assert ('"step": "0.01"' in page) == ('"minValue": -9999.99' in page) == (fields is link)
+
+
+def test_an_edit_leaves_an_empty_yes_no_and_an_empty_choice_empty(build_app, run_ts):
+    """Saving another field of the row stored "no" where nobody had answered, and the default of a choice."""
+    table = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx")
+    start = table.index("const value = formValues[col.field];\n                      if (")
+    branch = table[start:table.index("\n                    }\n                  });", start)]
+    sent = run_ts("""
+const toValue = (type: string, text: string): any => Number(text);
+const sent = (modalMode: string, type: string, nullable: boolean, value: any) => {
+  const processedValues: any = {}, col = { type, nullable, field: "f" }, formValues: any = { f: value }, editRowData: any = {};
+  (() => { """ + branch + """ })();
+  return processedValues;
+};
+console.log(JSON.stringify([
+  sent("edit", "bool", true, ""), sent("edit", "enum", true, ""), sent("edit", "bool", true, false),
+  sent("edit", "bool", true, true), sent("edit", "bool", false, ""), sent("edit", "enum", false, ""),
+  sent("add", "bool", true, ""), sent("add", "enum", true, ""), sent("edit", "int", true, ""),
+]));
+""")
+    assert sent == [{"f": None}, {"f": None}, {"f": False}, {"f": True}, {"f": False}, {}, {"f": False}, {}, {"f": None}]

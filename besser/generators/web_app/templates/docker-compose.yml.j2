@@ -2,6 +2,11 @@
 {# A Compose service name takes ASCII letters, digits, "." "_" and "-" only: an agent named "Café" is called by its place. #}
 {% macro service(place) %}{% set name = folder(agent_models, place - 1) %}{{ name ~ '_agent' if name.isascii() else 'agent-' ~ place }}{% endmacro %}
 {% set slugs = agent_models | map('agent_slug') | list %}
+{% if docker_name %}
+# The app's containers and its volume with the records are named after this. Under another name it starts without records.
+name: "{{ docker_name }}"
+
+{% endif %}
 services:
   frontend:
     build:

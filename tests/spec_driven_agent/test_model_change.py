@@ -149,6 +149,24 @@ def test_max_length_changes_are_listed():
     assert describe_model_change(short, short) == []
 
 
+def test_precision_and_scale_changes_are_listed():
+    def with_price(**kwargs):
+        price = Property(name="price", type=PrimitiveDataType("float"), **kwargs)
+        return model_summary(DomainModel(name="Shop", types={Class(name="Item", attributes={price})}))
+
+    plain = with_price()
+    assert "precision" not in plain["classes"]["Item"]["attributes"]["price"]
+    money = with_price(precision=10, scale=2)
+    entry = money["classes"]["Item"]["attributes"]["price"]
+    assert (entry["precision"], entry["scale"]) == (10, 2)
+    assert describe_model_change(plain, money) == ["Item.price precision and scale none -> (10, 2)"]
+    assert describe_model_change(money, with_price(precision=12, scale=2)) == [
+        "Item.price precision and scale (10, 2) -> (12, 2)",
+    ]
+    assert describe_model_change(money, plain) == ["Item.price precision and scale (10, 2) -> none"]
+    assert describe_model_change(money, money) == []
+
+
 def test_a_bound_written_as_int_or_as_float_is_the_same_range():
     def rating(low, high):
         model = _domain({"Room": {"rating": "float"}})

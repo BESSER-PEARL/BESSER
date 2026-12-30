@@ -25,6 +25,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters import (
     process_class_diagram,
     process_gui_diagram,
 )
+from tests.generators.backend.generated_app import booted
 
 TESTS = pathlib.Path(__file__).parents[2]
 LIBRARY_CLASS = TESTS / "generators" / "fixtures" / "library_template_class_diagram.json"
@@ -500,3 +501,33 @@ def test_the_update_comments_say_what_put_changes(tmp_path):
             "holds,\n      keeps any other relation left out,\n      never changes `passwordHash`. */") in client
     assert ("/** PUT /note/{note_id}/: replaces every attribute and each to-one relation whose key the record holds,\n"
             "      keeps any other relation left out. */") in client
+
+
+@pytest.mark.parametrize("uniform_responses", [False, True])
+def test_a_record_just_created_has_its_id_whatever_the_api_answers(tmp_path, run_ts, uniform_responses):
+    """With ``uniform_responses`` the API answers ``{"book": ...}``: the client returned that as the Book, without an id."""
+    model = DomainModel(name="Shop", types={Class(name="Book", attributes={Property(name="title", type=StringType)})})
+    screen = Screen(name="Home", description="", view_elements=set(), is_main_page=True)
+    gui = GUIModel(name="GUI", package="app", versionCode="1", versionName="1.0", description="",
+                   modules={Module(name="Main", screens={screen})})
+    WebAppGenerator(model, gui, output_dir=str(tmp_path / "app"), uniform_responses=uniform_responses, tests=True).generate()
+    with booted(tmp_path / "app" / "backend") as (client, _samples):
+        answers = [client.post("/book/", json={"title": "Dune"}).json(), client.put("/book/1/", json={"title": "Emma"}).json()]
+    assert ("book" in answers[0]) == uniform_responses
+
+    generated = tmp_path / "app" / "frontend" / "src" / "api" / "generated"
+    (tmp_path / "client.ts").write_text(_runnable(_read(generated / "client.ts")), encoding="utf-8")
+    _install_axios_stub(tmp_path)
+    records = run_ts(f"""
+const {{ bookApi }} = await import("./client.ts");
+const {{ answer }} = await import("axios");
+const [created, updated] = {json.dumps(answers)};
+answer({{ status: 200, data: created }});
+const one = await bookApi.create({{ title: "Dune" }} as any);
+answer({{ status: 200, data: updated }});
+console.log(JSON.stringify([one, await bookApi.update(1, {{ title: "Emma" }} as any)]));
+""", name="run.mts")
+    assert records == [{"id": 1, "title": "Dune"}, {"id": 1, "title": "Emma"}]
+
+    line = next(line for line in _read(tmp_path / "app" / "backend" / "API.md").splitlines() if "POST /book/`" in line)
+    assert ('{"book": Book}' in line) == uniform_responses, line

@@ -17,6 +17,8 @@ One file, ``test_hypothesis.py``, with:
 - **tests of OCL post-conditions**: a method with a post-condition is called with sample arguments, and the condition,
   translated to Python, must hold.
 
+A ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) gets values that fit it.
+
 .. code-block:: python
     :caption: output/test_hypothesis.py
 

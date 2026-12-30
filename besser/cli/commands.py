@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections
 import contextlib
 import dataclasses
+import hashlib
 import importlib.util
 import itertools
 import json
@@ -23,7 +24,7 @@ from besser.BUML.metamodel.deployment import DeploymentModel, Provider, PublicCl
 from besser.BUML.metamodel.gui import GUIModel, Link
 from besser.BUML.metamodel.quantum import QuantumCircuit
 from besser.BUML.metamodel.state_machine.agent import Agent
-from besser.BUML.metamodel.structural import Class, DomainModel
+from besser.BUML.metamodel.structural import Class, DomainModel, NamedElement
 from besser.cli import loading
 from besser.cli import schema as schema_module
 from besser.cli.agent_text import lost_in
@@ -765,6 +766,24 @@ _INIT_OPTIONS = {"backend": "{ tests = true, uniform_responses = true }",
 _INIT_CONFTEST = "conftest.py"
 
 
+def _init_options(generator: str, root: Path, folder: str) -> str | None:
+    """The options of the output ``folder`` of a new project in ``root``; None when its generator has none to set. A web
+    app has a name of its own in Docker: every project has it in ``web_app/``, and Compose would give all of them one
+    volume. One that is there already keeps the name it has, or none, and so its records."""
+    options = _INIT_OPTIONS.get(generator)
+    if generator != "web_app":
+        return options
+    compose = root / folder / "docker-compose.yml"
+    if compose.is_file():
+        kept = re.search(r'^name: "([a-z0-9_-]+)"$', compose.read_text(encoding="utf-8", errors="replace"), re.M)
+        name = kept and kept.group(1)
+    else:
+        project = root.resolve()
+        own = hashlib.sha256(str(project).encode("utf-8", "surrogateescape")).hexdigest()[:6]
+        name = f'{re.sub(r"[^a-z0-9]+", "-", project.name.lower()).strip("-") or "app"}-{own}'
+    return options.replace(" }", f', docker_name = "{name}" }}') if name else options
+
+
 # Generators that write API tests (option 'tests'): the folder of their pytest fixtures in the output's dir.
 _INIT_TEST_FIXTURES = {"backend": ("tests",), "web_app": ("backend", "tests")}
 # What the generated API tests import; 'besser apply' runs them only when all are installed.
@@ -805,22 +824,23 @@ def _free_dir(root: Path, generator: str) -> str:
             return name
 
 
-def _init_config(kind: str, folder: str | None, can_test: bool = True) -> str | None:
-    """The ``besser.toml`` of a new project whose model is of ``kind``, with its output in ``folder``; None when
-    no generator reads it.
+def _init_config(kind: str, root: Path, folder: str | None, can_test: bool = True) -> str | None:
+    """The ``besser.toml`` of a new project in ``root`` whose model is of ``kind``, with its output in ``folder``; None
+    when no generator reads it.
     An output that can generate its API tests does, and ``test`` runs them unless ``can_test`` is false.
     An output whose generator cannot merge is overwritten, or every build but the first would refuse it."""
     generator = _init_generator(kind)
     if generator is None:
         return None
     tests = generator in _INIT_TEST_FIXTURES
+    options = _init_options(generator, root, folder)
     test = 'test = "python -m pytest -q"' if tests and can_test else '# test = "python -m pytest -q"'
     return (f'model = "{_INIT_MODEL}"\n'
             f"{test}   # what 'besser apply' runs after the build\n\n"
             f"[output.{generator}]\n"
             f'generator = "{generator}"\n'
             f'dir = "{folder}"\n'
-            + (f"options = {_INIT_OPTIONS[generator]}\n" if generator in _INIT_OPTIONS else "")
+            + (f"options = {options}\n" if options else "")
             + ("" if get_generator(generator).supports_regenerate else
                "overwrite = true   # a build replaces the files it generates: edits made in them are lost\n"))
 
@@ -915,7 +935,7 @@ def init(folder: str = ".", kind: str | None = None) -> Result:
         generator = _init_generator(kind)
         output_dir = _free_dir(root, generator) if generator else None
         planned = {_INIT_MODEL: starter_source(kind, _INIT_MODEL),
-                   CONFIG_FILENAME: _init_config(kind, output_dir, not missing),
+                   CONFIG_FILENAME: _init_config(kind, root, output_dir, not missing),
                    **STARTERS[kind].files}
         for name, text in planned.items():
             target = root / name
@@ -2906,11 +2926,16 @@ DEFAULT_MODEL_FILE = "model.py"
 
 
 def default_model_path(config_path: str = CONFIG_FILENAME) -> str:
-    """The model file of ``besser.toml`` when it names one, else ``model.py``."""
-    try:
-        return load_default_model(config_path) or DEFAULT_MODEL_FILE
-    except ConfigError:
+    """The model file of ``besser.toml`` when it names one, else ``model.py``, also without a ``besser.toml``.
+
+    Raises:
+        ConfigError: The file has a mistake, so the model it means is not known for sure.
+    """
+    if not os.path.lexists(config_path):
         return DEFAULT_MODEL_FILE
+    with contextlib.suppress(NoOutputError):
+        load_config(config_path)
+    return load_default_model(config_path) or DEFAULT_MODEL_FILE
 
 
 def _read_model_text(path: Path) -> str:
@@ -3067,9 +3092,40 @@ def _not_built(path: Path, kind: str, what: str, generator: str) -> list[str]:
                     f", then move your code out of {backend.output_dir}/ and delete it")
         return [f"no output of {CONFIG_FILENAME} builds {what}; change [output.{backend.name}] to "
                 f"generator = \"{generator}\", dir = \"{folder}\"{then}"]
-    options = f"\n  options = {_INIT_OPTIONS[generator]}" if generator in _INIT_OPTIONS else ""
+    options = _init_options(generator, Path(), folder)
+    options = f"\n  options = {options}" if options else ""
     return [f"no output of {CONFIG_FILENAME} builds {what}; add:\n  [output.{generator}]\n  "
             f"generator = \"{generator}\"\n  dir = \"{folder}\"{options}"]
+
+
+def _name_problem(operation: Operation, kind: str) -> str | None:
+    """Why the class, association, enumeration or constraint ``operation`` adds cannot have the name it gives."""
+    name = operation.args.get("name")
+    if kind != "domain" or name is None:
+        return None
+    try:
+        NamedElement(name)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+_MAX_OBJECT_ERRORS = 5
+
+
+def _object_warnings(before: LoadedModels, after: LoadedModels) -> list[str]:
+    """One warning per object model of the file that a change of its classes made invalid. No refusal: the links a new
+    association requires can only be made once it is there."""
+    known = {error for model in before.of_kind("object") for error in _validate_model(model)["errors"]}
+    warnings = []
+    for model in after.of_kind("object"):
+        errors = sorted(error for error in _validate_model(model)["errors"] if error not in known)
+        if errors:
+            more = f"\n  and {len(errors) - _MAX_OBJECT_ERRORS} more" if len(errors) > _MAX_OBJECT_ERRORS else ""
+            warnings.append("\n  ".join([f"the objects of {model.name} now lack a link this change requires, so that model "
+                                         "is invalid ('besser model connect OBJECT OBJECT --as END' adds one):",
+                                         *errors[:_MAX_OBJECT_ERRORS]]) + more)
+    return warnings
 
 
 def _cut(line: str, width: int = 140) -> str:
@@ -3082,7 +3138,11 @@ def model(operations: Sequence[Operation], model_path: str | None = None, use: S
     The file is written once, after every operation: when the new text loads, holds each change
     and has no validation error the old text did not have. Otherwise nothing is written.
     """
-    path = ShownPath(model_path or default_model_path())
+    try:
+        path = ShownPath(model_path or default_model_path())
+    except ConfigError as exc:
+        return failure("model", f"{exc}. No file was changed: correct {CONFIG_FILENAME}, or name the model file with "
+                                "-f FILE", data={"changes": []}, cause=exc)
     data: dict[str, Any] = {"model": path.as_posix(), "changes": []}
     try:
         with _alone("model", path, data):  # from the read to the write: an edit made in between would be lost
@@ -3129,6 +3189,8 @@ def _edit_model(operations: Sequence[Operation], path: Path, use: Sequence[str],
             all_after = load_python_text(path, edited.text)[0]
             changed[kind] = pick_model(all_after, use, kind)
         except (ModelLoadError, EditError) as exc:
+            if problem := _name_problem(operation, kind):
+                return failure("model", f"{operation.line}: {problem} ({path} not changed)", data=data, cause=exc)
             return failure("model", f"{operation.line}: the change would break {path} ({exc}); not changed: "
                                     "make it by hand", EXIT_FAILED, data, exc)
         # Checked on the model of this step: a later operation of a batch may rename or remove what it added.
@@ -3173,6 +3235,8 @@ def _edit_model(operations: Sequence[Operation], path: Path, use: Sequence[str],
     if "domain" in changed:
         before = pick_model(loaded_before, use, "domain").model if loaded_before.of_kind("domain") else None
         warnings += _left_behind(path, operations, before)
+        if "object" not in changed:  # else its errors were refused above
+            warnings += _object_warnings(loaded_before, all_after)
     for kind, loaded_model in changed.items():
         loose_ends = EDITORS[kind].loose_ends
         before = loose_ends(pick_model(loaded_before, use, kind).model) if loaded_before.of_kind(kind) else []

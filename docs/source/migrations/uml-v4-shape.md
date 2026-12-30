@@ -235,6 +235,14 @@ type ClassifierMember = {
   // (a whole number >= 1). Absent when there is no limit. The backend reads and writes it as
   // B-UML Property.max_length; a length on another type, or a bad value, is a ConversionError.
   maxLength?: number;
+  // Attribute rows only: optional exact number of digits, allowed on 'float' attributes only.
+  // `precision` is the total number of digits (a whole number >= 1), `scale` the number after the
+  // decimal point (a whole number from 0 to `precision`; 0 when only `precision` is given). A scale
+  // without a precision is refused. Absent when unset; the backend writes both when a precision is set.
+  // It reads and writes them as B-UML Property.precision / scale; a bad value, or one on another
+  // type, is a ConversionError.
+  precision?: number;
+  scale?: number;
   // Method rows only — structured signature (the inspector mirrors
   // returnType onto attributeType; 'any' means "no explicit return type":
   // the backend reads it as an untyped method (Method.type = None), and

@@ -18,6 +18,8 @@ export interface FormBlockProps {
   // "edit" changes the record the page shows, "create" adds one
   mode?: "create" | "edit";
   kept?: KeptValue[];
+  // The page shows a record of this subclass of the form's class: its key and query as one of the form's class
+  openAs?: { cls: string; keyFields: string[]; query?: string };
   // The mandatory links without a field in the form, and the class each leads to
   linksToAdd?: Array<{ field: string; entity: string }>;
   // The page to open after saving, else the text to show
@@ -76,6 +78,7 @@ export const FormBlock: React.FC<FormBlockProps> = ({
   fields = [],
   mode = "create",
   kept = [],
+  openAs,
   linksToAdd = [],
   successPath,
   successRecord,
@@ -92,8 +95,10 @@ export const FormBlock: React.FC<FormBlockProps> = ({
   const editing = mode === "edit";
   const navigate = useNavigate();
   const page = useRecord();
-  // A page that shows a record of another class has none for this form
-  const open = page.cls === entity ? page : { id: undefined, query: "", record: null, status: "none" as const };
+  // A page that shows a record of another class has none for this form; one of a subclass is one of this class too
+  const open = page.cls === entity ? page
+    : openAs && page.cls === openAs.cls ? { ...page, id: recordPath(page.record, openAs.keyFields), query: openAs.query ?? "" }
+    : { id: undefined, query: "", record: null, status: "none" as const };
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   // Counts the records added: a new one starts from fresh controls

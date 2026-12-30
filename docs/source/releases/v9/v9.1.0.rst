@@ -365,6 +365,16 @@ A ``str`` attribute can have a maximum length: ``str(50)`` in the class diagram,
 nothing changes. A longer value is refused by the FastAPI backend (HTTP 422), Pydantic, Django, Spring and JSON Schema, and
 the SQL, SQLAlchemy and Supabase columns are ``VARCHAR(n)``. See :doc:`../../buml_language/model_types/structural`.
 
+Precision and scale of a number
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A ``float`` attribute can have a ``precision`` (all digits) and a ``scale`` (digits after the point), for example 10 and 2 for a
+price: ``besser model add-attribute Book "price:float(10,2)"``. Without them nothing changes. The SQL and SQLAlchemy columns are
+``DECIMAL(precision, scale)``, and the values in Python stay ``float``. Pydantic, the FastAPI backend and Django refuse a value
+with more digits, the forms of a web app say so before it is sent, and Supabase, Spring, JSON Schema and the generated tests follow
+them too. A generated backend keeps its records when an attribute
+gets them later, if every value fits. See :doc:`../../buml_language/model_types/structural`.
+
 Easier to use
 -------------
 
@@ -407,6 +417,12 @@ Generated web apps
   a ``.gitignore`` leaves out local databases and ``.env`` files. ``generate()`` and
   ``besser regenerate`` keep the lines you add to it, and give a ``.gitignore`` of your own from before the missing ones.
   ``besser generate --force`` replaces it.
+* **Each new project keeps its own records in Docker.** All projects of ``besser init`` shared one volume, so one app could
+  show the records of another. An app you already have keeps its volume; ``docker_name`` gives it one of its own, see
+  :doc:`../../generators/full_web_app`.
+* With ``uniform_responses``, ``(await bookApi.create(...)).id`` is the id of the new record, and ``API.md`` shows the answer.
+* An edit form of a class opens on the page of a record of its subclass. Changing one field in a table no longer turns an
+  unanswered yes/no into No.
 * The agents of an app can run side by side without Docker; the app's ``README.md`` gives the commands, and says where the
   bot token of an agent on Telegram goes. A chat that names an agent the app cannot reach says so. Before, another agent
   could answer in it.
@@ -531,6 +547,11 @@ GitHub
 * If the repository's model has elements your project does not have, and the editor cannot know whether you removed them,
   the deploy waits on such a branch too, and the editor names them.
 * The last deploy is also found from another browser, for apps deployed with BESSER 8.11.0 or later.
+* **The keys, tokens and passwords of an agent stay out of the repository.** Render asks for them when it creates the
+  service. To start the agent on your computer, write them into its ``config.yaml`` first and do not commit that; the file
+  and the README of a new repository say where. For an agent that is online already, deploy it again and enter them on the Environment page of its service, under
+  the names in the repository's ``render.yaml``. If you deployed an agent with keys before, the history of its
+  repository still has them: replace them with new ones at the provider.
 * **GitHub sign-in finishes in the browser tab that started it.** Editor tabs opened before the update can still sign in
   with this version of the backend.
 
@@ -586,6 +607,11 @@ PostgreSQL.
 Spec-Driven Agent
 ~~~~~~~~~~~~~~~~~
 
+* **A run can use a second AI model for its simple steps**, such as listing the work and checking the requirements; the
+  first model still writes the code. Name it with ``simple_llm`` in the request or in ``LLMGenerator``, or with
+  ``--simple-llm`` on the command line. It does not always save money: with a Claude, OpenAI or Mistral first model a run
+  usually costs more, not less, and says so when it starts. Without a second model nothing changes. See
+  :ref:`spec-driven-two-models`.
 * **Pushing a run writes its history to the** ``.besser/`` **folder** of the repository: ``README.md`` is the index, and
   ``runs/`` has one file for each of the last 50 runs, with your request and the files that changed. Keep it in the
   repository. Everyone who can read the repository can read it.
@@ -779,6 +805,9 @@ named after the ends of the association, two objects are linked once (which Pyda
 each linked class lists its links
 (``student.enrollments``). See :ref:`the Python page <python_association_classes>` for the names.
 
+The FastAPI backend stores the further lists of an association class, such as the discounts of an order line; it accepted
+and dropped them before.
+
 **Generating an existing application again.** Models without association classes give the same code as before. With one:
 
 * **Django** needs a migration written by hand to keep the links, see :ref:`this example <django_association_class_migration>`. The one
@@ -852,7 +881,9 @@ Other generators
 ~~~~~~~~~~~~~~~~
 
 **SQL.** The default value of an attribute is written into the script as a ``DEFAULT`` clause, so a row inserted by plain SQL
-gets it too, and so is an index for each foreign key. See :doc:`../../generators/sql`.
+gets it too, and so is an index for each foreign key. A link that closes a circle of tables, such as the required manager of
+an employee, has its foreign key, and PostgreSQL runs a script with an enumeration in several columns. See
+:doc:`../../generators/sql`.
 
 **MySQL and MariaDB.** A ``float`` attribute is a ``DOUBLE`` column: ``FLOAT`` rounded ``199999.99`` to ``200000``.
 

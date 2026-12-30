@@ -857,6 +857,25 @@ def test_a_text_longer_than_the_new_length_is_refused(shop):
     shop.assert_untouched(before)
 
 
+@pytest.mark.parametrize("value, fits", [("19.99", True), ("12.0", True), ("19.999", False), ("12345.5", False)])
+def test_a_number_gets_its_digits_when_each_value_has_no_more(shop, value, fits):
+    shop.generate(book(Property("price", FloatType)))
+    shop.fill(f"INSERT INTO book VALUES (1, {value})")
+    before = shop.hash()
+    shop.generate(book(Property("price", FloatType, precision=6, scale=2)))
+
+    result = shop.migrate()
+
+    if fits:
+        assert result["exit_code"] == 0, result
+        assert shop.sql("SELECT price FROM book") == [(float(value),)]
+        shop.generate(book(Property("price", FloatType)))
+        assert shop.migrate()["exit_code"] == 0 and shop.sql("SELECT price FROM book") == [(float(value),)]
+    else:
+        assert result["exit_code"] == 1 and f"Book.price holds {value}, which does not fit 6 digits" in str(result)
+        shop.assert_untouched(before)
+
+
 def test_an_answer_longer_than_the_attribute_is_refused(shop):
     shop.generate(book(number("pages")))
     shop.fill("INSERT INTO book VALUES (1, 5)")

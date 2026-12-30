@@ -1352,6 +1352,7 @@ class PageBuilderMixin:
                 "fields": fields if bound else None,
                 "mode": "edit" if is_edit else None,
                 "kept": node.get("kept") if is_edit else None,
+                "openAs": node.get("open_as") if is_edit else None,
                 "linksToAdd": node.get("links_to_add") if bound else None,
                 "successPath": node.get("success_path"),
                 "successRecord": node.get("success_record"),

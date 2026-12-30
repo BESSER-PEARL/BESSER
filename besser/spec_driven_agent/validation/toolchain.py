@@ -21,6 +21,7 @@ import logging
 import os
 import re as _re
 import stat
+from pathlib import Path
 from typing import NamedTuple
 
 from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
@@ -485,38 +486,15 @@ def _collect_tsc_issues(
         if not deps_installed and not setup_allowed:
             issues.append(required_check_unverified(f"tsc [{rel}]", "dependencies are not installed; only partial source checks are possible"))
         results = []
-        err_lines = []
         try:
             for config in _tsc_configs(project_dir):
                 project_arg, cleanup = _tsc_project_arg(project_dir, deps_installed, config)
                 try:
-                    argv = [tsc_bin, "--noEmit", "-p", project_arg]
-                    result = run_confined(
-                        argv,
+                    results.append(run_confined(
+                        [tsc_bin, "--noEmit", "-p", project_arg],
                         workspace=output_dir, cwd=project_dir, timeout=60,
                         env=_safe_subprocess_env(),
-                    )
-                    results.append(result)
-                    existing_components = set()
-                    if _TSC_COMPONENT_FILE_RE.search(result.stdout or ""):
-                        try:
-                            trace = run_confined(
-                                [*argv, "--traceResolution"], workspace=output_dir,
-                                cwd=project_dir, timeout=60, env=_safe_subprocess_env(),
-                            )
-                            existing_components.update(_existing_tsc_components(trace.stdout or "", workspace))
-                        except (SandboxUnavailable, subprocess.TimeoutExpired, OSError):
-                            pass  # Keep the original diagnostics when resolution cannot be verified.
-                    for line in (result.stdout or "").splitlines():
-                        line = line.strip()
-                        if not line or "error" not in line.lower():
-                            continue
-                        component = _TSC_COMPONENT_FILE_RE.search(line)
-                        if component:
-                            source = os.path.normcase(os.path.realpath(os.path.join(project_dir, component["file"])))
-                            if (source, component["spec"]) in existing_components:
-                                continue
-                        err_lines.append(line)
+                    ))
                 finally:
                     cleanup()
         except SandboxUnavailable as exc:
@@ -539,7 +517,7 @@ def _collect_tsc_issues(
         # ``file(line,col): error TSxxxx: message`` format.
         output = [line for result in results for line in (result.stdout or "").strip().splitlines()]
         found = list(dict.fromkeys(ln.strip() for ln in output if ln.strip() and "error" in ln.lower()))
-        err_lines = list(dict.fromkeys(err_lines))
+        err_lines = _without_framework_components(found, project_dir, output_dir)
         result = next((result for result in results if result.returncode != 0), results[0])
         if not err_lines and (found or result.returncode == 0):
             continue
@@ -599,45 +577,43 @@ def _collapse_repeated_names(err_lines: list[str], pattern: _re.Pattern | None =
 # one names a package. Only the first is checkable without an install.
 _TSC_MISSING_MODULE_RE = _re.compile(
     r"error TS2307:.*?Cannot find module ['\"](?P<spec>[^'\"]+)['\"]")
-# Only existing files can be left to the framework's own compiler (vue-tsc, svelte-check).
+# tsc cannot read these files; the framework's own compiler can (vue-tsc, svelte-check).
 _TSC_COMPONENT_FILE_RE = _re.compile(
     r"^(?P<file>.+)\(\d+,\d+\): error TS2307: Cannot find module ['\"]"
-    r"(?P<spec>.+\.(?:vue|svelte|astro))['\"]", _re.M)
-_TSC_RESOLUTION_RE = _re.compile(r"^======== Resolving module '(.+)' from '(.+)'\. ========")
-# A file or an alias has a candidate location; of a package's component the trace names only ``Button.vue.ts``
-# (TypeScript 4) or the ``File name`` whose extension it strips (5).
-_TSC_CANDIDATE_RE = _re.compile(
-    r"^(?:Loading module as file / folder, candidate module location|File(?: name)?) "
-    r"'(.+\.(?:vue|svelte|astro))(?:\.(?:d\.)?tsx?)?'(?:,| has a | does not exist| exists)")
+    r"(?P<spec>.+\.(?:vue|svelte|astro))['\"]")
 # TS1000-TS1999 is the syntactic range; no dependency install can change it.
 _TSC_SYNTAX_RE = _re.compile(r"error TS1\d{3}:")
 # Invalid option names/types/values are config syntax, independent of packages.
 _TSC_INVALID_OPTION_RE = _re.compile(r"error TS(?:5023|5024|5025|6046):")
 
 
-def _existing_tsc_components(trace: str, workspace: str) -> set[tuple[str, str]]:
-    """Existing component candidates, keyed by importing file and specifier.
+def _without_framework_components(err_lines: list[str], project_dir: str, output_dir: str) -> list[str]:
+    """``err_lines`` without the component imports that only the framework's own build can judge.
 
-    Let tsc resolve aliases, inherited options and fallback paths. Its normal
-    resolution ignores framework extensions, but the trace names the paths
-    it considered; their existence is the evidence for leaving them to the
-    framework compiler.
+    tsc reports TS2307 for every ``.vue``, ``.svelte`` or ``.astro`` import, also of a file that is there. It is
+    a fault here only when no file in the workspace has that name and the import names no installed package.
+    A right name in a wrong folder is left to the build: which folder an alias means is not guessed here.
     """
-    existing = set()
-    current = None
-    for line in trace.splitlines():
-        resolution = _TSC_RESOLUTION_RE.match(line)
-        if resolution:
-            spec, source = resolution.groups()
-            current = (os.path.normcase(os.path.realpath(source)), spec)
-        elif line.startswith("========"):
-            current = None
-        elif current and current[1].endswith((".vue", ".svelte", ".astro")):
-            candidate = _TSC_CANDIDATE_RE.match(line)
-            path = os.path.realpath(candidate[1]) if candidate else ""
-            if path.startswith(workspace + os.sep) and os.path.isfile(path):
-                existing.add(current)
-    return existing
+    from besser.spec_driven_agent.validation.frontend_resolution import _package_name
+
+    imports = {line: match for line in err_lines if (match := _TSC_COMPONENT_FILE_RE.search(line))}
+    if not imports:
+        return err_lines
+    names: set[str] = set()
+    for _root, dirs, files in walk_plain(output_dir):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", ".git") and not d.startswith(".besser_")]
+        names.update(name.casefold() for name in files)
+
+    def left_to_the_build(source: str, spec: str) -> bool:
+        if spec.rpartition("/")[2].casefold() in names:
+            return True
+        if spec.startswith((".", "/")):
+            return False  # a path, not a package
+        importer = Path(os.path.normpath(os.path.join(project_dir, source)))
+        return any((folder / "node_modules" / _package_name(spec)).is_dir() for folder in importer.parents)
+
+    return [line for line in err_lines
+            if line not in imports or not left_to_the_build(imports[line]["file"], imports[line]["spec"])]
 
 
 # Written next to the real tsconfig so its relative include/exclude/baseUrl

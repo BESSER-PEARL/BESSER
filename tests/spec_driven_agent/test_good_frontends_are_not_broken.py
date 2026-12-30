@@ -115,8 +115,7 @@ def test_a_refused_proxy_is_distinguished_from_an_apps_service(tmp_path, monkeyp
     assert [_classify_issue(issue).severity for issue in issues] == [severity]
 
 
-def _tsc(tmp_path, monkeypatch, files: dict, said: dict, installed: bool = True,
-         trace: str = "") -> tuple[list[str], list[str]]:
+def _tsc(tmp_path, monkeypatch, files: dict, said: dict, installed: bool = True) -> tuple[list[str], list[str]]:
     """The findings, and the configs tsc read, when it prints ``said[config]``."""
     for name, text in files.items():
         path = tmp_path / name
@@ -131,11 +130,6 @@ def _tsc(tmp_path, monkeypatch, files: dict, said: dict, installed: bool = True,
         if config == toolchain._TSC_PROBE_NAME:
             with open(os.path.join(cwd, config), encoding="utf-8") as handle:
                 config = json.load(handle)["extends"].removeprefix("./")
-        if "--traceResolution" in argv:
-            if isinstance(trace, Exception):
-                raise trace
-            out = trace.get(config, "") if isinstance(trace, dict) else trace
-            return subprocess.CompletedProcess(argv, 2, out, "")
         read.append(config)
         out = said.get(config, "")
         if isinstance(out, Exception):
@@ -183,9 +177,8 @@ def test_other_configs_are_read_as_they_are(tmp_path, monkeypatch, files, expect
 def test_a_component_only_its_own_compiler_reads_is_no_type_error(tmp_path, monkeypatch):
     said = ("src/main.ts(2,17): error TS2307: Cannot find module './App.vue' or its corresponding type "
             "declarations.\n")
-    trace = _component_trace(tmp_path, "./App.vue", "src/main.ts", "src/App.vue")
     assert _tsc(tmp_path, monkeypatch, {**_VITE, "src/App.vue": "<h1>Shop</h1>"},
-                {"tsconfig.app.json": said}, trace=trace)[0] == []
+                {"tsconfig.app.json": said})[0] == []
 
 
 @pytest.mark.parametrize("diagnostic", [
@@ -207,86 +200,65 @@ def test_an_older_compiler_rejecting_the_checks_probe_is_not_an_app_defect(tmp_p
     assert issues and all(_classify_issue(issue).severity == "warning" for issue in issues)
 
 
-def _component_trace(folder, spec, source, target):
-    return (f"======== Resolving module '{spec}' from '{folder / source}'. ========\n"
-            f"Loading module as file / folder, candidate module location '{folder / target}', "
-            "target file type 'TypeScript'.\n"
-            f"======== Module name '{spec}' was not resolved. ========\n")
+def _missing(spec: str, source: str = "src/main.ts") -> str:
+    return f"{source}(1,18): error TS2307: Cannot find module '{spec}' or its corresponding type declarations."
 
 
 @pytest.mark.parametrize("extension", ["vue", "svelte", "astro"])
-@pytest.mark.parametrize("aliased", [False, True])
+@pytest.mark.parametrize("folder", ["./", "@/", "@/views/"])
 @pytest.mark.parametrize("exists", [False, True])
 def test_only_existing_components_are_left_to_the_framework_compiler(
-        tmp_path, monkeypatch, extension, aliased, exists):
-    spec = ("@/" if aliased else "./") + f"View.{extension}"
-    source, target = "src/main.ts", f"src/View.{extension}"
-    diagnostic = f"{source}(1,18): error TS2307: Cannot find module '{spec}' or its corresponding type declarations."
-    files = {**_VITE, **({target: "<h1>Shop</h1>"} if exists else {})}
-    trace = _component_trace(tmp_path, spec, source, target)
+        tmp_path, monkeypatch, extension, folder, exists):
+    """tsc says the same of both. Two importers in one folder: the second was a blocker once."""
+    spec = f"{folder}View.{extension}"
+    said = [_missing(spec), _missing(spec, "src/admin.ts"), _missing(spec, "src/router/index.ts")]
+    files = {**_VITE, **({f"src/{folder[2:]}View.{extension}": "<h1>Shop</h1>"} if exists else {})}
 
-    issues, _ = _tsc(tmp_path, monkeypatch, files, {"tsconfig.app.json": diagnostic}, trace=trace)
+    issues, read = _tsc(tmp_path, monkeypatch, files, {"tsconfig.app.json": "\n".join(said)})
 
-    assert issues == ([] if exists else [f"tsc [.]: {diagnostic}"])
+    assert issues == ([] if exists else [f"tsc [.]: {line}" for line in said])
+    assert read == [".", "tsconfig.app.json", "tsconfig.node.json"]  # one compiler run for each config
 
 
-@pytest.mark.parametrize("line", [
-    "File '{}.ts' does not exist.",
-    "File name '{}' has a '.vue' extension - stripping it.",
+@pytest.mark.parametrize("spec, installed, left", [
+    ("ui-kit/Button.vue", "node_modules/ui-kit", True),
+    ("@acme/kit/src/Button.vue", "node_modules/@acme/kit", True),
+    ("ui-kit/Button.vue", "src/node_modules/ui-kit", True),
+    ("ui-kit/Button.vue", "node_modules/other", False),
+    ("@acme/kit/Button.vue", "node_modules/@acme/other", False),
+    ("@/Typo.vue", "node_modules/ui-kit", False),
+    ("./Typo.vue", "node_modules/ui-kit", False),
+    ("../Typo.vue", "node_modules/ui-kit", False),
+    ("/src/Typo.vue", "node_modules/ui-kit", False),
 ])
-@pytest.mark.parametrize("exists", [False, True])
-def test_a_component_of_a_package_is_left_to_the_framework_compiler(tmp_path, monkeypatch, line, exists):
-    """What TypeScript 4 and 5 print for one: there is no candidate location."""
-    diagnostic = "src/main.ts(1,18): error TS2307: Cannot find module 'ui-kit/Button.vue'."
-    target = "node_modules/ui-kit/Button.vue"
-    trace = (f"======== Resolving module 'ui-kit/Button.vue' from '{tmp_path / 'src/main.ts'}'. ========\n"
-             + line.format(tmp_path / target) + "\n")
+def test_a_component_of_an_installed_package_is_left_to_the_framework_compiler(
+        tmp_path, monkeypatch, spec, installed, left):
+    files = {**_VITE, f"{installed}/package.json": "{}"}
 
-    issues, _ = _tsc(tmp_path, monkeypatch, {**_VITE, **({target: "<b/>"} if exists else {})},
-                     {"tsconfig.app.json": diagnostic}, trace=trace)
+    issues, _ = _tsc(tmp_path, monkeypatch, files, {"tsconfig.app.json": _missing(spec)})
 
-    assert issues == ([] if exists else [f"tsc [.]: {diagnostic}"])
+    assert issues == ([] if left else [f"tsc [.]: {_missing(spec)}"])
 
 
-def test_a_component_beside_the_project_or_under_a_quoted_name_is_found(tmp_path, monkeypatch):
-    spec = "../../it's shared/View.vue"
-    diagnostic = f"src/main.ts(1,18): error TS2307: Cannot find module '{spec}' or its corresponding type declarations."
-    files = {**{f"web/{name}": text for name, text in _VITE.items()}, "it's shared/View.vue": "<b/>",
+@pytest.mark.parametrize("spec, file", [
+    ("../../it's shared/View.vue", "it's shared/View.vue"),
+    ("@/build/View.vue", "web/src/build/View.vue"),
+    ("./view.vue", "web/src/View.vue"),
+])
+def test_a_component_is_found_anywhere_in_the_workspace(tmp_path, monkeypatch, spec, file):
+    files = {**{f"web/{name}": text for name, text in _VITE.items()}, file: "<b/>",
              "web/node_modules/x/package.json": "{}"}
-    trace = _component_trace(tmp_path, spec, "web/src/main.ts", "it's shared/View.vue")
 
-    assert _tsc(tmp_path, monkeypatch, files, {"tsconfig.app.json": diagnostic}, trace=trace)[0] == []
-
-
-def test_an_existing_component_elsewhere_does_not_hide_a_missing_import(tmp_path, monkeypatch):
-    diagnostic = "src/main.ts(1,18): error TS2307: Cannot find module './View.vue'."
-    files = {**_VITE, "other/View.vue": "<h1>Shop</h1>"}
-    trace = _component_trace(tmp_path, "./View.vue", "src/main.ts", "src/View.vue")
-    trace += _component_trace(tmp_path, "./View.vue", "other/main.ts", "other/View.vue")
-
-    issues, _ = _tsc(tmp_path, monkeypatch, files, {"tsconfig.app.json": diagnostic}, trace=trace)
-
-    assert issues == [f"tsc [.]: {diagnostic}"]
+    assert _tsc(tmp_path, monkeypatch, files, {"tsconfig.app.json": _missing(spec)})[0] == []
 
 
-def test_component_resolution_is_specific_to_each_project_config(tmp_path, monkeypatch):
-    diagnostic = "src/main.ts(1,18): error TS2307: Cannot find module '@/View.vue'."
-    files = {**_VITE, "src/View.vue": "<h1>Shop</h1>"}
-    traces = {"tsconfig.app.json": _component_trace(tmp_path, "@/View.vue", "src/main.ts", "src/View.vue"),
-              "tsconfig.node.json": _component_trace(tmp_path, "@/View.vue", "src/main.ts", "missing/View.vue")}
+@pytest.mark.parametrize("copy", [".besser_snapshot/src/View.vue", "node_modules/ui-kit/View.vue"])
+def test_a_copy_outside_the_app_is_not_the_component(tmp_path, monkeypatch, copy):
+    files = {**_VITE, copy: "<b/>"}
 
-    issues, _ = _tsc(tmp_path, monkeypatch, files,
-                     {"tsconfig.app.json": diagnostic, "tsconfig.node.json": diagnostic}, trace=traces)
+    issues, _ = _tsc(tmp_path, monkeypatch, files, {"tsconfig.app.json": _missing("./View.vue") + "\n" + _UNDEFINED})
 
-    assert issues == [f"tsc [.]: {diagnostic}"]
-
-
-def test_a_failed_resolution_trace_preserves_the_original_errors(tmp_path, monkeypatch):
-    diagnostic = "src/main.ts(1,18): error TS2307: Cannot find module './View.vue'."
-    issues, _ = _tsc(tmp_path, monkeypatch, _VITE, {"tsconfig.app.json": diagnostic + "\n" + _UNDEFINED},
-                     trace=subprocess.TimeoutExpired("tsc", 60))
-
-    assert issues == [f"tsc [.]: {diagnostic}", f"tsc [.]: {_UNDEFINED.strip()}"]
+    assert issues == [f"tsc [.]: {_missing('./View.vue')}", f"tsc [.]: {_UNDEFINED.strip()}"]
 
 
 def test_a_later_project_timeout_preserves_an_earlier_config_error(tmp_path, monkeypatch):

@@ -14,6 +14,7 @@ import subprocess
 import pytest
 
 from besser.spec_driven_agent.execution import sandbox
+from besser.spec_driven_agent.pipeline.constants import _RECIPE_EXCLUDED_DIRS
 from besser.spec_driven_agent.validation import toolchain
 from besser.spec_driven_agent.validation.frontend_build import collect_frontend_build_issues
 from besser.spec_driven_agent.validation.issues import _classify_issue
@@ -138,7 +139,7 @@ def _tsc(tmp_path, monkeypatch, files: dict, said: dict, installed: bool = True)
 
     monkeypatch.setattr("shutil.which", lambda name: "/tools/tsc" if name == "tsc" else None)
     monkeypatch.setattr(sandbox, "run_confined", run)
-    return toolchain._collect_tsc_issues(str(tmp_path), True, True, {"node_modules"}), read
+    return toolchain._collect_tsc_issues(str(tmp_path), True, True, _RECIPE_EXCLUDED_DIRS), read
 
 
 _VITE = {
@@ -174,11 +175,39 @@ def test_other_configs_are_read_as_they_are(tmp_path, monkeypatch, files, expect
     assert _tsc(tmp_path, monkeypatch, files, {})[1][:len(expected)] == expected
 
 
-def test_a_component_only_its_own_compiler_reads_is_no_type_error(tmp_path, monkeypatch):
-    said = ("src/main.ts(2,17): error TS2307: Cannot find module './App.vue' or its corresponding type "
-            "declarations.\n")
-    assert _tsc(tmp_path, monkeypatch, {**_VITE, "src/App.vue": "<h1>Shop</h1>"},
-                {"tsconfig.app.json": said})[0] == []
+_FROM_A_COMPONENT = ("src/main.ts(2,17): error TS2307: Cannot find module './App.vue'.\n"
+                     "src/use.ts(4,58): error TS7006: Parameter 'o' implicitly has an 'any' type.\n")
+
+
+@pytest.mark.parametrize("component", ["src/App.vue", "src/lib/Card.svelte", "src/pages/index.astro"])
+@pytest.mark.parametrize("installed", [True, False])
+def test_the_type_check_of_an_app_with_component_files_is_left_to_its_own_build(
+        tmp_path, monkeypatch, component, installed):
+    """Plain tsc cannot read a component, so what a .ts file takes from one has no type there."""
+    issues, read = _tsc(tmp_path, monkeypatch, {**_VITE, component: "<h1>Shop</h1>"},
+                        {"tsconfig.app.json": _FROM_A_COMPONENT}, installed)
+
+    assert read == ["." if installed else "tsconfig.json"]
+    assert not [issue for issue in issues if _classify_issue(issue).severity == "blocker"]
+    assert not [issue for issue in issues if "TS" in issue]
+
+
+@pytest.mark.parametrize("installed, severity", [(True, "blocker"), (False, "warning")])
+def test_the_own_config_of_an_app_with_component_files_is_still_checked(tmp_path, monkeypatch, installed, severity):
+    diagnostic = "tsconfig.json(1,45): error TS6046: Argument for '--target' option must be: 'es2022'."
+    issues, _ = _tsc(tmp_path, monkeypatch, {**_VITE, "src/App.vue": "<h1>Shop</h1>"},
+                     {".": diagnostic, "tsconfig.json": diagnostic}, installed)
+
+    assert [_classify_issue(issue).severity for issue in issues if "TS6046" in issue] == [severity]
+
+
+@pytest.mark.parametrize("other", ["node_modules/ui-kit/Button.vue", "src/node_modules/ui-kit/Button.vue",
+                                   "dist/Button.vue", ".besser_snapshot/src/App.vue"])
+def test_a_component_file_that_is_not_the_apps_own_changes_nothing(tmp_path, monkeypatch, other):
+    issues, read = _tsc(tmp_path, monkeypatch, {**_VITE, other: "<b/>"}, {"tsconfig.app.json": _UNDEFINED})
+
+    assert read == [".", "tsconfig.app.json", "tsconfig.node.json"]
+    assert issues == [f"tsc [.]: {_UNDEFINED.strip()}"]
 
 
 @pytest.mark.parametrize("diagnostic", [
@@ -198,67 +227,6 @@ def test_an_older_compiler_rejecting_the_checks_probe_is_not_an_app_defect(tmp_p
     issues, _ = _tsc(tmp_path, monkeypatch, _VITE, {"tsconfig.json": diagnostic}, installed=False)
 
     assert issues and all(_classify_issue(issue).severity == "warning" for issue in issues)
-
-
-def _missing(spec: str, source: str = "src/main.ts") -> str:
-    return f"{source}(1,18): error TS2307: Cannot find module '{spec}' or its corresponding type declarations."
-
-
-@pytest.mark.parametrize("extension", ["vue", "svelte", "astro"])
-@pytest.mark.parametrize("folder", ["./", "@/", "@/views/"])
-@pytest.mark.parametrize("exists", [False, True])
-def test_only_existing_components_are_left_to_the_framework_compiler(
-        tmp_path, monkeypatch, extension, folder, exists):
-    """tsc says the same of both. Two importers in one folder: the second was a blocker once."""
-    spec = f"{folder}View.{extension}"
-    said = [_missing(spec), _missing(spec, "src/admin.ts"), _missing(spec, "src/router/index.ts")]
-    files = {**_VITE, **({f"src/{folder[2:]}View.{extension}": "<h1>Shop</h1>"} if exists else {})}
-
-    issues, read = _tsc(tmp_path, monkeypatch, files, {"tsconfig.app.json": "\n".join(said)})
-
-    assert issues == ([] if exists else [f"tsc [.]: {line}" for line in said])
-    assert read == [".", "tsconfig.app.json", "tsconfig.node.json"]  # one compiler run for each config
-
-
-@pytest.mark.parametrize("spec, installed, left", [
-    ("ui-kit/Button.vue", "node_modules/ui-kit", True),
-    ("@acme/kit/src/Button.vue", "node_modules/@acme/kit", True),
-    ("ui-kit/Button.vue", "src/node_modules/ui-kit", True),
-    ("ui-kit/Button.vue", "node_modules/other", False),
-    ("@acme/kit/Button.vue", "node_modules/@acme/other", False),
-    ("@/Typo.vue", "node_modules/ui-kit", False),
-    ("./Typo.vue", "node_modules/ui-kit", False),
-    ("../Typo.vue", "node_modules/ui-kit", False),
-    ("/src/Typo.vue", "node_modules/ui-kit", False),
-])
-def test_a_component_of_an_installed_package_is_left_to_the_framework_compiler(
-        tmp_path, monkeypatch, spec, installed, left):
-    files = {**_VITE, f"{installed}/package.json": "{}"}
-
-    issues, _ = _tsc(tmp_path, monkeypatch, files, {"tsconfig.app.json": _missing(spec)})
-
-    assert issues == ([] if left else [f"tsc [.]: {_missing(spec)}"])
-
-
-@pytest.mark.parametrize("spec, file", [
-    ("../../it's shared/View.vue", "it's shared/View.vue"),
-    ("@/build/View.vue", "web/src/build/View.vue"),
-    ("./view.vue", "web/src/View.vue"),
-])
-def test_a_component_is_found_anywhere_in_the_workspace(tmp_path, monkeypatch, spec, file):
-    files = {**{f"web/{name}": text for name, text in _VITE.items()}, file: "<b/>",
-             "web/node_modules/x/package.json": "{}"}
-
-    assert _tsc(tmp_path, monkeypatch, files, {"tsconfig.app.json": _missing(spec)})[0] == []
-
-
-@pytest.mark.parametrize("copy", [".besser_snapshot/src/View.vue", "node_modules/ui-kit/View.vue"])
-def test_a_copy_outside_the_app_is_not_the_component(tmp_path, monkeypatch, copy):
-    files = {**_VITE, copy: "<b/>"}
-
-    issues, _ = _tsc(tmp_path, monkeypatch, files, {"tsconfig.app.json": _missing("./View.vue") + "\n" + _UNDEFINED})
-
-    assert issues == [f"tsc [.]: {_missing('./View.vue')}", f"tsc [.]: {_UNDEFINED.strip()}"]
 
 
 def test_a_later_project_timeout_preserves_an_earlier_config_error(tmp_path, monkeypatch):

@@ -21,7 +21,6 @@ import logging
 import os
 import re as _re
 import stat
-from pathlib import Path
 from typing import NamedTuple
 
 from besser.spec_driven_agent.state.checkpoint import _SNAPSHOT_DIR
@@ -485,9 +484,11 @@ def _collect_tsc_issues(
             continue
         if not deps_installed and not setup_allowed:
             issues.append(required_check_unverified(f"tsc [{rel}]", "dependencies are not installed; only partial source checks are possible"))
+        has_components = _holds_component_files(project_dir, excluded_dirs)
+        configs = ["tsconfig.json"] if has_components else _tsc_configs(project_dir)
         results = []
         try:
-            for config in _tsc_configs(project_dir):
+            for config in configs:
                 project_arg, cleanup = _tsc_project_arg(project_dir, deps_installed, config)
                 try:
                     results.append(run_confined(
@@ -516,10 +517,11 @@ def _collect_tsc_issues(
         # tsc emits errors on stdout (not stderr) in the classic
         # ``file(line,col): error TSxxxx: message`` format.
         output = [line for result in results for line in (result.stdout or "").strip().splitlines()]
-        found = list(dict.fromkeys(ln.strip() for ln in output if ln.strip() and "error" in ln.lower()))
-        err_lines = _without_framework_components(found, project_dir, output_dir)
+        err_lines = [ln.strip() for ln in output if ln.strip() and "error" in ln.lower()]
+        if len(results) > 1:
+            err_lines = list(dict.fromkeys(err_lines))  # two projects can read the same file
         result = next((result for result in results if result.returncode != 0), results[0])
-        if not err_lines and (found or result.returncode == 0):
+        if not err_lines and result.returncode == 0:
             continue
         if not err_lines:
             # Non-zero exit with nothing parseable — a missing typescript
@@ -533,7 +535,7 @@ def _collect_tsc_issues(
             issues.append(f"tsc [{rel}]: {tail}")
             continue
         if not deps_installed:
-            err_lines = _demote_tsc_without_deps(err_lines, rel, issues)
+            err_lines = _demote_tsc_without_deps(err_lines, rel, issues, has_components)
             if not err_lines:
                 continue
         # One name repeated 8 times would fill the cap and hide the other
@@ -577,43 +579,10 @@ def _collapse_repeated_names(err_lines: list[str], pattern: _re.Pattern | None =
 # one names a package. Only the first is checkable without an install.
 _TSC_MISSING_MODULE_RE = _re.compile(
     r"error TS2307:.*?Cannot find module ['\"](?P<spec>[^'\"]+)['\"]")
-# tsc cannot read these files; the framework's own compiler can (vue-tsc, svelte-check).
-_TSC_COMPONENT_FILE_RE = _re.compile(
-    r"^(?P<file>.+)\(\d+,\d+\): error TS2307: Cannot find module ['\"]"
-    r"(?P<spec>.+\.(?:vue|svelte|astro))['\"]")
 # TS1000-TS1999 is the syntactic range; no dependency install can change it.
 _TSC_SYNTAX_RE = _re.compile(r"error TS1\d{3}:")
 # Invalid option names/types/values are config syntax, independent of packages.
 _TSC_INVALID_OPTION_RE = _re.compile(r"error TS(?:5023|5024|5025|6046):")
-
-
-def _without_framework_components(err_lines: list[str], project_dir: str, output_dir: str) -> list[str]:
-    """``err_lines`` without the component imports that only the framework's own build can judge.
-
-    tsc reports TS2307 for every ``.vue``, ``.svelte`` or ``.astro`` import, also of a file that is there. It is
-    a fault here only when no file in the workspace has that name and the import names no installed package.
-    A right name in a wrong folder is left to the build: which folder an alias means is not guessed here.
-    """
-    from besser.spec_driven_agent.validation.frontend_resolution import _package_name
-
-    imports = {line: match for line in err_lines if (match := _TSC_COMPONENT_FILE_RE.search(line))}
-    if not imports:
-        return err_lines
-    names: set[str] = set()
-    for _root, dirs, files in walk_plain(output_dir):
-        dirs[:] = [d for d in dirs if d not in ("node_modules", ".git") and not d.startswith(".besser_")]
-        names.update(name.casefold() for name in files)
-
-    def left_to_the_build(source: str, spec: str) -> bool:
-        if spec.rpartition("/")[2].casefold() in names:
-            return True
-        if spec.startswith((".", "/")):
-            return False  # a path, not a package
-        importer = Path(os.path.normpath(os.path.join(project_dir, source)))
-        return any((folder / "node_modules" / _package_name(spec)).is_dir() for folder in importer.parents)
-
-    return [line for line in err_lines
-            if line not in imports or not left_to_the_build(imports[line]["file"], imports[line]["spec"])]
 
 
 # Written next to the real tsconfig so its relative include/exclude/baseUrl
@@ -631,6 +600,24 @@ _TSC_PROBE_BODY = (
     '    "target": "es2020", "module": "esnext", "moduleResolution": "bundler"\n'
     '  }\n}\n'
 )
+
+
+# Plain tsc cannot read these files; the framework's own build can.
+_COMPONENT_FILE_SUFFIXES = (".vue", ".svelte", ".astro")
+
+
+def _holds_component_files(project_dir: str, excluded_dirs: set[str]) -> bool:
+    """Whether the project has a component file of its own.
+
+    Then the ``references`` of its ``tsconfig.json`` are not followed: whatever a source file takes from a
+    component has no type for plain tsc, so a good app would get errors. Its own build judges it.
+    """
+    for _root, dirs, files in walk_plain(project_dir):
+        dirs[:] = [d for d in dirs
+                   if d not in excluded_dirs and d != "node_modules" and not d.startswith(".besser_")]
+        if any(name.lower().endswith(_COMPONENT_FILE_SUFFIXES) for name in files):
+            return True
+    return False
 
 
 def _tsc_configs(project_dir: str) -> list[str]:
@@ -739,7 +726,7 @@ def _is_real_undefined_name(line: str) -> bool:
 
 
 def _demote_tsc_without_deps(
-    err_lines: list[str], rel: str, issues: list[str]
+    err_lines: list[str], rel: str, issues: list[str], has_components: bool = False
 ) -> list[str]:
     """Keep only the tsc errors that survive a missing ``node_modules``.
 
@@ -766,7 +753,7 @@ def _demote_tsc_without_deps(
         elif _is_real_undefined_name(line):
             real.append(line)
         elif (_TSC_SYNTAX_RE.search(line)
-              or (_TSC_INVALID_OPTION_RE.search(line) and _TSC_PROBE_NAME + "(" not in line)):
+              or (not has_components and _TSC_INVALID_OPTION_RE.search(line) and _TSC_PROBE_NAME + "(" not in line)):
             # TS1xxx is the grammar, not the type system: an unparseable file
             # is unparseable installed or not. Invalid app options also stay
             # blockers, but an older compiler rejecting our probe's options

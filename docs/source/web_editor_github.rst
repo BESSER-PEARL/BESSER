@@ -236,7 +236,12 @@ commit the run started from, recorded in the run's
   says so. The other commits of the branch it started from stay there, and the
   README and the run records of the target branch are left as they are.
 - **The merge fails**: the commit stays on a ``besser/sync-<sha>`` branch and the
-  answer is ``status: "conflict"``. Nothing is overwritten.
+  answer is ``status: "conflict"``. Nothing is overwritten. When the base is not in the
+  branch, that commit starts where the two histories parted: each file on it is the
+  target branch's with the run's change merged in, and has the run's text only in the
+  lines that do not fit. Its pull request shows a conflict where the target branch
+  changed the same lines, and merging it takes nothing back. ``warnings`` names a file
+  the pull request cannot delete because the target branch got it on its own.
 - **The branch does not exist (any more)**: an agent push answers 422 and names it.
   Nothing is pushed to another branch in its place.
 - **The branch moves while committing** (someone pushed between reading the

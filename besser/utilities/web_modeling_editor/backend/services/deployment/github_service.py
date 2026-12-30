@@ -23,7 +23,7 @@ import httpx
 from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
 
 from besser.utilities.provenance import readme_about
-from besser.utilities.three_way_merge import lf
+from besser.utilities.three_way_merge import MergeUnavailableError, lf, merge_trees
 from besser.utilities.web_modeling_editor.backend.services.deployment.render_blueprint import RENDER_DEPLOY_URL
 from besser.utilities.web_modeling_editor.backend.services.deployment.repo_model import (
     MODEL_FILE,
@@ -787,21 +787,14 @@ class GitHubService:
                 await self.delete_branch(owner, repo_name, code_branch)
             merged = None
             if merged_head is not None and model_merge is not None:
-                base_file = await self.get_file_content(owner, repo_name, model_merge.model_file, ref=model_merge.base_sha or parent_sha)
-                theirs_file = await self.get_file_content(owner, repo_name, model_merge.model_file, ref=head_sha)
-                merged = await asyncio.to_thread(
-                    model_merge.merge,
-                    base_file and base_file.get("content"), theirs_file and theirs_file.get("content"),
-                )
+                merged = await self._merge_model(owner, repo_name, model_merge, parent_sha, head_sha)
             if merged_head is None or (merged is None and model_merge is not None):
+                warnings = []
                 if other_branch:
-                    # On the branch's own files, or its pull request would bring the parent's branch along.
-                    held = await self.get_tree_entries(owner, repo_name, head_sha)
-                    own_tree = await self._create_tree(
-                        owner, repo_name, [e for e in tree_entries if e["path"] in held or e.get("sha", "") is not None],
-                        base_tree=head_tree)
-                    own_sha = await self._create_commit(owner, repo_name, commit_message, own_tree, head_sha)
-                return await self._keep_for_pull_request(owner, repo_name, branch, own_sha)
+                    own_sha, warnings = await self._commit_for_pull_request(
+                        owner, repo_name, head_sha, parent_sha, own_sha, commit_message, tree_entries, model_merge)
+                outcome = await self._keep_for_pull_request(owner, repo_name, branch, own_sha)
+                return {**outcome, "warnings": warnings}
 
             current = await self.get_tree_entries(owner, repo_name, merged_head)
             entries = [
@@ -837,6 +830,91 @@ class GitHubService:
                     "own_commit_sha": own_sha, "warnings": warnings}
         finally:
             await self.delete_branch(owner, repo_name, scratch)
+
+    async def _merge_model(self, owner: str, repo_name: str, model_merge: Any, parent_sha: str, head_sha: str,
+                           prefer_ours: bool = False) -> Optional[Any]:
+        """``model_merge.merge`` with the model at ``head_sha``."""
+        base, theirs = [await self.get_file_content(owner, repo_name, model_merge.model_file, ref=ref)
+                        for ref in (model_merge.base_sha or parent_sha, head_sha)]
+        return await asyncio.to_thread(
+            model_merge.merge, base and base.get("content"), theirs and theirs.get("content"), prefer_ours)
+
+    async def _commit_for_pull_request(
+        self, owner: str, repo_name: str, head_sha: str, parent_sha: str, own_sha: str, commit_message: str,
+        tree_entries: List[Dict[str, Any]], model_merge: Optional[Any],
+    ) -> tuple[str, List[str]]:
+        """``(commit, warnings)``: what ``own_sha`` changed since ``parent_sha``, a commit of another branch, for a
+        pull request into the branch at ``head_sha``.
+
+        The commit starts where the two histories parted, so GitHub shows a conflict where the branch has changes of
+        its own; on the branch's head it would take them for older, and merging would take them back. Each file is the
+        branch's with the change merged in, and has the change's text only in the lines that do not fit.
+        """
+        start = await self.merge_base(owner, repo_name, head_sha, parent_sha)
+        if start is None:
+            return own_sha, []  # no history in common: GitHub does not merge the two, so nothing is taken back
+        held, parent, shared = [await self.get_tree_entries(owner, repo_name, sha)
+                                for sha in (head_sha, parent_sha, start)]
+        entries = []
+        for entry in tree_entries:
+            path = entry["path"]
+            if model_merge is not None and model_merge.is_model_path(path):
+                continue
+            was, now = parent.get(path), held.get(path)
+            if now and now != was and now["mode"] in _FILE_MODES and entry.get("sha", "") is not None:
+                base_sha = parent_sha if was and was["mode"] in _FILE_MODES else None
+                text = await self._merge_text(owner, repo_name, path, base_sha, own_sha, head_sha)
+                if text is not None:
+                    entry = await self._blob_entry(owner, repo_name, path, text, entry["mode"])
+            entries.append(entry)
+        if model_merge is not None:
+            merged = await self._merge_model(owner, repo_name, model_merge, parent_sha, head_sha, prefer_ours=True)
+            if merged is None:  # one of the two is no model BESSER can merge
+                entries += [entry for entry in tree_entries if model_merge.is_model_path(entry["path"])]
+            else:
+                entries += [await self._blob_entry(owner, repo_name, path, content)
+                            for path, content in merged.files.items()]
+                entries += [{"path": path, "mode": entry["mode"], "type": "blob", "sha": None}
+                            for path, entry in held.items() if merged.sources_built and entry["mode"] in _FILE_MODES
+                            and model_merge.is_model_path(path) and path not in merged.files]
+
+        changed, not_deleted = [], []
+        for entry in entries:
+            path = entry["path"]
+            now = held.get(path) or {"sha": None, "mode": entry["mode"]}
+            sha = entry["sha"] if "sha" in entry else git_blob_sha(entry["content"].encode("utf-8"))
+            if (sha, entry["mode"]) == (now["sha"], now["mode"]):
+                continue  # the branch has it so already: left out, the branch's stays
+            if sha is None and path not in shared:
+                not_deleted.append(path)
+            else:
+                changed.append(entry)
+        tree_sha = await self._get_commit_tree_sha(owner, repo_name, start)
+        if changed:
+            tree_sha = await self._create_tree(owner, repo_name, changed, base_tree=tree_sha)
+        warnings = []
+        if not_deleted:
+            logger.warning("The pull request into %s/%s cannot delete %s", owner, repo_name, not_deleted)
+            warnings.append(f"The pull request does not delete {', '.join(sorted(not_deleted))}, because the branch it "
+                            "goes to got the file on its own. Delete it there if it is no longer needed.")
+        return await self._create_commit(owner, repo_name, commit_message, tree_sha, start), warnings
+
+    async def _merge_text(self, owner: str, repo_name: str, path: str, base: Optional[str], ours: str,
+                          theirs: str) -> Optional[bytes]:
+        """The text file ``path`` at ``theirs`` with what ``ours`` changed since ``base`` (None: it is not there), and
+        our lines where both changed the same ones; None when it is no text at one of these commits."""
+        try:
+            files = [ref and await self.get_file_content(owner, repo_name, path, ref=ref) for ref in (base, ours, theirs)]
+            merge = await asyncio.to_thread(
+                merge_trees, *({path: (file["content"] or "").encode("utf-8")} if file else {} for file in files), True)
+        except (UnicodeDecodeError, MergeUnavailableError) as exc:
+            logger.warning("%s of %s/%s goes into the pull request as a whole: %s", path, owner, repo_name, exc)
+            return None
+        return merge.clean.get(path)
+
+    async def _blob_entry(self, owner: str, repo_name: str, path: str, content: bytes, mode: str = _FILE_MODE) -> Dict[str, Any]:
+        """The tree entry of a file with this content, which is uploaded."""
+        return {"path": path, "mode": mode, "type": "blob", "sha": await self.create_blob(owner, repo_name, content)}
 
     async def _keep_for_pull_request(self, owner: str, repo_name: str, branch: str, own_sha: str) -> Dict[str, Any]:
         """Leave an unmergeable commit on its own branch, for a pull request."""

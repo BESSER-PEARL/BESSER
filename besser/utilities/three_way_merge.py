@@ -47,8 +47,9 @@ def merge_available() -> bool:
     return _load_pygit2() is not None
 
 
-def merge_trees(base: dict[str, bytes], ours: dict[str, bytes], theirs: dict[str, bytes]) -> TreeMerge:
-    """Merge three ``{path: content}`` trees.
+def merge_trees(base: dict[str, bytes], ours: dict[str, bytes], theirs: dict[str, bytes],
+                prefer_ours: bool = False) -> TreeMerge:
+    """Merge three ``{path: content}`` trees; ``prefer_ours`` takes our lines where both sides changed the same ones.
 
     Renames are not guessed: libgit2 misses a class rename once the file was
     edited, and a guess could pair a removed class's file with an added one.
@@ -74,7 +75,8 @@ def merge_trees(base: dict[str, bytes], ours: dict[str, bytes], theirs: dict[str
                 index.add(pygit2.IndexEntry(path, repo.create_blob(content), pygit2.enums.FileMode.BLOB))
             return index.write_tree(repo)
 
-        index = repo.merge_trees(tree(base), tree(ours), tree(theirs), flags=pygit2.enums.MergeFlag(0))
+        favor = pygit2.enums.MergeFavor.OURS if prefer_ours else pygit2.enums.MergeFavor.NORMAL
+        index = repo.merge_trees(tree(base), tree(ours), tree(theirs), favor=favor, flags=pygit2.enums.MergeFlag(0))
         conflicts = {}
         for ancestor, mine, their in index.conflicts or ():
             path = (mine or their or ancestor).path

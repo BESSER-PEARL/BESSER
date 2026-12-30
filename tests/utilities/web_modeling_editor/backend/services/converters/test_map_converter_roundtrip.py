@@ -518,3 +518,26 @@ class TestMapCodeBuilderRoundtrip:
         rm = map_comps[0]
         assert len(rm.layers) == 1
         assert rm.layers[0].layer_type is MapLayerType.points
+
+    def test_the_typed_name_of_a_layer_survives(self, canton_domain, tmp_path):
+        """The legend shows it; as the name of a model element, "Población 1" becomes "Poblaci_n_1"."""
+        cls, geom, pop = (canton_domain[key] for key in ("cls", "geom", "pop"))
+        class_model, ids = _build_class_model((cls, geom, pop))
+        entry = {"name": 'Población "1"', "type": "choropleth", "dataSource": ids[cls],
+                 "geojsonField": ids[geom], "valueField": ids[pop]}
+        parsed = parse_map({"type": "map", "attributes": {"map-layers": json.dumps([entry, {**entry, "name": "plain"}])}},
+                           class_model, canton_domain["domain"])
+        assert [layer.label for layer in parsed.layers] == ['Población "1"', None]
+
+        gui, _ = _make_gui(parsed.layers)
+        code_file = str(tmp_path / "label.py")
+        gui_model_to_code(gui, code_file, domain_model=canton_domain["domain"])
+        ns: dict = {}
+        with open(code_file, encoding="utf-8") as f:
+            exec(f.read(), ns)  # noqa: S102 — test sandbox
+
+        attributes: list = []
+        for page in _serialize_gui_model(ns["gui_model"])["pages"]:
+            _collect_attrs(page["frames"][0]["component"], attributes)
+        layers = next(a["map-layers"] for a in attributes if "map-layers" in a)
+        assert [layer["name"] for layer in json.loads(layers)] == ['Población "1"', "plain"]

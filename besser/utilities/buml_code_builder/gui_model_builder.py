@@ -1167,6 +1167,8 @@ def _write_map_layer(f, layer_var, layer_comp, created_vars):
     lt = getattr(layer_comp, "layer_type", None)
     if lt is not None:
         params.append(f"layer_type=MapLayerType.{lt.name}")
+    if layer_comp.label:
+        params.append(f'label="{_escape_string(layer_comp.label)}"')
 
     f.write(f"{layer_var} = MapLayer({', '.join(params)})\n")
     created_vars.add(layer_var)

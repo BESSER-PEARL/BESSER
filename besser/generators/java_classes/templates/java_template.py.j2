@@ -7,7 +7,7 @@ package {{ package_name }};
 {% set attr_objs = [] %}
 {% set assoc_ends = [] %}
 {% for attr in sort_by_timestamp(class_obj.attributes) %}
-    {% do attribs.append(java_fields.get_field(attr.type.name)) %}
+    {% do attribs.append(java_fields.get_attribute(attr)) %}
     {% do attribs.append(attr.name) %}
     {% do attr_objs.append(attr) %}
 {% endfor %}
@@ -15,8 +15,8 @@ package {{ package_name }};
 {% for parent in class_obj.parents()|sort(attribute='name') %}
     {% set _ = generals.names.append(parent.name) %}
 {% endfor %}
-{% set used_types = attribs[::2] %}
-{% for attr in parent_members[0] %}
+{% set used_types = [] %}
+{% for attr in members[0] %}
     {% do used_types.append(java_fields.get_field(attr.type.name)) %}
 {% endfor %}
 {% for method in class_obj.methods %}
@@ -151,8 +151,11 @@ public {% if class_obj.is_abstract %}abstract {% endif %}class {{ class_obj.name
 {% endmacro %}
 {% set roles = class_links(class_obj) | map(attribute='role') | list %}
 {% set params = [] %}
-{% for attr in members[0] + members[1] %}
-    {% do params.append(java_fields.get_field(attr.type.name) + ' ' + attr.name) %}
+{% for attr in members[0] %}
+    {% do params.append(java_fields.get_attribute(attr) + ' ' + attr.name) %}
+{% endfor %}
+{% for end in members[1] %}
+    {% do params.append(end.type.name + ' ' + end.name) %}
 {% endfor %}
 {{ constructor(params) }}
 {%- for i in range(1, assocs|length, 2) if assoc_ends[i // 2].multiplicity.max > 1 %}
@@ -247,7 +250,7 @@ public {% if class_obj.is_abstract %}abstract {% endif %}class {{ class_obj.name
         {% endif %}
 
 {% trace method, "method" %}
-    {{ method.visibility }} {{ ns.return_type }} {{ method.name }}(
+    {{ (method.visibility | java_visibility ~ " ").lstrip() }}{{ ns.return_type }} {{ method.name }}(
         {%- for param in sort_by_timestamp(method.parameters) -%}
             {{ java_fields.get_field(param.type.name) | trim }} {{ param.name }}{% if not loop.last %}, {% endif %}
         {%- endfor -%}

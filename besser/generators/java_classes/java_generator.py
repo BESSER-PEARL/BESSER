@@ -13,7 +13,8 @@ from besser.generators.generator_interface import InvalidIdentifierError, requir
 from besser.generators.java_names import qualify_library_types
 from besser.generators.python_classes.python_classes_generator import with_usable_members
 from besser.generators.python_names import UnusableModelError
-from besser.generators.spring.java_types import validate_java_package
+from besser.generators.spring.java_types import java_visibility, validate_java_package
+from besser.generators.structural_utils import is_many_valued
 from besser.utilities import sort_by_timestamp
 from besser.utilities.generation_trace import trace_source, traced_environment
 
@@ -72,7 +73,9 @@ def _template_environment() -> Environment:
     env = traced_environment(templates_path, trim_blocks=True, lstrip_blocks=True, extensions=['jinja2.ext.do'])
     env.globals.update(sort_by_timestamp=sort_by_timestamp, class_links=class_links, linked_rows=linked_rows,
                        method_name=method_name, unused_name=unused_name)
+    env.filters["java_visibility"] = java_visibility
     env.tests["reserved_word"] = _is_reserved_word
+    env.tests["many_valued"] = is_many_valued
     return env
 
 

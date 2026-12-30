@@ -187,6 +187,11 @@ first.
       $ python -m pip install --upgrade "besser[regen]"
       $ besser regenerate backend library.py -o app
 
+**Give the other options the app was made with again**, each as ``--option NAME=VALUE``: without
+``--option containerization=true`` a Django project loses its Docker files and is set to SQLite. The options that name
+folders and files stay as they are when you leave them out: project, app and package names, the SQL database, the kind of
+JSON Schema and the code style of a neural network. To change one, give it.
+
 Recording it with 9.1.0 instead is refused, with nothing written, when the folder lacks generated files and others differ
 (``NotThisOutputError``). When only the contents differ, nothing tells the old code from your edits: check that the list
 names only files you edited. The steps for Windows are in :doc:`../../generators/regenerating`.
@@ -513,6 +518,8 @@ Django
    * ``DjangoGenerator(...).generate()`` keeps the database, the migrations and the files you added. Version 9.0.3 and
      earlier delete the project folder first, so generate with the new version. Edits in generated files are overwritten;
      ``regenerate()`` keeps them. See :ref:`django_required_columns`.
+   * ``besser regenerate django library.py -o site`` keeps the names of the project and the app. Add
+     ``--option containerization=true`` if the project has Docker files.
    * Docker Compose stops until ``POSTGRES_PASSWORD`` and ``DJANGO_SECRET_KEY`` are set. An existing database keeps the
      password it was made with. Run ``docker-compose up --build`` once.
    * The account ``admin`` of an earlier container keeps the password ``admin``. Change it.

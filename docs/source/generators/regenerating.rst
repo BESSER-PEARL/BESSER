@@ -186,7 +186,9 @@ Limits
   either: the record would hold a copy of its keys. Calling ``regenerate()`` on these raises
   ``RegenerationError``.
 - **Options go on the generator.** ``regenerate()`` runs ``generate()`` with no arguments, so
-  give ``SQLAlchemyGenerator`` its ``dbms`` and ``ocl_check_constraints`` when you create it.
+  give ``SQLAlchemyGenerator`` its ``dbms`` and ``ocl_check_constraints`` when you create it. Give the options that the
+  folder was generated with: in Python, one that you leave out has its default, also one that names folders, such as
+  ``package_name`` of ``SpringBackendGenerator``. ``besser regenerate`` keeps those, see :ref:`cli-regenerate`.
 - **Line endings.** A rewritten file keeps CRLF only if every line used it; a file with mixed
   line endings comes back with LF.
 - **Editor downloads have no record.** The web editor's ZIP does not include one. See below
@@ -228,5 +230,6 @@ byte-identical on every run for one model. Add it to
 ``tests/generators/regenerable_builders.py``; ``tests/generators/test_regenerable_generators.py``
 then checks this across hash seeds. If one value has to differ per run, override
 ``_keep_generated_values`` to carry it over, as ``DjangoGenerator`` does for ``SECRET_KEY``. If that
-value is a secret, also override ``_without_secrets`` to keep it out of the record. For a file that people also write
+value is a secret, also override ``_without_secrets`` to keep it out of the record. If an option decides where files go,
+override ``_placing_options``, so that the command keeps its value when it is left out, as ``SQLGenerator`` does. For a file that people also write
 themselves, override ``_users_files`` and ``_generated_before``, as ``WebAppGenerator`` does for ``start.py``.

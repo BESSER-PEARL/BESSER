@@ -658,11 +658,28 @@ def domain_model_to_code(
             f.write("    metadata=None\n")
         f.write(")\n")
 
+        unread = _unread_constraints(model)
+        if unread:
+            f.write("\n# OCL rules that could not be read: kept as they were written, and not checked\n")
+            f.write(f"{model_var_name}.unread_constraints = [\n")
+            for rule in unread:
+                pairs = [f'"{key}": "{_escape_python_string(str(value))}"' for key, value in rule.items()]
+                f.write(f"    {{{', '.join(pairs)}}},\n")
+            f.write("]\n")
+
         # Generate object model code if provided
         if objectmodel:
             _write_object_model_section(f, objectmodel, object_model_var_name)
 
     logger.info("BUML model saved to %s", file_path)
+
+
+def _unread_constraints(model: DomainModel) -> list:
+    """The OCL rules of ``model`` that could not be read, as text: the ones its diagram has (the class diagram
+    importer lists them in ``conversion_issues``) and the ones its file had."""
+    issues = [issue for issue in getattr(model, "conversion_issues", None) or [] if issue.get("category") == "ocl"]
+    rules = [{key: issue[key] for key in ("name", "expression", "description") if issue.get(key)} for issue in issues]
+    return [*rules, *getattr(model, "unread_constraints", [])]
 
 
 def _end_to_set(links: list):

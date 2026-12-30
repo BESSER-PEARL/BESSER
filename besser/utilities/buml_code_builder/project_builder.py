@@ -4,6 +4,7 @@ Project Builder
 This module generates Python code for complete BUML projects including all models.
 """
 
+import ast
 import functools
 import json
 import logging
@@ -27,7 +28,9 @@ from besser.BUML.metamodel.state_machine.state_machine import StateMachine
 from besser.BUML.metamodel.traceability import TraceModel
 from besser.BUML.metamodel.uml_component import ComponentModel
 from besser.BUML.metamodel.uml_deployment import DeploymentModel
-from besser.utilities.buml_code_builder.common import _comment_safe, _escape_python_string, assigned_names, buml_header
+from besser.utilities.buml_code_builder.common import (
+    _comment_safe, _escape_python_string, assigned_names, buml_header, domain_element_variables,
+)
 from besser.utilities.buml_code_builder.domain_model_builder import (
     domain_model_to_code,
     object_model_to_code,
@@ -102,6 +105,8 @@ def _section_label(model, fallback: str) -> str:
 
 # The fixed "# <KIND> MODEL #" banner a model builder writes, with its borders.
 _BUILDER_BANNER = re.compile(r"^#+\n# [A-Z ]+ MODEL #\n#+\n", re.MULTILINE)
+# The same with any label: an object model's is numbered and titled.
+_SECTION_BANNER = re.compile(r"^#+\n# .* #\n#+\n", re.MULTILINE)
 
 
 def _editor_id_lines(project: Project) -> list:
@@ -162,12 +167,51 @@ def _section_titles(models: Sequence, titles_by_id: Dict[int, str]) -> List[str]
     ]
 
 
-def _write_temp_to_output(temp_path: str, out_file, section_header: str = ""):
-    """Read a temp file and append its content (with optional header) to *out_file*."""
+class _DomainNames:
+    """Which domain model of the file each variable of a structural section is bound to, as the file is written."""
+
+    def __init__(self):
+        self._variables: Dict[str, Dict[str, object]] = {}  # domain model variable -> what its section binds
+        self._bound: Dict[str, str] = {}  # variable -> the domain model variable it was bound for last
+
+    def add(self, model_var: str, model: DomainModel) -> None:
+        self._variables[model_var] = domain_element_variables(model)
+        self._bound.update(dict.fromkeys(self._variables[model_var], model_var))
+
+    def owner_of(self, object_model: ObjectModel) -> Optional[str]:
+        """The variable of the domain model the objects are instances of."""
+        classes = {id(obj.classifier) for obj in object_model.objects}
+        return next((model_var for model_var, variables in self._variables.items()
+                     if any(id(element) in classes for element in variables.values())), None)
+
+    def rebind(self, code: str, model_var: Optional[str]) -> str:
+        """The lines that give ``code``, a section about ``model_var``, the elements of that model where a later
+        structural section took their names. Empty unless two class diagrams share a name."""
+        used = {node.id for node in ast.walk(ast.parse(code)) if isinstance(node, ast.Name)}
+        names = sorted(name for name in used.intersection(self._variables.get(model_var, ()))
+                       if self._bound[name] != model_var)
+        if not names:
+            return ""
+        self._bound.update(dict.fromkeys(names, model_var))
+        lines = [f'{name} = bind_domain_element({model_var}, "{name}")\n' for name in names]
+        return (f"# Another class diagram has these names too: here they are the ones of {model_var}\n"
+                "from besser.utilities.buml_code_builder.common import bind_domain_element\n" + "".join(lines) + "\n")
+
+
+def _write_temp_to_output(temp_path: str, out_file, section_header: str = "", names: Optional[_DomainNames] = None,
+                          domain_model_var: Optional[str] = None):
+    """Read a temp file and append its content (with optional header) to *out_file*.
+
+    With ``names``, the content is about ``domain_model_var`` and gets the names of that model.
+    """
     with open(temp_path, "r", encoding="utf-8") as tmp:
         content = tmp.read()
     # One version header per file: the project writes its own at the top.
     content = content.removeprefix(buml_header())
+    rebound = names.rebind(content, domain_model_var) if names else ""
+    if rebound:
+        banner = _SECTION_BANNER.search(content)
+        content = content[:banner.end()] + rebound + content[banner.end():]
     if section_header:
         # The numbered header replaces the builder's banner: with both, the
         # importer reads each model as two sections.
@@ -330,8 +374,10 @@ def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bo
             # Association variables by association id, for the trace to reference (see structural_variables).
             association_vars: Dict[str, str] = {}
             user_association_vars: Dict[str, str] = {}
+            names = _DomainNames()
             for idx, (dm, om) in enumerate(domain_pairs, start=1):
                 var_name = _suffixed_name("domain_model", idx, n_domain)
+                names.add(var_name, dm)
                 obj_var_name = _suffixed_name("object_model", idx, n_domain)
                 meta_var_name = _suffixed_name("domain_model_metadata", idx, n_domain) if n_domain > 1 else None
 
@@ -396,7 +442,7 @@ def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bo
                         object_model_var_name=obj_var_name,
                         header_label=header_label,
                     )
-                    _write_temp_to_output(tmp_path, f)
+                    _write_temp_to_output(tmp_path, f, names=names, domain_model_var=names.owner_of(om))
                     model_vars.append(obj_var_name)
 
             # ---------------------------------------------------------- #
@@ -404,6 +450,7 @@ def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bo
             # ---------------------------------------------------------- #
             for idx, (udm, uom) in enumerate(user_pairs, start=1):
                 var_name = _suffixed_name("user_model", idx, n_user)
+                names.add(var_name, udm)
                 meta_var = _suffixed_name("user_metadata", idx, n_user)
                 obj_var = _suffixed_name("user_object_model", idx, n_user)
 
@@ -493,6 +540,8 @@ def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bo
                         section = f"# GUI MODEL {idx}: \"{label}\" #\n\n"
 
                     tmp_path = os.path.join(temp_dir, f"gui_model_{idx}.py")
+                    domain_model_var = domain_vars.get((gui_references.get(id(gm)) or {}).get("ClassDiagram"),
+                                                       _suffixed_name("domain_model", 1, n_domain))
                     # domain_model=None because we already wrote structural models above
                     gui_model_to_code(
                         model=gm,
@@ -500,11 +549,10 @@ def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bo
                         domain_model=None,
                         model_var_name=var_name,
                         reserved_names=reserved_names,
-                        domain_model_var=domain_vars.get(
-                            (gui_references.get(id(gm)) or {}).get("ClassDiagram"),
-                            _suffixed_name("domain_model", 1, n_domain)),
+                        domain_model_var=domain_model_var,
                     )
-                    _write_temp_to_output(tmp_path, f, section_header=section)
+                    _write_temp_to_output(tmp_path, f, section_header=section, names=names,
+                                          domain_model_var=domain_model_var)
                     model_vars.append(var_name)
 
             # ---------------------------------------------------------- #

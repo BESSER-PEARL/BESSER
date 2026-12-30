@@ -43,6 +43,7 @@ from besser.utilities.buml_code_builder.common import (
     bind_class_members,
     bind_data_source,
     bind_domain_class,
+    bind_domain_element,
     bind_domain_field,
     attribute_var_name,
     build_data_binding,
@@ -235,6 +236,7 @@ def _parse_gui_model(content: str, context_code: Optional[str] = None,
         # Emitted GUI code calls this to resolve a domain-bound DataBinding.
         # It replaces an inline globals()/if/generator-expression block that the
         # safe loader refused, which made such models un-importable.
+        "bind_domain_element": bind_domain_element,
         "bind_domain_field": bind_domain_field,
         "bind_domain_class": bind_domain_class,
         "bind_class_members": bind_class_members,

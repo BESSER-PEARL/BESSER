@@ -326,6 +326,9 @@ legacy lowercase data). Map v3 element `type`:
   `type: 'class'` + `data.stereotype: 'oclConstraint'` fallback) and the
   context class is re-derived from the OCL text itself, with the
   `ClassOCLLink` edge resolving owners for legacy body-only rows.
+  The ids of the `ClassOCLLink` and `ClassLinkRel` edges and of the model-description `comment` node are derived
+  from the elements they join (or from the text), so converting one model twice gives the same ids and a re-sync
+  (`POST /reverse/resync`) matches them.
   Legacy body-only constraints (v3 `constraint` holding just the body plus
   `kind: 'invariant' | 'precondition' | 'postcondition'`) keep their v3
   metadata as `data.constraintName` (the name used for the synthesised

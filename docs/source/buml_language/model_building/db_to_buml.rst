@@ -136,3 +136,29 @@ trace of a mapping.
 The web editor's import returns this trace (as the trace file JSON) with the diagram. Recording is off by default:
 the import dialog has a *Record a trace of this import* box, and only when it is ticked does the new project turn
 trace recording on and start its trace with this one. The project's trace then starts with this operation.
+
+Reading the source again (re-sync)
+----------------------------------
+
+The database goes on changing after the import, and the user goes on editing the model. A re-sync reads the source
+again and merges what changed into the model being edited, without overwriting the edits. Three versions of the class
+diagram meet: ``base`` (what the last import or re-sync recovered), ``ours`` (the editor now) and ``theirs`` (the new
+recovery). The ids the importer derives from the source (``db:table:order``, ``db:column:order:total``) match an
+element in all three, so the merge is element by element: what only the source changed arrives, what only the user
+changed stays, and an element both sides changed differently is a conflict, reported with the user's version kept.
+When the source gave the same diagram as the last import, the user's diagram comes back untouched.
+
+Each element of the answer carries an origin: ``source`` when it is as the last import made it, ``manual`` when the
+user added or edited it since. ``besser.utilities.round_trip`` holds the two comparisons the re-sync builds on:
+
+- ``model_delta(old, new)`` compares two ``DomainModel`` objects by element id and lists the classes, attributes,
+  associations and enumerations added, removed or changed (a column that moved from ``VARCHAR`` to ``TEXT`` is one
+  change, not a removal and an addition).
+- ``migration_between(old, new)`` compares two ``SchemaSnapshot`` objects and gives the SQLite statements that bring a
+  database from one to the other (``CREATE TABLE``, ``ALTER TABLE ... ADD COLUMN`` / ``DROP COLUMN``, ``DROP TABLE``).
+  SQLite cannot change a column's type or a key in place, so each such change is a comment saying the table needs a
+  rebuild. The web editor computes it between the schemas the SQL generator writes for ``base`` and for the merged
+  diagram.
+
+The editor offers it as *Re-sync from source* (``POST /besser_api/reverse/resync``, see :doc:`../../web_editor_backend`).
+

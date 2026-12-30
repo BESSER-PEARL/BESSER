@@ -9,6 +9,7 @@ intermediate; every node is built via ``make_node`` and every edge via
 
 import logging
 import re
+import uuid
 from types import SimpleNamespace
 from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 from besser.BUML.metamodel.structural import (
@@ -55,6 +56,16 @@ from besser.utilities.utils import explicit_timestamp_iso, sort_by_timestamp
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import (
     element_id_taker, generalization_layout_key, type_layout_key,
 )
+
+
+# Namespace of the ids of elements the editor needs but the model does not hold (a link, a comment box).
+_STABLE_ID_NAMESPACE = uuid.UUID("5d2f6a2e-8c1b-4b53-9a52-0a3d4f6b7c11")
+
+
+def _stable_id(kind: str, *parts: str) -> str:
+    """An id from what the element shows, so that converting the same model twice gives the same ids (a re-sync
+    matches elements by id)."""
+    return str(uuid.uuid5(_STABLE_ID_NAMESPACE, "".join((kind, *parts))))
 
 
 def _set_timestamp(target: dict, element, key: str = "timestamp") -> dict:
@@ -547,7 +558,7 @@ def class_buml_to_json(domain_model):
         auto_placed.append(node)
         if anchor_class is not None and anchor_class in class_id_map:
             edges.append(make_edge(
-                edge_id=new_id(),
+                edge_id=_stable_id("ocl-link", node_id, class_id_map[anchor_class]),
                 source=node_id,
                 target=class_id_map[anchor_class],
                 type_="ClassOCLLink",
@@ -689,7 +700,7 @@ def class_buml_to_json(domain_model):
             assoc_edge_id = edge_by_name.get(type_obj.association.name)
             if assoc_edge_id:
                 edges.append(make_edge(
-                    edge_id=new_id(),
+                    edge_id=_stable_id("class-link", assoc_edge_id, class_id_map[type_obj]),
                     source=assoc_edge_id,
                     target=class_id_map[type_obj],
                     type_="ClassLinkRel",
@@ -700,7 +711,7 @@ def class_buml_to_json(domain_model):
 
     if hasattr(domain_model, 'metadata') and domain_model.metadata and domain_model.metadata.description:
         node = make_node(
-            node_id=new_id(),
+            node_id=_stable_id("model-comment", domain_model.metadata.description),
             type_="comment",
             data={"name": domain_model.metadata.description},
             position={"x": 0, "y": 0},

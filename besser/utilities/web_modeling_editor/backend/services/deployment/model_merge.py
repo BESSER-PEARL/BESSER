@@ -25,7 +25,7 @@ from typing import Any
 # Keys that only place or date things, or say what someone had open, and the saver's own assistant
 # conversation (its turns have no ids to merge by); when both sides changed one, ours is kept.
 OURS_WINS_KEYS = frozenset({
-    "bounds", "position", "measured", "width", "height", "path",
+    "bounds", "position", "measured", "width", "height", "path", "direction",
     "exportedAt", "lastUpdate", "updatedAt", "lastModified",
     "editorVersion", "currentDiagramType", "currentDiagramIndices",
     "assistantConversation",

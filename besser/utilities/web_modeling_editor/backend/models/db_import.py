@@ -1,9 +1,10 @@
-"""Request and response of the database import (``POST /reverse/db-to-domain-model``).
+"""Request and response of the database import (``POST /reverse/db-to-domain-model``) and of the re-sync
+(``POST /reverse/resync``).
 
 ``source`` is a ``SecretStr``: a connection URL carries a password, so Pydantic never renders it.
 """
 
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, SecretStr
 
@@ -25,3 +26,37 @@ class DbImportResponse(DiagramExportResponse):
     trace: Dict[str, Any] = Field(
         description="Trace file (the frontend's TraceFile): one ModelExtraction from the database items to the "
                     "recovered elements. A fragment: the editor merges it into the project's trace.")
+
+
+class DbResyncRequest(DbImportRequest):
+    """Read the source again and merge what changed into the model the user has been editing."""
+    base: Dict[str, Any] = Field(..., description="The class diagram model (``model`` of the response) as the last "
+                                                  "import or re-sync left it")
+    ours: Dict[str, Any] = Field(..., description="The class diagram model as it is now in the editor")
+
+
+class ResyncConflict(BaseModel):
+    """An element both the source and the user changed differently; the user's version is kept."""
+    elementId: str
+    name: Optional[str] = None
+
+
+class ResyncChange(BaseModel):
+    """One change of the source since the last import, by element id."""
+    kind: str
+    elementId: str
+    name: str
+    ownerId: Optional[str] = None
+    detail: str = ""
+
+
+class DbResyncResponse(DbImportResponse):
+    """The merged class diagram, what changed in the source, and what needs a decision."""
+    changes: List[ResyncChange] = Field(..., description="What changed in the source since the last import")
+    conflicts: List[ResyncConflict] = Field(..., description="Elements changed on both sides; the user's is kept")
+    unchanged: bool = Field(description="The source gave the same model as at the last import")
+    origins: Dict[str, str] = Field(..., description="Per element id: ``source`` (as the last import made it) or "
+                                                     "``manual`` (added or edited in the editor since)")
+    recovery: Dict[str, Any] = Field(..., description="The source as just read: what the next re-sync takes as ``base``")
+    migration: str = Field("", description="SQLite statements that bring a database generated from the last import's "
+                                           "diagram to the merged one (comments for what needs a table rebuild)")

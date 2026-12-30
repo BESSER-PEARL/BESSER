@@ -928,6 +928,15 @@ Conversion
   (``code``, ``message``, ``object``, ``line``, ``elementId``, ``limit``: ``model``, ``generator`` or null). A live import needs
   ``BESSER_DB_IMPORT_ALLOW_LIVE`` and a server URL: a file path, a ``sqlite:`` URL and ``env:NAME`` are refused. 400 for invalid
   input or a failed connection (the URL is never echoed). See :doc:`buml_language/model_building/db_to_buml`.
+- ``POST /reverse/resync`` -- Reads the source again (the same body as the import) and merges what changed into the class diagram
+  being edited. Extra fields: ``base`` (the ``model`` the last import or re-sync left) and ``ours`` (the ``model`` in the editor).
+  Elements are merged by id, so the user's edits stay; ``changes`` lists what the source added, removed or changed (by element id),
+  ``conflicts`` the elements both sides changed differently (the user's version is kept), and ``unchanged`` is true, with ``ours``
+  returned as is, when the source gave the same diagram. ``origins`` maps each element id to ``source`` (as the last import made it)
+  or ``manual`` (added or edited since), and ``migration`` is the SQLite script (``ADD COLUMN``, ``DROP COLUMN``, ``CREATE TABLE``,
+  ``DROP TABLE``; a comment for each change that needs a table rebuild) from the schema generated for ``base`` to the one generated
+  for the merged diagram. ``recovery`` is the source as just read, which the editor keeps as the next ``base`` (never the merged
+  diagram). ``warnings`` and ``trace`` are those of the new read. Live access is governed as for the import.
 - ``POST /get-json-model-from-image`` -- Image to ClassDiagram JSON (requires OpenAI API key);
   what could not be read of the model's answer is in ``warnings`` (``image-import``); with an ``existing_model`` it is a 400
   instead, so that nothing of that diagram is lost

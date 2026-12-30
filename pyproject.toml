@@ -96,6 +96,7 @@ source_modules = [
     "besser.utilities.llm_utils",
     "besser.utilities.path_utils",
     "besser.utilities.provenance",
+    "besser.utilities.round_trip",
     "besser.utilities.sdmx_to_buml",
     "besser.utilities.secret_redaction",
     "besser.utilities.subprocess_env",

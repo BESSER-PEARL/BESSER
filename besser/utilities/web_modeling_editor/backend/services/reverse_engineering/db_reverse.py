@@ -7,14 +7,21 @@ only a network database URL is accepted, never a file path, ``sqlite:`` URL or `
 would read the server's own files or secrets.
 """
 
-__all__ = ["db_to_domain_model", "recover", "import_outputs"]
+__all__ = ["db_to_domain_model", "recover", "import_outputs", "regenerated_schema"]
 
 import logging
+import tempfile
+import uuid
+from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 from besser.BUML.metamodel.structural import DomainModel
 from besser.BUML.notations.db_to_buml import RecoveryResult, db_to_buml
+from besser.BUML.notations.db_to_buml.extractors.ddl import read_ddl
+from besser.BUML.notations.db_to_buml.snapshot import SchemaSnapshot
+from besser.generators.sql import SQLGenerator
 from besser.utilities.secret_redaction import sanitize_config
+from besser.utilities.web_modeling_editor.backend.constants.constants import TEMP_DIR_PREFIX
 from besser.utilities.web_modeling_editor.backend.models.db_import import DbImportRequest
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.trace_converter import (
     trace_buml_to_json,
@@ -62,3 +69,11 @@ def import_outputs(result: RecoveryResult) -> Tuple[DomainModel, List[Dict[str, 
 def db_to_domain_model(request: DbImportRequest) -> Tuple[DomainModel, List[Dict[str, Any]], Dict[str, Any]]:
     """The recovered model, its deviations (each a ``warnings`` entry of the response) and the trace file JSON."""
     return import_outputs(recover(request))
+
+
+def regenerated_schema(model: DomainModel) -> SchemaSnapshot:
+    """The SQLite schema the SQL generator writes for ``model``, read back (what a migration is computed between)."""
+    with tempfile.TemporaryDirectory(prefix=f"{TEMP_DIR_PREFIX}{uuid.uuid4().hex}_") as scratch:
+        SQLGenerator(model, scratch, sql_dialect="sqlite").generate()
+        text = next(Path(scratch).glob("*.sql")).read_text(encoding="utf-8")
+    return read_ddl(text, dialect="sqlite", name="generated.sql")

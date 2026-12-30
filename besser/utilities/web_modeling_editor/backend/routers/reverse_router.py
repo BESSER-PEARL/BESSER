@@ -6,9 +6,12 @@ from datetime import datetime, timezone
 from fastapi import APIRouter
 
 from besser.utilities.web_modeling_editor.backend.constants.constants import API_VERSION
-from besser.utilities.web_modeling_editor.backend.models.db_import import DbImportRequest, DbImportResponse
+from besser.utilities.web_modeling_editor.backend.models.db_import import (
+    DbImportRequest, DbImportResponse, DbResyncRequest, DbResyncResponse,
+)
 from besser.utilities.web_modeling_editor.backend.routers.error_handler import handle_endpoint_errors
 from besser.utilities.web_modeling_editor.backend.services.converters import class_buml_to_json
+from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.db_resync import resync_class_diagram
 from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.db_reverse import (
     import_outputs, recover,
 )
@@ -37,4 +40,34 @@ async def db_to_domain_model_endpoint(request: DbImportRequest):
         "version": API_VERSION,
         "warnings": warnings,
         "trace": trace,
+    }
+
+
+@router.post("/resync", response_model=DbResyncResponse)
+@handle_endpoint_errors("db_resync_endpoint")
+async def db_resync_endpoint(request: DbResyncRequest):
+    """
+    Reads the source again and merges what changed into the class diagram being edited. ``base`` is the diagram
+    the last import left, ``ours`` the one in the editor. ``changes`` lists what changed in the source by element id;
+    ``conflicts`` lists elements both sides changed differently (the user's version is kept). When nothing changed
+    in the source, ``ours`` is returned as is.
+    """
+    merged, warnings, trace, changes, conflicts, unchanged, origins, migration, recovery = await asyncio.to_thread(
+        resync_class_diagram, request)
+    names = {c["elementId"]: c["name"] for c in changes}
+    diagram_type = "ClassDiagram"
+    return {
+        "title": request.modelName or "",
+        "model": {**merged, "type": diagram_type},
+        "diagramType": diagram_type,
+        "exportedAt": datetime.now(timezone.utc).isoformat(),
+        "version": API_VERSION,
+        "warnings": warnings,
+        "trace": trace,
+        "changes": changes,
+        "conflicts": [{"elementId": key, "name": names.get(key)} for key in conflicts],
+        "unchanged": unchanged,
+        "origins": origins,
+        "migration": migration.script(),
+        "recovery": {**recovery, "type": diagram_type},
     }

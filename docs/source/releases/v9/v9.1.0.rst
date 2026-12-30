@@ -423,6 +423,13 @@ Generated web apps
 * With ``uniform_responses``, ``(await bookApi.create(...)).id`` is the id of the new record, and ``API.md`` shows the answer.
 * An edit form of a class opens on the page of a record of its subclass. Changing one field in a table no longer turns an
   unanswered yes/no into No.
+* **Pages use what you set.** A yes/no field starts from the default of its class, a required group of checkboxes needs a
+  tick, a column heading and the legend of a map stay as you typed them, "has no value" finds the empty records, and
+  the details of a record show a related record that has no role name.
+* **Phone and tablet settings** of charts, cards, tables, maps and chats apply. Before, they had no effect: look at your
+  pages on a phone after generating again.
+* **A chat shows every kind of reply:** options as buttons, pictures, files, speech, places and answers from documents.
+  Some of them emptied the page.
 * The agents of an app can run side by side without Docker; the app's ``README.md`` gives the commands, and says where the
   bot token of an agent on Telegram goes. A chat that names an agent the app cannot reach says so. Before, another agent
   could answer in it.

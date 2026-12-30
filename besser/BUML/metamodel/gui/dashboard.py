@@ -1428,6 +1428,7 @@ class MapLayer(ViewComponent):
         weight_field (Property | None): Attribute holding heatmap intensity weight.
         geojson_field (Property | None): Attribute holding a GeoJSON string (geojson / choropleth).
         value_field (Property | None): Numeric attribute for choropleth colour scale.
+        label (str | None): What the legend calls the layer; its ``name`` when ``None``.
         **kwargs: Forwarded to :class:`ViewComponent` (e.g. ``data_binding``, ``styling``).
     """
 
@@ -1441,9 +1442,11 @@ class MapLayer(ViewComponent):
         weight_field: Optional[Property] = None,
         geojson_field: Optional[Property] = None,
         value_field: Optional[Property] = None,
+        label: Optional[str] = None,
         **kwargs,
     ):
         super().__init__(name, **kwargs)
+        self.label = label
         self.layer_type = layer_type
         self.latitude_field = latitude_field
         self.longitude_field = longitude_field

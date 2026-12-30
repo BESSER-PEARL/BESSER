@@ -7,6 +7,70 @@ interface Props {
   styles?: CSSProperties;
 }
 
+// What the chat shows of a reply; `href` is where its text leads, and `file` the name of the file it saves
+interface Reply {
+  text?: string;
+  href?: string;
+  file?: string;
+  image?: string;
+  audio?: string;
+  options?: string[];
+}
+
+const asText = (value: any): string => (typeof value === "string" ? value : JSON.stringify(value) ?? "");
+
+/** Speech comes as bare samples, one channel after the other: the first one as a WAV file, which a browser plays. */
+const speechFile = ({ audio_data_base64: data, metadata }: any): string => {
+  const { buffer } = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
+  const samples = { float32: Float32Array, float64: Float64Array, int16: Int16Array }[metadata.dtype as "int16"];
+  const channel = new samples(buffer).subarray(0, Math.max(...metadata.shape));
+  const scale = metadata.dtype === "int16" ? 1 : 32767;
+  const sound = Int16Array.from(channel, (sample) => Math.max(-32768, Math.min(32767, sample * scale)));
+  const rate = metadata.sample_rate;
+  const header = new DataView(new ArrayBuffer(44));
+  const name = (at: number, text: string) =>
+    Array.from(text).forEach((char, index) => header.setUint8(at + index, char.charCodeAt(0)));
+  const number = (at: number, value: number) => header.setUint32(at, value, true);
+  const short = (at: number, value: number) => header.setUint16(at, value, true);
+  name(0, "RIFF"); number(4, 36 + sound.byteLength); name(8, "WAVE");
+  name(12, "fmt "); number(16, 16); short(20, 1); short(22, 1); // PCM, one channel
+  number(24, rate); number(28, rate * 2); short(32, 2); short(34, 16); // 16 bits a sample
+  name(36, "data"); number(40, sound.byteLength);
+  return URL.createObjectURL(new Blob([header, sound], { type: "audio/wav" }));
+};
+
+/** What to show of a message, by the kind of reply the agent says it is. Null: it only tells how far the agent is. */
+const readReply = (action: string | undefined, message: any): Reply | null => {
+  try {
+    switch (action) {
+      case "agent_reply_reasoning_step":
+      case "agent_reply_task_list_update":
+        return null;
+      case "agent_reply_rag":
+        return { text: asText(message.answer ?? message) };
+      case "agent_reply_location": {
+        const [latitude, longitude] = [Number(message.latitude), Number(message.longitude)];
+        const query = `mlat=${latitude}&mlon=${longitude}#map=15/${latitude}/${longitude}`;
+        return { text: `${latitude}, ${longitude}`, href: `https://www.openstreetmap.org/?${query}` };
+      }
+      case "agent_reply_options": {
+        const { label, ...options } = typeof message === "string" ? JSON.parse(message) : message;
+        return { text: label && asText(label), options: Object.values(options).map(asText) };
+      }
+      case "agent_reply_image":
+        return { image: `data:image/jpeg;base64,${asText(message)}` };
+      case "agent_reply_file":
+        return { text: message.name, file: message.name, href: `data:${message.type || "application/octet-stream"};base64,${message.base64}` };
+      case "agent_reply_audio":
+        return { audio: speechFile(message) };
+    }
+  } catch (error) {
+    console.warn(`Could not read the ${action}:`, error);
+    if (action === "agent_reply_audio") return { text: "This spoken reply cannot be played here." };
+  }
+  return { text: asText(message) };
+};
+
 // Why a chat has no agent to talk to, by its agent-name. It connects to nothing, so that no other agent answers in it.
 const WITHOUT_AGENT = new Map<string, string>(Object.entries([[ chats_without_agent | tojson ]]));
 
@@ -18,7 +82,7 @@ export const AgentComponent: React.FC<Props> = ({
   "agent-title": agentTitle = "BESSER Agent",
   styles,
 }) => {
-  const [messages, setMessages] = useState<Array<{ text: string; sender: "user" | "agent"; timestamp: Date }>>([]);
+  const [messages, setMessages] = useState<Array<Reply & { sender: "user" | "agent"; timestamp: Date }>>([]);
   const [inputMessage, setInputMessage] = useState("");
   const [isConnected, setIsConnected] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
@@ -93,28 +157,14 @@ export const AgentComponent: React.FC<Props> = ({
         console.log("Received message from agent:", event.data);
         try {
           const payload = JSON.parse(event.data);
-          // Handle BESSER agent message format
-          // Expected format: { action: 'agent_reply_str', message: '...' }
-          let messageText = '';
-
-          if (payload.action === 'agent_reply_str' && payload.message) {
-            messageText = payload.message;
-          } else if (payload.action === 'agent_reply_markdown' && payload.message) {
-            messageText = payload.message;
-          } else if (payload.action === 'agent_reply_html' && payload.message) {
-            messageText = payload.message;
-          } else if (payload.message) {
-            // Fallback to just the message field
-            messageText = payload.message;
-          } else {
-            // If no recognized format, stringify the whole payload
-            messageText = JSON.stringify(payload);
-          }
+          // Expected format: { action: 'agent_reply_str', message: '...' }; any other one is shown as it came
+          const reply = payload.message ? readReply(payload.action, payload.message) : { text: JSON.stringify(payload) };
+          if (!reply) return;
 
           setMessages((prev) => [
             ...prev,
             {
-              text: messageText,
+              ...reply,
               sender: "agent",
               timestamp: new Date(),
             },
@@ -185,10 +235,10 @@ export const AgentComponent: React.FC<Props> = ({
     list?.scrollTo({ top: list.scrollHeight, behavior: "smooth" });
   }, [messages]);
 
-  const sendMessage = () => {
-    if (!inputMessage.trim() || !wsRef.current || !isConnected) {
+  const sendMessage = (text: string) => {
+    if (!text.trim() || !wsRef.current || !isConnected) {
       console.log("Cannot send message:", { 
-        hasMessage: !!inputMessage.trim(), 
+        hasMessage: !!text.trim(), 
         hasWs: !!wsRef.current, 
         isConnected,
         readyState: wsRef.current?.readyState 
@@ -200,7 +250,7 @@ export const AgentComponent: React.FC<Props> = ({
     setMessages((prev) => [
       ...prev,
       {
-        text: inputMessage,
+        text,
         sender: "user",
         timestamp: new Date(),
       },
@@ -208,25 +258,28 @@ export const AgentComponent: React.FC<Props> = ({
 
     // Send message to agent via WebSocket
     try {
-      console.log("Sending message to agent:", inputMessage, "ReadyState:", wsRef.current.readyState);
+      console.log("Sending message to agent:", text, "ReadyState:", wsRef.current.readyState);
       // BESSER framework expects this exact format
       const messagePayload = JSON.stringify({
         action: 'user_message',
-        message: inputMessage
+        message: text
       });
       wsRef.current.send(messagePayload);
       console.log("Message sent successfully:", messagePayload);
     } catch (error) {
       console.error("Failed to send message:", error);
     }
+  };
 
-    setInputMessage("");
+  const sendInput = () => {
+    sendMessage(inputMessage);
+    if (isConnected) setInputMessage("");
   };
 
   const handleKeyPress = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      sendMessage();
+      sendInput();
     }
   };
 
@@ -346,7 +399,18 @@ export const AgentComponent: React.FC<Props> = ({
         )}
         {messages.map((msg, index) => (
           <div key={index} style={messageStyle(msg.sender)}>
-            {msg.text}
+            {msg.href ? (
+              <a href={msg.href} download={msg.file} target="_blank" rel="noreferrer" style={{ color: "inherit", textDecoration: "underline" }}>{msg.text}</a>
+            ) : msg.text}
+            {msg.image && <img src={msg.image} alt="Sent by the agent" style={{ maxWidth: "100%" }} />}
+            {msg.audio && <audio controls src={msg.audio} style={{ maxWidth: "100%" }} />}
+            {msg.options && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: msg.text ? "8px" : 0 }}>
+                {msg.options.map((option, at) => (
+                  <button key={at} type="button" onClick={() => sendMessage(option)} disabled={!isConnected} style={buttonStyle}>{option}</button>
+                ))}
+              </div>
+            )}
           </div>
         ))}
       </div>
@@ -362,7 +426,7 @@ export const AgentComponent: React.FC<Props> = ({
           disabled={!isConnected}
           style={inputStyle}
         />
-        <button type="button" onClick={sendMessage} disabled={!isConnected} style={buttonStyle}>
+        <button type="button" onClick={sendInput} disabled={!isConnected} style={buttonStyle}>
           Send
         </button>
       </div>

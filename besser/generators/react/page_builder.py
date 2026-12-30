@@ -154,6 +154,8 @@ class PageBuilderMixin:
         # Style of each rendered element by its id, written to src/design.css: a phone or hover rule of the
         # design could not win over an inline style.
         self._element_styles: Dict[str, Dict[str, Any]] = {}
+        # The components that get their base style inline: id -> what leads from it to the part with that style
+        self._inline_styled: Dict[str, str] = {}
         # Tags of the containers around the element being rendered
         self._open_tags: List[str] = []
 
@@ -747,6 +749,7 @@ class PageBuilderMixin:
                 style_prop_name="styles",
                 include_class_name=False,
             )
+            self._inline_styled[component_id] = " > .map-box"  # The map without its title
             return f"{indent_str}<MapBlock{props} />"
 
         # Agent component
@@ -1204,7 +1207,10 @@ class PageBuilderMixin:
         if input_type == "CheckboxGroup":
             row_style = self._format_prop("style", {"display": "flex", "alignItems": "center", "gap": "6px"})
             grp_style = self._format_prop("style", {"display": "flex", "flexDirection": "column", "gap": "6px"})
-            lines = [f'{indent_str}<div {self._format_prop("id", component_id)} {grp_style}>']
+            tag = "RequiredGroup" if required and options else "div"
+            if tag != "div":
+                context.input_components.add(tag)
+            lines = [f'{indent_str}<{tag} {self._format_prop("id", component_id)} {grp_style}>']
             for o in options:
                 value = json.dumps(o.get("value", ""))
                 value_prop = self._format_prop("value", o.get("value", ""))
@@ -1214,7 +1220,7 @@ class PageBuilderMixin:
                     f'<input type="checkbox" {self._format_prop("name", name)} {value_prop}{checked} />'
                     f' {{{json.dumps(o.get("label", ""))}}}</label>'
                 )
-            lines.append(f"{indent_str}</div>")
+            lines.append(f"{indent_str}</{tag}>")
             inner = "\n".join(lines)
             return with_label(inner) if label else inner
 
@@ -1713,6 +1719,8 @@ class PageBuilderMixin:
             if class_names:
                 props.append(f" {self._format_prop('className', ' '.join(class_names))}")
 
+        if component_id and style_prop_name == "styles":
+            self._inline_styled[component_id] = ""
         if style and component_id and style_as_rule:
             self._element_styles[component_id] = style
         elif style:

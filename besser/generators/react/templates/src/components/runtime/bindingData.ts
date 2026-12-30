@@ -309,7 +309,8 @@ const toNumberOrDate = (value: any): number | null => {
 };
 
 const normalizeForEquality = (value: any): any => {
-  if (value === null || value === undefined) return value;
+  // The API writes null for no value, a condition ''
+  if (value === null || value === undefined || value === "") return null;
   if (typeof value === "number" || typeof value === "boolean") return value;
   if (value instanceof Date) return value.getTime();
   if (typeof value === "string") {

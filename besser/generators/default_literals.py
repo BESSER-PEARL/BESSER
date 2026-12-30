@@ -140,7 +140,7 @@ def temporal_default(raw: Any, type_name: str) -> date | datetime | time | None:
 def enum_member(raw: Any, enum_name: str, *, members: Any = None, owner: str = "") -> str:
     """Return the member named by an enum default, after checking it is a bare identifier and a known member."""
     where = f" for {owner}" if owner else ""
-    member = str(raw).strip()
+    member = str(getattr(raw, "name", raw)).strip()  # A model written in Python holds the literal itself
     # Callers disagree about whether the model stores the member qualified.
     # The pydantic template, for one, accepts both "Status.OPEN" and "OPEN".
     # Accept the qualified form, but only with the enum's own name.

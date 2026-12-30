@@ -8,4 +8,4 @@
 {% endif %}
 /* Design stylesheet carried over from the GUI model (GUIModel.stylesheet). */
 {# The colours the editor wrote into it by itself go dark with the device; one the user chose stays. #}
-[[ model.stylesheet | follow_dark_setting ]]
+[[ model.stylesheet | follow_dark_setting | over_inline_styles(inline_styled) ]]

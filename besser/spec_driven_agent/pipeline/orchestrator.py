@@ -1325,7 +1325,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # spent — otherwise the cost cap only covers post-resume spend
         # and a crash-resume cycle could legally double the user's bill.
         try:
-            self.client.usage.seed_cost(float(checkpoint.estimated_cost_usd or 0.0))
+            self.client.usage.seed_cost(float(checkpoint.estimated_cost_usd or 0.0), checkpoint.other_payer_cost_usd)
         except (AttributeError, TypeError, ValueError):
             # Older checkpoints / mock clients without seed_cost — keep
             # resuming rather than failing the run over cost accounting.
@@ -3678,6 +3678,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 generator_used=self._generator_used,
                 target=self.target.to_dict() if self.target else None,
                 estimated_cost_usd=float(self.client.usage.estimated_cost),
+                other_payer_cost_usd=float(getattr(self.client.usage, "other_payer_cost_usd", 0.0) or 0.0),
                 compaction_count=self._compaction_count,
                 project_fingerprint=self._project_fingerprint,
                 saved_at=time.time(),

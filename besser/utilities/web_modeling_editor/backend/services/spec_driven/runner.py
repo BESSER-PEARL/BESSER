@@ -36,7 +36,7 @@ from collections import Counter
 from dataclasses import dataclass, replace as dataclass_replace
 from datetime import datetime, timezone
 from itertools import chain, zip_longest
-from typing import TYPE_CHECKING, Any, AsyncGenerator, Callable, Iterable, Optional
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Callable, Iterable, Iterator, Optional
 
 from pydantic import ValidationError as PydanticValidationError
 
@@ -405,14 +405,25 @@ def _dir_has_user_output(path: Optional[str]) -> bool:
     internal ``.besser_*`` artefacts don't count. Used to salvage output when a
     run hit a late error — surface the (partial) app instead of a hard failure.
     """
-    if not path or not os.path.isdir(path):
-        return False
+    return bool(path) and next(_user_files(path), None) is not None
+
+
+def _user_files(path: str) -> Iterator[str]:
+    """The paths of the generated USER files in *path* (see :func:`_dir_has_user_output`)."""
+    if not os.path.isdir(path):
+        return
     for root, dirs, files in os.walk(path):
         dirs[:] = [d for d in dirs if d not in _EXCLUDED_OUTPUT_DIRS]
         for fn in files:
             if not fn.startswith(".besser_") and not _is_excluded_output_file(fn):
-                return True
-    return bool(kept_files(path))
+                yield os.path.join(root, fn)
+    for rel in kept_files(path):
+        yield os.path.join(path, *rel.split("/"))
+
+
+def _file_stamps(path: str) -> dict[str, tuple[int, int]]:
+    """Size and modification time of every user file in *path*: equal while nothing touched them."""
+    return {full: (st.st_size, st.st_mtime_ns) for full in _user_files(path) for st in [os.lstat(full)]}
 
 
 # ----------------------------------------------------------------------
@@ -1851,6 +1862,8 @@ class SmartGenerationRunner:
         self._seed_requirements: Optional[dict] = None
         # A cancel stopped Phase 2 or Phase 3 before every check ran; set before packaging.
         self._cancel_cut_work = False
+        # The files an edit started from: a run that fails with them untouched has no output of its own.
+        self._seed_stamps: Optional[dict[str, tuple[int, int]]] = None
         # Text files the run delivers line for line as it started (from the attribution states).
         self._unchanged_files: set[str] = set()
         # The diagrams the run reads (model assembly) and how it ended, for its trace.
@@ -2149,6 +2162,7 @@ class SmartGenerationRunner:
                         status = await self._runtime.run_blocking(self._seed_attribution)
                         self._attribution_ok = status["status"] != "failed"
                         self._facts.attribution = status
+                        self._seed_stamps = await self._runtime.run_blocking(_file_stamps, self.temp_dir)
                         logger.info(
                             "smart-modify run %s seeded from base %s",
                             self.run_id, self._base_run_id,
@@ -2783,7 +2797,14 @@ class SmartGenerationRunner:
         if self._resume_run_id:
             refusal: Optional[ErrorEvent] = None
             try:
-                await self._runtime.run_blocking(orchestrator.check_resumable, self.request.instructions)
+                checkpoint = await self._runtime.run_blocking(
+                    orchestrator.check_resumable, self.request.instructions)
+                if getattr(checkpoint, "modify", None) is not None:
+                    # An edit goes on as one: its workspace still holds what the previous result left open.
+                    self._seeded = True
+                    self._facts.mode, self._facts.base_run_id = "modify", self.request.base_run_id
+                    self._seed_open_items, self._seed_requirements = await self._runtime.run_blocking(
+                        _recipe_ledgers, self.temp_dir)
             except (CheckpointMismatchError, EmptyInstructionsError) as exc:
                 logger.warning("Run %s: resume refused: %s", self.run_id, exc)
                 refusal = ErrorEvent(code="BAD_REQUEST", message=str(exc))
@@ -3006,8 +3027,7 @@ class SmartGenerationRunner:
                 # gateway's limit) keeps what the run wrote. One refused from its first call is just a
                 # wrong key, whatever Phase 1 generated, and a resumed run's workspace is kept anyway.
                 answered = getattr(client.usage, "api_calls", 0) - getattr(client.usage, "second_model_calls", 0)
-                if (not self._resume_run_id and answered
-                        and _dir_has_user_output(self.temp_dir)):
+                if not self._resume_run_id and answered and self._wrote_output():
                     result_path = self.temp_dir
                     self._facts.late_error = run_record.PROVIDER_ERROR
                     self._late_internal_error = (
@@ -3023,7 +3043,7 @@ class SmartGenerationRunner:
             except (UpstreamLLMError, RuntimeError) as exc:  # incl. legacy raises
                 # A provider failure after files were written must not delete
                 # the paid-for workspace: package it as INCOMPLETE instead.
-                if _dir_has_user_output(self.temp_dir):
+                if self._wrote_output():
                     result_path = self.temp_dir
                     self._facts.late_error = run_record.PROVIDER_ERROR
                     self._late_internal_error = (
@@ -3041,7 +3061,7 @@ class SmartGenerationRunner:
                 # produced — surface the (partial) app as an INCOMPLETE result
                 # instead of a hard failure, so the user gets something usable.
                 # Only when files were actually written; otherwise fail as before.
-                if _dir_has_user_output(self.temp_dir):
+                if self._wrote_output():
                     result_path = self.temp_dir
                     self._facts.late_error = run_record.INTERNAL_ERROR
                     self._late_internal_error = (
@@ -3175,7 +3195,9 @@ class SmartGenerationRunner:
                 orchestrator.settle_open_setup()
             # How the run ended: the engine's one record of it, never its private state.
             outcome = self._t_outcome = orchestrator.run_outcome()
-            stop_reason = outcome.stop
+            # The watchdog stops a run the way a cancel does, but nobody cancelled it.
+            stopped_by_watchdog = watchdog_fired["value"]
+            stop_reason = "timeout" if stopped_by_watchdog and outcome.stop == "cancelled" else outcome.stop
 
             # Compare against the orchestrator's EFFECTIVE caps, which
             # _apply_adaptive_budget() may have raised for from-scratch runs.
@@ -3392,7 +3414,8 @@ class SmartGenerationRunner:
             # Phase 3 records a handoff whose checklist it found closed as completed; the stop detail stays.
             finished_early = bool(self._t_outcome) and self._t_outcome.detail == FINISH_NOW_DETAIL
             self._facts.stop(
-                stop_reason="finished_early" if finished_early else stop_reason, cancelled=cancel_event.is_set(),
+                stop_reason="finished_early" if finished_early else stop_reason,
+                cancelled=cancel_event.is_set() and not stopped_by_watchdog,
                 work_left=stop_reason == "validation_required", cap_breach=bool(_cap_breach),
                 timed_out=elapsed > effective_runtime_cap, incomplete=incomplete,
                 blocker_count=len(_unfixed_blockers), not_confirmed=_not_confirmed, cost=final_cost,
@@ -3403,7 +3426,8 @@ class SmartGenerationRunner:
             cancelled = self._facts.stopped_by == run_record.CANCELLED
             cut_by_cancel = (cancelled and exited_cleanly
                              and outcome.interrupted_cause is not None)
-            self._cancel_cut_work = cut_by_cancel or (cancelled and not exited_cleanly)
+            self._cancel_cut_work = cut_by_cancel or (cancelled and not exited_cleanly) or (
+                stopped_by_watchdog and (not exited_cleanly or outcome.interrupted_cause is not None))
             if cut_by_cancel:
                 incomplete = True
                 incomplete_reason_msg = " ".join(filter(None, (self._facts.stop_message, incomplete_reason_msg)))
@@ -4449,6 +4473,11 @@ class SmartGenerationRunner:
                 "Failed to record run summary telemetry for run %s",
                 self.run_id, exc_info=True,
             )
+
+    def _wrote_output(self) -> bool:
+        """This run left user files of its own: an edit has its seed's from the start."""
+        return _dir_has_user_output(self.temp_dir) and (
+            self._seed_stamps is None or _file_stamps(self.temp_dir) != self._seed_stamps)
 
     def _cleanup_temp_dir(self) -> None:
         """Delete this run's workspace after a failure, unless it can be resumed."""

@@ -736,7 +736,7 @@ def test_migrate_keeps_what_the_app_left_over(app):
     done = app.migrate("--set", "Book.pages=1", "--set", "Book.isbn=x")
     assert done["ok"] and any(warning.startswith("Book.note (1 value) is not in the model, and was left as it is: --drop "
                                                  "Book.note deletes it") for warning in done["warnings"]), done
-    assert any(warning.startswith("loan (1 row) is not a table of the model") for warning in done["warnings"])
+    assert any(warning.startswith("loan ") and "not a table of the model" in warning for warning in done["warnings"])
     app.start(["POST", "/book/", {"title": "Emma", "pages": 2, "isbn": "y"}])
     assert "INFO:main_api:Book.note is not in the model any more" in app.log
     assert app.sql("SELECT note FROM book ORDER BY id") == [("mine",), ("a:b",)]

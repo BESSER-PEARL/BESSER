@@ -50,6 +50,7 @@ from besser.BUML.metamodel.structural import (
     StringType,
     TimeType,
     UNLIMITED_MAX_MULTIPLICITY,
+    fits_decimal,
 )
 
 from besser.BUML.notations.unique_rule import unique_rule
@@ -105,6 +106,7 @@ _KEY_LISTS = "links to a class the code does not name were read as lists of keys
 _SAME_NAME = "classes were left out, another class of the same name was read"
 _NO_FIELDS = "classes without fields of their own were left out"
 _DEFAULTS = "defaults that are computed, not a value, were left out"
+_LONG_DEFAULTS = "defaults with more digits than their attribute were left out"
 _CASCADES = "deletes that cascade to other objects were left out"
 _AS_TEXT = "types the model does not have became text"
 _FORMATS = "validators, formats and numbers of decimals were left out"
@@ -1023,6 +1025,10 @@ def _build_model(entities: list[_Entity], module: _Module, left_out: dict[str, l
                 left_out.setdefault(_FORMATS, []).append(f"{entity.name}.{f.name}")
             if computed and not f.is_id and f.name.replace("_", "").lower() not in _STAMPED:
                 left_out.setdefault(_DEFAULTS, []).append(f"{entity.name}.{f.name}")
+            digits = f.digits if kind is FloatType and not f.around else None
+            if digits and default is not None and not fits_decimal(default, *digits):
+                left_out.setdefault(_LONG_DEFAULTS, []).append(f"{entity.name}.{f.name} ({default})")
+                default = None
             least, most = f.items if f.many else (1, 1)
             attribute = Property(
                 name=f.name, type=kind, owner=owner, is_id=f.is_id and not composite,
@@ -1030,7 +1036,7 @@ def _build_model(entities: list[_Entity], module: _Module, left_out: dict[str, l
                 multiplicity=Multiplicity(0 if f.optional else least, most),
                 max_length=f.max_length if kind is StringType and not f.around else None,
                 default_value=default,
-                **(dict(zip(("precision", "scale"), f.digits)) if f.digits and kind is FloatType and not f.around else {}),
+                **(dict(zip(("precision", "scale"), digits)) if digits else {}),
             )
             owner.add_attribute(attribute)
             if f.unique and not f.is_id:

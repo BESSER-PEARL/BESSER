@@ -1052,6 +1052,17 @@ def test_the_digits_of_sqlalchemy_numbers_are_kept(tmp_path):
     assert left_out == ["validators, formats and numbers of decimals were left out: Book.named"]
 
 
+def test_a_default_with_more_digits_than_its_attribute_is_named(tmp_path):
+    left_out, digits = _digits(tmp_path, '''
+        class Book(Base):
+            id = Column(Integer, primary_key=True)
+            price = Column(Numeric(4, 2), default=100.5)
+            fee = Column(Numeric(4, 2), default=10.5)
+    ''')
+    assert digits == {"price": (4, 2), "fee": (4, 2)}
+    assert left_out == ["defaults with more digits than their attribute were left out: Book.price (100.5)"]
+
+
 def test_the_digits_of_pydantic_numbers_are_kept(tmp_path):
     left_out, digits = _digits(tmp_path, '''
         class Book(BaseModel):

@@ -397,6 +397,14 @@ def test_the_digits_of_a_script_besser_wrote_come_back(tmp_path, dialect):
     assert left_out == []
 
 
+def test_a_default_with_more_digits_than_its_column_is_named():
+    model, left_out = read_sql("CREATE TABLE a (n numeric(4,2) DEFAULT 1.005, m numeric(4,2) DEFAULT 100, k numeric(4,2) DEFAULT 1.5)")
+    assert outline(model).splitlines() == [
+        "class A", "  n: float? precision=4 scale=2", "  m: float? precision=4 scale=2",
+        "  k: float? precision=4 scale=2 default_value=1.5"]
+    assert left_out == ["Defaults with more digits than their column were left out: a.n (1.005), a.m (100.0)"]
+
+
 def test_digits_that_a_model_cannot_have_are_named():
     model, left_out = read_sql("CREATE TABLE a (n numeric(3,5), whole numeric(8), real_ double precision, f float(24))")
     assert outline(model).splitlines() == [

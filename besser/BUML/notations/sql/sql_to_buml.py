@@ -15,7 +15,7 @@ from sqlglot import exp
 from besser.BUML.metamodel.structural import (
     AnyType, AssociationClass, BinaryAssociation, BooleanType, Class, Constraint, DateTimeType, DateType, DomainModel,
     Enumeration, EnumerationLiteral, FloatType, Generalization, IntegerType, Metadata, Multiplicity, Property,
-    StringType, TimeDeltaType, TimeType, Type, UNLIMITED_MAX_MULTIPLICITY,
+    StringType, TimeDeltaType, TimeType, Type, UNLIMITED_MAX_MULTIPLICITY, fits_decimal,
 )
 from besser.BUML.notations.unique_rule import unique_rule
 from besser.utilities.identifiers import sanitize_identifier
@@ -32,6 +32,7 @@ _DECIMALS = {_Kind.DECIMAL, _Kind.BIGDECIMAL, _Kind.UDECIMAL}
 _AS_TEXT = "Types the model does not have became text"
 _DIGITS = "Precisions and scales were left out, a model has from 0 digits after the point up to the precision"
 _DEFAULTS = "Defaults and values the database computes were left out"
+_LONG_DEFAULTS = "Defaults with more digits than their column were left out"
 _KEYS = "Keys the database numbers are not attributes, the generated app has its own id"
 _KEYS_TOGETHER = "Rules that several columns are unique together were left out"
 _KEY_ALONE = "Rules that one column is unique were left out, OCL cannot read the name of the column or its table"
@@ -242,9 +243,13 @@ class _ModelBuilder:
         if column.computed:
             self.left_out.add(_DEFAULTS, f"{table.name}.{column.name}")
         elif column.default is not None and not isinstance(_bare(column.default), exp.Null) and not is_key:
-            attribute.default_value = self._default(column.default, type_)
-            if attribute.default_value is None:
+            default = self._default(column.default, type_)
+            if default is None:
                 self.left_out.add(_DEFAULTS, f"{table.name}.{column.name}")
+            elif attribute.precision and not fits_decimal(default, attribute.precision, attribute.scale):
+                self.left_out.add(_LONG_DEFAULTS, f"{table.name}.{column.name} ({default})")
+            else:
+                attribute.default_value = default
         self.attributes[id(column)] = attribute
         return attribute
 

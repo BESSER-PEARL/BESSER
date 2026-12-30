@@ -196,7 +196,7 @@ for name in REQUIRED:
 """
 
 
-@pytest.mark.parametrize("tail, error", [("", None), ("raise RuntimeError('ADAPTER is broken')\n", "ADAPTER")])
+@pytest.mark.parametrize("tail, error", [("", None), ("KINDS = ['ADAPTER']\nraise RuntimeError('ADAPTER is broken')\n", "ADAPTER")])
 def test_names_read_in_a_loop_all_get_a_value(tmp_path, player_team_domain_model, tail, error):
     output = _app(tmp_path, player_team_domain_model, _LOOP + tail)
 

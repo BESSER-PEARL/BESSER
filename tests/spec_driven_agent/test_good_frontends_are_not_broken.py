@@ -211,8 +211,11 @@ def test_a_project_that_reads_what_another_one_builds_is_not_broken(tmp_path, mo
     assert "tsc -b" in issues[-1] and "npm install" not in issues[-1]
 
 
-def test_the_faults_of_projects_that_refer_to_each_other_stay_blockers(tmp_path, monkeypatch):
-    undefined = "test/sum.ts(4,1): error TS2304: Cannot find name 'cuont'."
+@pytest.mark.parametrize("undefined", [
+    "test/sum.test.ts(4,1): error TS2304: Cannot find name 'cuont'.",
+    "test/sum.ts(4,1): error TS2552: Cannot find name 'cuont'. Did you mean 'count'?",
+])
+def test_the_faults_of_projects_that_refer_to_each_other_stay_blockers(tmp_path, monkeypatch, undefined):
     issues, _ = _tsc(tmp_path, monkeypatch, _WITH_TESTS, {
         "tsconfig.app.json": _WRONG_TYPE, "tsconfig.test.json": f"{_NOT_BUILT}\n{undefined}\n{_WRONG_TYPE}"})
 

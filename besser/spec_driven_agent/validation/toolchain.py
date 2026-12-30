@@ -728,6 +728,9 @@ _TSC_UNDEFINED_NAME_RE = _re.compile(
     r"^(?P<file>[^(]+)\(.*?error TS2304: Cannot find name '(?P<name>[^']+)'"
 )
 
+# The same with a similar name to suggest is TS2552.
+_TSC_UNKNOWN_NAME_RE = _re.compile(r"error TS(?:2304|2552):")
+
 
 def _is_real_undefined_name(line: str) -> bool:
     """True for a TS2304 that a ``npm install`` would not have fixed."""
@@ -791,8 +794,8 @@ def _demote_tsc_without_deps(
         if match and match.group("spec").startswith(".") and not (
                 project_dir and _import_is_there(project_dir, line, match.group("spec"))):
             real.append(line)
-        elif _is_real_undefined_name(line):
-            real.append(line)
+        elif _is_real_undefined_name(line) or (missing == _NOT_BUILT and _TSC_UNKNOWN_NAME_RE.search(line)):
+            real.append(line)  # with the packages there, no name lacks its declaration for want of one
         elif (_TSC_SYNTAX_RE.search(line)
               or (project_dir and _TSC_INVALID_OPTION_RE.search(line) and _TSC_PROBE_NAME + "(" not in line)):
             # TS1xxx is the grammar, not the type system: an unparseable file

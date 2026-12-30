@@ -73,9 +73,11 @@ def run_supplied(run, folder: str, env: dict, error: str, failed) -> tuple:
     """
     result, extra = None, {}
     while more := placeholder_env(folder, {**env, **extra}, error, first=not extra):
+        result = run({**extra, **more})
+        before, error = error, failed(result)
+        if extra and error == before:
+            break  # what it names is no variable
         extra |= more
-        result = run(extra)
-        error = failed(result)
         if not error:
             break
     return result, extra

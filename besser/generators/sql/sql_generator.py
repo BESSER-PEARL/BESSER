@@ -151,6 +151,16 @@ if 'DIALECT_PLACEHOLDER' == 'sqlite':
     _requires_quotes = _preparer._requires_quotes
     _preparer._requires_quotes = lambda value: _requires_quotes(value.lower())
 
+if '_Several' in globals():
+    from sqlalchemy.ext.compiler import compiles as _compiles
+
+    @_compiles(_Several)
+    def _several_type(type_, compiler, **options):
+        """A text, with what its JSON list holds in a comment: besser.BUML.notations.sql reads it."""
+        literals = ", ".join(getattr(type_.of, "__members__", ()))
+        return (f"{compiler.process(type_.impl, **options)} "
+                f"/* several values of {type_.of.__name__}{': ' if literals else ''}{literals} */")
+
 current_directory = os.path.dirname(os.path.realpath(__file__))
 sql_file_path = os.path.join(current_directory, "tables_DIALECT_PLACEHOLDER.sql")
 

@@ -33,6 +33,9 @@ What a script becomes
    * - A column
      - An attribute, optional unless the column is ``NOT NULL``. ``VARCHAR(80)`` gives the maximum length, ``DEFAULT 5``
        the default value
+   * - A text column with the comment ``/* several values of int */``, as the :doc:`SQL generator </generators/sql>`
+       writes it
+     - An attribute with several values of that type
    * - A key that the database numbers (``SERIAL``, ``IDENTITY``, ``AUTO_INCREMENT``), or an integer key called ``id``
      - Nothing: the generated code has an ``id`` of its own
    * - Another primary key of one column

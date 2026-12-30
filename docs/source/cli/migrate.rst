@@ -49,7 +49,7 @@ check them. An answer of yours that matches nothing is left out of it, and named
 
 ``--set PATH=VALUE``
    The value of a new attribute, or of one that is required now, in the rows that have none. An attribute with a
-   default in the model gets that one. For an attribute with several values, give one value (``Book.tags=new``) or a
+   default in the model gets that one, also when it is optional (not if it is unique and there are several rows). For an attribute with several values, give one value (``Book.tags=new``) or a
    JSON list (``'Book.tags=["new", "old"]'``).
 
 An attribute or an association end that an abstract class without a table of its own gives its subclasses is named

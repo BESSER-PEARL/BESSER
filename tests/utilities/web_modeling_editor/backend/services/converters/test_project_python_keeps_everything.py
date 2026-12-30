@@ -103,6 +103,17 @@ def test_the_start_state_of_a_quantum_wire_is_kept(tmp_path):
     assert back["model"]["initialStates"] == STATES
 
 
+def test_a_wire_without_a_start_state_starts_in_the_default_one(tmp_path):
+    """A gate dropped below the last wire adds wires without an entry, which the editor saves as null."""
+    circuit = {"id": "q", "title": "Circuit", "model": {
+        "cols": [["H", 1, 1], [1, 1, "Measure"]], "gates": [], "gateMetadata": {}, "classicalBitCount": 0,
+        "initialStates": ["|0⟩", None, "|1⟩"]}}
+
+    (back,) = reopened(tmp_path, {"QuantumCircuitDiagram": [circuit]})["diagrams"]["QuantumCircuitDiagram"]
+
+    assert back["model"]["initialStates"] == ["|0⟩", "|0⟩", "|1⟩"]
+
+
 def test_start_states_that_are_the_default_leave_the_python_file_as_it_was(tmp_path):
     circuit = {"id": "q", "title": "Circuit", "model": {"cols": [["H"]], "gates": [], "classicalBitCount": 0}}
     drawn = copy.deepcopy(circuit)
@@ -379,6 +390,24 @@ def test_a_code_block_nothing_uses_yet_is_kept(tmp_path):
 
     assert {n["data"]["name"]: n["data"]["code"] for n in of_type(back, "StateCodeBlock")} == {
         "later": source, "plain": "x = 'one'"}
+
+
+@pytest.mark.parametrize("name, code", [
+    ("", "print('Hello World')"), ("my code", "def my_code(session):\n\n    pass"), ("on-enter", "x = 1"), ("  ", "x = 1"),
+    ("", "def later(session):\n    pass"), ("todo", ""),
+])
+def test_an_unused_code_block_can_have_any_name_or_none(tmp_path, name, code):
+    used = "def my_code(session):\n    session.reply('used')"
+    machine = _state_machine([node("s2", "State", "busy", bodies=[{"id": "b", "name": "my_code"}]),
+                              node("c", "StateCodeBlock", "my_code", code=used, language="python"),
+                              node("b", "StateCodeBlock", name, code=code, language="python")])
+
+    python = to_python(tmp_path, {"StateMachineDiagram": [machine]})
+    run(tmp_path)
+    (back,) = project_to_json(python)["diagrams"]["StateMachineDiagram"]
+
+    assert [(n["data"]["name"], n["data"]["code"]) for n in of_type(back["model"], "StateCodeBlock")] == [
+        ("my_code", used), (name, code)]
 
 
 def test_what_is_written_on_the_arrow_into_the_final_node_is_kept(tmp_path):

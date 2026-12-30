@@ -532,7 +532,7 @@ def test_another_type(app):
     assert problem.startswith("Book.pages has another type now (TEXT before, INTEGER now), and 1 record has a value")
 
 
-def test_a_whole_lock_numberthat_becomes_a_decimal_one(app):
+def test_a_whole_lock_number_that_becomes_a_decimal_one(app):
     with_book(app, number("price"), record={"price": 12})
     app.generate(cls("Book", Property("price", FloatType)))
     _, listed = app.updated(["POST", "/book/", {"price": 1.5}], BOOKS)
@@ -554,7 +554,7 @@ def test_one_value_that_becomes_a_list(app):
     assert {name: book[name] for name in values} == {name: [value] for name, value in record.items()}
 
 
-def test_a_decimal_lock_numberin_a_list_keeps_its_digits(sqlite_app):
+def test_a_decimal_lock_number_in_a_list_keeps_its_digits(sqlite_app):
     """SQLite before 3.53 makes a text of 15 digits of a decimal number: the list is written with all of them."""
     with_book(sqlite_app, Property("price", FloatType), record={"price": 0.1 + 0.2})
     sqlite_app.generate(cls("Book", Property("price", FloatType, multiplicity=Multiplicity(0, "*")))).updated()

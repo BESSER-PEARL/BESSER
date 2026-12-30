@@ -89,8 +89,6 @@ def process_state_machine(json_data):
             function_match = re.search(r'def\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(', code_content)
             if function_match:
                 name = function_match.group(1)
-        if not name and not code_content.strip():
-            continue
         cleaned_code = "\n".join(line for line in code_content.splitlines() if line.strip())
         if name in body_names:
             body = Body(name=name, actions=[CustomCodeAction(source=cleaned_code)])
@@ -101,11 +99,9 @@ def process_state_machine(json_data):
         if name in guard_names:
             condition = Condition(name=name, source=cleaned_code)
             condition_objects[name] = condition
-        if name not in body_names | event_names | guard_names:
-            body = Body(name=name, actions=[CustomCodeAction(source=cleaned_code)])
-            editor_ids.assign(body, node.get("id"))
-            unused_blocks.append(body)
-    # The metamodel has no place for a block nothing uses: the code builder writes it like the others.
+        if name not in body_names | event_names | guard_names and (name or cleaned_code):
+            unused_blocks.append({"name": data.get("name") or "", "code": code_content})
+    # The metamodel has no place for a block nothing uses, which can have any name or none: kept as it is.
     if unused_blocks:
         sm._unused_code_blocks = unused_blocks
 

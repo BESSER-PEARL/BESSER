@@ -412,22 +412,36 @@ class _Migration:
             self.values[table, name] = _parsed(path, text, column)
         elif name == _CLASS_OF_ROW and mapper is not None and mapper.polymorphic_identity:
             self.values[table, name] = mapper.polymorphic_identity
+        elif rows and is_new and (default := self._default_for_rows(column, rows)) is not None:
+            self.values[table, name] = default
+            why = ", the default of the model"
         elif rows and not column.nullable:
-            if is_new and column.default is not None and (column.default.is_scalar or _is_list(column)):
-                default = column.default.arg  # that of several values is a function
-                self.values[table, name] = default(None) if _is_list(column) else default
-                why = ", the default of the model"
-            else:
-                self.ask(f"{path} is {'new and ' if is_new else ''}required{'' if is_new else ' now'}, and "
-                         f"{plural(rows, 'row')} {'has' if rows == 1 else 'have'} no value for it: --set {path}=VALUE",
-                         "--set", f"{path}=VALUE")
-                return
+            self.ask(f"{path} is {'new and ' if is_new else ''}required{'' if is_new else ' now'}, and "
+                     f"{plural(rows, 'row')} {'has' if rows == 1 else 'have'} no value for it: --set {path}=VALUE",
+                     "--set", f"{path}=VALUE")
+            return
         value = self.values.get((table, name))
         filled = f" = {_shown(value, column)} in {plural(rows, 'row')}{why}" if rows and value is not None else ""
         if is_new:
             self.changes.append(f"added {path}{filled}")
         else:
             self.changes.append(f"{path} is required now{filled}")
+
+    def _default_for_rows(self, column: Column, rows: int) -> Any:
+        """The default of the model for the rows of before a new column; None when they get none."""
+        import sqlalchemy as sa
+
+        if column.default is None or not (column.default.is_scalar or _is_list(column)):
+            return None
+        # That of several values is a function.
+        default = column.default.arg(None) if _is_list(column) else column.default.arg
+        if column.nullable and (
+                default == []  # read from an empty column, too
+                or column.server_default is not None and self.connection.dialect.name != "sqlite"  # ADD COLUMN fills it
+                or rows > 1 and any(column.name in rule.columns for rule in column.table.constraints
+                                    if isinstance(rule, sa.UniqueConstraint))):
+            return None
+        return default
 
     def _values(self, table: str, column: str) -> list[tuple[Any, int]]:
         """The values ``column`` holds, each with its number of rows."""

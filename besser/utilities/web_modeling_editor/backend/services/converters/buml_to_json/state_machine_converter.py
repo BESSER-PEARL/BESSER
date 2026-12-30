@@ -332,6 +332,7 @@ def state_machine_to_json(content: str):
     sm_comment = None
     sm_vars: set = set()
 
+    unused_blocks: list = []  # the {"name", "code"} of each code block nothing refers to
     elements: dict = {}  # variable -> the body, event or condition bound to it (_read_element)
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef):
@@ -417,6 +418,10 @@ def state_machine_to_json(content: str):
                 and node.targets[0].value.id in states):
             states[node.targets[0].value.id]["final_transitions"] = ast.literal_eval(node.value)
 
+        elif (isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Attribute)
+                and node.targets[0].attr == "_unused_code_blocks"):
+            unused_blocks = ast.literal_eval(node.value)
+
     nodes_by_id = {n["id"]: n for n in nodes}
 
     # Initial transition (only one initial state).
@@ -487,6 +492,17 @@ def state_machine_to_json(content: str):
             height=200,
         ))
         created_code_blocks[block_name] = code_block_id
+        code_blocks_x += 610
+
+    for block in unused_blocks:
+        nodes.append(make_node(
+            node_id=new_id(),
+            type_="StateCodeBlock",
+            data={**block, "language": "python"},
+            position={"x": code_blocks_x, "y": code_blocks_y},
+            width=580,
+            height=200,
+        ))
         code_blocks_x += 610
 
     def _body_name(variable: str) -> str:

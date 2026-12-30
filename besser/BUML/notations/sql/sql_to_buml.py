@@ -13,7 +13,7 @@ from datetime import date, datetime, time
 from sqlglot import exp
 
 from besser.BUML.metamodel.structural import (
-    AssociationClass, BinaryAssociation, BooleanType, Class, Constraint, DateTimeType, DateType, DomainModel,
+    AnyType, AssociationClass, BinaryAssociation, BooleanType, Class, Constraint, DateTimeType, DateType, DomainModel,
     Enumeration, EnumerationLiteral, FloatType, Generalization, IntegerType, Metadata, Multiplicity, Property,
     StringType, TimeDeltaType, TimeType, Type, UNLIMITED_MAX_MULTIPLICITY,
 )
@@ -24,6 +24,9 @@ from .script import CHECKS, Column, ForeignKey, Script, Table, key_of, read_scri
 
 _Kind = exp.DataType.Type
 _DATE_TIMES = exp.DataType.TEMPORAL_TYPES - {_Kind.DATE, _Kind.DATE32, _Kind.TIME, _Kind.TIMETZ}
+#: The types a comment names that BESSER writes beside a list, "object" for any value.
+_VALUES = {"object": AnyType, **{type_.name: type_ for type_ in (
+    BooleanType, DateTimeType, DateType, FloatType, IntegerType, StringType, TimeDeltaType, TimeType)}}
 _DECIMALS = {_Kind.DECIMAL, _Kind.BIGDECIMAL, _Kind.UDECIMAL}
 
 _AS_TEXT = "Types the model does not have became text"
@@ -233,6 +236,8 @@ class _ModelBuilder:
             is_optional=not column.required and key_of(column.name) not in table.primary,
             max_length=max_length, is_derived=column.computed, metadata=_metadata(column.comment),
         )
+        if column.several:
+            attribute.multiplicity = Multiplicity(1 if column.required else 0, UNLIMITED_MAX_MULTIPLICITY)
         if column.computed:
             self.left_out.add(_DEFAULTS, f"{table.name}.{column.name}")
         elif column.default is not None and not isinstance(_bare(column.default), exp.Null) and not is_key:
@@ -247,6 +252,9 @@ class _ModelBuilder:
 
     def _type(self, table: Table, column: Column) -> tuple[Type, int | None]:
         """The type of an attribute, and the maximum length of a text."""
+        if column.several and (column.several[1] or column.several[0] in _VALUES):
+            name, literals = column.several
+            return self._enumeration(name, literals, shared=True) if literals else _VALUES[name], None
         kind = column.type
         if not isinstance(kind, exp.DataType):
             if kind is None:  # SQLite: any value

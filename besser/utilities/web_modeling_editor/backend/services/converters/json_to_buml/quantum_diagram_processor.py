@@ -178,6 +178,8 @@ def _initial_states(states) -> list:
     """The start state of each wire, up to the last one that is not the default."""
     if not states:
         return []
+    if isinstance(states, list):  # the editor saves no entry (null) for a wire that a gate added
+        states = [state or INITIAL_STATES[0] for state in states]
     unknown = [state for state in states if state not in INITIAL_STATES] if isinstance(states, list) else [states]
     if unknown:
         raise ConversionError(f"A wire of the quantum circuit starts in {unknown[0]!r}; "

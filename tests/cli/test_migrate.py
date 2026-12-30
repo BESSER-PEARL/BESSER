@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    AssociationClass, BinaryAssociation, Class, DateType, DomainModel, Enumeration, EnumerationLiteral, FloatType, Generalization,
-    IntegerType, Multiplicity, Property, StringType,
+    AssociationClass, BinaryAssociation, Class, Constraint, DateType, DomainModel, Enumeration, EnumerationLiteral, FloatType,
+    Generalization, IntegerType, Multiplicity, Property, StringType,
 )
 from besser.cli import migrate_command
 from besser.cli.main import main
@@ -329,6 +329,25 @@ def test_an_attribute_with_several_values_takes_a_value_or_a_list(shop):
     assert 'added Book.tags = ["abc"] in 1 row' in done["changes"], done
     assert "added Book.sizes = [3] in 1 row, the default of the model" in done["changes"]
     assert shop.sql("SELECT tags, notes, days, sizes FROM book") == [('["abc"]', '["a", "b"]', '["2024-01-02"]', "[3]")]
+
+
+def test_an_optional_attribute_gets_the_default_of_the_model(shop):
+    """As it does when the application updates the database at its start."""
+    many = Multiplicity(0, "*")
+    shop.generate(book(text("title")))
+    shop.fill("INSERT INTO book VALUES (1, 'Dune')", "INSERT INTO book VALUES (2, 'Emma')")
+    changed = book(text("title"), text("tags", multiplicity=many, default_value="new"),
+                   number("copies", is_optional=True, default_value=0), text("notes", multiplicity=many),
+                   text("isbn", is_optional=True, default_value="?"))
+    shop.generate(changed, constraints={Constraint(
+        "one_isbn", changed, "context Book inv one_isbn: Book.allInstances()->isUnique(b | b.isbn)", "OCL")})
+
+    done = shop.migrate()
+
+    assert {'added Book.tags = ["new"] in 2 rows, the default of the model', "added Book.notes", "added Book.isbn",
+            "added Book.copies = 0 in 2 rows, the default of the model"} <= set(done["changes"]), done
+    # The unique one would be twice there.
+    assert shop.sql("SELECT tags, copies, notes, isbn FROM book") == [('["new"]', 0, None, None)] * 2
 
 
 def test_the_literals_the_model_lost_are_asked_for(shop):
@@ -791,7 +810,8 @@ def test_a_database_server_gets_sql_and_no_secret_is_shown(shop, monkeypatch):
     shop.generate(book(text("title"), text("note", is_optional=True)))
     shop.fill("INSERT INTO book VALUES (1, 'Dune', 'old')", "CREATE TABLE besser_account (id INTEGER)")
     before = shop.hash()
-    shop.generate(book(text("title"), number("pages"), Property("printed", DateType), text("about", is_optional=True)))
+    shop.generate(book(text("title"), number("pages"), Property("printed", DateType), text("about", is_optional=True),
+                       text("tags", multiplicity=Multiplicity(0, "*"), default_value="new")))
     generated = migrate_command._generated_code
 
     @contextlib.contextmanager
@@ -813,6 +833,7 @@ def test_a_database_server_gets_sql_and_no_secret_is_shown(shop, monkeypatch):
         "ALTER TABLE book ALTER COLUMN pages SET NOT NULL;", "ALTER TABLE book ADD COLUMN printed DATE;",
         "UPDATE book SET printed='2024-01-02' WHERE book.printed IS NULL;",
         "ALTER TABLE book ALTER COLUMN printed SET NOT NULL;", "ALTER TABLE book ADD COLUMN about TEXT;",
+        "ALTER TABLE book ADD COLUMN tags TEXT;", "UPDATE book SET tags='[\"new\"]' WHERE book.tags IS NULL;",
         "ALTER TABLE book DROP COLUMN note;"]
     assert printed["warnings"] == []  # nor are the tables of the accounts named here
     assert not any(secret in json.dumps([refused, printed]) for secret in ("secret", "admin", "db.internal", "5432"))

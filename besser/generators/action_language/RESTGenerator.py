@@ -14,7 +14,7 @@ from besser.BUML.notations.action_language.ActionLanguageASTBuilder import parse
 from besser.generators.action_language.ActionLanguageTypeChecker import BALTypeChecker, TypeCheckingContext, \
     check_bal, constructor_attributes
 from besser.generators.default_literals import enum_default
-from besser.generators.structural_utils import is_many_valued, key_attribute
+from besser.generators.structural_utils import is_many_valued, is_tableless, key_attribute
 
 
 def bal_to_rest(method: FunctionDefinition, class_name:str) -> str:
@@ -58,6 +58,12 @@ def _key(clazz: Class) -> str:
     """The attribute that holds the identifier of a record of ``clazz``, which its routes take."""
     key = key_attribute(clazz)
     return key.name if key else "id"
+
+
+def _record(clazz: Class, record: str) -> str:
+    """What a route function of ``clazz`` finds ``record`` by: its identifier, or the record itself for an abstract
+    class without a table, where records of several subclasses can have the same identifier."""
+    return record if is_tableless(clazz) else f"{record}.{_key(clazz)}"
 
 
 def _is_link_list(node) -> bool:
@@ -175,8 +181,10 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
                 mapping.append(f"{end.name} = (inst_to_update.{end.name}.{key} "
                                f"if inst_to_update.{end.name} is not None else None)")
 
-        return (f"await update_{clazz.name.lower()}(inst_to_update.{_key(clazz)}, "
-                f"{clazz.name}Create({', '.join(mapping)}), database)")
+        # the route of an abstract class without a table has a parameter before the session
+        database = "database=database" if is_tableless(clazz) else "database"
+        return (f"await update_{clazz.name.lower()}({_record(clazz, 'inst_to_update')}, "
+                f"{clazz.name}Create({', '.join(mapping)}), {database})")
 
     def visit_Assignment(self, node: Assignment, context: RESTGenerationContext) -> list[str]:
 
@@ -346,7 +354,7 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
         owner = node.method.owner
 
         # the route answers with the result as text, and leaves the value itself in the session
-        return [f"(await execute_{owner.name.lower()}_{node.method.name}({receiver}.{_key(owner)}, "
+        return [f"(await execute_{owner.name.lower()}_{node.method.name}({_record(owner, receiver)}, "
                 f"{{ {', '.join(param_dict_str)} }}, database=database), database.info.pop('result'))[1]"]
 
     def visit_StandardLibCall(self, node: StandardLibCall, context: RESTGenerationContext) -> list[str]:

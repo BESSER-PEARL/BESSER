@@ -11,7 +11,10 @@ import pytest
 
 pytest.importorskip("sqlglot")
 
-from besser.BUML.metamodel.structural import AssociationClass  # noqa: E402
+from besser.BUML.metamodel.structural import (  # noqa: E402
+    AnyType, AssociationClass, BooleanType, Class, DateTimeType, DateType, DomainModel, Enumeration, EnumerationLiteral,
+    FloatType, IntegerType, Multiplicity, Property, StringType, TimeDeltaType, TimeType,
+)
 from besser.BUML.notations.ocl import parse_ocl  # noqa: E402
 from besser.BUML.notations.sql import SQLImportError, read_sql  # noqa: E402
 from besser.BUML.notations.sql.script import MAX_TABLES, read_script  # noqa: E402
@@ -74,6 +77,26 @@ def test_the_sql_besser_generates_is_read_back(schema, dialect, tmp_path):
     assert len(again.associations) == len(model.associations)
     assert len(again.generalizations) == len(model.generalizations)
     assert not any("Not understood" in message for message in left_out)
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "postgresql", "mysql", "mariadb", "mssql", "oracle"])
+def test_an_attribute_with_several_values_is_read_back(dialect, tmp_path):
+    """The column is a text with a JSON list, and was read as an attribute with one text."""
+    genre = Enumeration("Genre", {EnumerationLiteral("FICTION"), EnumerationLiteral("POEM")})
+    types = [AnyType, BooleanType, DateTimeType, DateType, FloatType, IntegerType, StringType, TimeDeltaType, TimeType, genre]
+    book = Class("Book", {Property("order", StringType, multiplicity=Multiplicity(1, "*")), Property("title", StringType)}
+                 | {Property(f"{type_.name.lower()}s", type_, multiplicity=Multiplicity(0, "*")) for type_ in types})
+    SQLGenerator(DomainModel("Library", {book, genre}), output_dir=str(tmp_path), sql_dialect=dialect).generate()
+
+    model, left_out = read_sql((tmp_path / f"tables_{dialect}.sql").read_text(encoding="utf-8"))
+
+    def shape(cls):
+        return {(attribute.name, attribute.type.name, attribute.multiplicity.min, attribute.multiplicity.max)
+                for attribute in cls.attributes}
+
+    assert shape(model.get_class_by_name("Book")) == shape(book) and left_out == []
+    (read,) = model.get_enumerations()
+    assert {literal.name for literal in read.literals} == {"FICTION", "POEM"}
 
 
 def _lines(sql: str) -> list[str]:

@@ -23,7 +23,7 @@ def _model():
     book = Class("Book", {Property("isbn", StringType, is_id=True), Property("title", StringType)})
     club = Class("Club", {Property("label", StringType)})
     shape = Class("Shape", {Property("side", IntegerType)}, is_abstract=True)
-    square = Class("Square", set())
+    square, circle = Class("Square", set()), Class("Circle", set())
 
     add_bal_method(author, "is_full", BooleanType, "return false;")
     add_bal_method(author, "total", IntegerType, "return this.n;")
@@ -53,13 +53,17 @@ def _model():
     add_bal_method(book, "sign", StringType, "this.writer = a; return this.writer.name;", [Parameter("a", author)])
     add_bal_method(shape, "base", IntegerType, "return this.side;")
     add_bal_method(shape, "twice", IntegerType, "return this.base() * 2;")
+    add_bal_method(shape, "itself", shape, "return this;")
+    add_bal_method(shape, "grow", IntegerType, "this.side = this.side + 1; return this.itself().twice();")
+    add_bal_method(author, "measure", IntegerType, "s.side = 9; return s.twice();", [Parameter("s", shape)])
     member = BinaryAssociation("member", {Property("members", author, multiplicity=MANY),
                                           Property("clubs", club, multiplicity=MANY)})
     membership = AssociationClass("Membership", {Property("since", IntegerType, is_optional=True)}, member)
     writes = BinaryAssociation("writes", {Property("writer", author, multiplicity=OPTIONAL),
                                           Property("books", book, multiplicity=MANY)})
-    return DomainModel("Library", types={author, book, club, membership, shape, square, role},
-                       associations={member, writes}, generalizations={Generalization(shape, square)})
+    return DomainModel("Library", types={author, book, club, membership, shape, square, circle, role},
+                       associations={member, writes},
+                       generalizations={Generalization(shape, square), Generalization(shape, circle)})
 
 
 @pytest.fixture(scope="module")
@@ -108,10 +112,21 @@ def test_a_called_method_answers_a_client_as_before(app, author):
         "author_id": author, "method": "total", "status": "executed", "result": "4", "output": None}
 
 
-def test_a_method_of_an_abstract_class_without_a_table_calls_another(app):
-    """The database session was passed as the parameter that says which subclass is meant."""
-    square = _post(app, "square", side=3)["id"]
-    assert call(app, "shape", square, "twice") == "6"
+def test_a_method_of_an_abstract_class_without_a_table_calls_another(app, author):
+    """The database session was passed as the parameter that says which subclass is meant; without that, a record of
+    another subclass with the same identifier stopped the call."""
+    ids = {kind: _post(app, kind, side=side)["id"] for kind, side in (("square", 3), ("circle", 5))}
+    assert ids["square"] == ids["circle"]
+
+    def answer(path, **params):
+        return app.post(path, json={"params": params}).json().get("result")
+
+    shape = f"/shape/{ids['square']}/methods"
+    assert [answer(f"{shape}/{method}/?type={kind}") for method in ("twice", "grow") for kind in ids] == [
+        "6", "10", "8", "12"]
+    assert answer(f"/author/{author}/methods/measure/", s={"id": ids["circle"], "type": "circle"}) == "18"
+    assert [app.get(f"/{kind}/{ids[kind]}/").json()[kind]["side"] for kind in ids] == [4, 9]
+    assert app.post(f"{shape}/twice/", json={"params": {}}).status_code == 409  # as before: which one is meant?
 
 
 def test_a_field_is_written_beside_an_enumeration_with_several_values(app, author):

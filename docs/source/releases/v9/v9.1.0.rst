@@ -613,6 +613,8 @@ Import and export
   in, the diagram that implements a method, the length limits and the pattern of an input field, and the settings of
   tensor operations. Diagrams with quotes in their title, objects of classes that share a name, and sub-networks that
   share a name no longer get lost or mixed up. An agent's texts are no longer translated.
+* A script of the SQL generator says in a comment which text columns hold several values, and what of. The SQL import
+  makes them attributes with several values again.
 * A class diagram read from a picture or a knowledge graph opens as a new diagram. It changed the one that was open.
 * When the editor reads a model from a GitHub repository BESSER did not create, the chat lists what the code has and the
   model cannot hold, such as check constraints and routes.

@@ -33,6 +33,9 @@ _MAX_TRIES = 40
 _DIRECTION = re.compile(r"\s*--\s*(?:\+(?:goose|migrate)\s+|migrate:)(up|down)\b", re.IGNORECASE)
 #: A call of SQL Server's procedure that renames. The text is matched: after EXEC some dialects keep it as one word.
 _SP_RENAME = re.compile(r"(?:exec(?:ute)?\s+)?(?:\[?\w*\]?\.)*\[?sp_rename\b", re.IGNORECASE)
+#: What BESSER's SQL generator writes beside the type of an attribute with several values, which is a text with a JSON
+#: list: the type of a value, and the literals of an enumeration.
+_SEVERAL = re.compile(r"\s*several values of (\w+)(?:: (.+?))?\s*")
 _BRACKETS = {TokenType.R_PAREN: 1, TokenType.L_PAREN: -1}
 #: Far more tables than a diagram can show.
 MAX_TABLES = 500
@@ -60,6 +63,8 @@ class Column:
     numbered: bool = False
     #: It is computed from other columns.
     computed: bool = False
+    #: The type of the values it has a list of, and the literals of an enumeration (see ``_SEVERAL``).
+    several: tuple[str, list[str]] | None = None
     comment: str = ""
 
 
@@ -500,11 +505,21 @@ class _Reader:
         self.script.tables.append(table)
         for item in tree.this.expressions:
             self._item(table, item)
+        self._several_values(table)
         for option in properties:
             if isinstance(option, exp.SchemaCommentProperty):
                 table.comment = option.this.name
             elif isinstance(option, exp.InheritsProperty):
                 table.parents = [parent for parent in option.expressions if isinstance(parent, exp.Table)]
+
+    def _several_values(self, table: Table) -> None:
+        """Note the columns with a list. From the words of the statement: the syntax tree loses some comments."""
+        tokens = self.statement.tokens
+        for start, end in self.statement.table_parts()[1]:
+            said = next(filter(None, (_SEVERAL.fullmatch(comment) for token in tokens[start:end + 1]
+                                      for comment in token.comments)), None)
+            if said and (column := table.columns.get(key_of(tokens[start].text))) is not None:
+                column.several = said[1], said[2].split(", ") if said[2] else []
 
     def _comment(self, tree: exp.Comment) -> None:
         kind, text = str(tree.args.get("kind")).upper(), tree.expression.name if tree.expression else ""

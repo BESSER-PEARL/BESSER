@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 from collections.abc import Callable
+from urllib.parse import urlsplit
 
 from besser.spec_driven_agent.execution.process import _safe_subprocess_env, timeout_cause
 from besser.spec_driven_agent.validation.issues import required_check_unverified, required_dependency_setup
@@ -17,11 +18,44 @@ _EXCLUDED = {"node_modules", ".git", ".venv", "venv", "__pycache__", "dist", "bu
              ".next", "target", ".gradle"}
 # The build runs with no network: a web font or data it downloads cannot be fetched here.
 _DOWNLOAD_FAILED_RE = re.compile(r"\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH)\b|Failed to fetch [^\n]*Google Fonts")
-# Errors of the code, whatever the network. A bundler prints them beside a failed download.
-_CODE_ERROR_RE = re.compile(
-    r"Can't resolve '(?!@vercel/turbopack-next/)|Syntax ?Error|Parsing [^\n]*failed|ReferenceError|error TS\d+"
-    r"|Type error:|is not exported|TypeError: (?!fetch failed)|Unexpected token")
+# Inspect every diagnostic, including errors from build scripts and plugins.
+# Only known download diagnostics and their build summaries can be discounted.
+_DIAGNOSTIC_RE = re.compile(
+    r"\b(?:\w*error\w*|fail(?:ed|ure)|cannot|can't|fatal)\b|(?-i:\bE[A-Z_]{3,}\b)"
+    r"|not (?:found|defined|exported)|Unexpected token", re.I)
+_DOWNLOAD_CONTEXT_RE = re.compile(
+    r"Failed to fetch font [^\n]*|.*TypeError: fetch failed.*|.*next/font.*error:.*"
+    r"|Failed to compile\.?|(?:Error: )?(?:Turbopack )?[Bb]uild failed with \d+ errors?:?"
+    r"|> Build failed because of webpack errors|Error occurred prerendering page .*\.?"
+)
 _APP_FRAMEWORKS = {"next", "nuxt", "@angular/core", "@sveltejs/kit"}
+
+
+def _only_download_errors(output: str, env: dict) -> bool:
+    """Whether every reported failure belongs to the unavailable download.
+
+    A refused connection is attributable to this check only when it names
+    the proxy passed to the build, rather than a service the app needs.
+    """
+    proxies = []
+    for name, value in env.items():
+        if name.upper() in {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"}:
+            try:
+                proxy = urlsplit(value)
+                if proxy.hostname and proxy.port:
+                    proxies.append(f"connect ECONNREFUSED {proxy.hostname}:{proxy.port}")
+            except ValueError:
+                pass
+    for line in output.splitlines():
+        line = line.strip()
+        if not _DIAGNOSTIC_RE.search(line):
+            continue
+        if (_DOWNLOAD_FAILED_RE.search(line) or _DOWNLOAD_CONTEXT_RE.fullmatch(line)
+                or any(message in line for message in proxies)
+                or (proxies and line == "code: 'ECONNREFUSED',")):
+            continue
+        return False
+    return True
 
 
 def _has_html_entry(folder: str) -> bool:
@@ -153,8 +187,9 @@ def collect_frontend_build_issues(
             continue
         try:
             # Without ``CI``: with it Create React App fails the build on a lint warning, and a user's build does not.
+            env = _safe_subprocess_env()
             result = run_confined(
-                [npm, "run", "build"], workspace=output_dir, cwd=folder, env=_safe_subprocess_env(),
+                [npm, "run", "build"], workspace=output_dir, cwd=folder, env=env,
                 timeout=max(1, min(timeout, 120)),
             )
         except SandboxUnavailable as exc:
@@ -172,7 +207,7 @@ def collect_frontend_build_issues(
             finding = (f"{label}: configured npm run build failed (exit {result.returncode}): "
                        + (output[-2500:] or "no diagnostic output"))
             if _DOWNLOAD_FAILED_RE.search(output):
-                if _CODE_ERROR_RE.search(output):
+                if not _only_download_errors(output, env):
                     finding += "\n(This check has no network: the failed downloads above are no fault of the app.)"
                 else:
                     finding = required_check_unverified(

@@ -64,6 +64,11 @@ def test_a_download_the_check_cannot_make_is_no_defect(tmp_path, monkeypatch, ou
     (_FONT_15 + "./app/page.js\nModule not found: Can't resolve './missing'\n", True),
     (_FONT_16 + "./app/page.js:1:1\nError: Module not found: Can't resolve './missing'\n", True),
     (_FONT_15 + "Error:   x Unexpected token. Did you mean `{'}'}`\nCaused by:\n    Syntax Error\n", True),
+    (_FONT_15 + "Error: Cannot find module './missing-template.cjs'\ncode: 'MODULE_NOT_FOUND'\n", True),
+    ("Error: Cannot find module './missing-template.cjs'\n" + _FONT_15, True),
+    (_FONT_16 + "Error: ENOENT: no such file or directory, open 'template.html'\n", True),
+    (_FONT_16 + "Error: Build plugin rejected configuration\n", True),
+    (_FONT_15 + "[eslint]\nsrc/App.js\n  Line 7:15: 'total' is not defined  no-undef\n", True),
     ("Error occurred prerendering page \"/\".\nReferenceError: undefinedThing is not defined\n", False),
     ("[eslint]\nsrc/App.js\n  Line 7:15:  'total' is not defined  no-undef\n", False),
     ("TypeError: fetch failed: connect ECONNREFUSED 127.0.0.1:8000\n", False),
@@ -73,6 +78,26 @@ def test_a_defect_stays_a_blocker_beside_a_failed_download(tmp_path, monkeypatch
 
     assert [_classify_issue(issue).severity for issue in issues] == ["blocker"]
     assert ("no network" in issues[0]) is network
+
+
+def test_a_mixed_build_failure_remains_a_cached_blocker(tmp_path, monkeypatch):
+    verdicts = {}
+    output = "Error: getaddrinfo ENOTFOUND fonts.invalid\nError: Cannot find module './template.cjs'\n"
+    issues, _ = _build(tmp_path, monkeypatch, 1, output, verdicts)
+
+    assert verdicts and "Cannot find module" in issues[0]
+    again, _ = _build(tmp_path, monkeypatch, 0, "", verdicts)
+    assert again == issues
+
+
+@pytest.mark.parametrize("endpoint, severity", [("127.0.0.1:49279", "warning"), ("127.0.0.1:8000", "blocker")])
+def test_a_refused_proxy_is_distinguished_from_an_apps_service(tmp_path, monkeypatch, endpoint, severity):
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:49279")
+    output = f"Error: connect ECONNREFUSED {endpoint}\n  errno: -61,\n  code: 'ECONNREFUSED',\n" + _FONT_15
+
+    issues, _ = _build(tmp_path, monkeypatch, 1, output)
+
+    assert [_classify_issue(issue).severity for issue in issues] == [severity]
 
 
 def _tsc(tmp_path, monkeypatch, files: dict, said: dict, installed: bool = True) -> tuple[list[str], list[str]]:

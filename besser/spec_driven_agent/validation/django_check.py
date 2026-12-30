@@ -117,7 +117,8 @@ def _check_project(folder: str, workspace: str, rel: str, env: dict) -> tuple[st
         boot, finding, error = _run_commands(app_dir, work, workspace, rel, env, ends_at)
         again, extra = run_supplied(
             lambda extra: _run_commands(app_dir, work, workspace, rel, {**env, **extra}, ends_at), app_dir, env, error,
-            lambda ran: exception_text(ran[2]) if ran[0] == "failed" else "") if boot == "failed" else (None, {})
+            lambda ran: (exception_text(ran[2]) or "no output") if ran[0] == "failed" else "",
+            ran=lambda ran: ran[0] != "probe_error") if boot == "failed" else (None, {})
         if extra:
             boot, finding, second = again
             reason = (needs_values(exception_text(second), exception_text(error), extra)

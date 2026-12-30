@@ -236,6 +236,17 @@ def test_settings_that_need_a_secret_are_checked_with_one(tmp_path):
         assert _classify_issue(issue).severity == "warning" and "did not run" in issue
 
 
+@pytest.mark.parametrize("stop", ["raise RuntimeError('no database, see the README')", "sys.exit(1)"])
+def test_settings_may_say_in_their_own_words_that_the_database_cannot_be_opened(tmp_path, stop):
+    """Also without a word: a silent end was taken for a start that worked."""
+    settings = tmp_path / "web/shopsite/shopsite/settings.py"
+    _project(tmp_path / "web")
+    settings.write_text(settings.read_text() + "\nimport os\nimport sys\n"
+                        f"if '://' not in os.environ['POSTGRES_URL']:\n    {stop}\n")
+
+    assert django_check.collect_django_report(str(tmp_path))["issues"] == []
+
+
 def test_the_check_has_a_wall_time_cap(tmp_path, monkeypatch):
     _project(tmp_path, "import time\n\ntime.sleep(60)\n" + GOOD_MODELS)
     monkeypatch.setattr(django_check, "_CHECK_SECONDS", 3)

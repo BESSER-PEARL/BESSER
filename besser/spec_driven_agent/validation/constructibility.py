@@ -318,7 +318,8 @@ def _run_probe(folder: str, env: dict, model_actions: dict | None = None,
         return "; ".join(error for _, error in _crashes(report))
 
     error = failure(report)
-    last, extra = run_supplied(run_with, folder, {**env, "DATABASE_URL": ""}, error, failure, started=not failed_start)
+    last, extra = run_supplied(run_with, folder, {**env, "DATABASE_URL": ""}, error, failure, started=not failed_start,
+                               ran=lambda report: report.get("boot") != "probe_error")
     if booted:
         return _best_run(booted) if len(booted) > 1 else booted[0]
     if not extra:

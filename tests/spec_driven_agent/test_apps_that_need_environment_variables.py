@@ -12,7 +12,8 @@ import pytest
 
 from besser.spec_driven_agent.agent.tool_executor import _breaks_module_import
 from besser.spec_driven_agent.validation.api_probe import probe_api_scenario
-from besser.spec_driven_agent.validation.app_environment import PLACEHOLDER, placeholder_env, set_databases
+from besser.spec_driven_agent.validation.app_environment import (
+    PLACEHOLDER, placeholder_env, run_supplied, set_databases)
 from besser.spec_driven_agent.validation.constructibility import collect_constructibility_report
 from besser.spec_driven_agent.validation.issues import _classify_issue
 from besser.spec_driven_agent.validation.python_imports import _import_smoke_issues
@@ -394,6 +395,83 @@ def test_a_number_beside_a_database_is_not_checked_rather_than_broken(tmp_path, 
     issues = collect_constructibility_report(_app(tmp_path, player_team_domain_model, head))["issues"]
 
     assert len(issues) == 1 and "did not run" in issues[0] and not _blockers(issues)
+
+
+def _hidden(name: str, stop: str) -> str:
+    """The app opens a database and says in its own words that it cannot."""
+    return f"try:\n    create_engine(os.environ['{name}'])\nexcept Exception:\n    {stop}\n"
+
+
+_IMPORTS = "import os\nimport sys\nfrom sqlalchemy import create_engine\n"
+_LONG_KEY = "if len(os.environ['BOX_KEY']) < 32:\n    %s\n"
+_EXIT, _RAISE = "sys.exit(1)", "raise RuntimeError('The database could not be opened, see the README')"
+_OWN_WORDS = {
+    "exit": _hidden("POSTGRES_URL", _EXIT),
+    "message": _hidden("ANALYTICS_DB", _RAISE),
+    "message with the name": _hidden("POSTGRES_URL", "raise RuntimeError('cannot open POSTGRES_URL')"),
+    "check of its own": "if '://' not in os.environ['POSTGRES_URL']:\n    raise ValueError('Invalid address')\n",
+    "two databases and a key": _hidden("POSTGRES_URL", _RAISE) + _LONG_KEY % "raise ValueError('key too short')"
+    + _hidden("ANALYTICS_DB", "raise RuntimeError('no analytics')"),
+    "a key in the same words": _LONG_KEY % _EXIT + _hidden("POSTGRES_URL", _EXIT),
+    "optional variables": _hidden("POSTGRES_URL", _EXIT) + _FALLBACK + _SWITCH,
+    "only when it is set": "if os.getenv('POSTGRES_URL'):\n    create_engine(os.environ['POSTGRES_URL'] if '://' in "
+                           "os.environ['POSTGRES_URL'] else sys.exit(1))\nelse:\n    raise RuntimeError('no address')\n",
+}
+
+
+@pytest.mark.parametrize("reads", _OWN_WORDS.values(), ids=_OWN_WORDS)
+def test_an_app_may_say_in_its_own_words_that_the_database_cannot_be_opened(tmp_path, player_team_domain_model, reads):
+    """An address was tried only for SQLAlchemy's own words, so the good app was a blocker."""
+    output = _app(tmp_path, player_team_domain_model, _IMPORTS + reads)
+    module = tmp_path / "backend" / "sql_alchemy.py"
+    before = module.read_text(encoding="utf-8")
+
+    assert collect_constructibility_report(output)["issues"] == []
+    assert probe_api_scenario(output, [{"method": "GET", "path": "/openapi.json"}])["status"] == "passed"
+    assert _breaks_module_import(str(module), before, _IMPORTS + reads + before, output) is None
+    module.write_text(_IMPORTS + reads + before, encoding="utf-8")
+    assert _import_smoke_issues(output) == []
+
+
+def test_a_database_opened_in_a_request_may_fail_in_the_words_of_the_app(tmp_path, player_team_domain_model):
+    output = _app(tmp_path, player_team_domain_model, _IMPORTS, _in_a_create(_hidden("POSTGRES_URL", _RAISE)))
+
+    assert collect_constructibility_report(output)["issues"] == []
+
+
+def test_a_number_beside_a_database_with_its_own_words_is_not_checked(tmp_path, player_team_domain_model):
+    head = _IMPORTS + _hidden("POSTGRES_URL", _EXIT) + "PORT = int(os.environ['SMTP_PORT'])\n"
+
+    issues = collect_constructibility_report(_app(tmp_path, player_team_domain_model, head))["issues"]
+
+    assert len(issues) == 1 and "did not run" in issues[0] and not _blockers(issues)
+
+
+@pytest.mark.parametrize("reads, error", [
+    (_LONG_KEY % "raise ValueError('BOX_KEY is too short')", "adapter is broken"),
+    (_LONG_KEY % _EXIT + "os.environ['MAIL_KEY']\n", "adapter is broken"),
+    (_hidden("POSTGRES_URL", _RAISE), "The database could not be opened"),
+], ids=["a key that names itself", "two keys", "behind a database"])
+def test_an_address_never_hides_a_real_crash(tmp_path, player_team_domain_model, reads, error):
+    """A key refuses the address before the fault: that says nothing about the app."""
+    output = _app(tmp_path, player_team_domain_model, _IMPORTS + reads + "raise RuntimeError('adapter is broken')\n")
+
+    issues = collect_constructibility_report(output)["issues"]
+
+    assert len(_blockers(issues)) == len(issues) == 1 and error in issues[0]
+
+
+def test_an_address_that_was_not_tried_for_want_of_time_proves_nothing(tmp_path):
+    (tmp_path / "app.py").write_text("import os\nos.environ['JWT_SECRET']\n", encoding="utf-8")
+
+    def run(extra):
+        return "" if extra["JWT_SECRET"] != PLACEHOLDER else "RuntimeError: adapter is broken"
+
+    def supplied(**ran):
+        return run_supplied(run, str(tmp_path), {}, "KeyError: 'JWT_SECRET'", str, **ran)
+
+    assert supplied(ran=bool) == ("RuntimeError: adapter is broken", {"JWT_SECRET": PLACEHOLDER})
+    assert supplied() == ("", {"JWT_SECRET": "sqlite://"})
 
 
 def test_each_database_has_a_file_of_its_own():

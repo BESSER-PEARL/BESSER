@@ -99,35 +99,60 @@ def _run_with_addresses(run, extra: dict, failed) -> tuple:
     gets its first value back when the app then stops at something else: that one was no address (a key, a folder).
     """
     first = run(extra)
-    if _NO_ADDRESS not in failed(first):
+    refused = failed(first)
+    if _NO_ADDRESS not in refused:
         return first, extra
-    open_names = [name for name, value in extra.items() if value == PLACEHOLDER]
+    result, supplied = _run_with_every_address(run, extra, refused, failed)
+    if _NO_ADDRESS in failed(result):
+        return first, extra  # the address it refuses comes from no variable
+    return result, supplied
+
+
+def _run_with_every_address(run, extra: dict, refused: str, failed) -> tuple:
+    """``(result, supplied)``: an address in each variable of ``extra`` with a placeholder, but for those that are
+    none. ``refused``: what the app said to the placeholders."""
+    open_names = _open_names(extra)
     supplied = {**extra, **dict.fromkeys(open_names, _DATABASE_PLACEHOLDER)}
     result = run(supplied)
     error = failed(result)
-    if _NO_ADDRESS in error:
-        return first, extra  # the address it refuses comes from no variable
-    again = True
+    again = error != refused and _NO_ADDRESS not in error
     while error and again:
         again = False
         for name in open_names:
             trial = {**supplied, name: PLACEHOLDER}
             tried = run(trial)
             tried_error = failed(tried)
-            if tried_error != error and _NO_ADDRESS not in tried_error:
+            if tried_error not in (error, refused) and _NO_ADDRESS not in tried_error:
                 open_names.remove(name)
                 result, supplied, error, again = tried, trial, tried_error, True
                 break
     return result, supplied
 
 
-def run_supplied(run, folder: str, env: dict, error: str, failed, *, started: bool = False) -> tuple:
+def _open_names(extra: dict) -> list[str]:
+    return [name for name, value in extra.items() if value == PLACEHOLDER]
+
+
+def _runs_with_addresses(run, extra: dict, refused: str, failed, started: bool):
+    """The runs for an app that may have hidden in words of its own (``refused``) that it got no database address."""
+    names = _open_names(extra)
+    if names:
+        yield _run_with_every_address(run, extra, refused, failed)
+    if len(names) > 1 and not started:  # a key that refuses an address may be hidden in the same words
+        for name in names:
+            supplied = {**extra, name: _DATABASE_PLACEHOLDER}
+            yield run(supplied), supplied
+
+
+def run_supplied(run, folder: str, env: dict, error: str, failed, *, started: bool = False,
+                 ran=lambda result: True) -> tuple:
     """``(result, extra)``: ``run(extra)`` with placeholders ``extra`` for an app that failed with ``error``.
 
     Again while it stops at one more variable: names read in a loop or through another name show one at
-    a time. The variables it may do without get one last, when it still fails. ``extra`` is empty when it
-    reads no variable, or none that helps. ``started``: ``error`` came after the start, so it is about more
-    than variables.
+    a time. The variables it may do without get one last, when it still fails. If it fails even then, they get
+    database addresses, and that counts only when the app works with them or stops at another placeholder.
+    ``extra`` is empty when it reads no variable, or none that helps. ``started``: ``error`` came after the start,
+    so it is about more than variables. ``ran``: whether the check could run at all, for one with a time limit.
     """
     result, extra = None, {}
     for optional in (False, True):
@@ -140,10 +165,19 @@ def run_supplied(run, folder: str, env: dict, error: str, failed, *, started: bo
             if not error:
                 return result, extra
     # What the source does without the others may be to stop (``else: raise``): then it starts with them.
+    refusals = [(extra, error)]
     if more := placeholder_env(folder, {**env, **extra}, error, first=False, dispensable=True):
         last, more = _run_with_addresses(run, {**extra, **more}, failed)
         if not failed(last):
             return last, more
+        refusals.append((more, failed(last)))
+    for supplied, refused in refusals:
+        for last, tried in _runs_with_addresses(run, supplied, refused, failed, started):
+            if not ran(last):
+                return result, extra
+            stopped = failed(last)
+            if not stopped or needs_values(stopped, refused, dict.fromkeys(_open_names(tried))):
+                return last, tried
     return result, extra
 
 
@@ -189,5 +223,5 @@ def exception_text(output: str) -> str:
 
 
 def import_error(result) -> str:
-    """The exception a Python child failed with, else ``""``."""
-    return exception_text(result.stderr or "") if result.returncode else ""
+    """The exception a Python child failed with, else ``""``. It may have stopped without a word (``sys.exit(1)``)."""
+    return (exception_text(result.stderr or "") or f"exit code {result.returncode}") if result.returncode else ""

@@ -1404,11 +1404,10 @@ class ToolExecutor:
         """End the run's shell session; every process it holds is killed."""
         self._shell.close()
 
-    def stop_shell_processes(self) -> None:
-        """Before a harness validation sweep: nothing the model left running
-        (a dev server writing build output, a watcher) may overlap the checks."""
-        self._shell.stop_processes("the shell session was ended before the harness "
-                                   "re-checked the workspace")
+    def stop_shell_processes(self, before: str = "the harness re-checked the workspace") -> None:
+        """Before a harness validation sweep or a generator: nothing the model left running
+        (a dev server writing build output, a watcher) may overlap it."""
+        self._shell.stop_processes(f"the shell session was ended before {before}")
 
     def enable_modify_guard(self) -> None:
         """Turn on the edit-first guardrail (modify runs only)."""
@@ -2677,6 +2676,8 @@ class ToolExecutor:
             generator_class = spec.load_class()
         except ImportError as exc:
             return self._missing_library(tool.name, exc)
+        # A generator writes, and Django's runs code, in the worker: only files nothing else is changing.
+        self.stop_shell_processes(f"{tool.name} wrote its files")
         refusal = self._generator_folder_refusal(tool.output_dir)
         if refusal:
             logger.warning("%s refused: %s", tool.name, refusal)

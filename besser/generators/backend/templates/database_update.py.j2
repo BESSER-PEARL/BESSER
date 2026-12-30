@@ -418,8 +418,8 @@ class Comparison:
 
         self.lists = _noted_lists(connection)
         # One that the model does not have any more keeps its values, and can come back with one value.
-        self.lists_now = _lists_of(base) | {(table, column) for table, column in self.lists
-                                            if table not in self.tables or column not in self.tables[table].columns}
+        in_model = {(table.name, column.name) for table in self.tables.values() for column in table.columns}
+        self.lists_now = _lists_of(base) | self.lists - in_model
         self.new_links = self._find_new_links()
         found = {}
         for group in produce_migrations(self.context, base.metadata).upgrade_ops.ops:

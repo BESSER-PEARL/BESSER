@@ -442,3 +442,56 @@ def test_an_edited_app_tsx_is_not_listed_for_a_page_the_run_routes_or_the_app_de
     assert f"Their imports and routes were added to `{APP}`" in note
     if room_deleted:
         assert not (tmp_path / ROOM).exists() and "Room" not in routed and "Room" not in note
+
+
+# A create run that was stopped and resumed lost the record of its screens, and so did an edit run
+# that did not touch them: from then on no screen edit reached the pages again.
+def _run_for(app, domain, gui, **options):
+    return LLMOrchestrator(llm_client=_Client(), domain_model=domain, gui_model=gui, output_dir=str(app),
+                           enable_tracing=False, source_project_export={"name": "Front Desk"}, **options)
+
+
+def _follow_a_retitled_screen(app):
+    orchestrator = _run_for(app, *_screens({"Guest": "People staying"}), enable_checkpointing=False)
+    orchestrator._modify_mode = True
+    orchestrator._seed_generator_files_from_recipe()
+    orchestrator._generate_new_screens()
+    return "People staying" in (app / GUEST).read_text(encoding="utf-8")
+
+
+def test_a_screen_edit_reaches_the_pages_after_a_resumed_run(delivered_app, monkeypatch):
+    app, recorded = delivered_app
+    request = "Build a front desk"
+    stopped = _run_for(app, *_screens({"Guest": "Guest"}))
+    stopped._project_fingerprint = stopped._compute_project_fingerprint(request)
+    stopped._generator_used = GENERATOR
+    stopped._save_checkpoint_for_turn(1, [{"role": "user", "content": request}], request)
+
+    resumed = _run_for(app, *_screens({"Guest": "Guest"}))
+    monkeypatch.setattr(resumed, "_run_phase2", lambda instructions, extra_issues=None: None)
+    for name in ("_create_snapshot", "_run_phase3_validation", "_remove_snapshot"):
+        monkeypatch.setattr(resumed, name, lambda: None)
+    resumed.resume(request)
+
+    recipe = json.loads((app / ".besser_recipe.json").read_text(encoding="utf-8"))
+    assert recipe["screen_output"]["files"] == recorded
+    assert _follow_a_retitled_screen(app)
+
+
+def test_an_edit_run_without_the_screens_keeps_their_record(delivered_app):
+    from besser.utilities.provenance import get_besser_version
+
+    app, recorded = delivered_app
+    (app / ".besser_recipe.json").write_text(json.dumps({
+        "generator_used": GENERATOR,
+        "screen_output": {"besser_version": get_besser_version(), "files": recorded},
+        "output_files": [{"path": rel, "size": 1, "source": "generator"} for rel in sorted(_delivered(app))],
+    }), encoding="utf-8")
+    run = _run_for(app, _screens({"Guest": "Guest"})[0], None, enable_checkpointing=False)
+    run._modify_mode = True
+    run._seed_generator_files_from_recipe()
+    run._generator_used = run._seed_generator_used
+    run._generate_new_screens()
+    run._save_recipe("add a health endpoint", 1.0)
+
+    assert _follow_a_retitled_screen(app)

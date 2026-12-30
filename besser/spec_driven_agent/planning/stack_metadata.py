@@ -226,6 +226,38 @@ _PYTHON_WEB_RIVALS: dict[str, tuple[str, ...]] = {
 }
 
 
+# The stack of each family's scaffold: its name in the prompts, and its backend and its frontend as a
+# routing answer may word them.
+_FAMILY_STACKS: dict[str, tuple[str, str, str]] = {
+    "fastapi": ("FastAPI + React", r"fast ?api", r"react(?:\.?js)?"),
+    "django": ("Django", r"django(?: rest framework)?|drf", r"django templates?"),
+}
+_STACK_FILLER = r"python|backend|frontend|web|app|and|with|[\s\d.,+/&()-]"
+# Languages and frameworks that take the place of a scaffold's backend.
+_BACKEND_KEYWORDS: tuple[str, ...] = (
+    "django", "flask", "fastapi", "fast api", "spring", "java", "kotlin", "express", "nestjs", "node", "node.js",
+    "laravel", "php", "rails", "ruby", "golang", "go", "asp.net", "dotnet", ".net", "csharp", "c#", *_RUST_KEYWORDS)
+
+
+def scaffold_stack(family: str | None) -> str:
+    """What the scaffold of ``family`` is built with, or ""."""
+    return _FAMILY_STACKS[family][0] if family else ""
+
+
+def is_scaffold_stack(family: str | None, stack: str) -> bool:
+    """``stack`` names nothing but what the scaffold of ``family`` is built with."""
+    if not family:
+        return False
+    _name, backend, frontend = _FAMILY_STACKS[family]
+    return bool(re.fullmatch(rf"(?:{frontend}|{backend}|{_STACK_FILLER})+", stack.lower()))
+
+
+def replaces_scaffold(family: str | None, stack: str) -> bool:
+    """An app rebuilt in ``stack`` no longer has the backend the scaffold of ``family`` gave it."""
+    return bool(family and not re.search(_FAMILY_STACKS[family][1], stack.lower())
+                and any(_contains_word(stack, needle) for needle in _BACKEND_KEYWORDS))
+
+
 def effective_rivals(family: str | None, instructions: str) -> tuple[str, ...]:
     r"""Rival frameworks that would be a SWITCH, excluding any the user asked for.
 

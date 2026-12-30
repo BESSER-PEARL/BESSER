@@ -168,7 +168,8 @@ started (its whole sandbox on Linux, its process tree on Windows and macOS) and
 the tool reports ``Command stopped: the run was cancelled``; a streaming LLM
 response is closed and its socket shut down. A non-streaming LLM call that is
 already in flight still runs to its end, which its timeout bounds. The run then
-writes its checkpoint, recipe and report as it does at any other stop.
+writes its checkpoint, recipe and report as it does at any other stop. A run the
+watchdog stopped is not reported as cancelled: it ended at its time limit.
 
 Only the paid LLM calls count against the budget: generator selection, the
 planning pass, a modify run's model sync, the customize loop, requirement
@@ -258,13 +259,18 @@ answers ``not_found``, as for any finished run); retry it after that delay.
 The resumed run continues the interrupted one: the same checklist (shown again
 in its prompt), requirements, generator-file tags, routed stack and record of
 successful writes, a modify run's model change and seed-run findings, and a
-fresh model-contract check. It also keeps the interrupted run's allowances: the
+fresh model-contract check. A resumed edit is recorded as one (``mode``
+``modify``, its ``base_run_id``) and keeps the open items of the result it edits. It also keeps the interrupted run's allowances: the
 tool calls already made without new information or without a source change
 (a change to the source since the checkpoint resets them, as any source change
 does), the end-of-turn nudges and output-truncation retries already used, and
 the blocker sets a repair already reached, so a run cut while stalling hands off
 at the same call count as one that was not cut. In the recipe's history it
 replaces the interrupted attempt's entry instead of adding one.
+
+An edit that fails before it changed a file is a failed run: it delivers nothing, and the
+result it started from stays the one the next edit uses. Once it changed something, that is delivered as
+incomplete.
 
 A resume that fails (a changed project, a rejected key, a provider error)
 leaves the interrupted run's workspace, checkpoint and download in place, so

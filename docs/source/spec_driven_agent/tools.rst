@@ -652,6 +652,12 @@ What it does:
   ``harness_unavailable`` (the run record's ``harness unavailable``, a ``failed``
   run). The Phase 3 repair loop and the fix cycle do not count them either, but
   are bounded only by their own budgets.
+- **No command writes beside a generator.** What earlier commands left running
+  is stopped before a generator runs in Phase 2, as before a validation sweep.
+- **A bounded amount of disk.** Once the run's folder and its ``$HOME`` hold
+  more than 10 GB, the command running at that moment is stopped, and so is what earlier
+  ones left running, and the result says why. Commands still run after that, so the agent can delete
+  what it does not need; one that adds much more is stopped again.
 - **The session ends with the run.** Every process in it is killed when the
   run finishes, fails, is cancelled or times out, when its run folder is
   removed, and when the worker process exits or restarts (the session's
@@ -679,8 +685,9 @@ What it does not:
   platforms, so commands run unconfined, as the backend user, and a warning
   is logged. The same applies on Linux with ``BESSER_LLM_SHELL_SANDBOX=off``.
   Each command is then its own process: the environment still
-  carries over, but the worker does not track what a command left running, so
-  ending the run does not stop it.
+  carries over, and what a command left running is stopped at the same moments as
+  in a sandbox (on Windows it is not, nor is a process that made a session of its
+  own). There is no disk limit.
 - **It does not cut the network for commands.** ``run_command`` keeps
   outbound network access so that installs work, as do the Phase 1
   frontend install, an edit run's backend install and the

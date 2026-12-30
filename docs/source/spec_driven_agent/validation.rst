@@ -269,6 +269,12 @@ after which the probe can no longer measure a backend it measured before is
 not accepted as "all blockers fixed": that attempt is not kept, because its
 tree ranks behind the measured one.
 
+A generated app may need environment variables that its operator sets, such as a secret key or a
+database address. When an app does not start without one, the startup checks run it once more with a
+placeholder for each variable that its code or its error names. A fault that is still there is the
+app's own and is reported; one that only the placeholder causes (it is no number, no host) is noted
+as not checked. A variable the app has a default for keeps it.
+
 The same applies when these checks are turned off for the run
 (``enable_import_smoke_check=False``): the finding is a warning, not a
 blocker. One cause of a probe timeout is found without running anything: a
@@ -281,7 +287,7 @@ settings module) is started by the Django startup check (``django_check.py``),
 which runs with the other runtime checks: on a scratch copy, in the sandbox with
 no network, ``manage.py check``, ``makemigrations`` and ``migrate`` run against a
 scratch SQLite database, whatever database the settings name, within 60 seconds
-for the three. A command that fails is an ``application startup:`` blocker that
+for the three. A Django app may be called ``data``, ``build`` or ``dist``: such a folder is copied too. A command that fails is an ``application startup:`` blocker that
 names the command and Django's system check errors (a relation to a model that
 does not exist is ``fields.E300``) or the file and line of the exception, so the
 run is not completed. So is a module missing from one of the project's own
@@ -315,7 +321,9 @@ Before the final check, a build script its repair would rewrite (``"build":
 "vite"`` starts a dev server) is listed as not run instead of run.
 Validation never installs packages or enables shell access. Configured checks
 execute generated build scripts under that explicit permission, inside a fresh
-bubblewrap sandbox with no network. Source is checked before and after execution. Results,
+bubblewrap sandbox with no network. A build that needs the network (fonts, or a page that
+reads its data while it is built) and has no error of its own is listed as not checked, not as broken. ``CI`` is
+not set, so a lint warning does not fail a build that passes for the user. Source is checked before and after execution. Results,
 failures included, are reused only for unchanged source and dependency-install
 markers during the same run; source changes during a build invalidate its
 result. For the build and ``tsc`` the source is every file but Python sources and

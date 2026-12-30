@@ -100,7 +100,7 @@ def _not_checked(rel: str, reason: str) -> str:
 
 def _check_project(folder: str, workspace: str, rel: str, env: dict) -> tuple[str, str | None]:
     """``(boot, finding)`` of one project; never raises."""
-    from besser.spec_driven_agent.validation.app_environment import exception_text, needs_values, placeholder_env
+    from besser.spec_driven_agent.validation.app_environment import exception_text, needs_values, run_supplied
     from besser.utilities.workspace_fs import copytree_plain
 
     work = tempfile.mkdtemp(prefix="besser_probe_")
@@ -115,9 +115,11 @@ def _check_project(folder: str, workspace: str, rel: str, env: dict) -> tuple[st
         env = {**env, "DJANGO_SETTINGS_MODULE": _SETTINGS_MODULE, "PYTHONDONTWRITEBYTECODE": "1"}
         ends_at = time.monotonic() + _CHECK_SECONDS
         boot, finding, error = _run_commands(app_dir, work, workspace, rel, env, ends_at)
-        extra = placeholder_env(app_dir, env, error) if boot == "failed" else {}
+        again, extra = run_supplied(
+            lambda extra: _run_commands(app_dir, work, workspace, rel, {**env, **extra}, ends_at), app_dir, env, error,
+            lambda ran: exception_text(ran[2]) if ran[0] == "failed" else "") if boot == "failed" else (None, {})
         if extra:
-            boot, finding, second = _run_commands(app_dir, work, workspace, rel, {**env, **extra}, ends_at)
+            boot, finding, second = again
             reason = (needs_values(exception_text(second), exception_text(error), extra)
                       if boot == "failed" else None)
             # The system check's own list names wrong fields, whatever the variables hold.

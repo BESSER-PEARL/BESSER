@@ -147,3 +147,90 @@ def test_only_variables_with_no_value_get_a_placeholder(tmp_path):
 
     assert placeholder_env(str(tmp_path), {"E_KEY": "set"}) == {
         "A_KEY": PLACEHOLDER, "C_KEY": PLACEHOLDER, "REPORTS_DATABASE_URL": "sqlite://"}
+
+
+_ADDRESS = "postgresql://{e['DB_USER']}:{e['DB_PASSWORD']}@{e['DB_HOST']}:%s/{e['DB_NAME']}"
+_PARTS = "\nfrom sqlalchemy.engine import make_url\ne = os.environ\nmake_url(f\"" + _ADDRESS % "{e['DB_PORT']}" + "\")\n"
+
+
+@pytest.mark.parametrize("name", ["sql_alchemy.py", "pydantic_classes.py"])
+@pytest.mark.parametrize("reads", [
+    _PARTS,
+    "\nPOOL = int(os.environ['DB_POOL_SIZE'])\n",
+    "\nif os.environ['APP_ENV'] not in ('dev', 'prod'):\n    raise RuntimeError('APP_ENV must be dev or prod')\n",
+], ids=["address in parts", "number", "one of a list"])
+def test_a_module_that_refuses_the_placeholder_is_saved_and_noted_as_not_checked(
+        tmp_path, player_team_domain_model, name, reads):
+    """Also when they are read through another name (``e``), where each start shows one more variable."""
+    output = _app(tmp_path, player_team_domain_model)
+    path = tmp_path / "backend" / name
+    before = "import os\n" + path.read_text(encoding="utf-8")
+
+    assert _breaks_module_import(str(path), before, before + reads, output) is None
+    assert "NameError" in _breaks_module_import(str(path), before, before + "\nnope\n" + reads, output)
+    path.write_text(before + reads, encoding="utf-8")
+    issues = _import_smoke_issues(output)
+    assert len(issues) == 1 and "did not run" in issues[0] and "environment variables" in issues[0]
+    assert not _blockers(issues) and PLACEHOLDER not in issues[0]
+    path.write_text(before + "\nnope\n" + reads, encoding="utf-8")
+    assert "NameError" in _blockers(_import_smoke_issues(output))[0]
+
+
+def test_an_address_whose_driver_the_server_lacks_can_be_saved(tmp_path):
+    """The driver is a package of the app; a module of the app that is not there is still refused."""
+    before = "import os\n"
+    path = tmp_path / "sql_alchemy.py"
+    path.write_text(before, encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("besser-no-such-driver\n", encoding="utf-8")
+    read = before + "USER = os.environ['DB_USER']\n"
+
+    assert _breaks_module_import(str(path), before, read + "import besser_no_such_driver\n", str(tmp_path)) is None
+    assert "db_helpers" in _breaks_module_import(str(path), before, read + "import db_helpers\n", str(tmp_path))
+
+
+_LOOP = """import os
+REQUIRED = ["DB_USER", "DB_PASSWORD", "DB_HOST"]
+for name in REQUIRED:
+    if not os.environ.get(name):
+        raise RuntimeError(f"{name} must be set")
+"""
+
+
+@pytest.mark.parametrize("tail, error", [("", None), ("raise RuntimeError('ADAPTER is broken')\n", "ADAPTER")])
+def test_names_read_in_a_loop_all_get_a_value(tmp_path, player_team_domain_model, tail, error):
+    output = _app(tmp_path, player_team_domain_model, _LOOP + tail)
+
+    issues = collect_constructibility_report(output)["issues"]
+
+    assert issues == [] if error is None else error in _blockers(issues)[0]
+
+
+_LIMIT = """
+@app.middleware("http")
+async def limit(request, call_next):
+    int(os.environ["MAX_ITEMS"])
+    return await call_next(request)
+"""
+
+
+@pytest.mark.parametrize("head, tail", [
+    ("import os\nPORT = int(os.environ['SMTP_PORT'])\n", ""),
+    ("import os\n", _LIMIT),
+    ("from sqlalchemy import create_engine\ncreate_engine('postgresql://u:p@db/shop')\n", ""),
+], ids=["at the start", "in a request", "another database"])
+def test_an_api_scenario_the_check_has_no_values_for_did_not_run(tmp_path, player_team_domain_model, head, tail):
+    output = _app(tmp_path, player_team_domain_model, head, tail)
+
+    report = probe_api_scenario(output, [{"method": "GET", "path": "/openapi.json"}])
+
+    assert report["boot"] == "probe_error" and PLACEHOLDER not in report["error"]
+
+
+def test_a_failure_before_the_request_that_lacks_a_value_stays_one(tmp_path, player_team_domain_model):
+    tail = "\n@app.get('/limit')\nasync def limit():\n    return int(os.environ['MAX_ITEMS'])\n"
+    output = _app(tmp_path, player_team_domain_model, "import os\n", tail)
+
+    report = probe_api_scenario(output, [
+        {"method": "GET", "path": "/gone", "expected_status": 200}, {"method": "GET", "path": "/limit"}])
+
+    assert (report["boot"], report["status"]) == ("ok", "failed")

@@ -362,4 +362,12 @@ def test_packages_imported_under_another_name_are_there(tmp_path):
     """)
     assert _unresolvable_local_imports(str(tmp_path)) == []
     _write(tmp_path, "requirements.txt", "requests")
-    assert [issue.split("'")[1] for issue in _unresolvable_local_imports(str(tmp_path))] == ["dns", "github", "zmq"]
+    assert [issue.split("'")[1] for issue in _unresolvable_local_imports(str(tmp_path))] == [
+        "bson", "dns", "github", "gridfs", "zmq"]
+
+
+@pytest.mark.parametrize("declared", ["motor", "beanie", "Flask-PyMongo", "mongoengine", "bson"])
+def test_a_library_built_on_pymongo_brings_bson(tmp_path, declared):
+    _write(tmp_path, "requirements.txt", declared)
+    _write(tmp_path, "app.py", "from bson import ObjectId\n")
+    assert _unresolvable_local_imports(str(tmp_path)) == []

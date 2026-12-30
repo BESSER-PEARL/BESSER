@@ -579,8 +579,13 @@ def probe_api_scenario(output_dir: str, requests: list[dict], *, backend: str | 
     from besser.spec_driven_agent.execution.process import _safe_subprocess_env
     from besser.spec_driven_agent.validation.app_environment import retried
 
-    return retried(lambda env: _run_scenario(output_dir, requests, backend, database, keep_database, env),
-                   output_dir, {**_safe_subprocess_env(), "DATABASE_URL": ""}, _raised)
+    report, why = retried(lambda env: _run_scenario(output_dir, requests, backend, database, keep_database, env),
+                          output_dir, {**_safe_subprocess_env(), "DATABASE_URL": ""}, _raised)
+    failures = report.get("assertion_failures")
+    # A request that failed on its own before the one that lacks a value stays a failure.
+    if why and (not failures or "error" in report["responses"][failures[0]["index"]]):
+        return _error(why, "probe_error", backend=report.get("backend"))
+    return report
 
 
 def _raised(report: dict) -> str:
@@ -656,6 +661,10 @@ def _run_scenario(output_dir, requests, backend, database, keep_database, env: d
         return _error(f"{type(exc).__name__}: {exc}")
 
 
+class _OtherDatabase(RuntimeError):
+    """The app names a database this probe cannot give it, which is no fault of the app."""
+
+
 def _install_guards(scratch):
     """Guard ordinary Python side effects; this is not an OS/container sandbox."""
     import sqlalchemy
@@ -673,7 +682,7 @@ def _install_guards(scratch):
     def create_engine(url, *args, **kwargs):
         parsed = make_url(url)
         if parsed.get_backend_name() != "sqlite":
-            raise RuntimeError("API probe permits only an isolated SQLite database")
+            raise _OtherDatabase("API probe permits only an isolated SQLite database")
         return original_create_engine(url, *args, **kwargs)
 
     sqlalchemy.create_engine = create_engine
@@ -850,6 +859,8 @@ def _worker():
         return loop.run_until_complete(_run_requests(app, requests))
     except ModuleNotFoundError as exc:
         return _error(f"{type(exc).__name__}: {exc}", "missing_dependency")
+    except _OtherDatabase as exc:
+        return _error(str(exc), "probe_error")
     except BaseException as exc:
         return _error(f"{type(exc).__name__}: {exc}", "boot_error")
     finally:

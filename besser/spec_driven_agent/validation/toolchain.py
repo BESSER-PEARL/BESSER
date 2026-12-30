@@ -485,10 +485,11 @@ def _collect_tsc_issues(
         if not deps_installed and not setup_allowed:
             issues.append(required_check_unverified(f"tsc [{rel}]", "dependencies are not installed; only partial source checks are possible"))
         has_components = _holds_component_files(project_dir, excluded_dirs)
-        configs = ["tsconfig.json"] if has_components else _tsc_configs(project_dir)
+        configs = {"tsconfig.json": False} if has_components else _tsc_configs(project_dir)
         results = []
+        certain: set[str] = set()  # errors of the projects that read nothing tsc -b builds of others
         try:
-            for config in configs:
+            for config, refers in configs.items():
                 project_arg, cleanup = _tsc_project_arg(project_dir, deps_installed, config)
                 try:
                     results.append(run_confined(
@@ -498,6 +499,9 @@ def _collect_tsc_issues(
                     ))
                 finally:
                     cleanup()
+                said = results[-1].stdout or ""
+                if has_components or not (refers or _TSC_NOT_BUILT in said):
+                    certain.update(_error_lines(said))
         except SandboxUnavailable as exc:
             issues.append(required_check_unverified(
                 f"tsc [{rel}]", str(exc)))
@@ -516,8 +520,7 @@ def _collect_tsc_issues(
 
         # tsc emits errors on stdout (not stderr) in the classic
         # ``file(line,col): error TSxxxx: message`` format.
-        output = [line for result in results for line in (result.stdout or "").strip().splitlines()]
-        err_lines = [ln.strip() for ln in output if ln.strip() and "error" in ln.lower()]
+        err_lines = [line for result in results for line in _error_lines(result.stdout or "")]
         if len(results) > 1:
             err_lines = list(dict.fromkeys(err_lines))  # two projects can read the same file
         result = next((result for result in results if result.returncode != 0), results[0])
@@ -537,8 +540,12 @@ def _collect_tsc_issues(
         if not deps_installed:
             err_lines = _demote_tsc_without_deps(
                 err_lines, rel, issues, "" if has_components else project_dir)
-            if not err_lines:
-                continue
+        else:
+            unsure = [line for line in err_lines if line not in certain]
+            err_lines = [line for line in err_lines if line in certain] + _demote_tsc_without_deps(
+                unsure, rel, issues, project_dir, missing=_NOT_BUILT)
+        if not err_lines:
+            continue
         # One name repeated 8 times would fill the cap and hide the other
         # 7 distinct names behind "truncated", costing a whole fix round.
         err_lines = _collapse_repeated_names(err_lines)
@@ -547,6 +554,10 @@ def _collect_tsc_issues(
         if len(err_lines) > 10:
             issues.append(f"tsc [{rel}]: (+{len(err_lines) - 10} more errors truncated)")
     return issues
+
+
+def _error_lines(output: str) -> list[str]:
+    return [line.strip() for line in output.splitlines() if "error" in line.lower()]
 
 
 def _collapse_repeated_names(err_lines: list[str], pattern: _re.Pattern | None = None) -> list[str]:
@@ -621,29 +632,38 @@ def _holds_component_files(project_dir: str, excluded_dirs: set[str]) -> bool:
     return False
 
 
-def _tsc_configs(project_dir: str) -> list[str]:
-    """The solution and source configs of ``project_dir``, relative to it.
+# A project reads the declarations ``tsc -b`` builds of the ones it refers to: here they are missing or old.
+_TSC_NOT_BUILT = "TS6305"
 
-    ``npm create vite`` writes a ``tsconfig.json`` with ``"files": []`` and ``references``: with ``-p``
-    tsc checks no source there, so check its configuration and the projects it refers to.
+
+def _tsc_configs(project_dir: str) -> dict[str, bool]:
+    """The solution and source configs of ``project_dir``, relative to it, and whether each one that is
+    referred to refers to others itself.
+
+    ``npm create vite`` writes a ``tsconfig.json`` with ``"files": []`` and ``references``, Nx adds
+    ``"include": []``: with ``-p`` tsc checks no source there, so check its configuration and the
+    projects it refers to.
     """
     from besser.spec_driven_agent.validation.write_diagnostics import _jsonc_to_json
 
-    found: list[str] = []
-    pending, seen = ["tsconfig.json"], set()
+    found: dict[str, bool] = {}
+    pending = ["tsconfig.json"]
     while pending:
         config = pending.pop(0)
-        if config in seen:
+        if config in found:
             continue
-        seen.add(config)
-        found.append(config)
+        found[config] = False
         try:
             with open_plain(os.path.join(project_dir, config), root=project_dir, encoding="utf-8-sig") as handle:
                 options = json.loads(_jsonc_to_json(handle.read()))
         except (OSError, ValueError):
             options = None  # tsc says what is wrong with it
         references = options.get("references") if isinstance(options, dict) else None
-        if not (isinstance(references, list) and options.get("files") == [] and "include" not in options):
+        if not (isinstance(references, list) and references):
+            continue
+        named = [options[key] for key in ("files", "include") if key in options]
+        if not named or any(named):  # it has sources of its own
+            found[config] = config != "tsconfig.json"
             continue
         for reference in references:
             path = reference.get("path") if isinstance(reference, dict) else None
@@ -653,7 +673,7 @@ def _tsc_configs(project_dir: str) -> list[str]:
                     target = os.path.join(target, "tsconfig.json")
                 if is_plain_relpath(target.replace("\\", "/")):
                     pending.append(target.replace("\\", "/"))
-    return found or ["tsconfig.json"]
+    return found
 
 
 def _tsc_project_arg(project_dir: str, deps_installed: bool, config: str = "tsconfig.json"):
@@ -732,8 +752,14 @@ def _import_is_there(project_dir: str, line: str, spec: str) -> bool:
     return os.path.isfile(os.path.join(project_dir, os.path.dirname(source), spec.partition("?")[0]))
 
 
+_NOT_INSTALLED = ("without node_modules installed — package imports and their types cannot "
+                  "resolve, so these are advisory, not blockers. Run npm install")
+_NOT_BUILT = ("in a project that refers to others — it reads what tsc -b builds of them, which is missing or "
+              "may be old, so these are advisory, not blockers. Run tsc -b")
+
+
 def _demote_tsc_without_deps(
-    err_lines: list[str], rel: str, issues: list[str], project_dir: str = ""
+    err_lines: list[str], rel: str, issues: list[str], project_dir: str = "", missing: str = _NOT_INSTALLED
 ) -> list[str]:
     """Keep only the tsc errors that survive a missing ``node_modules``.
 
@@ -755,7 +781,8 @@ def _demote_tsc_without_deps(
     stylesheet that is there only lacks the types of a missing package
     (``vite/client``). Empty for an app with component files, whose own
     build judges it: its imports and config options are judged by tsc's
-    words alone.
+    words alone. ``missing`` says what stands in for the packages: with
+    ``_NOT_BUILT`` the output of the projects this one refers to.
     """
     real: list[str] = []
     demoted = 0
@@ -779,10 +806,7 @@ def _demote_tsc_without_deps(
                 issues.append(f"tsc-advisory [{rel}]: {line}")
     if demoted:
         issues.append(
-            f"tsc-advisory [{rel}]: {demoted} type error(s) reported without "
-            "node_modules installed — package imports and their types cannot "
-            "resolve, so these are advisory, not blockers. Run npm install "
-            "before trusting them."
+            f"tsc-advisory [{rel}]: {demoted} type error(s) reported {missing} before trusting them."
         )
     return real
 

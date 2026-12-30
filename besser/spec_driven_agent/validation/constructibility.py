@@ -289,9 +289,9 @@ def _run_probe(folder: str, env: dict, model_actions: dict | None = None,
     what satisfies them (``invariant_rules.valid_values``); ``screen_data``: see
     ``_SCREEN_DATA_ENV``.
 
-    An app that fails and reads environment variables nothing sets is run once more with
+    An app that fails and reads environment variables nothing sets is run again with
     placeholders for them (``placeholder_environment`` in the report)."""
-    from besser.spec_driven_agent.validation.app_environment import needs_values, placeholder_env
+    from besser.spec_driven_agent.validation.app_environment import needs_values, run_supplied
 
     def run(env: dict, seconds: float) -> dict:
         return _run_probe_once(folder, env, model_actions, abstract_entities, workspace=workspace,
@@ -304,10 +304,12 @@ def _run_probe(folder: str, env: dict, model_actions: dict | None = None,
     if not failed_start and '"crashed"' not in json.dumps(report, default=str):
         return report
     error = str(report.get("error") or "")
-    extra = placeholder_env(folder, {**env, "DATABASE_URL": ""}, error)
+    second, extra = run_supplied(
+        lambda extra: run({**env, **extra}, max(timeout - (time.monotonic() - started), 1)),
+        folder, {**env, "DATABASE_URL": ""}, error,
+        lambda report: str(report.get("error") or "") if report.get("boot") == "import_error" else "")
     if not extra:
         return report
-    second = run({**env, **extra}, max(timeout - (time.monotonic() - started), 1))
     if second.get("boot") == "import_error":
         reason = needs_values(str(second.get("error") or ""), error, extra)
         second = second if reason is None else {"boot": "probe_error", "error": reason}

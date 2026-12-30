@@ -181,6 +181,53 @@ def test_an_import_whose_file_is_there_is_no_missing_file(tmp_path, monkeypatch,
         "warning" if there else "blocker"]
 
 
+@pytest.mark.parametrize("solution", [
+    '{"files": [], "include": [], "references": [{"path": "./tsconfig.app.json"}]}',
+    '{"include": [], "references": [{"path": "./tsconfig.app.json"}]}',
+])
+def test_a_solution_that_names_no_source_is_followed(tmp_path, monkeypatch, solution):
+    """Nx writes ``"include": []`` beside ``"files": []``."""
+    issues, read = _tsc(tmp_path, monkeypatch, {**_VITE, "tsconfig.json": solution}, {"tsconfig.app.json": _UNDEFINED})
+
+    assert read == [".", "tsconfig.app.json"] and issues == [f"tsc [.]: {_UNDEFINED.strip()}"]
+
+
+_WITH_TESTS = {
+    **_VITE,
+    "tsconfig.json": '{"files": [], "references": [{"path": "./tsconfig.app.json"}, {"path": "./tsconfig.test.json"}]}',
+    "tsconfig.test.json": '{"include": ["test"], "references": [{"path": "./tsconfig.app.json"}]}',
+}
+_NOT_BUILT = "test/sum.ts(1,17): error TS6305: Output file 'sum.d.ts' has not been built from source file 'sum.ts'."
+_OLD_OUTPUT = "test/sum.ts(1,10): error TS2305: Module '\"../src/sum\"' has no exported member 'total'."
+_WRONG_TYPE = "src/sum.ts(2,7): error TS2322: Type 'string' is not assignable to type 'number'."
+
+
+@pytest.mark.parametrize("said", [_NOT_BUILT, _NOT_BUILT + "\ntest/sum.ts(3,9): error TS7006: Parameter 'x'.", _OLD_OUTPUT])
+def test_a_project_that_reads_what_another_one_builds_is_not_broken(tmp_path, monkeypatch, said):
+    """``--noEmit`` builds nothing, so the other project's declarations are missing or old."""
+    issues, _ = _tsc(tmp_path, monkeypatch, _WITH_TESTS, {"tsconfig.test.json": said})
+
+    assert issues and all(_classify_issue(issue).severity == "warning" for issue in issues)
+    assert "tsc -b" in issues[-1] and "npm install" not in issues[-1]
+
+
+def test_the_faults_of_projects_that_refer_to_each_other_stay_blockers(tmp_path, monkeypatch):
+    undefined = "test/sum.ts(4,1): error TS2304: Cannot find name 'cuont'."
+    issues, _ = _tsc(tmp_path, monkeypatch, _WITH_TESTS, {
+        "tsconfig.app.json": _WRONG_TYPE, "tsconfig.test.json": f"{_NOT_BUILT}\n{undefined}\n{_WRONG_TYPE}"})
+
+    assert [i for i in issues if _classify_issue(i).severity == "blocker"] == [
+        f"tsc [.]: {_WRONG_TYPE}", f"tsc [.]: {undefined}"]
+
+
+def test_the_own_config_is_judged_whole_unless_it_reads_what_is_not_built(tmp_path, monkeypatch):
+    files = {"tsconfig.json": '{"include": ["src"], "references": [{"path": "./tsconfig.node.json"}]}'}
+
+    assert _tsc(tmp_path, monkeypatch, files, {".": _WRONG_TYPE})[0] == [f"tsc [.]: {_WRONG_TYPE}"]
+    issues, _ = _tsc(tmp_path, monkeypatch, files, {".": _NOT_BUILT})
+    assert issues and all(_classify_issue(issue).severity == "warning" for issue in issues)
+
+
 @pytest.mark.parametrize("files, expected", [
     ({"tsconfig.json": '{"include": ["src"], "references": [{"path": "./tsconfig.node.json"}]}'}, ["."]),
     ({"tsconfig.json": "{broken"}, ["."]),

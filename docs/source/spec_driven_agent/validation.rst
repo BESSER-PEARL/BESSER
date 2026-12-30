@@ -270,10 +270,12 @@ not accepted as "all blockers fixed": that attempt is not kept, because its
 tree ranks behind the measured one.
 
 A generated app may need environment variables that its operator sets, such as a secret key or a
-database address. When an app does not start without one, the startup checks run it once more with a
+database address. When an app does not start without one, the startup checks, a ``test_api`` workflow and the
+check that an edit leaves ``sql_alchemy.py`` and ``pydantic_classes.py`` importable run it again with a
 placeholder for each variable that its code or its error names. A fault that is still there is the
 app's own and is reported; one whose error shows the placeholder or names its variable (it is no number,
-no host, not one of the allowed values) is noted as not checked. A variable the app has a default for keeps it.
+no host, not one of the allowed values) is noted as not checked, and the edit is saved. So is an edit
+whose import needs a package only the server lacks, such as a database driver. A variable the app has a default for keeps it.
 
 The same applies when these checks are turned off for the run
 (``enable_import_smoke_check=False``): the finding is a warning, not a
@@ -313,8 +315,10 @@ does not force application edits to satisfy it. Missing system tools or disabled
 permissions remain unverified; ``validate_app`` never installs anything.
 Authorized TypeScript checks prefer the project's installed compiler over a
 potentially incompatible global version.
-Where ``tsconfig.json`` only refers to other projects (``npm create vite`` writes it so), those are
-checked too. That is not done for a frontend with ``.vue``, ``.svelte`` or ``.astro`` files of its own:
+Where ``tsconfig.json`` only refers to other projects (``npm create vite`` and Nx write it so), those are
+checked too. A project that refers to others itself, such as one for the tests, reads what ``tsc -b`` builds of
+them, and the check builds nothing: only its syntax errors, undefined names and missing files are blockers, its
+other errors are advisory. That is not done for a frontend with ``.vue``, ``.svelte`` or ``.astro`` files of its own:
 ``tsc`` cannot read them, so the app's own build judges its types. While packages are missing, a relative import
 is a blocker only when its file is missing too.
 

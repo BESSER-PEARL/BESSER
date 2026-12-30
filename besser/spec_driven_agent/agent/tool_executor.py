@@ -997,6 +997,17 @@ def _commit_source(path: str, text: str, workspace: str) -> None:
     write_atomic_plain_bytes(path, content, root=workspace, mode=mode)
 
 
+def _names_a_package(error: str, workspace: str) -> bool:
+    """The module an import lacks is a package, a database driver say: the server need not have it, the app does."""
+    from besser.spec_driven_agent.validation.python_imports import (
+        _EXTERNAL_IMPORT_ROOTS, _declared_dependency_roots, _is_declared,
+    )
+
+    missing = re.match(r"ModuleNotFoundError: No module named '(\w+)", error)
+    return bool(missing) and (missing[1] in _EXTERNAL_IMPORT_ROOTS
+                              or _is_declared(missing[1], _declared_dependency_roots(workspace), whole_name=True))
+
+
 def _breaks_module_import(path: str, before: str, after: str,
                           workspace: str | None = None) -> str | None:
     """``reason`` when ``after`` makes a structural module unimportable.
@@ -1037,18 +1048,23 @@ def _breaks_module_import(path: str, before: str, after: str,
         return None
     scratch = os.path.join(work, "app")
 
-    def imports(source: str) -> tuple[bool, str]:
+    def imports(source: str) -> tuple[bool | None, str]:
+        """Whether it imports, with the reason; ``None`` when this server cannot tell."""
         try:
             # Through open_plain_write: the probed code ran with this folder
             # writable and may have left a link where the module was.
             with open_plain_write(os.path.join(scratch, name), "w", root=work,
                                   encoding="utf-8", newline="\n") as handle:
                 handle.write(source)
-            result = retried(lambda env: run_confined(
+            result, why = retried(lambda env: run_confined(
                 [sys.executable, "-c", probe], workspace=workspace or folder, writable=[work],
                 cwd=scratch, timeout=_IMPORT_SMOKE_TIMEOUT, env=env,
             ), scratch, _safe_subprocess_env(), import_error)
-            return result.returncode == 0, "".join((result.stderr or "").strip().splitlines()[-1:])
+            reason = "".join((result.stderr or "").strip().splitlines()[-1:])
+            if why or _names_a_package(reason, workspace or folder):
+                logger.warning("write-time import check of %s skipped: %s", name, why or reason)
+                return None, ""
+            return result.returncode == 0, reason
         except SandboxUnavailable as exc:
             logger.warning("write-time import check skipped, sandbox unavailable: %s", exc)
             return True, ""
@@ -1076,7 +1092,7 @@ def _breaks_module_import(path: str, before: str, after: str,
         except Exception:
             repaired = after
         now_ok, reason = imports(repaired)
-        return None if now_ok else (reason or "the module no longer imports")
+        return (reason or "the module no longer imports") if now_ok is False else None
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

@@ -59,7 +59,7 @@ _EXTERNAL_IMPORT_ROOTS = frozenset({
     "jinja2", "markupsafe", "itsdangerous", "click", "marshmallow",
     # Drivers / infra
     "psycopg", "psycopg2", "pymysql", "mysql", "aiosqlite", "asyncpg",
-    "pymongo", "bson", "gridfs", "motor", "redis", "celery", "boto3", "botocore", "gunicorn",
+    "pymongo", "motor", "redis", "celery", "boto3", "botocore", "gunicorn",
     # HTTP / auth / serialisation
     "httpx", "requests", "aiohttp", "websockets", "urllib3", "certifi",
     "idna", "charset_normalizer", "jose", "jwt", "passlib", "bcrypt",
@@ -118,6 +118,10 @@ _DIST_TO_IMPORT_ROOT = {
     "pyzmq": "zmq",
     "pygithub": "github",
 }
+
+# Imports that pymongo installs beside its own, for an app that declares it or a library built on it.
+_PYMONGO_ROOTS = frozenset({"bson", "gridfs"})
+_BUILT_ON_PYMONGO = ("motor", "beanie", "odmantic", "djongo")
 
 # Distribution-name prefixes the import name usually drops
 # (``python-socketio`` -> ``socketio``, ``django-allauth`` -> ``allauth``).
@@ -262,6 +266,8 @@ def _is_declared(root: str, declared: set[str], whole_name: bool = False) -> boo
     drops the word-boundary prefix match.
     """
     root = root.lower()
+    if root in _PYMONGO_ROOTS and any("mongo" in name.lower() or name.lower() in _BUILT_ON_PYMONGO for name in declared):
+        return True
     for name in declared:
         name = name.lower()
         for candidate in {name, *(name.removeprefix(p) for p in _DIST_NAME_PREFIXES)}:
@@ -626,7 +632,7 @@ def _import_smoke_issues(output_dir: str) -> list[str]:
             "configure_mappers()\n"
         )
         try:
-            result = retried(lambda env: run_confined(
+            result, why = retried(lambda env: run_confined(
                 [sys.executable, "-c", code], workspace=output_dir, cwd=folder,
                 timeout=_IMPORT_SMOKE_TIMEOUT_SECONDS, env=env,
             ), folder, _safe_subprocess_env(), import_error)
@@ -645,6 +651,9 @@ def _import_smoke_issues(output_dir: str) -> list[str]:
             issues.append(_check_did_not_run(
                 "the import smoke check", f"could not be launched: {exc}",
             ))
+            continue
+        if why:
+            issues.append(_check_did_not_run("the import smoke check", f"{rel}: {why}"))
             continue
         if result.returncode == 0:
             continue

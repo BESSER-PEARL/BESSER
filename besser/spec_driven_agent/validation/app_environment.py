@@ -34,14 +34,16 @@ _CODE_ERROR_RE = re.compile(r"(?:NameError|UnboundLocalError|AttributeError|Type
 _FRAMES_RE = re.compile(r"^  File \".*\n(?:    .*\n)*", re.M)
 
 
-def placeholder_env(folder: str, env: dict, error: str = "") -> dict[str, str]:
+def placeholder_env(folder: str, env: dict, error: str = "", *, first: bool = True) -> dict[str, str]:
     """A placeholder for each variable the app in ``folder`` reads with no default and ``env`` lacks.
 
-    ``error`` is what its first start said.
+    ``error`` is what its start said: after the ``first``, a word in it is a variable only when the source
+    has it as a string of its own.
     """
     from besser.utilities.workspace_fs import walk_plain
 
-    names, prefixes = set(), {""}
+    named = set(_NAMED_RE.findall(error))
+    names, prefixes = set(named) if first else set(), {""}
     for root, dirs, files in walk_plain(folder):
         dirs[:] = [d for d in dirs if d not in _SKIP_DIRS and not d.startswith(".besser_")]
         for name in files:
@@ -53,8 +55,8 @@ def placeholder_env(folder: str, env: dict, error: str = "") -> dict[str, str]:
             except OSError:
                 continue
             names |= {match[2] for pattern in (_READ_RE, _NAME_ARGUMENT_RE) for match in pattern.finditer(source)}
+            names |= {name for name in named if f"'{name}'" in source or f'"{name}"' in source}
             prefixes |= set(_PREFIX_RE.findall(source))
-    names |= set(_NAMED_RE.findall(error))
     names |= {prefix + field for field in _MISSING_FIELD_RE.findall(error) for prefix in prefixes}
     found = {name: _DATABASE_PLACEHOLDER if name.upper().endswith(("DATABASE_URL", "DB_URL")) else PLACEHOLDER
              for name in sorted(names) if name not in env}
@@ -63,16 +65,36 @@ def placeholder_env(folder: str, env: dict, error: str = "") -> dict[str, str]:
     return found
 
 
-def retried(run, folder: str, env: dict, failed):
-    """``run(env)``, or the run with placeholders when the first ``failed`` (its error, else ``""``) for want of them."""
+def run_supplied(run, folder: str, env: dict, error: str, failed) -> tuple:
+    """``(result, extra)``: ``run(extra)`` with placeholders ``extra`` for an app that failed with ``error``.
+
+    Again while it stops at one more variable: names read in a loop or through another name show one at
+    a time. ``extra`` is empty, and nothing ran, when it reads no variable.
+    """
+    result, extra = None, {}
+    while more := placeholder_env(folder, {**env, **extra}, error, first=not extra):
+        extra |= more
+        result = run(extra)
+        error = failed(result)
+        if not error:
+            break
+    return result, extra
+
+
+def retried(run, folder: str, env: dict, failed) -> tuple:
+    """``(result, why)``: ``run(env)``, or the run with placeholders when the first ``failed`` (its error, else
+    ``""``) for want of them. ``why``: the app refused the placeholders, so neither run proves a defect
+    (``needs_values``); else ``None``."""
     result = run(env)
     error = failed(result)
-    extra = placeholder_env(folder, env, error) if error else {}
+    if not error:
+        return result, None
+    second, extra = run_supplied(lambda extra: run({**env, **extra}), folder, env, error, failed)
     if not extra:
-        return result
-    second = run({**env, **extra})
+        return result, None
     second_error = failed(second)
-    return result if second_error and needs_values(second_error, error, extra) else second
+    why = needs_values(second_error, error, extra) if second_error else None
+    return (result if why else second), why
 
 
 def needs_values(error: str, first_error: str, supplied: dict) -> str | None:

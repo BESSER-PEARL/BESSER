@@ -35,6 +35,17 @@ class DbResyncRequest(DbImportRequest):
     ours: Dict[str, Any] = Field(..., description="The class diagram model as it is now in the editor")
 
 
+class DbRecoveryResyncRequest(BaseModel):
+    """Merge a recovery that was already read (a repository's ``.sql`` file, read when the repo was imported) into the
+    model the user has been editing: a re-sync that needs no source text."""
+    base: Dict[str, Any] = Field(..., description="The class diagram model as the last import or re-sync left it")
+    ours: Dict[str, Any] = Field(..., description="The class diagram model as it is now in the editor")
+    theirs: Dict[str, Any] = Field(..., description="The class diagram model recovered from the source just now")
+    warnings: List[Dict[str, Any]] = Field(default_factory=list, description="The features not covered yet of that read")
+    trace: Dict[str, Any] = Field(default_factory=dict, description="The trace file of that read")
+    modelName: Optional[str] = Field(None, max_length=100)
+
+
 class ResyncConflict(BaseModel):
     """An element both the source and the user changed differently; the user's version is kept."""
     elementId: str

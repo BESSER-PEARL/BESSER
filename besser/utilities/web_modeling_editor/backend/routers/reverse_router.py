@@ -7,11 +7,13 @@ from fastapi import APIRouter
 
 from besser.utilities.web_modeling_editor.backend.constants.constants import API_VERSION
 from besser.utilities.web_modeling_editor.backend.models.db_import import (
-    DbImportRequest, DbImportResponse, DbResyncRequest, DbResyncResponse,
+    DbImportRequest, DbImportResponse, DbRecoveryResyncRequest, DbResyncRequest, DbResyncResponse,
 )
 from besser.utilities.web_modeling_editor.backend.routers.error_handler import handle_endpoint_errors
 from besser.utilities.web_modeling_editor.backend.services.converters import class_buml_to_json
-from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.db_resync import resync_class_diagram
+from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.db_resync import (
+    merge_recovery, resync_class_diagram,
+)
 from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.db_reverse import (
     import_outputs, recover,
 )
@@ -54,10 +56,32 @@ async def db_resync_endpoint(request: DbResyncRequest):
     """
     merged, warnings, trace, changes, conflicts, unchanged, origins, migration, recovery = await asyncio.to_thread(
         resync_class_diagram, request)
+    return _resync_response(request.modelName, merged, warnings, trace, changes, conflicts, unchanged, origins,
+                            migration, recovery)
+
+
+@router.post("/resync-recovery", response_model=DbResyncResponse)
+@handle_endpoint_errors("db_resync_recovery_endpoint")
+async def db_resync_recovery_endpoint(request: DbRecoveryResyncRequest):
+    """
+    The re-sync of ``/resync`` for a source that was already read, such as the ``.sql`` file of a repository the
+    import of the repo read: ``theirs`` is that recovery, with its ``warnings`` and ``trace``, and is merged into
+    ``ours`` against ``base`` the same way. The response is the one of ``/resync``.
+    """
+    title = request.modelName or ""
+    theirs = {**request.theirs, "type": "ClassDiagram"}
+    merged, changes, conflicts, unchanged, origins, migration = await asyncio.to_thread(
+        merge_recovery, request.base, request.ours, theirs, title)
+    return _resync_response(title, merged, request.warnings, request.trace, changes, conflicts, unchanged, origins,
+                            migration, theirs)
+
+
+def _resync_response(title, merged, warnings, trace, changes, conflicts, unchanged, origins, migration, recovery):
+    """The body both re-sync endpoints answer with."""
     names = {c["elementId"]: c["name"] for c in changes}
     diagram_type = "ClassDiagram"
     return {
-        "title": request.modelName or "",
+        "title": title or "",
         "model": {**merged, "type": diagram_type},
         "diagramType": diagram_type,
         "exportedAt": datetime.now(timezone.utc).isoformat(),

@@ -941,6 +941,10 @@ Conversion
   ``DROP TABLE``; a comment for each change that needs a table rebuild) from the schema generated for ``base`` to the one generated
   for the merged diagram. ``recovery`` is the source as just read, which the editor keeps as the next ``base`` (never the merged
   diagram). ``warnings`` and ``trace`` are those of the new read. Live access is governed as for the import.
+- ``POST /reverse/resync-recovery`` -- The merge of ``/reverse/resync`` for a source that was read already, so it needs no source
+  text: ``base`` and ``ours`` as there, and ``theirs`` (the ``model`` of the recovery) with that read's ``warnings`` and ``trace``.
+  The editor sends the proposed diagram that ``/spec-driven/import-github-run`` returned for a repository's ``.sql`` file. The
+  answer is the one of ``/reverse/resync``.
 - ``POST /get-json-model-from-image`` -- Image to ClassDiagram JSON (requires OpenAI API key);
   what could not be read of the model's answer is in ``warnings`` (``image-import``); with an ``existing_model`` it is a 400
   instead, so that nothing of that diagram is lost

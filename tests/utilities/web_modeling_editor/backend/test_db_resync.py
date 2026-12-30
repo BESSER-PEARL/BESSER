@@ -136,3 +136,42 @@ def test_a_source_change_reaches_an_element_the_editor_has_decorated_without_a_c
     assert label["code"] == "" and label["visibility"] == "public"
     assert body["conflicts"] == []
     assert "db:column:tag:label" in {c["elementId"] for c in body["changes"]}
+
+
+RESYNC_RECOVERY = "/besser_api/reverse/resync-recovery"
+
+
+def _resync_recovery(client, base, ours, sql):
+    """The re-sync of a source that was read before: the import of ``sql`` stands for the read of the repo."""
+    read = client.post(IMPORT, json={"kind": "ddl", "source": sql, "name": "shop.sql", "modelName": "shop"}).json()
+    response = client.post(RESYNC_RECOVERY, json={
+        "base": base, "ours": ours, "theirs": read["model"], "warnings": read["warnings"], "trace": read["trace"],
+        "modelName": "shop"})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_a_recovery_read_before_merges_as_the_source_read_again(client):
+    base = _import(client)
+    ours = copy.deepcopy(base)
+    _find(ours, "db:table:tag")["name"] = "label_set"
+    source = SHOP + COUPON_TABLE
+    again = _resync(client, base, ours, source)
+    before = _resync_recovery(client, base, ours, source)
+    for key in ("model", "changes", "conflicts", "unchanged", "origins", "migration", "recovery", "warnings"):
+        assert before[key] == again[key], key
+    # each read has its own trace ids and times; what the trace holds is the same
+    assert len(before["trace"]["operations"]) == len(again["trace"]["operations"])
+    assert len(before["trace"]["traceLinks"]) == len(again["trace"]["traceLinks"])
+    assert "coupon" in _names(before["model"])
+    assert _find(before["model"], "db:table:tag")["name"] == "label_set"
+
+
+def test_a_recovery_that_changed_nothing_returns_the_users_diagram_and_keeps_the_trace_of_the_read(client):
+    base = _import(client)
+    ours = copy.deepcopy(base)
+    _find(ours, "db:table:tag")["name"] = "label_set"
+    body = _resync_recovery(client, base, ours, SHOP)
+    assert body["unchanged"] and body["changes"] == []
+    assert _find(body["model"], "db:table:tag")["name"] == "label_set"
+    assert body["trace"]["operations"], "the trace of the read comes back, to be recorded"

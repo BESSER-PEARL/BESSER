@@ -58,6 +58,14 @@ logged and skipped, and the other schema files, if any, are named in the respons
 proposed class diagram, the features not covered yet and, when recording is on, the trace, as for an import from a dump, and it can
 be re-synced from the file.
 
+Opening the repository again, in the project made from its file, is that re-sync: the file is read again and merged into
+the class diagram being edited, so the user's edits stay and only what the file changed arrives. The editor shows the
+changes, the conflicts (the user's version is kept) and the SQLite migration first, and nothing is applied until the user
+accepts (``POST /besser_api/reverse/resync-recovery``, the merge of ``/reverse/resync`` for a source the import already
+read). A project whose class diagram is still empty, opened before the file could be read, is merged the same
+way: everything the file holds arrives as new. With *Record a trace of this import* ticked, accepting also turns trace recording on. If the repository has a
+BESSER model by then, that model is pulled as usual, and the user is asked before unsaved changes are replaced.
+
 Mapping rules
 -------------
 
@@ -147,7 +155,8 @@ The three steps can also be run separately: ``read_live`` reads a schema into a
 trace of a mapping.
 
 The web editor's import returns this trace (as the trace file JSON) with the diagram. Recording is off by default:
-the import dialog has a *Record a trace of this import* box, and only when it is ticked does the new project turn
+the import dialog has a *Record a trace of this import* box (so do the GitHub steps that open a repository, which
+keep it for a ``.sql`` file they read), and only when it is ticked does the new project turn
 trace recording on and start its trace with this one. The project's trace then starts with this operation.
 
 The editor's Traceability page shows it in the *Timeline* (as a recovery) and in the *Lineage* graph, which starts from
@@ -178,4 +187,6 @@ user added or edited it since. ``besser.utilities.round_trip`` holds the two com
   diagram.
 
 The editor offers it as *Re-sync from source* (``POST /besser_api/reverse/resync``, see :doc:`../../web_editor_backend`).
+A source that was read already, such as a repository's ``.sql`` file, is merged the same way by
+``POST /besser_api/reverse/resync-recovery``, which takes the recovery instead of the source text.
 

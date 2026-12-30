@@ -6,7 +6,7 @@ source (``db:table:order``), so the merge is item by item (``model_merge``). An 
 changed differently is a conflict: the user's version is kept and the element is reported.
 """
 
-__all__ = ["resync_class_diagram"]
+__all__ = ["merge_recovery", "resync_class_diagram"]
 
 import logging
 from typing import Any, Dict, List, Tuple
@@ -163,19 +163,26 @@ def forward_migration(base: dict, merged: dict, title: str) -> Migration:
     return migration_between(_sqlite_schema(base, title), _sqlite_schema(merged, title))
 
 
+def merge_recovery(base_diagram: dict, ours_diagram: dict, theirs_diagram: dict, title: str):
+    """Merged diagram, the source's changes, conflicts, unchanged flag, origins and migration, for a source already
+    read: ``theirs_diagram`` is its recovery, ``title`` names the model the migration is computed for."""
+    base, ours, theirs = flatten(base_diagram), flatten(ours_diagram), flatten(theirs_diagram)
+    changes = source_changes(base, theirs)
+    origins = element_origins(base, ours)
+    if not changes:  # nothing changed in the source: the user's diagram is the answer
+        return ours_diagram, changes, [], True, origins, Migration()
+    merged, conflicts = merge_class_diagrams(base, ours, theirs)
+    if conflicts:
+        logger.warning("Re-sync: %d element(s) changed on both sides; the user's version is kept", len(conflicts))
+    return unflatten(merged), changes, conflicts, False, origins, forward_migration(base, merged, title)
+
+
 def resync_class_diagram(request: DbResyncRequest):
     """Merged diagram, deviations of the new read, its trace, the source's changes, conflicts, unchanged flag, origins,
     migration and the new recovery (the next base)."""
     result = recover(request)
     theirs_model, warnings, trace = import_outputs(result)
     theirs_diagram = {**class_buml_to_json(theirs_model), "type": "ClassDiagram"}
-    base, ours, theirs = flatten(request.base), flatten(request.ours), flatten(theirs_diagram)
-    changes = source_changes(base, theirs)
-    origins = element_origins(base, ours)
-    if not changes:  # nothing changed in the source: the user's diagram is the answer
-        return request.ours, warnings, trace, changes, [], True, origins, Migration(), theirs_diagram
-    merged, conflicts = merge_class_diagrams(base, ours, theirs)
-    if conflicts:
-        logger.warning("Re-sync: %d element(s) changed on both sides; the user's version is kept", len(conflicts))
-    migration = forward_migration(base, merged, theirs_model.name)
-    return unflatten(merged), warnings, trace, changes, conflicts, False, origins, migration, theirs_diagram
+    merged, changes, conflicts, unchanged, origins, migration = merge_recovery(
+        request.base, request.ours, theirs_diagram, theirs_model.name)
+    return merged, warnings, trace, changes, conflicts, unchanged, origins, migration, theirs_diagram

@@ -275,7 +275,13 @@ check that an edit leaves ``sql_alchemy.py`` and ``pydantic_classes.py`` importa
 placeholder for each variable that its code or its error names. A fault that is still there is the
 app's own and is reported; one whose error shows the placeholder or names its variable (it is no number,
 no host, not one of the allowed values) is noted as not checked, and the edit is saved. So is an edit
-whose import needs a package only the server lacks, such as a database driver. A variable the app has a default for keeps it.
+whose import needs a package only the server lacks, such as a database driver.
+
+A variable the app has a default for keeps it, also one written ``os.getenv("X") or "y"``, and one that only
+switches a feature on (``if os.getenv("X"):``) stays unset. Any other variable the app reads without failing gets a
+placeholder last, when the app still fails with those it needs. An app that starts and has a create or an action that
+crashes is run again in the same way. Each entity then has the result of the run where it did best, so a crash that
+only a placeholder causes is not reported, and one that is there in every run is.
 
 The same applies when these checks are turned off for the run
 (``enable_import_smoke_check=False``): the finding is a warning, not a

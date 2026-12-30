@@ -234,3 +234,86 @@ def test_a_failure_before_the_request_that_lacks_a_value_stays_one(tmp_path, pla
         {"method": "GET", "path": "/gone", "expected_status": 200}, {"method": "GET", "path": "/limit"}])
 
     assert (report["boot"], report["status"]) == ("ok", "failed")
+
+
+_NEEDS = "import os\nSECRET = os.environ['JWT_SECRET']\n"
+# Each works without its variable, and stops or crashes with a value that is none.
+_FALLBACK = "TTL = int(os.getenv('TTL') or 30)\nLEVEL = {'INFO': 20}[os.environ.get('LOG_LEVEL') or 'INFO']\n"
+_SWITCH = ("if os.getenv('REDIS_URL'):\n    raise ConnectionError('no route to the host ' + os.environ['REDIS_URL'][:4])\n"
+           "if 'SENTRY_DSN' in os.environ:\n    raise ValueError('Unsupported scheme')\n")
+_LATER = "PORT = os.getenv('SMTP_PORT')\nif PORT:\n    PORT = int(PORT)\n"
+
+
+def _in_a_create(body: str) -> str:
+    """``body`` runs in each request that creates something."""
+    lines = "".join(f"        {line}\n" for line in body.splitlines())
+    return ("\n@app.middleware('http')\nasync def on_create(request, call_next):\n"
+            f"    if request.method == 'POST':\n{lines}    return await call_next(request)\n")
+
+
+@pytest.mark.parametrize("reads", [_FALLBACK, _SWITCH, _LATER, _FALLBACK + _SWITCH + _LATER],
+                         ids=["or", "if", "if later", "all"])
+def test_variables_the_app_can_do_without_stay_unset(tmp_path, player_team_domain_model, reads):
+    """The placeholder for the secret came with one for each of these, and the app did not start any more."""
+    output = _app(tmp_path, player_team_domain_model, _NEEDS + reads)
+
+    report = collect_constructibility_report(output)
+
+    assert report["issues"] == []
+    supplied = report["backends"][0]["placeholder_environment"].keys()
+    assert "JWT_SECRET" in supplied and supplied.isdisjoint({"TTL", "LOG_LEVEL", "REDIS_URL", "SENTRY_DSN", "SMTP_PORT"})
+    assert probe_api_scenario(output, [{"method": "GET", "path": "/openapi.json"}])["status"] == "passed"
+
+
+def test_a_real_fault_beside_optional_variables_stays_a_blocker(tmp_path, player_team_domain_model):
+    """A placeholder in ``TTL`` stopped the app before the fault, which was then noted as not checked."""
+    head = _NEEDS + _FALLBACK + _SWITCH + "raise RuntimeError('adapter is broken')\n"
+
+    issues = _blockers(collect_constructibility_report(_app(tmp_path, player_team_domain_model, head))["issues"])
+
+    assert len(issues) == 1 and "adapter is broken" in issues[0]
+
+
+_MAIL = "host = os.getenv('SMTP_HOST')\nif host and request.url.path.startswith('/team'):\n    raise OSError('Name or service not known')\n"
+_CRASH = "if request.url.path.startswith('/player'):\n    raise RuntimeError('wrong')\n"
+
+
+@pytest.mark.parametrize("head, body, crashed", [
+    ("import os\n", _MAIL + _CRASH, {"Player"}),
+    (_NEEDS, _MAIL + _CRASH, {"Player"}),
+    ("import os\n", _MAIL + "os.environ['JWT_SECRET']\n" + _CRASH, {"Player"}),
+    ("import os\n", _MAIL + "os.environ['JWT_SECRET']\n", set()),
+    # Nothing but trying says that the players need this one and the teams are worse off with the other.
+    ("import os\n", _MAIL + "if request.url.path.startswith('/player'):\n    'x' + os.getenv('SALT')\n", set()),
+], ids=["a crash", "a secret and a crash", "a secret in the request and a crash", "a secret in the request", "two halves"])
+def test_a_create_that_works_without_a_variable_is_not_called_broken(
+        tmp_path, player_team_domain_model, head, body, crashed):
+    """An app with one crash was run again with every feature switched on, and that run was reported."""
+    output = _app(tmp_path, player_team_domain_model, head, _in_a_create(body))
+
+    report = collect_constructibility_report(output)
+
+    blockers = _blockers(report["issues"])
+    assert {name for name in ("Player", "Team") for issue in blockers if f"creating {name} " in issue} == crashed
+    assert len(blockers) == len(crashed) and all("RuntimeError: wrong" in issue for issue in blockers)
+    entities = report["backends"][0]["entities"]
+    assert {name for name, entry in entities.items() if entry["verdict"] != "created"} == crashed
+
+
+def test_which_reads_need_a_value(tmp_path):
+    (tmp_path / "app.py").write_text("""import os
+A = os.getenv("A_KEY") or "y"
+B = os.getenv("B_KEY") or None
+if not os.getenv("C_KEY") or not os.getenv("D_KEY"):
+    raise RuntimeError("no keys")
+E = int(os.getenv("E_KEY")) if os.getenv("E_KEY") else 3
+if os.environ.get("F_KEY"):
+    F = os.environ["F_KEY"]
+elif os.getenv("G_KEY") is not None:
+    pass
+H = os.environ["H_KEY"]
+""", encoding="utf-8")
+
+    assert set(placeholder_env(str(tmp_path), {})) == {"B_KEY", "C_KEY", "D_KEY", "H_KEY"}
+    assert set(placeholder_env(str(tmp_path), {}, optional=False)) == {"H_KEY"}
+    assert set(placeholder_env(str(tmp_path), {}, "A_KEY must be set", optional=False)) == {"A_KEY", "H_KEY"}

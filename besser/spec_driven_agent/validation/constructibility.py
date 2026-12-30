@@ -290,7 +290,8 @@ def _run_probe(folder: str, env: dict, model_actions: dict | None = None,
     ``_SCREEN_DATA_ENV``.
 
     An app that fails and reads environment variables nothing sets is run again with
-    placeholders for them (``placeholder_environment`` in the report)."""
+    placeholders for them (``placeholder_environment`` in the report). What crashes with
+    some of them only is no fault of the app (see ``_best_run``)."""
     from besser.spec_driven_agent.validation.app_environment import needs_values, run_supplied
 
     def run(env: dict, seconds: float) -> dict:
@@ -303,19 +304,76 @@ def _run_probe(folder: str, env: dict, model_actions: dict | None = None,
     failed_start = report.get("boot") == "import_error"
     if not failed_start and '"crashed"' not in json.dumps(report, default=str):
         return report
-    error = str(report.get("error") or "")
-    second, extra = run_supplied(
-        lambda extra: run({**env, **extra}, max(timeout - (time.monotonic() - started), 1)),
-        folder, {**env, "DATABASE_URL": ""}, error,
-        lambda report: str(report.get("error") or "") if report.get("boot") == "import_error" else "")
+    booted = [] if failed_start else [report]
+
+    def run_with(extra: dict) -> dict:
+        report = run({**env, **extra}, max(timeout - (time.monotonic() - started), 1))
+        if report.get("boot") == "ok":
+            booted.append({**report, "placeholder_environment": extra})
+        return report
+
+    def failure(report: dict) -> str:
+        if report.get("boot") == "import_error":
+            return str(report.get("error") or "")
+        return "; ".join(error for _, error in _crashes(report))
+
+    error = failure(report)
+    last, extra = run_supplied(run_with, folder, {**env, "DATABASE_URL": ""}, error, failure, started=not failed_start)
+    if booted:
+        return _best_run(booted) if len(booted) > 1 else booted[0]
     if not extra:
         return report
-    if second.get("boot") == "import_error":
-        reason = needs_values(str(second.get("error") or ""), error, extra)
-        second = second if reason is None else {"boot": "probe_error", "error": reason}
-    if second.get("boot") != "ok" and not failed_start:
-        return report
-    return {**second, "placeholder_environment": extra}
+    if last.get("boot") == "import_error":
+        reason = needs_values(str(last.get("error") or ""), error, extra)
+        last = last if reason is None else {"boot": "probe_error", "error": reason}
+    return {**last, "placeholder_environment": extra}
+
+
+def _crashes(report: dict) -> list[tuple[str, str]]:
+    """``(entity, error)`` of each create, read, write, action and rule that crashed in a run of the probe."""
+    found = []
+    for name, entry in (report.get("entities") or {}).items():
+        found += [(name, str(attempt.get("body"))) for attempt in entry.get("attempts") or []
+                  if attempt.get("outcome") == "crashed"]
+        found += [(name, str(read.get("body"))) for read in entry.get("reads") or []
+                  if not read.get("silent") and _outcome(read.get("status")) == "crashed"]
+    found += [(entry["entity"], str(entry["attempt"].get("body"))) for entry in report.get("actions") or []
+              if entry["verdict"] == "crashed"]
+    return found + [(entry["entity"], str(entry.get("body"))) for entry in report.get("rules") or []
+                    if entry["verdict"] == "crashed"]
+
+
+def _best_run(runs: list[dict]) -> dict:
+    """What the ``runs`` of the probe say together, which differ in the placeholders the app got.
+
+    A value the app did not need can break what works without it. So this is the run with the fewest crashes, and
+    of equal ones the first whose errors are not about the variables themselves; an entity that did better in
+    another run has its results of that one. What crashes in every run stays.
+    """
+    from besser.spec_driven_agent.validation.app_environment import PLACEHOLDER, is_named
+
+    supplied = {name for report in runs for name in report.get("placeholder_environment") or ()}
+
+    def rank(report: dict) -> tuple:
+        crashes = _crashes(report)
+        return len(crashes), any(PLACEHOLDER in error or is_named(supplied, error) for _, error in crashes)
+
+    def rank_of(name: str, report: dict) -> tuple:
+        verdict = (report["entities"].get(name) or {"verdict": "unresolved"})["verdict"]
+        return verdict == "unresolved", verdict not in CONSTRUCTED, sum(entity == name for entity, _ in _crashes(report))
+
+    best = min(runs, key=rank)
+    merged = {**best, "entities": dict(best["entities"])}
+    for name in best["entities"]:
+        source = min([best, *runs], key=lambda report: rank_of(name, report))
+        if source is best:
+            continue
+        merged["entities"][name] = source["entities"][name]
+        for part in ("actions", "action_calls", "rules"):
+            if part in merged or part in source:
+                merged[part] = [entry for report, own in ((merged, False), (source, True))
+                                for entry in report.get(part) or [] if (entry["entity"] == name) is own]
+    return merged
 
 
 def _run_probe_once(folder: str, env: dict, model_actions: dict | None, abstract_entities: list[str] | None, *,

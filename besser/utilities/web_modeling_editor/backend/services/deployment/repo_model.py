@@ -803,8 +803,10 @@ class ModelMerge:
         # Compared as stored: the repo copy has its credentials redacted.
         self.ours, _ = redact_credentials(ours_export, yaml_fields=AGENT_CONFIG_YAML_FIELDS)
 
-    def merge(self, base_text: Optional[str], theirs_text: Optional[str]) -> Optional[ModelFiles]:
-        """The model files of the merged model, or None when the two versions conflict."""
+    def merge(self, base_text: Optional[str], theirs_text: Optional[str],
+              prefer_ours: bool = False) -> Optional[ModelFiles]:
+        """The model files of the merged model, or None when the two versions conflict. ``prefer_ours`` takes our
+        value where both changed one, for a pull request; None is then only a file that cannot be merged at all."""
         try:
             base = _without_writer_stamp(json.loads(base_text)) if base_text else None
             theirs = _without_writer_stamp(json.loads(theirs_text)) if theirs_text else None
@@ -815,7 +817,7 @@ class ModelMerge:
                 # them be reconciled; a v3 model nobody changed merges cleanly (ours wins).
                 logger.info("The repo's %s changed in the legacy v3 format; the model is not merged", MODEL_FILE)
                 return None
-            merged = merge_documents(base, _keeping_records(ours, base), _keeping_records(theirs, base))
+            merged = merge_documents(base, _keeping_records(ours, base), _keeping_records(theirs, base), prefer_ours)
             merged = _keeping_active_diagrams(merged, self.ours)
         except (ValueError, RecursionError):
             logger.warning("The repo's %s is not valid JSON; the model is not merged", MODEL_FILE)
@@ -824,7 +826,7 @@ class ModelMerge:
             logger.info("Model changes conflict at %s", conflict.path)
             return None
         # A merge of two models that build must build too (no attribute of a deleted class).
-        if not _builds(merged) and _builds(self.ours) and (theirs is None or _builds(theirs)):
+        if not prefer_ours and not _builds(merged) and _builds(self.ours) and (theirs is None or _builds(theirs)):
             logger.info("The merged model does not build; treating the merge as a conflict")
             return None
         return build_model_files(merged)

@@ -48,8 +48,9 @@ class MergeConflict(Exception):
 _MISSING = object()
 
 
-def merge_values(base: Any, ours: Any, theirs: Any, path: str = "") -> Any:
-    """The three-way merge of ``ours`` and ``theirs`` from ``base``; raises ``MergeConflict``.
+def merge_values(base: Any, ours: Any, theirs: Any, path: str = "", prefer_ours: bool = False) -> Any:
+    """The three-way merge of ``ours`` and ``theirs`` from ``base``; raises ``MergeConflict``, or with
+    ``prefer_ours`` takes our value there.
 
     A missing value (``_MISSING``) is a key one side deleted or never had.
     """
@@ -65,19 +66,21 @@ def merge_values(base: Any, ours: Any, theirs: Any, path: str = "") -> Any:
     if (key in THEIRS_WINS_KEYS or path in PROJECT_IDENTITY_PATHS) and theirs is not _MISSING:
         return theirs
     if isinstance(ours, dict) and isinstance(theirs, dict):
-        return _merge_dicts(base if isinstance(base, dict) else {}, ours, theirs, path)
+        return _merge_dicts(base if isinstance(base, dict) else {}, ours, theirs, path, prefer_ours)
     if isinstance(ours, list) and isinstance(theirs, list):
-        merged = _merge_lists(base if isinstance(base, list) else [], ours, theirs, path)
+        merged = _merge_lists(base if isinstance(base, list) else [], ours, theirs, path, prefer_ours)
         if merged is not None:
             return merged
+    if prefer_ours:
+        return ours
     raise MergeConflict(path or "(root)")
 
 
-def _merge_dicts(base: dict, ours: dict, theirs: dict, path: str) -> dict:
+def _merge_dicts(base: dict, ours: dict, theirs: dict, path: str, prefer_ours: bool) -> dict:
     merged = {}
     for key in [*theirs, *(k for k in ours if k not in theirs)]:
         value = merge_values(base.get(key, _MISSING), ours.get(key, _MISSING), theirs.get(key, _MISSING),
-                             f"{path}.{key}" if path else str(key))
+                             f"{path}.{key}" if path else str(key), prefer_ours)
         if value is not _MISSING:
             merged[key] = value
     return merged
@@ -91,12 +94,12 @@ def _keyed(items: list) -> dict | None:
     return keyed if len(keyed) == len(items) else None
 
 
-def _merge_lists(base: list, ours: list, theirs: list, path: str) -> list | None:
+def _merge_lists(base: list, ours: list, theirs: list, path: str, prefer_ours: bool) -> list | None:
     """Item-wise merge of id-keyed objects or unique scalars; None when the list is neither."""
     keyed = [_keyed(items) for items in (base, ours, theirs)]
     if all(k is not None for k in keyed):
         base_k, ours_k, theirs_k = keyed
-        merged = _merge_dicts(base_k, ours_k, theirs_k, path)
+        merged = _merge_dicts(base_k, ours_k, theirs_k, path, prefer_ours)
         return list(merged.values())
     if all(_unique_scalars(items) for items in (base, ours, theirs)):
         removed = (set(base) - set(ours)) | (set(base) - set(theirs))
@@ -110,8 +113,10 @@ def _unique_scalars(items: list) -> bool:
     return all(isinstance(item, (str, int, float, bool)) for item in items) and len(set(items)) == len(items)
 
 
-def merge_documents(base: dict | None, ours: dict, theirs: dict | None) -> dict:
+def merge_documents(base: dict | None, ours: dict, theirs: dict | None, prefer_ours: bool = False) -> dict:
     """Merge whole documents; a document new on both sides merges from an empty one."""
     if theirs is None and base is not None:
+        if prefer_ours:
+            return ours
         raise MergeConflict("(deleted on the other side)")
-    return merge_values(base or {}, ours, theirs or {})
+    return merge_values(base or {}, ours, theirs or {}, prefer_ours=prefer_ours)

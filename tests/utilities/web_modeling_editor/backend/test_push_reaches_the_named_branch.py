@@ -7,6 +7,7 @@ not ``main`` or ``master`` named new services; and generated code was saved with
 
 import asyncio
 import io
+import json
 import os
 import re
 import zipfile
@@ -19,7 +20,7 @@ from tests.utilities.web_modeling_editor.backend._runtime import current_runtime
 from tests.utilities.web_modeling_editor.backend.spec_driven.test_model_assembly import CLASS_DIAGRAM_MODEL
 from tests.utilities.web_modeling_editor.backend.test_deploy_live_urls import AGENT_DIAGRAM, _deploy
 from tests.utilities.web_modeling_editor.backend.test_github_round_trip import (
-    SESSION, _call, _envelope, _modify_run, _push, _saved_classes, _with_class, _write,
+    SESSION, _call, _envelope, _modify_run, _push, _renamed, _saved_classes, _with_class, _write,
 )
 from tests.utilities.web_modeling_editor.backend.test_github_round_trip import github  # noqa: F401 (fixture)
 
@@ -147,6 +148,196 @@ def test_changes_that_do_not_fit_wait_on_a_branch_without_the_other_commits(gith
     assert _branches(github, shop) == sorted([waiting, "dev", "main"])
     assert not github.is_ancestor(shop, dev, waiting) and "src/draft.py" not in _sources(github, shop, waiting)
     assert "LINE_1 = 'run'" in _sources(github, shop, waiting)["src/app.py"]
+
+
+def _with(text, **lines):
+    """``APP`` or a version of it with other values: ``_with(APP, LINE_1="run")``; None takes the line out."""
+    for name, value in lines.items():
+        text = re.sub(rf"^{name} = .*\n", "" if value is None else f"{name} = {value!r}\n", text, flags=re.MULTILINE)
+    return text
+
+
+def _renamed_author(model, name):
+    return _renamed(model, "class-1", name)
+
+
+@pytest.fixture
+def parted(github):  # noqa: F811
+    """``dev`` and ``main`` both went on: each has changes of its own in the files a run from ``dev`` changes."""
+    repo = github.create_repo("shop", files={"README.md": "# Shop\n", "src/app.py": APP, "src/other.py": APP,
+                                             "src/old.py": "OLD = 1\n", **_model_files(CLASS_DIAGRAM_MODEL)})
+    github.set_ref(repo, "dev", github.ref(repo, "main"))
+    github.commit_files(repo, {
+        "src/app.py": _with(APP, LINE_1="dev", LINE_10=None), "src/other.py": _with(APP, LINE_1="dev", LINE_10=None),
+        "src/draft.py": "DRAFT = 1\n", **_model_files(DEV_MODEL)}, "Work on dev", branch="dev")
+    return repo
+
+
+def _edit_both(workdir):
+    _write(workdir, "src/app.py", _with(APP, LINE_1="run", LINE_10=None))
+    _write(workdir, "src/other.py", _with(APP, LINE_1="dev", LINE_10=None, LINE_5="run"))
+    _write(workdir, "src/loan.py", "LOAN = 1\n")
+    os.remove(os.path.join(workdir, "src", "old.py"))
+
+
+def _conflicts(github, repo, waiting):  # noqa: F811
+    """The files whose conflicts the pull request of ``waiting`` shows."""
+    told = github.git(repo, "merge-tree", "--write-tree", "--name-only", "--no-messages", "main", waiting, check=False)
+    return told.stdout.decode().split()[1:]
+
+
+def _pushed_to_main(github, repo, model, push_mode="pull_request", edit=_edit_both):  # noqa: F811
+    """The branch where a run from ``dev`` waits after a push to ``main`` that does not merge."""
+    before = github.ref(repo, "main")
+    answer = _push(_run_from("dev", edit)[0], "shop", branch="main", push_mode=push_mode, projectExport=_envelope(model))
+    assert answer.status_code == 200, answer.text
+    assert github.ref(repo, "main") == before
+    waiting = answer.json()["conflict_branch"] or answer.json()["pull_request_branch"]
+    assert _branches(github, repo) == sorted([waiting, "dev", "main"])
+    return waiting, answer.json()
+
+
+@pytest.mark.parametrize("push_mode", ["commit", "pull_request"])
+def test_a_pull_request_shows_what_main_and_the_run_both_changed(github, parted, push_mode):  # noqa: F811
+    """Its branch had the run's whole files on main's newest commit: merging it took back the fixes made on main."""
+    github.commit_files(parted, {"src/app.py": _with(APP, LINE_1="main", LINE_18="main"),
+                                 "src/other.py": _with(APP, LINE_18="main"), "src/old.py": "OLD = 'main'\n",
+                                 "src/main_only.py": "MAIN = 1\n"}, "Fixes on main")
+
+    waiting, answer = _pushed_to_main(github, parted, DEV_MODEL, push_mode)
+
+    assert _conflicts(github, parted, waiting) == ["src/app.py", "src/old.py"]
+    if push_mode == "pull_request":
+        with pytest.raises(RuntimeError, match="conflict"):
+            github.merge_pull(parted, 1)
+    sources = _sources(github, parted, waiting)
+    assert sources["src/app.py"] == _with(APP, LINE_1="run", LINE_18="main")
+    assert sources["src/other.py"] == _with(APP, LINE_5="run", LINE_18="main")
+    assert "src/draft.py" not in sources and "src/old.py" not in sources
+
+
+def test_merging_such_a_pull_request_keeps_everything_of_main(github, parted):  # noqa: F811
+    """Main has the line that dev and the run changed as it always was, so there is nothing for it to lose there."""
+    fixed = {"src/app.py": _with(APP, LINE_18="main"), "src/other.py": _with(APP, LINE_18="main"),
+             "src/main_only.py": "MAIN = 1\n"}
+    github.commit_files(parted, {**fixed, **_model_files(_with_class(CLASS_DIAGRAM_MODEL, "Member"))}, "Work on main")
+
+    waiting, _ = _pushed_to_main(github, parted, DEV_MODEL)
+    github.merge_pull(parted, 1)
+
+    assert _sources(github, parted) == {
+        "src/app.py": _with(APP, LINE_1="run", LINE_18="main"), "src/other.py": _with(APP, LINE_5="run", LINE_18="main"),
+        "src/main_only.py": "MAIN = 1\n", "src/loan.py": "LOAN = 1\n"}
+    assert _saved_classes(github, parted) == {"Author", "Book", "Member"}
+
+
+def _nothing(_workdir):
+    pass
+
+
+def test_a_model_both_changed_is_shown_as_a_conflict_and_keeps_the_classes_of_main(github, parted):  # noqa: F811
+    main_model = _with_class(_renamed_author(CLASS_DIAGRAM_MODEL, "Writer"), "Member")
+    github.commit_files(parted, {"src/app.py": _with(APP, LINE_18="main"), **_model_files(main_model)}, "Work on main")
+
+    waiting, _ = _pushed_to_main(github, parted, _with_class(_renamed_author(DEV_MODEL, "Creator"), "Loan"), edit=_nothing)
+
+    assert repo_model.MODEL_FILE in _conflicts(github, parted, waiting)
+    model = json.loads(github.files(parted, waiting)[repo_model.MODEL_FILE][1])["project"]["diagrams"]["ClassDiagram"][0]["model"]
+    assert {node["data"]["name"] for node in model["nodes"]} == {"Creator", "Book", "Member", "Loan"}
+    assert _sources(github, parted, waiting)["src/app.py"] in (APP, _with(APP, LINE_18="main"))
+
+
+def test_a_model_only_dev_and_the_run_changed_comes_without_the_changes_of_dev(github, parted):  # noqa: F811
+    """Dev renamed the class and took another out; the run renamed the first again."""
+    dev_model = _renamed_author(CLASS_DIAGRAM_MODEL, "Draft")
+    dev_model["nodes"] = [node for node in dev_model["nodes"] if node["data"]["name"] != "Book"]
+    dev_model["edges"] = []
+    github.commit_files(parted, _model_files(dev_model), "Work on dev", branch="dev")
+    github.commit_files(parted, _model_files(_with_class(CLASS_DIAGRAM_MODEL, "Member")), "Work on main")
+
+    waiting, _ = _pushed_to_main(github, parted, _renamed_author(dev_model, "Creator"), edit=_nothing)
+
+    assert repo_model.MODEL_FILE not in _conflicts(github, parted, waiting)  # the B-UML text next to it has one
+    model = json.loads(github.files(parted, waiting)[repo_model.MODEL_FILE][1])["project"]["diagrams"]["ClassDiagram"][0]["model"]
+    assert {node["data"]["name"] for node in model["nodes"]} == {"Creator", "Book", "Member"} and model["edges"]
+    domain = github.files(parted, waiting)["buml/domain_model.py"][1].decode()
+    assert "Creator" in domain and "Member" in domain and "Draft" not in domain
+
+
+def test_changes_from_a_branch_with_no_history_in_common_are_not_laid_over_main(github, parted):  # noqa: F811
+    """GitHub does not merge such a branch, so what does not fit stays on it."""
+    tree = github.tree_of(parted, github.ref(parted, "dev"))
+    github.set_ref(parted, "dev", github.commit(parted, tree, [], "Start again"))
+    github.commit_files(parted, {"src/app.py": _with(APP, LINE_1="main")}, "Work on main")
+
+    waiting, _ = _pushed_to_main(github, parted, DEV_MODEL, "commit")
+
+    assert github.git(parted, "merge-base", "main", waiting, check=False).stdout == b""
+    assert _sources(github, parted, waiting)["src/app.py"] == _with(APP, LINE_1="run", LINE_10=None)
+
+
+def test_a_binary_file_both_changed_is_shown_as_a_conflict(github, parted):  # noqa: F811
+    for branch, content in (("dev", b"\0dev"), ("main", b"\0main")):
+        github.commit_files(parted, {"logo.png": content}, "Add a logo", branch=branch)
+
+    def edit(workdir):
+        with open(os.path.join(workdir, "logo.png"), "wb") as logo:
+            logo.write(b"\0run")
+
+    waiting, _ = _pushed_to_main(github, parted, DEV_MODEL, edit=edit)
+
+    assert _conflicts(github, parted, waiting) == ["logo.png"]
+
+
+def test_files_that_main_deleted_replaced_or_added_itself_do_not_stop_the_push(github, parted):  # noqa: F811
+    github.commit_files(parted, {"src/app.py": None, "src/other.py": None, "src/other.py/part.py": "PART = 1\n",
+                                 "src/loan.py": "LOAN = 'main'\n", "src/empty.py": ""}, "Tidy main")
+
+    def edit(workdir):
+        _edit_both(workdir)
+        _write(workdir, "src/empty.py", "")
+        _write(workdir, "src/größe & co.py", "SIZE = 1\n")
+
+    waiting, _ = _pushed_to_main(github, parted, DEV_MODEL, edit=edit)
+
+    conflicts = github.git(parted, "merge-tree", "--write-tree", "main", waiting, check=False).stdout.decode()
+    assert "CONFLICT (modify/delete): src/app.py" in conflicts and "(add/add): Merge conflict in src/loan.py" in conflicts
+    assert "src/other.py" in conflicts and "src/empty.py" not in conflicts
+    assert _sources(github, parted, waiting)["src/größe & co.py"] == "SIZE = 1\n"
+
+
+def test_what_the_pull_request_cannot_take_back_is_named(github, parted):  # noqa: F811
+    """Dev was squashed into main: both have the file, but not from a commit they share."""
+    github.commit_files(parted, {"src/app.py": _with(APP, LINE_1="main"), "src/draft.py": "DRAFT = 1\n",
+                                 "src/other.py": _with(APP, LINE_1="dev", LINE_10=None)}, "Squash dev")
+
+    def edit(workdir):
+        _write(workdir, "src/app.py", _with(APP, LINE_1="run", LINE_10=None))
+        _write(workdir, "src/other.py", APP)
+        os.remove(os.path.join(workdir, "src", "draft.py"))
+
+    waiting, answer = _pushed_to_main(github, parted, DEV_MODEL, edit=edit)
+
+    assert _conflicts(github, parted, waiting) == ["src/app.py"]
+    assert [warning for warning in answer["warnings"] if "leaves out src/draft.py, src/other.py:" in warning]
+
+
+def test_a_save_after_the_branch_was_rewritten_keeps_what_the_branch_has(github, parted):  # noqa: F811
+    """The commit of the project's last save is no longer in the branch: someone rebased it."""
+    base = github.commit_files(parted, _model_files(_renamed_author(CLASS_DIAGRAM_MODEL, "Poet")), "Rename")
+    github.set_ref(parted, "main", github.out(parted, "rev-parse", f"{base}^"))
+    theirs = _with_class(_renamed_author(CLASS_DIAGRAM_MODEL, "Writer"), "Member")
+    github.commit_files(parted, {"src/main_only.py": "MAIN = 1\n", **_model_files(theirs)}, "Rename differently")
+    envelope = _envelope(_with_class(_renamed_author(CLASS_DIAGRAM_MODEL, "Creator"), "Loan"))
+
+    answer = _call("POST", "/besser_api/github/project/save", headers=SESSION, json={
+        "owner": "ana", "repo": "shop", "commit_message": "Save", "project_data": envelope["project"],
+        "project_export": envelope, "base_commit_sha": base}).json()
+
+    assert answer["status"] == "conflict"
+    waiting = answer["conflict_branch"]
+    assert repo_model.MODEL_FILE in _conflicts(github, parted, waiting)
+    assert "Member" in github.files(parted, waiting)[repo_model.MODEL_FILE][1].decode()
 
 
 def test_generated_code_pushed_beside_the_linked_branch_does_not_bring_that_branch(github, shop):  # noqa: F811

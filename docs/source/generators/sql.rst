@@ -74,6 +74,8 @@ Supported Dialects
    * - ``mssql``
      - Microsoft SQL Server DDL. The link of an optional one-to-one association is unique
        through an index that leaves out empty values: a ``UNIQUE`` column takes only one there.
+       Such a script sets ``QUOTED_IDENTIFIER ON``, which the index needs; ``sqlcmd`` starts with it off, so
+       run ``sqlcmd`` with ``-I`` when you add rows to these tables with it.
    * - ``mariadb``
      - MariaDB DDL (similar to MySQL).
    * - ``oracle``

@@ -9,7 +9,7 @@ capacities across all BookedRooms") at insert time, when a Booking has no
 BookedRooms yet because a BookedRoom needs a Booking id::
 
     with a guest    -> 400 "Total number of guests (1) exceeds room capacity (0)"
-    without a guest -> 400 "At least 1 Guest(s) required"
+    without a guest -> 422 "At least 1 Guest(s) required"
 
 Bill and BookedRoom, which require a Booking, were dead with it. Nothing
 static sees this: the code is ordinary, the schema valid, and whether the
@@ -392,6 +392,14 @@ def test_a_rule_failure_does_not_invent_a_create_time_cycle():
     assert all(i.startswith(UNVERIFIED_PREFIX) for i in issues)
     assert "Dependent create probes for Y" in issues[0]
     assert "Creation-order check" not in issues[0]
+
+
+@pytest.mark.parametrize("status", [400, 422])
+def test_a_refused_create_that_needs_its_children_says_so(status):
+    """The generated API answers 422 to a required list left empty, a rule of the app 400."""
+    entity = _entity("rejected", status, "At least 1 Y(s) required", deferred_relationships=["ys -> Y.x"])
+    [issue] = _issues_from_report(_report(X=entity), "b")
+    assert "Creation-order check: ys -> Y.x" in issue
 
 
 def test_inherited_unique_identity_and_contact_fixtures_do_not_collide(workspace):

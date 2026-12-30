@@ -532,7 +532,7 @@ def _issues_from_report(report: dict, rel: str) -> list[str]:
                 "test_api using a FRESH pair (create another related record "
                 "first), or leave it as designed"
             )
-        if not failure and entry.get("deferred_relationships") and attempt.get("status") == 400:
+        if not failure and entry.get("deferred_relationships") and attempt.get("status") in (400, 422):
             text += (
                 ". Creation-order check: " + ", ".join(entry["deferred_relationships"])
                 + f" accept existing child IDs, but those children require a {name} first. "

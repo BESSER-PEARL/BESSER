@@ -1480,7 +1480,8 @@ def cmd_req(argv):
               "Run `routes %s` and correct the PAYLOAD - do not weaken the schema."
               % path.strip("/").split("/")[0])
     elif status == 404:
-        print("NEXT: that path does not exist. Run `routes` and use a real one.")
+        print("NEXT: the path, or a record named by an id in the path or the body, does not exist. "
+              "The body above says which; `routes` lists the paths.")
     elif status in (401, 403):
         if headers:
             print("NEXT: the credential was refused. Log in again through the app's own "

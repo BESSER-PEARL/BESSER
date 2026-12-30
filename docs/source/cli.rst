@@ -774,8 +774,7 @@ those it inherits (with the association's name), the constraints on it, the
 ``backend`` generator's routes for it and the generated names custom code
 imports (the SQLAlchemy
 class and its table, the Pydantic create schema, the session dependency),
-and what the routes answer, with the keys of the ids beside the object
-(``object`` is the record itself):
+and what the routes answer, with the keys of the ids beside the object:
 
 .. code-block:: console
 
@@ -786,7 +785,7 @@ and what the routes answer, with the keys of the ids beside the object
      constraints: pages_positive: self.pages > 0
      backend routes: POST|GET /book/, GET|PUT|DELETE /book/{book_id}/, POST|DELETE /book/bulk/, GET /book/count/, GET /book/paginated/, GET /book/search/
      backend code: sql_alchemy.Book (table book), pydantic_classes.BookCreate, database.get_db
-     backend answers: GET /book/: [object, ...]; GET /book/{book_id}/, POST /book/, PUT /book/{book_id}/: {"book": object}
+     backend answers: GET /book/: [object, ...]; GET /book/{book_id}/: {"book": object}; POST /book/, PUT /book/{book_id}/: the object itself
 
 The answer to ``POST`` and ``PUT`` follows the option ``uniform_responses`` of the project's
 output (see :doc:`generators/backend`). For a class linked over an association class, and for the association class itself,

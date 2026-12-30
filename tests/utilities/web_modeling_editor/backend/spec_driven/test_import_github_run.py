@@ -72,8 +72,9 @@ class _FakeGitHubService:
     that the registered run's ``temp_dir`` points at exactly that tree.
     """
 
-    def __init__(self, *, with_model=True, branches=None, get_branches_404=False, default_branch="main"):
+    def __init__(self, *, with_model=True, branches=None, get_branches_404=False, default_branch="main", sql=None):
         self._with_model = with_model
+        self._sql = sql  # text of a db/schema.sql to put in the repo
         self._branches = ["main"] if branches is None else branches
         self._default_branch = default_branch
         self._get_branches_404 = get_branches_404
@@ -111,6 +112,10 @@ class _FakeGitHubService:
                 os.path.join(d, "buml", "diagrams.json"), "w", encoding="utf-8"
             ) as fh:
                 json.dump(_project_export(), fh)
+        if self._sql is not None:
+            os.makedirs(os.path.join(d, "db"), exist_ok=True)
+            with open(os.path.join(d, "db", "schema.sql"), "w", encoding="utf-8") as fh:
+                fh.write(self._sql)
         self.extract_dir = d
         return d
 
@@ -176,6 +181,28 @@ class TestImportGitHubRun:
         entry = asyncio.run(current_runtime().registry.get(run_id))
         assert entry is not None
         assert entry.temp_dir == fake.extract_dir
+
+    def test_repo_with_a_sql_schema_proposes_its_model_with_deviations_and_trace(self, monkeypatch):
+        fake = _FakeGitHubService(
+            with_model=False, sql="CREATE TABLE customer (id INT PRIMARY KEY, email VARCHAR(80) NOT NULL UNIQUE);\n")
+        _install(monkeypatch, fake)
+
+        r = _post({"owner": "test-owner", "repo": "shop"}, headers={"X-GitHub-Session": "sess"})
+        assert r.status_code == 200
+        data = r.json()
+
+        assert data["has_model"] is False
+        assert data["analysis"] is None  # no code reading: the schema file is the source
+        names = [n["data"]["name"] for n in data["proposed_diagram"]["model"]["nodes"] if n["type"] == "class"]
+        assert names == ["customer"]
+        source = data["source_import"]
+        assert (source["kind"], source["dialect"], source["name"]) == ("ddl", "mysql", "db/schema.sql")
+        assert isinstance(source["warnings"], list) and source["trace"]["artifacts"]
+
+    def test_repo_without_a_sql_schema_has_no_source_import(self, monkeypatch):
+        _install(monkeypatch, _FakeGitHubService(with_model=False))
+        r = _post({"owner": "test-owner", "repo": "my-app"}, headers={"X-GitHub-Session": "sess"})
+        assert r.json()["source_import"] is None
 
     def test_requested_branch_is_honoured(self, monkeypatch):
         fake = _FakeGitHubService(branches=["main", "dev"])

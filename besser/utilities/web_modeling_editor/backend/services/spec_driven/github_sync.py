@@ -83,6 +83,7 @@ from besser.utilities.web_modeling_editor.backend.services.reverse_engineering i
     propose_model_with_ai,
     should_read_with_ai,
 )
+from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.repo_sql import read_repo_sql
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import run_record
 from besser.utilities.web_modeling_editor.backend.services.spec_driven.runner import (
     _EXCLUDED_OUTPUT_DIRS,
@@ -1132,9 +1133,24 @@ async def import_run_from_github(
                 has_model = True
                 logger.info("import-github-run: read the model of %s/%s from %s, saved by an older editor",
                             owner, repo, model_path)
-        analysis = proposed_diagram = None
+        analysis = proposed_diagram = source_import = None
         ai_reading_offered = False
-        if not has_model:
+        repo_sql = None if has_model else await asyncio.to_thread(read_repo_sql, extract_dir)
+        if repo_sql is not None:
+            # A schema file is the exact source of the data model: no code or AI reading is needed.
+            proposed_diagram = {
+                "title": f"{repo} model",
+                "model": {**class_buml_to_json(repo_sql.model), "type": "ClassDiagram"},
+                "diagramType": "ClassDiagram",
+            }
+            source_import = {"kind": "ddl", "dialect": repo_sql.dialect, "name": repo_sql.name,
+                             "warnings": repo_sql.warnings, "trace": repo_sql.trace}
+            message = (f"This repo has no BESSER model. BESSER read its SQL file {repo_sql.name} and proposes one; "
+                       f"{len(repo_sql.warnings)} thing(s) the model cannot hold are listed as features not covered yet.")
+            if repo_sql.others:
+                logger.warning("import-github-run: %s/%s has more SQL files; only %s was read", owner, repo, repo_sql.name)
+                message += f" Not read: {', '.join(repo_sql.others)}."
+        elif not has_model:
             # Not a BESSER repo: read its code for a model the user can accept.
             code_analysis, domain_model = await asyncio.to_thread(analyze_repository, extract_dir)
             ai_message = None
@@ -1190,6 +1206,7 @@ async def import_run_from_github(
             message=message,
             analysis=analysis,
             proposed_diagram=proposed_diagram,
+            source_import=source_import,
             ai_reading_offered=ai_reading_offered,
             model_path=model_path,
             has_code=await asyncio.to_thread(repo_model.has_app_code, extract_dir, model_path),

@@ -647,6 +647,17 @@ class ProposedDiagramResponse(ResponseModel):
     diagramType: str
 
 
+class SourceImportResponse(ResponseModel):
+    """The ``.sql`` file a proposed diagram was read from, with what the model cannot hold and the trace."""
+
+    kind: str
+    dialect: str
+    name: str
+    warnings: list[dict[str, Any]]
+    # The trace file of the recovery (the frontend's TraceFile), as for ``/reverse/db-to-domain-model``.
+    trace: dict[str, Any]
+
+
 class ImportGitHubRunResponse(ResponseModel):
     """Response of ``POST /besser_api/spec-driven/import-github-run``."""
 
@@ -674,6 +685,8 @@ class ImportGitHubRunResponse(ResponseModel):
     # when the repo has a model, or neither reading produced one.
     analysis: Optional[CodeAnalysisResponse] = None
     proposed_diagram: Optional[ProposedDiagramResponse] = None
+    # Set when proposed_diagram was read from a .sql file of the repo: its deviations and trace.
+    source_import: Optional[SourceImportResponse] = None
     # Human-readable hint when there is no model (or it was unreadable).
     message: Optional[str] = None
     # True when an AI model could read the code for a better diagram and the

@@ -46,6 +46,18 @@ and the like are skipped; any other statement that could change the schema (a tr
 ``mysql`` (tested), ``sqlite`` and ``postgresql``. A dump has no schema name, so the model is
 named by ``model_name``.
 
+A ``.sql`` file in a GitHub repository
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+"Continue from GitHub" on a repository without a BESSER model reads the repository's own ``.sql`` file before it reads
+any code: such a file is the exact source of the data model. The first file that creates tables is read as a ``ddl``
+dump (shallowest first, then by name; ``node_modules``, ``venv``, ``vendor``, ``build`` and the like are skipped, and
+a file over five million characters is not read). The dialect is taken from the text (``SERIAL``, ``CREATE TYPE`` or
+``::type`` means PostgreSQL, ``AUTOINCREMENT`` or ``PRAGMA`` SQLite, otherwise MySQL). A file that cannot be parsed is
+logged and skipped, and the other schema files, if any, are named in the response. The project opens with the
+proposed class diagram, the features not covered yet and, when recording is on, the trace, as for an import from a dump, and it can
+be re-synced from the file.
+
 Mapping rules
 -------------
 

@@ -731,6 +731,10 @@ Backend-side notes that do not belong in the contract:
   record in the run workspace; ``SpecDrivenRuntime.run_access_mismatches``
   counts the mismatches per route and reason, and ``BESSER_RUN_ACCESS_MODE``
   says whether one is refused.
+- ``/spec-driven/import-github-run`` answers a repo that has no BESSER model but holds a ``.sql`` file that creates
+  tables with ``source_import``: the file's ``kind``, ``dialect`` and ``name``, the ``warnings`` (what B-UML cannot
+  hold) and the recovery ``trace``. Its ``proposed_diagram`` is the schema's class diagram, and no code or AI reading
+  runs. Only the first such file (shallowest, then by name) is read; the others are named in ``message``.
 - ``/spec-driven/import-github-run`` answers ``422`` for an owner or repository
   name that does not match ``^[A-Za-z0-9_.-]+$`` or consists only of dots
   (both are interpolated into GitHub API paths) and for a ``model_path`` that

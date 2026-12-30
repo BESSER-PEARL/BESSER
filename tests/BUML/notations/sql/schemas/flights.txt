@@ -5,7 +5,7 @@ class Aircraft
 class Airport
   iata: str is_id max_length=3
   city: str max_length=60
-  latitude: float?
+  latitude: float? precision=8 scale=5
   opened: timedelta?
 class Booking
   reference: str is_id max_length=6

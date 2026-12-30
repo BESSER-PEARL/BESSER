@@ -23,7 +23,7 @@ provider "google" {
 }
 
 {%if public_cluster.net_config == False %}
-{%for x in public_cluster.networks%}
+{%for x in public_cluster.networks | sort(attribute='name', case_sensitive=true)%}
 {% trace x, "network" %}
 
 {{ ns.netname | set_dict_item(x.name, loop.index) }}
@@ -41,7 +41,7 @@ resource "google_compute_network" "default-{{loop.index}}" {
   {{ key }} = {{ value }}
 {% endfor %}#}
 
-{%for x in public_cluster.subnets%}
+{%for x in public_cluster.subnets | sort(attribute='name', case_sensitive=true)%}
 {% trace x, "subnetwork" %}
 resource "google_compute_subnetwork" "default-{{loop.index}}" {
   name = "{{ x.name }}"
@@ -56,7 +56,7 @@ resource "google_compute_subnetwork" "default-{{loop.index}}" {
   {%endif%}
  {% endfor %}
 
-  {% for z in x.ip_ranges %}
+  {% for z in x.ip_ranges | sort(attribute='name', case_sensitive=true) %}
     {%if z.type | to_str != 'Subnetwork'%}
   secondary_ip_range {
     range_name    = "{{z.name}}"
@@ -106,8 +106,10 @@ resource "google_container_cluster" "default" {
     enable_l4_ilb_subsetting = true
 
     {%if public_cluster.net_config == False %}
-    network    = google_compute_network.default-1.id {#Todo with multiple network#}
-    subnetwork = google_compute_subnetwork.default-1.id {#Todo with multiple subnets#}
+    {#The cluster is in the first subnet, and so in its network#}
+    {%set subnet = public_cluster.subnets | sort(attribute='name', case_sensitive=true) | first%}
+    network    = google_compute_network.{{ ns.netname[subnet.network.name] }}.id
+    subnetwork = google_compute_subnetwork.default-1.id
     {%else%}
     network    = google_compute_network.default.id
     subnetwork = google_compute_subnetwork.default.id
@@ -115,8 +117,14 @@ resource "google_container_cluster" "default" {
 
     ip_allocation_policy {
       stack_type                    = "IPV4_IPV6"
+      {%if public_cluster.net_config == False %}
+      {%for z in subnet.ip_ranges | sort(attribute='name', case_sensitive=true) if z.type | to_str != 'Subnetwork' %}
+      {{ "services_secondary_range_name" if z.type | to_str == "Service" else "cluster_secondary_range_name" }} = "{{z.name}}"
+      {%endfor%}
+      {%else%}
       services_secondary_range_name = google_compute_subnetwork.default.secondary_ip_range[0].range_name
       cluster_secondary_range_name  = google_compute_subnetwork.default.secondary_ip_range[1].range_name
+      {%endif%}
     }
   
     deletion_protection = false

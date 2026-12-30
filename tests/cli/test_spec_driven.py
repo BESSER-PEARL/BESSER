@@ -606,3 +606,13 @@ def test_the_options_have_no_shell_and_no_key():
     assert options == {"-h", "--help", "--json", "-q", "--quiet", "-v", "--verbose", "--model", "-f", "--file",
                        "--spec", "-o", "--output", "--provider", "--llm", "--base-url", "--max-cost", "--max-minutes", "--modify",
                        "--force", "--simple-llm", "--simple-provider", "--simple-base-url"}
+
+
+def test_the_start_line_advises_on_the_model_that_has_a_price(capsys, monkeypatch):
+    """A free local model beside a paid one was said to be counted at a list price."""
+    monkeypatch.setenv("OPENAI_API_KEY", KEY)
+    with FakeModelServer(error=(400, "no such model")) as server:
+        _status, _result, err = run(capsys, "--provider", "local", "--base-url", server.url, "--simple-provider", "openai",
+                                    "--simple-llm", "gpt-5-mini", "--simple-base-url", server.url)
+    [line] = [line for line in err.splitlines() if line.startswith("spec-driven: ")]
+    assert "simple steps: openai gpt-5-mini" in line and line.endswith("and 30 minutes")

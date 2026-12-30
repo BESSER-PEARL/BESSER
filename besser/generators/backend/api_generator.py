@@ -93,7 +93,7 @@ ACCOUNTS_TABLES = ("besser_account", "besser_session")
 ACCOUNTS_REQUIREMENTS = ("argon2-cffi>=23.1.0", "limits>=3.13")
 #: Written beside it when people can also sign in with a provider: the OpenID sign-in.
 PROVIDERS_FILE = "sign_in_providers.py"
-PROVIDERS_TABLES = ("besser_email", "besser_identity", "besser_sign_in")
+PROVIDERS_TABLES = ("besser_email", "besser_identity", "besser_sign_in", "besser_removed")
 PROVIDERS_REQUIREMENTS = ("pyjwt[crypto]>=2.9", "httpx>=0.27.0")
 PROVIDER_LABELS = {"google": "Google", "microsoft": "Microsoft"}
 #: What each needs in the environment: the client id, the secret, and any other.
@@ -101,6 +101,18 @@ PROVIDER_VARIABLES = {
     "google": ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"),
     "microsoft": ("MICROSOFT_CLIENT_ID", "MICROSOFT_CLIENT_SECRET", "MICROSOFT_TENANT"),
 }
+
+
+def provider_variables(providers) -> "list[str]":
+    """Every environment variable of a backend's sign-in with these providers (``sign_in_providers.py``)."""
+    return ["APP_URL", "API_URL", "SIGN_IN_DOMAINS",
+            *(name for provider in providers for name in PROVIDER_VARIABLES[provider])] if providers else []
+
+
+def provider_texts(providers) -> dict:
+    """What a README's text on signing in with these providers (``providers_setup.md.j2``) is written with."""
+    labels = [PROVIDER_LABELS[provider] for provider in providers]
+    return {"providers": labels, "labels": " or ".join(labels), "variables": provider_variables(providers)}
 
 # Endpoint-name suffixes/prefixes that identify a function as belonging to a
 # given class's router. Used by ``cross_router_calls`` to detect when a

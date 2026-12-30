@@ -415,6 +415,9 @@ class Comparison:
         self.new_columns = []
         self.values = []  # (column, value for the records that exist)
         self.decimals = []  # (table, column) of decimal numbers that become a list
+{% if has_decimals %}
+        self.rounded = []  # (table, column, digits after the point) of numbers that get a precision and scale
+{% endif %}
         self.new_literals = []  # (type, literal), for PostgreSQL
         self.broken_rules = []  # (table, columns) of unique rules that records break
         self.context = MigrationContext.configure(connection, opts={
@@ -693,6 +696,13 @@ class Comparison:
         name, label = column.table.name, self._label_of(column)
         records = self.count(name)
         value = self._value_for_records(column) if records else NO_VALUE
+{% if has_decimals %}
+        if isinstance(value, (int, float)) and getattr(column.type, "scale", None) is not None and self.connection.scalar(
+                sa.select(self._loses_digits(sa.literal(value), column.type))):
+            self._ask(f"{label} is new, and its default in the model is {value}, which has more digits than "
+                      f"{column.type.compile(self.connection.dialect)}: correct the default.")
+            return None
+{% endif %}
         if value is not NO_VALUE:
             self.values.append((column, value))
             shown = column.type.process_bind_param(value, None) if hasattr(column.type, "of") else getattr(
@@ -772,10 +782,8 @@ class Comparison:
 {% if has_decimals %}
         scale = getattr(column.type, "scale", None)
         if scale is not None and isinstance(old, (sa.Integer, sa.Numeric, sa.Float)):  # _Decimal of sql_alchemy.py
-            value = sa.cast(sa.column(column.name), sa.Numeric)
-            return not self.count(column.table.name, sa.or_(
-                sa.func.round(value, scale) != value,
-                sa.func.abs(value) >= 10.0 ** min(column.type.precision - scale, 308)))
+            self.rounded.append((column.table.name, column.name, scale))
+            return not self.count(column.table.name, self._loses_digits(sa.column(column.name), column.type))
 {% endif %}
         if isinstance(old, sa.Integer) and isinstance(column.type, sa.Float):
             return not self.count(column.table.name, sa.func.abs(sa.column(column.name)) > EXACT_IN_A_FLOAT)
@@ -785,6 +793,15 @@ class Comparison:
         return length is None or not self.count(
             column.table.name, sa.func.length(sa.cast(sa.column(column.name), sa.Text)) > length)
 
+{% if has_decimals %}
+    def _loses_digits(self, value, type_):
+        """The condition that a number has more digits than a column of ``type_`` (_Decimal of sql_alchemy.py). Of a
+        float 15 digits count, as in pydantic_classes.py: 0.1 + 0.2 is 0.3. PostgreSQL's cast does that by itself."""
+        value = sa.cast(sa.func.printf("%.15g", value) if self.sqlite else value, sa.Numeric)
+        return sa.or_(sa.func.round(value, type_.scale) != value,
+                      sa.func.abs(value) >= 10.0 ** min(type_.precision - type_.scale, 308))
+
+{% endif %}
     def _lists_in(self, column):
         """How many records have a list in a column that has one value in the model, and held several before."""
         if hasattr(column.type, "of") or (column.table.name, column.name) not in self.lists:
@@ -941,6 +958,12 @@ class Comparison:
                 holder = sa.column(column)
                 self.connection.execute(sa.table(name, holder).update().where(holder.is_not(None)).values(
                     {column: sa.func.printf("[%!.17g]", holder)}))
+{% if has_decimals %}
+            for name, column, scale in self.rounded:  # to 0.3, from 0.1 + 0.2: PostgreSQL's cast does the same
+                holder = sa.column(column)
+                self.connection.execute(sa.table(name, holder).update().where(holder.is_not(None)).values(
+                    {column: sa.func.round(holder, scale)}))
+{% endif %}
             self._copy_into_new_tables()
         else:
             self._alter_tables()

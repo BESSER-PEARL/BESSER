@@ -679,6 +679,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
         id="react",
         class_path="besser.generators.react:ReactGenerator",
         models=("domain", "gui"),
+        declared=(_UNIFORM_RESPONSES,),
         category="frontend",
         output_type="zip",
         file_extension=".zip",

@@ -614,3 +614,123 @@ def test_sessions_are_forked_from_one_long_lived_thread():
         names.append(box[0])
     assert len(set(names)) == 1
     assert names[0].name == "besser-shell-spawner" and names[0].is_alive()
+
+
+# --------------------------------------------------------------------------- #
+# Nothing keeps running after the run, and no run fills the disk
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def unconfined(monkeypatch):
+    """No sandbox, as on macOS or with ``BESSER_LLM_SHELL_SANDBOX=off``."""
+    monkeypatch.setattr(shell_session, "sandboxed_command",
+                        lambda argv, **_: SandboxedCommand(argv, False, "off"))
+
+
+def _background(session, tmp_path, name="bg.pid") -> int:
+    result = _run(session, f"sleep 300 > /dev/null 2>&1 & echo $! > {name}; echo started")
+    assert result.stdout == "started\n"
+    return int((tmp_path / name).read_text())
+
+
+@posix_only
+@pytest.mark.parametrize("end", ["close", "stop", "folder", "worker"])
+def test_without_a_sandbox_a_background_process_ends_with_the_session(tmp_path, unconfined, pids, end):
+    session = ShellSession(str(tmp_path))
+    pids += [str(tmp_path / "bg.pid"), str(tmp_path / "two.pid")]
+    both = [_background(session, tmp_path), _background(session, tmp_path, "two.pid")]
+    assert _run(session, "echo next").notes == []
+    assert all(map(_alive, both)), "the next command can still use a server"
+
+    {"close": session.close, "stop": lambda: session.stop_processes("a check ran"),
+     "folder": lambda: shell_session.close_sessions_for(str(tmp_path)), "worker": shell_session._close_all}[end]()
+
+    assert _wait_for(lambda: not any(map(_alive, both)))
+    if end == "stop":
+        assert _run(session, "true").notes == ["a check ran; processes it was running were stopped."]
+        assert _run(session, "true").notes == []
+
+
+@posix_only
+def test_without_a_sandbox_a_command_after_the_run_leaves_nothing(tmp_path, unconfined, pids):
+    session = ShellSession(str(tmp_path))
+    session.close()
+    pids.append(str(tmp_path / "bg.pid"))
+    left = _background(session, tmp_path)
+    assert _wait_for(lambda: not _alive(left))
+
+
+@posix_only
+def test_a_group_whose_number_another_program_has_is_left_alone(tmp_path):
+    import subprocess
+    other = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    try:
+        session = ShellSession(str(tmp_path))
+        session._groups = {other.pid}
+        session.close()
+        assert other.poll() is None
+    finally:
+        other.kill()
+        other.wait()
+
+
+@posix_only
+def test_a_generator_starts_with_nothing_of_the_run_running(tmp_path, unconfined, pids, simple_library_book_model):
+    executor = te.ToolExecutor(workspace=str(tmp_path), domain_model=simple_library_book_model, allow_shell=True)
+    pids.append(str(tmp_path / "bg.pid"))
+    left = _background(executor._shell, tmp_path)
+    seen = []
+    generate = executor._generate
+    executor._generate = lambda *args: seen.append(_wait_for(lambda: not _alive(left), 3)) or generate(*args)
+    try:
+        assert executor.execute_typed("generate_sqlalchemy", {}).status == "ok"
+        assert seen == [True]
+    finally:
+        executor.close()
+
+
+@posix_only
+def test_a_run_that_fills_the_disk_is_stopped_and_told_why(tmp_path, fake_bwrap, monkeypatch):
+    monkeypatch.setattr(shell_session, "MAX_RUN_DISK_BYTES", 3_000_000)
+    monkeypatch.setattr(shell_session, "_DISK_CHECK_SECONDS", 0.1)
+    session = ShellSession(str(tmp_path))
+    session._disk_limit = shell_session.MAX_RUN_DISK_BYTES
+    try:
+        assert _run(session, "head -c 1000000 /dev/zero > fine; sleep 1.5; echo ok").stdout == "ok\n"
+        stopped = _run(session, "while kill -0 $PPID; do head -c 200000 /dev/zero > f$RANDOM; sleep 0.01; done")
+        assert stopped.returncode is None and "GiB of disk" in stopped.stderr
+        time.sleep(0.5)  # the stand-in ends its commands only when they look; bubblewrap at once
+        written = shell_session.disk_use([str(tmp_path)])
+        time.sleep(0.5)
+        assert shell_session.disk_use([str(tmp_path)]) == written
+
+        # The agent can clean up, slowly too, and work on.
+        assert _run(session, "sleep 1.5; rm f*; echo clean").stdout == "clean\n"
+        assert _run(session, "sleep 1.5; echo on").stdout == "on\n"
+        assert session._disk_limit == shell_session.MAX_RUN_DISK_BYTES
+    finally:
+        session.close()
+
+
+@posix_only
+def test_a_background_writer_is_stopped_and_the_next_command_is_told(tmp_path, fake_bwrap, monkeypatch, pids):
+    monkeypatch.setattr(shell_session, "MAX_RUN_DISK_BYTES", 1_000_000)
+    monkeypatch.setattr(shell_session, "_DISK_CHECK_SECONDS", 0.1)
+    session = ShellSession(str(tmp_path))
+    session._disk_limit = shell_session.MAX_RUN_DISK_BYTES
+    pids.append(str(tmp_path / "bg.pid"))
+    try:
+        _run(session, "(while kill -0 $PPID; do head -c 200000 /dev/zero > f$RANDOM; sleep 0.05; done) & echo $! > bg.pid")
+        assert _wait_for(lambda: session._proc is None)
+        assert "GiB of disk" in _run(session, "true").notes[0]
+    finally:
+        session.close()
+
+
+@posix_only
+def test_disk_use_counts_a_file_once_and_follows_no_link(tmp_path):
+    (tmp_path / "a").write_bytes(b"x" * 100_000)
+    alone = shell_session.disk_use([str(tmp_path)])
+    os.link(tmp_path / "a", tmp_path / "b")
+    os.symlink("/", tmp_path / "root")
+    assert 100_000 <= alone <= shell_session.disk_use([str(tmp_path)]) < alone + 100_000
+    assert shell_session.disk_use([str(tmp_path / "missing")]) == 0

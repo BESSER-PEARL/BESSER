@@ -498,7 +498,7 @@ export function MapBlock({ id, title, mapConfig, layers = [], styles }: MapBlock
       {title && (
         <h3 style={{ marginBottom: "8px", fontWeight: 600 }}>{title}</h3>
       )}
-      <div ref={containerRef} style={containerStyle} />
+      <div ref={containerRef} className="map-box" style={containerStyle} />
       {failed && <DataMessage text={FAILED_TEXT} onRetry={() => setAttempt((last) => last + 1)} />}
     </div>
   );

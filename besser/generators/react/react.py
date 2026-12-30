@@ -17,7 +17,7 @@ from besser.utilities.generation_trace import traced_environment
 
 from .api_client import API_CLIENT_TEMPLATES, api_client_context, register_api_client_filters
 from .editor_colors import follow_dark_setting
-from .element_styles import element_rule, embedded_fonts
+from .element_styles import element_rule, embedded_fonts, over_inline_styles
 from .page_builder import PageBuilderMixin
 from .serialization import GuiSerializationMixin
 
@@ -97,6 +97,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         )
         register_api_client_filters(self.env)
         self.env.filters["follow_dark_setting"] = follow_dark_setting
+        self.env.filters["over_inline_styles"] = over_inline_styles
         self._style_map: Dict[Tuple[str, ...], Dict[str, Any]] = {}
         self._api_context: Dict[str, Any] = {}
 
@@ -159,6 +160,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         self._generate_pages()
 
         context["element_rules"] = [element_rule(*entry) for entry in self._element_styles.items()]
+        context["inline_styled"] = self._inline_styled
         context["has_design"] = bool(self.gui_model.stylesheet or context["element_rules"])
         context["embedded_fonts"] = embedded_fonts("\n".join([self.gui_model.stylesheet, *context["element_rules"]]))
         for file_name in style_files:

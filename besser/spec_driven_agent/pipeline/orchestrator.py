@@ -150,6 +150,7 @@ from besser.spec_driven_agent.planning.generator_keywords import (
 from besser.spec_driven_agent.planning.target import (
     BACKEND,
     CREATE_TOOL_PROPERTIES,
+    MODIFY_STACK_PROPERTIES,
     MODIFY_TOOL_PROPERTIES,
     OTHER,
     entity_requirements,
@@ -212,6 +213,7 @@ from besser.spec_driven_agent.validation.python_imports import (
     _import_time_server_starts,
     _unresolvable_local_imports,
 )
+from besser.spec_driven_agent.validation.sign_in import collect_sign_in_issues
 from besser.spec_driven_agent.validation.toolchain import (
     _collapse_repeated_names,
     PYTHON_CONTRACT_REPEATED_NAME_RE,
@@ -1031,6 +1033,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._regenerated_files: list[str] = []
         # Modify runs: the generated files the model change was left to the agent for, and why.
         self._left_to_agent: list[dict] = []
+        # Modify runs: the screens lost their login component, and the backend its accounts.
+        self._sign_in_removed = False
         # The model the app's stored generator output came from (modify runs), to
         # rebuild the merge base after a BESSER upgrade (#659).
         self._previous_domain_model = previous_domain_model
@@ -1324,7 +1328,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # spent — otherwise the cost cap only covers post-resume spend
         # and a crash-resume cycle could legally double the user's bill.
         try:
-            self.client.usage.seed_cost(float(checkpoint.estimated_cost_usd or 0.0))
+            self.client.usage.seed_cost(float(checkpoint.estimated_cost_usd or 0.0), checkpoint.other_payer_cost_usd)
         except (AttributeError, TypeError, ValueError):
             # Older checkpoints / mock clients without seed_cost — keep
             # resuming rather than failing the run over cost accounting.
@@ -1360,6 +1364,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self.target = Target.from_payload(checkpoint.target)
         if checkpoint.modify is not None:
             self._restore_modify_state(checkpoint.modify)
+        elif self._generator_used == "generate_web_app" and self.gui_model is not None:
+            # Phase 1 recorded it in the process that stopped; the models are the same (``check_resumable``).
+            self._screen_output = self._first_screen_output()
         self.executor._generator_files.clear()
         self.executor._generator_files.update(checkpoint.generator_files)
         if checkpoint.files_at_start is not None:
@@ -1926,6 +1933,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         ``None`` when no usable answer came back; the caller decides what to record.
         """
         run_properties = MODIFY_TOOL_PROPERTIES if modify else CREATE_TOOL_PROPERTIES
+        stack_properties = MODIFY_STACK_PROPERTIES if modify else STACK_TOOL_PROPERTIES
         choose_tool = {
             "name": "choose_generator",
             "description": (
@@ -1938,14 +1946,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "properties": {
                     **run_properties,
                     **TARGET_TOOL_PROPERTIES,
-                    **STACK_TOOL_PROPERTIES,
+                    **stack_properties,
                     "generator": {
                         "type": "string",
                         "enum": registered_names + ["NONE"],
                     },
                 },
                 "required": [
-                    *run_properties, *TARGET_TOOL_PROPERTIES, *STACK_TOOL_PROPERTIES, "generator",
+                    *run_properties, *TARGET_TOOL_PROPERTIES, *stack_properties, "generator",
                 ],
             },
         }
@@ -3673,6 +3681,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 generator_used=self._generator_used,
                 target=self.target.to_dict() if self.target else None,
                 estimated_cost_usd=float(self.client.usage.estimated_cost),
+                other_payer_cost_usd=float(getattr(self.client.usage, "other_payer_cost_usd", 0.0) or 0.0),
                 compaction_count=self._compaction_count,
                 project_fingerprint=self._project_fingerprint,
                 saved_at=time.time(),
@@ -4521,6 +4530,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         raw_issues.extend(self._collect_missing_frontend_issue())
         raw_issues.extend(self._collect_data_contract_issues())
         raw_issues.extend(self._collect_model_conformance_issues())
+        raw_issues.extend(collect_sign_in_issues(self.output_dir, self._sign_in_removed))
         raw_issues.extend(self._diagram_link_issues())
 
         # Model-derived acceptance matrix: per entity — route present,

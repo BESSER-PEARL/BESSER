@@ -25,3 +25,12 @@ String
 {{ attr_type }}
     {%- endif -%}
 {% endmacro %}
+{# The type of the field of an attribute: a list when it has several values, which holds objects and no plain numbers. #}
+{% macro get_attribute(attribute) %}
+    {%- set type_name = get_field(attribute.type.name) | trim -%}
+    {%- if attribute is many_valued -%}
+List<{{ {"int": "Integer", "double": "Double", "boolean": "Boolean"}.get(type_name, type_name) }}>
+    {%- else -%}
+{{ type_name }}
+    {%- endif -%}
+{% endmacro %}

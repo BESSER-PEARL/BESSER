@@ -1062,3 +1062,88 @@ def test_a_build_failure_hides_the_screens():
     hidden = hidden_families(["frontend build [frontend]: src/App.jsx: Unexpected token"])
     assert ("screens", "") in hidden
     assert could_not_run("screen crash: [frontend] every one of the 3 opened screen(s) threw", hidden)
+
+
+# ------------------------------------------------------------ an app that asks for a sign-in
+
+_BEHIND_A_SIGN_IN = """<!doctype html><title>Shop</title><body><script type="module">
+const session = JSON.parse(localStorage.getItem("besser.session") ?? "null");
+const send = (method, body) => fetch("http://localhost:PORT/customer/", { method, body,
+  headers: { "content-type": "application/json", ...(session && { authorization: `Bearer ${session.token}` }) } });
+if (!session) document.body.innerHTML = "<h1>Sign in</h1><form><input type=password><button>Sign in</button></form>";
+else {
+  const show = async () => { list.textContent = JSON.stringify(await (await send("GET")).json()); };
+  document.body.innerHTML = '<p id="list"></p><form id="add"><input name="name"><button>Add customer</button></form>';
+  add.onsubmit = async (event) => {
+    event.preventDefault();
+    await send("POST", JSON.stringify({ name: add.elements.name.value }));
+    show();
+  };
+  show();
+}
+</script>"""
+
+
+@pytest.fixture
+def behind_a_sign_in(tmp_path, monkeypatch):
+    """An app with BESSER's accounts, whose one page shows the data only to whoever is signed in; and its check."""
+    for package in ("argon2", "limits"):
+        pytest.importorskip(package)
+    from besser.BUML.metamodel.structural import Class, DomainModel, Property, StringType
+    from besser.generators.backend import BackendGenerator
+
+    model = DomainModel(name="Shop", types={Class(name="Customer", attributes={Property(name="name", type=StringType)})})
+    BackendGenerator(model, output_dir=str(tmp_path / "backend"), accounts=True).generate()
+    port = _free_port()
+    (tmp_path / "frontend" / "src").mkdir(parents=True)
+    (tmp_path / "frontend" / "dist").mkdir()
+    (tmp_path / "frontend" / "package.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "frontend" / "dist" / "index.html").write_text(
+        _BEHIND_A_SIGN_IN.replace("PORT", str(port)), encoding="utf-8")
+    monkeypatch.setattr(ui_probe, "_bundle_backend_ports", lambda site: [port])
+    return lambda: collect_screen_report(str(tmp_path), ["frontend"], domain_model=model)
+
+
+@needs_browser
+def test_the_check_signs_in_and_sees_the_data_and_the_forms(behind_a_sign_in):
+    # It opened every screen signed out: of an app with a sign-in it saw that page and nothing else.
+    report = behind_a_sign_in()
+    assert _delivered(report["issues"]) == []
+    assert [screen["route"] for screen in report["screens"]] == ["/", "/"]  # signed out, then signed in
+    assert [(form["route"], form["status"], form["shown"]) for form in report["forms"]] == [("/", 200, True)]
+
+
+@needs_browser
+def test_a_check_that_cannot_sign_in_says_what_it_saw(behind_a_sign_in, monkeypatch):
+    real = ui_probe._run_driver
+
+    def refused(config, **kwargs):
+        config["backend"]["sign_in"]["password"] = "another-password"
+        return real(config, **kwargs)
+
+    monkeypatch.setattr(ui_probe, "_run_driver", refused)
+    report = behind_a_sign_in()
+    [said] = [issue for issue in report["issues"] if "sign in" in issue]
+    assert "not checked: the screens behind the sign-in" in said and "saw only the page to sign in on" in said
+    assert _classify_issue(said).severity == "warning"
+    assert user_sentence(said) == ("The screens behind the sign-in could not be checked in a browser: the check saw only "
+                                   "the page to sign in on.")
+    assert report["forms"] == []
+
+
+@pytest.mark.parametrize("accounts, sign_in", [("ACCOUNTS = ['cash']", False), ('__tablename__ = "besser_account"', True)])
+def test_only_an_app_with_bessers_accounts_is_signed_in_to(tmp_path, monkeypatch, accounts, sign_in):
+    root = tmp_path / "workspace"
+    shutil.copytree(FIXTURE, root)
+    (root / "backend" / "accounts.py").write_text(accounts + "\n", encoding="utf-8")
+    monkeypatch.setattr(ui_probe, "find_browser", lambda: "chromium")
+    monkeypatch.setattr(ui_probe, "_seed", lambda *_, **__: ({}, {}))
+    configs = []
+    monkeypatch.setattr(ui_probe, "_run_driver", lambda config, **_: configs.append(config) or {"not_run": "stopped here"})
+    collect_screen_report(str(root), ["frontend"])
+    assert bool(configs[0]["backend"]["sign_in"]) is sign_in
+
+
+def test_a_finding_of_the_page_seen_signed_out_says_so():
+    said = "screen warning: [frontend] route / signed out: not checked: the check could not finish this screen: closed"
+    assert _classify_issue(said).severity == "warning" and "could not be checked" in user_sentence(said)

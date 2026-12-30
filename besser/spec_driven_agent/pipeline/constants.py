@@ -322,9 +322,9 @@ _APPLICATION_PRIMARY_TOOLS = frozenset(_APPLICATION_OUTPUT_DIRS)
 # on 44 FastAPI runs, regenerating kept every app working.
 REGENERABLE_GENERATORS = frozenset({"generate_fastapi_backend", "generate_web_app"})
 # A generator regenerated only in part by a model change: the workspace paths it
-# regenerates and merges, those derived from the domain model alone. The web app's
-# pages and components also need the GUI model: a modify run that has one brings
-# them up to both models by a simpler rule (``regeneration.follow_screens``).
+# regenerates and merges, those that are no screen: of the GUI model they need only
+# whether and how people sign in. A modify run that has a GUI model brings the web
+# app's pages and components up to both models by a simpler rule (``regeneration.follow_screens``).
 REGENERATED_PATHS = {"generate_web_app": ("web_app/backend/", "web_app/frontend/src/api/generated/")}
 
 

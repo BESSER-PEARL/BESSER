@@ -382,7 +382,7 @@ def _start_line(client: Any, about: dict[str, Any], args: argparse.Namespace, se
             f"at most ${args.max_cost:.2f} and {args.max_minutes:g} minutes")
     if not any(client.usage.pricing.values()) and not (second and any(second.client.usage.pricing.values())):
         line += " (this model is counted as free: only the time cap limits the run)"
-    elif args.provider == LOCAL_PROVIDER:
+    elif args.provider == LOCAL_PROVIDER and any(client.usage.pricing.values()):
         line += " (counted at a list price: raise --max-cost if nobody bills you for this model)"
     note = cost_note(client) if second else None
     return f"{line}\n{note}" if note else line

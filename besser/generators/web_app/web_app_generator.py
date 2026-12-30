@@ -6,7 +6,7 @@ from besser.BUML.metamodel.gui import GUIModel, ViewContainer
 from besser.BUML.metamodel.gui.dashboard import AgentComponent, login_components, login_providers
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators.backend import BackendGenerator
-from besser.generators.backend.api_generator import PROVIDER_LABELS, PROVIDER_VARIABLES
+from besser.generators.backend.api_generator import provider_texts, provider_variables
 from besser.generators.react import ReactGenerator
 from besser.generators import GeneratorInterface
 from besser.generators.generated_header import without_header
@@ -172,9 +172,12 @@ class WebAppGenerator(GeneratorInterface):
         self.agent_config_yamls = dict(agent_config_yamls or {})
         #: The port of each agent once it is generated; None for one on Telegram, which opens none.
         self._agent_ports: "list[int | None]" = []
+        #: The folder of each agent in ``agents/``: two names that differ in capitals only need two.
+        self._agent_folders: "list[str]" = []
         # Jinja environment configuration
-        templates_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
-        self.env = CachedEnvironment(loader=FileSystemLoader(templates_path), trim_blocks=True,
+        generators = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        templates_paths = [os.path.join(generators, name, "templates") for name in ("web_app", "backend")]
+        self.env = CachedEnvironment(loader=FileSystemLoader(templates_paths), trim_blocks=True,
                                      lstrip_blocks=True, extensions=['jinja2.ext.do'])
         self.env.filters['agent_slug'] = agent_slug
         self.env.globals['start_command'] = start_command
@@ -233,9 +236,10 @@ class WebAppGenerator(GeneratorInterface):
         self._generate_readme(self.env)
 
     def generate_model_output(self):
-        """Write only the output derived from the domain model alone, as ``generate`` writes it:
-        the backend and the frontend's typed API client
-        (``backend/`` and ``frontend/src/api/generated/``). Needs no GUI model."""
+        """Write only the output that is no screen, as ``generate`` writes it: the backend and the
+        frontend's typed API client (``backend/`` and ``frontend/src/api/generated/``). Of the GUI
+        model it needs only the login components: without one the backend has accounts only when
+        the option ``accounts`` asks for them."""
         with self._placeholders_pruned():
             self._generate_backend(self.env)
             self._generate_backend_dockerfile(self.env)
@@ -245,6 +249,13 @@ class WebAppGenerator(GeneratorInterface):
                                     accounts=self.accounts, uniform_responses=self.uniform_responses)
             client.generate_api_client()
             self._merge_traced_files(client, "frontend")
+
+    def generate_run_files(self):
+        """Write what says how to run the app, as ``generate`` writes it: ``README.md`` and ``docker-compose.yml``,
+        with the Dockerfiles and ignore files. No agent is generated, so one on Telegram gets a port in them too."""
+        self._agent_ports = [FIRST_AGENT_PORT + place for place in range(len(self.agent_models))]
+        self._generate_docker_files(self.env)
+        self._generate_readme(self.env)
 
     def _generate_frontend(self, env):
         # Generate frontend code in 'frontend' subfolder
@@ -290,6 +301,7 @@ class WebAppGenerator(GeneratorInterface):
 
         seen_slugs = set()
         self._agent_ports = []
+        self._agent_folders = []
         for place, (agent, cfg_yaml, port) in enumerate(
                 zip(self.agent_models, config_yamls, assign_ports(config_yamls))):
             slug = agent_slug(agent)
@@ -300,6 +312,7 @@ class WebAppGenerator(GeneratorInterface):
                 slug = f"{base}_{suffix}"
                 suffix += 1
             seen_slugs.add(slug)
+            self._agent_folders.append(slug)
 
             agent_dir = os.path.join(agents_root, slug)
             os.makedirs(agent_dir, exist_ok=True)
@@ -376,13 +389,6 @@ class WebAppGenerator(GeneratorInterface):
             return None
         return {"dialect": "sqlite", "file": webapp_database_file(self.model.name)}
 
-    def _provider_variables(self) -> "list[str]":
-        """The environment variables of the backend's sign-in with providers (``sign_in_providers.py``)."""
-        if not self.sign_in_providers:
-            return []
-        return ["APP_URL", "API_URL", "SIGN_IN_DOMAINS",
-                *(name for provider in self.sign_in_providers for name in PROVIDER_VARIABLES[provider])]
-
     def _generate_start_file(self, env):
         """Write ``start.py``, which installs, starts and opens the app without Docker, unless the user wrote the one
         that is there. It is the same for every app."""
@@ -402,9 +408,8 @@ class WebAppGenerator(GeneratorInterface):
                 agent_models=self.agent_models,
                 agent_ports=self._agent_ports,
                 accounts=self.accounts,
-                providers=[PROVIDER_LABELS[provider] for provider in self.sign_in_providers],
-                labels=" or ".join(PROVIDER_LABELS[provider] for provider in self.sign_in_providers),
-                variables=self._provider_variables(),
+                **provider_texts(self.sign_in_providers),
+                url="http://localhost:8000",
                 login_page=bool(login_components(self.gui_model)),
             ))
 
@@ -438,7 +443,7 @@ class WebAppGenerator(GeneratorInterface):
                 link_agent_database=self.link_agent_database,
                 webapp_db_mount=WEBAPP_DB_MOUNT,
                 docker_name=self.docker_name,
-                provider_variables=self._provider_variables(),
+                provider_variables=provider_variables(self.sign_in_providers),
             ))
 
         # Generate frontend Dockerfile
@@ -469,7 +474,7 @@ class WebAppGenerator(GeneratorInterface):
     def _generate_ignore_files(self, env):
         """Keep what a local run leaves behind (database, virtualenv, node_modules) out of git and of the images."""
         self._write_ignore_file('.gitignore', env.get_template('gitignore.j2').render())
-        for folder in ['frontend', 'backend', *(os.path.join('agents', agent_slug(agent)) for agent in self.agent_models)]:
+        for folder in ['frontend', 'backend', *(os.path.join('agents', folder) for folder in self._agent_folders)]:
             self._generate_dockerignore(env, folder)
 
     def _generate_dockerignore(self, env, folder):

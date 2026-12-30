@@ -92,7 +92,7 @@ What it does not do
 
 - **Decide who may write to shared data.** A table without an owner is read-only through the API until you
   :ref:`add a policy <supabase-shared-tables>`.
-- **Store association classes with attributes.** Only the plain link is written, without a warning.
+- **Store association classes.** Only the plain link is written: the generator logs a warning, which is in the file too.
 - **Create the application.** It writes the database only.
 
 :ref:`supabase-limitations` has the full list.
@@ -124,6 +124,11 @@ The rules of the class diagram are part of the tables, as the browser writes to 
 - An **external id** is ``UNIQUE``, and several of one class are unique together. In a per-user table each user has
   values of their own (``UNIQUE ("user_id", "ref")``): two users can both store an order ``A-1``.
 - The foreign key of a **one-to-one** association is ``UNIQUE``.
+- A record links only **records its user can read**. A trigger, ``check_linked_rows``, refuses the others with
+  ``invoice.customer_id refers to a row of customer that you cannot read``. It looks at new and changed links only, not at
+  links to the user class, and lets the secret key of the project store what it wants. To let a user link a record of
+  others, let them read it: add a ``SELECT`` policy to its table. Generate a file made before version 9.1.0 again and
+  run it: tables that exist get the trigger too.
 
 **For the user-root class:**
 
@@ -165,12 +170,23 @@ The rules of the class diagram are part of the tables, as the browser writes to 
 
 - FK column added via ``ALTER TABLE ... ADD COLUMN IF NOT EXISTS``
   (so table order doesn't matter), plus a ``CREATE INDEX IF NOT EXISTS`` for
-  the FK column. FKs pointing **at** the user-root are suppressed -- the
-  denormalized ``user_id`` covers them.
+  the FK column. An attribute that has the name of the column already
+  (``customer_id``) keeps it, and the FK column becomes ``customer_id_fk``.
+- One link of a class to the user-root is its ``user_id``: the owner of the row.
+  With several, that is the end called ``user``, or else a required one before
+  an optional one, or else the first by name. The others have a column of their
+  own (``reviewer_id``), and so has a link from a user to a user
+  (``manager_id``). A warning names the owner, as the other users cannot reach
+  the row: for that, add a policy such as ``USING ((SELECT auth.uid()) =
+  "reviewer_id")``.
+- When two classes need each other (a department its head, an employee their
+  department), one of the two columns accepts an empty value, or no first row
+  could be stored. A comment above it says so. A column of an older file stays as it is:
+  ``ALTER TABLE public."employee" ALTER COLUMN "department_id" DROP NOT NULL;``.
 - What deleting the referenced row does: it deletes the parts of a composition
   (``ON DELETE CASCADE``), empties an optional reference (``ON DELETE SET NULL``),
   and is refused while a required one points at the row. Deleting an account still
-  deletes all rows of that user.
+  deletes all rows of that user, and the rows with a required link to that user.
 
 **For each M:N association:**
 
@@ -185,9 +201,10 @@ The rules of the class diagram are part of the tables, as the browser writes to 
 
 **For each enumeration:**
 
-- A ``CREATE TYPE ... AS ENUM`` wrapped in a ``DO ... EXCEPTION WHEN
-  duplicate_object THEN NULL; END`` block (idempotent). Enumerations with
-  no literals are skipped (an empty ``ENUM ()`` is not valid Postgres).
+- A ``CREATE TYPE ... AS ENUM``. When the type exists, the file adds the
+  literals it does not have; one that is no longer in the model stays, as rows
+  may use it. Enumerations with no literals are skipped (an empty ``ENUM ()``
+  is not valid Postgres).
 
 **Grants:**
 
@@ -295,6 +312,7 @@ A single ``<timestamp>_<slug>.sql`` file with sections in this order:
 5. ``handle_new_user`` function + trigger on ``auth.users``
 6. Association FKs via ``ALTER TABLE``, each followed by an index on the FK
    column (that of a one-to-one association has the index of its ``UNIQUE``)
+7. ``check_linked_rows`` function + a trigger on each table with links
 
 .. _supabase-shared-tables:
 
@@ -415,10 +433,11 @@ Known limitations
 4. **Shared tables are read-only through the API.** The model cannot say who may
    write to them. Add a policy by hand, see :ref:`supabase-shared-tables`.
 
-5. **Association classes are silently dropped.** A class attached to an
-   M:N association (carrying extra attributes on the relationship itself) is
-   not yet supported -- only the plain junction is emitted. No warning is
-   logged. Plain binary 1:1, 1:N, and M:N associations are all supported.
+5. **Association classes have no table.** For a class attached to an
+   association (carrying extra attributes on the relationship itself) only the
+   plain link is written, without its attributes and without the links of the class to
+   others. A warning names them. To keep them, make it a class with an
+   association to each of the two classes it links.
 
 6. **Inheritance is flattened.** No polymorphic discriminator column;
    parent and child classes become independent tables. The table of a subclass
@@ -525,6 +544,7 @@ the new columns. The cleanest re-run is to drop the schema first:
         public."ingredientcontent", public."supplement", public."dosagereference"
         CASCADE;
     DROP FUNCTION IF EXISTS public.handle_new_user() CASCADE;
+    DROP FUNCTION IF EXISTS public.check_linked_rows() CASCADE;
     DROP TYPE IF EXISTS "unit";
 
 The ``CASCADE`` on ``handle_new_user`` also removes its trigger on

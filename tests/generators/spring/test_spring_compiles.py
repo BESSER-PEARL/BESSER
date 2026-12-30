@@ -53,7 +53,8 @@ TYPES = {
     "org.springframework.http.ResponseEntity":
         "class ResponseEntity<T> { public static <T> ResponseEntity<T> ok(T body) { return null; } "
         "public interface Builder { <T> ResponseEntity<T> build(); } "
-        "public static Builder notFound() { return null; } public static Builder noContent() { return null; } }",
+        "public static Builder notFound() { return null; } public static Builder noContent() { return null; } "
+        "public static Builder status(int status) { return null; } }",
 }
 
 
@@ -147,3 +148,19 @@ def test_what_is_left_out_is_in_the_warnings(tmp_path):
     warnings = (tmp_path / "GENERATION_WARNINGS.md").read_text(encoding="utf-8")
     assert "Amphi.getName(): its body in the model is left out" in warnings
     assert "Amphi extends Boat only" in warnings and "Car are left out" in warnings
+
+
+def test_what_the_database_and_the_api_refuse(compile_project, tmp_path):
+    """The names of H2 (``order``, ``value``, ``Group``) stopped the table from being made; a second record with the key
+    of a first replaced it; a required enumeration was stored empty."""
+    kind = Enumeration("Kind", {EnumerationLiteral("ROAD"), EnumerationLiteral("CITY")})
+    group = Class("Group", {Property("order", IntegerType), Property("value", StringType), Property("code", StringType, is_id=True),
+                            Property("webKind", kind), Property("other", kind, is_optional=True)})
+    entity = compile_project(DomainModel("Shop", types={kind, group}))("Group")
+    assert re.findall(r"@Enumerated\(EnumType.STRING\)\s+(@Column\(nullable = false\))?\s*public Kind (\w+);", entity) == [
+        ("", "other"), ("@Column(nullable = false)", "webKind")]
+    sources = {path.name: path.read_text(encoding="utf-8") for path in tmp_path.rglob("*") if path.is_file()
+               and path.name in ("application.properties", "GroupController.java")}
+    assert "spring.jpa.properties.hibernate.auto_quote_keyword=true" in sources["application.properties"].splitlines()
+    create = sources["GroupController.java"].split("@PostMapping")[1].split("@PutMapping")[0]
+    assert create.index("status(409)") < create.index("ResponseEntity.ok")

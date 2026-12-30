@@ -7,5 +7,7 @@ spring.datasource.password=
 
 spring.jpa.database-platform=org.hibernate.dialect.H2Dialect
 spring.jpa.hibernate.ddl-auto=update
+# a column or table named like a word of the database (order, value, year, groups) is written in quotes
+spring.jpa.properties.hibernate.auto_quote_keyword=true
 
 spring.h2.console.enabled=true

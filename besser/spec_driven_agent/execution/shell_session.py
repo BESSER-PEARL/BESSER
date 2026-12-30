@@ -35,8 +35,12 @@ the sandbox has its own network namespace, and a ``pasta`` process, a child of
 this worker, gives it outbound NAT; the session ends if pasta does.
 
 Without a sandbox (Windows, macOS, ``BESSER_LLM_SHELL_SANDBOX=off``) each
-command is a plain subprocess as before; only the directory and environment
-carry over.
+command is a plain subprocess; the directory and environment carry over, and what it
+left running in the background keeps running until the session ends (POSIX: its process
+group is killed then. A process that left the group, and any on Windows, is not found).
+
+A run whose files pass :data:`MAX_RUN_DISK_BYTES` has its sandbox stopped: the disk is
+shared by every run of the server.
 """
 
 import atexit
@@ -47,6 +51,8 @@ import logging
 import os
 import queue
 import shutil
+import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -72,6 +78,7 @@ from besser.spec_driven_agent.execution.sandbox import (
     SandboxUnavailable,
     limit_sandbox_processes,
     read_child_pid,
+    sandbox_home,
     sandboxed_command,
     start_pasta,
     stop_process,
@@ -87,6 +94,11 @@ _MAX_RESPONSE_BYTES = 64 << 20
 # Environment carried between commands; beyond it, the change is not kept.
 _MAX_ENV_BYTES = 256 << 10
 _MAX_ENV_VARS = 1000
+# What a run may hold in its workspace and its ``$HOME`` (installed packages, caches). Several times
+# the largest toolchain a run installs, and a fraction of the disk every run shares.
+MAX_RUN_DISK_BYTES = 10 << 30
+# Seconds between two measurements of a run's files, or 5 times what one took if that is longer.
+_DISK_CHECK_SECONDS = 2.0
 # Set by bash itself; a stale copy would be wrong in the next command.
 _SHELL_OWNED_VARS = frozenset({"_", "SHLVL", "PWD"})
 
@@ -523,23 +535,30 @@ class _SessionProcess:
 
 
 # --------------------------------------------------------------------------- #
-# Registry: the per-worker cap, the idle reaper and teardown by run folder.
+# Registry: the per-worker cap, the reaper (idle, disk) and teardown by run folder.
 # --------------------------------------------------------------------------- #
 _registry_lock = threading.Lock()
 _live: "set[ShellSession]" = set()
+# Every session with something running, those past the cap or without a sandbox included.
+_open: "set[ShellSession]" = set()
 _reaper: threading.Thread | None = None
 
 
 def _acquire_slot(session: "ShellSession") -> bool:
-    global _reaper
     with _registry_lock:
         if len(_live) >= AgentSettings().llm_shell_session_max:
             return False
         _live.add(session)
+        return True
+
+
+def _register(session: "ShellSession") -> None:
+    global _reaper
+    with _registry_lock:
+        _open.add(session)
         if _reaper is None or not _reaper.is_alive():
             _reaper = threading.Thread(target=_reap_loop, name="besser-shell-reaper", daemon=True)
             _reaper.start()
-        return True
 
 
 def _release_slot(session: "ShellSession") -> None:
@@ -552,10 +571,12 @@ def _reap_loop() -> None:
         time.sleep(1.0)
         idle = AgentSettings().llm_shell_session_idle_seconds
         with _registry_lock:
-            sessions = list(_live)
+            _open.difference_update([session for session in _open if not session.has_processes()])
+            sessions = list(_open)
         for session in sessions:
             try:
                 session.reap_if_idle(idle)
+                session.check_disk()
             except Exception:
                 logger.exception("shell session reaper failed")
 
@@ -569,7 +590,7 @@ def close_sessions_for(workspace: str) -> None:
     """End the session of the run whose folder is ``workspace``."""
     target = os.path.normcase(_real(workspace))
     with _registry_lock:
-        sessions = [s for s in _live if os.path.normcase(s.workspace) == target]
+        sessions = [s for s in _open if os.path.normcase(s.workspace) == target]
     for session in sessions:
         session.close()
 
@@ -577,9 +598,49 @@ def close_sessions_for(workspace: str) -> None:
 @atexit.register
 def _close_all() -> None:
     with _registry_lock:
-        sessions = list(_live)
+        sessions = list(_open)
     for session in sessions:
         session.close()
+
+
+def _group_is_left(group: int) -> bool:
+    """Whether processes of a finished command's group still run. While they do, no new process gets the
+    group's number, so a process with that number is another program's and the group is over."""
+    try:
+        os.kill(group, 0)
+        return False
+    except ProcessLookupError:
+        pass
+    except OSError:
+        return False
+    try:
+        os.killpg(group, 0)
+    except OSError:
+        return False
+    return True
+
+
+def disk_use(folders) -> int:
+    """Bytes the files under ``folders`` occupy, a file with several names once; links are not followed."""
+    total, counted, pending = 0, set(), list(folders)
+    while pending:
+        try:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:  # gone since
+                        continue
+                    if stat.S_ISDIR(info.st_mode):
+                        pending.append(entry.path)
+                    elif info.st_nlink > 1:
+                        if (info.st_dev, info.st_ino) in counted:
+                            continue
+                        counted.add((info.st_dev, info.st_ino))
+                    total += info.st_blocks * 512
+        except OSError:
+            continue
+    return total
 
 
 # --------------------------------------------------------------------------- #
@@ -610,6 +671,11 @@ class ShellSession:
         self._busy = False
         self._last_used = time.monotonic()
         self._pending_note: str | None = None
+        self._running: _SessionProcess | None = None  # the sandbox of the command that runs now
+        self._groups: set[int] = set()  # process groups commands without a sandbox left running
+        self._over_disk = ""  # why the running command was stopped
+        self._disk_limit = MAX_RUN_DISK_BYTES
+        self._next_disk_check = 0.0
         self._run_lock = threading.Lock()
         self._state_lock = threading.Lock()
 
@@ -628,6 +694,7 @@ class ShellSession:
         with self._state_lock:
             self._closed = True
             proc = self._detach(None)
+        self._kill_groups()
         if proc is not None:
             proc.close()
             logger.info("shell session closed for %s", self.workspace)
@@ -640,6 +707,48 @@ class ShellSession:
                                 "This command started a new session.")
         if proc is not None:
             proc.close()
+        if self._kill_groups() and not self._closed:
+            self._pending_note = reason + "; processes it was running were stopped."
+
+    def has_processes(self) -> bool:
+        return self._busy or self._proc is not None or bool(self._groups)
+
+    def _kill_groups(self) -> bool:
+        """Kill what commands without a sandbox left running; whether there was anything."""
+        groups, self._groups = [g for g in self._groups if _group_is_left(g)], set()
+        for group in groups:
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except OSError:  # ended since
+                pass
+        return bool(groups)
+
+    def check_disk(self) -> None:
+        """Stop the sandbox when the run's files pass the limit. Commands still run after that, so
+        that files can be deleted; one that goes a tenth past what was there is stopped again."""
+        proc = self._running or self._proc
+        began = time.monotonic()
+        if proc is None or began < self._next_disk_check:
+            return
+        used = disk_use((self.workspace, sandbox_home(self.workspace)))
+        ended = time.monotonic()
+        self._next_disk_check = ended + max(_DISK_CHECK_SECONDS, 5 * (ended - began))
+        if used <= MAX_RUN_DISK_BYTES:
+            self._disk_limit = MAX_RUN_DISK_BYTES
+        if used <= self._disk_limit:
+            return
+        if self._disk_limit == MAX_RUN_DISK_BYTES:
+            self._disk_limit = used + used // 10
+        reason = (f"this run's files take {used / (1 << 30):.1f} GiB of disk, more than the "
+                  f"{MAX_RUN_DISK_BYTES / (1 << 30):g} GiB a run may use. Delete what is not needed")
+        logger.warning("shell session for %s stopped: %s", self.workspace, reason)
+        with self._state_lock:
+            running = self._running
+            if running is not None:
+                self._over_disk = reason
+                running.kill()
+        if running is None:
+            self.stop_processes(reason)
 
     def reap_if_idle(self, idle_seconds: int) -> None:
         with self._state_lock:
@@ -671,7 +780,7 @@ class ShellSession:
                 return ShellResult(None, "", "", stopped=reason)
             own_timeout, timeout = timeout, deadline.command_timeout(timeout)
             cut_by_run = timeout < own_timeout
-        with self._run_lock:
+        with self._run_lock, self._registered():
             notes: list[str] = []
             start = working_dir or self.cwd
             if not os.path.isdir(start):
@@ -691,6 +800,16 @@ class ShellSession:
             result.notes[:0] = notes
             return result
 
+    @contextlib.contextmanager
+    def _registered(self):
+        """While a command runs, and for as long as it leaves something running, the worker knows the session."""
+        self._busy = True
+        try:
+            _register(self)
+            yield
+        finally:
+            self._busy = False
+
     def _supervisor_argv(self) -> list[str]:
         bash = shutil.which("bash") or "/bin/bash"
         return [sys.executable, "-I", "-S", "-c", SUPERVISOR_SOURCE,
@@ -709,7 +828,6 @@ class ShellSession:
                 notes.append(self._pending_note)
                 self._pending_note = None
             persistent = proc is not None or (not self._closed and _acquire_slot(self))
-            self._busy = True
         if dead is not None:
             dead.close()
         try:
@@ -734,6 +852,7 @@ class ShellSession:
                         "are all in use), so processes it left running were stopped when it "
                         "returned.")
             deadline = current_deadline()
+            self._running, self._over_disk = proc, ""
             try:
                 # A cancel ends the whole sandbox: every process in it, at once.
                 with deadline.on_cancel(proc.kill) if deadline is not None else contextlib.nullcontext():
@@ -747,6 +866,11 @@ class ShellSession:
                     proc.close()
                 if deadline is not None and deadline.cancelled:
                     return ShellResult(None, "", "", stopped=deadline.command_stop_reason()), None, None
+                over_disk, self._over_disk = self._over_disk, ""
+                if over_disk:
+                    return ShellResult(None, "", (
+                        f"This command and every process in the shell session were stopped: {over_disk}. "
+                        "The next command starts a new session.")), None, None
                 return ShellResult(None, "", (
                     "The shell session ended while this command ran (its supervisor was "
                     "stopped); every process in it was stopped. The next command starts a "
@@ -756,7 +880,7 @@ class ShellSession:
                     proc.close()
         finally:
             with self._state_lock:
-                self._busy = False
+                self._running = None
         stdout = decode_output(base64.b64decode(reply.get("stdout") or ""))
         stderr = decode_output(base64.b64decode(reply.get("stderr") or ""))
         if reply.get("flooded"):
@@ -771,20 +895,27 @@ class ShellSession:
 
     def _run_unconfined(self, command, cwd, timeout):
         env = self.env if self.env is not None else _safe_subprocess_env()
+        note, self._pending_note = self._pending_note, None
+        started: list[int] = []
         state_dir = tempfile.mkdtemp(prefix="besser-shell-state-")
         try:
             args, shell, reader = _unconfined_invocation(command, state_dir)
             try:
-                completed = run_bounded(args, timeout=timeout, cwd=cwd, env=env, shell=shell)
+                completed = run_bounded(args, timeout=timeout, cwd=cwd, env=env, shell=shell,
+                                        started=lambda proc: started.append(proc.pid))
             except subprocess.TimeoutExpired as exc:
                 stopped = exc.reason if isinstance(exc, CommandStopped) else ""
                 return ShellResult(None, exc.output or "", exc.stderr or "", timed_out=True,
                                    stopped=stopped), None, None
             new_cwd, new_env, code = reader()
             returncode = completed.returncode if code is None else code
-            return ShellResult(returncode, completed.stdout or "", completed.stderr or ""), \
-                new_cwd, new_env
+            return ShellResult(returncode, completed.stdout or "", completed.stderr or "",
+                               notes=[note] if note else []), new_cwd, new_env
         finally:
+            if os.name != "nt":
+                self._groups = {group for group in (*self._groups, *started) if _group_is_left(group)}
+                if self._closed:
+                    self._kill_groups()
             shutil.rmtree(state_dir, ignore_errors=True)
 
     def _adopt(self, cwd, env, *, follow_cwd: bool, notes: list[str]) -> None:

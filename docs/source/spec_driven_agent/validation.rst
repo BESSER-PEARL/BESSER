@@ -269,6 +269,23 @@ after which the probe can no longer measure a backend it measured before is
 not accepted as "all blockers fixed": that attempt is not kept, because its
 tree ranks behind the measured one.
 
+A generated app may need environment variables that its operator sets, such as a secret key or a
+database address. When an app does not start without one, the startup checks, a ``test_api`` workflow and the
+check that an edit leaves ``sql_alchemy.py`` and ``pydantic_classes.py`` importable run it again with a
+placeholder for each variable that its code or its error names. A fault that is still there is the
+app's own and is reported; one whose error shows the placeholder or names its variable (it is no number,
+no host, not one of the allowed values) is noted as not checked, and the edit is saved. So is an edit
+whose import needs a package only the server lacks, such as a database driver.
+
+A variable the app has a default for keeps it, also one written ``os.getenv("X") or "y"``, and one that only
+switches a feature on (``if os.getenv("X"):``) stays unset. Any other variable the app reads without failing gets a
+placeholder last, when the app still fails with those it needs. If it fails even then, all of them get one, and that
+counts only when the app then works. An app that still fails may have got no database address and say so in its own
+words, so at the end these variables get one, the address of an empty SQLite database. That counts only when the app
+then works, or stops at the placeholder of another variable. An app that starts and has a create or an action that
+crashes is run again in the same way. Each entity then has the result of the run where it did best, so a crash that
+only a placeholder causes is not reported, and one that is there in every run is.
+
 The same applies when these checks are turned off for the run
 (``enable_import_smoke_check=False``): the finding is a warning, not a
 blocker. One cause of a probe timeout is found without running anything: a
@@ -281,7 +298,7 @@ settings module) is started by the Django startup check (``django_check.py``),
 which runs with the other runtime checks: on a scratch copy, in the sandbox with
 no network, ``manage.py check``, ``makemigrations`` and ``migrate`` run against a
 scratch SQLite database, whatever database the settings name, within 60 seconds
-for the three. A command that fails is an ``application startup:`` blocker that
+for the three. A Django app may be called ``data``, ``build`` or ``dist``: such a folder is copied too. A command that fails is an ``application startup:`` blocker that
 names the command and Django's system check errors (a relation to a model that
 does not exist is ``fields.E300``) or the file and line of the exception, so the
 run is not completed. So is a module missing from one of the project's own
@@ -307,6 +324,12 @@ does not force application edits to satisfy it. Missing system tools or disabled
 permissions remain unverified; ``validate_app`` never installs anything.
 Authorized TypeScript checks prefer the project's installed compiler over a
 potentially incompatible global version.
+Where ``tsconfig.json`` only refers to other projects (``npm create vite`` and Nx write it so), those are
+checked too. A project that refers to others itself, such as one for the tests, reads what ``tsc -b`` builds of
+them, and the check builds nothing: only its syntax errors, undefined names and missing files are blockers, its
+other errors are advisory. That is not done for a frontend with ``.vue``, ``.svelte`` or ``.astro`` files of its own:
+``tsc`` cannot read them, so the app's own build judges its types. While packages are missing, a relative import
+is a blocker only when its file is missing too.
 
 Frontend production builds are distinct from typechecking. A discovered app's
 configured ``npm run build`` is checked only when both toolchain validation and
@@ -315,7 +338,9 @@ Before the final check, a build script its repair would rewrite (``"build":
 "vite"`` starts a dev server) is listed as not run instead of run.
 Validation never installs packages or enables shell access. Configured checks
 execute generated build scripts under that explicit permission, inside a fresh
-bubblewrap sandbox with no network. Source is checked before and after execution. Results,
+bubblewrap sandbox with no network. A build that needs the network (fonts, or a page that
+reads its data while it is built) and has no error of its own is listed as not checked, not as broken. ``CI`` is
+not set, so a lint warning does not fail a build that passes for the user. Source is checked before and after execution. Results,
 failures included, are reused only for unchanged source and dependency-install
 markers during the same run; source changes during a build invalidate its
 result. For the build and ``tsc`` the source is every file but Python sources and
@@ -586,8 +611,8 @@ not retire this finding either. A finding names the route
 and, when the router names it, the page's source file:
 
 - a page that showed nothing (no text and no visible control anywhere in the
-  body, portals included), with what it was opened with: no signed-in user, and
-  the check's sample records or an empty database;
+  body, portals included), with what it was opened with: no signed-in user (or the
+  administrator, see below), and the check's sample records or an empty database;
 - an uncaught exception, said apart for a page that still rendered;
 - React Router's default error page, which hides a render error from the
   exception log, and console errors;
@@ -620,6 +645,12 @@ and, when the router names it, the page's source file:
   did once it was loaded again. A page that does not show the record after that
   either is not judged, nor is one whose form had no empty text field, because the
   check looks for the text it typed.
+
+In an app with BESSER's accounts (an ``accounts.py`` with the table ``besser_account``)
+the check signs in as the administrator, whom the create probe made, and opens the screens
+and submits the forms as that person. Before that it opens the first screen once signed out,
+where people sign in. When it cannot sign in, a ``not checked:`` warning says that it
+saw only the page to sign in on. An app with a login of another make is opened signed out.
 
 A warning that starts with ``not checked:`` says what the check could not look
 at, not what the app does: a 5xx "in the sandbox (no network there)" when the
@@ -1068,7 +1099,10 @@ Findings are classified into three severities:
        in``, ``Dependency conflict in``, ``... but it doesn't exist``,
        ``frontend contract:``, ``api url:``, ``form create target:``,
        ``form route:``, ``form json textarea:``, ``api call:``, ``data contract:``,
-       ``model conformance:``, ``model contract:``, ``missing module:``,
+       ``model conformance:``, ``sign-in:`` (the backend and the pages do not agree on
+       BESSER's accounts: no backend file calls ``accounts.install(app)``, so the API is open,
+       no page uses ``AccountGate``, so nobody can sign in, or the pages use it and the backend
+       has no accounts, so nobody gets in), ``model contract:``, ``missing module:``,
        ``mapper config:``, ``application startup:``, ``python contract:``
        (which also reports undefined names, those behind ``from x import *``
        included), ``api scenario:``, ``regression:`` (a modify run's workflow that
@@ -1107,7 +1141,10 @@ Findings are classified into three severities:
        missing behavior behind it is still caught by the build, startup and
        create checks and by the requirements judge when the request states
        it),
-       ``form field type:``, ``agent left out:`` (the project has an
+       ``form field type:``, ``sign-in notice:`` (this run took the sign-in out of the app,
+       as its login component went, so its data is open; or the app offers Google or
+       Microsoft, and the backend's service in the Compose file does not pass on the
+       variables that needs, or no README names them), ``agent left out:`` (the project has an
        agent diagram, and the web app generator's output has no ``agents``
        folder because it was generated when no screen held an agent
        component; read from the files, so a modify run that changes the GUI

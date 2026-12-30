@@ -164,6 +164,9 @@ a new repository; ``config.yaml`` says it in its first lines. A credential in an
 ``[REDACTED]`` in the generated file, which ``warnings`` names too. An agent without
 credentials is deployed with the ``config.yaml`` the user wrote.
 
+``/spec-driven/push-to-github`` with the code of a generator replaces the keys, tokens
+and passwords in its YAML files with ``[REDACTED]``, and ``warnings`` names the files.
+
 Sign-in and the session
 -----------------------
 
@@ -228,8 +231,20 @@ commit the run started from, recorded in the run's
 
 - **The branch has not moved**: the branch is fast-forwarded.
 - **It has moved**: the commit is merged with the newer ones (next section).
+- **The base is not in the branch** (the run started from another branch): only what
+  the run changed since its base reaches the branch, as one commit, and ``warnings``
+  says so. The other commits of the branch it started from stay there, and the
+  README and the run records of the target branch are left as they are.
 - **The merge fails**: the commit stays on a ``besser/sync-<sha>`` branch and the
-  answer is ``status: "conflict"``. Nothing is overwritten.
+  answer is ``status: "conflict"``. Nothing is overwritten. When the base is not in the
+  branch, that commit starts where the two histories parted: each file on it is the
+  target branch's with the run's change merged in, and has the run's text only in the
+  lines that do not fit. Its pull request shows a conflict where the target branch
+  changed the same lines, and merging it takes nothing back. ``warnings`` names a file
+  that the run deleted or set back although the target branch got it on its own: a pull
+  request cannot show that.
+- **The branch does not exist (any more)**: an agent push answers 422 and names it.
+  Nothing is pushed to another branch in its place.
 - **The branch moves while committing** (someone pushed between reading the
   head and moving it, which GitHub refuses with 422): the commit is made again
   on the new head, once; a second race is reported as a conflict (HTTP 409).

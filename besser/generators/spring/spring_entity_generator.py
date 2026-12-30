@@ -497,7 +497,7 @@ class SpringEntityGenerator(SpringSubGenerator):
         if any(attr["is_generated"] for attr in attributes):
             imports.add("jakarta.persistence.GeneratedValue")
             imports.add("jakarta.persistence.GenerationType")
-        if any(not attr["is_enum"] for attr in attributes):
+        if any(not attr["is_enum"] or not attr["is_optional"] for attr in attributes):
             imports.add("jakarta.persistence.Column")
 
         return imports

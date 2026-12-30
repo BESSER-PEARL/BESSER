@@ -111,8 +111,8 @@ step cannot wait, and if you edited an app that you want to generate again, do :
    * More OCL rules are enforced by the generated FastAPI backend: those with ``let``, computations, dates, enumeration
      values or the type of an object. They were a ``TODO`` comment in the code. The backend answers 422 with the name of
      the rule, also when you change a record that breaks it already. Django and Pydantic check more rules on one record.
-   * An attribute with several values (``0..*``) gives a validation warning: the Java, Supabase and Flutter generators
-     store one value. The others hold a list, see
+   * An attribute with several values (``0..*``) gives a validation warning: the Supabase and Flutter generators store
+     one value. The others hold a list, see
      :ref:`the changes for such attributes <v910-several-values>`.
    * An association with three or more ends gives a validation warning, because every generator leaves it out.
    * An abstract class cannot be created in the generated Python classes, in a standalone Pydantic file and in Java.
@@ -336,8 +336,12 @@ An app or a FastAPI backend can ask people to sign in. The option is ``accounts`
 * **A page to sign in on.** With a login component on a page of the GUI model, a web app asks people to sign in there, on
   all its pages, without the option. It can offer **Google and Microsoft** beside the user name and the password. The
   administrator adds people by e-mail address: having a Google or Microsoft account alone opens nothing. A button appears
-  once the client id and the secret are in the environment of the app, whose ``README.md`` says what to register. An app
-  that has accounts already keeps them. See :ref:`gui-login` and :ref:`backend-providers`.
+  once the client id and the secret, and for Microsoft also the tenant, are in the environment of the app, whose
+  ``README.md`` says what to register. An app that has accounts already keeps them, also when the Spec-Driven Agent
+  changes it: a later run keeps the API closed, and a login component added later brings its accounts. **One exception:**
+  after the last login component was removed from the GUI model, the next run of the agent makes the backend without
+  accounts. Everyone who reaches the app can then read and change its data, and the result of the run says so. See
+  :ref:`gui-login`, :ref:`backend-providers` and :ref:`spec-driven-regeneration`.
 * The app needs two more packages, ``argon2-cffi`` and ``limits``, and with a provider ``pyjwt`` and ``httpx``. They are in its
   ``requirements.txt``.
 * There are no rights per class or per record. An agent of the app answers anyone who reaches its port, signed in or not.
@@ -373,7 +377,8 @@ price: ``besser model add-attribute Book "price:float(10,2)"``. Without them not
 ``DECIMAL(precision, scale)``, and the values in Python stay ``float``. Pydantic, the FastAPI backend and Django refuse a value
 with more digits, the forms of a web app say so before it is sent, and Supabase, Spring, JSON Schema and the generated tests follow
 them too. A generated backend keeps its records when an attribute
-gets them later, if every value fits. See :doc:`../../buml_language/model_types/structural`.
+gets them later, if every value fits; so does a Django project. The import of SQL scripts and of code reads them. See
+:doc:`../../buml_language/model_types/structural`.
 
 Easier to use
 -------------
@@ -423,6 +428,13 @@ Generated web apps
 * With ``uniform_responses``, ``(await bookApi.create(...)).id`` is the id of the new record, and ``API.md`` shows the answer.
 * An edit form of a class opens on the page of a record of its subclass. Changing one field in a table no longer turns an
   unanswered yes/no into No.
+* **Pages use what you set.** A yes/no field starts from the default of its class, a required group of checkboxes needs a
+  tick, a column heading and the legend of a map stay as you typed them, "has no value" finds the empty records, and
+  the details of a record show a related record that has no role name.
+* **Phone and tablet settings** of charts, cards, tables, maps and chats apply. Before, they had no effect: look at your
+  pages on a phone after generating again.
+* **A chat shows every kind of reply:** options as buttons, pictures, files, speech, places and answers from documents.
+  Some of them emptied the page.
 * The agents of an app can run side by side without Docker; the app's ``README.md`` gives the commands, and says where the
   bot token of an agent on Telegram goes. A chat that names an agent the app cannot reach says so. Before, another agent
   could answer in it.
@@ -546,6 +558,9 @@ GitHub
   and the default branch stays as it is.
 * If the repository's model has elements your project does not have, and the editor cannot know whether you removed them,
   the deploy waits on such a branch too, and the editor names them.
+* **Code goes to the branch you choose, and only the code of the run.** When a run started from another branch, the other
+  changes of that branch stay out. When the branch does not exist any more, nothing is pushed and the message names it.
+* An agent with a document store is published with the packages it needs.
 * The last deploy is also found from another browser, for apps deployed with BESSER 8.11.0 or later.
 * **The keys, tokens and passwords of an agent stay out of the repository.** Render asks for them when it creates the
   service. To start the agent on your computer, write them into its ``config.yaml`` first and do not commit that; the file
@@ -631,6 +646,15 @@ Spec-Driven Agent
 * When the provider starts to refuse your API key in the middle of a run, you get the files written so far. When only the
   connection is lost, **Reconnect** follows the run again. Opening another project stops a run, so the editor asks first.
 * A run for a web app stops when its screens cannot be read, and says where. It built the app without them before.
+* **A request to rewrite an app in another framework is followed**, also when BESSER generates that framework ("rewrite it
+  in Django"). Before, the run kept the framework the app had. Screens you change in the editor still reach the pages after
+  a run that was stopped and resumed.
+* **A good app is not called broken.** An app that needs environment variables, a Django app named ``data`` and a frontend
+  with lint warnings pass the checks. A build that loads fonts from the internet is listed as not checked. The agent no
+  longer changes such code.
+* **A run stops what its commands left running**, on macOS too. On Windows it does not, and without the sandbox of a Linux
+  server a process that made a session of its own goes on. In that sandbox a run may use 10 GB of disk. See
+  :doc:`../../spec_driven_agent/tools`.
 * **It repeats less.** A check that BESSER ran after the agent's last change counts, so the agent is not asked to run it
   again. A menu that several screens share is described to the model once.
 
@@ -730,7 +754,8 @@ Terraform
 * Several deployments or services of a cluster have a name each (``default-1``, ``default-2``). They all had the same one.
   They are numbered in the order of their names: one added earlier in the alphabet moves the numbers after it, so read
   ``terraform plan`` before you apply it.
-* A Google Cloud cluster with networks and subnets of its own can be generated. It stopped with an error.
+* A cluster with networks and subnets of its own (``net_config=False``) gives files that Terraform accepts, on both
+  providers. So does a deployment with several containers, and a service of type ``ingress`` or ``egress``.
 
 Backends of models with inheritance
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -905,11 +930,23 @@ an employee, has its foreign key, and PostgreSQL runs a script with an enumerati
 Deleting a record deletes the parts of a composition only: an optional reference to it becomes empty, and a required one
 refuses the deletion. Before, every record that referred to it was deleted as well. See :doc:`../../generators/supabase`.
 
+* Every link to the user class has a column: next to the owner of a task also its reviewer, and the manager of a user. They
+  were left out. A required one cannot be added to a table with rows: fill it in a migration of your own first.
+* A record links only records that its user can read, also in tables that exist.
+* Two classes that need each other take a first record, and a literal added to an enumeration reaches the database.
+* What has no table, an association class and its links, is named in a warning. A link to one stopped the whole file.
+
+**SQL.** An enumeration may be called like a word of SQL (``Order``) in PostgreSQL. SQL Server stores several records
+without a partner in an optional one-to-one association.
+
 **Java and Spring.** A class called like a library type (``Table``, ``Service``, ``List``), or with an operation called like
-a getter, gives code that compiles. A ``float`` attribute is a 64-bit ``double``.
+a getter, gives code that compiles. A ``float`` attribute is a 64-bit ``double``. In the Java classes an attribute with
+several values is a ``List``, and a method with package visibility compiles.
 
 **Spring.** Reading a record with links in both directions answers with it and its direct links; it failed before. A record
-without a required link is refused.
+without a required link is refused, and so is one without a required enumeration value. A class or attribute called like a
+word of SQL (``order``, ``value``, ``Group``) is stored; its table was not made. A ``POST`` with the identifier of a record
+that exists answers 409; it replaced the record.
 
 **RDF.** The property of a one-to-many association points from the class that has the end to the class at the end; its
 domain and range were the other way round. The range of an enumeration attribute is the enumeration, no longer a type of
@@ -939,7 +976,8 @@ needs ``besser`` installed where it runs. See :doc:`../../buml_language/model_bu
      one-to-one association can now be in the other table, that of the class that requires the link: copy the links there.
      The column
      of a required link is ``NOT NULL`` in new tables: give each record its link first. Java code of your own that reads a
-     decimal number as ``Float`` needs ``Double``.
+     decimal number as ``Float`` needs ``Double``. A column named like a word of SQL (``date``) is written in quotes: in a
+     database that keeps other names in capitals, such as Oracle or an H2 file, rename it to small letters first.
    * **MySQL and MariaDB:** a column that exists stays ``FLOAT``. Change it with
      ``ALTER TABLE bill MODIFY total DOUBLE NOT NULL;``, without ``NOT NULL`` for an optional attribute.
    * **Standalone REST API:** ``POST`` and ``PUT`` refuse related records that do not exist, unless the generator runs with

@@ -1127,3 +1127,31 @@ def test_an_object_takes_no_text_longer_than_its_attribute(besser, tmp_path):
     assert run.returncode == 2 and "'Dune II' has 7 characters, and the attribute takes at most 4" in run.stderr
     run = besser("model", "set-attribute", "Book.title", ":str(3)")
     assert run.returncode == 2 and "has 4 characters, and the attribute takes at most 3" in run.stderr
+
+
+@pytest.mark.parametrize("change, said", [
+    (("add-attribute", "Book", "price:float(5,2)=12345.6"), "Book.price: 12345.6 has too many digits"),
+    (("add-attribute", "Book", "price:float(5,2)=2.345"),
+     "at most 3 before the decimal point and 2 after it (float(5,2))"),
+    (("set-attribute", "Book.pages", ":float(2)=300"), "Book.pages: 300 has too many digits"),
+])
+def test_a_default_with_more_digits_than_the_attribute_is_refused(edit, change, said):
+    """It was taken without a word: the app then stored 2.345 as 2.35."""
+    run, text = edit(INLINE, *change)
+    assert run.returncode == 2 and said in run.stderr and text == INLINE
+
+
+def test_a_default_that_the_new_digits_do_not_fit_is_refused(edit, besser, tmp_path):
+    run, text = edit(INLINE, "add-attribute", "Book", "price:float=12345.6", "sum:float(10,2)=0.30000000000000004")
+    assert run.returncode == 0  # and of 0.1 + 0.2 the 15 digits count that a float keeps
+    refused = besser("model", "set-attribute", "Book.price", ":float(5,2)")
+    assert refused.returncode == 2 and "Book.price: 12345.6 has too many digits" in refused.stderr
+    assert (tmp_path / "model.py").read_text() == text
+
+
+def test_another_change_of_an_attribute_whose_default_does_not_fit_is_made(edit, besser, write):
+    """A model from elsewhere can have such a default: ``besser validate`` warns, and the attribute can still change."""
+    _, text = edit(INLINE, "add-attribute", "Book", "price:float(5,2)=2.5")
+    write("model.py", text.replace("default_value=2.5", "default_value=12345.6"))
+    assert "does not fit its precision and scale (5, 2)" in besser("validate", "model.py").stdout
+    assert besser("model", "set-attribute", "Book.price", "--read-only").returncode == 0

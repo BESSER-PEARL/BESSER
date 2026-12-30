@@ -185,6 +185,8 @@ A ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-propert
 ``DECIMAL(precision, scale)`` column, written ``_Decimal(10, 2)`` in the module. The value is rounded to the scale when it is
 saved, on SQLite too, which itself keeps every digit, and stays a ``float`` in Python. Arithmetic inside a query
 (``select(Item.price * 2)``) gives a Python ``Decimal``. Without a precision the column stays ``Float``.
+The generator refuses an attribute with more digits than the database given as ``dbms`` can hold: 1000 on PostgreSQL,
+65 on MySQL and MariaDB (30 and 38 of them after the point), 38 on SQL Server and Oracle.
 
 An attribute named ``metadata``, ``registry`` or ``_sa_registry`` keeps that column name, but its
 mapped attribute takes a trailing underscore (``metadata_``, another one while the model already

@@ -121,10 +121,10 @@ class SQLGenerator(GeneratorInterface):
             ddl_dump_code = '''
 
 from sqlalchemy import (
-    CheckConstraint as _CheckConstraint, String as _String, column as _column,
-    create_mock_engine as _create_mock_engine, literal as _literal,
+    CheckConstraint as _CheckConstraint, Index as _Index, String as _String, UniqueConstraint as _UniqueConstraint,
+    and_ as _and, column as _column, create_mock_engine as _create_mock_engine, literal as _literal,
 )
-from sqlalchemy.schema import AddConstraint, CreateIndex, CreateTable
+from sqlalchemy.schema import AddConstraint, CreateIndex, CreateTable, sort_tables_and_constraints
 import os
 import re
 
@@ -171,13 +171,19 @@ if 'DIALECT_PLACEHOLDER'.lower() == 'postgresql':
     for table in Base.metadata.tables.values():
         for col in table.columns:
             if isinstance(col.type, Enum):
-                enum_name = getattr(col.type, 'name', None) or (getattr(col, 'name', 'unknown_enum') + '_enum')
+                enum_name = _ddl_dialect.identifier_preparer.quote(  # as the column names it: an enumeration Order
+                    getattr(col.type, 'name', None) or (getattr(col, 'name', 'unknown_enum') + '_enum'))
                 enum_class = getattr(col.type, 'enum_class', None)
                 if enum_class:
                     enum_values = [repr(e.value) for e in enum_class]
                     statement = f"CREATE TYPE {enum_name} AS ENUM ({', '.join(enum_values)})"
                     if statement not in ddl_statements:  # one type, however many columns have it
                         ddl_statements.append(statement)
+
+# The keys of tables that refer to each other: neither table can come first.
+for table, keys in sort_tables_and_constraints(sorted(Base.metadata.tables.values(), key=lambda table: table.name)):
+    for key in keys if table is None else ():
+        key.use_alter = True
 
 for table in Base.metadata.sorted_tables:
     if 'DIALECT_PLACEHOLDER' in ('sqlite', 'mssql', 'oracle'):  # they have no type for an enumeration
@@ -186,6 +192,16 @@ for table in Base.metadata.sorted_tables:
             if enum_class:
                 table.append_constraint(_CheckConstraint(
                     _column(col.name).in_([_literal(e.value, _String) for e in enum_class])))
+    if 'DIALECT_PLACEHOLDER' == 'mssql':  # UNIQUE takes one row without a value there: an index can leave these out
+        for key in [key for key in table.constraints if isinstance(key, _UniqueConstraint)]:
+            optional = [col for col in key.columns if col.nullable]
+            if optional:
+                table.constraints.remove(key)
+                _Index("_".join(["uq", table.name, *(col.name for col in key.columns)])[:128], *key.columns, unique=True,
+                       mssql_where=_and(*(col.isnot(None) for col in optional)))
+                # An index with a condition needs it, and sqlcmd starts with it off.
+                if "SET QUOTED_IDENTIFIER ON" not in ddl_statements:
+                    ddl_statements.insert(0, "SET QUOTED_IDENTIFIER ON")
     ddl_statements.append(str(CreateTable(table).compile(dialect=_ddl_dialect)))
     for index in sorted(table.indexes, key=lambda index: index.name):
         ddl_statements.append(str(CreateIndex(index).compile(dialect=_ddl_dialect)))

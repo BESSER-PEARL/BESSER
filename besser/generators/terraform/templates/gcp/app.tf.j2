@@ -37,7 +37,7 @@ resource "kubernetes_deployment_v1" "default-{{loop.index}}" {
   metadata {
     name = "{{dep.name}}" 
     labels = {
-      app = "{%for cont in dep.containers | sort(attribute='name', case_sensitive=true) %}{{cont.application.name}}{%if not loop.last%},{%endif%}{%endfor%}"   {###Only One APP#}
+      app = "{{dep | app_label}}"   {#see app_label#}
     }
   }
 
@@ -46,14 +46,14 @@ resource "kubernetes_deployment_v1" "default-{{loop.index}}" {
 
     selector {
       match_labels = {
-        app = "{%for cont in dep.containers | sort(attribute='name', case_sensitive=true) %}{{cont.application.name}}{%if not loop.last%},{%endif%}{%endfor%}"   {###Only One APP#}
+        app = "{{dep | app_label}}"   {#see app_label#}
       }
     }
 
     template {
       metadata {
         labels = {
-          app = "{%for cont in dep.containers | sort(attribute='name', case_sensitive=true) %}{{cont.application.name}}{%if not loop.last%},{%endif%}{%endfor%}"   {###Only One APP#}
+          app = "{{dep | app_label}}"   {#see app_label#}
         }
       }
 
@@ -94,14 +94,14 @@ resource "kubernetes_service_v1" "default-{{loop.index}}" {
 
   spec {
     selector = {
-      app = "{{service.application.name}}"
+      app = "{{service | selected_label(public_cluster.deployments)}}"
     }
     port {
       port        = {{service.port}}
       target_port = {{service.target_port}}
     }
 
-    type = "{{service.type | to_str}}"
+    type = "{{service | service_type}}"
   }
 
   depends_on = [time_sleep.wait_service_cleanup]
@@ -116,8 +116,10 @@ resource "time_sleep" "wait_service_cleanup" {
 
   destroy_duration = "180s"
 }
+{% if address_service %}
 output "load_balancer_ip" {
   value = kubernetes_service_v1.default-{{address_service}}.status.0.load_balancer.0.ingress.0.ip
 }
+{% endif %}
 
 # [END gke_quickstart_autopilot_app]

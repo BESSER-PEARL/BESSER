@@ -3,7 +3,7 @@ class Comments
 class Posts
   title: str max_length=200
   body: str?
-  rating: float? default_value=0.0
+  rating: float? precision=3 scale=1 default_value=0.0
   published_at: datetime?
   flags: str?
 class Tags

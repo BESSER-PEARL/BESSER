@@ -1,4 +1,4 @@
-import React, { useState, useRef } from "react";
+import React, { useEffect, useState, useRef } from "react";
 
 // ─── Alert ────────────────────────────────────────────────────────────────────
 
@@ -457,6 +457,22 @@ export function MultiSelectInput({
         <input key={val} type="hidden" name={name} value={val} />
       ))}
       {required && <SubmittedValue value={selected.join(",")} required />}
+    </div>
+  );
+}
+
+// ─── Checkbox group ───────────────────────────────────────────────────────────
+
+/** Checkboxes of which at least one has to be ticked: a browser can only ask for each box by itself. */
+export function RequiredGroup({ id, style, children }: { id?: string; style?: React.CSSProperties; children: React.ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [ticked, setTicked] = useState("");
+  const read = () => setTicked(box.current?.querySelector("input:checked") ? "yes" : "");
+  useEffect(read, []);
+  return (
+    <div id={id} ref={box} style={{ position: "relative", ...style }} onChange={read}>
+      {children}
+      <SubmittedValue value={ticked} required />
     </div>
   );
 }

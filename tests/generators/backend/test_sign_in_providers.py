@@ -310,6 +310,34 @@ def test_a_domain_lets_in_the_accounts_its_organisation_manages(boot, person, ge
     assert (isinstance(answer, dict) and answer["role"] == "member") is gets_in, answer
 
 
+@pytest.mark.parametrize("person", [
+    {}, {"email": "Bob@Example.org"}, {"email": "robert@example.org"}, {"sub": "2"},
+], ids=["the same", "another spelling", "a new address", "a new identity"])
+def test_a_removed_person_stays_out_until_an_administrator_adds_them(boot, person):
+    """With a domain, whoever has an address in it gets an account: not a person whose account was removed."""
+    app = boot(SIGN_IN_DOMAINS="example.org")
+    app.server.person["hd"] = "example.org"
+    account = app.sign_in()["id"]
+    assert app.client.delete(f"/auth/accounts/{account}", headers=app.admin).status_code == 204
+
+    app.server.person.update(person)
+    assert app.sign_in() == "not_invited" and list(app.listed()) == ["ada"]
+    app.server.person.update(sub="3", email="eve@example.org")
+    assert app.sign_in()["username"] == "eve@example.org"  # anybody else of the domain gets in as before
+
+    app.server.person = {"sub": "1", "email_verified": True, "hd": "example.org", "email": "bob@example.org", **person}
+    assert app.invite(app.server.person["email"]).status_code == 201
+    assert app.sign_in()["username"] == app.server.person["email"].lower()
+
+
+def test_an_account_with_a_password_that_was_removed_counts_by_its_user_name(boot):
+    app = boot(SIGN_IN_DOMAINS="example.org")
+    app.server.person["hd"] = "example.org"
+    app.client.post("/auth/accounts", json={"username": "Bob@example.org", "password": "bob-password"}, headers=app.admin)
+    assert app.client.delete("/auth/accounts/2", headers=app.admin).status_code == 204
+    assert app.sign_in() == "not_invited"
+
+
 # ── Microsoft ───────────────────────────────────────────────────────────────
 
 def _microsoft(app, tenant=TENANT, issuer=None, **claims):
@@ -500,6 +528,55 @@ def test_a_provider_that_refuses_the_secret_or_does_not_answer(app, monkeypatch,
     app.module._documents.clear()
     app.module.PROVIDERS["google"] = dataclasses.replace(app.module.PROVIDERS["google"], address="http://localhost:1")
     assert app.start().headers["location"] == APP + "/#sign-in-problem=unreachable"
+
+
+def test_the_keys_are_read_with_the_certificates_everything_else_is(app, monkeypatch, tmp_path, caplog):
+    """A Python without root certificates of its own read all but the keys of the provider, which httpx does not ask for."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.x509.oid import NameOID
+
+    import datetime
+    import ssl
+
+    with OpenIdServer() as server:
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        certificate = (
+            x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(server.key.public_key())
+            .serial_number(1).not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
+            .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+            .sign(server.key, hashes.SHA256()))
+        file = tmp_path / "server.txt"
+        file.write_bytes(certificate.public_bytes(serialization.Encoding.PEM) + server.key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(file)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        server.address = server.address.replace("http:", "https:")
+        server.reset()
+        trusted = ssl.create_default_context(cafile=file)
+        monkeypatch.setattr(httpx, "create_ssl_context", lambda *_, **__: trusted)
+        for call in ("get", "post"):
+            ask = getattr(httpx, call)
+            monkeypatch.setattr(app.module.httpx, call, lambda *args, ask=ask, **more: ask(*args, verify=trusted, **more))
+        app.server = server
+        for name, provider in app.module.PROVIDERS.items():
+            app.module.PROVIDERS[name] = dataclasses.replace(provider, address=server.address)
+        app.invite()
+
+        assert app.sign_in()["username"] == "bob@example.org", caplog.text
+
+
+def test_keys_that_cannot_be_read_are_no_refused_person(app, monkeypatch, caplog):
+    app.invite()
+    monkeypatch.setattr(app.module.jwt.PyJWKClient, "fetch_data", lambda _: (_ for _ in ()).throw(
+        jwt.PyJWKClientConnectionError("no route")))
+    assert app.sign_in() == "unreachable"
+    assert "Google does not give its signing keys" in caplog.text
 
 
 def test_no_secret_and_no_token_reaches_a_browser_a_log_or_the_database(app, folder, caplog):

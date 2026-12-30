@@ -6,7 +6,7 @@ from besser.BUML.metamodel.structural import (
     DomainModel, Class, Property, StringType
 )
 from besser.BUML.metamodel.deployment import (
-    DeploymentModel, PublicCluster, Deployment, Service, Container,
+    DeploymentModel, PublicCluster, Deployment, Service, Container, IPRange, IPRangeType, Network, Subnetwork,
     Application, Resources, Region, Zone, ServiceType, Protocol, Provider
 )
 from besser.generators.terraform import TerraformGenerator
@@ -145,3 +145,83 @@ def test_the_address_is_that_of_the_service_with_the_ingress(deployment_model, t
     named = set(re.findall(r"kubernetes_service_v1\.default-(\d+)\.", code))
     assert re.search(r'"default-2" \{\s+metadata \{\s+name = "web"', code)
     assert named == {"2"}
+
+
+def _cluster(folder, provider, apps=("shop",), types=(ServiceType.lb,), subnets=()):
+    """``subnets``: a tuple of name, network, and the ranges as (address, type, public)."""
+    size, config = Resources(250, 256), folder / "cluster.conf"
+    config.write_text('project = "p"\naccess_key = "a"\nsecret_key = "b"\n', encoding="utf-8")
+    made = {name: Application(name, f"example/{name}", 8000, size, None) for name in apps}
+    services = {Service(f"web{number}", 80 + number, 8000, type_, Protocol.tcp, made[apps[number % len(apps)]])
+                for number, type_ in enumerate(types)}
+    cluster = PublicCluster("main", services, {Deployment("all", 2, {Container(app, made[app], size) for app in apps})},
+                            {Region("us-east-1", set())}, 3, provider, str(config), net_config=not subnets)
+    networks = {network: Network(network) for _, network, _ in subnets}
+    cluster.networks = set(networks.values())
+    cluster.subnets = {Subnetwork(name, {IPRange(f"{name}{number}", address, type_, public)
+                                         for number, (address, type_, public) in enumerate(ranges)}, networks[network])
+                       for name, network, ranges in subnets}
+    return cluster
+
+
+def _code(cluster, folder):
+    TerraformGenerator(DeploymentModel("Shop", {cluster}), output_dir=str(folder)).generate()
+    return "\n".join(path.read_text(encoding="utf-8") for path in sorted(folder.glob("*_main/*.tf")))
+
+
+SUBNET, POD, SERVICE = IPRangeType.subnet, IPRangeType.pod, IPRangeType.service
+OWN = {
+    Provider.google: [("first", "net2", [("10.0.0.0/16", SUBNET, True), ("10.1.0.0/16", POD, False),
+                                         ("10.2.0.0/20", SERVICE, False)]),
+                      ("second", "net1", [("10.3.0.0/16", SUBNET, True)])],
+    Provider.aws: [("first", "net", [("10.7.0.0/20", SUBNET, True)]), ("second", "net", [("10.7.16.0/20", SUBNET, True)]),
+                   ("third", "net", [("10.7.32.0/20", SUBNET, False)])]}
+
+
+@pytest.mark.parametrize("provider", list(OWN))
+@pytest.mark.parametrize("case", ["plain", "own network", "own public network", "two containers", "ingress and egress",
+                                  "egress"])
+def test_every_name_in_the_files_is_defined_and_every_brace_closed(tmp_path, provider, case):
+    """``terraform validate`` refused a modelled network, a deployment of two containers and a service that is no load
+    balancer. These are its first two rules; it is not in the test environment."""
+    options = {
+        "own network": {"subnets": OWN[provider]}, "own public network": {"subnets": OWN[provider][:2]},
+        "two containers": {"apps": ("shop", "cache"), "types": (ServiceType.lb, ServiceType.lb)},
+        "ingress and egress": {"types": (ServiceType.ingress, ServiceType.ingress, ServiceType.egress)},
+        "egress": {"types": (ServiceType.egress,)}}.get(case, {})
+    code = _code(_cluster(tmp_path, provider, **options), tmp_path)
+    code = re.sub(r"(?m)^\s*#.*$", "", code)
+    assert "???" not in code and code.count("{") == code.count("}") and code.count("[") == code.count("]")
+    defined = re.findall(r'(?m)^\s*(?:resource|data) "(\w+)" "([\w-]+)"', code)
+    assert len(defined) == len(set(defined))
+    used = set(re.findall(r"\b((?:aws|google|kubernetes)_\w+)\.([\w-]+)\.", code))
+    assert used and used <= set(defined)
+    assert set(re.findall(r'\stype = "(\w+)"', code.split('"kubernetes_service_v1"', 1)[1])) <= {"LoadBalancer", "ClusterIP"}
+
+
+@pytest.mark.parametrize("provider", list(OWN))
+def test_the_cluster_is_in_the_modelled_network(tmp_path, provider):
+    code = _code(_cluster(tmp_path, provider, subnets=OWN[provider]), tmp_path)
+    if provider is Provider.google:
+        network, = re.findall(r'"google_compute_network" "(default-\d)" \{\s+name\s+= "net2"', code)
+        assert re.search(rf"network\s+= google_compute_network\.{network}\.id\s+subnetwork = "
+                         r"google_compute_subnetwork\.default-1\.id", code)
+        assert 'cluster_secondary_range_name = "first1"' in code and 'services_secondary_range_name = "first2"' in code
+    else:
+        assert set(re.findall(r'cidr_block\s+= "(10[\d./]+)"', code)) == {
+            "10.7.0.0/16", "10.7.0.0/20", "10.7.16.0/20", "10.7.32.0/20"}
+
+
+@pytest.mark.parametrize("provider", list(OWN))
+def test_each_service_selects_the_deployment_of_its_application(tmp_path, provider):
+    """The label was ``cache,shop``, which Kubernetes refuses, and each service asked for one of the two."""
+    code = _code(_cluster(tmp_path, provider, apps=("shop", "cache"), types=(ServiceType.lb,) * 2), tmp_path)
+    labels = re.findall(r'\bapp = "([^"]*)"', code)
+    assert len(labels) == 5 and len(set(labels)) == 1 and re.fullmatch(r"[A-Za-z0-9]([\w.-]*[A-Za-z0-9])?", labels[0])
+
+
+def test_a_network_without_a_subnet_is_reported(tmp_path, caplog):
+    cluster = _cluster(tmp_path, Provider.aws, subnets=OWN[Provider.aws])
+    cluster.subnets = set()
+    _code(cluster, tmp_path)
+    assert "subnet" in caplog.text

@@ -867,7 +867,7 @@ class GuiSerializationMixin:
                         "label": attr.name,
                         "type": "str",
                         "required": False,
-                        "defaultValue": getattr(attr, "default_value", None),
+                        "defaultValue": _default_text(attr.default_value),
                     }
 
                     if isinstance(field_type, Enumeration):
@@ -962,7 +962,7 @@ class GuiSerializationMixin:
                 serialized_layers.append(
                     self._clean_dict(
                         {
-                            "name": layer.name,
+                            "name": layer.label or layer.name,
                             "type": lt.value,
                             "dataBinding": self._serialize_data_binding(
                                 getattr(layer, "data_binding", None), owner=layer
@@ -1335,7 +1335,9 @@ class GuiSerializationMixin:
             if decimal_step and input_field.field_type == InputFieldType.Slider:
                 step = float(decimal_step)  # SliderInput takes a number
         default_value = input_field.default_value
-        if default_value is None:
+        # The editor stores "not ticked" for a box that nobody set: the class says what that one starts from
+        unset = default_value == "False" and input_field.field_type in (InputFieldType.Checkbox, InputFieldType.Toggle)
+        if default_value is None or unset and "default" in binding:
             default_value = binding.pop("default", None)
         options = [{"value": o.value, "label": o.label} for o in input_field.options]
         if not options and is_block and "field" not in binding and input_field.field_type in _CHOICE_TYPES:

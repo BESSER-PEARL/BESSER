@@ -883,6 +883,7 @@ def _parse_map_layer(layer_entry: Dict[str, Any], class_model, domain_model) -> 
 
     return MapLayer(
         name=layer_name,
+        label=layer_entry["name"] if layer_entry.get("name", layer_name) not in ("", None, layer_name) else None,
         layer_type=layer_type,
         latitude_field=_layer_field("latitudeField"),
         longitude_field=_layer_field("longitudeField"),

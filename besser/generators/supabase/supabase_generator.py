@@ -11,7 +11,7 @@ from besser.BUML.metamodel.traceability.traceability import model_elements
 from besser.generators import GeneratorInterface
 from besser.generators.attribute_defaults import TEMPORAL_TYPES, has_default, temporal_default
 from besser.generators.default_literals import InvalidDefaultValueError, enum_member, python_default
-from besser.generators.structural_utils import external_id_key, get_foreign_keys
+from besser.generators.structural_utils import external_id_key, get_deferred_fk_associations, get_foreign_keys
 from besser.utilities.generation_trace import traced_environment
 from besser.utilities.utils import sort_by_timestamp
 
@@ -42,8 +42,11 @@ class SupabaseGenerator(GeneratorInterface):
       - Any class reachable from the user-root via associations, own or
         inherited, and every subclass of one or of the user-root gets a
         denormalized ``user_id UUID`` column referencing ``public.<user_root>``,
-        and RLS policies keyed on ``auth.uid() = user_id``. Association FKs
-        pointing AT the user-root are suppressed to avoid duplicate columns.
+        and RLS policies keyed on ``auth.uid() = user_id``. That column is the
+        association FK pointing AT the user-root as well; a class with several
+        has a column for each of the others.
+      - A user links their records only to rows they can read: the trigger
+        ``check_linked_rows`` asks the policies, which a foreign key does not.
       - Every other table is shared: RLS with one policy, read for signed-in
         users. Without a user-root that is every table, with a warning.
       - A new table gets its RLS, grants and policies in the statement that
@@ -223,12 +226,44 @@ class SupabaseGenerator(GeneratorInterface):
             columns = [attr.name for attr in attributes if not (is_per_user and attr.name == "user_id")]
             yield 'UNIQUE ("{}")'.format('", "'.join(map(self._safe_ident, ["user_id"] * is_per_user + columns)))
 
-    def _one_for_each_user(self, cls, user_root, fkeys):
-        """Whether a user has one record of ``cls`` at most: all its foreign keys to the user are one-to-one."""
-        held = [association for owner in (cls, *cls.all_parents()) for association in owner.associations
-                if (entry := fkeys.get(association.name)) and entry[0] == owner.name
-                and next(end for end in association.ends if end.name == entry[1]).type is user_root]
-        return bool(held) and all(end.multiplicity.max == 1 for association in held for end in association.ends)
+    def _owner_end(self, cls, user_root, fkeys):
+        """The end to the user class that the column ``user_id`` of the table of ``cls`` stores, or None. Of several it
+        is one the topmost class has, so that a subclass has the same owner; of these the one named ``user``, else a
+        required one, else the first by name. A user and its subclasses are users: their links lead to other ones."""
+        if cls is user_root or user_root in cls.all_parents():
+            return None
+        held = [(len(owner.all_parents()), end.name != "user", end.multiplicity.min == 0, end.name, end)
+                for owner, end in self._ends_to_user(cls, user_root, fkeys)]
+        return min(held, key=lambda link: link[:-1])[-1] if held else None
+
+    @staticmethod
+    def _ends_to_user(cls, user_root, fkeys):
+        """``(class, end)`` of each foreign key to the user class that ``cls`` has, its own and those it inherits."""
+        return [(owner, end) for owner in (cls, *cls.all_parents()) for association in owner.associations
+                for end in association.ends
+                if end.type is user_root and fkeys.get(association.name) == [owner.name, end.name]]
+
+    def _links_that_wait(self, user_root, fkeys):
+        """The associations whose foreign key is nullable although the end is required: in a circle of classes that
+        require each other, nobody could save a first row. A circle through the user class is none: signing up
+        makes the row of the user, without its links."""
+        requires = {}
+        for association in self.model.associations:
+            holder_name, end_name = fkeys.get(association.name, (None, None))
+            for end in association.ends:
+                if end.name == end_name and end.multiplicity.min > 0 and end.type is not user_root:
+                    holder = self.model.get_class_by_name(holder_name)
+                    for cls in {holder, *holder.all_specializations()} - {user_root}:
+                        requires.setdefault(cls, {})[association.name] = end.type
+        waiting = set()
+        for name in get_deferred_fk_associations(self.model):
+            holders = {cls for cls, links in requires.items() if name in links}
+            reached = [requires[cls][name] for cls in holders]
+            for cls in reached:  # grows while it is read
+                reached.extend(target for target in requires.get(cls, {}).values() if target not in reached)
+            if holders.intersection(reached):
+                waiting.add(name)
+        return waiting
 
     def _classes_for_emit(self, user_root):
         """
@@ -287,13 +322,22 @@ class SupabaseGenerator(GeneratorInterface):
         """The ``REFERENCES`` clause of a foreign key to the table of ``cls``."""
         return f'REFERENCES public."{self._table_name(cls)}"("{self._key_column(cls)}"){on_delete}'
 
-    def _end_column(self, end, user_root, is_per_user):
-        """Pre-escaped name of the column that references the class at ``end``. In a table of the user's records
-        ``user_id`` is the owner: an end ``user`` to another class gets that class in the name."""
+    @staticmethod
+    def _end_column(end, is_per_user, attributes=()):
+        """Name of the column that references the class at ``end``, which is not the owner of the row. In a table of
+        the user's records ``user_id`` is the owner: an end ``user`` gets its class in the name. A column named like
+        one of the ``attributes`` of the table gets ``_fk`` at the end."""
         name = f"{end.name}_id"
-        if is_per_user and name == "user_id" and end.type is not user_root:
+        if is_per_user and name == "user_id":
             name = f"{end.name}_{end.type.name.lower()}_id"
-        return self._safe_ident(name)
+        while any(name == attribute.name for attribute in attributes):
+            name += "_fk"
+        return name
+
+    def _link_check(self, column, cls):
+        """The arguments of the trigger that checks the rows of ``cls`` that ``column`` refers to."""
+        key = self._key_attribute(cls)
+        return ", ".join(f"'{self._safe_string(name)}'" for name in (column, cls.name.lower(), key.name if key else "id"))
 
     # ---------------- Column / table builders ----------------
 
@@ -314,7 +358,9 @@ class SupabaseGenerator(GeneratorInterface):
                 f"Attribute 'user_id' of class '{owner.owner.name}' takes the name of the column that holds the owner "
                 f"of each record in the table of '{cls.name}'. Rename the attribute."
             )
-        one_for_each_user = " UNIQUE" if cls in per_user and self._one_for_each_user(cls, user_root, fkeys) else ""
+        user_end = self._owner_end(cls, user_root, fkeys) if cls in per_user else None
+        one_for_each_user = " UNIQUE" if user_end and all(
+            end.multiplicity.max == 1 for end in user_end.owner.ends) else ""
         if key is not None and not key.is_id:
             logger.warning(
                 "Supabase: class %s has no is_id attribute; using its 'id' "
@@ -389,6 +435,8 @@ class SupabaseGenerator(GeneratorInterface):
             ends = sorted(assoc.ends, key=lambda end: end.name)
             if not all(e.multiplicity.max > 1 for e in ends):
                 continue  # not M:N
+            if any(isinstance(end.type, AssociationClass) for end in ends):
+                continue  # no table to refer to (see _left_out)
 
             is_per_user = any(
                 (user_root is not None and e.type is user_root) or e.type in per_user
@@ -399,7 +447,7 @@ class SupabaseGenerator(GeneratorInterface):
             elements = []
             fk_col_names = []
             for end in ends:
-                col_name = self._end_column(end, user_root, is_per_user)
+                col_name = self._safe_ident(self._end_column(end, is_per_user and end.type is not user_root))
                 fk_col_names.append(col_name)
                 cols.append(f'"{col_name}" UUID NOT NULL {self._references(end.type)}')
                 elements.append((end, "association_end"))
@@ -422,6 +470,8 @@ class SupabaseGenerator(GeneratorInterface):
                 "columns": cols,
                 "is_per_user": is_per_user,
                 "fk_col_names": fk_col_names,
+                "links": [self._link_check(self._end_column(end, is_per_user), end.type)
+                          for end in ends if is_per_user and end.type is not user_root],
             }
 
     @staticmethod
@@ -438,14 +488,16 @@ class SupabaseGenerator(GeneratorInterface):
 
     def _association_fks(self, user_root, per_user, fkeys):
         """
-        Yield ``(table, column, references, nullable, association, unique)`` for each association
-        FK to emit via ALTER TABLE, on the table of the class and of its subclasses.
+        Yield ``(table, column, references, nullable, association, unique, waits, class, link check)``
+        for each association FK to emit via ALTER TABLE, on the table of the class and of its subclasses.
         Deleting the whole of a composition deletes its parts. A record that is only referred to
         leaves an optional reference empty, and cannot be deleted while a required one is there.
-        Suppresses FKs pointing AT the user-root because the denormalized
-        ``user_id`` already covers that relationship.
-        An FK the user-root holds is nullable, like its other columns.
+        An account can always be deleted: a required reference to the user deletes the row.
+        Suppresses the FK to the user-root that the denormalized ``user_id`` already covers.
+        An FK the user-root holds is nullable, like its other columns, and so is one that ``waits``
+        (see ``_links_that_wait``).
         """
+        waiting = self._links_that_wait(user_root, fkeys)
         for assoc in sorted(self.model.associations, key=lambda association: association.name):
             if len(assoc.ends) != 2:
                 continue
@@ -459,24 +511,52 @@ class SupabaseGenerator(GeneratorInterface):
             if target_end is None:
                 continue
             target_cls = target_end.type
-            if user_root is not None and target_cls is user_root:
-                continue
+            if isinstance(target_cls, AssociationClass):
+                continue  # no table to refer to (see _left_out)
             holder = self.model.get_class_by_name(fk_class_name)
             unique = all(end.multiplicity.max == 1 for end in assoc.ends)
             for cls in [holder, *sorted(holder.all_specializations(), key=lambda subclass: subclass.name)]:
                 if isinstance(cls, AssociationClass):
                     continue  # no table (see _classes_for_emit)
-                nullable = target_end.multiplicity.min == 0 or cls is user_root
-                on_delete = (" ON DELETE CASCADE" if target_end.is_composite
+                if target_cls is user_root and target_end is self._owner_end(cls, user_root, fkeys):
+                    continue
+                waits = assoc.name in waiting
+                nullable = target_end.multiplicity.min == 0 or cls is user_root or waits
+                on_delete = (" ON DELETE CASCADE" if target_end.is_composite or target_cls is user_root and not nullable
                              else " ON DELETE SET NULL" if nullable else "")
+                column = self._end_column(target_end, cls in per_user, self._attributes(cls))
+                has_owner = cls in per_user or cls is user_root
                 yield (
                     self._table_name(cls),
-                    self._end_column(target_end, user_root, cls in per_user),
+                    self._safe_ident(column),
                     self._references(target_cls, on_delete),
                     nullable,
                     assoc,
                     unique,
+                    waits,
+                    cls,
+                    self._link_check(column, target_cls) if has_owner and target_cls is not user_root else None,
                 )
+
+    def _left_out(self, user_root, per_user, fkeys):
+        """What the file does not say by itself, one sentence each: the association classes, which have no table, and
+        whose rows those of a class with several links to the user are."""
+        for cls in sorted(self.model.get_classes(), key=lambda cls: cls.name):
+            name = self._reject_control_chars(cls.name, "class name")
+            if isinstance(cls, AssociationClass):
+                linked = sorted({end.type.name for association in cls.associations for end in association.ends
+                                 if end.type is not cls})
+                lost = [*(["its attributes"] if cls.attributes else []),
+                        *([f"its links to {', '.join(linked)}"] if linked else [])]
+                yield (f"The association class '{name}' has no table{': ' if lost else ''}{' and '.join(lost)}"
+                       f"{' are left out' if lost else ''}. To keep them, make it a class with an association to each of "
+                       "the two classes it links.")
+            elif cls in per_user and any(holder is cls for holder, _ in self._ends_to_user(cls, user_root, fkeys)):
+                owner = self._owner_end(cls, user_root, fkeys)
+                others = sorted({end.name for _, end in self._ends_to_user(cls, user_root, fkeys) if end is not owner})
+                if owner and others:
+                    yield (f"Each row of '{name}' belongs to its '{owner.name}', stored in user_id: the user at "
+                           f"{' or '.join(map(repr, others))} cannot reach it until you add a policy.")
 
     def _build_safe_enums(self):
         """Pre-sanitize enums for the template. Skips enums with no literals."""
@@ -532,12 +612,16 @@ class SupabaseGenerator(GeneratorInterface):
             })
         tables.extend(self._junction_tables(user_root, per_user))
         tables, warnings = self._one_for_each_name(tables)
+        warnings.extend(self._left_out(user_root, per_user, fkeys))
         if user_root is None:
             warnings.insert(0, NO_USER_CLASS)
         for warning in warnings:
             logger.warning(warning)
 
         fk_alters = list(self._association_fks(user_root, per_user, fkeys))
+        for table in tables:
+            if table["cls"]:
+                table["links"] = [fk[8] for fk in fk_alters if fk[7] is table["cls"] and fk[8]]
         safe_enums = self._build_safe_enums()
 
         # Migration-ready filename: <YYYYMMDDHHMMSS>_<model_slug>.sql is the

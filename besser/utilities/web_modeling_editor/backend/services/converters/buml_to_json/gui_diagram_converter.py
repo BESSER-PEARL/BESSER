@@ -987,7 +987,7 @@ def _apply_map_attributes(map_comp: Map, attrs: Dict[str, Any]) -> None:
             return getattr(attr, "name", None) or ""
 
         layer_entries.append({
-            "name": getattr(layer, "name", "layer"),
+            "name": layer.label or layer.name,
             "type": (
                 layer.layer_type.value
                 if getattr(layer, "layer_type", None) is not None

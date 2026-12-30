@@ -440,7 +440,7 @@ Each message says what is wrong, why it breaks generation, and how to fix it.
        type. … Replace the attribute with an association.
    * - Attribute with several values
      - warning
-     - Multi-valued attribute: attribute 'tags' of class 'Post' holds several values, and the Java,
+     - Multi-valued attribute: attribute 'tags' of class 'Post' holds several values, and the
        Supabase and Flutter generators store one.
    * - Association with three or more ends
      - warning

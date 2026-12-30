@@ -8,6 +8,8 @@
 // delivery is unknown, index.html for page navigations and the backend for any other path), opens
 // every screen in a fresh tab and prints the report so far, prefixed with MARKER, after each screen.
 // Then it submits the screens' create forms (ui_probe_forms.mjs), in a browser context of their own.
+// In an app with BESSER's accounts (cfg.backend.sign_in) all of that is done signed in, after one look at
+// the first screen as somebody who is not.
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -201,6 +203,21 @@ async function declaredRoutes(backend) {
   }
 }
 
+// A session in an app with BESSER's accounts. The create probe's records come with this account; without them it is made
+// here, as the first one. null when the app lets neither in.
+async function signIn(backend) {
+  for (const step of ["/auth/sign-in", "/auth/sign-up"]) {
+    try {
+      const answer = await fetch(`http://127.0.0.1:${backend.port}${step}`, { method: "POST",
+        headers: { "content-type": "application/json" }, body: JSON.stringify(backend.sign_in),
+        signal: AbortSignal.timeout(10000) });
+      const { access_token: token, expires_at } = answer.ok ? await answer.json() : {};
+      if (token) return { token, expires_at };
+    } catch { /* not signed in: the report says so */ }
+  }
+  return null;
+}
+
 // Passes everything both ways between ``socket`` and a port of this machine.
 function tunnel(socket, port) {
   const upstream = net.connect(port, "127.0.0.1");
@@ -224,12 +241,12 @@ async function forward(ports, backendPort) {
   return bound;
 }
 
-// Whether the API lists each record created before the backend started: its list route,
-// unauthenticated, must return the record's text for a screen to be able to show it.
-function listed(port, seed) {
+// Whether the API lists each record created before the backend started: its list route must return
+// the record's text, to whoever the screens are opened as, for one to be able to show it.
+function listed(port, seed, session) {
   return new Promise((resolve) => {
     const request = http.get({ host: "127.0.0.1", port, path: seed.path, timeout: 10000,
-      headers: { accept: "application/json" } }, (response) => {
+      headers: { accept: "application/json", ...(session && { authorization: `Bearer ${session.token}` }) } }, (response) => {
       let body = "";
       response.on("data", (chunk) => { body = (body + chunk).slice(0, 2000000); });
       response.on("end", () => {
@@ -486,7 +503,8 @@ function shownPath(url) {
   }
 }
 
-async function visit(cdp, url, ownPorts) {
+// ``prepare``: a script that runs in the page before its own ("" for none).
+async function visit(cdp, url, ownPorts, prepare) {
   const screen = {
     url, exceptions: [], console_errors: [], requests: [], calls: [], rendered: null, error_page: null,
     found: [], idle: false, loaded: false, ms: 0, links: [], error: null, request_count: 0, backend_log: "",
@@ -621,6 +639,7 @@ async function visit(cdp, url, ownPorts) {
     ({ targetId } = await cdp.send("Target.createTarget", { url: "about:blank", browserContextId }));
     ({ sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true }));
     for (const domain of ["Runtime", "Network", "Page", "Log"]) await cdp.send(`${domain}.enable`, {}, sessionId);
+    if (prepare) await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: prepare }, sessionId);
     const navigation = await cdp.send("Page.navigate", { url }, sessionId);
     if (navigation.errorText) screen.error = cut(navigation.errorText);
     while (Date.now() < end) {
@@ -677,6 +696,7 @@ async function main() {
   if (left <= 0) throw new Error(`no time was left: ${startedLate}`);
   let backendPort = null;
   let backendPorts = [];
+  let session = null;
   if (cfg.backend) {
     report.backend = await startBackend(cfg.backend);
     if (report.backend.status === "port_in_use") return;
@@ -684,8 +704,14 @@ async function main() {
       backendPort = cfg.backend.port;
       backendPorts = await forward(cfg.own_ports, backendPort);
       report.backend.routes = await declaredRoutes(cfg.backend);
+      if (cfg.backend.sign_in) {
+        session = await signIn(cfg.backend);
+        report.backend.signed_in = session !== null;
+      }
       report.backend.seeded = {};
-      for (const seed of cfg.backend.seed || []) report.backend.seeded[seed.entity] = await listed(backendPort, seed);
+      for (const seed of cfg.backend.seed || []) {
+        report.backend.seeded[seed.entity] = await listed(backendPort, seed, session);
+      }
     }
   }
   if (Date.now() >= deadline) {
@@ -703,15 +729,25 @@ async function main() {
   const patterns = cfg.route_patterns.map((source) => new RegExp(source));
   const queue = [...cfg.routes];
   const seen = new Set(queue);
-  while (queue.length && report.screens.length < cfg.max_screens) {
+  const address = (route) => origin
+    + ((cfg.hash ? `${cfg.prefix}/#${route}` : cfg.prefix + (route === "/" && cfg.prefix ? "" : route)) || "/");
+  // Where src/accounts/session.ts of the app keeps it. A frame of another origin does not get it.
+  const prepare = session ? `if (location.origin === ${JSON.stringify(origin)}) try {
+    localStorage.setItem("besser.session", ${JSON.stringify(JSON.stringify(session))});
+  } catch {}` : "";
+  if (session && queue.length) {
+    const { links, ...screen } = await visit(cdp, address(queue[0]), ownPorts, "");
+    report.screens.push({ ...screen, route: queue[0], signed_out: true });
+    emit();
+  }
+  while (queue.length && report.screens.length < cfg.max_screens + Number(session !== null)) {
     if (Date.now() >= deadline - 2000) {
       report.timed_out = true;
       break;
     }
     const route = queue.shift();
-    const target = cfg.hash ? `${cfg.prefix}/#${route}` : cfg.prefix + (route === "/" && cfg.prefix ? "" : route);
-    const screen = await visit(cdp, origin + (target || "/"), ownPorts);
-    screen.route = route;
+    const screen = await visit(cdp, address(route), ownPorts, prepare);
+    Object.assign(screen, { route, signed_in: session !== null });
     for (const link of screen.links) {
       const next = routeOf(link, origin);
       if (next && !seen.has(next) && (!patterns.length || patterns.some((p) => p.test(next)))) {
@@ -731,7 +767,7 @@ async function main() {
     const formPorts = [port, ...backendPorts], formsFrom = Date.now();
     report.forms_cut = await formGate(formPorts).then((gate) => tryForms({
       cdp, gate, deadline: Math.min(deadline - 2000, Date.now() + cfg.forms_ms),
-      screens: report.screens.filter((screen) => screen.rendered),
+      screens: report.screens.filter((screen) => screen.rendered && !screen.signed_out), prepare,
       record: (form) => { report.forms.push(form); emit(); },
       backend: { log: () => backendLog, routes: report.backend.routes },
     })).catch(() => true);

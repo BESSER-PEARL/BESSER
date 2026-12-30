@@ -12,7 +12,8 @@ def _end(end) -> str:
 def _attribute(attribute) -> str:
     marks = [attribute.type.name + ("?" if attribute.is_optional else "")]
     marks += [name for name in ("is_id", "is_external_id", "is_derived") if getattr(attribute, name)]
-    marks += [f"{name}={getattr(attribute, name)!r}" for name in ("max_length", "default_value", "min_value", "max_value")
+    marks += [f"{name}={getattr(attribute, name)!r}" for name in ("max_length", "precision", "scale", "default_value", "min_value",
+                                                                 "max_value")
               if getattr(attribute, name) is not None]
     return f"  {attribute.name}: {' '.join(marks)}"
 

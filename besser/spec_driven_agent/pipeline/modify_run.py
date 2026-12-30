@@ -41,6 +41,7 @@ from besser.spec_driven_agent.pipeline.regeneration import (
     generate_web_app_frontend,
     regenerate,
     screen_output,
+    sign_in_differs,
 )
 from besser.spec_driven_agent.planning.architecture import recorded_plan
 from besser.spec_driven_agent.planning.gap_analyzer import task_paths
@@ -68,6 +69,12 @@ from besser.spec_driven_agent.planning.requirements_ledger import (
 )
 from besser.spec_driven_agent.planning.user_request import user_request
 from besser.spec_driven_agent.planning.specification import validate_specification
+from besser.spec_driven_agent.planning.stack_metadata import (
+    is_scaffold_stack,
+    replaces_scaffold,
+    routed_frontend_framework,
+    scaffold_stack,
+)
 from besser.spec_driven_agent.planning.target import (
     MODIFY_RULES,
     OTHER,
@@ -1133,12 +1140,12 @@ class ModifyRunMixin:
         """Whether Phase 2's prompt carries the runtime runbook. A modify run loses it only when
         every task is known to be frontend work: it names files only under the frontend folder
         (or, naming none, that folder itself) and never the backend folder. A fix run, a model
-        change, an opening blocker or an empty checklist keeps it."""
+        change, a regenerated backend, an opening blocker or an empty checklist keeps it."""
         if not self._modify_mode or not gap_tasks:
             return True
         change = getattr(self, "_model_change", None)
         if (self._is_fix_run or (change is not None and change.changes) or self._model_sync_deltas
-                or self._seed_unresolved_issues
+                or getattr(self, "_regeneration", None) is not None or self._seed_unresolved_issues
                 or any(_classify_issue(issue).severity == "blocker" for issue in scoped_issues)):
             return True
         backend = find_backend(self.output_dir)
@@ -1286,14 +1293,23 @@ class ModifyRunMixin:
                 "the app has no FastAPI backend (sql_alchemy.py / pydantic_classes.py)")]
         return issues
 
+    def _generated_files_change(self) -> bool:
+        """Whether the generator now writes the backend for another class model or, in a web app,
+        for another sign-in."""
+        change = getattr(self, "_model_change", None)
+        return bool((change is not None and change.changes) or self._model_sync_deltas) or (
+            self._seed_generator_used == "generate_web_app" and self.gui_model is not None
+            and self.domain_model is not None and sign_in_differs(self.output_dir, self.gui_model))
+
     def _regenerate_generated_files(self) -> None:
         """Bring the generated files up to the new model, merging into edited ones (#659).
 
-        Only when the model changed: with the same model it would at most bring in a
-        newer generator's output, which the modify request did not ask for.
+        Only when the class model changed, or whether and how people sign in, which the screens
+        of a web app say: with the same model it would at most bring in a newer generator's
+        output, which the modify request did not ask for.
         """
         change = getattr(self, "_model_change", None)
-        if not ((change is not None and change.changes) or self._model_sync_deltas):
+        if not self._generated_files_change():
             return
         generator = self._seed_generator_used
         if not generator:
@@ -1305,7 +1321,8 @@ class ModifyRunMixin:
         try:
             regeneration, reason = regenerate(
                 self.output_dir, generator, self.domain_model, self._seed_output_files,
-                change.class_renames if change else (), self._previous_domain_model, self.executor.app_name)
+                change.class_renames if change else (), self._previous_domain_model, self.executor.app_name,
+                self.gui_model, self.executor.agent_model)
         except Exception as exc:
             # The run goes on as before: the agent applies the whole model change.
             logger.warning("Regenerating generated files failed", exc_info=True)
@@ -1316,6 +1333,7 @@ class ModifyRunMixin:
             return
         self._regeneration = regeneration
         self._left_to_agent = regeneration.left_to_agent()
+        self._sign_in_removed = regeneration.sign_in_removed
         # A moved file counts once, under its new path.
         self._regenerated_files = sorted({
             *regeneration.written, *regeneration.merged, *regeneration.removed,
@@ -1347,6 +1365,9 @@ class ModifyRunMixin:
     def _generate_new_screens(self) -> None:
         """Generate the pages of the screens the GUI model gained since the previous run (web app only)."""
         if self._seed_generator_used != "generate_web_app" or self.gui_model is None or self.domain_model is None:
+            return
+        if routed_frontend_framework(self._unsupported_stack) not in ("", "React"):
+            logger.info("No screens generated: the user asked for them in %s", self._unsupported_stack)
             return
         started = time.time()
         delivered = (None if self._seed_output_files is None
@@ -1390,16 +1411,15 @@ class ModifyRunMixin:
         later run still sees the difference."""
         recorded = self._seed_screen_output
         now = {"besser_version": get_besser_version(), "files": screen_output(generated)}
-        change = getattr(self, "_model_change", None)
         followed, reason = None, ""
         if recorded is None or recorded["besser_version"] != now["besser_version"]:
             self._screen_output = now
             reason = ("the previous run recorded no screens to compare with" if recorded is None
                       else "BESSER was upgraded since the previous run recorded the screens")
-        elif ((change is not None and change.changes) or self._model_sync_deltas) and self._regeneration is None:
+        elif self._regeneration is None and self._generated_files_change():
             # The new pages are written for the new backend and typed client.
             self._screen_output = recorded
-            reason = "the class model changed and its generated files were not regenerated"
+            reason = "the class model or the sign-in changed and the generated files were not regenerated"
         else:
             try:
                 followed, reason = follow_screens(self.output_dir, generated, recorded["files"], delivered)
@@ -1550,7 +1570,9 @@ class ModifyRunMixin:
         recorded = recipe.get("screen_output")
         if (isinstance(recorded, dict) and isinstance(recorded.get("besser_version"), str)
                 and isinstance(recorded.get("files"), dict)):
-            self._seed_screen_output = {"besser_version": recorded["besser_version"], "files": {
+            # This run's own record too, until it brings the screens up to the models: a run that
+            # does not must not lose it, or no later run could.
+            self._screen_output = self._seed_screen_output = {"besser_version": recorded["besser_version"], "files": {
                 rel: digest for rel, digest in recorded["files"].items()
                 if is_plain_relpath(rel) and isinstance(digest, str)}}
         run = recipe.get("run")
@@ -1637,11 +1659,19 @@ class ModifyRunMixin:
         self._modify_routing = routing
         # A feature is sometimes answered as a change: the same kind of app in the same stack is none.
         # "other" holds many kinds of software, so there the answer decides.
-        stack = routing.unsupported_stack.lower()
+        stack = routing.unsupported_stack
+        family = self._SCAFFOLD_FAMILIES.get(self._seed_generator_used or "")
+        same_stack = stack.lower() in ("", self._unsupported_stack.lower()) or (
+            not self._unsupported_stack and is_scaffold_stack(family, stack))
         changed = routing.changes_target and (
             routing.target.kind == OTHER
             or (seed is not None and seed.kind != routing.target.kind)
-            or stack not in ("", self._unsupported_stack.lower()))
+            or not same_stack)
+        if changed and replaces_scaffold(family, stack):
+            logger.info("Modify run: the app is rebuilt in %s; it is no longer %s output", stack, self._seed_generator_used)
+            self._seed_generator_used = None
+        elif same_stack and not self._unsupported_stack:
+            routing = dataclasses.replace(routing, unsupported_stack="")
         if changed:
             # An imported project has no recorded target; the request still replaces its stack.
             self._previous_target = seed or dataclasses.replace(routing.target, description="project")
@@ -1658,6 +1688,9 @@ class ModifyRunMixin:
             f"The existing app was built as: {seed.description or seed.kind} ({seed.kind}).\n"
             if seed is not None else "The existing app's target was not recorded.\n"
         )
+        stack = self._unsupported_stack or scaffold_stack(self._SCAFFOLD_FAMILIES.get(self._seed_generator_used or ""))
+        if stack:
+            existing += f"Its stack: {stack}.\n"
         try:
             classes = sorted(c.name for c in self.domain_model.get_classes()) if self.domain_model else []
         except Exception:
@@ -1748,6 +1781,7 @@ class ModifyRunMixin:
             "seed_control_failures": self._seed_control_failures,
             "regenerated_files": self._regenerated_files,
             "left_to_agent": self._left_to_agent,
+            "sign_in_removed": self._sign_in_removed,
             "previous_verdicts": self._previous_verdicts,
             "previous_verdicts_on_seed": self._previous_verdicts_on_seed,
             "previous_instructions": self._previous_instructions,
@@ -1824,6 +1858,7 @@ class ModifyRunMixin:
         self._left_to_agent = [
             e for e in state.get("left_to_agent") or [] if isinstance(e, dict)
             and isinstance(e.get("path"), str) and isinstance(e.get("reason"), str)]
+        self._sign_in_removed = state.get("sign_in_removed") is True
         verdicts = state.get("previous_verdicts")
         self._previous_verdicts = verdicts if isinstance(verdicts, list) and verdicts else None
         self._previous_verdicts_on_seed = state.get("previous_verdicts_on_seed") is True

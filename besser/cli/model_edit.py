@@ -546,17 +546,28 @@ def _size(match: re.Match, name: str) -> dict[str, int]:
     return {"max_length": size}
 
 
-def _size_of(attribute: Property) -> dict[str, int]:
+def size_of(attribute: Property) -> dict[str, int]:
     """``_size`` of an attribute of the model."""
     return {field_name: value for field_name in _SIZE_FIELDS
             if (value := getattr(attribute, field_name)) is not None}
 
 
-def refuse_longer(path: str, value: Any, length: int | None) -> None:
-    """Refuse a text of more than ``length`` characters as the value of ``path``."""
+def refuse_misfit(path: str, value: Any, size: dict[str, int]) -> None:
+    """Refuse a text with more characters, or a number with more digits, than ``size`` (see ``_size``) lets ``path``
+    have."""
+    length, precision, scale = (size.get(field_name) for field_name in _SIZE_FIELDS)
     if length is not None and isinstance(value, str) and len(value) > length:
         raise EditError(f"{path}: {value!r} has {len(value)} characters, and the attribute takes at most {length} "
                         f"(str({length}))")
+    if precision is not None and value is not None:
+        try:
+            number = float(value) if isinstance(value, str) else value
+            fits = structural_metamodel.fits_decimal(number, precision, scale)
+        except (TypeError, ValueError):  # no number, which validate() reports
+            return
+        if not fits:
+            raise EditError(f"{path}: {value} has too many digits, and the attribute takes at most {precision - scale} "
+                            f"before the decimal point and {scale} after it (float({precision},{scale}))")
 
 
 def parse_attribute(spec: str) -> tuple[str, str, bool, str | None, dict[str, int]]:
@@ -908,7 +919,7 @@ class ModelEditor:
             code += ", is_optional=True"
         if default is not None:
             default_code = self.default_code(type_name, default.strip())
-            refuse_longer(f"{owner}.{name}", ast.literal_eval(default_code), size.get("max_length"))
+            refuse_misfit(f"{owner}.{name}", ast.literal_eval(default_code), size)
             code += f", default_value={default_code}"
         if derived:
             code += ", is_derived=True"
@@ -1635,7 +1646,7 @@ def _refuse_move(editor: ModelEditor, path: str, new_name: str) -> None:
         raise EditError(f"'{new_name}' is not a name: rename keeps {path} where it is; to move it, remove it and add "
                         f"it to {owner}")
     default = None if element.default_value is None else _default_text(element.default_value)
-    spec = _attribute_text(_type_name(element.type), _size_of(element), element.is_optional, default)
+    spec = _attribute_text(_type_name(element.type), size_of(element), element.is_optional, default)
     raise EditError(f"'{new_name}' is not a name: rename keeps an attribute in its class. To move it: besser model "
                     f"remove {path}, then besser model add-attribute {owner} \"{name}:{spec}\" (the values stored in "
                     f"{path} are lost)")
@@ -2697,7 +2708,7 @@ def set_attribute(editor: ModelEditor, path: str, spec: str | None = None, deriv
         raise EditError(f"'{spec}' names another attribute: write :type, :type? or =default, the name stays "
                         f"(besser model rename {path} {match['name']} renames it)")
     old_type, old_optional, old_default = attribute.type, attribute.is_optional, attribute.default_value
-    old_size = _size_of(attribute)
+    old_size = size_of(attribute)
     old_text = _attribute_text(_type_name(old_type), old_size, old_optional,
                                None if old_default is None else _default_text(old_default))
     type_name = _TYPE_ALIASES.get(match["type"], match["type"]) if match["type"] else _type_name(old_type)
@@ -2757,12 +2768,13 @@ def set_attribute(editor: ModelEditor, path: str, spec: str | None = None, deriv
         changes.append(("type", type_code, ""))
     wanted_default = None if default is None else (
         ast.literal_eval(default_code) if default_code is not None else old_default)
-    refuse_longer(path, wanted_default, size.get("max_length"))
+    if default_given is not None or size != old_size:
+        refuse_misfit(path, wanted_default, size)
     if size != old_size:
         for _, obj in _objects(editor):
             for slot in obj.slots:
                 if slot.attribute is attribute:
-                    refuse_longer(f"{_object_name(obj)}.{name}", slot.value.value, size.get("max_length"))
+                    refuse_misfit(f"{_object_name(obj)}.{name}", slot.value.value, size)
         changes += [(field_name, None if field_name not in size else str(size[field_name]), "None")
                     for field_name in _SIZE_FIELDS if size.get(field_name) != old_size.get(field_name)]
     if optional != old_optional:
@@ -2785,7 +2797,7 @@ def set_attribute(editor: ModelEditor, path: str, spec: str | None = None, deriv
             found = resolve(model, f"{cls.name}.{name}")
         except EditError as exc:
             return str(exc)
-        held = _attribute_text(_type_name(found.type), _size_of(found), found.is_optional,
+        held = _attribute_text(_type_name(found.type), size_of(found), found.is_optional,
                                None if found.default_value is None else _default_text(found.default_value))
         held += _marks({flag: bool(getattr(found, field_name)) for flag, (field_name, _) in _FLAGS.items()})
         wanted = _attribute_text(type_name, size, optional,

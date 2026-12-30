@@ -10,6 +10,7 @@ from besser.BUML.metamodel.structural import (
     IntegerType,
     Property,
     StringType,
+    fits_decimal,
 )
 
 
@@ -155,6 +156,15 @@ def test_default_that_rounds_up_to_too_many_digits_warns():
 
 def test_default_in_text_form_is_checked():
     assert len(_validate(precision=3, scale=1, default_value="1000")) == 1
+
+
+@pytest.mark.parametrize("value, precision, scale, fits", [
+    (19.99, 4, 2, True), (0.1 + 0.2, 3, 2, True), (0, 1, 0, True), (-0.5, 1, 1, True), (12, 2, 0, True), (1e20, 21, 0, True),
+    (19.999, 10, 2, False), (100, 4, 2, False), (0.5, 1, 0, False), (float("inf"), 10, 2, False), (10 ** 30 + 1, 31, 0, True),
+])
+def test_what_fits(value, precision, scale, fits):
+    """What a column holds as it is: of a float the 15 digits it keeps count, as in the generated Pydantic classes."""
+    assert fits_decimal(value, precision, scale) is fits
 
 
 def test_min_and_max_that_do_not_fit_warn():

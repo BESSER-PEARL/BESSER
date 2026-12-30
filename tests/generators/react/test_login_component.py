@@ -145,13 +145,26 @@ def test_a_form_around_the_component_shows_whoever_is_signed_out_only_that(gener
 
 
 def test_only_on_the_page_of_a_record_the_app_keeps_its_own_screen(generate, caplog):
-    record = {"id": "page-customer", "record_class": "cls-Customer", "route_path": "/customer", "components": [login()]}
+    record = {"id": "page-customer", "record_class": "cls-Customer", "route_path": "/customer", "components": [login("")]}
     src = generate({**PAGES, "Customer": record})
     if "RecordProvider" not in (src / "App.tsx").read_text(encoding="utf-8"):
         pytest.fail("the page is not one of a record")
     gate = (src / "accounts" / "AccountGate.tsx").read_text(encoding="utf-8")
     assert "LOGIN_PAGES" not in gate and ": <SignedOut />;" in gate
     assert "only on the page of one record" in caplog.text
+
+
+@pytest.mark.parametrize("components, panel", [
+    ([login()], '<SignInPanel title="Sign in" providers={["google", "microsoft"]} />'),
+    ([login("google", **{"data-password": "false"})], '<SignInPanel title="Sign in" providers={["google"]} password={false} />'),
+])
+def test_only_on_the_page_of_a_record_the_apps_own_screen_has_the_providers(generate, components, panel):
+    """A person added by e-mail has no password, and sees no page of a record before signing in."""
+    record = {"id": "page-customer", "record_class": "cls-Customer", "route_path": "/customer", "components": components}
+    src = generate({**PAGES, "Customer": record})
+    gate = (src / "accounts" / "AccountGate.tsx").read_text(encoding="utf-8")
+    assert panel in gate and 'import { SignInPanel } from "./SignInPanel";' in gate and "UserNameField" not in gate
+    assert (src / "accounts" / "SignInPanel.tsx").is_file()
 
 
 def test_pages_generated_alone_say_that_nobody_can_sign_in(generate, caplog):

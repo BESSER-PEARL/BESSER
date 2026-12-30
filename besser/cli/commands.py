@@ -3113,12 +3113,23 @@ def _name_problem(operation: Operation, kind: str) -> str | None:
 _MAX_OBJECT_ERRORS = 5
 
 
-def _object_warnings(before: LoadedModels, after: LoadedModels) -> list[str]:
+def _object_errors(loaded: LoadedModels) -> set[str]:
+    return {error for model in loaded.of_kind("object") for error in _validate_model(model)["errors"]}
+
+
+def _object_warnings(before: LoadedModels, operations: Sequence[Operation], steps: Sequence[LoadedModels]) -> list[str]:
     """One warning per object model of the file that a change of its classes made invalid. No refusal: the links a new
-    association requires can only be made once it is there."""
-    known = {error for model in before.of_kind("object") for error in _validate_model(model)["errors"]}
+    association requires can only be made once it is there. ``steps``: the file after each of ``operations``."""
+    known, caused = _object_errors(before), set()
+    for operation, step in zip(operations, steps):
+        errors = _object_errors(step)
+        new = errors - known - caused
+        if operation.name == "rename" and caused <= errors:  # an error of before, with the new name in it
+            known |= new
+        else:
+            caused |= new
     warnings = []
-    for model in after.of_kind("object"):
+    for model in steps[-1].of_kind("object"):
         errors = sorted(error for error in _validate_model(model)["errors"] if error not in known)
         if errors:
             more = f"\n  and {len(errors) - _MAX_OBJECT_ERRORS} more" if len(errors) > _MAX_OBJECT_ERRORS else ""
@@ -3236,7 +3247,7 @@ def _edit_model(operations: Sequence[Operation], path: Path, use: Sequence[str],
         before = pick_model(loaded_before, use, "domain").model if loaded_before.of_kind("domain") else None
         warnings += _left_behind(path, operations, before)
         if "object" not in changed:  # else its errors were refused above
-            warnings += _object_warnings(loaded_before, all_after)
+            warnings += _object_warnings(loaded_before, operations, steps)
     for kind, loaded_model in changed.items():
         loose_ends = EDITORS[kind].loose_ends
         before = loose_ends(pick_model(loaded_before, use, kind).model) if loaded_before.of_kind(kind) else []

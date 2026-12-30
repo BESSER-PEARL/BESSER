@@ -582,6 +582,34 @@ def test_postgresql_keeps_quoting_mixed_case_names(tmpdir):
     assert '\t"createdAt" DATE NOT NULL,' in _read_sql(output_dir, "postgresql")
 
 
+def test_an_optional_one_to_one_is_unique_only_where_there_is_a_link(tmp_path):
+    """SQL Server takes one empty value in a UNIQUE column: the second car without a driver was refused."""
+    person, car = (Class(name, attributes={Property("name", StringType)}) for name in ("Person", "Car"))
+    drives = BinaryAssociation("drives", ends={Property("driver", person, multiplicity=Multiplicity(0, 1)),
+                                               Property("car", car, multiplicity=Multiplicity(0, 1))})
+    model = DomainModel("Cars", types={person, car}, associations={drives})
+    ddl = {}
+    for dialect in ("mssql", "postgresql"):
+        SQLGenerator(model, output_dir=str(tmp_path), sql_dialect=dialect).generate()
+        ddl[dialect] = (tmp_path / f"tables_{dialect}.sql").read_text(encoding="utf-8")
+    assert "UNIQUE (" not in ddl["mssql"]
+    (table, column), = re.findall(
+        r"CREATE UNIQUE INDEX \w+ ON (\w+) \((\w+)\) WHERE \2 IS NOT NULL", ddl["mssql"])
+    assert f"UNIQUE ({column})" in ddl["postgresql"] and table in ("car", "person")
+
+
+def test_an_enumeration_named_like_a_word_of_sql_is_quoted(tmp_path):
+    """``CREATE TYPE order`` is a syntax error, and the columns had the name in quotes already."""
+    order = Enumeration("Order", {EnumerationLiteral("ASC"), EnumerationLiteral("DESC")})
+    mood = Enumeration("Mood", {EnumerationLiteral("GOOD")})
+    sheet = Class("Sheet", attributes={Property("sorting", order), Property("mood", mood)})
+    SQLGenerator(DomainModel("Sheets", types={order, mood, sheet}), output_dir=str(tmp_path),
+                 sql_dialect="postgresql").generate()
+    ddl = (tmp_path / "tables_postgresql.sql").read_text(encoding="utf-8")
+    assert "CREATE TYPE \"order\" AS ENUM" in ddl and 'sorting "order" NOT NULL' in ddl
+    assert "CREATE TYPE mood AS ENUM" in ddl
+
+
 def _model_with_value_ranges():
     person = Class(name="Person", attributes={
         Property(name="name", type=StringType),
@@ -1116,3 +1144,93 @@ def test_the_type_of_an_enumeration_is_created_once(tmp_path):
     """PostgreSQL stopped at the second CREATE TYPE of the same name."""
     SQLGenerator(_company(), output_dir=str(tmp_path), sql_dialect="postgresql").generate()
     assert _read_sql(tmp_path, "postgresql").count("CREATE TYPE") == 1
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "postgresql", "mysql", "mariadb", "mssql", "oracle"])
+def test_tables_that_refer_to_each_other_by_optional_links(tmp_path, dialect):
+    """Both keys were in CREATE TABLE: the first one named a table that did not exist yet."""
+    employee, department, company = (Class(name, attributes={Property("name", StringType)})
+                                     for name in ("Employee", "Department", "Company"))
+    maybe, many = Multiplicity(0, 1), Multiplicity(0, "*")
+
+    def link(name, one, other):
+        return BinaryAssociation(name, {Property(one[0], one[1], multiplicity=maybe),
+                                        Property(other[0], other[1], multiplicity=many)})
+
+    SQLGenerator(DomainModel("Firm", types={employee, department, company}, associations={
+        link("works_in", ("department", department), ("staff", employee)),
+        link("manages", ("manager", employee), ("managed", department)),
+        link("employs", ("company", company), ("people", employee))}),
+        output_dir=str(tmp_path), sql_dialect=dialect).generate()
+
+    sql = _read_sql(tmp_path, dialect).replace("`", "").replace('"', "").replace("[", "").replace("]", "")
+    assert len(re.findall(r"FOREIGN KEY", sql)) == 3
+    made = set()
+    for statement in sql.split(";"):
+        for table in re.findall(r"REFERENCES (\w+)", statement):
+            assert dialect == "sqlite" or table in made, statement
+        made |= set(re.findall(r"CREATE TABLE (\w+)", statement))
+
+
+def _driver_and_car():
+    person, car = (Class(name, attributes={Property("name", StringType)}) for name in ("Person", "Car"))
+    drives = BinaryAssociation("drives", ends={Property("driver", person, multiplicity=Multiplicity(0, 1)),
+                                               Property("car", car, multiplicity=Multiplicity(0, 1))})
+    return DomainModel("Cars", types={person, car}, associations={drives})
+
+
+def test_an_optional_one_to_one_is_read_back_from_sql_server(tmp_path):
+    """The index that leaves out empty values was read as "unique for some rows", so a person got many cars."""
+    pytest.importorskip("sqlglot")
+    from besser.BUML.notations.sql import read_sql
+
+    SQLGenerator(_driver_and_car(), output_dir=str(tmp_path), sql_dialect="mssql").generate()
+
+    model, left_out = read_sql((tmp_path / "tables_mssql.sql").read_text(encoding="utf-8"))
+
+    (drives,) = model.associations
+    assert {(end.type.name.lower(), end.multiplicity.min, end.multiplicity.max) for end in drives.ends} == {
+        ("person", 0, 1), ("car", 0, 1)}
+    assert left_out == []
+
+
+def test_a_sql_server_script_with_such_an_index_switches_on_what_it_needs(tmp_path):
+    """sqlcmd starts with QUOTED_IDENTIFIER off, and SQL Server then refuses an index with a condition."""
+    SQLGenerator(_driver_and_car(), output_dir=str(tmp_path), sql_dialect="mssql").generate()
+    ddl = (tmp_path / "tables_mssql.sql").read_text(encoding="utf-8")
+    assert ddl.startswith("SET QUOTED_IDENTIFIER ON;\n\nCREATE TABLE") and ddl.count("QUOTED_IDENTIFIER") == 1
+
+    SQLGenerator(_brand_model(), output_dir=str(tmp_path), sql_dialect="mssql").generate()
+    assert "QUOTED_IDENTIFIER" not in (tmp_path / "tables_mssql.sql").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("dialect, create", [
+    ("tsql", "CREATE TABLE [dbo].[car] ([id] INTEGER NOT NULL IDENTITY, [driver_id] INTEGER NULL, "
+             "[plate] NVARCHAR(9) NULL, [sold] BIT NOT NULL, PRIMARY KEY ([id]));\nGO\n"
+             "CREATE UNIQUE NONCLUSTERED INDEX [u] ON [dbo].[car]"),
+    ("postgres", "CREATE TABLE car (id serial PRIMARY KEY, driver_id integer, plate text, sold smallint NOT NULL);\n"
+                 "CREATE UNIQUE INDEX u ON car USING btree"),
+])
+@pytest.mark.parametrize("columns, condition, unique", [
+    ("driver_id", "driver_id IS NOT NULL", True),
+    ("driver_id", "(driver_id IS NOT NULL)", True),
+    ("driver_id, plate", "DRIVER_ID IS NOT NULL AND (plate IS NOT NULL)", True),
+    ("driver_id, plate", "driver_id IS NOT NULL", True),
+    ("driver_id, plate", "driver_id IS NOT NULL OR plate IS NOT NULL", False),
+    ("driver_id", "plate IS NOT NULL", False),
+    ("driver_id", "driver_id IS NOT NULL AND sold = 0", False),
+    ("driver_id", "driver_id IS NULL", False),
+    ("driver_id", "NOT (driver_id IS NOT NULL)", False),
+    ("driver_id", "sold = 0", False),
+])
+def test_only_an_index_for_all_rows_with_a_value_is_a_unique_rule(dialect, create, columns, condition, unique):
+    """A condition on anything but the columns of the index leaves rows out, and is named."""
+    pytest.importorskip("sqlglot")
+    from besser.BUML.notations.sql.script import read_script
+
+    script = read_script(f"{create} ({columns}) WHERE {condition};")
+
+    assert script.dialect == dialect
+    (car,) = script.tables
+    assert car.uniques == ([columns.split(", ")] if unique else [])
+    assert any("for some rows" in message for message in script.left_out.messages()) is not unique

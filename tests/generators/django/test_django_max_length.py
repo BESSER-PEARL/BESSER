@@ -61,3 +61,14 @@ print(json.dumps([*answers, item.price, item.price * 2, Item.objects.count()]))
 """)
     assert result == [302, {"price": ["Ensure that there are no more than 2 decimal places."]},
                       {"sizes": ["Ensure that there are no more than 1 decimal place."]}, 19.99, 39.98, 1]
+
+
+def test_a_sum_of_floats_is_stored_as_the_api_stores_it(run_site):
+    """0.1 + 0.2 has 17 digits in Python: it was refused, and the FastAPI backend takes it as 0.3."""
+    item = Class(name="Item", attributes={Property(name="price", type=FloatType, precision=10, scale=2)})
+    assert run_site(DomainModel(name="Shop", types={item}), """
+item = Item(price=0.1 + 0.2)
+item.full_clean()
+item.save()
+print(json.dumps(Item.objects.get().price))
+""") == 0.3

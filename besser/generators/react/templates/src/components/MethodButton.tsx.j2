@@ -168,7 +168,10 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
     // Initialize with default values
     const defaults: Record<string, any> = {};
     parameters.forEach(param => {
-      if (param.default !== undefined) {
+      if (["bool", "boolean"].includes((param.type || "").toLowerCase())) {
+        // A box is ticked or not: what it shows is what the method gets. The default can be the text "False"
+        defaults[param.name] = /^(true|yes|1)$/i.test(String(param.default));
+      } else if (param.default !== undefined) {
         defaults[param.name] = param.default;
       }
     });
@@ -219,7 +222,7 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
   const primitiveTypes = new Set([
     "number", "int", "integer", "float", "double", "decimal",
     "boolean", "bool", "date", "datetime", "datetime-local",
-    "time", "string", "str", "text", "any"
+    "time", "timedelta", "string", "str", "text", "any"
   ]);
 
   const isEnumParameter = (param: MethodParameter): boolean => {
@@ -503,13 +506,17 @@ export const MethodButton: React.FC<MethodButtonProps> = ({
     }
 
     const inputType = NUMBER_STEPS[type] ? "number" : INPUT_TYPES[type] ?? "text";
-    // An empty number, date or time is left out: as 0, no "-5" could be typed, and "" is refused
-    const typed = (text: string) => (inputType === "text" ? text : text === "" ? undefined : inputType === "number" ? Number(text) : text);
+    const isDuration = type === "timedelta";
+    // An empty number, date, time or duration is left out: as 0, no "-5" could be typed, and "" is refused.
+    // A duration is "1:30:00", or a number of seconds
+    const typed = (text: string) => (inputType === "text" && !isDuration ? text : text === "" ? undefined
+      : inputType === "number" || (isDuration && String(Number(text)) === text) ? Number(text) : text);
     return (
       <input
         id={fieldId}
         type={inputType}
         step={NUMBER_STEPS[type]}
+        placeholder={isDuration ? "HH:MM:SS" : undefined}
         value={value}
         onChange={(e) => handleParamChange(param.name, typed(e.target.value))}
         required={param.required}

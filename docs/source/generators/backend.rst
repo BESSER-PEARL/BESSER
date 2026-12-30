@@ -370,23 +370,26 @@ runs. Without them the app starts all the same, offers no such sign-in, and its 
    * - ``SIGN_IN_DOMAINS``
      - Domains whose people get an account by signing in, with commas between them. Default: none.
 
-The ``README.md`` of a web app gives the steps at Google and at Microsoft.
+The generated ``README.md`` gives the steps at Google and at Microsoft.
 
 - **A Google or Microsoft account alone opens nothing.** The first account is still the administrator, made with a user
   name and a password. The administrator then adds a person by e-mail address (``POST /auth/accounts/by-email``), or gives
   an account an address (``PUT /auth/accounts/{id}/email``). With ``SIGN_IN_DOMAINS``, whoever has an account that
   the organisation of such a domain manages is added as a member by signing in: one of its Google Workspace, or one of
   the single tenant in ``MICROSOFT_TENANT``.
+- **A removed person stays out,** also with ``SIGN_IN_DOMAINS``, until an administrator adds the address again.
 - **The address counts once,** and only when the provider says that it is verified. The first sign-in ties the account to
   the person at the provider (issuer and subject). After that the address opens it to nobody else, and a changed address at
   the provider changes nothing. Whoever first signed in with Google cannot use Microsoft later, and reads the same as
-  somebody without an account. Setting the address again undoes the tie and ends the sessions of the account.
+  somebody without an account. Setting the address again undoes the tie and ends the sessions of the account. Add people
+  with the address they use today: the first person who signs in with it gets the account.
 - **Microsoft does not verify addresses by itself.** Its tokens say so only with the claim ``xms_edov``, when the domain of
   the address belongs to the person's organisation. Without that claim nobody signs in for the first time.
 - **The backend does the sign-in:** the authorization code flow of OpenID Connect with PKCE, ``state`` and ``nonce``.
   `PyJWT <https://pyjwt.readthedocs.io>`_ checks the ID token with the provider's keys. The page gets a code that is good
   once, for a minute, and exchanges it for a session like any other. No secret and no token of the provider reaches the
   browser, an address or the log, and none is stored.
+- **More tables:** ``besser_email``, ``besser_identity``, ``besser_sign_in`` and ``besser_removed``.
 - **Attempts are limited** to 60 per address in 15 minutes at each step.
 
 What it does not do: there are no rights per class or per record, and the policy language is not connected to it. Signing
@@ -547,7 +550,8 @@ nothing happens. A newer version can add an index or a rule to the same model; t
    * - A whole number that is a decimal number now
      - The column is changed.
    * - A number that gets a precision and scale, or other ones
-     - The column is changed when every value fits. Else, and when it has none any more, the application does not start.
+     - The column is changed when every value fits (of a ``float``, 15 digits count: ``0.1 + 0.2`` is ``0.3``). Else, and
+       when it has none any more, the application does not start.
    * - An attribute with one value that holds several now (``0..*``)
      - The column is changed, and each value is read as a list with that value. With a value of the type ``any``, or a
        number or date that becomes a text, the application does not start.

@@ -62,8 +62,8 @@ Options
   :ref:`backend-accounts`. With a :ref:`login component <gui-login>` they do so on its page, and the backend needs the
   same ``sign_in_providers``; the :doc:`full_web_app` generator sees to both. Without ``accounts`` the component says that
   nobody can sign in here.
-- ``list_search``: whether the backend is generated with ``list_search``, for the types of the API client. Default:
-  ``False``.
+- ``list_search`` and ``uniform_responses``: whether the backend is generated with the option of that name, so that the API
+  client knows its routes and answers. Default: ``False``.
 - ``chats``: by the name of the agent of a chat, why the chat has no agent to talk to; it shows that instead of connecting.
 
 What it does not do
@@ -277,7 +277,8 @@ method's name made readable: ``decrease_stock`` shows as "Decrease stock". It ha
   available yet."
 - Modal stays open on error for retry, and keeps what was entered when it is closed. As in the table's dialog,
   Escape closes it, Tab stays inside and the button gets the focus back (``runtime/useDialog.ts``)
-- An empty number, date or time is left out of the request, not sent as 0
+- An empty number, date, time or duration is left out of the request, not sent as 0. A duration is typed as
+  ``1:30:00`` or as a number of seconds. A yes/no parameter always sends what its box shows
 - A reload of the data shown on the page after execution (see `Data refresh`_)
 
 CrudButton
@@ -329,7 +330,9 @@ and starts again from its defaults. When that screen is the record page of the f
 it opens the record just saved.
 
 An input is required when it says so or when its attribute is mandatory without a
-default (a yes/no field never is), and it shows the attribute's default. Its rows,
+default (a yes/no field never is), and it shows the attribute's default. A yes/no field that is not ticked in the
+design starts from that default too, so where the class says yes it starts ticked. A required group of checkboxes
+needs at least one tick. Its rows,
 length, range, step and accepted file types come from the model; without a step a
 decimal attribute takes any decimal, or hundredths when its ``scale`` is 2 and it is no larger than its column holds. A colour stays empty until one is chosen.
 

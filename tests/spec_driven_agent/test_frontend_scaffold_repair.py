@@ -137,6 +137,25 @@ def test_api_base_rewrite_handles_axios_and_skips_interpolations(tmp_path):
     assert "fetch(`http://localhost:8000/order/${id}/`)" in api
 
 
+@pytest.mark.parametrize("types", [
+    None, ("src/vite-env.d.ts", '/// <reference types="vite/client" />\n'),
+    ("tsconfig.app.json", '{"compilerOptions": {"types": ["vite/client"]}}')])
+def test_a_typescript_file_compiles_after_the_rewrite(tmp_path, types):
+    """Without Vite's types ``import.meta.env`` is TS2339: the repair broke a build that worked."""
+    front = _flat_app(tmp_path)
+    (front / "src").mkdir(exist_ok=True)
+    if types:
+        (front / types[0]).write_text(types[1], encoding="utf-8")
+    (front / "src/api.ts").write_text("export const API = 'http://localhost:8000';\n", encoding="utf-8")
+    ensure_frontend_scaffold(str(tmp_path))
+
+    first, *rest = (front / "src/api.ts").read_text(encoding="utf-8").splitlines()
+    if types is None:
+        assert first == '/// <reference types="vite/client" />'
+        [first] = rest
+    assert first == "export const API = (import.meta.env.VITE_API_URL || 'http://localhost:8000');"
+
+
 def test_a_path_in_the_api_address_survives_the_rewrite(tmp_path):
     """The whole URL became the fallback, so with VITE_API_URL set (the compose file sets it)
     every resource constant was the bare API root and an ``/api/v1`` prefix was lost."""

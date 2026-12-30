@@ -9,14 +9,14 @@ class Customers
   created_at: datetime
 class OrderItems on order_items
   quantity: int default_value=1
-  unit_price: float
+  unit_price: float precision=10 scale=2
 class Orders
   status: OrderStatus default_value='in_progress'
   placed_on: date
 class Products
   sku: str is_external_id max_length=32
   name: str
-  price: float min_value=0.0
+  price: float precision=10 scale=2 min_value=0.0
   stock: int default_value=0 min_value=0 max_value=100000
   size: ProductsSize?
   tags: str?

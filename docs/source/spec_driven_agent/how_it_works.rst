@@ -79,7 +79,10 @@ The three phases
    a failure of the existing app (``is_failure_report``), and which entity it
    is about (``reported_entity``). For a web app or a backend, a changed target
    counts only when its kind differs from the recorded one, or when the answer
-   names a stack other than the recorded one; otherwise the existing stack is kept.
+   names a stack other than the one it has; otherwise the existing stack is kept. There the answer also
+   names a stack BESSER generates ("rewrite it in Django", "move it to React and FastAPI"). An app whose
+   backend is rebuilt in another framework is no longer treated as the generator's output: the checks and
+   the regeneration made for that scaffold stop, in this run and in later ones.
    A changed target is built next to the
    existing project; a failure report makes the run a fix run, gated on that
    failure: a blocker that names the reported entity, from a check of the app

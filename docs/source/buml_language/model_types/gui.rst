@@ -442,6 +442,9 @@ names and types. See :ref:`maps` for the full auto-detection rules.
    * - ``name``
      - (required)
      - Unique layer name.
+   * - ``label``
+     - ``None``
+     - What the legend calls the layer, in any characters; ``None`` → its ``name``.
    * - ``layer_type``
      - ``None``
      - ``MapLayerType`` value; ``None`` → auto-detect.

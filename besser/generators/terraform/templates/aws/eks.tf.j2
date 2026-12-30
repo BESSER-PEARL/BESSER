@@ -41,8 +41,9 @@ resource "aws_iam_role" "{{public_cluster.name}}" {
         aws_subnet.public-us-east-1a.id,
         aws_subnet.public-us-east-1b.id
     {%else%}
-        {%for subnet in subnets%}
-        "???"{%if not loop.last%},{%endif%}
+        {%for subnet in network.subnets%}
+        aws_subnet.{{subnet.address}}.id{%if not loop.last%},{%endif%}
+
         {%endfor%}
         {%endif%}
       ]
@@ -68,7 +69,7 @@ resource "kubernetes_deployment_v1" "default-{{loop.index}}" {
     metadata {
        name = "{{dep.name}}" 
       labels = {
-        app = "{%for cont in dep.containers | sort(attribute='name', case_sensitive=true) %}{{cont.application.name}}{%if not loop.last%},{%endif%}{%endfor%}"
+        app = "{{dep | app_label}}"
       }
     }
     timeouts {
@@ -81,13 +82,13 @@ resource "kubernetes_deployment_v1" "default-{{loop.index}}" {
       replicas = {{dep.replicas}}
       selector {
         match_labels = {
-          app = "{%for cont in dep.containers | sort(attribute='name', case_sensitive=true) %}{{cont.application.name}}{%if not loop.last%},{%endif%}{%endfor%}"
+          app = "{{dep | app_label}}"
         }
       }
       template {
         metadata {
           labels = {
-            app = "{%for cont in dep.containers | sort(attribute='name', case_sensitive=true) %}{{cont.application.name}}{%if not loop.last%},{%endif%}{%endfor%}"
+            app = "{{dep | app_label}}"
           }
         }
         spec {
@@ -104,9 +105,9 @@ resource "kubernetes_deployment_v1" "default-{{loop.index}}" {
                 cpu    = "{{container.application.required_resources.cpu}}m"
                 memory = "{{container.application.required_resources.memory}}Mi"
               }
-        {%endfor%}
             }
           }
+        {%endfor%}
         }
       }
     }
@@ -124,14 +125,14 @@ resource "kubernetes_service_v1" "default-{{loop.index}}" {
   }
   spec {
     selector = {
-      app = "{{service.application.name}}"
+      app = "{{service | selected_label(public_cluster.deployments)}}"
     }
     port {
       protocol    = "{{service.protocol | to_str}}"
       port        = {{service.port}}
       target_port = {{service.target_port}}
     }
-    type = "{{service.type | to_str}}"
+    type = "{{service | service_type}}"
   }
 }
 {% endtrace %}
@@ -140,9 +141,9 @@ resource "kubernetes_service_v1" "default-{{loop.index}}" {
 {% for service in public_cluster.services | sort(attribute='name', case_sensitive=true) %}
 {% if "Ingress" in service.type | to_str %}
 {% trace service, "ingress" %}
-resource "kubernetes_ingress_v1" "example" {
+resource "kubernetes_ingress_v1" "default-{{loop.index}}" {
   metadata {
-    name = "example"
+    name = "{{service.name}}"
   }
   spec {
     rule {

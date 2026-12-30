@@ -3,7 +3,7 @@ import logging
 from typing import Any, Dict, List
 
 from besser.BUML.metamodel.gui import GUIModel
-from besser.BUML.metamodel.gui.dashboard import login_providers
+from besser.BUML.metamodel.gui.dashboard import login_components, login_providers
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +24,7 @@ def login_context(gui_model: GUIModel, pages: List[Dict[str, Any]], main_page_id
     ``has_login``: a page has a login component, and there is a backend to sign in to. ``login_pages``: the routes of
     the pages with one, which are open to everybody; the first is where anybody signed out is sent. ``start_page``:
     the route the app opens on. ``next_page``: where a login page leads whoever is signed in. ``login_providers``: the
-    providers the components offer.
+    providers the components offer. ``login_password``: whether one of them asks for a user name and a password at once.
     """
     with_login = [page for page in pages if any(map(holds_login, page["components"]))]
     if with_login and not accounts:
@@ -41,6 +41,7 @@ def login_context(gui_model: GUIModel, pages: List[Dict[str, Any]], main_page_id
     return {
         "has_login": bool(with_login) and accounts,
         "login_providers": login_providers(gui_model) if accounts else [],
+        "login_password": any(component.password for component in login_components(gui_model)),
         "login_pages": [page["route_path"] for page in login_pages] if accounts else [],
         "start_page": start["route_path"] if start else "/",
         "next_page": {"path": others[0]["route_path"], "name": others[0]["name"]} if others else None,

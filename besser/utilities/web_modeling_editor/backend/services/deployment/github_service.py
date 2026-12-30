@@ -904,7 +904,9 @@ class GitHubService:
         """The text file ``path`` at ``theirs`` with what ``ours`` changed since ``base`` (None: it is not there), and
         our lines where both changed the same ones; None when it is no text at one of these commits."""
         try:
-            files = [ref and await self.get_file_content(owner, repo_name, path, ref=ref) for ref in (base, ours, theirs)]
+            texts = await asyncio.gather(*(
+                self.get_file_content(owner, repo_name, path, ref=ref) for ref in (base, ours, theirs) if ref))
+            files = texts if base else [None, *texts]
             merge = await asyncio.to_thread(
                 merge_trees, *({path: (file["content"] or "").encode("utf-8")} if file else {} for file in files), True)
         except (UnicodeDecodeError, MergeUnavailableError) as exc:

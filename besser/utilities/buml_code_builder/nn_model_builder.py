@@ -794,6 +794,8 @@ def _write_tensor_op(f, tensor_op: TensorOp, var_name: str):
             params.append(f"interpolate_scale={tensor_op.interpolate_scale}")
         if tensor_op.interpolate_mode is not None:
             params.append(f"interpolate_mode='{_esc(tensor_op.interpolate_mode)}'")
+        if tensor_op.layers_of_tensors is not None:
+            params.append(f"layers_of_tensors={tensor_op.layers_of_tensors}")
     elif tns_type == 'pad':
         if tensor_op.pad_amount is not None:
             params.append(f"pad_amount={tensor_op.pad_amount}")
@@ -801,6 +803,8 @@ def _write_tensor_op(f, tensor_op: TensorOp, var_name: str):
             params.append(f"pad_mode='{_esc(tensor_op.pad_mode)}'")
         if tensor_op.pad_value is not None:
             params.append(f"pad_value={tensor_op.pad_value}")
+        if tensor_op.layers_of_tensors is not None:
+            params.append(f"layers_of_tensors={tensor_op.layers_of_tensors}")
     elif tns_type == 'dropout':
         if tensor_op.dropout_rate is not None:
             params.append(f"dropout_rate={tensor_op.dropout_rate}")
@@ -815,6 +819,8 @@ def _write_tensor_op(f, tensor_op: TensorOp, var_name: str):
             params.append(f"split_sizes={tensor_op.split_sizes}")
         if tensor_op.output_vars is not None:
             params.append(f"output_vars={tensor_op.output_vars}")
+        if tensor_op.layers_of_tensors is not None:
+            params.append(f"layers_of_tensors={tensor_op.layers_of_tensors}")
     elif tns_type in binops:
         if tensor_op.layers_of_tensors is not None:
             params.append(f"layers_of_tensors={tensor_op.layers_of_tensors}")

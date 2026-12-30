@@ -378,8 +378,11 @@ def _module_fields(module) -> list[tuple[str, Any, str, bool]]:
                 fields.append(('reshape_dim', module.reshape_dim, 'List', False))
             if module.layers_of_tensors is not None:
                 fields.append(('layers_of_tensors', module.layers_of_tensors, 'List', False))
-        elif tns_type == 'transpose' and module.transpose_dim is not None:
-            fields.append(('transpose_dim', module.transpose_dim, 'List', False))
+        elif tns_type == 'transpose':
+            if module.transpose_dim is not None:
+                fields.append(('transpose_dim', module.transpose_dim, 'List', False))
+            if module.layers_of_tensors is not None:
+                fields.append(('layers_of_tensors', module.layers_of_tensors, 'List', False))
         elif tns_type == 'permute':
             if module.permute_dim is not None:
                 fields.append(('permute_dim', module.permute_dim, 'List', False))
@@ -421,6 +424,8 @@ def _module_fields(module) -> list[tuple[str, Any, str, bool]]:
                 fields.append(('interpolate_scale', module.interpolate_scale, 'float', False))
             if module.interpolate_mode:
                 fields.append(('interpolate_mode', module.interpolate_mode, 'str', False))
+            if module.layers_of_tensors is not None:
+                fields.append(('layers_of_tensors', module.layers_of_tensors, 'List', False))
         # Pad
         elif tns_type == 'pad':
             if module.pad_amount is not None:
@@ -429,6 +434,8 @@ def _module_fields(module) -> list[tuple[str, Any, str, bool]]:
                 fields.append(('pad_mode', module.pad_mode, 'str', False))
             if module.pad_value is not None:
                 fields.append(('pad_value', module.pad_value, 'float', False))
+            if module.layers_of_tensors is not None:
+                fields.append(('layers_of_tensors', module.layers_of_tensors, 'List', False))
         # Dropout (TensorOp variant)
         elif tns_type == 'dropout':
             if module.dropout_rate is not None:
@@ -445,6 +452,8 @@ def _module_fields(module) -> list[tuple[str, Any, str, bool]]:
                 fields.append(('split_sizes', module.split_sizes, 'int', False))
             if module.output_vars is not None:
                 fields.append(('output_vars', module.output_vars, 'List', False))
+            if module.layers_of_tensors is not None:
+                fields.append(('layers_of_tensors', module.layers_of_tensors, 'List', False))
         # Identity and zeros_like
         elif tns_type in ('identity', 'zeros_like'):
             if module.layers_of_tensors is not None:

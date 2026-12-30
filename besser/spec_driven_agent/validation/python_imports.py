@@ -59,7 +59,7 @@ _EXTERNAL_IMPORT_ROOTS = frozenset({
     "jinja2", "markupsafe", "itsdangerous", "click", "marshmallow",
     # Drivers / infra
     "psycopg", "psycopg2", "pymysql", "mysql", "aiosqlite", "asyncpg",
-    "pymongo", "motor", "redis", "celery", "boto3", "botocore", "gunicorn",
+    "pymongo", "bson", "gridfs", "motor", "redis", "celery", "boto3", "botocore", "gunicorn",
     # HTTP / auth / serialisation
     "httpx", "requests", "aiohttp", "websockets", "urllib3", "certifi",
     "idna", "charset_normalizer", "jose", "jwt", "passlib", "bcrypt",
@@ -114,6 +114,9 @@ _DIST_TO_IMPORT_ROOT = {
     "opencv-python-headless": "cv2",
     "mysql-connector-python": "mysql",
     "pyserial": "serial",
+    "dnspython": "dns",
+    "pyzmq": "zmq",
+    "pygithub": "github",
 }
 
 # Distribution-name prefixes the import name usually drops
@@ -606,6 +609,7 @@ def _import_smoke_issues(output_dir: str) -> list[str]:
     import subprocess
 
     from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
+    from besser.spec_driven_agent.validation.app_environment import import_error, retried
 
     issues: list[str] = []
     for path in _python_files(output_dir):
@@ -622,10 +626,10 @@ def _import_smoke_issues(output_dir: str) -> list[str]:
             "configure_mappers()\n"
         )
         try:
-            result = run_confined(
+            result = retried(lambda env: run_confined(
                 [sys.executable, "-c", code], workspace=output_dir, cwd=folder,
-                timeout=_IMPORT_SMOKE_TIMEOUT_SECONDS, env=_safe_subprocess_env(),
-            )
+                timeout=_IMPORT_SMOKE_TIMEOUT_SECONDS, env=env,
+            ), folder, _safe_subprocess_env(), import_error)
         except SandboxUnavailable as exc:
             issues.append(_check_did_not_run(
                 "the import smoke check", str(exc),

@@ -411,8 +411,10 @@ def _payload_texts(attempt: dict) -> tuple[set[str], set[str]]:
     return texts | expected, expected
 
 
-def _seed(backend: str, database: str, output_dir: str, domain_model, timeout: float) -> tuple[dict, dict]:
-    """Create records through the app's API with the create probe, into ``database``.
+def _seed(backend: str, database: str, output_dir: str, domain_model, timeout: float,
+          env: dict | None = None) -> tuple[dict, dict]:
+    """Create records through the app's API with the create probe, into ``database``. ``env`` gets
+    the placeholders the app needed to start.
 
     ``({entity: {"path": create path, "texts": [...], "expected": [...]}}, {entity: why not checked})``;
     see ``_payload_texts``.
@@ -421,9 +423,11 @@ def _seed(backend: str, database: str, output_dir: str, domain_model, timeout: f
     from besser.spec_driven_agent.validation.constructibility import _model_actions, _run_probe, abstract_entities
     from besser.spec_driven_agent.validation.invariant_rules import valid_values
 
-    report = _run_probe(backend, _safe_subprocess_env(), _model_actions(domain_model),
+    env = _safe_subprocess_env() if env is None else env
+    report = _run_probe(backend, dict(env), _model_actions(domain_model),
                         abstract_entities(domain_model), workspace=output_dir, database=database,
                         timeout=timeout, values=valid_values(domain_model), screen_data=True)
+    env.update(report.get("placeholder_environment") or {})
     if report.get("boot") != "ok":
         return {}, {"*": f"the create probe could not run the app ({_first_line(report.get('error') or report.get('boot'))})"}
     created, skipped = {}, {}
@@ -816,7 +820,7 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
             copytree_plain(backend, app_dir, _BACKEND_SKIP)
             database = os.path.join(work, "screens.db")
             created, skipped = _seed(backend, database, output_dir, domain_model,
-                                     max(5.0, (deadline - time.monotonic()) / 2))
+                                     max(5.0, (deadline - time.monotonic()) / 2), env)
             env["DATABASE_URL"] = "sqlite:///" + database.replace("\\", "/")
             backend_config = {"argv": [sys.executable, "-u", "-c", _SERVE, str(ports[0])], "cwd": app_dir,
                               "env": {}, "port": ports[0], "ready_path": "/openapi.json",

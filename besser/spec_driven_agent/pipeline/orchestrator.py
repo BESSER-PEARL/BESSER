@@ -150,6 +150,7 @@ from besser.spec_driven_agent.planning.generator_keywords import (
 from besser.spec_driven_agent.planning.target import (
     BACKEND,
     CREATE_TOOL_PROPERTIES,
+    MODIFY_STACK_PROPERTIES,
     MODIFY_TOOL_PROPERTIES,
     OTHER,
     entity_requirements,
@@ -1324,7 +1325,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # spent — otherwise the cost cap only covers post-resume spend
         # and a crash-resume cycle could legally double the user's bill.
         try:
-            self.client.usage.seed_cost(float(checkpoint.estimated_cost_usd or 0.0))
+            self.client.usage.seed_cost(float(checkpoint.estimated_cost_usd or 0.0), checkpoint.other_payer_cost_usd)
         except (AttributeError, TypeError, ValueError):
             # Older checkpoints / mock clients without seed_cost — keep
             # resuming rather than failing the run over cost accounting.
@@ -1360,6 +1361,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self.target = Target.from_payload(checkpoint.target)
         if checkpoint.modify is not None:
             self._restore_modify_state(checkpoint.modify)
+        elif self._generator_used == "generate_web_app" and self.gui_model is not None:
+            # Phase 1 recorded it in the process that stopped; the models are the same (``check_resumable``).
+            self._screen_output = self._first_screen_output()
         self.executor._generator_files.clear()
         self.executor._generator_files.update(checkpoint.generator_files)
         if checkpoint.files_at_start is not None:
@@ -1926,6 +1930,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         ``None`` when no usable answer came back; the caller decides what to record.
         """
         run_properties = MODIFY_TOOL_PROPERTIES if modify else CREATE_TOOL_PROPERTIES
+        stack_properties = MODIFY_STACK_PROPERTIES if modify else STACK_TOOL_PROPERTIES
         choose_tool = {
             "name": "choose_generator",
             "description": (
@@ -1938,14 +1943,14 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 "properties": {
                     **run_properties,
                     **TARGET_TOOL_PROPERTIES,
-                    **STACK_TOOL_PROPERTIES,
+                    **stack_properties,
                     "generator": {
                         "type": "string",
                         "enum": registered_names + ["NONE"],
                     },
                 },
                 "required": [
-                    *run_properties, *TARGET_TOOL_PROPERTIES, *STACK_TOOL_PROPERTIES, "generator",
+                    *run_properties, *TARGET_TOOL_PROPERTIES, *stack_properties, "generator",
                 ],
             },
         }
@@ -3673,6 +3678,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 generator_used=self._generator_used,
                 target=self.target.to_dict() if self.target else None,
                 estimated_cost_usd=float(self.client.usage.estimated_cost),
+                other_payer_cost_usd=float(getattr(self.client.usage, "other_payer_cost_usd", 0.0) or 0.0),
                 compaction_count=self._compaction_count,
                 project_fingerprint=self._project_fingerprint,
                 saved_at=time.time(),

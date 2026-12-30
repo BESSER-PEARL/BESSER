@@ -343,3 +343,23 @@ def test_a_namespace_package_nested_without_top_level_files_resolves(tmp_path):
     _write(tmp_path, "backend/services/billing/invoice.py", "x = 1\n")
     _write(tmp_path, "backend/main.py", "from services.billing.invoice import x\n")
     assert _unresolvable_local_imports(str(tmp_path)) == []
+
+
+def test_packages_imported_under_another_name_are_there(tmp_path):
+    """``pymongo`` installs ``bson`` and ``gridfs`` too; the others are imported under a name of their own."""
+    _write(tmp_path, "requirements.txt", """
+        pymongo
+        dnspython
+        pyzmq
+        PyGithub
+    """)
+    _write(tmp_path, "app.py", """
+        import dns.resolver
+        import github
+        import gridfs
+        import zmq
+        from bson import ObjectId
+    """)
+    assert _unresolvable_local_imports(str(tmp_path)) == []
+    _write(tmp_path, "requirements.txt", "requests")
+    assert [issue.split("'")[1] for issue in _unresolvable_local_imports(str(tmp_path))] == ["dns", "github", "zmq"]

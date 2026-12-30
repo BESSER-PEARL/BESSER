@@ -42,7 +42,10 @@ _SETTINGS_MODULE = "besser_check_settings"
 _SETTINGS_RE = re.compile(r"""DJANGO_SETTINGS_MODULE['"]\s*,\s*['"]([\w.]+)['"]""")
 _FRAME_RE = re.compile(r'^[^\S\n]*File "(?P<file>[^"]+)", line (?P<line>\d+)', re.M)
 _MISSING_MODULE_RE = re.compile(r"No module named '([\w.]+)'")
+# Not searched for projects. The copy of one skips only what is never its own code: ``data``, ``build``
+# and ``dist`` are also names of Django apps.
 _SKIP_DIRS = frozenset({"node_modules", "__pycache__", ".besser_snapshot", "dist", "build", "data", "venv", ".venv"})
+_COPY_SKIP = ("node_modules", "__pycache__", "venv", ".venv", ".besser_*", "*.sqlite3", "*.db")
 _ERROR_CHARS = 600
 
 
@@ -97,49 +100,64 @@ def _not_checked(rel: str, reason: str) -> str:
 
 def _check_project(folder: str, workspace: str, rel: str, env: dict) -> tuple[str, str | None]:
     """``(boot, finding)`` of one project; never raises."""
-    from besser.spec_driven_agent.execution.process import timeout_cause
-    from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
+    from besser.spec_driven_agent.validation.app_environment import exception_text, needs_values, placeholder_env
     from besser.utilities.workspace_fs import copytree_plain
 
     work = tempfile.mkdtemp(prefix="besser_probe_")
     try:
         app_dir = os.path.join(work, "app")
-        copytree_plain(folder, app_dir, (*_SKIP_DIRS, ".besser_*", "*.sqlite3", "*.db"))
+        copytree_plain(folder, app_dir, _COPY_SKIP)
         database = os.path.join(work, "check.sqlite3")
         with open(os.path.join(app_dir, _SETTINGS_MODULE + ".py"), "w", encoding="utf-8") as handle:
             handle.write(f"from {_settings_module(folder)} import *  # noqa: F401,F403\n\n"
                          f"DATABASES = {{'default': {{'ENGINE': 'django.db.backends.sqlite3', "
                          f"'NAME': {database!r}}}}}\n")
         env = {**env, "DJANGO_SETTINGS_MODULE": _SETTINGS_MODULE, "PYTHONDONTWRITEBYTECODE": "1"}
-        left = float(_CHECK_SECONDS)
-        for command in _COMMANDS:
-            started = time.monotonic()
-            try:
-                result = run_confined([sys.executable, "manage.py", *command], workspace=workspace,
-                                      writable=[work], cwd=app_dir, env=env, timeout=max(left, 1.0))
-            except SandboxUnavailable as exc:
-                return "probe_error", _not_checked(rel, str(exc))
-            except subprocess.TimeoutExpired as exc:
-                return "probe_error", _not_checked(rel, timeout_cause(exc, f"timed out after {_CHECK_SECONDS}s"))
-            except OSError as exc:
-                return "probe_error", _not_checked(rel, f"could not be launched: {exc}")
-            left -= time.monotonic() - started
-            if result.returncode == 0:
-                continue
-            # A traceback goes to stderr; the system check's report too, after migrate's progress on stdout.
-            output = result.stderr or result.stdout or ""
-            error = _error_text(output).replace(app_dir + os.sep, "")
-            if error.startswith("ModuleNotFoundError") and not _own_module(error, app_dir):
-                return "missing_dependency", _not_checked(rel, error)
-            site = _project_site(output, app_dir)
-            location = f"{rel}/{site}" if site else rel
-            return "failed", f"{PREFIX} {location}: manage.py {command[0]} failed - {error}"
-        return "ok", None
+        ends_at = time.monotonic() + _CHECK_SECONDS
+        boot, finding, error = _run_commands(app_dir, work, workspace, rel, env, ends_at)
+        extra = placeholder_env(app_dir, env, error) if boot == "failed" else {}
+        if extra:
+            boot, finding, second = _run_commands(app_dir, work, workspace, rel, {**env, **extra}, ends_at)
+            reason = (needs_values(exception_text(second), exception_text(error), extra)
+                      if boot == "failed" else None)
+            # The system check's own list names wrong fields, whatever the variables hold.
+            if reason and "ERRORS:" not in second:
+                return "probe_error", _not_checked(rel, reason)
+        return boot, finding
     except OSError as exc:
         logger.warning("Could not copy %s for the Django startup check", rel, exc_info=True)
         return "probe_error", _not_checked(rel, f"could not copy it ({exc})")
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def _run_commands(app_dir: str, work: str, workspace: str, rel: str, env: dict,
+                  ends_at: float) -> tuple[str, str | None, str]:
+    """``(boot, finding, output of the failed command)`` of ``_COMMANDS`` in the copy."""
+    from besser.spec_driven_agent.execution.process import timeout_cause
+    from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
+
+    for command in _COMMANDS:
+        try:
+            result = run_confined([sys.executable, "manage.py", *command], workspace=workspace, writable=[work],
+                                  cwd=app_dir, env=env, timeout=max(ends_at - time.monotonic(), 1.0))
+        except SandboxUnavailable as exc:
+            return "probe_error", _not_checked(rel, str(exc)), ""
+        except subprocess.TimeoutExpired as exc:
+            return "probe_error", _not_checked(rel, timeout_cause(exc, f"timed out after {_CHECK_SECONDS}s")), ""
+        except OSError as exc:
+            return "probe_error", _not_checked(rel, f"could not be launched: {exc}"), ""
+        if result.returncode == 0:
+            continue
+        # A traceback goes to stderr; the system check's report too, after migrate's progress on stdout.
+        output = result.stderr or result.stdout or ""
+        error = _error_text(output).replace(app_dir + os.sep, "")
+        if error.startswith("ModuleNotFoundError") and not _own_module(error, app_dir):
+            return "missing_dependency", _not_checked(rel, error), output
+        site = _project_site(output, app_dir)
+        location = f"{rel}/{site}" if site else rel
+        return "failed", f"{PREFIX} {location}: manage.py {command[0]} failed - {error}", output
+    return "ok", None, ""
 
 
 def _error_text(output: str) -> str:

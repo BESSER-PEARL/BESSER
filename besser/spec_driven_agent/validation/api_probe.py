@@ -576,8 +576,24 @@ def probe_api_scenario(output_dir: str, requests: list[dict], *, backend: str | 
     multiple deterministic FastAPI backends. References such as ``{{0.room.id}}``
     use preceding response JSON only, preserving types for whole JSON values.
     """
+    from besser.spec_driven_agent.execution.process import _safe_subprocess_env
+    from besser.spec_driven_agent.validation.app_environment import retried
+
+    return retried(lambda env: _run_scenario(output_dir, requests, backend, database, keep_database, env),
+                   output_dir, {**_safe_subprocess_env(), "DATABASE_URL": ""}, _raised)
+
+
+def _raised(report: dict) -> str:
+    """The exception that ended a scenario, at the start of the app or in a request; ``""`` for none."""
+    if report.get("boot") == "boot_error":
+        return report["error"]
+    errors = [item["error"] for item in report["responses"] if "error" in item]
+    return f"{errors[0]['type']}: {errors[0]['message']}" if errors else ""
+
+
+def _run_scenario(output_dir, requests, backend, database, keep_database, env: dict) -> dict:
     from besser.spec_driven_agent.validation.constructibility import _fastapi_backends, _SKIP_DIRS
-    from besser.spec_driven_agent.execution.process import _safe_subprocess_env, timeout_cause
+    from besser.spec_driven_agent.execution.process import timeout_cause
     from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
 
     try:
@@ -611,7 +627,7 @@ def probe_api_scenario(output_dir: str, requests: list[dict], *, backend: str | 
             shutil.copytree(folder, app_dir, ignore=ignore)
             if database:
                 shutil.copyfile(database, scratch / "probe.db")
-            env = _safe_subprocess_env()
+            env = dict(env)
             env.update(DATABASE_URL="sqlite:///" + (scratch / "probe.db").as_posix(),
                        BESSER_API_PROBE_SCRATCH=str(scratch), TMP=str(scratch), TEMP=str(scratch), TMPDIR=str(scratch))
             try:

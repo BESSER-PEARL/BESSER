@@ -2133,8 +2133,9 @@ class Phase3RepairMixin:
             # a rollback must never revert (see _ROLLBACK_PRESERVED).
             for item in os.listdir(self.output_dir):
                 src = os.path.join(self.output_dir, item)
-                # A planted link would be copied as its target's contents.
-                if item in _ROLLBACK_PRESERVED or not is_plain_entry(src):
+                # A planted link would be copied as its target's contents. Installed packages stay
+                # where they are, and a restore carries them over (``_carry_over_ignored_dirs``).
+                if item in _ROLLBACK_PRESERVED or item in _SNAPSHOT_IGNORED_DIRS or not is_plain_entry(src):
                     continue
                 dst = os.path.join(staging_path, item)
                 if os.path.isdir(src):

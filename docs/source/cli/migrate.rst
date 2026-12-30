@@ -44,11 +44,13 @@ check them. An answer of yours that matches nothing is left out of it, and named
 ``--drop PATH``
    Deletes the values of an attribute or an association end (``Volume.note``) or the rows of a class (``Loan``) the
    model does not have any more. A column without a value is removed without asking. The objects of a removed subclass become objects
-   of its parent.
+   of its parent. To keep the values of an attribute that you removed, start the application once without it: it marks
+   them, and from then on this command leaves them, with a warning, unless ``--drop`` names them.
 
 ``--set PATH=VALUE``
    The value of a new attribute, or of one that is required now, in the rows that have none. An attribute with a
-   default in the model gets that one.
+   default in the model gets that one. For an attribute with several values, give one value (``Book.tags=new``) or a
+   JSON list (``'Book.tags=["new", "old"]'``).
 
 An attribute or an association end that an abstract class without a table of its own gives its subclasses is named
 once, by that class: ``--set Item.note=none`` answers for every subclass of ``Item``.
@@ -64,6 +66,7 @@ What it refuses
 
 - a value the new type cannot hold (``'abc'`` for an ``int``, a text longer than the new ``str(3)``): correct it in the
   database first;
+- an attribute that had several values and has one now, in rows with a list: give the new attribute another name;
 - another identifier or another parent of a class that has rows, and an association that leads to another class. The key
   ``(id, <identifier>)`` that BESSER 9.0 gave a class below another becomes ``id`` in SQLite, with its rows;
 - a renamed class whose old and new tables both have rows, and a table with a trigger;
@@ -100,7 +103,8 @@ and copy it back. Stop the app, and run in the folder of ``docker-compose.yml``:
 Then start the app again, with ``besser run`` or ``docker compose up --build``. The first command makes the container
 that the copies need, and starts nothing. The second replaces files of the same name in ``backend/data``: that is where
 the app has its database without Docker, so move one you need first. Copy the database out again before each migration,
-since the app does not write to the copy.
+since the app does not write to the copy: an older copy lacks what was saved meanwhile. The command cannot tell whether
+the copy is a new one, and warns of it for every web app.
 
 Another database than SQLite
 ----------------------------

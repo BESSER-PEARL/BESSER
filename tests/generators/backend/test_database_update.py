@@ -18,6 +18,7 @@ import sys
 import textwrap
 import uuid
 import warnings
+from pathlib import Path
 
 import pytest
 import sqlalchemy as sa
@@ -35,6 +36,7 @@ if not os.environ.get("CI"):  # on GitHub a missing Alembic is an error, not a r
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
 POSTGRESQL_URL = os.environ.get("BESSER_TEST_POSTGRESQL_URL")
 UPDATED = "was changed for this version of the app, and its records are kept"
 KEEP_BOTH = "To keep the old links, give the old one back and add the new one under another name"
@@ -132,6 +134,20 @@ class App:
             self.log = written.getvalue()
         assert all(answer.status_code == 200 for answer in answers), ([a.text for a in answers], self.log)
         return [answer.json() for answer in answers]
+
+    def migrate(self, *arguments):
+        """The answer of 'besser migrate'. A server gets the SQL that it prints."""
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(REPO_ROOT), os.environ.get("PYTHONPATH")]))}
+        env.pop("DATABASE_URL", None)
+        if not self.is_sqlite:
+            env["DATABASE_URL"], arguments = self.url, (*arguments, "--dry-run")
+        run = subprocess.run([sys.executable, "-m", "besser", "migrate", ".", *arguments, "--json"], cwd=self.folder,
+                             env=env, capture_output=True, text=True, timeout=120, check=False)
+        answer = json.loads(run.stdout)
+        for statement in answer.get("sql") or ():
+            self.sql(statement)
+        self.copies_before = self.copies()
+        return answer
 
     def refused(self):
         """Start the app, which has to refuse: its message, one line per point. The database is as it was."""
@@ -569,6 +585,174 @@ def test_a_removed_enumeration_value_in_use(app):
     app.generate(genre, cls("Book", text("title"), Property("genre", genre)))
     assert app.refused() == ["Book.genre has a value in 1 record that Genre does not have: give the enumeration that "
                              "value, or, if Book.genre was no Genre before, its old type back."]
+
+
+MANY = Multiplicity(0, "*")
+
+
+def test_a_removed_enumeration_value_in_a_list(app):
+    """The app started, and every read of the records failed."""
+    def genres(*literals):
+        genre = enumeration("Genre", *literals)
+        return app.generate(genre, cls("Book", Property("genres", genre, multiplicity=MANY)))
+
+    genres("NOVEL", "ESSAY").first(["POST", "/book/", {"genres": ["NOVEL", "ESSAY"]}], ["POST", "/book/", {"genres": []}])
+    assert genres("FICTION", "ESSAY").refused() == [
+        "Book.genres has a value in 1 record that Genre does not have: give the enumeration that value, or, if "
+        "Book.genres was no Genre before, its old type back."]
+    assert ("besser migrate" in app.log) == app.is_sqlite  # the SQL for a server renames no literal
+    if app.is_sqlite:
+        assert "--rename Genre.NOVEL=LITERAL, one of FICTION, ESSAY" in app.migrate()["errors"][0]
+        assert app.migrate("--rename", "Genre.NOVEL=FICTION")["changes"] == ["renamed Genre.NOVEL to FICTION in 1 row"]
+        assert [book["genres"] for book in app.start(BOOKS)[0]] == [["FICTION", "ESSAY"], []]
+    else:
+        genres("FICTION", "ESSAY", "NOVEL").start(BOOKS)
+
+
+@pytest.mark.parametrize("before, value, now", [
+    (StringType, "abc", DateType), (StringType, "abc", IntegerType), (IntegerType, 7, StringType),
+    (IntegerType, 10 ** 16, TimeDeltaType)])
+def test_several_values_of_another_type(app, before, value, now):
+    """A list is a text in the database, whatever it holds: nothing said that the type differs."""
+    with_book(app, Property("marks", before, multiplicity=MANY), record={"marks": [value]})
+    app.generate(cls("Book", Property("marks", now, multiplicity=MANY)))
+    assert app.refused() == ["Book.marks has values of another type now, and 1 record has one that does not fit: give it "
+                             "its old type back."]
+    if app.is_sqlite:
+        assert "Book.marks holds" in app.migrate()["errors"][0]
+
+
+def test_several_values_that_the_new_type_reads(app):
+    with_book(app, Property("days", DateType, multiplicity=MANY), record={"days": ["2024-01-31"]})
+    app.generate(cls("Book", Property("days", DateTimeType, multiplicity=MANY)))
+    assert app.start(BOOKS)[0][0]["days"] == ["2024-01-31T00:00:00"]
+
+
+@pytest.mark.parametrize("now", [text("tags"), text("tags", max_length=50), number("tags")])
+def test_a_list_that_becomes_one_value(app, now):
+    """The app showed the list as a text: '["red", "blue"]'."""
+    with_book(app, text("tags", multiplicity=MANY), record={"tags": ["red", "blue"]})
+    app.generate(cls("Book", Property("tags", now.type, max_length=now.max_length)))
+    assert app.refused() == ["Book.tags has one value now, and 1 record has a list from before: let it have several values "
+                             "again, or give the attribute with one value a new name."]
+    [error] = app.migrate()["errors"]
+    assert error.startswith("Book.tags has one value now, and 1 row has a list from before, which 'besser migrate' does")
+    # Removed for a while, it is a list still.
+    app.generate(cls("Book", number("pages", is_optional=True))).updated()
+    app.generate(cls("Book", text("tags", is_optional=True)))
+    assert "a list from before" in app.refused()[0]
+    app.generate(cls("Book", text("tags", multiplicity=MANY)))
+    assert app.updated(BOOKS)[0][0]["tags"] == ["red", "blue"]
+
+
+def test_a_text_that_looks_like_a_list_is_none(app):
+    with_book(app, text("points"), record={"points": '["a", "b"]'})
+    app.generate(cls("Book", text("points"), text("tags", multiplicity=MANY)))
+    assert app.updated(BOOKS)[0][0]["points"] == '["a", "b"]'
+    app.sql("DELETE FROM book")
+    app.generate(cls("Book", text("points"), text("tags", is_optional=True)))  # no list is left
+    app.start(["POST", "/book/", {"points": "p", "tags": "[x]"}])
+    assert app.quiet()
+
+
+def test_an_enumeration_with_another_name(app):
+    """PostgreSQL makes no value of one enumeration from that of another."""
+    def book(name, *literals):
+        kind = enumeration(name, *literals)
+        return app.generate(kind, cls("Book", Property("genre", kind)))
+
+    book("Genre", "NOVEL", "ESSAY").first(["POST", "/book/", {"genre": "NOVEL"}])
+    book("Category", "NOVEL", "ESSAY", "POEM").start(["POST", "/book/", {"genre": "POEM"}])
+    # PostgreSQL still has the first one, without the new value.
+    [_, listed] = book("Genre", "NOVEL", "ESSAY", "POEM").start(["POST", "/book/", {"genre": "POEM"}], BOOKS)
+    assert [book["genre"] for book in listed] == ["NOVEL", "POEM", "POEM"]
+
+
+def test_an_enumeration_that_nothing_used_for_a_while(app):
+    genre = enumeration("Genre", "NOVEL")
+    app.generate(genre, cls("Book", text("title"), Property("genre", genre, is_optional=True))).first(BOOK)
+    app.generate(cls("Book", text("title"))).updated()
+    genre = enumeration("Genre", "POEM")
+    app.generate(genre, cls("Book", text("title")), cls("Film", Property("genre", genre)))
+    assert app.updated(["POST", "/film/", {"genre": "POEM"}])[0]["genre"] == "POEM"
+
+
+def authors(app, *key, has_parent=False, upper=1, books="Book"):
+    """Authors that ``books`` refer to, with another identifier or a parent class."""
+    book, author, person = cls(books, text("title")), cls("Author", text("name"), *key), cls("Person", text("email"))
+    return app.generate(book, author, *([person] if has_parent else []), associations=[
+        link("writes", ("author", author), ("books", book), to_one=(0, upper))],
+        generalizations=[Generalization(person, author)] if has_parent else [])
+
+
+@pytest.mark.parametrize("upper", [1, "*"])
+@pytest.mark.parametrize("change", ["identifier", "parent"])
+def test_a_class_without_records_that_others_refer_to(app, change, upper):
+    """PostgreSQL: 'cannot drop table author because other objects depend on it', at every start."""
+    authors(app, upper=upper).first(BOOK)
+    if change == "identifier":
+        authors(app, text("isbn", is_id=True), upper=upper)
+        author, key = {"name": "Herbert", "isbn": "x"}, "x"
+    else:
+        authors(app, has_parent=True, upper=upper)
+        author, key = {"name": "Herbert", "email": "h@x"}, 1
+    app.updated()
+    app.start(["POST", "/author/", author], ["PUT", "/book/1/", {"title": "Dune", "author": key if upper == 1 else [key]}])
+    table, column = ("book", "author_id") if upper == 1 else ("writes", "author")
+    assert app.sql(f"SELECT {column} FROM {table}") == [(key,)]
+    # The link is a real one again.
+    with app.connection() as connection:
+        assert any(link["referred_table"] == "author" for link in sa.inspect(connection).get_foreign_keys(table))
+
+
+def test_a_removed_class_that_refers_to_one_without_records(app):
+    """In SQLite, the link to a column that is gone would also stop every deletion of an author."""
+    authors(app, books="Loan").first(["POST", "/loan/", {"title": "Dune"}])
+    app.generate(cls("Author", text("name"), text("isbn", is_id=True)))
+    app.updated(["POST", "/author/", {"name": "Herbert", "isbn": "x"}], ["DELETE", "/author/x/", None])
+    assert "author_id in the table loan is no link to a record any more" in app.said
+    assert app.sql("SELECT title FROM loan") == [("Dune",)]
+
+
+def test_a_new_attribute_with_several_values_gets_its_default(app):
+    with_book(app, text("title"), record={"title": "Dune"})
+    genre = enumeration("Genre", "NOVEL", "ESSAY")
+    app.generate(genre, cls("Book", text("title"), text("tags", multiplicity=Multiplicity(1, "*"), default_value="new"),
+                            Property("genres", genre, multiplicity=MANY, default_value="NOVEL")))
+    [[book]] = app.updated(BOOKS)
+    assert (book["tags"], book["genres"]) == (["new"], ["NOVEL"])
+    assert 'added Book.genres (["NOVEL"] in 1 record)' in app.said and 'added Book.tags (["new"] in 1 record)' in app.said
+
+
+def test_migrate_keeps_what_the_app_left_over(app):
+    """It went on only with --drop, or took an attribute that was removed long ago for the old name of a new one."""
+    app.generate(cls("Book", text("title"), text("note", default_value="a:b")), cls("Loan", text("reader"))).first(
+        ["POST", "/book/", {"title": "Dune", "note": "mine"}], ["POST", "/loan/", {"reader": "Ana"}])
+    app.generate(cls("Book", text("title"))).updated()
+    app.generate(cls("Book", text("title"), number("pages"), text("isbn")), cls("Rental", text("reader")))
+    assert app.refused()
+    assert sorted(error.partition(",")[0] for error in app.migrate()["errors"][:-1]) == [
+        "Book.isbn is new and required", "Book.pages is new and required"]
+    done = app.migrate("--set", "Book.pages=1", "--set", "Book.isbn=x")
+    assert done["ok"] and any(warning.startswith("Book.note (1 value) is not in the model, and was left as it is: --drop "
+                                                 "Book.note deletes it") for warning in done["warnings"]), done
+    assert any(warning.startswith("loan (1 row) is not a table of the model") for warning in done["warnings"])
+    app.start(["POST", "/book/", {"title": "Emma", "pages": 2, "isbn": "y"}])
+    assert "INFO:main_api:Book.note is not in the model any more" in app.log
+    assert app.sql("SELECT note FROM book ORDER BY id") == [("mine",), ("a:b",)]
+    assert app.sql("SELECT reader FROM loan") == [("Ana",)]
+    assert app.migrate()["changes"] == []
+    # A person can still delete them.
+    assert app.migrate("--drop", "Book.note")["changes"] == ["dropped Book.note (2 values)"]
+    assert [book["title"] for book in app.start(BOOKS)[0]] == ["Dune", "Emma"]
+
+
+def test_migrate_keeps_a_link_that_the_app_left_over(app):
+    library(app, ("writes", "author", 1)).first(HERBERT, ["POST", "/book/", {"title": "Dune", "author": 1}])
+    library(app).updated()
+    app.generate(cls("Book", text("title"), number("pages")), cls("Author", text("name")))
+    assert app.migrate("--set", "Book.pages=1")["changes"] == ["added Book.pages = 1 in 1 row"]
+    assert app.sql("SELECT author_id FROM book") == [(1,)] and app.migrate()["changes"] == []
 
 
 def test_a_removed_subclass_in_use(app):

@@ -315,6 +315,22 @@ def test_a_required_attribute_takes_its_value_from_the_model_or_the_person(shop)
         ("Dune", 1, "FICTION", "2024-01-02"), ("?", 1, "FICTION", "2024-01-02")]
 
 
+def test_an_attribute_with_several_values_takes_a_value_or_a_list(shop):
+    several = Multiplicity(1, "*")
+    shop.generate(book(text("title")))
+    shop.fill("INSERT INTO book VALUES (1, 'Dune')")
+    shop.generate(book(text("title"), text("tags", multiplicity=several), text("notes", multiplicity=several),
+                       Property("days", DateType, multiplicity=several),
+                       number("sizes", multiplicity=several, default_value=3)))
+    wrong = shop.migrate("--set", "Book.tags=abc", "--set", "Book.notes=a", "--set", "Book.days=soon")
+    assert "--set Book.days=soon: not a value of date, nor a JSON list of them" in wrong["errors"][0]
+
+    done = shop.migrate("--set", "Book.tags=abc", "--set", 'Book.notes=["a", "b"]', "--set", "Book.days=2024-01-02")
+    assert 'added Book.tags = ["abc"] in 1 row' in done["changes"], done
+    assert "added Book.sizes = [3] in 1 row, the default of the model" in done["changes"]
+    assert shop.sql("SELECT tags, notes, days, sizes FROM book") == [('["abc"]', '["a", "b"]', '["2024-01-02"]', "[3]")]
+
+
 def test_the_literals_the_model_lost_are_asked_for(shop):
     """The column's length can stay the same, and then the tables do not differ."""
     def genre(*literals):
@@ -813,6 +829,19 @@ def test_a_folder_without_tables_and_a_project_without_a_database(shop, write):
     assert "backend has no sql_alchemy.py" in shop.migrate()["errors"][0]
     write("besser.toml", 'model = "model.py"\n[output.web]\ngenerator = "react"\ndir = "web"\n')
     assert main(["migrate", "--json"]) == 2
+
+
+def test_a_web_app_is_told_that_docker_has_another_database(shop):
+    """Its file is a copy from an earlier migration, or of the app without Docker: it said 'Migrated', and no more."""
+    (shop.folder / "frontend").mkdir()
+    shop.generate(book(text("title")))
+    shop.fill("INSERT INTO book VALUES (1, 'Dune')")
+    shop.generate(book(text("title"), text("note", is_optional=True)))
+    assert shop.migrate("--dry-run")["warnings"] == []
+    (shop.folder / "docker-compose.yml").write_text("services: {}\n")
+    warning, = shop.migrate()["warnings"]
+    assert "with Docker, this app has its database in a volume, and not in this file" in warning
+    assert "in this folder: docker compose cp backend/data/. backend:/app/data" in warning
 
 
 @pytest.mark.parametrize("output, where", [("backend", "this folder"), ("web", "web")])

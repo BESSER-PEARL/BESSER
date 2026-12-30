@@ -169,6 +169,7 @@ def _run_child(folder: str, *, workspace: str, abstract: list[str] | None = None
     # Mirrors constructibility._run_probe, which can only launch its own file as the child.
     from besser.spec_driven_agent.execution.process import _safe_subprocess_env, timeout_cause
     from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
+    from besser.spec_driven_agent.validation.app_environment import set_databases
     from besser.utilities.workspace_fs import copytree_plain
 
     work = tempfile.mkdtemp(prefix="besser_probe_")
@@ -176,7 +177,7 @@ def _run_child(folder: str, *, workspace: str, abstract: list[str] | None = None
         app_dir = os.path.join(work, "app")
         copytree_plain(folder, app_dir, (*_probe._SKIP_DIRS, ".besser_*", "*.db"))
         env = {**_safe_subprocess_env(), **(placeholders or {})}
-        env["DATABASE_URL"] = "sqlite:///" + os.path.join(work, "probe.db").replace("\\", "/")
+        set_databases(env, "sqlite:///" + os.path.join(work, "probe.db").replace("\\", "/"))
         if abstract:
             env[_probe._ABSTRACT_ENV] = ",".join(abstract)
         try:

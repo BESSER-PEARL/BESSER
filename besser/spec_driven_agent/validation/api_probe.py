@@ -597,6 +597,7 @@ def _raised(report: dict) -> str:
 
 
 def _run_scenario(output_dir, requests, backend, database, keep_database, env: dict) -> dict:
+    from besser.spec_driven_agent.validation.app_environment import set_databases
     from besser.spec_driven_agent.validation.constructibility import _fastapi_backends, _SKIP_DIRS
     from besser.spec_driven_agent.execution.process import timeout_cause
     from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
@@ -633,8 +634,8 @@ def _run_scenario(output_dir, requests, backend, database, keep_database, env: d
             if database:
                 shutil.copyfile(database, scratch / "probe.db")
             env = dict(env)
-            env.update(DATABASE_URL="sqlite:///" + (scratch / "probe.db").as_posix(),
-                       BESSER_API_PROBE_SCRATCH=str(scratch), TMP=str(scratch), TEMP=str(scratch), TMPDIR=str(scratch))
+            set_databases(env, "sqlite:///" + (scratch / "probe.db").as_posix())
+            env.update(BESSER_API_PROBE_SCRATCH=str(scratch), TMP=str(scratch), TEMP=str(scratch), TMPDIR=str(scratch))
             try:
                 result = run_confined(
                     [sys.executable, str(Path(__file__).resolve()), "--worker"],

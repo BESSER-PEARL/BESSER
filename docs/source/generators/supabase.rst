@@ -125,10 +125,10 @@ The rules of the class diagram are part of the tables, as the browser writes to 
   values of their own (``UNIQUE ("user_id", "ref")``): two users can both store an order ``A-1``.
 - The foreign key of a **one-to-one** association is ``UNIQUE``.
 - A record links only **records its user can read**. A trigger, ``check_linked_rows``, refuses the others with
-  ``invoice.customer_id refers to a row of customer that you cannot read``: without it a user could attach an invoice to
-  the customer of somebody else, who could then not delete that customer. It looks at new and changed links only, not at
+  ``invoice.customer_id refers to a row of customer that you cannot read``. It looks at new and changed links only, not at
   links to the user class, and lets the secret key of the project store what it wants. To let a user link a record of
-  others, let them read it: add a ``SELECT`` policy to its table.
+  others, let them read it: add a ``SELECT`` policy to its table. Generate a file made before version 9.1.0 again and
+  run it: tables that exist get the trigger too.
 
 **For the user-root class:**
 

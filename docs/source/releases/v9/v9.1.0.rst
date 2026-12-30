@@ -649,8 +649,9 @@ Spec-Driven Agent
 * **A good app is not called broken.** An app that needs environment variables, a Django app named ``data`` and a frontend
   with lint warnings pass the checks. A build that loads fonts from the internet is listed as not checked. The agent no
   longer changes such code.
-* **A run leaves nothing running.** What its commands started stops with it, on macOS too, and a run on a Linux server may
-  use 10 GB of disk.
+* **A run stops what its commands left running**, on macOS too. On Windows it does not, and without the sandbox of a Linux
+  server a process that made a session of its own goes on. In that sandbox a run may use 10 GB of disk. See
+  :doc:`../../spec_driven_agent/tools`.
 * **It repeats less.** A check that BESSER ran after the agent's last change counts, so the agent is not asked to run it
   again. A menu that several screens share is described to the model once.
 

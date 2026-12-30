@@ -199,6 +199,9 @@ for table in Base.metadata.sorted_tables:
                 table.constraints.remove(key)
                 _Index("_".join(["uq", table.name, *(col.name for col in key.columns)])[:128], *key.columns, unique=True,
                        mssql_where=_and(*(col.isnot(None) for col in optional)))
+                # An index with a condition needs it, and sqlcmd starts with it off.
+                if "SET QUOTED_IDENTIFIER ON" not in ddl_statements:
+                    ddl_statements.insert(0, "SET QUOTED_IDENTIFIER ON")
     ddl_statements.append(str(CreateTable(table).compile(dialect=_ddl_dialect)))
     for index in sorted(table.indexes, key=lambda index: index.name):
         ddl_statements.append(str(CreateIndex(index).compile(dialect=_ddl_dialect)))

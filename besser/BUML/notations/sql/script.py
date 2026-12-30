@@ -111,6 +111,19 @@ class Script:
                     named[0] if len(named) == 1 else None)
 
 
+def _only_leaves_out_empty(condition: exp.Expression, columns: list[str]) -> bool:
+    """Whether the condition of an index says only that its ``columns`` have a value. The index is then a ``UNIQUE``,
+    which takes any number of empty values too; SQL Server's takes one, so a script for it has such an index instead."""
+    condition = condition.unnest()
+    if isinstance(condition, exp.And):
+        return all(_only_leaves_out_empty(part, columns) for part in (condition.this, condition.expression))
+    is_not = isinstance(condition, exp.Not)
+    test = condition.this.unnest() if is_not else condition
+    return (isinstance(test, exp.Is) and is_not != bool(test.args.get("negate"))  # PostgreSQL's IS NOT is one node
+            and isinstance(test.expression, exp.Null) and isinstance(test.this, exp.Column)
+            and key_of(test.this.name) in columns)
+
+
 def key_of(name: str) -> str:
     """The name as SQL compares it: databases differ in which case they fold to, none tells apart by it."""
     return name.casefold()
@@ -475,7 +488,7 @@ class _Reader:
             params = tree.this.args.get("params")
             columns = self._key(table, params.args.get("columns") if params else None) if table is not None else []
             if columns:
-                if params.args.get("where"):
+                if (where := params.args.get("where")) and not _only_leaves_out_empty(where.this, columns):
                     self.left_out.add(CHECKS, f"{table.name} (unique {', '.join(columns)}, for some rows)")
                 else:
                     table.uniques.append(columns)

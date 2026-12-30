@@ -338,7 +338,10 @@ An app or a FastAPI backend can ask people to sign in. The option is ``accounts`
   administrator adds people by e-mail address: having a Google or Microsoft account alone opens nothing. A button appears
   once the client id and the secret, and for Microsoft also the tenant, are in the environment of the app, whose
   ``README.md`` says what to register. An app that has accounts already keeps them, also when the Spec-Driven Agent
-  changes it: a later run keeps the API closed, and a login component added later brings its accounts. See :ref:`gui-login` and :ref:`backend-providers`.
+  changes it: a later run keeps the API closed, and a login component added later brings its accounts. **One exception:**
+  after the last login component was removed from the GUI model, the next run of the agent makes the backend without
+  accounts. Everyone who reaches the app can then read and change its data, and the result of the run says so. See
+  :ref:`gui-login`, :ref:`backend-providers` and :ref:`spec-driven-regeneration`.
 * The app needs two more packages, ``argon2-cffi`` and ``limits``, and with a provider ``pyjwt`` and ``httpx``. They are in its
   ``requirements.txt``.
 * There are no rights per class or per record. An agent of the app answers anyone who reaches its port, signed in or not.

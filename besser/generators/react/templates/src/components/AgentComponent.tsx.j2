@@ -59,8 +59,12 @@ const readReply = (action: string | undefined, message: any): Reply | null => {
       }
       case "agent_reply_image":
         return { image: `data:image/jpeg;base64,${asText(message)}` };
-      case "agent_reply_file":
-        return { text: message.name, file: message.name, href: `data:${message.type || "application/octet-stream"};base64,${message.base64}` };
+      case "agent_reply_file": {
+        const name = asText(message.name ?? "") || "file";
+        if (typeof message.base64 !== "string") return { text: message.name ? `The file ${name} cannot be opened here.` : asText(message) };
+        const type = (typeof message.type === "string" && message.type) || "application/octet-stream";
+        return { text: name, file: name, href: `data:${type};base64,${message.base64}` };
+      }
       case "agent_reply_audio":
         return { audio: speechFile(message) };
     }

@@ -797,6 +797,7 @@ def _run_driver(config: dict, *, workspace: str, work: str, env: dict, timeout: 
 def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None, domain_model,
                    deadline: float, forms_seconds: float = FORMS_SECONDS) -> dict:
     from besser.spec_driven_agent.execution.process import _safe_subprocess_env
+    from besser.spec_driven_agent.validation.app_environment import set_databases
     from besser.spec_driven_agent.validation.constructibility import _PROBE_PASSWORD, _PROBE_USERNAME
     from besser.utilities.workspace_fs import copytree_plain
 
@@ -828,7 +829,7 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
             database = os.path.join(work, "screens.db")
             created, skipped = _seed(backend, database, output_dir, domain_model,
                                      max(5.0, (deadline - time.monotonic()) / 2), env)
-            env["DATABASE_URL"] = "sqlite:///" + database.replace("\\", "/")
+            set_databases(env, "sqlite:///" + database.replace("\\", "/"))
             backend_config = {"argv": [sys.executable, "-u", "-c", _SERVE, str(ports[0])], "cwd": app_dir,
                               "env": {}, "port": ports[0], "ready_path": "/openapi.json",
                               "boot_ms": _BACKEND_BOOT_SECONDS * 1000,

@@ -12,7 +12,7 @@ import pytest
 
 from besser.spec_driven_agent.agent.tool_executor import _breaks_module_import
 from besser.spec_driven_agent.validation.api_probe import probe_api_scenario
-from besser.spec_driven_agent.validation.app_environment import PLACEHOLDER, placeholder_env
+from besser.spec_driven_agent.validation.app_environment import PLACEHOLDER, placeholder_env, set_databases
 from besser.spec_driven_agent.validation.constructibility import collect_constructibility_report
 from besser.spec_driven_agent.validation.issues import _classify_issue
 from besser.spec_driven_agent.validation.python_imports import _import_smoke_issues
@@ -323,3 +323,83 @@ H = os.environ["H_KEY"]
     assert set(placeholder_env(str(tmp_path), {})) == {"B_KEY", "C_KEY", "D_KEY", "H_KEY"}
     assert set(placeholder_env(str(tmp_path), {}, optional=False)) == {"H_KEY"}
     assert set(placeholder_env(str(tmp_path), {}, "A_KEY must be set", optional=False)) == {"A_KEY", "H_KEY"}
+
+
+_ENGINE = "import os\nfrom sqlalchemy import create_engine\ncreate_engine(os.environ['%s'])\n"
+_KEY = "from cryptography.fernet import Fernet\nBOX = Fernet(os.environ['BOX_KEY'])\n"
+
+
+def _app_on(tmp_path, model, read: str, head: str = "") -> str:
+    """The generated app with its own database behind ``read`` in place of ``DATABASE_URL``."""
+    output = _app(tmp_path, model, head)
+    path = tmp_path / "backend" / "database.py"
+    source = path.read_text(encoding="utf-8")
+    assert 'os.getenv("DATABASE_URL", default_url)' in source
+    path.write_text(source.replace('os.getenv("DATABASE_URL", default_url)', read), encoding="utf-8")
+    return output
+
+
+@pytest.mark.parametrize("read", ["os.environ['POSTGRES_URL']", "os.environ['ANALYTICS_DB']", "os.getenv('STORE')",
+                                  "os.environ['SHOP_DATABASE_URL']"])
+def test_the_variable_of_the_database_may_have_any_name(tmp_path, player_team_domain_model, read):
+    """Only a name that ends in ``DATABASE_URL`` or ``DB_URL`` got an address, one without a file."""
+    output = _app_on(tmp_path, player_team_domain_model, read)
+
+    report = collect_constructibility_report(output)
+
+    assert report["issues"] == []
+    assert {entry["verdict"] for entry in report["backends"][0]["entities"].values()} == {"created"}
+    assert probe_api_scenario(output, [{"method": "GET", "path": "/openapi.json"}])["status"] == "passed"
+
+
+@pytest.mark.parametrize("more", [
+    _ENGINE % "ANALYTICS_DB",
+    pytest.param(_KEY, marks=pytest.mark.skipif(
+        importlib.util.find_spec("cryptography") is None, reason="cryptography is not installed")),
+    "if ':' in os.environ['BOX_KEY']:\n    raise ValueError('not base64')\nos.mkdir(os.environ['UPLOAD_FOLDER'])\n",
+], ids=["two databases", "a key", "a key and a folder"])
+def test_only_the_variables_of_a_database_get_an_address(tmp_path, player_team_domain_model, more):
+    report = collect_constructibility_report(_app(tmp_path, player_team_domain_model, _ENGINE % "POSTGRES_URL" + more))
+
+    assert report["issues"] == []
+    supplied = report["backends"][0]["placeholder_environment"]
+    assert {name for name in ("BOX_KEY", "UPLOAD_FOLDER") if supplied.get(name, PLACEHOLDER) != PLACEHOLDER} == set()
+
+
+@pytest.mark.parametrize("tail, error", [
+    ("raise RuntimeError('adapter is broken')\n", "RuntimeError: adapter is broken"),
+    ("SECRET = os.environ['JWT_SECRET']\ncreate_engine('no address')\n", "Could not parse SQLAlchemy URL"),
+], ids=["a crash", "an address in the code"])
+def test_a_broken_app_with_a_database_stays_a_blocker(tmp_path, player_team_domain_model, tail, error):
+    output = _app(tmp_path, player_team_domain_model, _ENGINE % "POSTGRES_URL" + tail)
+
+    issues = _blockers(collect_constructibility_report(output)["issues"])
+
+    assert len(issues) == 1 and error in issues[0]
+
+
+def test_a_crash_in_a_create_is_reported_on_a_database_of_another_name(tmp_path, player_team_domain_model):
+    output = _app_on(tmp_path, player_team_domain_model, "os.environ['POSTGRES_URL']")
+    with open(tmp_path / "backend" / "main_api.py", "a", encoding="utf-8") as main:
+        main.write(_in_a_create(_CRASH))
+
+    blockers = _blockers(collect_constructibility_report(output)["issues"])
+
+    assert len(blockers) == 1 and "creating Player " in blockers[0] and "RuntimeError: wrong" in blockers[0]
+
+
+def test_a_number_beside_a_database_is_not_checked_rather_than_broken(tmp_path, player_team_domain_model):
+    head = _ENGINE % "POSTGRES_URL" + "PORT = int(os.environ['SMTP_PORT'])\n"
+
+    issues = collect_constructibility_report(_app(tmp_path, player_team_domain_model, head))["issues"]
+
+    assert len(issues) == 1 and "did not run" in issues[0] and not _blockers(issues)
+
+
+def test_each_database_has_a_file_of_its_own():
+    env = {"POSTGRES_URL": "sqlite://", "JWT_SECRET": PLACEHOLDER, "DATABASE_URL": ""}
+
+    set_databases(env, "sqlite:////work/probe.db")
+
+    assert env == {"POSTGRES_URL": "sqlite:////work/probe.db.POSTGRES_URL", "JWT_SECRET": PLACEHOLDER,
+                   "DATABASE_URL": "sqlite:////work/probe.db"}

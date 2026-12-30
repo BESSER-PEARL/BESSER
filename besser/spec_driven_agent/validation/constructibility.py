@@ -381,6 +381,7 @@ def _run_probe_once(folder: str, env: dict, model_actions: dict | None, abstract
                     values: dict | None, screen_data: bool) -> dict:
     from besser.spec_driven_agent.execution.process import timeout_cause
     from besser.spec_driven_agent.execution.sandbox import SandboxUnavailable, run_confined
+    from besser.spec_driven_agent.validation.app_environment import set_databases
     from besser.utilities.workspace_fs import copytree_plain
 
     work = tempfile.mkdtemp(prefix="besser_probe_")
@@ -389,7 +390,7 @@ def _run_probe_once(folder: str, env: dict, model_actions: dict | None, abstract
         copytree_plain(folder, app_dir, (*_SKIP_DIRS, ".besser_*", "*.db"))
         env = dict(env)
         db_file = database or os.path.join(work, "probe.db")
-        env["DATABASE_URL"] = "sqlite:///" + db_file.replace("\\", "/")
+        set_databases(env, "sqlite:///" + db_file.replace("\\", "/"))
         for data, file_name, variable in ((model_actions, "model_actions.json", _ACTIONS_ENV),
                                           (rules, "model_rules.json", _RULES_ENV),
                                           (values, "valid_values.json", _VALUES_ENV)):

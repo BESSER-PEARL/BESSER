@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 # URL-safe base64 of 32 bytes, so it is valid where a key has to have a form (Fernet, HS256).
 PLACEHOLDER = "YmVzc2VyLWNoZWNrLXBsYWNlaG9sZGVyLXZhbHVlLTA="
 _DATABASE_PLACEHOLDER = "sqlite://"
+# SQLAlchemy says so of a value that is no address, without naming the value or its variable.
+_NO_ADDRESS = "Could not parse SQLAlchemy URL"
 _SKIP_DIRS = frozenset({"node_modules", "__pycache__", "venv", ".venv", ".git"})
 # ``environ["X"]``, and a call on one upper-case name, as in a helper of the app (``require("X")``,
 # ``config("X")``): the app needs these. ``environ.get("X")`` and ``getenv("X")`` give nothing instead of
@@ -83,6 +85,42 @@ def placeholder_env(folder: str, env: dict, error: str = "", *, first: bool = Tr
     return found
 
 
+def set_databases(env: dict, url: str) -> None:
+    """``url``, a SQLite file, as the ``DATABASE_URL`` of ``env``; each other variable that has the placeholder for a
+    database gets a file of its own beside it."""
+    env.update({name: f"{url}.{name}" for name, value in env.items() if value == _DATABASE_PLACEHOLDER},
+               DATABASE_URL=url)
+
+
+def _run_with_addresses(run, extra: dict, failed) -> tuple:
+    """``(run(extra), extra)``, with a database address in the variables that turn out to need one.
+
+    No name says for sure which these are. So when SQLAlchemy refuses a value, all of them get an address, and one
+    gets its first value back when the app then stops at something else: that one was no address (a key, a folder).
+    """
+    first = run(extra)
+    if _NO_ADDRESS not in failed(first):
+        return first, extra
+    open_names = [name for name, value in extra.items() if value == PLACEHOLDER]
+    supplied = {**extra, **dict.fromkeys(open_names, _DATABASE_PLACEHOLDER)}
+    result = run(supplied)
+    error = failed(result)
+    if _NO_ADDRESS in error:
+        return first, extra  # the address it refuses comes from no variable
+    again = True
+    while error and again:
+        again = False
+        for name in open_names:
+            trial = {**supplied, name: PLACEHOLDER}
+            tried = run(trial)
+            tried_error = failed(tried)
+            if tried_error != error and _NO_ADDRESS not in tried_error:
+                open_names.remove(name)
+                result, supplied, error, again = tried, trial, tried_error, True
+                break
+    return result, supplied
+
+
 def run_supplied(run, folder: str, env: dict, error: str, failed, *, started: bool = False) -> tuple:
     """``(result, extra)``: ``run(extra)`` with placeholders ``extra`` for an app that failed with ``error``.
 
@@ -94,7 +132,7 @@ def run_supplied(run, folder: str, env: dict, error: str, failed, *, started: bo
     result, extra = None, {}
     for optional in (False, True):
         while more := placeholder_env(folder, {**env, **extra}, error, first=not (extra or started), optional=optional):
-            result = run({**extra, **more})
+            result, more = _run_with_addresses(run, {**extra, **more}, failed)
             before, error = error, failed(result)
             if extra and error == before:
                 break  # what it names is no variable
@@ -103,9 +141,9 @@ def run_supplied(run, folder: str, env: dict, error: str, failed, *, started: bo
                 return result, extra
     # What the source does without the others may be to stop (``else: raise``): then it starts with them.
     if more := placeholder_env(folder, {**env, **extra}, error, first=False, dispensable=True):
-        last = run({**extra, **more})
+        last, more = _run_with_addresses(run, {**extra, **more}, failed)
         if not failed(last):
-            return last, {**extra, **more}
+            return last, more
     return result, extra
 
 

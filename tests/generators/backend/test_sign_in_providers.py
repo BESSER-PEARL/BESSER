@@ -553,6 +553,7 @@ def test_the_keys_are_read_with_the_certificates_everything_else_is(app, monkeyp
         file.write_bytes(certificate.public_bytes(serialization.Encoding.PEM) + server.key.private_bytes(
             serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(file)
         server.socket = context.wrap_socket(server.socket, server_side=True)
         server.address = server.address.replace("http:", "https:")

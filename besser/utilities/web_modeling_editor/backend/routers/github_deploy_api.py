@@ -1001,7 +1001,7 @@ def _add_deployment_configs(
         settings = (agent_settings or {}).get(agent.name, [])
         yaml_patch = (
             "import yaml, os, re, pathlib; "
-            f"{load_config_code(os.path.join(directory, 'agents', slug, 'config.yaml'), settings)}"
+            f"{load_config_code(directory, os.path.join('agents', slug, 'config.yaml'), settings)}"
             "c['platforms']['websocket']['host'] = '0.0.0.0'; "
             "c['platforms']['websocket']['port'] = int(os.environ['PORT']); "
             "c['db']['monitoring']['enabled'] = False; "

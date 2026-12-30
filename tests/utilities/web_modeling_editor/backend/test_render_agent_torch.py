@@ -6,6 +6,7 @@ classifier from the BAF generator, without ``intentRecognitionTechnology`` being
 """
 import builtins
 import json
+import os
 import pathlib
 import re
 
@@ -91,6 +92,23 @@ def test_agent_file_inside_generation_dir_is_read(tmp_path):
     (tmp_path / "agents" / "a" / "a.py").write_text(TORCH_AGENT, encoding="utf-8")
 
     assert TORCH_INSTALL in agent_build_command(str(tmp_path), "agents/a/a.py", "llm-based")
+
+
+def test_a_config_file_outside_the_generation_dir_is_not_opened(tmp_path, monkeypatch):
+    base_dir = tmp_path / "generated"
+    base_dir.mkdir()
+    outside = tmp_path / "outside.yaml"
+    outside.write_text("nlp: {}\n", encoding="utf-8")
+    (base_dir / "config.yaml").symlink_to(outside)
+    opened = []
+    real_open = builtins.open
+    monkeypatch.setattr(builtins, "open", lambda path, *a, **kw: opened.append(os.path.realpath(path))
+                        or real_open(path, *a, **kw))
+
+    add_chatbot_deployment_configs(str(base_dir), "bot", agent_model=_library_agent(), service_suffix="a1b2c3")
+
+    assert os.path.realpath(base_dir / "render.yaml") in opened
+    assert os.path.realpath(outside) not in opened
 
 
 def _with_documents(agent):

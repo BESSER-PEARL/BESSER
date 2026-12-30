@@ -84,14 +84,15 @@ def _agent_needs(base_dir: str, agent_file: str, ic_tech: str) -> tuple[bool, bo
 _PARTS_SET = (("platforms", "websocket"), ("db", "monitoring"), ("db", "streamlit"), ("nlp", "openai"))
 
 
-def load_config_code(config_path: str, settings: Sequence[str] = ()) -> str:
+def load_config_code(base_dir: str, config_file: str, settings: Sequence[str] = ()) -> str:
     """The Python of a start command that reads ``config.yaml`` into ``c``, with every part the command sets values in:
-    the editor leaves out what is off. ``config_path`` is the generated file. ``settings`` names the environment
-    variables whose values take the place of the ``${NAME}`` texts in it; one that is not set stays a text.
+    the editor leaves out what is off. ``config_file`` is the generated file, relative to ``base_dir``. ``settings``
+    names the environment variables whose values take the place of the ``${NAME}`` texts in it; one that is not set
+    stays a text.
 
     It stands between double quotes of a shell in a plain YAML text: no ``$``, no ``"`` and no colon before a space.
     """
-    if not settings and _has_parts_set(config_path):
+    if not settings and _has_parts_set(base_dir, config_file):
         return "c = yaml.safe_load(open('config.yaml')); "
     load = "c = yaml.safe_load(open('config.yaml')) or {}; "
     if settings:
@@ -103,10 +104,18 @@ def load_config_code(config_path: str, settings: Sequence[str] = ()) -> str:
             f"for a, b in {_PARTS_SET}]; ")
 
 
-def _has_parts_set(config_path: str) -> bool:
+def _has_parts_set(base_dir: str, config_file: str) -> bool:
+    """Whether ``config_file`` has every part a start command sets values in. As in ``_agent_needs``, a path that
+    resolves outside ``base_dir`` is never opened."""
+    root = os.path.realpath(base_dir)
+    config_path = os.path.realpath(os.path.join(root, config_file))
+    if not config_path.startswith(root + os.sep):
+        logger.warning("Config file %r is outside the generation directory; the agent's start command takes it as it is",
+                       config_file)
+        return True
     try:
-        with open(config_path, encoding="utf-8") as config_file:
-            config = yaml.safe_load(config_file)
+        with open(config_path, encoding="utf-8") as source:
+            config = yaml.safe_load(source)
         return all(isinstance(config[section][part], dict) for section, part in _PARTS_SET)
     except (KeyError, TypeError):
         return False
@@ -192,7 +201,7 @@ def add_chatbot_deployment_configs(
     # DB env vars are present (e.g. no personalization), keep the DB disabled.
     yaml_patch = (
         "import yaml, os; "
-        f"{load_config_code(os.path.join(directory, 'config.yaml'), settings)}"
+        f"{load_config_code(directory, 'config.yaml', settings)}"
         "c['platforms']['websocket']['host'] = '0.0.0.0'; "
         "c['platforms']['websocket']['port'] = 8765; "
         "ws = c['platforms']['websocket']; "

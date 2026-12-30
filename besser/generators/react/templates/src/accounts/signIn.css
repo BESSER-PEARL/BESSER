@@ -1,0 +1,91 @@
+/* The place to sign in on a page of the app (SignInPanel.tsx). Its colours are those of accounts.css. */
+.accounts-panel {
+  box-sizing: border-box;
+  width: min(400px, 100% - 16px); /* not up to the edge of a phone */
+  margin: 24px auto;
+  padding: 32px var(--bsr-dialog-padding, 32px);
+  border: 1px solid var(--ds-border, var(--bsr-border, #d1d5db));
+  border-radius: var(--ds-radius, 8px);
+  background: var(--ds-surface, var(--bsr-surface, #ffffff));
+  color: var(--ds-text, var(--bsr-text, #111827));
+  font-family: var(--ds-font, inherit);
+  line-height: 1.5;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.accounts-panel h2 {
+  margin: 0 0 16px;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.accounts-panel p {
+  margin: 0 0 16px;
+}
+.accounts-panel .accounts-hint {
+  margin: 4px 0 0;
+}
+.accounts-panel :is(button, input, a):focus-visible {
+  outline: 2px solid var(--ds-text, var(--bsr-text, #111827));
+  outline-offset: 2px;
+}
+.accounts-panel button:not(:disabled) {
+  cursor: pointer;
+}
+.accounts-panel :is(.bsr-control, .bsr-submit, .accounts-button, .accounts-other) {
+  min-height: var(--bsr-tap, 40px);
+}
+.accounts-panel .bsr-submit:hover:not(:disabled) {
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, currentColor 40%, transparent);
+}
+.accounts-panel form .bsr-submit {
+  width: 100%;
+}
+.accounts-panel a.bsr-submit {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+.accounts-providers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.accounts-providers .accounts-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-weight: 500;
+}
+.accounts-providers svg {
+  flex: none;
+}
+.accounts-other {
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-decoration: underline;
+}
+.accounts-other:hover {
+  text-decoration-thickness: 2px;
+}
+.accounts-providers .accounts-or {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 8px 0 16px;
+  color: var(--ds-muted, var(--bsr-muted, #475569));
+  font-size: 14px;
+}
+.accounts-or::before, .accounts-or::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--ds-border, var(--bsr-border, #d1d5db));
+}
+/* In the list of accounts: the address of a person */
+.accounts-email {
+  flex: 1 0 100%;
+  color: var(--ds-muted, var(--bsr-muted, #475569));
+  font-size: 14px;
+}

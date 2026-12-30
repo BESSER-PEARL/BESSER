@@ -163,11 +163,11 @@ class _Migration:
         from alembic.migration import MigrationContext
         from alembic.operations import Operations
 
-        from besser.generators.backend.api_generator import ACCOUNTS_TABLES
+        from besser.generators.backend.api_generator import ACCOUNTS_TABLES, PROVIDERS_TABLES
 
         def is_compared(name: str | None, kind: str, _: Any) -> bool:
             """Not the tables of accounts.py, which are no part of the model: without them, anybody can sign up."""
-            return kind != "table" or name not in ACCOUNTS_TABLES or name in model.tables
+            return kind != "table" or name not in ACCOUNTS_TABLES + PROVIDERS_TABLES or name in model.tables
 
         self.connection, self.model, self.metadata, self.answers = connection, model, metadata, answers
         self.done = "would be" if dry_run else "was"  # what the warnings say was dropped, or left

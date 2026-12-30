@@ -119,3 +119,36 @@ def test_a_name_no_element_can_have_is_a_bad_argument(besser, write, tmp_path, c
     assert run.returncode == 2 and "by hand" not in run.stderr
     assert "Name cannot" in run.stderr or "Hyphens are not allowed" in run.stderr
     assert (tmp_path / "model.py").read_text() == LIBRARY_MODEL
+
+
+def test_a_rename_is_not_why_the_objects_lack_a_link(besser, with_objects):
+    """The errors of before, with the new name in them, were taken for new ones."""
+    assert besser("model", "add-association", "book_shelf", "books:Book[*]", "shelf:Shelf[1]").returncode == 0
+    for old, new in (("Book.shelf", "location"), ("book_shelf", "stored_at"), ("Shelf", "Rack")):
+        assert besser("model", "rename", old, new, "--json").json["warnings"] == []
+
+
+@pytest.mark.parametrize("lines, named", [
+    (["rename Book.shelf place", "add-association book_owner owned:Book[*] owner:Author[1]"], "owner"),
+    (["add-association book_owner owned:Book[*] owner:Author[1]", "rename Book.owner holder"], "holder"),
+])
+def test_a_rename_beside_a_change_that_requires_a_link(besser, with_objects, write, lines, named):
+    besser("model", "add-class", "Author", "name:str")
+    assert besser("model", "add-association", "book_shelf", "books:Book[*]", "shelf:Shelf[1]").returncode == 0
+    write("changes.txt", "\n".join(lines) + "\n")
+
+    [warning] = besser("model", "batch", "changes.txt", "--json").json["warnings"]
+
+    assert f"association end '{named}'" in warning and "'shelf'" not in warning and "'place'" not in warning
+
+
+def test_an_object_value_with_more_digits_than_its_attribute_is_refused(besser, with_objects, tmp_path):
+    assert besser("model", "add-attribute", "Book", "price:float(5,2)?").returncode == 0
+    before = (tmp_path / "model.py").read_text()
+    for value in ("12345.6", "2.345"):
+        run = besser("model", "set-element", "dune", f"price={value}")
+        assert run.returncode == 2 and f"price: {value} has too many digits" in run.stderr
+    assert (tmp_path / "model.py").read_text() == before
+    assert besser("model", "set-element", "dune", "price=19.99").returncode == 0
+    narrower = besser("model", "set-attribute", "Book.price", ":float(3,2)?")
+    assert narrower.returncode == 2 and "dune.price: 19.99 has too many digits" in narrower.stderr

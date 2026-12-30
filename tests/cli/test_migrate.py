@@ -845,6 +845,33 @@ def test_a_database_server_gets_sql_and_no_secret_is_shown(shop, monkeypatch):
     assert shop.migrate("--dry-run")["errors"] == ["cannot read the postgresql database shop (DatabaseError)"]
 
 
+@pytest.mark.parametrize("value, refused", [("19.999", True), ("123456789.0", True), (repr(0.1 + 0.2), False)])
+def test_the_sql_for_a_server_does_not_round_a_stored_number(shop, monkeypatch, value, refused):
+    """The printed ALTER TABLE made 20.00 of 19.999. The server is an SQLite file here."""
+    import sqlalchemy
+
+    shop.generate(book(Property("price", FloatType)))
+    shop.fill(f"INSERT INTO book VALUES (1, {value})")
+    shop.generate(book(Property("price", FloatType, precision=10, scale=2)))
+    generated = migrate_command._generated_code
+
+    @contextlib.contextmanager
+    def on_a_server(folder):
+        with generated(folder) as code:
+            code.engine = migrate_command._sqlite_engine(shop.file)
+            code.engine.url = sqlalchemy.engine.make_url("postgresql://db.internal/shop")
+            yield code
+
+    monkeypatch.setattr(migrate_command, "_generated_code", on_a_server)
+    result = shop.migrate("--dry-run")
+
+    if refused:
+        assert result["exit_code"] == 2 and "sql" not in result
+        assert f"Book.price holds {value}, which does not fit 10 digits with 2 after the point" in result["errors"][0]
+    else:
+        assert " ".join(result["sql"][0].split()) == "ALTER TABLE book ALTER COLUMN price TYPE DECIMAL(10, 2);"
+
+
 def test_a_folder_without_tables_and_a_project_without_a_database(shop, write):
     (shop.folder / "backend").mkdir()
     assert "backend has no sql_alchemy.py" in shop.migrate()["errors"][0]
@@ -924,6 +951,35 @@ def test_a_number_gets_its_digits_when_each_value_has_no_more(shop, value, fits)
     else:
         assert result["exit_code"] == 1 and f"Book.price holds {value}, which does not fit 6 digits" in str(result)
         shop.assert_untouched(before)
+
+
+def test_a_sum_keeps_its_value_when_the_number_gets_its_digits(shop):
+    """0.1 + 0.2 was refused, which the application takes as 0.3."""
+    shop.generate(book(Property("price", FloatType)))
+    shop.fill(f"INSERT INTO book VALUES (1, {0.1 + 0.2!r}), (2, 12.0), (3, 19.99)")
+    shop.generate(book(Property("price", FloatType, precision=10, scale=2)))
+    assert shop.migrate()["exit_code"] == 0
+    assert shop.sql("SELECT price FROM book ORDER BY id") == [(0.3,), (12.0,), (19.99,)]
+
+
+def test_a_value_with_more_digits_than_the_attribute_is_no_answer(shop):
+    """2.345 was stored as 2.35, and 12345.6 as it is, which the application refuses on the next edit."""
+    shop.generate(book(text("title")))
+    shop.fill("INSERT INTO book VALUES (1, 'Dune')")
+    before = shop.hash()
+    shop.generate(book(text("title"), Property("price", FloatType, precision=5, scale=2)))
+    for value in ("2.345", "12345.6"):
+        result = shop.migrate("--set", f"Book.price={value}")
+        assert result["exit_code"] == 2
+        assert f"--set Book.price={value}: it does not fit 5 digits with 2 after the point" in str(result["errors"])
+    shop.assert_untouched(before)
+
+    shop.generate(book(text("title"), Property("price", FloatType, precision=5, scale=2, default_value=2.345)))
+    asked = shop.migrate()
+    assert asked["exit_code"] == 2 and "its default in the model is 2.345, which does not fit" in asked["errors"][0]
+    shop.assert_untouched(before)
+    assert shop.migrate("--set", "Book.price=2.34")["exit_code"] == 0
+    assert shop.sql("SELECT price FROM book") == [(2.34,)]
 
 
 def test_an_answer_longer_than_the_attribute_is_refused(shop):

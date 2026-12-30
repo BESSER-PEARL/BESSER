@@ -55,7 +55,8 @@ from besser.cli.model_edit import (
     argument,
     multiplicity_text,
     parse_multiplicity,
-    refuse_longer,
+    refuse_misfit,
+    size_of,
 )
 from besser.cli.schema import KIND_PACKAGES
 
@@ -1801,8 +1802,9 @@ def _attribute_value(editor: ElementEditor, attribute: Any, text: str) -> _Value
         return _Value(f"{editor.reference(type_)}.{text}", [type_])
     plain = {"int": int, "float": float, "bool": bool, "str": str, "any": str}.get(type_.name)
     if plain is not None:
-        refuse_longer(name, text, attribute.max_length)
-        return editor._single(text, [plain], name)
+        value = editor._single(text, [plain], name)
+        refuse_misfit(name, value.plain, size_of(attribute))
+        return value
     if type_.name in ("date", "datetime", "time"):
         try:
             value = getattr(datetime, type_.name).fromisoformat(text)

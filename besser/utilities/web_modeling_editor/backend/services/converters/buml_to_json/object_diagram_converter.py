@@ -383,6 +383,8 @@ def object_buml_to_json(
                         data={
                             "name": link_name,
                             "associationId": assoc_id,
+                            # What the link is when the id matches nothing, as in a project with its own class diagram.
+                            **({"associationEnd": relationship_name} if link_name != relationship_name else {}),
                             "points": [],
                         },
                         source_handle="right",

@@ -153,14 +153,14 @@ def _is_kind_of(classifier, end_type) -> bool:
     return classifier == end_type or end_type in classifier.all_parents()
 
 
-def _link_end_pair(association, source_obj, target_obj, link_name=""):
+def _link_end_pair(association, source_obj, target_obj, end_name=""):
     """``((end, source_obj), (end, target_obj))`` for a link drawn from *source_obj* to *target_obj*, or None.
 
     The source's end comes first, so a link keeps the direction it was drawn in. The two objects take two
-    different ends, also on a self-association. A link named after an end leads to that end, as B-UML code
-    writes it (``ana.child = ben``); otherwise ends are tried by name for a stable choice.
+    different ends, also on a self-association. The link leads to the end called ``end_name``, as B-UML code
+    writes it (``ana.child = ben``), when there is one; otherwise ends are tried by name for a stable choice.
     """
-    ends = sorted(association.ends, key=lambda end: (end.name == link_name, end.name or ""))
+    ends = sorted(association.ends, key=lambda end: (end.name == end_name, end.name or ""))
     if len(ends) != 2:
         return None
     for source_end, target_end in (ends, ends[::-1]):
@@ -409,6 +409,8 @@ def process_object_diagram(json_data, domain_model):
             edge_data = edge.get("data") or {}
             link_name = edge_data.get("name", "") or ""
             association_id = edge_data.get("associationId")
+            # The end the link leads to: an imported link names it when it has another name.
+            end_name = edge_data.get("associationEnd") or link_name
 
             source_obj = objects_by_id.get(source_id)
             target_obj = objects_by_id.get(target_id)
@@ -434,18 +436,18 @@ def process_object_diagram(json_data, domain_model):
                 # Associations are a set: take them by name, so the same diagram always picks the same one.
                 if sorted_associations is None:
                     sorted_associations = sorted(domain_model.associations, key=lambda a: a.name or "")
-                pairs = [(assoc, _link_end_pair(assoc, source_obj, target_obj, link_name))
+                pairs = [(assoc, _link_end_pair(assoc, source_obj, target_obj, end_name))
                          for assoc in sorted_associations]
                 fitting = [(assoc, pair) for assoc, pair in pairs if pair]
-                # A link named after one of them, or after the end it leads to, is a link of that association.
+                # A link named after one of them, or that leads to its end, is a link of that association.
                 association_obj = next(
                     (assoc for assoc, _ in fitting if assoc.name == link_name),
-                    next((assoc for assoc, (_, (target_end, _)) in fitting if target_end.name == link_name),
+                    next((assoc for assoc, (_, (target_end, _)) in fitting if target_end.name == end_name),
                          fitting[0][0] if fitting else None),
                 )
 
             if association_obj:
-                pair = _link_end_pair(association_obj, source_obj, target_obj, link_name)
+                pair = _link_end_pair(association_obj, source_obj, target_obj, end_name)
                 link_ends = [
                     LinkEnd(name=f"{end.name}_end", association_end=end, object=obj) for end, obj in pair or ()
                 ]

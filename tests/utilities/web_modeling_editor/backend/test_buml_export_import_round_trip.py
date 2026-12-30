@@ -280,7 +280,8 @@ def test_objects_are_read_however_the_file_builds_them(client, endpoint, code):
             for n in objects["nodes"]} == {"john": ("Person", [("name", "John")]), "rex": ("Dog", [])}
     names = {n["id"]: n["data"]["name"] for n in objects["nodes"]}
     [link] = objects["edges"]
-    assert (names[link["source"]], names[link["target"]], link["data"]["name"]) == ("john", "rex", "dogs")
+    assert (names[link["source"]], names[link["target"]], link["data"]["name"]) == (
+        "john", "rex", "l" if 'Link(name="l"' in code else "dogs")
     if endpoint == "get-project-json-model":
         assert [_size(m) for m in found["ClassDiagram"]] == [(2, 1)] and warnings is None
 
@@ -462,8 +463,8 @@ def test_imported_objects_work_with_the_class_diagram_already_in_the_project(cli
     project = _project(ClassDiagram=[classes], ObjectDiagram=[imported])
     for source in (_export(client, imported, referenceDiagramData=classes),
                    _export(client, project, "export-project-as-buml")):
-        # The association comes back from the end the link is named after.
-        assert "joe_obj.orders = o1_obj" in source
+        # The association comes back from the end the imported link leads to, and the link keeps its name.
+        assert 'joe_obj.add_link(o1_obj, "orders", name="l")' in source
 
 
 @pytest.mark.parametrize("endpoint", IMPORTS)

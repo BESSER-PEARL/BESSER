@@ -21,7 +21,7 @@ _DIAGRAM_SHAPES = {
     "title": _TEXT, "model": _OBJECT, "nodes": _ROWS, "edges": _ROWS, "data": _OBJECT, "position": _OBJECT,
     "attributes": _ROWS, "methods": _ROWS, "parameters": _ANY, "id": _KEY, "name": _TEXT,
     "stereotype": _TEXT, "sourceRole": _TEXT, "targetRole": _TEXT, "classId": _KEY, "attributeId": _KEY,
-    "associationId": _KEY,
+    "associationId": _KEY, "associationEnd": _TEXT,
 }
 #: The same of the pages of a GUI diagram.
 GUI_SHAPES = {

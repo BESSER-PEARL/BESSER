@@ -150,6 +150,10 @@ The web editor's import returns this trace (as the trace file JSON) with the dia
 the import dialog has a *Record a trace of this import* box, and only when it is ticked does the new project turn
 trace recording on and start its trace with this one. The project's trace then starts with this operation.
 
+The editor's Traceability page shows it in the *Timeline* (as a recovery) and in the *Lineage* graph, which starts from
+a *Source file* card: picking a table, or the class it became, shows the lines it was read from, with the features not
+covered yet on them marked.
+
 Reading the source again (re-sync)
 ----------------------------------
 

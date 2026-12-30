@@ -197,6 +197,12 @@ them, for every diagram type. Recording is opt-in: it is off for a new project, 
   shows the project as it is: older generation runs, and deleted elements with their links,
   show only with *Show history* (a deleted element struck through). The *Diagrams* tab keeps
   deleted elements, struck through, with their history.
+  For a project imported from a database or a ``.sql`` file (see :doc:`buml_language/model_building/db_to_buml`) the
+  lineage starts from a *Source file* card, and picking a table there, or the class it became, shows the source code
+  it was read from on the left: the lines of the table, with the features not covered yet that sit on them marked and
+  listed (a source with no kept text says so). The legend also marks the elements you drew or edited since the import.
+  A link from the source to the recovered model is *out of date* once you edit that model, until a code generation has
+  read the edited model.
 * **Stored.** In the browser (IndexedDB), apart from the project. Deleting the
   project deletes its trace, and *Clear* on the page deletes it alone. The newest five
   runs of each generator keep their trace links; older runs keep only their files and

@@ -1,8 +1,9 @@
 Version 9.1.0
 =============
 
-**BESSER has a command.** ``pip install besser`` installs ``besser``: make a model, generate the app, start it, change the model
-and keep your edits, all from a terminal and without a Python script. Coding agents use it the same way.
+**BESSER has a CLI, and your coding agent can use it.** ``pip install besser`` installs ``besser``: make a model, generate the
+app, start it, change the model and keep your edits, all from a terminal and without a Python script. ``besser init`` writes
+the rules your agent needs to ``AGENTS.md``, and ``besser mcp`` offers it the main commands as tools.
 See :ref:`v910-command`.
 
 **New beside it:** screens for an app without code, a database that keeps its records when the model changes, sign-in for

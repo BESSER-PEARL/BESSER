@@ -99,11 +99,12 @@ def test_a_page_named_like_an_import_does_not_replace_it(build_app):
 
 
 def test_every_component_a_generated_file_imports_is_a_reserved_page_name():
-    """The list of reserved names follows the imports the page builder can write."""
+    """The lists of reserved names follow the imports the page builder can write."""
     source = inspect.getsource(page_builder).replace('\\"', '"')
     imported = {name for line in re.findall(r"import \{ ([\w, ]+) \}|import (\w+) from", source)
                 for part in line for name in part.split(", ") if name[:1].isupper()}
     imported |= set(re.findall(r'input_components\.add\("(\w+)"\)', source))
 
     assert {"Routes", "TableBlock", "SliderInput"} <= imported
-    assert imported - page_builder._RESERVED_COMPONENT_NAMES <= {"DictLoader"}
+    reserved = page_builder._RESERVED_COMPONENT_NAMES | page_builder._LOGIN_COMPONENT_NAMES
+    assert imported - reserved <= {"DictLoader"}

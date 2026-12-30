@@ -13,17 +13,20 @@ from datetime import date, datetime, time
 from sqlglot import exp
 
 from besser.BUML.metamodel.structural import (
-    AssociationClass, BinaryAssociation, BooleanType, Class, Constraint, DateTimeType, DateType, DomainModel,
+    AnyType, AssociationClass, BinaryAssociation, BooleanType, Class, Constraint, DateTimeType, DateType, DomainModel,
     Enumeration, EnumerationLiteral, FloatType, Generalization, IntegerType, Metadata, Multiplicity, Property,
     StringType, TimeDeltaType, TimeType, Type, UNLIMITED_MAX_MULTIPLICITY,
 )
-from besser.BUML.notations.ocl import BOCLSyntaxError, parse_ocl
+from besser.BUML.notations.unique_rule import unique_rule
 from besser.utilities.identifiers import sanitize_identifier
 
 from .script import CHECKS, Column, ForeignKey, Script, Table, key_of, read_script
 
 _Kind = exp.DataType.Type
 _DATE_TIMES = exp.DataType.TEMPORAL_TYPES - {_Kind.DATE, _Kind.DATE32, _Kind.TIME, _Kind.TIMETZ}
+#: The types a comment names that BESSER writes beside a list, "object" for any value.
+_VALUES = {"object": AnyType, **{type_.name: type_ for type_ in (
+    BooleanType, DateTimeType, DateType, FloatType, IntegerType, StringType, TimeDeltaType, TimeType)}}
 _DECIMALS = {_Kind.DECIMAL, _Kind.BIGDECIMAL, _Kind.UDECIMAL}
 
 _AS_TEXT = "Types the model does not have became text"
@@ -31,6 +34,7 @@ _DEFAULTS = "Defaults and values the database computes were left out"
 _KEYS = "Keys the database numbers are not attributes, the generated app has its own id"
 _KEYS_TOGETHER = "Rules that several columns are unique together were left out"
 _KEY_ALONE = "Rules that one column is unique were left out, OCL cannot read the name of the column or its table"
+_OF_PARENT = "Columns were left out, the table they extend has one of the same name"
 _RENAMED = "Names were changed, a model has letters, digits and _ only"
 _LITERALS = "Values were renamed to be names of a model"
 #: The column that tells the subclasses apart in the tables BESSER generates.
@@ -194,11 +198,22 @@ class _ModelBuilder:
             self.left_out.add(_KEYS, f"{table.name}.{numbered.name}")
         is_parent = table in self.parent.values()
         for key, column in table.columns.items():
-            if key in in_links or key in inherited or column is numbered or is_parent and key == _SUBCLASS_COLUMN:
+            if key in in_links or column is numbered or is_parent and key == _SUBCLASS_COLUMN:
+                continue
+            if key in inherited:  # a model has the name once in a hierarchy
+                if not self._is_merged(table, column):
+                    self.left_out.add(_OF_PARENT, f"{table.name}.{column.name}")
                 continue
             cls.add_attribute(self._attribute(table, column, cls))
         self._natural_key(table, cls, references)
         self._checks(table, cls)
+
+    def _is_merged(self, table: Table, column: Column) -> bool:
+        """Whether an inherited column says what the parent's says: ``INHERITS`` makes one column of the two."""
+        key = key_of(column.name)
+        same = next(ancestor.columns[key] for ancestor in self._ancestors(table) if key in ancestor.columns)
+        return bool(table.parents) and (column.type, column.required, column.default) \
+            == (same.type, same.required, same.default)
 
     def _numbered_key(self, table: Table) -> Column | None:
         """The key the database gives a new row. It is no attribute: the generated code has an ``id`` like it."""
@@ -221,6 +236,8 @@ class _ModelBuilder:
             is_optional=not column.required and key_of(column.name) not in table.primary,
             max_length=max_length, is_derived=column.computed, metadata=_metadata(column.comment),
         )
+        if column.several:
+            attribute.multiplicity = Multiplicity(1 if column.required else 0, UNLIMITED_MAX_MULTIPLICITY)
         if column.computed:
             self.left_out.add(_DEFAULTS, f"{table.name}.{column.name}")
         elif column.default is not None and not isinstance(_bare(column.default), exp.Null) and not is_key:
@@ -235,6 +252,9 @@ class _ModelBuilder:
 
     def _type(self, table: Table, column: Column) -> tuple[Type, int | None]:
         """The type of an attribute, and the maximum length of a text."""
+        if column.several and (column.several[1] or column.several[0] in _VALUES):
+            name, literals = column.several
+            return self._enumeration(name, literals, shared=True) if literals else _VALUES[name], None
         kind = column.type
         if not isinstance(kind, exp.DataType):
             if kind is None:  # SQLite: any value
@@ -316,20 +336,12 @@ class _ModelBuilder:
                 self.left_out.add(_KEYS_TOGETHER, _shown(table, columns))
 
     def _unique_rules(self, model: DomainModel) -> set[Constraint]:
-        """An ``isUnique`` rule for each attribute that is unique on its own, as the OCL parser reads it: a word of
-        OCL, such as ``date``, is a name only behind a dot."""
+        """An ``isUnique`` rule for each attribute that is unique on its own."""
         rules = set()
         for cls, attribute, shown in self.unique:
-            name = f"{cls.name}_{attribute.name}_unique"
-            for key in (attribute.name, f"x | x.{attribute.name}"):
-                text = f"context {cls.name} inv {name}: {cls.name}.allInstances()->isUnique({key})"
-                try:
-                    read = parse_ocl(text, model, context_class=cls).ast
-                except BOCLSyntaxError:
-                    continue
-                if read.arguments == [attribute]:  # ``self`` is read, as the object
-                    rules.add(Constraint(name, cls, text, "OCL"))
-                    break
+            rule = unique_rule(model, cls, attribute)
+            if rule is not None:
+                rules.add(rule)
             else:
                 self.left_out.add(_KEY_ALONE, shown)
         return rules

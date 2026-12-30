@@ -6,7 +6,7 @@ import pytest
 from besser.generators.sql import SQLGenerator
 from besser.BUML.metamodel.structural import (
     Class, DomainModel, DateType, DateTimeType, TimeType, StringType, IntegerType, BooleanType, Constraint,
-    Property, BinaryAssociation, Generalization, Multiplicity, Enumeration, EnumerationLiteral
+    FloatType, Property, BinaryAssociation, Generalization, Multiplicity, Enumeration, EnumerationLiteral
 )
 
 
@@ -769,6 +769,42 @@ def test_a_key_column_is_no_longer_than_the_database_can_index(tmpdir, caplog, d
     assert ("Author.code" in caplog.text) == (dialect != "postgresql")
 
 
+def _model_with_decimals():
+    item = Class(name="Item", attributes={
+        Property(name="id", type=IntegerType, is_id=True),
+        Property(name="price", type=FloatType, precision=10, scale=2, default_value=1.5, min_value=0, max_value=99),
+        Property(name="ratio", type=FloatType, precision=5),
+        Property(name="weight", type=FloatType),
+    })
+    return DomainModel(name="Shop", types={item})
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "postgresql", "mysql", "mssql", "mariadb", "oracle"])
+def test_a_float_with_a_precision_becomes_decimal(tmpdir, dialect):
+    SQLGenerator(model=_model_with_decimals(), output_dir=str(tmpdir), sql_dialect=dialect).generate()
+    ddl = _read_sql(tmpdir, dialect)
+    assert "price DECIMAL(10, 2)" in ddl
+    assert "ratio DECIMAL(5, 0) NOT NULL" in ddl  # a precision without a scale means scale 0
+    plain = "DOUBLE" if dialect in ("mysql", "mariadb") else "FLOAT"
+    assert f"weight {plain} NOT NULL" in ddl  # no precision: unchanged
+    assert "DEFAULT" in _column_line(ddl, "price") and "1.5" in _column_line(ddl, "price")
+    assert "CHECK (price >= 0 AND price <= 99)" in ddl
+
+
+def test_a_decimal_column_of_sqlite_keeps_a_float_value(tmpdir):
+    import sqlite3
+
+    SQLGenerator(model=_model_with_decimals(), output_dir=str(tmpdir), sql_dialect="sqlite").generate()
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript(_read_sql(tmpdir, "sqlite"))
+        conn.execute("INSERT INTO item (id, ratio, weight) VALUES (1, 3, 2.5)")
+        row = conn.execute("SELECT price, ratio FROM item").fetchone()
+    finally:
+        conn.close()
+    assert row == (1.5, 3)
+
+
 # --------------------------------------------------------------------------- #
 # A modelled default is written as a DEFAULT clause of the DDL
 # --------------------------------------------------------------------------- #
@@ -1073,3 +1109,38 @@ def test_an_enumeration_column_takes_its_literals_only(tmp_path, dialect):
     SQLGenerator(DomainModel("Work", types={task, status}), output_dir=str(tmp_path), sql_dialect=dialect).generate()
     ddl = (tmp_path / f"tables_{dialect}.sql").read_text(encoding="utf-8")
     assert re.search(r"CHECK \(\[?\"?status\]?\"? IN \(N?'(OPEN|DONE)', N?'(OPEN|DONE)'\)\)", ddl), ddl
+
+
+def _company(association="manages"):
+    """An Employee with a required manager; a Head and a Dept that need each other; one enumeration in three columns."""
+    level = Enumeration("Level", literals={EnumerationLiteral("LOW"), EnumerationLiteral("HIGH")})
+    employee, head, dept = (Class(name, attributes={Property("name", StringType), Property("level", level)})
+                            for name in ("Employee", "Head", "Dept"))
+    one, many = Multiplicity(1, 1), Multiplicity(0, "*")
+    return DomainModel("Company", types={employee, head, dept, level}, associations={
+        BinaryAssociation(association, {Property("manager", employee, multiplicity=one),
+                                        Property("reports", employee, multiplicity=many)}),
+        BinaryAssociation("runs", {Property("head", head, multiplicity=one), Property("runs", dept, multiplicity=one)}),
+        BinaryAssociation("works", {Property("dept", dept, multiplicity=one),
+                                    Property("staff", head, multiplicity=many)})})
+
+
+@pytest.mark.parametrize("association", ["manages", "manages_" + "a" * 60])
+@pytest.mark.parametrize("dialect", ["sqlite", "postgresql", "mysql", "mariadb", "mssql", "oracle"])
+def test_every_link_has_its_foreign_key(tmp_path, dialect, association):
+    """The key that closes a circle of tables was left out of the script without a word."""
+    SQLGenerator(_company(association), output_dir=str(tmp_path), sql_dialect=dialect).generate()
+    sql = _read_sql(tmp_path, dialect)
+    columns = set(re.findall(r"^\s*[\"`\[]?(\w+_id)[\"`\]]? \w+", sql, re.M))
+    keys = re.findall(r"FOREIGN KEY\s*\([\"`\[]?(\w+)", sql)
+    assert "manager_id" in columns and sorted(keys) == sorted(columns)
+    # SQLite adds no key to a table that exists, and needs none: it takes one to a table that comes later
+    added = re.findall(r"^ALTER TABLE .* ADD FOREIGN KEY.*;$", sql, re.M)
+    assert bool(added) == (dialect != "sqlite")
+    assert all(sql.index(line) > sql.rindex("CREATE TABLE") for line in added)
+
+
+def test_the_type_of_an_enumeration_is_created_once(tmp_path):
+    """PostgreSQL stopped at the second CREATE TYPE of the same name."""
+    SQLGenerator(_company(), output_dir=str(tmp_path), sql_dialect="postgresql").generate()
+    assert _read_sql(tmp_path, "postgresql").count("CREATE TYPE") == 1

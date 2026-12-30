@@ -59,7 +59,9 @@ Options
 - ``read_aloud_audio``, ``openai_api_key`` and ``read_aloud_budget``: recorded speech for a read-aloud button, described
   below.
 - ``accounts``: people sign in before they see the app, for a backend generated with ``accounts``. Default: ``False``. See
-  :ref:`backend-accounts`.
+  :ref:`backend-accounts`. With a :ref:`login component <gui-login>` they do so on its page, and the backend needs the
+  same ``sign_in_providers``; the :doc:`full_web_app` generator sees to both. Without ``accounts`` the component says that
+  nobody can sign in here.
 - ``list_search``: whether the backend is generated with ``list_search``, for the types of the API client. Default:
   ``False``.
 - ``chats``: by the name of the agent of a chat, why the chat has no agent to talk to; it shows that instead of connecting.
@@ -149,6 +151,10 @@ Dynamic data tables with:
   becomes ``min`` and ``max`` on the number input, and a value outside it is
   refused by the dialog ("Age must be between 0 and 130") before the request
   is sent
+- A ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) is also bound by what its
+  ``DECIMAL`` column holds (a ``precision`` of 5 and a ``scale`` of 2 give -999.99 to 999.99), and its input steps by
+  one unit of the scale (``"step"`` of ``"0.01"`` in ``formColumns``): the browser names the nearest values for
+  ``19.999`` before the request is sent
 - A mandatory link that can wait because it closes a circle of mandatory links
   (``"deferred": true`` in ``formColumns``, see :ref:`links that can wait <links-that-can-wait>`) is marked
   "can be added later" instead of required. Once a record has it, the dialog asks for
@@ -182,6 +188,8 @@ Dynamic data tables with:
   entry with ``"fixed": true`` is asked for in the Add dialog and only shown in the
   Edit dialog: the key of a record, a password and the two records an association
   class joins, which the backend's update never changes. An edit form shows these too
+- An optional yes/no that nobody answered stays empty when another field of its row is changed in the table
+- An edit form of a class also works on the page of a record of its subclass: a form of Person on the page of a Student
 - The binding's filter (``DataBinding.filter_expression``) applied to the rows,
   as charts and metric cards apply it, also after a write reloads them. A text
   filter joins conditions with ``and`` and ``or`` (``and`` binds closer), and
@@ -323,7 +331,7 @@ it opens the record just saved.
 An input is required when it says so or when its attribute is mandatory without a
 default (a yes/no field never is), and it shows the attribute's default. Its rows,
 length, range, step and accepted file types come from the model; without a step a
-decimal attribute takes any decimal. A colour stays empty until one is chosen.
+decimal attribute takes any decimal, or hundredths when its ``scale`` is 2 and it is no larger than its column holds. A colour stays empty until one is chosen.
 
 A form that creates a record and has no input for an attribute a new record is refused without (mandatory,
 without a default, not filled by the server) gets one, below the inputs that were drawn, with the control of

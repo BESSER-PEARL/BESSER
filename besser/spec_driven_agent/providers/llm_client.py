@@ -134,6 +134,8 @@ MODIFY_MAX_TOKENS = (
 # What the token counters of a usage summary count.
 TOKEN_BASIS = "input_tokens excludes cache reads and cache writes; total_tokens is the sum of the four counters"
 _TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens")
+# Ends the ``by_model`` name of a run's second model when both of its models have the same id.
+SECOND_MODEL_SUFFIX = " (second model)"
 
 
 def _price_record(rates: dict[str, float], source: str, route_kind: str) -> dict[str, Any]:
@@ -199,6 +201,24 @@ class UsageTracker:
         self.served_model: Optional[str] = None
         # Per billed model, each distinct name the provider served its calls under.
         self._served: dict[str, list[str]] = {}
+        # A second model's tracker: the run's tracker, which counts its calls too, and its provider's name.
+        self._run: Optional[UsageTracker] = None
+        self._provider = ""
+        # On the run's tracker: the second model's calls, and the cost of those another party pays for.
+        self.second_model_calls = 0
+        self.other_payer_cost_usd = 0.0
+
+    def count_into(self, run: "UsageTracker", provider: str) -> None:
+        """Count every later call of this tracker, the one of a run's second model, in ``run`` too, at this
+        tracker's rate: ``run`` then holds what the whole run spent, which the cost cap reads."""
+        self._run, self._provider = run, provider
+
+    @property
+    def user_cost(self) -> float:
+        """The part of ``estimated_cost`` the user pays: none of a server-paid model's."""
+        if self.billed_to_user:
+            return self.estimated_cost - self.other_payer_cost_usd
+        return self.other_payer_cost_usd
 
     def set_served_model(self, name: str | None) -> None:
         """Record the model name the provider actually served.
@@ -240,6 +260,25 @@ class UsageTracker:
         """
         if usage is None:
             return
+        billed_as, price = self._billing_model, self._price
+        if model and model != self.model:
+            override, source = price_basis(model, self.billed, self.route, self.route_kind)
+            billed_as, price = model, _price_record(override, source, self.route_kind)
+        self._add(usage, billed_as, price)
+        if self._run is not None:
+            self._run._add_second_model(usage, billed_as, price, self)
+
+    def _add_second_model(self, usage, billed_as: str, price: dict[str, Any], second: "UsageTracker") -> None:
+        """Count a call of the run's ``second`` model, billed at its own rate."""
+        name = f"{billed_as}{SECOND_MODEL_SUFFIX}" if billed_as == self.model else billed_as
+        cost = self._add(usage, name, price, provider=second._provider)
+        self.second_model_calls += 1
+        if second.billed_to_user != self.billed_to_user:
+            self.other_payer_cost_usd += cost
+
+    def _add(self, usage, billed_as: str, price: dict[str, Any], provider: str | None = None) -> float:
+        """Count one call, billed as ``billed_as`` at ``price``, and return its cost. ``provider`` is the
+        second model's."""
         self.api_calls += 1
         inp = getattr(usage, "input_tokens", 0) or 0
         out = getattr(usage, "output_tokens", 0) or 0
@@ -255,33 +294,35 @@ class UsageTracker:
             self.provider_reported_calls += 1
         if isinstance(usage, _EstimatedUsage):
             self.estimated_token_calls += 1
-        billed_as, price = self._billing_model, self._price
-        if model and model != self.model:
-            override, source = price_basis(model, self.billed, self.route, self.route_kind)
-            billed_as, price = model, _price_record(override, source, self.route_kind)
+        if price is not self._price:
+            # The counters are priced at the primary rate; the correction makes up for a call at another one.
             primary = self.pricing
-            delta = (
-                inp * (override["input"] - primary["input"])
-                + out * (override["output"] - primary["output"])
-                + cw * (override["cache_write"] - primary["cache_write"])
-                + cr * (override["cache_read"] - primary["cache_read"])
+            self._extra_cost_usd += (
+                inp * (price["input"] - primary["input"])
+                + out * (price["output"] - primary["output"])
+                + cw * (price["cache_write"] - primary["cache_write"])
+                + cr * (price["cache_read"] - primary["cache_read"])
             ) / 1_000_000
-            self._extra_cost_usd += delta
-        entry = self._by_model.setdefault(billed_as, {"api_calls": 0, **dict.fromkeys(_TOKEN_FIELDS, 0),
+        entry = self._by_model.setdefault(billed_as, {**({"provider": provider} if provider else {}),
+                                                      "api_calls": 0, **dict.fromkeys(_TOKEN_FIELDS, 0),
                                                       "cost": 0.0, "pricing": price})
         entry["api_calls"] += 1
         for key, n in zip(_TOKEN_FIELDS, (inp, out, cw, cr)):
             entry[key] += n
-        entry["cost"] += (inp * price["input"] + out * price["output"]
-                          + cw * price["cache_write"] + cr * price["cache_read"]) / 1_000_000
+        cost = (inp * price["input"] + out * price["output"]
+                + cw * price["cache_write"] + cr * price["cache_read"]) / 1_000_000
+        entry["cost"] += cost
         logger.debug("API call #%d: in=%d out=%d cache_w=%d cache_r=%d",
                      self.api_calls, inp, out, cw, cr)
+        return cost
 
     def record_reasoning(self, chars: int) -> None:
         """Count a reply's reasoning text (``chars`` characters; none when 0)."""
         if chars > 0:
             self.reasoning_chars += chars
             self.reasoning_api_calls += 1
+        if self._run is not None:
+            self._run.record_reasoning(chars)
 
     def seed_cost(self, usd: float) -> None:
         """Add already-spent cost (e.g. from a checkpoint on resume).
@@ -323,8 +364,10 @@ class UsageTracker:
 
     @property
     def served_models(self) -> list[str]:
-        """The models that served the calls, in order: each name the provider reported, else the billed one."""
-        return list(dict.fromkeys(name for model in self._by_model for name in self._served.get(model) or [model]))
+        """The models that served the calls, in order: each name the provider reported, else the billed one.
+        A run's second model has a tracker of its own, which names it."""
+        return list(dict.fromkeys(name for model, entry in self._by_model.items() if "provider" not in entry
+                                  for name in self._served.get(model) or [model]))
 
     @property
     def total_tokens(self) -> int:
@@ -346,7 +389,8 @@ class UsageTracker:
         """Return a summary dict for the recipe.
 
         ``pricing`` is ``model``'s rate. Only when they apply: ``seeded_cost_usd`` (a resumed run),
-        ``by_model`` (a model besides ``model`` was billed), ``model_hops`` (a fallback switch),
+        ``by_model`` (a model besides ``model`` was billed; the entry of a run's second model names its
+        ``provider``), ``model_hops`` (a fallback switch),
         ``provider_reported_cost_usd`` (responses that carried a cost), ``estimated_token_api_calls``
         (calls whose tokens were guessed: the endpoint reported none) and ``reasoning_chars`` with
         ``reasoning_api_calls`` (replies that carried reasoning text).

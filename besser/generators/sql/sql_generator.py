@@ -124,7 +124,7 @@ from sqlalchemy import (
     CheckConstraint as _CheckConstraint, Index as _Index, String as _String, UniqueConstraint as _UniqueConstraint,
     and_ as _and, column as _column, create_mock_engine as _create_mock_engine, literal as _literal,
 )
-from sqlalchemy.schema import CreateIndex, CreateTable
+from sqlalchemy.schema import AddConstraint, CreateIndex, CreateTable
 import os
 import re
 
@@ -151,6 +151,16 @@ if 'DIALECT_PLACEHOLDER' == 'sqlite':
     _requires_quotes = _preparer._requires_quotes
     _preparer._requires_quotes = lambda value: _requires_quotes(value.lower())
 
+if '_Several' in globals():
+    from sqlalchemy.ext.compiler import compiles as _compiles
+
+    @_compiles(_Several)
+    def _several_type(type_, compiler, **options):
+        """A text, with what its JSON list holds in a comment: besser.BUML.notations.sql reads it."""
+        literals = ", ".join(getattr(type_.of, "__members__", ()))
+        return (f"{compiler.process(type_.impl, **options)} "
+                f"/* several values of {type_.of.__name__}{': ' if literals else ''}{literals} */")
+
 current_directory = os.path.dirname(os.path.realpath(__file__))
 sql_file_path = os.path.join(current_directory, "tables_DIALECT_PLACEHOLDER.sql")
 
@@ -166,7 +176,9 @@ if 'DIALECT_PLACEHOLDER'.lower() == 'postgresql':
                 enum_class = getattr(col.type, 'enum_class', None)
                 if enum_class:
                     enum_values = [repr(e.value) for e in enum_class]
-                    ddl_statements.append(f"CREATE TYPE {enum_name} AS ENUM ({', '.join(enum_values)})")
+                    statement = f"CREATE TYPE {enum_name} AS ENUM ({', '.join(enum_values)})"
+                    if statement not in ddl_statements:  # one type, however many columns have it
+                        ddl_statements.append(statement)
 
 for table in Base.metadata.sorted_tables:
     if 'DIALECT_PLACEHOLDER' in ('sqlite', 'mssql', 'oracle'):  # they have no type for an enumeration
@@ -185,6 +197,13 @@ for table in Base.metadata.sorted_tables:
     ddl_statements.append(str(CreateTable(table).compile(dialect=_ddl_dialect)))
     for index in sorted(table.indexes, key=lambda index: index.name):
         ddl_statements.append(str(CreateIndex(index).compile(dialect=_ddl_dialect)))
+# CREATE TABLE leaves out a key that closes a circle of tables (use_alter): it is added once all of them exist.
+# SQLite cannot add one, and has it in CREATE TABLE. The database names it, like the other keys: a name can be too long.
+if _ddl_dialect.supports_alter:
+    for table in Base.metadata.sorted_tables:
+        for key in sorted((key for key in table.foreign_key_constraints if key.use_alter), key=lambda key: key.column_keys):
+            key.name = None
+            ddl_statements.append(str(AddConstraint(key).compile(dialect=_ddl_dialect)))
 
 # CreateTable pads a statement with blank lines and leaves a space after each comma. A quoted text (a default)
 # keeps its own spaces and line breaks.

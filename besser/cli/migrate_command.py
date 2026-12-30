@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import json
 import os
 import shutil
 import sqlite3
@@ -38,6 +39,10 @@ _MODULE = "_besser_migrate_tables"
 # The column the generator adds to a class that others specialize: the class of each row, in lower case.
 _CLASS_OF_ROW = "type_spec"
 _LOCK_SECONDS = 5
+# What the generated database_update.py (backend/templates/database_update.py.j2) leaves in a database: the mark of a
+# column or table that the model does not have any more, and the view that names the columns with several values.
+_LEFT_OVER = "Not in the model any more: database_update.py keeps its values"
+_LISTS = "besser_lists"
 
 
 class _Refused(Exception):
@@ -145,8 +150,7 @@ class _Model:
         return [name] if name in self.tables else []
 
     def enum_columns(self) -> list[Column]:
-        return [column for table in self.tables.values() for column in table.columns
-                if getattr(column.type, "enum_class", None)]
+        return [column for table in self.tables.values() for column in table.columns if _enumeration(column)]
 
 
 def _described(url: Any) -> str:
@@ -163,15 +167,16 @@ class _Migration:
         from alembic.migration import MigrationContext
         from alembic.operations import Operations
 
-        from besser.generators.backend.api_generator import ACCOUNTS_TABLES
+        from besser.generators.backend.api_generator import ACCOUNTS_TABLES, PROVIDERS_TABLES
 
         def is_compared(name: str | None, kind: str, _: Any) -> bool:
             """Not the tables of accounts.py, which are no part of the model: without them, anybody can sign up."""
-            return kind != "table" or name not in ACCOUNTS_TABLES or name in model.tables
+            return kind != "table" or name not in ACCOUNTS_TABLES + PROVIDERS_TABLES or name in model.tables
 
         self.connection, self.model, self.metadata, self.answers = connection, model, metadata, answers
         self.done = "would be" if dry_run else "was"  # what the warnings say was dropped, or left
-        self.context = MigrationContext.configure(connection, opts={"compare_type": True, "include_name": is_compared})
+        self.context = MigrationContext.configure(connection, opts={
+            "compare_type": True, "include_name": is_compared, "include_object": self._is_compared_object})
         self.op = Operations(self.context)
         self.changes: list[str] = []
         self.warnings: list[str] = []
@@ -182,6 +187,9 @@ class _Migration:
         self.values: dict[tuple[str, str], Any] = {}
         # Columns whose values have to be read back: their type changed.
         self.converted: list[Column] = []
+        self.left_over_tables = self._left_over_tables()
+        # The (table, column) that held several values when the application last started.
+        self.lists = self._noted_lists()
 
     # Reading the database.
 
@@ -200,6 +208,45 @@ class _Migration:
             holder = sa.column(column)
             query = query.where(holder.is_(None) if empty else holder.is_not(None))
         return self.connection.execute(query).scalar_one()
+
+    def _left_over_tables(self) -> set[str]:
+        from sqlalchemy import inspect
+
+        inspector = inspect(self.connection)
+        if self.connection.dialect.name == "sqlite":
+            mark = f": {_LEFT_OVER}"
+            return {view.removesuffix(mark) for view in inspector.get_view_names() if view.endswith(mark)}
+        if self.connection.dialect.name != "postgresql":
+            return set()  # database_update.py changes no other database
+        return {name for (_, name), comment in inspector.get_multi_table_comment().items()
+                if comment["text"] == _LEFT_OVER}
+
+    def _noted_lists(self) -> set[tuple[str, str]]:
+        import sqlalchemy as sa
+
+        if _LISTS not in sa.inspect(self.connection).get_view_names():
+            return set()
+        return {tuple(row) for row in self.connection.exec_driver_sql(f"SELECT table_name, column_name FROM {_LISTS}")}
+
+    def kept_columns(self, table: str) -> list[Any]:
+        """The columns that the application left over when it started, as the inspector describes them: with values that
+        no ``--drop`` names. They stay, without a question."""
+        import sqlalchemy as sa
+
+        if table not in self.model.tables:
+            return []
+        in_model = {column.name for column in self.model.tables[table].columns}
+        return [column for column in sa.inspect(self.connection).get_columns(table) if column["name"] not in in_model
+                and ((column["default"] or "").endswith(f"/* {_LEFT_OVER} */") or column.get("comment") == _LEFT_OVER)
+                and not self._is_dropped(table, sa.Column(column["name"], column["type"]))
+                and self.count(table, column["name"])]
+
+    def _is_compared_object(self, item: Any, _name: str | None, kind: str, reflected: bool, _: Any) -> bool:
+        """Not the columns that stay, nor their indexes."""
+        if not reflected or kind == "table":
+            return True
+        kept = {column["name"] for column in self.kept_columns(item.table.name)}
+        return kept.isdisjoint({item.name} if kind == "column" else {column.name for column in item.columns})
 
     def key(self, table: str) -> tuple[set[str], set[str]]:
         """The key columns of ``table`` in the database, and the table a key of one column refers to (its
@@ -276,7 +323,7 @@ class _Migration:
         renamed = {}
         for table in self.removed_tables(differences):
             label = self.old_label(table.name)
-            if self.answers.drop(label) or not self.count(table.name):
+            if self.answers.drop(label) or not self.count(table.name) or table.name in self.left_over_tables:
                 continue
             old_names = _own_columns(table)
             shared = {candidate.name: len(old_names & _own_columns(candidate)) for candidate in new
@@ -325,6 +372,7 @@ class _Migration:
                 continue
             same = [name for (of, name), candidate in new.items() if of == table
                     and _refers_to(candidate) == _refers_to(column)
+                    and (_is_list(candidate) or (table, column.name) not in self.lists)
                     and not self.context.impl.compare_type(column, candidate)]
             same.sort(key=lambda name: new[table, name].nullable != column.nullable)
             problem = f"{path} is not in the model any more, and {plural(filled, 'row')} " \
@@ -364,20 +412,36 @@ class _Migration:
             self.values[table, name] = _parsed(path, text, column)
         elif name == _CLASS_OF_ROW and mapper is not None and mapper.polymorphic_identity:
             self.values[table, name] = mapper.polymorphic_identity
+        elif rows and is_new and (default := self._default_for_rows(column, rows)) is not None:
+            self.values[table, name] = default
+            why = ", the default of the model"
         elif rows and not column.nullable:
-            if is_new and column.default is not None and column.default.is_scalar:
-                self.values[table, name], why = column.default.arg, ", the default of the model"
-            else:
-                self.ask(f"{path} is {'new and ' if is_new else ''}required{'' if is_new else ' now'}, and "
-                         f"{plural(rows, 'row')} {'has' if rows == 1 else 'have'} no value for it: --set {path}=VALUE",
-                         "--set", f"{path}=VALUE")
-                return
+            self.ask(f"{path} is {'new and ' if is_new else ''}required{'' if is_new else ' now'}, and "
+                     f"{plural(rows, 'row')} {'has' if rows == 1 else 'have'} no value for it: --set {path}=VALUE",
+                     "--set", f"{path}=VALUE")
+            return
         value = self.values.get((table, name))
-        filled = f" = {_shown(value)} in {plural(rows, 'row')}{why}" if rows and value is not None else ""
+        filled = f" = {_shown(value, column)} in {plural(rows, 'row')}{why}" if rows and value is not None else ""
         if is_new:
             self.changes.append(f"added {path}{filled}")
         else:
             self.changes.append(f"{path} is required now{filled}")
+
+    def _default_for_rows(self, column: Column, rows: int) -> Any:
+        """The default of the model for the rows of before a new column; None when they get none."""
+        import sqlalchemy as sa
+
+        if column.default is None or not (column.default.is_scalar or _is_list(column)):
+            return None
+        # That of several values is a function.
+        default = column.default.arg(None) if _is_list(column) else column.default.arg
+        if column.nullable and (
+                default == []  # read from an empty column, too
+                or column.server_default is not None and self.connection.dialect.name != "sqlite"  # ADD COLUMN fills it
+                or rows > 1 and any(column.name in rule.columns for rule in column.table.constraints
+                                    if isinstance(rule, sa.UniqueConstraint))):
+            return None
+        return default
 
     def _values(self, table: str, column: str) -> list[tuple[Any, int]]:
         """The values ``column`` holds, each with its number of rows."""
@@ -390,10 +454,16 @@ class _Migration:
     def ask_for_literals(self) -> None:
         """An application fails to read a value its enumeration does not have; the tables do not show it."""
         for column in self.model.enum_columns():
-            table, literals = column.table.name, column.type.enums
+            table, literals = column.table.name, list(_enumeration(column).__members__)
+            if self._lists_in(table, column.name):
+                continue  # check_lists asks
+            found: dict[str, int] = {}
             for value, rows in self._values(table, column.name) if column.name in self.columns(table) else ():
+                for literal in dict.fromkeys(_several(value) if _is_list(column) else [value]):
+                    found[literal] = found.get(literal, 0) + rows
+            for value, rows in found.items():
                 if value not in literals:
-                    path = f"{column.type.enum_class.__name__}.{value}"
+                    path = f"{_enumeration(column).__name__}.{value}"
                     self.ask(f"{plural(rows, 'row')} of {self.model.label(table)} "
                              f"{'has' if rows == 1 else 'have'} {column.name} {value}, which is not in the model any "
                              f"more: --rename {path}=LITERAL, one of {', '.join(literals)}",
@@ -438,6 +508,23 @@ class _Migration:
                          f"{self.model.label(new)}, and the values in {rows} are of the old one: "
                          "'besser migrate' does not do that")
 
+    def check_lists(self) -> None:
+        """Refuse to show the list of an attribute that had several values, and has one now, as a text."""
+        for table, name in sorted(self.lists):
+            if rows := self._lists_in(table, name):
+                self.problems.append(  # with no argument that answers it
+                    f"{self.model.label(table)}.{name} has one value now, and {plural(rows, 'row')} "
+                    f"{'has' if rows == 1 else 'have'} a list from before, which 'besser migrate' does not change: let it "
+                    "have several values again, or give the attribute with one value a new name")
+
+    def _lists_in(self, table: str, name: str) -> int:
+        """How many rows have a list in a column that has one value in the model, and held several before."""
+        column = next((column for column in self.model.tables[table].columns if column.name == name),
+                      None) if table in self.model.tables else None
+        if (table, name) not in self.lists or column is None or _is_list(column) or name not in self.columns(table):
+            return 0
+        return sum(rows for value, rows in self._values(table, name) if str(value).startswith("["))
+
     def _other_targets(self, table: str) -> Iterator[tuple[str, str, str]]:
         """The columns with values that refer to rows of another table now, as (column, old table, new table)."""
         from sqlalchemy import inspect
@@ -481,7 +568,7 @@ class _Migration:
             owner, dot, member = old.partition(".")
             if not dot:
                 self._rename_class(old, new)
-            elif any(column.type.enum_class.__name__ == owner for column in self.model.enum_columns()):
+            elif any(_enumeration(column).__name__ == owner for column in self.model.enum_columns()):
                 continue  # a literal: a value, changed with the others
             else:
                 self._rename_member(owner, member, new)
@@ -508,6 +595,7 @@ class _Migration:
                                "'besser migrate' does not merge them")
             self.op.drop_table(new)  # empty: the application made it when it started
         self.op.rename_table(old, new)
+        self.lists = {(new if table == old else table, column) for table, column in self.lists}
         self._change_class_of_rows(new, old, new)
 
     def _change_class_of_rows(self, table: str, old: str, new: str) -> None:
@@ -524,6 +612,11 @@ class _Migration:
         holder = sa.column(column, sa.String)
         return self.connection.execute(sa.table(table, holder).update().where(holder == old).values(
             {holder: new})).rowcount
+
+    def _replace_in_lists(self, table: str, column: str, old: str, new: str) -> int:
+        return sum(self._replace(table, column, value, json.dumps(
+            [new if one == old else one for one in _several(value)], ensure_ascii=False))
+            for value, _ in self._values(table, column) if old in _several(value))
 
     def _rename_member(self, owner: str, member: str, new: str) -> None:
         owner = self.answers.renames.get(owner, owner)
@@ -543,6 +636,8 @@ class _Migration:
                                 if old.endswith(f".{member}") and self.answers.renames[old] == new}
         for table, old_name, new_name in found:
             self.op.alter_column(table, old_name, new_column_name=new_name)
+            if (table, old_name) in self.lists:
+                self.lists.add((table, new_name))
             self.changes.append(f"renamed {self.model.label(table)}.{old_name} to {new_name}")
 
     def apply(self, base: Sequence[str]) -> None:
@@ -558,6 +653,7 @@ class _Migration:
         for table, old, new in self.ask_for_columns(self.differences()):
             self.op.alter_column(table, old, new_column_name=new)
         self.check_keys()
+        self.check_lists()
         differences = self.differences()
         self._drop_tables(self.removed_tables(differences))
         self._rename_literals()
@@ -572,9 +668,19 @@ class _Migration:
             column = sa.column(name, self.model.tables[table].columns[_key(self.model, table, name)].type)
             self.connection.execute(sa.table(table, column).update().where(column.is_(None)).values({column: value}))
         self._describe(differences)
+        self.converted += [column for table in self.model.tables.values() for column in table.columns
+                           if _is_list(column) and column.name in self.columns(table.name)]
+        self._warn_of_kept_columns()
         self._rebuild(self.tables_that_differ(differences), generated)
         self.metadata.create_all(self.connection)
         self._verify(violations, unusable)
+
+    def _warn_of_kept_columns(self) -> None:
+        for table in self.model.tables:
+            for column in self.kept_columns(table) if self.columns(table) else ():
+                path = f"{self.model.label(table)}.{column['name']}"
+                self.warnings.append(f"{path} ({plural(self.count(table, column['name']), 'value')}) is not in the model, "
+                                     f"and {self.done} left as it is: --drop {path} deletes it")
 
     def _describe(self, differences: Sequence[tuple]) -> None:
         """Say what differs besides the columns that are new or gone."""
@@ -614,8 +720,11 @@ class _Migration:
                 if index not in generated:
                     self.warnings.append(f"the index {index} of {self.model.label(name)} is not in the model, and "
                                          f"{self.done} dropped: create it again if you need it")
-            with self.op.batch_alter_table(name, recreate="always",
-                                           copy_from=self.model.tables[name].to_metadata(sa.MetaData())):
+            table = self.model.tables[name].to_metadata(sa.MetaData())
+            for column in self.kept_columns(name):
+                table.append_column(sa.Column(column["name"], column["type"], nullable=column["nullable"], server_default=(
+                    sa.text(f"({column['default']})".replace(":", "\\:")))))
+            with self.op.batch_alter_table(name, recreate="always", copy_from=table):
                 pass
         # Batch leaves out the indexes of a column with index=True. After every table is copied: a renamed table
         # keeps the names of its old indexes until then.
@@ -674,15 +783,15 @@ class _Migration:
         """Change the values of an enumeration whose literal was renamed."""
         for path, new in self.answers.renames.items():
             owner, _, old = path.partition(".")
-            columns = [column for column in self.model.enum_columns() if column.type.enum_class.__name__ == owner]
+            columns = [column for column in self.model.enum_columns() if _enumeration(column).__name__ == owner]
             if not columns:
                 continue
-            literals = columns[0].type.enums
+            literals = list(_enumeration(columns[0]).__members__)
             if new not in literals or old in literals:
                 raise _Refused(f"--rename {path}={new}: " + (f"{owner} still has {old}" if old in literals else
                                                              f"{owner} has no literal {new}"))
-            changed = sum(self._replace(column.table.name, column.name, old, new) for column in columns
-                          if column.name in self.columns(column.table.name))
+            changed = sum((self._replace_in_lists if _is_list(column) else self._replace)(
+                column.table.name, column.name, old, new) for column in columns if column.name in self.columns(column.table.name))
             if changed:
                 self.answers.unused.discard(f"--rename {path}={new}")
                 self.changes.append(f"renamed {path} to {new} in {plural(changed, 'row')}")
@@ -732,12 +841,22 @@ class _Migration:
 
         raw = sa.type_coerce(column, sa.types.NullType())
         for value, in self.connection.execute(sa.select(raw).where(raw.is_not(None)).distinct()):
+            if _is_list(column):
+                if _as_list(value, column) is None:
+                    return (f"{self.model.label(column.table.name)}.{column.name} holds {value!r}, which has a value that "
+                            f"is no {column.type.of.__name__}: correct it in the database first, or keep the type")
+                continue
             if (longest := _longest(column.type)) and len(str(value)) > longest:
                 return (f"{self.model.label(column.table.name)}.{column.name} holds {value!r}, which has more than "
                         f"{longest} characters: correct the value in the database first, or keep the length")
             if not _fits(value, column.type, self.connection.dialect):
                 return (f"{self.model.label(column.table.name)}.{column.name} holds {value!r}, which is no "
                         f"{column.type.python_type.__name__}: correct the value in the database first, or keep the type")
+            if (scale := getattr(column.type, "scale", None)) is not None and (
+                    round(value, scale) != value or abs(value) >= 10.0 ** min(column.type.precision - scale, 308)):
+                return (f"{self.model.label(column.table.name)}.{column.name} holds {value!r}, which does not fit "
+                        f"{column.type.precision} digits with {scale} after the point: correct the value in the "
+                        "database first, or keep the type")
         return None
 
     # Another database: the SQL.
@@ -762,7 +881,9 @@ class _Migration:
             raise _Refused(*self.problems, "--rename is for an SQLite file: rename in the database first (ALTER TABLE "
                            "book RENAME TO volume; ALTER TABLE book RENAME COLUMN title TO name), then run this for "
                            "the rest")
+        self.check_lists()
         self.raise_problems(base)
+        self._warn_of_kept_columns()
 
         def fill(table: str, column: str, type_: Any) -> None:
             filled = sa.column(column, type_)
@@ -827,7 +948,40 @@ def _plain(condition: str) -> str:
     return "".join(condition.split()).replace('"', "")
 
 
-def _shown(value: Any) -> str:
+def _is_list(column: Column) -> bool:
+    """Whether an attribute holds several values: of the type _Several of sql_alchemy.py, a text with a JSON list."""
+    return hasattr(column.type, "of")
+
+
+def _several(value: Any) -> list:
+    """The values in the text of a list; a text that is none is one value, saved while the attribute held one."""
+    try:
+        values = json.loads(value)
+    except (TypeError, ValueError):
+        return [value]
+    return values if isinstance(values, list) else [value]
+
+
+def _as_list(value: Any, column: Column) -> list | None:
+    """The values that the application reads in ``value`` for an attribute with several; None when one is of another
+    type."""
+    try:
+        values = column.type.process_result_value(value, None)
+        column.type.process_bind_param(values, None)
+    except (TypeError, ValueError, LookupError, OverflowError):
+        return None
+    return values
+
+
+def _enumeration(column: Column) -> Any:
+    """The enumeration of a column with one value of it, or with several; None for any other column."""
+    of = getattr(column.type, "of", None)
+    return of if hasattr(of, "__members__") else getattr(column.type, "enum_class", None)
+
+
+def _shown(value: Any, column: Column) -> str:
+    if _is_list(column):
+        return column.type.process_bind_param(value, None)
     return repr(value.name if hasattr(value, "name") else value if isinstance(value, (int, float)) else str(value))
 
 
@@ -835,6 +989,10 @@ def _parsed(path: str, text: str, column: Column) -> Any:
     """The value ``--set`` gives ``column``, as its type."""
     from pydantic import TypeAdapter, ValidationError
 
+    if _is_list(column):
+        if (values := _as_list(text, column)) is None:
+            raise _Refused(f"--set {path}={text}: not a value of {column.type.of.__name__}, nor a JSON list of them")
+        return values
     kind = column.type.python_type
     if (longest := _longest(column.type)) and len(text) > longest:
         raise _Refused(f"--set {path}={text}: more than {longest} characters")
@@ -993,15 +1151,22 @@ def run(args: argparse.Namespace) -> Result:
                 return _report(args, data, migration, None)
             file = _sqlite_file(folder, url)
             data["database"] = file.as_posix()
+            app = folder.parent if folder.name == "backend" else folder.resolve().parent
             if not file.is_file():
                 data.update(changes=[], backup=None)
-                app = folder.parent if folder.name == "backend" else folder.resolve().parent
                 return Result(command="migrate", data=data, text=(
                     f"There is no {file.as_posix()}: nothing to migrate, the application makes it when it starts."),
                     warnings=[f"with Docker, this app has another database. {migration_in_docker(app)}"]
                     if _is_web_app(app) else [])
             if not args.dry_run:
-                return _report(args, data, *_migrate_file(file, module, answers, base))
+                result = _report(args, data, *_migrate_file(file, module, answers, base))
+                if _is_web_app(app):
+                    result.warnings.append(
+                        "with Docker, this app has its database in a volume, and not in this file. The volume gets this "
+                        "change only if you copied the file out of it just before, and copy it back now, in "
+                        f"{'this folder' if app == Path() else app.as_posix()}: docker compose cp backend/data/. "
+                        "backend:/app/data")
+                return result
             with tempfile.TemporaryDirectory(prefix="besser_migrate_") as scratch:
                 copy = Path(scratch, file.name)
                 _copy_database(file, copy)

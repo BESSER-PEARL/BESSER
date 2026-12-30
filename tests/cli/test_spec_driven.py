@@ -605,4 +605,4 @@ def test_the_options_have_no_shell_and_no_key():
                for option in action.option_strings}
     assert options == {"-h", "--help", "--json", "-q", "--quiet", "-v", "--verbose", "--model", "-f", "--file",
                        "--spec", "-o", "--output", "--provider", "--llm", "--base-url", "--max-cost", "--max-minutes", "--modify",
-                       "--force"}
+                       "--force", "--simple-llm", "--simple-provider", "--simple-base-url"}

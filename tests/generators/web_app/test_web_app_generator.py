@@ -1,6 +1,7 @@
 import json
 import os
 import pytest
+import yaml
 from besser.BUML.metamodel.structural import (
     Class, DomainModel, Property, StringType, IntegerType,
     BinaryAssociation, Multiplicity
@@ -288,3 +289,21 @@ def test_an_app_recorded_before_there_were_ignore_files_keeps_those_of_the_user(
     report = generator().regenerate()
     assert ours.read_bytes() == edited and b"*.db" not in edited.splitlines()
     assert not (report.merged or report.conflicted or report.written)
+
+
+def test_the_compose_file_carries_the_name_of_the_app_only_when_it_has_one(domain_model, gui_model, tmp_path):
+    """Compose names the volume after the project. Without a name of its own an app keeps the one it has: its records."""
+    def compose(folder, **options):
+        WebAppGenerator(domain_model, gui_model, output_dir=str(tmp_path / folder), **options).generate()
+        return (tmp_path / folder / "docker-compose.yml").read_text(encoding="utf-8")
+
+    unnamed, named = compose("one"), compose("two", docker_name="library-1a2b3c")
+    assert "name" not in yaml.safe_load(unnamed)
+    assert yaml.safe_load(named) == {"name": "library-1a2b3c", **yaml.safe_load(unnamed)}
+    assert named.endswith(unnamed[unnamed.index("services:"):])
+
+
+@pytest.mark.parametrize("docker_name", ["", "My Library", "Library", "-library", "a\nservices: {}", "bibliothèque"])
+def test_a_name_that_docker_refuses_is_refused_with_a_sentence(domain_model, gui_model, docker_name):
+    with pytest.raises(ValueError, match="docker_name must be lowercase letters, digits"):
+        WebAppGenerator(domain_model, gui_model, docker_name=docker_name)

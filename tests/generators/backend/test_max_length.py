@@ -5,7 +5,7 @@ import sys
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    AssociationClass, BinaryAssociation, Class, DomainModel, Enumeration, EnumerationLiteral, IntegerType,
+    AssociationClass, BinaryAssociation, Class, DomainModel, Enumeration, EnumerationLiteral, FloatType, IntegerType,
     Multiplicity, Property, StringType,
 )
 from besser.generators.backend import BackendGenerator
@@ -88,6 +88,50 @@ def test_the_generated_tests_and_samples_send_values_that_fit(max_length, tmp_pa
         Property(name="badges", type=badge, multiplicity=Multiplicity(0, "*"))})
     model = DomainModel(name="People", types={person, badge}, associations={owner})
     BackendGenerator(model, output_dir=str(tmp_path), tests=True).generate()
+    (tmp_path / "tests" / "test_samples.py").write_text(
+        "import samples\n\n\ndef test_seed(client):\n    assert samples.seed(client)[1] == {}\n", encoding="utf-8")
+
+    run = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"], cwd=tmp_path,
+                         capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stdout + run.stderr
+
+
+DECIMAL_SCRIPT = """
+    with client:
+        answers = {
+            "inside": client.post("/item/", json={"price": 999.99, "ratio": 1e30}).status_code,
+            "outside": client.post("/item/", json={"price": 1000.0, "ratio": 1.0}).status_code,
+            "update_outside": client.put("/item/1/", json={"price": -1000.5, "ratio": 1.0}).status_code,
+            "stored": client.get("/item/1/").json()["item"]["price"],
+            "bulk": client.post("/item/bulk/", json=[{"price": 19.999, "ratio": 1.0}]).status_code,
+            "infinite": client.post("/item/", content='{"price": 1e999, "ratio": 1.0}').status_code,
+            "problems": [problem["msg"] for problem in
+                         client.post("/item/", json={"price": 19.999, "ratio": 1.0}).json()["detail"]],
+        }
+    print(json.dumps(answers))
+"""
+
+
+def test_a_float_that_does_not_fit_the_precision_is_refused(run_generated_backend):
+    item = Class(name="Item", attributes={
+        Property(name="price", type=FloatType, precision=5, scale=2),
+        Property(name="ratio", type=FloatType),
+    })
+    answers = run_generated_backend(DomainModel(name="Shop", types={item}), DECIMAL_SCRIPT)
+    assert answers == {
+        "inside": 200, "outside": 422, "update_outside": 422, "stored": 999.99, "bulk": 422, "infinite": 422,
+        "problems": ["Value error, must have at most 3 digits before the decimal point and 2 after it"]}
+
+
+def test_the_generated_tests_and_samples_send_floats_that_fit_the_precision(tmp_path):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    item = Class(name="Item", attributes={
+        Property(name="name", type=StringType),
+        Property(name="price", type=FloatType, precision=3, scale=1),
+        Property(name="count", type=FloatType, precision=2),
+    })
+    BackendGenerator(DomainModel(name="Shop", types={item}), output_dir=str(tmp_path), tests=True).generate()
     (tmp_path / "tests" / "test_samples.py").write_text(
         "import samples\n\n\ndef test_seed(client):\n    assert samples.seed(client)[1] == {}\n", encoding="utf-8")
 

@@ -3,9 +3,12 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sys
+from decimal import ROUND_CEILING, Decimal
 from enum import Enum
 from functools import cached_property
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
+from urllib.parse import urlencode
 
 from besser.BUML.metamodel.gui import (
     Alert,
@@ -34,6 +37,7 @@ from besser.BUML.metamodel.gui.dashboard import (
     LookupColumn,
     ExpressionColumn,
     LineChart,
+    LoginComponent,
     Map,
     MetricCard,
     PieChart,
@@ -78,6 +82,7 @@ from besser.utilities.utils import display_order_key
 
 from .api_client import api_client_context
 from .editor_colors import follow_dark_setting_inline
+from .login import SIGN_IN_TITLE, login_context
 from .routes import page_route
 
 logger = logging.getLogger(__name__)
@@ -107,15 +112,46 @@ def _enum_options(enumeration: Enumeration) -> List[str]:
     return [literal.name for literal in sort_by_timestamp(enumeration.literals)]
 
 
-def _value_range_keys(attribute: Any) -> Dict[str, Any]:
+def _decimal_limit(attribute: Any) -> float | None:
+    """The largest magnitude a float with a precision holds in its DECIMAL(precision, scale) column; None otherwise."""
+    if not isinstance(attribute, Property) or attribute.precision is None:
+        return None
+    limit = Decimal(10) ** (attribute.precision - attribute.scale) - Decimal(1).scaleb(-attribute.scale)
+    return min(float(limit), sys.float_info.max)
+
+
+def _decimal_step(attribute: Any) -> str | None:
+    """The step of the input of a float with a precision: one unit of its scale (0.01 for a scale of 2, 1 for 0)."""
+    if not isinstance(attribute, Property) or attribute.precision is None:
+        return None
+    return f"{Decimal(1).scaleb(-attribute.scale):f}"
+
+
+def _has_no_step(input_field: InputField) -> bool:
+    """Whether the design sets no step: the editor gives every spinner a step of 1."""
+    return input_field.step is None or (input_field.field_type == InputFieldType.Spinner and input_field.step == 1)
+
+
+def _value_range_keys(attribute: Any, typed: bool = True) -> Dict[str, Any]:
     """``minValue`` / ``maxValue`` of an attribute's value range, only for the bounds that are set.
 
     Empty for an attribute without a range invariant (derived or multi-valued), as in the backend,
-    and for a ``FieldColumn.field`` that is not a ``Property``.
+    and for a ``FieldColumn.field`` that is not a ``Property``. A float with a precision that is ``typed`` is also
+    bound by what its DECIMAL column holds: a slider or a rating with that range would be of no use.
     """
-    if not isinstance(attribute, Property) or attribute.value_range_constraint() is None:
+    if not isinstance(attribute, Property) or attribute.is_derived or attribute.multiplicity.max > 1:
+        return {}
+    limit = _decimal_limit(attribute) if typed else None
+    if limit is None and attribute.value_range_constraint() is None:
         return {}
     bounds = {"minValue": attribute.min_value, "maxValue": attribute.max_value}
+    if attribute.precision is not None and attribute.min_value is not None:
+        # A browser counts the steps from the minimum: from 0.005 on, hundredths would never reach 19.99
+        unit = Decimal(1).scaleb(-attribute.scale)
+        bounds["minValue"] = float((Decimal(repr(attribute.min_value)) / unit).to_integral_value(ROUND_CEILING) * unit)
+    if limit is not None:
+        bounds = {"minValue": max(-limit, bounds["minValue"]) if bounds["minValue"] is not None else -limit,
+                  "maxValue": min(limit, bounds["maxValue"]) if bounds["maxValue"] is not None else limit}
     return {key: bound for key, bound in bounds.items() if bound is not None}
 
 
@@ -232,6 +268,7 @@ class GuiSerializationMixin:
             "styles_json": self._to_pretty_json(styles_payload),
             "many_valued": any(is_many_valued(attribute) for cls in self.model.get_classes()
                                for attribute in cls.attributes),
+            "has_decimals": any(attribute.precision for cls in self.model.get_classes() for attribute in cls.attributes),
             "main_page_id": meta.get("main_page_id"),
             "main_page_name": meta.get("main_page_name"),
             "pages_meta": meta.get("pages", []),
@@ -243,6 +280,7 @@ class GuiSerializationMixin:
             "font_stylesheets": font_stylesheets,
             "currency": self.gui_model.currency,
             "accounts": self.accounts,
+            **login_context(self.gui_model, components_payload["pages"], meta.get("main_page_id"), self.accounts),
         }
 
     def _serialize_gui_model(self) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
@@ -773,6 +811,8 @@ class GuiSerializationMixin:
                     else:
                         column_dict["required"] = False
                     column_dict.update(_value_range_keys(col.field))
+                    if _decimal_step(col.field):
+                        column_dict["step"] = _decimal_step(col.field)
 
                 elif isinstance(col, LookupColumn):
                     column_dict["column_type"] = "lookup"
@@ -848,6 +888,8 @@ class GuiSerializationMixin:
                         # An empty box of several values is an empty list
                         column_dict.update(type="list", nullable=False, defaultValue=_default_of(attr))
                     column_dict.update(_value_range_keys(attr))
+                    if _decimal_step(attr):
+                        column_dict["step"] = _decimal_step(attr)
                     form_columns.append(column_dict)
 
                 # Display fields the user configured on the table's lookup columns:
@@ -953,6 +995,10 @@ class GuiSerializationMixin:
             node["agent-title"] = self._agent_title(element)
             node["agent_name"] = element.agent_name or ""
             node["agent_title"] = node["agent-title"]
+
+        if isinstance(element, LoginComponent):
+            node["login"] = {"title": SIGN_IN_TITLE if element.title is None else element.title,
+                             "providers": element.providers, "password": element.password}
 
         # Clean up raw GrapesJS series from attributes for chart components
         # We use the processed series array instead of the raw JSON string
@@ -1229,8 +1275,19 @@ class GuiSerializationMixin:
             node["mode"] = form.mode
             if domain_class is not None:
                 node["kept"] = self._kept_values(domain_class, offered)
+                node["open_as"] = self._open_record_as(domain_class)
         node.update(self._success_page(form))
         node["success_message"] = form.success_message
+
+    def _open_record_as(self, cls: Class) -> Optional[Dict[str, Any]]:
+        """How the API addresses the record of the page as one of ``cls``, a parent of its class: a subclass can have a
+        key of its own. None when the page shows a record of ``cls`` itself, or of a class that is no ``cls``."""
+        shown = self._current_screen.record_class
+        if shown is cls or not self._is_kind_of(shown, cls):
+            return None
+        type_field = self._type_field(cls)
+        return self._clean_dict({"cls": shown.name, "keyFields": self._row_key_fields(cls),
+                                 "query": f"?{urlencode({type_field: shown.name.lower()})}" if type_field else None})
 
     def _success_page(self, form: Form) -> Dict[str, Any]:
         """The page a form opens after saving and, for a record page, the record it opens there: the one just saved
@@ -1272,9 +1329,11 @@ class GuiSerializationMixin:
             min_value = max((v for v in (min_value, low) if v is not None), default=None)
             max_value = min((v for v in (max_value, high) if v is not None), default=None)
         step = input_field.step
-        if binding.get("field_type") in _FRACTIONAL_TYPES and (
-                step is None or (input_field.field_type == InputFieldType.Spinner and step == 1)):
-            step = "any"  # Without it a browser refuses 2.5
+        decimal_step = binding.pop("decimal_step", None)
+        if binding.get("field_type") in _FRACTIONAL_TYPES and _has_no_step(input_field):
+            step = decimal_step or "any"  # Without it a browser refuses 2.5
+            if decimal_step and input_field.field_type == InputFieldType.Slider:
+                step = float(decimal_step)  # SliderInput takes a number
         default_value = input_field.default_value
         if default_value is None:
             default_value = binding.pop("default", None)
@@ -1347,7 +1406,10 @@ class GuiSerializationMixin:
             "required": (needs_a_value(attribute) and not is_bool) or None,
             "nullable": attribute.is_optional or None,
             "many": many,
-            "range": _value_range_keys(attribute),
+            # A step of the design counts from its own minimum
+            "range": _value_range_keys(attribute, typed=_has_no_step(input_field) and input_field.field_type in (
+                InputFieldType.Number, InputFieldType.Spinner)),
+            "decimal_step": _decimal_step(attribute),
             "default": _default_of(attribute),
         })
 
@@ -2252,6 +2314,9 @@ class GuiSerializationMixin:
             field_dict["required"] = required
             if is_many_valued(attr):
                 field_dict["type"] = "list"
+            if _decimal_step(attr):
+                # With its range: without a minimum a browser counts the steps from the value typed, and takes any
+                field_dict.update(_value_range_keys(attr), step=_decimal_step(attr))
             if attr.is_optional and not attr.is_id:
                 field_dict["nullable"] = True
 
@@ -2340,6 +2405,8 @@ class GuiSerializationMixin:
             return "map"
         if isinstance(element, AgentComponent):
             return "agent-component"
+        if isinstance(element, LoginComponent):
+            return "login"
         if isinstance(element, Alert):
             return "alert"
         return "component"
@@ -2431,6 +2498,8 @@ class GuiSerializationMixin:
                 used_types.add('Map')
             elif isinstance(element, AgentComponent):
                 used_types.add('AgentComponent')
+            elif isinstance(element, LoginComponent):
+                used_types.add('LoginComponent')
             elif isinstance(element, RecordDetails):
                 used_types.add('RecordDetails')
 

@@ -13,6 +13,7 @@ from besser.utilities.generation_trace import trace_source, traced_environment
 from besser.utilities.provenance import BESSER_URL
 
 from .current_link import CURRENT_CLASS, mark_current_links
+from .login import NO_BACKEND, holds_login
 from .menu_button import add_menu_buttons
 from .routes import page_route
 from .serialization import readable_name
@@ -54,6 +55,14 @@ _RESERVED_COMPONENT_NAMES = frozenset({
     "LookupSelect", "LookupMultiSelect",
     "AlertBlock", "ToggleInput", "SliderInput", "RatingInput", "TagsInput", "OTPInput", "DateRangeInput",
     "MultiSelectInput", "ColorInput", "RecordDetails", "RecordProvider", "MenuButton",
+})
+# Those of an app with a login component
+_LOGIN_COMPONENT_NAMES = frozenset({"SignInPanel", "SignedInOnly"})
+# What a page to sign in on shows to everybody. Anything else asks the API of the app, which answers only somebody
+# signed in; buttons and forms are looked at one by one (_needs_account).
+_OPEN_TYPES = frozenset({
+    "container", "wrapper", "component", "text", "link", "link-button", "image", "menu", "menu-button", "input", "alert",
+    "embedded-content", "agent-component", "login",
 })
 _PLAIN_ATTRIBUTE = re.compile(r"(aria|data)(-[a-z0-9]+)+")
 """An HTML attribute that TSX takes on every element, whatever its name."""
@@ -125,6 +134,8 @@ class _PageRenderContext:
         self.needs_alert_block: bool = False
         # A part that several pages use marks the link to the page it is told
         self.is_shared_part: bool = False
+        # A page to sign in on is open to everybody
+        self.is_sign_in_page: bool = False
         # The names of such parts on the page
         self.shared_parts: Set[str] = set()
         # Whether the form being rendered saves its inputs, and whether it changes a record
@@ -150,10 +161,9 @@ class PageBuilderMixin:
         self._write_app_tsx(page_infos, meta)
 
     @staticmethod
-    def _with_page_extras(jsx: str, component_name: str) -> str:
+    def _with_page_extras(jsx: str, extras: str) -> str:
         """The page's JSX with the section ``src/extensions.tsx`` adds to it (``pageSections``) as the last
         child of its root element, so hand-written content needs no edit of the generated page."""
-        extras = f"      <PageExtras page={json.dumps(component_name)} />\n"
         closing = "    </div>\n"
         if jsx.endswith(closing):
             return jsx[:-len(closing)] + extras + closing
@@ -173,6 +183,8 @@ class PageBuilderMixin:
         pages_dir = self.build_generation_path("src/pages")
         os.makedirs(pages_dir, exist_ok=True)
 
+        sign_in_pages = [any(map(holds_login, page.get("components") or [])) for page in pages]
+        reserved_names = _RESERVED_COMPONENT_NAMES | (_LOGIN_COMPONENT_NAMES if any(sign_in_pages) else frozenset())
         used_names: Set[str] = set()
         component_names: List[str] = []
         page_infos: List[Dict[str, Any]] = []
@@ -184,7 +196,7 @@ class PageBuilderMixin:
                 component_name = f"Page{idx + 1}"
             if component_name[0].isdigit():
                 component_name = f"Page{component_name}"
-            if component_name in _RESERVED_COMPONENT_NAMES:
+            if component_name in reserved_names:
                 component_name = f"{component_name}Page"
 
             base_name = component_name
@@ -205,14 +217,19 @@ class PageBuilderMixin:
             style_of=lambda node: self._compute_style(node.get("id") or "", node.get("class_list") or [], selector_style_map),
             stylesheet=self.gui_model.stylesheet or "",
             leads_to_record=self._leads_to_record,
-            taken=used_names | _RESERVED_COMPONENT_NAMES,
+            taken=used_names | reserved_names,
         )
         for part in dict.fromkeys(self._shared_parts.values()):
             self._write_shared_part(part, selector_style_map)
 
-        for page, component_name in zip(pages, component_names):
+        for page, component_name, is_sign_in_page in zip(pages, component_names, sign_in_pages):
             context = _PageRenderContext(record_class=page.get("record_class"))
-            jsx = self._with_page_extras(self._render_page_jsx(page, selector_style_map, context), component_name)
+            # The page of a record is not open: login_context
+            context.is_sign_in_page = is_sign_in_page and self.accounts and not context.record_class
+            extras = f"      <PageExtras page={json.dumps(component_name)} />"
+            if context.is_sign_in_page:
+                extras = self._signed_in_only(f"  {extras}", context, 6)
+            jsx = self._with_page_extras(self._render_page_jsx(page, selector_style_map, context), extras + "\n")
 
             imports = self._build_page_imports(context)
             hooks = "  const navigate = useNavigate();\n" if context.needs_navigate else ""
@@ -321,6 +338,10 @@ class PageBuilderMixin:
             imports.append("import { RecordDetails } from \"../components/runtime/RecordDetails\";")
         if "AgentComponent" in context.imports:
             imports.append("import { AgentComponent } from \"../components/AgentComponent\";")
+        if "SignInPanel" in context.imports:
+            imports.append("import { SignInPanel } from \"../accounts/SignInPanel\";")
+        if "SignedInOnly" in context.imports:
+            imports.append("import { SignedInOnly } from \"../accounts/AccountGate\";")
         if "MethodButton" in context.imports:
             imports.append("import { MethodButton } from \"../components/MethodButton\";")
         for module, names in (("FormBlock", ("FormBlock", "FormSubmit")),
@@ -393,12 +414,31 @@ class PageBuilderMixin:
     ) -> str:
         rendered = []
         for component in components:
-            rendered.append(
-                self._traced_component(
-                    component, self._render_component(component, selector_style_map, context, indent)
-                )
+            hidden = context.is_sign_in_page and self._needs_account(component, context)
+            jsx = self._traced_component(
+                component, self._render_component(component, selector_style_map, context, indent + 2 if hidden else indent)
             )
+            rendered.append(self._signed_in_only(jsx, context, indent) if hidden and jsx else jsx)
         return "\n".join([line for line in rendered if line])
+
+    @staticmethod
+    def _signed_in_only(jsx: str, context: _PageRenderContext, indent: int) -> str:
+        """``jsx`` for whoever is signed in; anybody else sees nothing in its place."""
+        context.imports.add("SignedInOnly")
+        return f"{' ' * indent}<SignedInOnly>\n{jsx}\n{' ' * indent}</SignedInOnly>"
+
+    @classmethod
+    def _needs_account(cls, node: Dict[str, Any], context: _PageRenderContext) -> bool:
+        """Whether a part of a page asks the app's API, which refuses whoever is signed out. Of a form around a login
+        component these are the inputs and the button, not the form."""
+        kind = node.get("type") or "component"
+        if kind in ("button", "action-button"):
+            return bool(node.get("crud")) or cls._runs_method(node)
+        if kind == "form":
+            return cls._saves_records(node) and not holds_login(node)
+        if kind in ("form-field", "form-label", "form-submit"):
+            return context.form_is_bound
+        return kind not in _OPEN_TYPES
 
     def _traced_component(self, node: Dict[str, Any], jsx: str) -> str:
         """``jsx`` inside the trace markers of the GUI element ``node`` was serialized from, if it has an id."""
@@ -724,6 +764,16 @@ class PageBuilderMixin:
                 include_class_name=False,
             )
             return f"{indent_str}<AgentComponent{props} />"
+
+        if comp_type == "login":
+            extra_props = {}
+            if self.accounts:
+                context.imports.add("SignInPanel")
+                login = node["login"]
+                extra_props = {"title": login.get("title"), "providers": login.get("providers") or None,
+                               "password": None if login["password"] else False}
+            props = self._build_component_props(component_id, class_list, style, extra_props, style_as_rule=True)
+            return f"{indent_str}<SignInPanel{props} />" if self.accounts else f"{indent_str}<p{props}>{NO_BACKEND}</p>"
 
         # Fallback
         tag = self._select_container_tag(node.get("tag"))
@@ -1269,7 +1319,7 @@ class PageBuilderMixin:
         indent_str = " " * indent
         binding = node.get("data_binding") or {}
         fields = [self._form_block_field(field, node.get("mode") == "edit") for field in node.get("inputs") or [] if field.get("field")]
-        bound = bool(binding.get("endpoint") and fields)
+        bound = self._saves_records(node)
         is_edit = bound and node.get("mode") == "edit"
         children = list(node.get("children") or [])
         # A submit button in the last place is the one FormBlock adds; a form whose buttons all do
@@ -1279,6 +1329,9 @@ class PageBuilderMixin:
             children.pop()
         placed = not ends_with_submit and self._holds_submit(children)
         append_submit = ends_with_submit or (not placed and (bound or not node.get("has_buttons")))
+        if append_submit and bound and context.is_sign_in_page and holds_login(node):  # only whoever is signed in sees it
+            children.append({"type": "form-submit"})
+            append_submit = False
 
         context.imports.add("FormBlock")
         outer = context.form_is_bound, context.form_is_edit
@@ -1299,6 +1352,7 @@ class PageBuilderMixin:
                 "fields": fields if bound else None,
                 "mode": "edit" if is_edit else None,
                 "kept": node.get("kept") if is_edit else None,
+                "openAs": node.get("open_as") if is_edit else None,
                 "linksToAdd": node.get("links_to_add") if bound else None,
                 "successPath": node.get("success_path"),
                 "successRecord": node.get("success_record"),
@@ -1314,6 +1368,12 @@ class PageBuilderMixin:
         if is_edit:
             inner = f"{indent_str}  {{(initial) => (\n{indent_str}    <>\n{inner}\n{indent_str}    </>\n{indent_str}  )}}"
         return f"{indent_str}<FormBlock{props}>\n{inner}\n{indent_str}</FormBlock>"
+
+    @staticmethod
+    def _saves_records(node: Dict[str, Any]) -> bool:
+        """Whether a form saves what is entered: it is bound to a class, and so is an input of it."""
+        return bool((node.get("data_binding") or {}).get("endpoint")
+                    and any(field.get("field") for field in node.get("inputs") or []))
 
     @classmethod
     def _holds_submit(cls, nodes: List[Dict[str, Any]]) -> bool:
@@ -1435,6 +1495,10 @@ class PageBuilderMixin:
         outer = " " * indent
         return f"{outer}<div{box}>\n" + "\n".join(lines) + f"\n{outer}</div>"
 
+    @staticmethod
+    def _runs_method(node: Dict[str, Any]) -> bool:
+        return node.get("action_type") == "run-method" or "endpoint" in (node.get("attributes") or {})
+
     def _render_button(
         self,
         node: Dict[str, Any],
@@ -1454,7 +1518,6 @@ class PageBuilderMixin:
             return f"{indent_str}<{tag}{props}>\n{content}\n{indent_str}</{tag}>" if content \
                 else f"{indent_str}<{tag}{props} />"
 
-        action_type = node.get("action_type")
         crud = node.get("crud")
         if crud:
             # Create/update/delete: run through the bound table's dialog/endpoint
@@ -1476,7 +1539,7 @@ class PageBuilderMixin:
             )
             return element("CrudButton", props)
 
-        if action_type == "run-method" or "endpoint" in attributes:
+        if self._runs_method(node):
             context.imports.add("MethodButton")
             endpoint = attributes.get("endpoint")
             is_instance_method = attributes.get("is-instance-method")

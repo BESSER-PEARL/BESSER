@@ -64,6 +64,13 @@ def _value_range(attr) -> str:
     return f"{'' if low is None else low}..{'' if high is None else high}"
 
 
+def _decimal_text(entry: dict) -> str:
+    """The (precision, scale) of a snapshot entry as ``(p, s)``, or ``none``."""
+    if entry.get("precision") is None:
+        return "none"
+    return f"({entry['precision']}, {entry.get('scale')})"
+
+
 def _range_bounds(value_range) -> tuple:
     """The two bounds of a ``_value_range`` text as numbers: ``0.0..5.0`` and ``0..5`` are one range.
 
@@ -107,6 +114,9 @@ def model_summary(domain_model) -> dict:
                 entry["range"] = value_range
             if attr.max_length is not None:
                 entry["max_length"] = attr.max_length
+            if attr.precision is not None:
+                entry["precision"] = attr.precision
+                entry["scale"] = attr.scale
             attributes[attr.name] = _with_id(attr, entry)
         classes[cls.name] = _with_id(cls, {
             "abstract": bool(cls.is_abstract),
@@ -238,6 +248,8 @@ def _attribute_changes(old_cls: str, before: dict, new_cls: str, after: dict,
         if b.get("max_length") != a.get("max_length"):
             lines.append(
                 f"{new_cls}.{new} max length {b.get('max_length') or 'none'} -> {a.get('max_length') or 'none'}")
+        if (b.get("precision"), b.get("scale")) != (a.get("precision"), a.get("scale")):
+            lines.append(f"{new_cls}.{new} precision and scale {_decimal_text(b)} -> {_decimal_text(a)}")
         if "default" in b and "default" in a and b["default"] != a["default"]:
             was, now = ("none" if entry["default"] is None else repr(entry["default"]) for entry in (b, a))
             lines.append(f"{new_cls}.{new} default {was} -> {now}")

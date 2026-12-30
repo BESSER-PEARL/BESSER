@@ -67,7 +67,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.bpmn_event
     parse_event_type,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
-    absolute_bounds, edge_layout, node_data,
+    COMMENT_LINK_TYPES, COMMENT_NODE_TYPES, absolute_bounds, apply_comments, edge_layout, node_data,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import EditorIds
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
@@ -342,6 +342,8 @@ def process_bpmn_diagram(json_data: dict) -> BPMNModel:
     pools: list = []  # (node_id, Participant) — preserves JSON order
 
     for node in nodes:
+        if node.get("type") in COMMENT_NODE_TYPES:
+            continue  # kept by apply_comments
         node_id = node.get("id")
         try:
             obj = _build_node(node)
@@ -438,6 +440,8 @@ def process_bpmn_diagram(json_data: dict) -> BPMNModel:
     for edge in edges:
         edge_id = edge.get("id")
         edge_type = edge.get("type")
+        if edge_type in COMMENT_LINK_TYPES:
+            continue
         if edge_type not in _FLOW_CLASS_FOR_EDGE_TYPE:
             if isinstance(edge_type, str) and edge_type.startswith("BPMN"):
                 # A BPMN flow we cannot build: fail rather than drop it.
@@ -491,4 +495,6 @@ def process_bpmn_diagram(json_data: dict) -> BPMNModel:
             if outer is not None:
                 outer.add_data_association(flow)
 
-    return BPMNModel(name=title, processes=processes, collaboration=collaboration, data_stores=data_stores)
+    model = BPMNModel(name=title, processes=processes, collaboration=collaboration, data_stores=data_stores)
+    apply_comments(nodes, edges, model, obj_by_id)
+    return model

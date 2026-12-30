@@ -9,6 +9,7 @@ intermediate; every node is built via ``make_node`` and every edge via
 
 import logging
 import re
+from types import SimpleNamespace
 from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 from besser.BUML.metamodel.structural import (
     Class, Property, Method, Parameter as StructuralParameter, DomainModel,
@@ -209,6 +210,8 @@ def load_buml_content(
             elements += [*built.types, *built.associations, *built.generalizations, *built.constraints]
 
         domain_model = DomainModel(domain_name, timestamp=domain_timestamp)
+        domain_model.unread_constraints = [
+            rule for built in built_models for rule in getattr(built, "unread_constraints", [])]
         # Method pre/post contracts are Constraint variables too, but they
         # belong to their method, not to the model's invariants.
         method_contracts = {
@@ -287,6 +290,10 @@ def _attr_row(attr: Property, take_id) -> dict:
     # The optional maximum length of a str attribute is written only when set.
     if attr.max_length is not None:
         row["maxLength"] = attr.max_length
+    # The optional (precision, scale) of a float attribute is written only when set.
+    if attr.precision is not None:
+        row["precision"] = attr.precision
+        row["scale"] = attr.scale
     return _set_timestamp(row, attr)
 
 
@@ -551,6 +558,14 @@ def class_buml_to_json(domain_model):
     for c in sorted(domain_model.constraints, key=lambda c: c.name):
         anchor = c.context if isinstance(c, Constraint) else None
         _emit_constraint_node(c, anchor)
+
+    # Rules kept as text, because they could not be read (see domain_model_to_code).
+    for rule in getattr(domain_model, "unread_constraints", []):
+        context = re.search(r"\bcontext\s+(\w+)", rule["expression"])
+        _emit_constraint_node(
+            SimpleNamespace(**{"id": None, "name": "", "description": None, "has_explicit_timestamp": False, **rule}),
+            domain_model.get_class_by_name(context.group(1)) if context else None,
+        )
 
     # Method-level pre/post conditions, anchored on the owning class.
     # These live on ``Method.pre`` / ``Method.post`` (not in

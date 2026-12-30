@@ -36,7 +36,7 @@ import ast
 import logging
 import os
 import re
-from typing import Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from jinja2 import Environment
 from besser.utilities.generation_trace import trace_source, traced_environment
@@ -91,6 +91,16 @@ ACCOUNTS_FILE = "accounts.py"
 #: Its tables, beside those of the model, and what it needs installed.
 ACCOUNTS_TABLES = ("besser_account", "besser_session")
 ACCOUNTS_REQUIREMENTS = ("argon2-cffi>=23.1.0", "limits>=3.13")
+#: Written beside it when people can also sign in with a provider: the OpenID sign-in.
+PROVIDERS_FILE = "sign_in_providers.py"
+PROVIDERS_TABLES = ("besser_email", "besser_identity", "besser_sign_in")
+PROVIDERS_REQUIREMENTS = ("pyjwt[crypto]>=2.9", "httpx>=0.27.0")
+PROVIDER_LABELS = {"google": "Google", "microsoft": "Microsoft"}
+#: What each needs in the environment: the client id, the secret, and any other.
+PROVIDER_VARIABLES = {
+    "google": ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"),
+    "microsoft": ("MICROSOFT_CLIENT_ID", "MICROSOFT_CLIENT_SECRET", "MICROSOFT_TENANT"),
+}
 
 # Endpoint-name suffixes/prefixes that identify a function as belonging to a
 # given class's router. Used by ``cross_router_calls`` to detect when a
@@ -284,7 +294,7 @@ def cross_router_calls(method_code: str, current_class_name: str, class_names: L
         return []
 
     current_lower = current_class_name.lower()
-    candidate_names = set(re.findall(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(", method_code))
+    candidate_names = set(re.findall(r"\b(\w+)\s*\(", method_code))
 
     found = set()
     for target in class_names:
@@ -359,6 +369,7 @@ def generate_modular_api(
     uniform_responses: bool = False,
     list_search: bool = False,
     accounts: bool = False,
+    sign_in_providers: Sequence[str] = (),
 ) -> None:
     """Render ``main_api.py``, ``database.py``, ``database_update.py``, ``bal_stdlib.py`` and one
     ``routers/<class>.py`` per class into ``output_dir``; with ``accounts``, also ``accounts.py``
@@ -462,6 +473,10 @@ def generate_modular_api(
     env.tests['reserved_word'] = is_reserved_word
     env.tests['tableless'] = is_tableless
     env.globals['method_route_code'] = lambda cls, method: method_route_code(model, cls, method, nn_modules)
+    # The method routes that BAL code calls.
+    called = {route for cls in classes for method in cls.methods if method.implementation_type.name == "BAL"
+              for route in re.findall(r"\bexecute_\w+(?=\()", method_route_code(model, cls, method, nn_modules))}
+    env.tests['called_by_methods'] = lambda cls, name: f"execute_{cls.name.lower()}_{name}" in called
 
     routers_dir = os.path.join(output_dir, "routers")
     os.makedirs(routers_dir, exist_ok=True)
@@ -481,11 +496,16 @@ def generate_modular_api(
         name=model.name, invariants=invariants, more_ocl_helpers=needs_more_helpers(invariants),
         link_limits=_link_limits(model, renamed, assoc_by_association)))
     # database_update.py: brings a database of an earlier model to this one when the app starts.
-    write("database_update.py", _make_env().get_template("database_update.py.j2").render())
+    write("database_update.py", _make_env().get_template("database_update.py.j2").render(
+        has_decimals=any(attribute.precision for cls in classes for attribute in cls.attributes)))
 
     if accounts:
         # The same file for every model: it has its own tables and reads no class.
-        write(ACCOUNTS_FILE, _make_env().get_template("accounts.py.j2").render())
+        labels = " or ".join(PROVIDER_LABELS[provider] for provider in sign_in_providers)
+        write(ACCOUNTS_FILE, _make_env().get_template("accounts.py.j2").render(providers=labels))
+        if sign_in_providers:
+            write(PROVIDERS_FILE, _make_env().get_template("sign_in_providers.py.j2").render(
+                providers=sign_in_providers, labels=labels, port=port, variables=PROVIDER_VARIABLES))
 
     # bal_stdlib.py: BESSER Action Language standard-library helpers, shared
     # by any router whose class methods use them.

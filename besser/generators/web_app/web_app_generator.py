@@ -3,9 +3,10 @@ import os
 import re
 from jinja2 import FileSystemLoader
 from besser.BUML.metamodel.gui import GUIModel, ViewContainer
-from besser.BUML.metamodel.gui.dashboard import AgentComponent
+from besser.BUML.metamodel.gui.dashboard import AgentComponent, login_components, login_providers
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators.backend import BackendGenerator
+from besser.generators.backend.api_generator import PROVIDER_LABELS, PROVIDER_VARIABLES
 from besser.generators.react import ReactGenerator
 from besser.generators import GeneratorInterface
 from besser.generators.generated_header import without_header
@@ -114,14 +115,20 @@ class WebAppGenerator(GeneratorInterface):
             foot of the web app (default ``True``).
         uniform_responses (bool, optional): Passed to the :class:`BackendGenerator` of
             ``backend/``: its ``POST`` and ``PUT`` answer what ``GET /x/{x_id}/`` answers
-            for every class. Defaults to False. The React app does not read those answers.
+            for every class. Defaults to False. The typed client of the React app reads the same.
         tests (bool, optional): Also write the backend's API tests in ``backend/tests/`` (see the
             ``tests`` option of :class:`BackendGenerator`). Defaults to False.
         list_search (bool, optional): Passed to the :class:`BackendGenerator` of ``backend/``: its lists
             also take a text to look for in every text attribute, and number ranges. Defaults to False.
         accounts (bool, optional): People sign in. The backend answers only a signed-in account (see the
             ``accounts`` option of :class:`BackendGenerator`) and the React app shows a sign-in screen, a screen
-            for the first account, an account menu and, for the administrator, the accounts. Defaults to False.
+            for the first account, an account menu and, for the administrator, the accounts. Defaults to False. A
+            :class:`~besser.BUML.metamodel.gui.dashboard.LoginComponent` in the GUI model turns it on: people then sign
+            in on its page, also with the OpenID providers it names, once the environment has their client id and secret.
+        docker_name (str, optional): The name Docker Compose gives the app's containers and the volume with its
+            records: lowercase letters, digits, ``-`` and ``_``. Without it Compose names them after the folder of
+            ``docker-compose.yml``, so two apps in folders of the same name share one volume. ``besser init`` sets it.
+            Setting it for an app that has records in Docker starts it on a new, empty volume.
     """
 
     regenerable = True
@@ -137,11 +144,16 @@ class WebAppGenerator(GeneratorInterface):
                  built_with_besser: bool = True,
                  read_aloud_audio: bool = False, openai_api_key: str = None, read_aloud_budget=None,
                  uniform_responses: bool = False, tests: bool = False, list_search: bool = False,
-                 accounts: bool = False):
+                 accounts: bool = False, docker_name: str = None):
         super().__init__(model, output_dir)
+        if docker_name is not None and not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", docker_name):
+            raise ValueError(f"docker_name must be lowercase letters, digits, '-' and '_', and start with a letter or a "
+                             f"digit, as Docker Compose asks; got {docker_name!r}.")
+        self.docker_name = docker_name
         self.tests = tests
         self.list_search = list_search
-        self.accounts = accounts
+        self.accounts = accounts or bool(login_components(gui_model))
+        self.sign_in_providers = login_providers(gui_model)
         self.read_aloud_audio = read_aloud_audio
         self.openai_api_key = openai_api_key
         self.read_aloud_budget = read_aloud_budget
@@ -230,7 +242,7 @@ class WebAppGenerator(GeneratorInterface):
             self._generate_dockerignore(self.env, "backend")
             frontend_dir = os.path.join(self.output_dir, "frontend") if self.output_dir else "frontend"
             client = ReactGenerator(self.model, None, output_dir=frontend_dir, app_name=self.app_name,
-                                    accounts=self.accounts)
+                                    accounts=self.accounts, uniform_responses=self.uniform_responses)
             client.generate_api_client()
             self._merge_traced_files(client, "frontend")
 
@@ -241,7 +253,8 @@ class WebAppGenerator(GeneratorInterface):
                                       built_with_besser=self.built_with_besser,
                                   read_aloud_audio=self.read_aloud_audio, openai_api_key=self.openai_api_key,
                                   read_aloud_budget=self.read_aloud_budget, list_search=self.list_search,
-                                  accounts=self.accounts, chats=self._chats_and_reasons())
+                                  accounts=self.accounts, chats=self._chats_and_reasons(),
+                                  uniform_responses=self.uniform_responses)
         frontend_gen.generate()
         self._merge_traced_files(frontend_gen, "frontend")
 
@@ -252,7 +265,8 @@ class WebAppGenerator(GeneratorInterface):
         api_title = f"{self._title()} API" if self.app_name and not is_default_name(self.app_name) else None
         backend_gen = BackendGenerator(self.model, output_dir=backend_dir, api_title=api_title,
                                        uniform_responses=self.uniform_responses, tests=self.tests, readme=False,
-                                       list_search=self.list_search, accounts=self.accounts)
+                                       list_search=self.list_search, accounts=self.accounts,
+                                       sign_in_providers=self.sign_in_providers)
         backend_gen.generate()
         self._merge_traced_files(backend_gen, "backend")
 
@@ -362,6 +376,13 @@ class WebAppGenerator(GeneratorInterface):
             return None
         return {"dialect": "sqlite", "file": webapp_database_file(self.model.name)}
 
+    def _provider_variables(self) -> "list[str]":
+        """The environment variables of the backend's sign-in with providers (``sign_in_providers.py``)."""
+        if not self.sign_in_providers:
+            return []
+        return ["APP_URL", "API_URL", "SIGN_IN_DOMAINS",
+                *(name for provider in self.sign_in_providers for name in PROVIDER_VARIABLES[provider])]
+
     def _generate_start_file(self, env):
         """Write ``start.py``, which installs, starts and opens the app without Docker, unless the user wrote the one
         that is there. It is the same for every app."""
@@ -381,6 +402,10 @@ class WebAppGenerator(GeneratorInterface):
                 agent_models=self.agent_models,
                 agent_ports=self._agent_ports,
                 accounts=self.accounts,
+                providers=[PROVIDER_LABELS[provider] for provider in self.sign_in_providers],
+                labels=" or ".join(PROVIDER_LABELS[provider] for provider in self.sign_in_providers),
+                variables=self._provider_variables(),
+                login_page=bool(login_components(self.gui_model)),
             ))
 
     def _generate_backend_dockerfile(self, env):
@@ -412,6 +437,8 @@ class WebAppGenerator(GeneratorInterface):
                 name=self.model.name,
                 link_agent_database=self.link_agent_database,
                 webapp_db_mount=WEBAPP_DB_MOUNT,
+                docker_name=self.docker_name,
+                provider_variables=self._provider_variables(),
             ))
 
         # Generate frontend Dockerfile

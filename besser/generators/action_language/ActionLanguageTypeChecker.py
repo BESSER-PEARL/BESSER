@@ -61,6 +61,12 @@ def _action_type(model_type) -> Type:
     return NoType()
 
 
+def _property_type(field: Property) -> Type:
+    """The BAL type of an attribute or association end: a sequence when it holds several values."""
+    field_type = _action_type(field.type)
+    return SequenceType(field_type) if field.multiplicity.max > 1 else field_type
+
+
 def constructor_attributes(clazz: Class) -> list[Property]:
     """The attributes the arguments of ``new`` set, in order: the inherited ones, then its own,
     as declared, without those only the server sets."""
@@ -308,7 +314,7 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
                 "\n".join(repr)
             ))
         for attribute, arg_type in zip(attributes, args_types):
-            expected = _action_type(attribute.type)
+            expected = _property_type(attribute)
             if not arg_type <= expected:
                 repr = node.accept(self.__to_text_visitor, self.__to_text_context)
                 context.add_error(Error(
@@ -439,8 +445,7 @@ class BALTypeChecker(BALVisitor[TypeCheckingContext, Type]):
             context.add_error(Error(f"Invalid field access on object of type \"{receiver.clazz.name}\"", "\n".join(repr)))
             return NoType()
 
-        field_type = _action_type(node.field.type)
-        return SequenceType(field_type) if node.field.multiplicity.max > 1 else field_type
+        return _property_type(node.field)
 
     def visit_ArrayAccess(self, node: ArrayAccess, context: TypeCheckingContext) -> Type:
         receiver = node.receiver.accept(self, context)

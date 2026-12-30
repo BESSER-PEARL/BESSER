@@ -53,6 +53,12 @@ from baf import nlp
 {% set reasoning_states_ns.items = reasoning_states_ns.items + [state] %}
 {% endif %}
 {% endfor %}
+{% for mapping in (personalization_mapping if personalization_mapping is defined and personalization_mapping else []) %}
+{% set profile_agent = mapping.agent_model if mapping.agent_model is defined else mapping.model %}
+{% for state in (profile_agent.states if profile_agent else []) if is_class(state, 'ReasoningState') %}
+{% set reasoning_states_ns.items = reasoning_states_ns.items + [state] %}
+{% endfor %}
+{% endfor %}
 {% set has_reasoning_primitives = (agent.tools and agent.tools|length > 0) or (agent.skills and agent.skills|length > 0) or (agent.workspaces and agent.workspaces|length > 0) %}
 {% set has_reasoning_states = reasoning_states_ns.items|length > 0 %}
 {% if has_reasoning_states %}
@@ -685,18 +691,17 @@ def _chat(llm, session: Session, system_message: str = None) -> str:
 router_initial_state = agent.new_state('router_initial_state', initial=True)
 {% endif %}
 
-{% for state in agent.states %}
-{% trace state, "state" %}
+{% macro new_state(state, name, initial) %}
 {% if is_class(state, 'ReasoningState') %}
-{{ state.name }} = new_reasoning_state(
+{{ name }} = new_reasoning_state(
     agent=agent,
     {% if state.llm %}
     llm={{ llm_var(state.llm) }},
     {% else %}
     llm=default_llm,
     {% endif %}
-    name={{ state.name | string | tojson }},
-    {% if state.initial and not has_personalization %}
+    name={{ name | string | tojson }},
+    {% if initial %}
     initial=True,
     {% else %}
     initial=False,
@@ -708,8 +713,12 @@ router_initial_state = agent.new_state('router_initial_state', initial=True)
     fallback_message={{ state.fallback_message | string | tojson }}{% endif %}
 )
 {% else %}
-{{ state.name }} = agent.new_state('{{ state.name }}'{% if state.initial and not has_personalization %}, initial=True{% endif %}{% if state.ic_config != None %}, ic_config={{ write_ic_config(state.ic_config) }}{% endif %})
+{{ name }} = agent.new_state('{{ name }}'{% if initial %}, initial=True{% endif %}{% if state.ic_config != None %}, ic_config={{ write_ic_config(state.ic_config) }}{% endif %})
 {% endif %}
+{% endmacro %}
+{% for state in agent.states %}
+{% trace state, "state" %}
+{{ new_state(state, state.name, state.initial and not has_personalization) -}}
 {% endtrace %}
 {% endfor %}
 
@@ -724,7 +733,7 @@ router_initial_state = agent.new_state('router_initial_state', initial=True)
 # States for profile {{ profile_suffix }}
 {% for state in profile_agent.states %}
 {% trace state, "state" %}
-{{ state.name }}_{{ profile_suffix }} = agent.new_state('{{ state.name }}_{{ profile_suffix }}'{% if state.ic_config != None %}, ic_config={{ write_ic_config(state.ic_config) }}{% endif %})
+{{ new_state(state, state.name ~ '_' ~ profile_suffix, false) -}}
 {% endtrace %}
 {% endfor %}
 {% endif %}

@@ -5,6 +5,8 @@ import re
 
 import pytest
 
+from besser.BUML.metamodel.gui import DataBinding, Form, GUIModel, InputField, InputFieldType, Module, Screen
+from besser.BUML.metamodel.structural import Class, DomainModel, Generalization, IntegerType, Property, StringType
 from besser.generators.react import ReactGenerator
 from besser.utilities.web_modeling_editor.backend.services.converters import process_class_diagram, process_gui_diagram
 from tests.generators.react.conftest import GeneratedApp, class_diagram, gui_json, jsx_tag
@@ -184,3 +186,42 @@ console.log(JSON.stringify([answer, {{ book: answer, authors_ids: [] }}].map((on
     assert "successRecord === \"saved\" ? `/${recordPath(saved, keyFields)}`" in form
     # The message comes first: the page to open can be the one that is open
     assert form.index("setStatus({ ok: true") < form.index("navigate(successPath + record)")
+
+
+@pytest.mark.parametrize("is_abstract, own_key, query", [
+    (False, False, None), (True, False, "?type=student"), (False, True, None), (True, True, "?type=student")])
+def test_an_edit_form_of_a_parent_class_opens_and_saves_the_record_of_a_subclass(
+        tmp_path, run_ts, is_abstract, own_key, query):
+    """The form said "Open this page from a record to change it." on the page of the record."""
+    name = Property("name", StringType)
+    person = Class("Person", attributes={name}, is_abstract=is_abstract)
+    student = Class("Student", attributes={
+        Property("year", IntegerType), *([Property("matricule", StringType, is_id=True)] if own_key else [])})
+    domain = DomainModel("School", types={person, student}, generalizations={Generalization(person, student)})
+    form = Form(name="edit", description="", mode="edit", data_binding=DataBinding(domain_concept=person), inputFields={
+        InputField(name="name", description="", field_type=InputFieldType.Text,
+                   data_binding=DataBinding(domain_concept=person, data_field=name))})
+    gui = GUIModel(name="G", package="", versionCode="1", versionName="1", description="", modules={Module("M", screens={
+        Screen(name="Start", description="", view_elements=set(), is_main_page=True),
+        Screen(name="Shown", description="", view_elements={form}, record_class=student)})})
+    ReactGenerator(model=domain, gui_model=gui, output_dir=str(tmp_path)).generate()
+    app = GeneratedApp(gui, str(tmp_path / "src"), domain=domain)
+
+    open_as = re.search(r"openAs=\{(\{.*?\})\}", app.page("Shown"), re.S).group(1)
+    block = app.file("components", "runtime", "FormBlock.tsx")
+    chosen = block[block.index("  const open = "):block.index("  const [saving")]
+    with app.backend() as client:
+        saved = client.post("/student/", json={"name": "Ada", "year": 1, **({"matricule": "M 1"} if own_key else {})}).json()
+        address = run_ts(f"""{app.file("components", "runtime", "recordPath.ts")}
+const record = {json.dumps(saved)}, entity = "Person", openAs: any = {open_as};
+const address = (cls: string) => {{
+  const page: any = {{ cls, id: "of the student", query: "", record, status: "ready" }};
+{chosen}  return [open.status, `/person/${{open.id}}/${{open.query}}`];
+}};
+console.log(JSON.stringify([address("Student"), address("Library")]));""")
+        assert address[0] == ["ready", f"/person/{saved['id']}/{query or ''}"]
+        # A page of another class still has no record for the form
+        assert address[1][0] == "none"
+        assert client.put(address[0][1], json={"name": "Grace"}).status_code == 200
+        changed = client.get("/student/").json()[0]
+        assert (changed["name"], changed["year"]) == ("Grace", 1)

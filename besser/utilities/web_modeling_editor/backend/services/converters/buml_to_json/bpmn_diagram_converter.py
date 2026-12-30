@@ -30,6 +30,7 @@ Design points (mirror of the processor):
   not unique — sorting by name is not an option).
 """
 
+import ast
 import logging
 
 from besser.BUML.metamodel.bpmn import (
@@ -69,15 +70,17 @@ from besser.BUML.metamodel.bpmn import (
     TextAnnotation,
     Transaction,
 )
+from besser.BUML.metamodel.structural import Metadata
 from besser.utilities.utils import sort_by_timestamp
 from besser.utilities.web_modeling_editor.backend.constants.constants import BPMN_DIAGRAM_TYPE
 from besser.utilities.web_modeling_editor.backend.services.converters.bpmn_event_mapping import (
     serialise_event_type,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._node_builders import (
-    envelope_size, make_edge, make_node, make_positions_parent_relative, points_from_layout,
+    add_comments, envelope_size, make_edge, make_node, make_positions_parent_relative, points_from_layout,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import element_id_taker
+from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._safe_buml_loader import (
     safe_load_buml,
 )
@@ -249,6 +252,7 @@ def bpmn_object_to_json(model: BPMNModel) -> dict:
         for flow in sort_by_timestamp(model.collaboration.message_flows):
             _emit_flow(flow, edges, id_for, emitted_ids)
 
+    add_comments(nodes, edges, model, {node_id: obj for obj, node_id in id_map.items()}, new_id)
     return {
         "version": "4.0.0",
         "type": BPMN_DIAGRAM_TYPE,
@@ -409,6 +413,14 @@ def _walk_subprocesses(model: BPMNModel):
         yield from _recurse(process)
 
 
+def _runs_generator(statement: ast.stmt) -> bool:
+    """Whether ``statement`` creates a generator (``g = BPMNGenerator(...)``) or calls ``g.generate(...)``."""
+    calls = [node.func for node in ast.walk(statement) if isinstance(node, ast.Call)]
+    return any(func.id.endswith("Generator") if isinstance(func, ast.Name)
+               else isinstance(func, ast.Attribute) and (func.attr == "generate" or func.attr.endswith("Generator"))
+               for func in calls)
+
+
 def bpmn_buml_to_json(content: str) -> dict:
     """Convert a BPMN BUML ``.py`` source string into a v4 WME BPMN diagram JSON dict.
 
@@ -429,7 +441,7 @@ def bpmn_buml_to_json(content: str) -> dict:
         "Gateway": Gateway, "GatewayType": GatewayType, "SequenceFlow": SequenceFlow,
         "MessageFlow": MessageFlow, "Association": Association, "DataAssociation": DataAssociation,
         "DataObject": DataObject, "DataStore": DataStore, "Lane": Lane, "Group": Group,
-        "TextAnnotation": TextAnnotation, "set": set,
+        "TextAnnotation": TextAnnotation, "Metadata": Metadata, "set": set,
         "Project": lambda *args, **kwargs: None,
         "AgenticTask": AgenticTask,
         "AgenticGateway": AgenticGateway,
@@ -439,14 +451,10 @@ def bpmn_buml_to_json(content: str) -> dict:
         "AgentRole": AgentRole,
     }
 
-    # A BPMN file may end with a generator run; only the model is loaded.
-    cleaned_content = "\n".join(
-        line for line in content.splitlines()
-        if not any(gen in line for gen in ("Generator(", ".generate("))
-    )
-
     try:
-        local_vars = safe_load_buml(cleaned_content, allowed_names)
+        # A BPMN file may end with a generator run; only the model is loaded.
+        statements = [statement for statement in ast.parse(content).body if not _runs_generator(statement)]
+        local_vars = safe_load_buml(ast.unparse(ast.Module(statements, [])), allowed_names)
     except (SyntaxError, NameError, TypeError, ValueError) as exc:
         raise ConversionError(f"BPMN BUML file failed to execute: {exc}") from exc
 

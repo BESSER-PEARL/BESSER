@@ -29,6 +29,9 @@ _MAX_UNPACKED = 10 * 1024 * 1024
 
 _MULTIPLICITY = re.compile(r"\[?\s*((?:\d+|[*nN])(?:\s*\.\.\s*(?:\d+|[*nN]))?)\s*\]?")
 _LABEL_WITH_MULTIPLICITY = re.compile(r"(.*?)\s*\[\s*([^\[\]]*)\]")
+#: A word of the text at an end that states how many: a number, ``0..*``, or an N or M alone.
+_COUNTS = re.compile(r"(?<!\S)\[?(?:[\d*]|[nNmM]\]?(?!\S))")
+_ABSTRACT = re.compile(r"\s*\{abstract\}\s*", re.IGNORECASE)
 _MARKUP = re.compile(r"</|<br|&#?\w+;")
 _ENUMERATION = re.compile(r"(?:<<\s*)?enum(?:eration)?(?:\s*>>)?", re.IGNORECASE)
 # The name of a class in a plain rectangle; anything longer is a text.
@@ -72,7 +75,16 @@ class _Cell:
     @property
     def lines(self) -> list[str]:
         """The lines of its text."""
-        return _lines(self.value, is_html=self.style.get("html") == "1" or _MARKUP.search(self.value) is not None)
+        return _lines(_text_of(self.value).text if self._is_html else self.value)
+
+    @property
+    def italic_lines(self) -> list[str]:
+        """What of its lines the text itself sets in italics."""
+        return _lines(_text_of(self.value).italic) if self._is_html else []
+
+    @property
+    def _is_html(self) -> bool:
+        return self.style.get("html") == "1" or _MARKUP.search(self.value) is not None
 
     @property
     def is_swimlane(self) -> bool:
@@ -193,23 +205,40 @@ class _TextLines(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.text = ""
+        #: The part of the text that is in italics.
+        self.italic = ""
+        self._open: list[tuple[str, bool]] = []  # the elements around the text, and whether each sets it in italics
+
+    def _break(self, tag: str) -> None:
+        if tag in self._BREAKS:
+            self.text += "\n"
+            self.italic += "\n"
 
     def handle_starttag(self, tag, attrs):
-        self.text += "\n" if tag in self._BREAKS else ""
+        self._break(tag)
+        if tag not in ("br", "hr"):
+            self._open.append((tag, tag in ("i", "em") or "italic" in (dict(attrs).get("style") or "")))
 
     def handle_endtag(self, tag):
-        self.text += "\n" if tag in self._BREAKS else ""
+        self._break(tag)
+        if tag in (name for name, _ in self._open):
+            while self._open.pop()[0] != tag:
+                pass
 
     def handle_data(self, data):
         self.text += data
+        if any(is_italic for _, is_italic in self._open):
+            self.italic += data
 
 
-def _lines(value: str, is_html: bool) -> list[str]:
-    if is_html:
-        parser = _TextLines()
-        parser.feed(value)
-        parser.close()
-        value = parser.text
+def _text_of(value: str) -> _TextLines:
+    parser = _TextLines()
+    parser.feed(value)
+    parser.close()
+    return parser
+
+
+def _lines(value: str) -> list[str]:
     value = value.replace("\u00ab", "<<").replace("\u00bb", ">>").replace("\xa0", " ")
     return [line for line in (" ".join(line.split()) for line in value.split("\n")) if line]
 
@@ -262,19 +291,22 @@ class _Page:
         return "shape" not in cell.style and _NAME.fullmatch(name) is not None
 
     def _class(self, cell: _Cell, rows: list[str]) -> list[str]:
-        head = cell.lines
+        # The property of an abstract class can have a line of its own.
+        head = [line for line in cell.lines if not _ABSTRACT.fullmatch(line)] or cell.lines
+        is_abstract = len(head) < len(cell.lines)
         stereotypes = [head.pop(0)] if len(head) > 1 and (
             head[0].startswith("<<") or _ENUMERATION.fullmatch(head[0])) else []
         name = head.pop(0)
         if match := re.fullmatch(r"(<<.*?>>)\s*(.+)", name):
             stereotypes, name = [match[1]], match[2]
-        name = re.sub(r"\s*\{abstract\}\s*", "", name).replace('"', "'")
+        is_abstract = is_abstract or _ABSTRACT.search(name) is not None or _is_italic(cell, name)
+        name = _ABSTRACT.sub("", name).replace('"', "'")
         members = head + rows
         if members and _ENUMERATION.fullmatch(members[0]):
             stereotypes.append(members.pop(0))
         words = {stereotype.strip("<> ").lower() for stereotype in stereotypes}
         kind = "enum" if words & {"enum", "enumeration"} else "interface" if "interface" in words \
-            else "abstract class" if "abstract" in words or _is_italic(cell) else "class"
+            else "abstract class" if "abstract" in words or is_abstract else "class"
         for stereotype in stereotypes:
             if stereotype.strip("<> ").lower() not in ("enum", "enumeration", "interface", "abstract"):
                 self.left_out.add("Stereotypes were left out", f"{stereotype} of {name}")
@@ -340,8 +372,8 @@ class _Page:
             marks = [mark if mark in ("*", "o") else "" for mark in marks]
         ends = [labels.source, labels.target]
         for side, head in enumerate(heads):
-            if head in _CROWS_FEET and not ends[side]:
-                ends[side] = _CROWS_FEET[head]
+            if head in _CROWS_FEET and not _COUNTS.search(ends[side]):
+                ends[side] = f"{_CROWS_FEET[head]} {ends[side]}".strip()
         is_dependency = style.get("dashed") == "1" and not set(marks) & {"*", "o", "<|", "|>"}
         arrow = f'{marks[0]}{".." if is_dependency else "--"}{marks[1]}'
         parts = [f'"{left}"', f'"{ends[0]}"' if ends[0] else "", arrow, f'"{ends[1]}"' if ends[1] else "",
@@ -407,10 +439,11 @@ def _number(text: str | None) -> float:
         return 0.0
 
 
-def _is_italic(cell: _Cell) -> bool:
-    """UML writes the name of an abstract class in italics."""
+def _is_italic(cell: _Cell, name: str) -> bool:
+    """UML writes the name of an abstract class in italics: a style of the shape, or of the text."""
     font = cell.style.get("fontStyle", "0")
-    return font.isdigit() and int(font) & 2 != 0
+    return font.isdigit() and int(font) & 2 != 0 or name in (
+        re.sub(r"^<<.*?>>\s*", "", line) for line in cell.italic_lines)
 
 
 def _shortened(text: str) -> str:

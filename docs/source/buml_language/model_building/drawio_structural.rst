@@ -69,7 +69,7 @@ What is read
 * **Attributes and methods**, written as ``+ name: type`` and ``+ name(parameter: type): type``. They mean the same as in
   PlantUML, see :doc:`plantuml_structural`. A type that is not in the drawing is read as text.
 * **Enumerations**, a class with ``<<enumeration>>`` above its name, **interfaces**, and **abstract classes**, whose name is
-  in italics. Interfaces become abstract classes.
+  in italics or has ``{abstract}`` beside or below it. Interfaces become abstract classes.
 * **Associations**: a line between two classes, with any arrow or none. A filled diamond is a composition, whichever side it
   is on. Text near an end gives its multiplicity (``0..*``, ``1``, ``N``), its name (``books``) or both (``books [0..*]``).
   Text in the middle, and text that starts with a capital, is the name of the association; an ``N`` or ``M`` alone near an end is

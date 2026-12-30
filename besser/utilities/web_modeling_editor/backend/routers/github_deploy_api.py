@@ -12,15 +12,17 @@ import os
 import re
 import tempfile
 import uuid
-from typing import Container, Dict, List, Literal, Optional
+from pathlib import Path
+from typing import Any, Container, Dict, List, Literal, Optional, Sequence
 from urllib.parse import unquote, urlsplit
 
 import httpx
+import yaml
 from fastapi import APIRouter, HTTPException, Request, Body, Header, Query
 from pydantic import BaseModel, Field, field_validator
 
 from besser.utilities.path_utils import is_repo_json_path, safe_join
-from besser.utilities.secret_redaction import redact_credentials, sanitize_config
+from besser.utilities.secret_redaction import REDACTED_SECRET, redact_credentials
 from besser.utilities.provenance import readme_about
 from besser.utilities.web_modeling_editor.backend.services.deployment import render_blueprint, repo_model
 from besser.utilities.web_modeling_editor.backend.services.deployment.chatbot_blueprint import (
@@ -29,6 +31,7 @@ from besser.utilities.web_modeling_editor.backend.services.deployment.chatbot_bl
     add_chatbot_deployment_configs,
     agent_needs_torch,
     fit_chatbot_service_name,
+    load_config_code,
 )
 from besser.utilities.web_modeling_editor.backend.services.deployment.model_attribution import attribution_records
 from besser.utilities.web_modeling_editor.backend.services.deployment.deploy_push import (
@@ -56,6 +59,7 @@ from besser.utilities.buml_code_builder import (
     gui_model_to_code,
     agent_model_to_code,
 )
+from besser.BUML.metamodel.gui.dashboard import login_components
 from besser.generators.agents.baf_version import BAF_VERSION
 from besser.generators.web_app.web_app_generator import agent_slug
 from besser.utilities.buml_code_builder.common import safe_var_name
@@ -234,17 +238,11 @@ async def deploy_webapp_to_github(
                     detail="AgentDiagram must contain at least one element for standalone chatbot deployment",
                 )
 
+            agent_diagram_data = _without_keys(agent_diagram_data)
             agent_model = process_agent_diagram(agent_diagram_data)
             settings = body.get("settings", {}) or {}
             settings_config = settings.get("config") or {}
             agent_config = agent_diagram_data.get("config") or settings_config
-
-            logger.info(
-                "[chatbot deploy] agent_config: %s; has personalizationMapping: %s (len=%s)",
-                sanitize_config(agent_config) if isinstance(agent_config, dict) else type(agent_config).__name__,
-                isinstance(agent_config, dict) and isinstance(agent_config.get("personalizationMapping"), list),
-                len(agent_config.get("personalizationMapping", [])) if isinstance(agent_config, dict) and isinstance(agent_config.get("personalizationMapping"), list) else 0,
-            )
 
             # If the agent config ships a personalization mapping, normalize it
             # the same way the generation router does. Without this step the
@@ -267,13 +265,13 @@ async def deploy_webapp_to_github(
                 if not generator_info:
                     raise GenerationError("Agent generator is not configured.")
                 generator_class = generator_info.generator_class
-                raw_yaml = agent_diagram_data.get("configYaml")
+                config_yaml, key_settings = _keys_as_settings(agent_diagram_data.get("configYaml"))
                 generator = generator_class(
                     agent_model,
                     output_dir=temp_dir,
                     config=agent_config,
                     openai_api_key=extract_openai_api_key(agent_config),
-                    config_yaml=raw_yaml if isinstance(raw_yaml, str) else None,
+                    config_yaml=config_yaml,
                 )
                 await asyncio.to_thread(generator.generate)
 
@@ -284,6 +282,7 @@ async def deploy_webapp_to_github(
                     agent_model=agent_model,
                     agent_config=agent_config,
                     service_suffix=service_suffix,
+                    settings=key_settings,
                 )
 
                 reused_repo = False
@@ -342,6 +341,7 @@ async def deploy_webapp_to_github(
                     github, username, repo_name, default_branch, temp_dir, body, diagrams,
                     generator="agent", deploy_target=deploy_target, message=custom_commit_message,
                     reused_repo=reused_repo, synced_sha=synced_sha, deploy_shas=deploy_shas,
+                    key_warnings=_key_warnings(temp_dir, bool(key_settings)),
                 )
 
                 deployment_urls = github.get_deployment_urls(username, repo_name)
@@ -377,9 +377,6 @@ async def deploy_webapp_to_github(
             )
 
         web_app_options = kept_options("web_app", body.get("settings"))
-        if web_app_options["accounts"]:
-            raise HTTPException(status_code=400, detail=render_blueprint.ACCOUNTS_NOT_KEPT)
-
         # Process diagrams to BUML
         buml_model = process_class_diagram(class_diagram_data)
         gui_model = process_gui_diagram(
@@ -387,26 +384,26 @@ async def deploy_webapp_to_github(
             class_diagram_data.get("model"),
             buml_model
         )
+        if web_app_options["accounts"] or login_components(gui_model):
+            raise HTTPException(status_code=400, detail=render_blueprint.ACCOUNTS_NOT_KEPT)
 
         # Collect every AgentDiagram in the project (multi-agent support).
         # Uniqueness enforcement and BUML conversion live in the shared helper.
         agent_models: list = []
         agent_configs: dict = {}
         agent_config_yamls: dict = {}
+        key_settings: Dict[str, List[str]] = {}
+        agent_diagrams = [_without_keys(diagram) for diagram in _get_all("AgentDiagram")]
         if has_agent_components(gui_model):
             settings = body.get("settings", {}) or {}
             settings_config = settings.get("config") or {}
             agent_models, agent_configs, agent_config_yamls = collect_agents_from_diagrams(
-                _get_all("AgentDiagram"),
+                agent_diagrams,
                 default_config=settings_config,
             )
-            require_agent_when_gui_needs_one(agent_models, _get_all("AgentDiagram"))
-            for name, cfg in agent_configs.items():
-                logger.debug(
-                    "Resolved agent_config for %s: %s",
-                    name,
-                    json.dumps(sanitize_config(cfg), indent=2, default=str) if isinstance(cfg, dict) else 'None',
-                )
+            require_agent_when_gui_needs_one(agent_models, agent_diagrams)
+            for name, config_yaml in agent_config_yamls.items():
+                agent_config_yamls[name], key_settings[name] = _keys_as_settings(config_yaml)
 
         # Try to reuse the service suffix from a previous deployment so
         # redeploys don't create a fresh set of zombie Render services.
@@ -441,6 +438,7 @@ async def deploy_webapp_to_github(
                 agent_models=agent_models,
                 agent_configs=agent_configs,
                 service_suffix=service_suffix,
+                agent_settings=key_settings,
             )
 
             # Determine whether to reuse an existing repo or create a new one
@@ -501,6 +499,7 @@ async def deploy_webapp_to_github(
                 github, username, repo_name, default_branch, temp_dir, body, diagrams,
                 generator="web_app", deploy_target=deploy_target, message=custom_commit_message,
                 reused_repo=reused_repo, synced_sha=synced_sha, deploy_shas=deploy_shas,
+                key_warnings=_key_warnings(temp_dir, any(key_settings.values())),
             )
 
             # Build deployment URLs. On a redeploy (existing_suffix was reused)
@@ -562,12 +561,109 @@ def _commit_shas(values: object) -> List[str]:
     return [value for value in values if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value)]
 
 
+def _without_keys(diagram: dict) -> dict:
+    """An agent diagram with its keys, tokens and passwords replaced, as the model file beside the code has them: all
+    that is generated from it goes into the repository."""
+    safe, findings = redact_credentials(diagram, yaml_fields=repo_model.AGENT_CONFIG_YAML_FIELDS)
+    if not findings:
+        return diagram
+    # The one key that generating needs, for the texts a personalized agent gets; no file is written from it.
+    openai_api_key = extract_openai_api_key(diagram.get("config"))
+    if openai_api_key:
+        safe["config"]["openai_api_key"] = openai_api_key
+    return safe
+
+
+_LOCAL_KEYS_COMMENT = """# Each ${NAME} below stands for a key, token or password that is not in this repository. Render fills them in.
+# To start the agent on your computer, write each value over its ${NAME}, inside the quotes (a ' in it twice), and do
+# not commit that.
+"""
+
+
+class _KeyText(str):
+    """A text with a ``${NAME}``, written in quotes, so that any value can take its place."""
+
+
+class _ConfigDumper(yaml.SafeDumper):
+    pass
+
+
+_ConfigDumper.add_representer(
+    _KeyText, lambda dumper, text: dumper.represent_scalar("tag:yaml.org,2002:str", str(text), style="'"))
+
+
+def _keys_as_settings(config_yaml: Any) -> tuple[Optional[str], List[str]]:
+    """An agent's ``config.yaml`` with ``${NAME}`` where a key was replaced, also by an earlier save to GitHub, and
+    those names: the environment variables that hold the keys at Render, whose start command puts them into the file.
+    Any other start reads the file as it is, so its first lines say what to do."""
+    if not isinstance(config_yaml, str):
+        return None, []
+    if REDACTED_SECRET not in config_yaml:
+        return config_yaml, []
+    names: List[str] = []
+
+    def named(value: Any, path: tuple) -> Any:
+        if isinstance(value, dict):
+            return {key: named(item, (*path, str(key))) for key, item in value.items()}
+        if isinstance(value, list):
+            return [named(item, path) for item in value]
+        if not isinstance(value, str) or REDACTED_SECRET not in value:
+            return value
+        # nlp.openai.api_key is OPENAI_API_KEY and db.streamlit.password STREAMLIT_DB_PASSWORD, as render.yaml has them.
+        parts = [*path[1:-1], "DB", path[-1]] if path[0] == "db" and len(path) > 1 else path[1:] or path
+        base = name = re.sub(r"[\W_]+", "_", "_".join(parts), flags=re.ASCII).upper()
+        number = 1
+        while name in names:
+            number += 1
+            name = f"{base}_{number}"
+        names.append(name)
+        return _KeyText(value.replace(REDACTED_SECRET, f"${{{name}}}"))
+
+    try:
+        config = named(yaml.safe_load(config_yaml), ())
+    except yaml.YAMLError:
+        return config_yaml, []
+    return _LOCAL_KEYS_COMMENT + yaml.dump(config, Dumper=_ConfigDumper, sort_keys=False, allow_unicode=True), names
+
+
+def _key_warnings(directory: str, has_settings: bool) -> List[str]:
+    """What the user has to do because the agents' keys are not in the generated app in ``directory``: enter the
+    settings its ``render.yaml`` asks for, and change the files where no setting takes the place of a key."""
+    warnings = []
+    if has_settings:
+        with open(os.path.join(directory, "render.yaml"), encoding="utf-8") as f:
+            services = yaml.safe_load(f)["services"]
+        asked = {service["name"]: [variable["key"] for variable in service.get("envVars", ())
+                                   if variable.get("sync") is False] for service in services}
+        settings = "; ".join(f"{service}: {', '.join(names)}" for service, names in asked.items() if names)
+        configs = " and ".join(sorted(
+            path.relative_to(directory).as_posix() for path in Path(directory).rglob("config.yaml")
+            if path.read_text(encoding="utf-8").startswith(_LOCAL_KEYS_COMMENT)))
+        docker = ("; docker-compose up needs --build after it"
+                  if os.path.isfile(os.path.join(directory, "docker-compose.yml")) else "")
+        warnings.append(
+            "The keys, tokens and passwords of your agent are not in the repository. Enter them at Render, which asks "
+            "for them when it creates the service; for a service that exists, enter them on its Environment page. "
+            f"{settings}. To start the agent on your computer, first write each value over its ${{NAME}} in {configs}, "
+            f"and do not commit that{docker}.")
+    files = [path for path in Path(directory).rglob("*") if path.is_file() and "buml" not in path.parts
+             and REDACTED_SECRET.encode() in path.read_bytes()]
+    if files:
+        names = ", ".join(sorted(path.relative_to(directory).as_posix() for path in files))
+        warnings.append(
+            f"A key written in the diagram of an agent, such as in the code of a tool, is {REDACTED_SECRET} in the "
+            f"repository, so that part does not work: read it from an environment variable in the diagram ({names}).")
+    return warnings
+
+
 async def _push_app(
     github, owner: str, repo: str, branch: str, temp_dir: str, body: dict, diagrams: dict, *,
     generator: str, deploy_target: str, message: str, reused_repo: bool,
-    synced_sha: Optional[str], deploy_shas: List[str],
+    synced_sha: Optional[str], deploy_shas: List[str], key_warnings: Sequence[str] = (),
 ) -> dict:
-    """Add the model files, the README and BESSER's records to the app in ``temp_dir`` and push it."""
+    """Add the model files, the README and BESSER's records to the app in ``temp_dir`` and push it.
+
+    ``key_warnings`` go into the README of a new repository and into the answer."""
     base = None
     if reused_repo:
         project = body.get("projectExport")
@@ -578,15 +674,19 @@ async def _push_app(
         temp_dir, body, diagrams, github, owner, repo, branch, base.model if base else None)
     write_generation_provenance(temp_dir, generator, {"target": deploy_target})
     is_agent = generator == "agent"
+    readme = github.generate_readme_content(
+        body.get("name", repo),
+        deploy_instructions=True,
+        owner=owner,
+        repo_name=repo,
+        deployment_type="chatbot" if is_agent else "webapp",
+        description=body.get("description", ""),
+    )
+    if key_warnings:  # before the commands that need the keys
+        intro, heading, local = readme.rpartition("## Local Development\n")
+        readme = f"{intro}## Keys of the agent\n\n" + "\n\n".join(key_warnings) + f"\n\n{heading}{local}"
     with open(os.path.join(temp_dir, "README.md"), "w", encoding="utf-8") as f:
-        f.write(github.generate_readme_content(
-            body.get("name", repo),
-            deploy_instructions=True,
-            owner=owner,
-            repo_name=repo,
-            deployment_type="chatbot" if is_agent else "webapp",
-            description=body.get("description", ""),
-        ))
+        f.write(readme)
     options = {"target": deploy_target}
     if base is None:
         message = message or "Initial commit - Generated by BESSER Web Editor"
@@ -598,7 +698,7 @@ async def _push_app(
             github, owner, repo, branch, temp_dir, generator, options, message, export, base)
     if not push_results.get("commit_sha"):
         raise GenerationError("Failed to create GitHub commit for generated files.")
-    return push_results
+    return {**push_results, "warnings": [*key_warnings, *push_results["warnings"]]}
 
 
 def _push_report(push_results: dict, branch: str, reused_repo: bool) -> dict:
@@ -858,6 +958,7 @@ def _add_deployment_configs(
     agent_models: list | None = None,
     agent_configs: dict | None = None,
     service_suffix: str | None = None,
+    agent_settings: Dict[str, List[str]] | None = None,
 ):
     """
     Add Render deployment configuration (only free platform for full-stack auto-deploy).
@@ -871,6 +972,8 @@ def _add_deployment_configs(
         agent_configs: Mapping of ``agent.name`` -> config dict. Used to pick the
             intent-recognition technology per agent.
         service_suffix: Optional override for the 6-char unique suffix in service names.
+        agent_settings: Mapping of ``agent.name`` -> the environment variables its ``config.yaml``
+            takes keys from; Render asks for each.
     """
     agent_models = list(agent_models or [])
     agent_configs = dict(agent_configs or {})
@@ -944,9 +1047,10 @@ def _add_deployment_configs(
         # - Inject OPENAI_API_KEY into config.yaml only when present (classical IC path has no env var)
         # - Flip use_ui=True → use_ui=False in the agent script so the embedded Streamlit thread doesn't spin up
         #   (unreachable on free tier since only $PORT is exposed, and it wastes RAM on the 512 MB instance).
+        settings = (agent_settings or {}).get(agent.name, [])
         yaml_patch = (
             "import yaml, os, re, pathlib; "
-            "c = yaml.safe_load(open('config.yaml')); "
+            f"{load_config_code(settings)}"
             "c['platforms']['websocket']['host'] = '0.0.0.0'; "
             "c['platforms']['websocket']['port'] = int(os.environ['PORT']); "
             "c['db']['monitoring']['enabled'] = False; "
@@ -957,11 +1061,8 @@ def _add_deployment_configs(
             "p.write_text(re.sub(r'use_ui=True', 'use_ui=False', p.read_text()))"
         )
         start_cmd = f'cd agents/{slug} && python -c "{yaml_patch}" && python -u "{agent_script}"'
-        extra_env_vars = (
-            ""
-            if ic_tech == "classical"
-            else f"\n      - key: {OPENAI_API_KEY_ENV}\n        sync: false"
-        )
+        asked = dict.fromkeys([*([] if ic_tech == "classical" else [OPENAI_API_KEY_ENV]), *settings])
+        extra_env_vars = "".join(f"\n      - key: {name}\n        sync: false" for name in asked)
 
         render_config += f"""
   # Agent Service: {agent.name} (Free tier - WebSocket-based AI agent)

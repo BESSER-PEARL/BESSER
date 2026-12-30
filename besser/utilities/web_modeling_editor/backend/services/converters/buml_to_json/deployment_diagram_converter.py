@@ -12,6 +12,7 @@ Wire shape: ``docs/source/migrations/uml-v4-shape.md`` (DeploymentDiagram).
 import logging
 
 from besser.BUML.metamodel.structural import (
+    Metadata,
     Multiplicity,
     UNLIMITED_MAX_MULTIPLICITY,
 )
@@ -34,6 +35,7 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
     DEPLOYMENT_REQUIRED_INTERFACE_EDGE_TYPES,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._node_builders import (
+    add_comments,
     envelope_size,
     layout_unplaced_nodes,
     make_positions_parent_relative,
@@ -53,6 +55,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters.stereotype
     format_node_stereotype,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import element_id_taker
+from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 from besser.utilities.web_modeling_editor.backend.services.exceptions import (
     ConversionError,
 )
@@ -120,6 +123,7 @@ def deployment_object_to_json(model: DeploymentModel) -> dict:
         if (rel.layout or {}).get("wme_origin") != "owner"
     ]
 
+    add_comments(nodes, edges, model, {node_id: obj for obj, node_id in id_map.items()}, new_id)
     return {
         "version": "4.0.0",
         "type": "DeploymentDiagram",
@@ -268,6 +272,7 @@ def deployment_buml_to_json(content: str) -> dict:
         "InterfaceProvided": InterfaceProvided,
         "InterfaceRequired": InterfaceRequired,
         "Locality": Locality,
+        "Metadata": Metadata,
         "Multiplicity": Multiplicity,
         "Node": Node,
         "NodeKind": NodeKind,

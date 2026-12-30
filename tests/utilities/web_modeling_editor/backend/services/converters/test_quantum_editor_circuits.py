@@ -523,3 +523,11 @@ def test_a_root_without_a_control_is_one_rotation(tmp_path):
     circuit = QuantumCircuit("Circuit", qubits=1)
     circuit.add_operation(quantum.ParametricGate("X^1_4", [0], 0.5))
     assert _operations(circuit, tmp_path) == ["qc.append(RXGate(0.5), [q[0]])"]
+
+
+@pytest.mark.parametrize("stored, bits", [(1, 3), (3, 3), (5, 5)])
+def test_a_measurement_added_after_the_bits_were_counted_has_its_bit(stored, bits, tmp_path):
+    """The editor keeps the stored count, and a measurement on a higher wire was refused for a bit it does not have."""
+    circuit = _circuit({"cols": [["H", 1, 1], [1, 1, "Measure"]], "classicalBitCount": stored})
+    assert circuit.num_clbits == bits
+    assert "qc.measure(q[2], c[2])" in _generate(circuit, tmp_path)

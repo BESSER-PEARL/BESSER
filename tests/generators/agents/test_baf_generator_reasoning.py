@@ -220,3 +220,26 @@ def test_a_skill_name_with_path_segments_stays_inside_skills(tmp_path):
     assert not (tmp_path / "newdir").exists()
     assert {p.name for p in (out / "skills").iterdir()} == {f"{identifier_part(evil)}.md", "GreetByName.md"}
     assert (out / "skills" / f"{identifier_part(evil)}.md").read_text(encoding="utf-8") == "attacker content"
+
+
+@pytest.mark.parametrize("in_base", [True, False])
+def test_a_profile_has_the_reasoning_states_of_its_agent(reasoning_agent_model, tmp_path, in_base):
+    """Users only reach the states of their profile, and there a reasoning state was an empty one."""
+    base = reasoning_agent_model
+    if not in_base:
+        base = Agent("reasoning_demo")
+        base.platforms.append(WebSocketPlatform())
+        LLMOpenAI(agent=base, name="gpt-4o-mini", parameters={})
+        base.new_state("start", initial=True)
+    BAFGenerator(base, output_dir=str(tmp_path), generation_mode=GenerationMode.CODE_ONLY, config={
+        "personalizationMapping": [{"name": "Ann", "agent_model": reasoning_agent_model, "configuration": {}}],
+    }).generate()
+    tree = ast.parse((tmp_path / "reasoning_demo.py").read_text(encoding="utf-8"))
+    created = {node.targets[0].id: node.value for node in tree.body
+               if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+               and isinstance(node.value, ast.Call)}
+    options = {keyword.arg: ast.unparse(keyword.value) for keyword in created["reason_Ann"].keywords}
+    assert created["reason_Ann"].func.id == "new_reasoning_state"
+    assert (options["name"], options["llm"], options["max_steps"], options["initial"]) == (
+        "'reason_Ann'", "gpt_4o_mini", "15", "False")
+    assert "from baf.library.state import new_reasoning_state" in ast.unparse(tree)

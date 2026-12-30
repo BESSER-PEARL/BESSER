@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    AssociationClass, BinaryAssociation, Class, DateType, DomainModel, Enumeration, EnumerationLiteral, FloatType, Generalization,
-    IntegerType, Multiplicity, Property, StringType,
+    AssociationClass, BinaryAssociation, Class, Constraint, DateType, DomainModel, Enumeration, EnumerationLiteral, FloatType,
+    Generalization, IntegerType, Multiplicity, Property, StringType,
 )
 from besser.cli import migrate_command
 from besser.cli.main import main
@@ -313,6 +313,41 @@ def test_a_required_attribute_takes_its_value_from_the_model_or_the_person(shop)
     assert "added Book.copies = 1 in 2 rows, the default of the model" in done["changes"]
     assert shop.sql("SELECT title, copies, genre, printed FROM book ORDER BY id") == [
         ("Dune", 1, "FICTION", "2024-01-02"), ("?", 1, "FICTION", "2024-01-02")]
+
+
+def test_an_attribute_with_several_values_takes_a_value_or_a_list(shop):
+    several = Multiplicity(1, "*")
+    shop.generate(book(text("title")))
+    shop.fill("INSERT INTO book VALUES (1, 'Dune')")
+    shop.generate(book(text("title"), text("tags", multiplicity=several), text("notes", multiplicity=several),
+                       Property("days", DateType, multiplicity=several),
+                       number("sizes", multiplicity=several, default_value=3)))
+    wrong = shop.migrate("--set", "Book.tags=abc", "--set", "Book.notes=a", "--set", "Book.days=soon")
+    assert "--set Book.days=soon: not a value of date, nor a JSON list of them" in wrong["errors"][0]
+
+    done = shop.migrate("--set", "Book.tags=abc", "--set", 'Book.notes=["a", "b"]', "--set", "Book.days=2024-01-02")
+    assert 'added Book.tags = ["abc"] in 1 row' in done["changes"], done
+    assert "added Book.sizes = [3] in 1 row, the default of the model" in done["changes"]
+    assert shop.sql("SELECT tags, notes, days, sizes FROM book") == [('["abc"]', '["a", "b"]', '["2024-01-02"]', "[3]")]
+
+
+def test_an_optional_attribute_gets_the_default_of_the_model(shop):
+    """As it does when the application updates the database at its start."""
+    many = Multiplicity(0, "*")
+    shop.generate(book(text("title")))
+    shop.fill("INSERT INTO book VALUES (1, 'Dune')", "INSERT INTO book VALUES (2, 'Emma')")
+    changed = book(text("title"), text("tags", multiplicity=many, default_value="new"),
+                   number("copies", is_optional=True, default_value=0), text("notes", multiplicity=many),
+                   text("isbn", is_optional=True, default_value="?"))
+    shop.generate(changed, constraints={Constraint(
+        "one_isbn", changed, "context Book inv one_isbn: Book.allInstances()->isUnique(b | b.isbn)", "OCL")})
+
+    done = shop.migrate()
+
+    assert {'added Book.tags = ["new"] in 2 rows, the default of the model', "added Book.notes", "added Book.isbn",
+            "added Book.copies = 0 in 2 rows, the default of the model"} <= set(done["changes"]), done
+    # The unique one would be twice there.
+    assert shop.sql("SELECT tags, copies, notes, isbn FROM book") == [('["new"]', 0, None, None)] * 2
 
 
 def test_the_literals_the_model_lost_are_asked_for(shop):
@@ -775,7 +810,8 @@ def test_a_database_server_gets_sql_and_no_secret_is_shown(shop, monkeypatch):
     shop.generate(book(text("title"), text("note", is_optional=True)))
     shop.fill("INSERT INTO book VALUES (1, 'Dune', 'old')", "CREATE TABLE besser_account (id INTEGER)")
     before = shop.hash()
-    shop.generate(book(text("title"), number("pages"), Property("printed", DateType), text("about", is_optional=True)))
+    shop.generate(book(text("title"), number("pages"), Property("printed", DateType), text("about", is_optional=True),
+                       text("tags", multiplicity=Multiplicity(0, "*"), default_value="new")))
     generated = migrate_command._generated_code
 
     @contextlib.contextmanager
@@ -797,6 +833,7 @@ def test_a_database_server_gets_sql_and_no_secret_is_shown(shop, monkeypatch):
         "ALTER TABLE book ALTER COLUMN pages SET NOT NULL;", "ALTER TABLE book ADD COLUMN printed DATE;",
         "UPDATE book SET printed='2024-01-02' WHERE book.printed IS NULL;",
         "ALTER TABLE book ALTER COLUMN printed SET NOT NULL;", "ALTER TABLE book ADD COLUMN about TEXT;",
+        "ALTER TABLE book ADD COLUMN tags TEXT;", "UPDATE book SET tags='[\"new\"]' WHERE book.tags IS NULL;",
         "ALTER TABLE book DROP COLUMN note;"]
     assert printed["warnings"] == []  # nor are the tables of the accounts named here
     assert not any(secret in json.dumps([refused, printed]) for secret in ("secret", "admin", "db.internal", "5432"))
@@ -813,6 +850,19 @@ def test_a_folder_without_tables_and_a_project_without_a_database(shop, write):
     assert "backend has no sql_alchemy.py" in shop.migrate()["errors"][0]
     write("besser.toml", 'model = "model.py"\n[output.web]\ngenerator = "react"\ndir = "web"\n')
     assert main(["migrate", "--json"]) == 2
+
+
+def test_a_web_app_is_told_that_docker_has_another_database(shop):
+    """Its file is a copy from an earlier migration, or of the app without Docker: it said 'Migrated', and no more."""
+    (shop.folder / "frontend").mkdir()
+    shop.generate(book(text("title")))
+    shop.fill("INSERT INTO book VALUES (1, 'Dune')")
+    shop.generate(book(text("title"), text("note", is_optional=True)))
+    assert shop.migrate("--dry-run")["warnings"] == []
+    (shop.folder / "docker-compose.yml").write_text("services: {}\n")
+    warning, = shop.migrate()["warnings"]
+    assert "with Docker, this app has its database in a volume, and not in this file" in warning
+    assert "in this folder: docker compose cp backend/data/. backend:/app/data" in warning
 
 
 @pytest.mark.parametrize("output, where", [("backend", "this folder"), ("web", "web")])
@@ -855,6 +905,25 @@ def test_a_text_longer_than_the_new_length_is_refused(shop):
 
     assert result["exit_code"] == 1 and "holds 'abcdef', which has more than 3 characters" in str(result)
     shop.assert_untouched(before)
+
+
+@pytest.mark.parametrize("value, fits", [("19.99", True), ("12.0", True), ("19.999", False), ("12345.5", False)])
+def test_a_number_gets_its_digits_when_each_value_has_no_more(shop, value, fits):
+    shop.generate(book(Property("price", FloatType)))
+    shop.fill(f"INSERT INTO book VALUES (1, {value})")
+    before = shop.hash()
+    shop.generate(book(Property("price", FloatType, precision=6, scale=2)))
+
+    result = shop.migrate()
+
+    if fits:
+        assert result["exit_code"] == 0, result
+        assert shop.sql("SELECT price FROM book") == [(float(value),)]
+        shop.generate(book(Property("price", FloatType)))
+        assert shop.migrate()["exit_code"] == 0 and shop.sql("SELECT price FROM book") == [(float(value),)]
+    else:
+        assert result["exit_code"] == 1 and f"Book.price holds {value}, which does not fit 6 digits" in str(result)
+        shop.assert_untouched(before)
 
 
 def test_an_answer_longer_than_the_attribute_is_refused(shop):

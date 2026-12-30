@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+from collections.abc import Sequence
 from urllib.parse import quote
 
 from jinja2 import FileSystemLoader
@@ -20,7 +21,8 @@ from besser.generators.sql_alchemy import SQLAlchemyGenerator
 from besser.generators.pydantic_classes import PydanticGenerator
 from besser.generators.backend.api_contract import build_api_contract, render_api_markdown
 from besser.generators.backend.api_generator import (
-    ACCOUNTS_FILE, ACCOUNTS_REQUIREMENTS, ACCOUNTS_TABLES, default_api_title, generate_modular_api,
+    ACCOUNTS_FILE, ACCOUNTS_REQUIREMENTS, ACCOUNTS_TABLES, PROVIDER_LABELS, PROVIDERS_FILE, PROVIDERS_REQUIREMENTS,
+    PROVIDERS_TABLES, default_api_title, generate_modular_api,
 )
 from besser.generators.backend.api_tests import (
     _ApiShape, _json_value, _Planner, _Unbuildable, generate_api_tests,
@@ -82,6 +84,9 @@ class BackendGenerator(GeneratorInterface):
                                 others; passwords are stored as argon2 hashes, sessions end after 12 hours. The
                                 accounts have their own tables: no class of the model is an account. Defaults to
                                 False: the API answers anyone who reaches it.
+        sign_in_providers (sequence, optional): With ``accounts``, also write ``sign_in_providers.py``: people can
+                                sign in with these OpenID providers (``"google"``, ``"microsoft"``) too, once their
+                                client ids and secrets are in the environment. Defaults to none.
 
     Attributes:
         traced_files (dict[str, FileTrace]): After ``generate()``, what each traced file was rendered from,
@@ -96,7 +101,7 @@ class BackendGenerator(GeneratorInterface):
     def __init__(self, model: DomainModel, http_methods: list = None, nested_creations: bool = False, output_dir: str = None, docker_image: bool = False, docker_config_path: str = None, port: int = None,
                  api_title: str = None, api_description: str = None, api_version: str = None,
                  uniform_responses: bool = False, tests: bool = False, readme: bool = True,
-                 list_search: bool = False, accounts: bool = False):
+                 list_search: bool = False, accounts: bool = False, sign_in_providers: Sequence[str] = ()):
         super().__init__(model, output_dir)
         self.http_methods = supported_http_methods(http_methods, BACKEND_HTTP_METHODS)
         self.nested_creations = nested_creations
@@ -111,6 +116,11 @@ class BackendGenerator(GeneratorInterface):
         self.readme = readme
         self.list_search = list_search
         self.accounts = accounts
+        unknown = [provider for provider in sign_in_providers if provider not in PROVIDER_LABELS]
+        if unknown or (sign_in_providers and not accounts):
+            raise ValueError(f"sign_in_providers takes {' and '.join(PROVIDER_LABELS)}, not {', '.join(unknown)}"
+                             if unknown else "sign_in_providers needs accounts=True")
+        self.sign_in_providers = tuple(sign_in_providers)
         self.config = self.load_config()
         self.has_nn_methods = False
 
@@ -163,10 +173,12 @@ class BackendGenerator(GeneratorInterface):
         sql_alchemy.validate_attribute_types()
         if self.accounts:
             tables = {cls.name.lower() for cls in model.get_classes()} | {name for _, name in join_table_names(model).values()}
-            if tables & set(ACCOUNTS_TABLES):
+            own_tables = ACCOUNTS_TABLES + (PROVIDERS_TABLES if self.sign_in_providers else ())
+            if tables & set(own_tables):
                 raise ValueError(
-                    f"With accounts, the tables {' and '.join(ACCOUNTS_TABLES)} hold the accounts: rename the class "
-                    f"or association of the model that has the table {sorted(tables & set(ACCOUNTS_TABLES))[0]}.")
+                    f"With accounts, the tables {', '.join(own_tables[:-1])} and {own_tables[-1]} hold the accounts: "
+                    f"rename the class or association of the model that has the table "
+                    f"{sorted(tables & set(own_tables))[0]}.")
         if self.output_dir is not None:
             backend_folder_path = self.output_dir
             os.makedirs(backend_folder_path, exist_ok=True)
@@ -182,7 +194,7 @@ class BackendGenerator(GeneratorInterface):
         # requirements.txt is shared boilerplate with the standalone REST API
         # generator; reuse it instead of duplicating the dependency list here.
         RESTAPIGenerator(model=self.model, backend=True, output_dir=backend_folder_path).generate_requirements(
-            extra=ACCOUNTS_REQUIREMENTS if self.accounts else ())
+            extra=self._account_requirements())
 
         # main_api.py (slim app + router includes) + database.py + database_update.py + bal_stdlib.py
         # + routers/<class>.py, one router per resource.
@@ -199,11 +211,12 @@ class BackendGenerator(GeneratorInterface):
             uniform_responses=self.uniform_responses,
             list_search=self.list_search,
             accounts=self.accounts,
+            sign_in_providers=self.sign_in_providers,
         )
 
         # The routes above as data, and as a reference for people and coding agents.
         served_model = without_repetitions(model)
-        contract = build_api_contract(served_model, self.http_methods, self.list_search)
+        contract = build_api_contract(served_model, self.http_methods, self.list_search, self.uniform_responses)
         # A name is text, not markup: "_draft_" and "C#" stay as they are.
         title = re.sub(r"([\\`*_\[\]<>#])", r"\\\1", " ".join((self.api_title or default_api_title(self.model)).split()))
         self._write_file(API_CONTRACT_FILE, json.dumps(contract, indent=2) + "\n", output_dir=backend_folder_path)
@@ -227,13 +240,19 @@ class BackendGenerator(GeneratorInterface):
         self.has_nn_methods = generate_nn_methods(self.model, backend_folder_path)
 
         if self.tests:
-            generate_api_tests(served_model, self.http_methods, backend_folder_path, accounts=self.accounts)
+            generate_api_tests(served_model, self.http_methods, backend_folder_path, accounts=self.accounts,
+                               sign_in_providers=bool(self.sign_in_providers))
 
         if self.docker_image:
             if self.config:
                 self.build_and_push_docker_image(backend_folder_path)
             else:
-                generate_docker_files(backend_folder_path, include_nn=self.has_nn_methods, accounts=self.accounts)
+                generate_docker_files(backend_folder_path, include_nn=self.has_nn_methods, accounts=self.accounts,
+                                      sign_in_providers=bool(self.sign_in_providers))
+
+    def _account_requirements(self) -> tuple:
+        return ((ACCOUNTS_REQUIREMENTS if self.accounts else ())
+                + (PROVIDERS_REQUIREMENTS if self.sign_in_providers else ()))
 
     def _write_readme(self, served_model: DomainModel, title: str, port: "int | str", backend_folder_path: str) -> None:
         """Write the README that tells how to run the backend and create a first record."""
@@ -299,8 +318,10 @@ class BackendGenerator(GeneratorInterface):
                         f"        RUN pip install \"{TORCH_REQUIREMENT}\"\n")
 
         accounts_copy = f"COPY {ACCOUNTS_FILE} /app\n        " if self.accounts else ""
+        if self.sign_in_providers:
+            accounts_copy += f"COPY {PROVIDERS_FILE} /app\n        "
         accounts_install = "".join(
-            f'RUN pip install "{requirement}"\n        ' for requirement in ACCOUNTS_REQUIREMENTS) if self.accounts else ""
+            f'RUN pip install "{requirement}"\n        ' for requirement in self._account_requirements())
 
         dockerfile_content = f"""
         FROM python:3.9-slim

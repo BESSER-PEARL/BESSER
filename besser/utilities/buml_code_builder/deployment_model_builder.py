@@ -26,6 +26,8 @@ from besser.utilities.buml_code_builder.common import (
     NameDispenser,
     _escape_python_string,
     emit_layout_line,
+    emit_note_line,
+    note_of,
 )
 from besser.utilities.utils import sort_by_timestamp
 
@@ -86,8 +88,8 @@ def _topological_sort_nodes(nodes) -> list:
 def _collect_imports(model: DeploymentModel) -> tuple:
     """Return ``(metamodel_imports, structural_imports)`` lists.
 
-    ``Multiplicity`` is included from ``structural`` only if any
-    DeploymentRelation exists; ``UNLIMITED_MAX_MULTIPLICITY`` is added on top
+    ``Metadata`` is included from ``structural`` only if there is a sticky note
+    and ``Multiplicity`` only if any DeploymentRelation exists; ``UNLIMITED_MAX_MULTIPLICITY`` is added on top
     if needed.
     """
     needed = {"DeploymentModel"}
@@ -147,6 +149,8 @@ def _collect_imports(model: DeploymentModel) -> tuple:
     ] + enum_imports
 
     structural = []
+    if any(note_of(element) for element in (model, *model.all_nodes(), *model.all_artifacts(), *model.interfaces)):
+        structural.append("Metadata")
     if has_relation:
         structural.append("Multiplicity")
         if _needs_unlimited_constant(model):
@@ -173,6 +177,7 @@ def _emit_node(node: Node, var_name: str) -> list:
     layout_line = emit_layout_line(var_name, node.layout)
     if layout_line is not None:
         lines.append(layout_line)
+    lines.append(emit_note_line(var_name, node))
     return lines
 
 
@@ -200,6 +205,7 @@ def _emit_artifact(artifact: Artifact, var_name: str) -> list:
     layout_line = emit_layout_line(var_name, artifact.layout)
     if layout_line is not None:
         lines.append(layout_line)
+    lines.append(emit_note_line(var_name, artifact))
     return lines
 
 
@@ -213,6 +219,7 @@ def _emit_interface(interface: Interface, var_name: str) -> list:
     layout_line = emit_layout_line(var_name, interface.layout)
     if layout_line is not None:
         lines.append(layout_line)
+    lines.append(emit_note_line(var_name, interface))
     return lines
 
 
@@ -304,6 +311,7 @@ def deployment_model_to_code(model: DeploymentModel,
         f"{model_var_name} = DeploymentModel("
         f"name='{_escape_python_string(model.name)}')"
     )
+    lines.append(emit_note_line(model_var_name, model))
     lines.append("")
 
     # ----- Nodes — topologically sorted (parents before children) so

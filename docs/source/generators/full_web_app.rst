@@ -61,6 +61,7 @@ Options
   ``Generated app`` when it still has the editor's default name. The editor passes the name of the project. The database file is
   named after the class diagram in any case, so a new name moves no data.
 - ``uniform_responses`` and ``tests``: passed to the :doc:`backend` generator. Default: ``False``.
+- ``docker_name``: the name of the app in Docker, see `The records in Docker`_. Default: none.
 - ``built_with_besser``: show a small "Built with BESSER" link at the foot of the app. Default: ``True``.
 - ``agent_models``, ``agent_configs`` and ``link_agent_database``: agents in the app, see `Multi-agent projects`_. The older
   ``agent_model`` and ``agent_config`` take one agent.
@@ -96,6 +97,18 @@ afterwards it asks people to sign in. A bar above the pages shows who is signed 
 **Manage accounts** (administrator only) and **Sign out**. When a session ends, the sign-in screen appears at the
 same address, and after signing in the person is where they were. The screens follow the colours of the app, in light
 and dark, and work on a phone and with the keyboard.
+
+**A page to sign in on.** Put a :ref:`login component <gui-login>` on a page of the GUI model, and the app has accounts
+without the option. Whoever is signed out is led to that page and sees no other; after signing in the person gets to
+the page they wanted. The component can offer Google and Microsoft beside the user name and the password. Their buttons
+appear once the client ids and secrets are in the environment of the backend: ``docker-compose.yml`` and ``start.py``
+pass them on, and the app's ``README.md`` says which to set and what to register. See :ref:`backend-providers`, also for
+what it does not do.
+
+.. code-block:: console
+
+    $ export GOOGLE_CLIENT_ID=... GOOGLE_CLIENT_SECRET=...
+    $ python3 start.py
 
 The app's ``README.md`` says what to check before putting it online. One limit to know: an agent of the app answers
 anyone who reaches its port, signed in or not.
@@ -148,6 +161,26 @@ This starts:
 On a phone in the same network, open ``http://<address of the computer>:3000``: the app calls the
 backend and the agents of the host it was opened on. To use another backend, set ``VITE_API_URL``
 when building: ``VITE_API_URL=https://api.example.com docker compose up --build``.
+
+The records in Docker
+"""""""""""""""""""""
+
+The records are in a Docker volume, which stays when you build the app again or run ``docker compose down``. Compose names
+the volume after the folder of ``docker-compose.yml``, so two apps in folders of the same name (``web_app``) share one.
+``docker_name`` gives an app a name of its own: lowercase letters, digits, ``-`` and ``_``. ``besser init`` writes one into
+the ``besser.toml`` of each new project, such as ``docker_name = "library-1a2b3c"``.
+
+Another name is another, empty volume. So an app that ran before keeps the one it has until you set the option yourself. To
+take its records along, copy them out under the old name and in under the new one:
+
+.. code-block:: bash
+
+   docker compose cp backend:/app/data/. backend/data    # in the app's folder, while it runs
+   docker compose down
+   # set docker_name, generate the app again, then:
+   docker compose up --build -d
+   docker compose cp backend/data/. backend:/app/data
+   docker compose restart backend
 
 Without Docker
 ^^^^^^^^^^^^^^

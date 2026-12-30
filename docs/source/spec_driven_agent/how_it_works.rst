@@ -570,7 +570,10 @@ reading a trace and wondering why a run did what it did.
        id), and for a modify run's gap analysis the ids of the requirements handed
        over as delivered by the previous run (``delivered_requirements``). Each
        also names ``model`` (and ``planning_model``, which gap analysis and the
-       judge try first). A ``compaction`` record (the history's
+       judge try first). In a run with a second model (:ref:`spec-driven-two-models`)
+       ``model`` is the one that answered, ``asked`` lists the models asked when
+       it was more than one, and ``second_model_failed`` says why the first did
+       a step of the second. A ``compaction`` record (the history's
        estimated ``tokens_before`` and ``tokens_after``) or an ``eviction``
        record (how many stale file bodies were ``stubbed``, the ``reason``:
        ``superseded`` for a batch, ``threshold`` at the compaction

@@ -153,3 +153,17 @@ def test_sub_network_layer_with_op_in_its_name_parses(tmp_path):
     code = (tmp_path / "pytorch_nn_subclassing.py").read_text(encoding="utf-8")
     ast.parse(code)
     assert "            nn.Dropout(p=0.5),\n" in code
+
+
+def test_tf_sequential_keeps_sub_networks_with_a_common_beginning_apart(tmp_path):
+    """``conv_a`` and ``conv_b`` were both written as ``conv``, so the network ran the last one twice."""
+    model = NN(name="net")
+    for name in ("conv_a", "conv_b", "layers_x"):
+        part = NN(name=name)
+        part.add_layer(LinearLayer(name="l1", in_features=4, out_features=4))
+        model.add_sub_nn(part)
+    TFGenerator(model=model, output_dir=str(tmp_path), generation_type="sequential").generate()
+    tree = ast.parse((tmp_path / "tf_nn_sequential.py").read_text(encoding="utf-8"))
+    networks = {node.targets[0].id: node.value for node in tree.body if isinstance(node, ast.Assign)}
+    assert set(networks) == {"conv_a", "conv_b", "layers_x", "net"}
+    assert [part.id for part in networks["net"].args[0].elts] == ["conv_a", "conv_b", "layers_x"]

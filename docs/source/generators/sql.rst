@@ -85,7 +85,12 @@ SQLite, SQL Server and Oracle use ``CHECK`` constraints.
 
 Deleting the whole of a composition deletes its parts: the key of the part has ``ON DELETE CASCADE``. SQL Server gets
 none, since it refuses a table that two such keys can reach; delete the parts there first. An attribute with several
-values is a text column with a JSON list.
+values is a text column with a JSON list. A comment beside its type names what the list holds
+(``tags TEXT /* several values of str */``), and :doc:`the SQL import </buml_language/model_building/sql_structural>`
+makes it an attribute with several values again.
+
+Every link has its foreign key. Where tables need each other, or a class needs itself (an employee with a required
+manager), an ``ALTER TABLE`` after the tables adds the key that closes the circle; SQLite takes it within the table.
 
 The script creates the same indexes on foreign keys as the :doc:`SQLAlchemy models <alchemy>`, after each table.
 
@@ -140,6 +145,12 @@ with ``min_value=0`` and ``max_value=130`` gives ``CHECK (age >= 0 AND age <= 13
 one comparison. Negative bounds are supported. The same rules apply as above: the attribute must be declared
 on the class itself, stored and single-valued, and the class must have its own table; the check follows
 the ``ocl_check_constraints`` flag.
+
+A ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) is written
+``DECIMAL(precision, scale)`` on every dialect, for example ``DECIMAL(10, 2)``; a ``precision`` alone gives
+``DECIMAL(5, 0)``. SQLite does not round to the scale; the other databases do. Without a precision the column stays
+``FLOAT`` (``DOUBLE`` on MySQL and MariaDB). The ``DEFAULT`` clause and the value range check
+of the attribute are written as for any other number.
 
 A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) is written ``VARCHAR(n)``
 (``VARCHAR2(n)`` on Oracle), for example ``VARCHAR(50)`` or ``VARCHAR(100)``. Without a length the column

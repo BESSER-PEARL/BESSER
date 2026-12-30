@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 from besser.BUML.metamodel.gui import GUIModel, Module, Button, DataList, DataSourceElement
+from besser.BUML.metamodel.gui.dashboard import login_components
 from besser.BUML.metamodel.structural import (
     AssociationClass, Class, Constraint, DomainModel, Enumeration, Method, PrimitiveDataType, Property,
     UNLIMITED_MAX_MULTIPLICITY,
@@ -170,17 +171,19 @@ def _label_attribute(cls: Class) -> str | None:
 
 
 def _field_class(attribute: Property) -> str:
-    """The class of the model field that stores ``attribute``.
+    """The class of the model field that stores ``attribute``, as models.py names it.
 
     Raises:
         ValueError: The attribute's type is a class: a model field cannot hold one.
     """
     if isinstance(attribute.type, Enumeration):
-        return "CharField"
+        return "models.CharField"
+    if attribute.precision is not None:
+        return "_DecimalField"
     if attribute.type.name not in _FIELD_CLASSES:
         raise ValueError(f"Attribute '{attribute.owner.name}.{attribute.name}' has type '{attribute.type.name}', "
                          "which no Django field stores: draw an association to that class instead.")
-    return _FIELD_CLASSES[attribute.type.name]
+    return f"models.{_FIELD_CLASSES[attribute.type.name]}"
 
 
 def _temporal_literal(raw, type_name: str, *, owner: str = "") -> str:
@@ -545,6 +548,8 @@ class DjangoGenerator(GeneratorInterface):
         generated_code = template.render(model=model,
                                          lists=[attribute for cls in model.get_classes()
                                                 for attribute in cls.attributes if is_many_valued(attribute)],
+                                         has_decimals=any(attribute.precision for cls in model.get_classes()
+                                                          for attribute in cls.attributes),
                                          through=self.through,
                                          link_keys=self.get_link_keys(model, external_id_keys),
                                          sort_by_timestamp=sort_by_timestamp,
@@ -1136,6 +1141,9 @@ JAZZMIN_SETTINGS = {{
         database, the migrations and the user's own.
         """
         require_valid_identifiers(self.model)
+        if login_components(self.gui_model):
+            logger.warning("The Django project leaves out the login component of the GUI model: its pages are open to "
+                           "everybody, and only its admin asks people to sign in.")
 
         try:
             # Everything is anchored on the output directory; the caller's cwd is never touched.

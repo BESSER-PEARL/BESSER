@@ -80,7 +80,7 @@ export const AccountBar: React.FC<{ account: Account; onChanged: () => void }> =
       </button>
       {open && (
         <div ref={menu} role="menu" aria-label="Account" className="accounts-menu" onKeyDown={handleMenuKey}>
-          {item("Change password", () => show("password"))}
+          {[[ "!account.provider_only && " if login_providers ]]item("Change password", () => show("password"))}
           {account.role === "administrator" && item("Manage accounts", () => show("accounts"))}
           {item("Sign out", () => {
             close();
@@ -93,3 +93,4 @@ export const AccountBar: React.FC<{ account: Account; onChanged: () => void }> =
     </div>
   );
 };
+

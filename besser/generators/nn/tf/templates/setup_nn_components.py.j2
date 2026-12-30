@@ -198,7 +198,7 @@ else:
 {%- macro print_sequential(model, modules_details) %}
     {%- for module_name, module_details in modules_details.items() %}
         {%- if module_name.endswith("nn") %}
-{% trace element_of(modules_details, module_name), "sub_nn" %}{{ module_name.rsplit('_', 2)[0] }} = Sequential([
+{% trace element_of(modules_details, module_name), "sub_nn" %}{{ module_name[:-3] }} = Sequential([
     {%- for subnn_key, subnn_value in module_details.items() %}
         {%- if subnn_key not in ["in_out_variable", "subnn_input", "subnn_output"] %}
             {%- if "layers.ZeroPadding" in subnn_value[0] %}
@@ -217,7 +217,7 @@ else:
     {%- for module_name, module_details in modules_details.items() %}
         {%- if module_name not in ["_lambda_needed"] %}
             {%- if module_name.endswith("nn") %}
-    {% trace element_of(modules_details, module_name), "sub_nn" %}{{ module_name.rsplit('_', 2)[0] }},{% endtrace %}
+    {% trace element_of(modules_details, module_name), "sub_nn" %}{{ module_name[:-3] }},{% endtrace %}
             {%- elif module_name.endswith("activ") or module_name.endswith("layer") %}
             {%- if "layers.ZeroPadding" in module_details[0] %}
     {% trace element_of(modules_details, module_name), "layer" %}{{ module_details[0].split("#")[0].strip() }}
@@ -537,12 +537,14 @@ test_loader = create_data_loader(test_dataset, "test")
 {%- endif -%}
 {% endmacro -%}
 
+{#- The outputs of the last layer, None when only the running network knows them -#}
 {%- macro get_output_layer_neurons(model) -%}
-    {%- if  model.modules[-1].__class__.__name__ == "LinearLayer" -%}
-        {{- model.modules[-1].out_features }}
-    {% else %}
-        {{- model.modules[-1].modules[-1].out_features }}
-    {%- endif -%}
+    {%- set last = model.modules[-1] -%}
+    {{- (last.modules[-1] if last.modules else last).out_features | default('None') }}
+{%- endmacro -%}
+
+{%- macro one_hot_depth(model) -%}
+    {{- 'outputs.shape[-1]' if get_output_layer_neurons(model) == 'None' else 'num_classes' }}
 {%- endmacro -%}
 
 {%- macro train_model(model, prediction_task) -%}
@@ -660,7 +662,7 @@ for epoch in range(epochs):
             if labels.shape.rank > 1 and labels.shape[-1] == 1:
                 labels = tf.squeeze(labels, axis=-1)
             labels = tf.cast(labels, dtype=tf.int32)
-            labels = tf.one_hot(labels, depth=num_classes)
+            labels = tf.one_hot(labels, depth={{ one_hot_depth(model) }})
             {% elif prediction_task == "regression" %}
             labels = tf.expand_dims(labels, axis=1)
             {% endif -%}
@@ -701,7 +703,7 @@ for inputs, labels in test_loader:
     if labels.shape.rank > 1 and labels.shape[-1] == 1:
         labels = tf.squeeze(labels, axis=-1)
     labels = tf.cast(labels, dtype=tf.int32)
-    labels = tf.one_hot(labels, depth=num_classes)
+    labels = tf.one_hot(labels, depth={{ one_hot_depth(model) }})
     {%- else -%}
     predicted = outputs.numpy()
     labels = tf.expand_dims(labels, axis=1)

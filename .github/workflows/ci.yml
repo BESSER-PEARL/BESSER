@@ -89,8 +89,17 @@ jobs:
         run: |
           pip install -e ".[dev,mcp]"
           pip install -r besser/utilities/web_modeling_editor/backend/requirements.txt
+      # The tests that keep records on a model change also run on the PostgreSQL that the runner has, stopped; without
+      # it that half skips.
+      - name: Start PostgreSQL (database upgrades of a generated backend)
+        if: matrix.part == 'backend'
+        run: |
+          pip install "psycopg2-binary>=2.9.10"
+          sudo systemctl start postgresql.service
+          sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'postgres'"
       - name: Run tests
         env:
+          BESSER_TEST_POSTGRESQL_URL: ${{ matrix.part == 'backend' && 'postgresql+psycopg2://postgres:postgres@127.0.0.1:5432/postgres' || '' }}
           # One part also installs, type-checks and builds a generated web app (needs the npm registry).
           BESSER_TEST_NPM: ${{ matrix.part == 'other' && '1' || '' }}
         run: python .github/scripts/test_groups.py "${{ matrix.part }}"

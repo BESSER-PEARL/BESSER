@@ -32,7 +32,7 @@ from besser.BUML.metamodel.gui.graphical_ui import (
 )
 from besser.BUML.metamodel.gui.dashboard import (
     LineChart, BarChart, PieChart, RadarChart, RadialBarChart, Table, AgentComponent,
-    FieldColumn, LookupColumn, ExpressionColumn, Map, MetricCard
+    LoginComponent, login_components, FieldColumn, LookupColumn, ExpressionColumn, Map, MetricCard
 )
 from besser.BUML.metamodel.gui.style import Color, Position, Size
 from besser.BUML.metamodel.gui.events_actions import Transition, Create, Read, Update, Delete
@@ -195,6 +195,8 @@ def gui_model_to_code(model: GUIModel, file_path: str, domain_model=None, model_
         f.write("    Column, FieldColumn, LookupColumn, ExpressionColumn,\n")
         f.write("    Map, MapLayer, MapLayerType, WorldMap, LocationMap, MetricCard, Series\n")
         f.write(")\n")
+        if login_components(model):
+            f.write("from besser.BUML.metamodel.gui.dashboard import LoginComponent\n")
         f.write("from besser.BUML.metamodel.gui.events_actions import (\n")
         f.write("    Event, EventType, Transition, Create, Read, Update, Delete, Parameter\n")
         f.write(")\n")
@@ -413,6 +415,8 @@ def _write_component(f, component, created_vars, parent_var="", pending_button_e
         _write_map(f, comp_var, component, created_vars)
     elif isinstance(component, AgentComponent):
         _write_agent_component(f, comp_var, component)
+    elif isinstance(component, LoginComponent):
+        _write_login_component(f, comp_var, component)
     elif isinstance(component, ViewContainer):
         _write_container(f, comp_var, component, created_vars, pending_button_events, variables)
         # Metadata already written by _write_container
@@ -1244,6 +1248,18 @@ def _write_agent_component(f, var_name, agent):
         params.append(f'agent_title="{_escape_string(agent.agent_title)}"')
 
     _write_constructor(f, var_name, 'AgentComponent', params, agent)
+
+
+def _write_login_component(f, var_name, login):
+    """Write code for a LoginComponent."""
+    params = [f'name="{_escape_string(login.name)}"', f'description="{_escape_string(login.description or "")}"']
+    if login.providers:
+        params.append(f'providers={login.providers!r}')
+    if not login.password:
+        params.append('password=False')
+    if login.title is not None:
+        params.append(f'title="{_escape_string(login.title)}"')
+    _write_constructor(f, var_name, 'LoginComponent', params, login)
 
 
 def _write_metric_card(f, var_name, card):

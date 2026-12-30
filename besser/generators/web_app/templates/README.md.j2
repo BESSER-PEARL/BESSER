@@ -105,6 +105,10 @@ npm run dev
 {% if accounts %}
 ## Accounts
 
+{% if login_page %}
+The GUI model has a page to sign in on, so the app asks for it: whoever is signed out sees only that page.
+
+{% endif %}
 People sign in before they see the app. The first time you open it, it asks for a user name and a password: that
 first account is the administrator. Make it before anyone else can reach the address. Sign-up then closes: the
 administrator adds the other accounts under the name at the top right, **Manage accounts**, each with a first
@@ -134,8 +138,73 @@ Before you put the app online:
 - An agent of this app answers anyone who reaches its port, signed in or not, and can read the backend's database
   file. Keep the agent ports closed to the outside, or run the app without an agent.
 {% endif %}
+{% if providers %}
+- Set `APP_URL` and `API_URL` to the addresses on the internet, with https (see
+  [Sign in with {{ labels }}](#sign-in-with-{{ labels | lower | replace(' ', '-') }})).
+{% endif %}
 - The API's docs stay open at `/docs`. `backend/accounts.py` is the whole mechanism: what is open
   (`PUBLIC_ROUTES`), how long a sign-in lasts and the limits are at its top.
+
+{% endif %}
+{% if providers %}
+## Sign in with {{ labels }}
+
+The page to sign in on has a button for {{ 'each' if providers | length > 1 else 'it' }} once the backend is started with the variables below. Without
+them the app runs all the same, without the button, and the backend's log says what is missing. Keep the
+secret{{ 's' if providers | length > 1 }} out of the code and out of git.
+
+The first account is still made with a user name and a password. That administrator then adds people under **Manage
+accounts**, **Add person by e-mail**: having a {{ labels }} account alone lets nobody in. An account that
+exists already gets an address there too, under **E-mail address**. The first sign-in ties the account to that person
+at that provider{{ ', and the other one no longer opens it' if providers | length > 1 }}. Saving the address again under **E-mail address** undoes it.
+
+{% if 'Google' in providers %}
+**Google.** In the [Google Cloud console](https://console.cloud.google.com/auth/clients), under **Google Auth Platform**,
+**Clients**, create a client of the type *Web application* and add the redirect address
+`http://localhost:8000/auth/providers/google/callback` under **Authorized redirect URIs**. It gives you:
+
+- `GOOGLE_CLIENT_ID`
+- `GOOGLE_CLIENT_SECRET`
+
+{% endif %}
+{% if 'Microsoft' in providers %}
+**Microsoft.** In the [Microsoft Entra admin center](https://entra.microsoft.com), under **App registrations**, register an
+app. Under **Authentication**, add the platform *Web* with the redirect address
+`http://localhost:8000/auth/providers/microsoft/callback`; under **Certificates & secrets**, make a client secret. Then set:
+
+- `MICROSOFT_CLIENT_ID`: the *Application (client) ID*
+- `MICROSOFT_CLIENT_SECRET`: the *Value* of the secret, not its ID
+- `MICROSOFT_TENANT`: the *Directory (tenant) ID* of your organisation. `organizations` lets in people of other
+  organisations too, and `common` also personal accounts, for an app that is registered for them.
+
+Microsoft does not say by itself whether an e-mail address belongs to the person. In the app registration, open
+**Manifest** and ask for the two claims that do, or nobody can sign in for the first time:
+
+```json
+"optionalClaims": { "idToken": [{ "name": "email" }, { "name": "xms_edov" }] }
+```
+
+The address has to be of a domain that the person's organisation has verified at Microsoft.
+
+{% endif %}
+For example, in the folder `backend` (in PowerShell, `$env:{{ variables[3] }} = "..."`):
+
+```bash
+{% for variable in variables[3:] %}
+export {{ variable }}=...
+{% endfor %}
+.venv/bin/python main_api.py
+```
+
+`python3 start.py` and `docker compose up` take the variables from the shell they are started in, too. More of them:
+
+| Variable | |
+| --- | --- |
+| `APP_URL` | Where people open the app: `http://localhost:3000` without it. After signing in they get there and nowhere else, so use the button at this address. |
+| `API_URL` | Where the backend answers: `http://localhost:8000` without it. The redirect address to register is this one followed by `/auth/providers/{{ providers[0] | lower }}/callback`{% if providers | length > 1 %} or `/auth/providers/{{ providers[1] | lower }}/callback`{% endif %}. |
+| `SIGN_IN_DOMAINS` | Domains such as `example.org,example.com` whose people get an account, as a member, by signing in. Only for addresses that an organisation manages{% if 'Google' in providers %}: at Google those of a Google Workspace{% endif %}{% if 'Microsoft' in providers %}{{ ', ' if 'Google' in providers else ': ' }}at Microsoft those of the one tenant in `MICROSOFT_TENANT`, when that is an ID{% endif %}. |
+
+The backend keeps no token of a provider, and asks for the name and the e-mail address only.
 
 {% endif %}
 ## Data

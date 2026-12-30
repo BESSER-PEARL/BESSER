@@ -1,7 +1,7 @@
 import logging
 import os
 from besser.BUML.metamodel.gui import *
-from besser.BUML.metamodel.gui.dashboard import Map
+from besser.BUML.metamodel.gui.dashboard import Map, login_components
 from besser.BUML.metamodel.structural import *
 from besser.generators import GeneratorInterface
 from besser.utilities.generation_trace import traced_environment
@@ -285,6 +285,8 @@ class FlutterGenerator(GeneratorInterface):
             None, but store the generated code as files main.dart, sql_helper.dart, and pubspec.yaml.
         """
 
+        if login_components(self.gui_model):
+            logger.warning("The Flutter app leaves out the login component of the GUI model: nobody signs in to it.")
 
         sql_helper_generator = FlutterSQLHelperGenerator(model=self.model, output_dir=self.output_dir)
         sql_helper_generator.generate()

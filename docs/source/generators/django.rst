@@ -278,7 +278,8 @@ inherited, else by its first own attribute.
 **Home page**
 
 `http://localhost:8000 <http://localhost:8000>`_ leads to the admin. With a GUI model that has a ``DataList`` with a data
-source (``list_sources``) it shows the home page of the generated pages instead. For a home page of your own, add its
+source (``list_sources``) it shows the home page of the generated pages instead. Its pages are open to everybody and leave out a
+:ref:`login component <gui-login>`, with a warning. For a home page of your own, add its
 path to the list in ``urls.py`` of the project.
 
 .. versionchanged:: 9.1.0
@@ -371,6 +372,11 @@ Maximum Length
 
 A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) becomes
 ``models.CharField(max_length=n)``. Without one the field keeps ``max_length=255``.
+
+A ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) becomes
+``_DecimalField(max_digits=p, decimal_places=s)``, a ``DecimalField`` of ``models.py`` whose value in Python is a ``float``,
+so methods and rules can compute with it. Without a precision it stays a ``FloatField``. ``makemigrations`` turns the
+column of an existing project into the new one; the database rounds the values it holds.
 
 Trace Links
 -----------

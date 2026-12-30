@@ -30,13 +30,14 @@ def refuse_key_option(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--api-key", action=_RefusedKeyOption, nargs="?", help=argparse.SUPPRESS)
 
 
-def find_key(provider_variables: Sequence[str]) -> tuple[str, str] | None:
-    """The API key and the name of the variable that holds it, or ``None`` when none is set.
+def find_key(provider_variables: Sequence[str], *, shared: bool = True) -> tuple[str, str] | None:
+    """The API key and the name of the variable that holds it, or ``None`` when none is set. Without ``shared``
+    the shared variable is not read: it holds the key of another vendor.
 
     Raises:
         ValueError: No request header can carry it. The HTTP libraries say so too, but repeat the key.
     """
-    for name in (*provider_variables, SHARED_VARIABLE):
+    for name in (*provider_variables, *([SHARED_VARIABLE] if shared else [])):
         key = os.environ.get(name, "").strip()
         if key:
             if not (key.isascii() and key.isprintable() and " " not in key):

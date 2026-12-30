@@ -90,6 +90,7 @@ The GUI metamodel provides a rich set of view components for building user inter
 - **InputField**: A data-entry control. Configured via ``InputFieldType`` — see `Input Fields`_ below.
 - **Form**: A container that groups related ``InputField`` instances — see `Forms`_ below.
 - **Alert**: An inline message banner for status feedback — see `Alert`_ below.
+- **LoginComponent**: Where people sign in to the app — see `Sign-in`_ below.
 - **Menu** and **MenuItem**: Navigation components for organizing links and actions
   into hierarchical menus.
 - **DataList**: Displays a list of named data sources, or the records of a domain model class as
@@ -236,6 +237,39 @@ Alert
 ``Alert`` is a ``ViewComponent`` for a status message inside a page, for example beside a form. It carries ``content: str``,
 ``severity: AlertSeverity`` (``Info`` | ``Success`` | ``Warning`` | ``Error``),
 an optional ``title``, and a ``dismissible`` flag.
+
+.. _gui-login:
+
+Sign-in
+-------
+
+A ``LoginComponent`` is the place on a page where people sign in. An app with one on any of its pages asks for a
+signed-in person on **all** of them: whoever is signed out sees only the pages with the component. On those, everything
+that reads or saves records (a table, a chart, a bound form, a section of ``src/extensions.tsx``) appears after signing in.
+
+.. code-block:: python
+
+    from besser.BUML.metamodel.gui import Screen
+    from besser.BUML.metamodel.gui.dashboard import LoginComponent
+
+    welcome = Screen(name="Welcome", description="Welcome", view_elements={
+        LoginComponent("sign_in", providers=["google", "microsoft"], title="Members"),
+    })
+
+- ``providers``: which of ``"google"`` and ``"microsoft"`` people can choose, beside a user name and a password. Default:
+  none.
+- ``password``: whether the form for the user name and the password is open from the start. Default: ``True``. With
+  ``False`` a small button opens it: the first account is always made with a user name and a password.
+- ``title``: the heading. Default: "Sign in"; ``""`` shows none.
+
+The client ids and secrets of the providers are **not** part of the model. The generated app reads them from its
+environment, and shows no button for a provider that lacks them: see :ref:`backend-providers`.
+
+The :doc:`full web app <../../generators/full_web_app>` generator turns its ``accounts`` on by itself when the GUI model
+has the component. Pages generated alone with the :doc:`React generator <../../generators/react>` say in its place that
+the app has no backend to sign in to. Django and Flutter leave it out, with a warning. In the GrapesJS project of the
+web editor it is a component of the type ``login`` with the attributes ``data-providers`` (a list with commas),
+``data-password`` (``true`` or ``false``) and ``data-title``.
 
 Dashboard Components
 --------------------

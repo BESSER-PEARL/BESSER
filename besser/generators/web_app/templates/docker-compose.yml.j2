@@ -2,6 +2,11 @@
 {# A Compose service name takes ASCII letters, digits, "." "_" and "-" only: an agent named "Café" is called by its place. #}
 {% macro service(place) %}{% set name = folder(agent_models, place - 1) %}{{ name ~ '_agent' if name.isascii() else 'agent-' ~ place }}{% endmacro %}
 {% set slugs = agent_models | map('agent_slug') | list %}
+{% if docker_name %}
+# The app's containers and its volume with the records are named after this. Under another name it starts without records.
+name: "{{ docker_name }}"
+
+{% endif %}
 services:
   frontend:
     build:
@@ -33,6 +38,12 @@ services:
       - "8000:8000"
     environment:
       - DATABASE_URL=sqlite:///./data/{{ name }}.db
+{% if provider_variables %}
+      # Without a value: the ones of the shell that runs docker compose. The README says what each is.
+{% for variable in provider_variables %}
+      - {{ variable }}
+{% endfor %}
+{% endif %}
     volumes:
       - sqlite_data:/app/data
 {% if agent_models %}

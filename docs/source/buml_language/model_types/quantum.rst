@@ -14,7 +14,8 @@ Core Concepts
 * **QuantumCircuit**: The main container for quantum operations. It manages quantum and classical registers and the sequence of operations.
 * **QuantumRegister**: A named collection of qubits.
 * **ClassicalRegister**: A named collection of classical bits used for storing measurement results.
-* **Qubit**: The fundamental unit of quantum information.
+* **Qubit**: The fundamental unit of quantum information. It starts in ``|0⟩`` unless ``circuit.initial_states`` gives
+  its position another state: ``|1⟩``, ``|+⟩``, ``|−⟩``, ``|i⟩`` or ``|−i⟩`` (``INITIAL_STATES``).
 * **ClassicalBit**: A unit of classical information.
 
 Supported Gates

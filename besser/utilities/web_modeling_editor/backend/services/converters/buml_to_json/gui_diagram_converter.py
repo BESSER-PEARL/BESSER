@@ -10,6 +10,7 @@ import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 logger = logging.getLogger(__name__)
+from besser.generators.react.serialization import _validation_rules
 from besser.utilities.gui_forms import elements_in_order, field_labels, form_inputs, submit_button
 from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 from besser.BUML.metamodel.gui import (
@@ -42,6 +43,7 @@ from besser.utilities.buml_code_builder.common import (
     bind_class_members,
     bind_data_source,
     bind_domain_class,
+    bind_domain_element,
     bind_domain_field,
     attribute_var_name,
     build_data_binding,
@@ -54,6 +56,7 @@ from besser.BUML.metamodel.gui.dashboard import (
     LookupColumn,
     ExpressionColumn,
     LineChart,
+    LoginComponent,
     Map,
     MetricCard,
     PieChart,
@@ -234,6 +237,7 @@ def _parse_gui_model(content: str, context_code: Optional[str] = None,
         # Emitted GUI code calls this to resolve a domain-bound DataBinding.
         # It replaces an inline globals()/if/generator-expression block that the
         # safe loader refused, which made such models un-importable.
+        "bind_domain_element": bind_domain_element,
         "bind_domain_field": bind_domain_field,
         "bind_domain_class": bind_domain_class,
         "bind_class_members": bind_class_members,
@@ -582,6 +586,8 @@ def _apply_component_specific_attributes(element: ViewComponent, attrs: Dict[str
         _apply_map_attributes(element, attrs)
     elif isinstance(element, AgentComponent):
         _apply_agent_component_attributes(element, attrs)
+    elif isinstance(element, LoginComponent):
+        _apply_login_component_attributes(element, attrs)
     elif isinstance(element, Alert):
         _apply_alert_attributes(element, attrs)
     elif isinstance(element, InputField):
@@ -1006,6 +1012,10 @@ def _apply_map_attributes(map_comp: Map, attrs: Dict[str, Any]) -> None:
 def _apply_agent_component_attributes(agent: AgentComponent, attrs: Dict[str, Any]) -> None:
     attrs.setdefault("agent-name", getattr(agent, "agent_name", None) or "")
     attrs.setdefault("agent-title", getattr(agent, "agent_title", None) or DEFAULT_AGENT_TITLE)
+def _apply_login_component_attributes(login: LoginComponent, attrs: Dict[str, Any]) -> None:
+    attrs["data-providers"] = ",".join(login.providers)
+    attrs["data-password"] = "true" if login.password else "false"
+    _set_attribute(attrs, "data-title", login.title)
 def _apply_alert_attributes(alert: Alert, attrs: Dict[str, Any]) -> None:
     """Expose Alert traits so parse_alert can rebuild them on re-import.
 
@@ -1039,7 +1049,8 @@ def _apply_input_field_attributes(field: InputField, attrs: Dict[str, Any]) -> N
     ``json_to_buml/gui_processors/component_parsers.parse_input_field`` (data-gui-type,
     data-label, data-placeholder, data-required, data-default-checked, data-options
     (the option values), data-option-labels (when they differ), data-min, data-max,
-    data-step, data-multiple, data-rows, data-accept, data-default-value). Only non-empty values are emitted.
+    data-step, data-multiple, data-rows, data-accept, data-default-value, data-max-length or
+    maxlength, minlength, pattern). Only non-empty values are emitted.
     """
     if _is_html_input(field):
         html_type = _HTML_INPUT_TYPES.get(field.field_type)
@@ -1081,6 +1092,11 @@ def _apply_input_field_attributes(field: InputField, attrs: Dict[str, Any]) -> N
         attrs.setdefault("data-rows", field.rows)
     if field.accept:
         attrs.setdefault("data-accept", field.accept)
+    rules = _validation_rules(field.validationRules)
+    length = "maxlength" if _is_html_input(field) else "data-max-length"
+    for key, rule in (("pattern", "pattern"), ("minlength", "minlength"), (length, "maxlength")):
+        if rules.get(rule):
+            attrs.setdefault(key, rules[rule])
     bound_attribute = getattr(getattr(field, "data_binding", None), "data_field", None)
     if bound_attribute is not None:
         attrs.setdefault("data-field-name", bound_attribute.name)
@@ -1366,6 +1382,7 @@ def _infer_component_type(element: ViewComponent) -> Optional[str]:
         MetricCard: "metric-card",
         Map: "map",
         AgentComponent: "agent-component",
+        LoginComponent: "login",
     }
     for cls, comp_type in mapping.items():
         if isinstance(element, cls):

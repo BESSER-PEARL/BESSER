@@ -16,11 +16,21 @@ key in this app. Passwords are stored as argon2 hashes.
 
 The accounts are in their own tables, ``besser_account`` and ``besser_session``, beside the
 tables of the model; no class of the model is an account.
+{% if providers %}
+
+An account can also be made for an e-mail address. Its person signs in with {{ providers }}: see
+sign_in_providers.py. The first sign-in ties the account to that identity at the provider, and from then
+on the address opens it to nobody else. These accounts add the tables ``besser_email``,
+``besser_identity`` and ``besser_sign_in``.
+{% endif %}
 """
 
 import hashlib
 import logging
 import math
+{% if providers %}
+import re
+{% endif %}
 import secrets
 import threading
 import time
@@ -98,6 +108,47 @@ class _SessionRow(_Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime)
 
 
+{% if providers %}
+class _EmailRow(_Base):
+    """The address of the person an account is for."""
+
+    __tablename__ = "besser_email"
+
+    account_id: Mapped[int] = mapped_column(ForeignKey("besser_account.id", ondelete="CASCADE"), primary_key=True,
+                                            autoincrement=False)
+    email: Mapped[str] = mapped_column(String(254), unique=True)
+
+
+class _IdentityRow(_Base):
+    """Who signs in to an account at a provider: one identity for an account, one account for an identity."""
+
+    __tablename__ = "besser_identity"
+
+    account_id: Mapped[int] = mapped_column(ForeignKey("besser_account.id", ondelete="CASCADE"), primary_key=True,
+                                            autoincrement=False)
+    # The SHA-256 of the issuer and the subject: the same on every database, whatever it does with capitals.
+    identity: Mapped[str] = mapped_column(String(64), unique=True)
+
+
+class _SignInRow(_Base):
+    """A sign-in on its way: to the provider, then, with ``account_id``, back to the page that started it."""
+
+    __tablename__ = "besser_sign_in"
+
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    challenge: Mapped[str] = mapped_column(String(43))
+    provider: Mapped[Optional[str]] = mapped_column(String(20))
+    browser_hash: Mapped[Optional[str]] = mapped_column(String(64))
+    nonce: Mapped[Optional[str]] = mapped_column(String(43))
+    code_verifier: Mapped[Optional[str]] = mapped_column(String(43))
+    account_id: Mapped[Optional[int]] = mapped_column(Integer)
+
+
+#: In place of a password hash: the account has no password, so none is right.
+NO_PASSWORD = "!"
+
+{% endif %}
 _engine = SessionLocal.kw["bind"]
 _Base.metadata.create_all(_engine)
 # Sessions of its own: the rules database.py checks at each commit are about the model's records.
@@ -126,10 +177,20 @@ def _normal_username(value: str) -> str:
     return unicodedata.normalize("NFKC", value).strip().casefold()
 
 
+{% if providers %}
+def _normal_email(value: str) -> str:
+    """One spelling per address. Only A to Z change: two addresses that just look alike stay two."""
+    return re.sub("[A-Z]+", lambda capitals: capitals[0].lower(), value.strip())
+
+
+{% endif %}
 class Account(BaseModel):
     id: int
     username: str
     role: Literal["administrator", "member"]
+{% if providers %}
+    provider_only: bool  # it has no password
+{% endif %}
 
 
 class SessionOpened(BaseModel):
@@ -169,6 +230,30 @@ class NewAccount(SignUp):
     role: Literal["administrator", "member"] = MEMBER
 
 
+{% if providers %}
+class ListedAccount(Account):
+    email: Optional[str] = None
+    # Whether somebody signed in with the address: from then on it opens the account to nobody else.
+    email_used: bool = False
+
+
+class EmailAddress(BaseModel):
+    email: str = Field(max_length=254)
+
+    @field_validator("email")
+    @classmethod
+    def an_address(cls, value: str) -> str:
+        value = _normal_email(value)
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value) or not value.isprintable():
+            raise ValueError("This is not an e-mail address")
+        return value
+
+
+class NewPerson(EmailAddress):
+    role: Literal["administrator", "member"] = MEMBER
+
+
+{% endif %}
 class AccountChange(BaseModel):
     role: Optional[Literal["administrator", "member"]] = None
     password: Optional[str] = Field(default=None, min_length=8, max_length=128)
@@ -198,7 +283,7 @@ def _digest(token: str) -> str:
 
 
 def _account(row: _AccountRow) -> Account:
-    return Account(id=row.id, username=row.username, role=row.role)
+    return Account(id=row.id, username=row.username, role=row.role{% if providers %}, provider_only=row.password_hash == NO_PASSWORD{% endif %})
 
 
 def _path(scope) -> str:
@@ -298,6 +383,10 @@ def _hash(password: str) -> str:
 
 def _password_is(password_hash: str, password: str) -> bool:
     """Whether the password is the hashed one. Called inside ``_turn()``."""
+{% if providers %}
+    if password_hash == NO_PASSWORD:
+        password_hash, password = _STAND_IN_HASH, ""  # wrong, and it takes as long as any other
+{% endif %}
     try:
         return _hasher.verify(password_hash, password)
     except (VerificationError, InvalidHashError):
@@ -346,6 +435,43 @@ def _open_session(db, row: _AccountRow, checked_hash: Optional[str] = None) -> S
                          account=_account(row))
 
 
+{% if providers %}
+def _listed(db, row: _AccountRow) -> ListedAccount:
+    email = db.get(_EmailRow, row.id)
+    return ListedAccount(**_account(row).model_dump(), email=email.email if email else None,
+                         email_used=db.get(_IdentityRow, row.id) is not None)
+
+
+def _forget_identity(db, account_id: int) -> bool:
+    """Undo what ties the account to an address and an identity. Whether somebody had signed in with it."""
+    db.execute(delete(_SignInRow).where(_SignInRow.account_id == account_id))
+    db.execute(delete(_EmailRow).where(_EmailRow.account_id == account_id))
+    return db.execute(delete(_IdentityRow).where(_IdentityRow.account_id == account_id)).rowcount > 0
+
+
+def add_person(db, email: str, role: str = MEMBER) -> Optional[_AccountRow]:
+    """A new account without a password for the person with this address, which is also its user name.
+    None when an account has the name or the address already."""
+    name = _normal_username(email)
+    for _ in range(3):  # as in add_account: the number can be taken at the same moment
+        if (db.scalar(select(func.count()).select_from(_AccountRow).where(_AccountRow.username == name))
+                or db.scalar(select(func.count()).select_from(_EmailRow).where(_EmailRow.email == email))):
+            return None
+        number = (db.scalar(select(func.max(_AccountRow.id))) or 0) + 1
+        row = _AccountRow(id=number, username=name, password_hash=NO_PASSWORD, role=role, created_at=_now())
+        db.add(row)
+        try:
+            db.flush()
+            db.add(_EmailRow(account_id=number, email=email))
+            _save(db)
+        except IntegrityError:
+            db.rollback()
+            continue
+        return row
+    return None
+
+
+{% endif %}
 def _administrators(db) -> int:
     """How many administrators there are; their rows are locked until the commit, where the database can."""
     return len(db.execute(select(_AccountRow.id).where(_AccountRow.role == ADMINISTRATOR).with_for_update()).all())
@@ -459,11 +585,11 @@ def change_password(body: PasswordChange, account: Account = Depends(signed_in))
     return Response(status_code=204)
 
 
-@router.get("/accounts", response_model=List[Account], dependencies=[Depends(administrator)])
+@router.get("/accounts", response_model=List[{% if providers %}ListedAccount{% else %}Account{% endif %}], dependencies=[Depends(administrator)])
 def list_accounts():
     """Every account. Administrator only."""
     with _Sessions() as db:
-        return [_account(row) for row in db.execute(select(_AccountRow).order_by(_AccountRow.id)).scalars()]
+        return [{% if providers %}_listed(db, row){% else %}_account(row){% endif %} for row in db.execute(select(_AccountRow).order_by(_AccountRow.id)).scalars()]
 
 
 @router.post("/accounts", response_model=Account, status_code=201, dependencies=[Depends(administrator)])
@@ -487,6 +613,41 @@ def add_account(body: NewAccount):
         raise HTTPException(status_code=409, detail="An account with this user name already exists")
 
 
+{% if providers %}
+@router.post("/accounts/by-email", response_model=ListedAccount, status_code=201,
+             dependencies=[Depends(administrator)])
+def add_account_by_email(body: NewPerson):
+    """Add an account for the person with this address at a provider. Administrator only."""
+    with _Sessions() as db:
+        row = add_person(db, body.email, body.role)
+        if row is None:
+            raise HTTPException(status_code=409, detail="An account with this user name or address already exists. "
+                                                        "To let this person sign in, save the address in that account.")
+        return _listed(db, row)
+
+
+@router.put("/accounts/{account_id}/email", response_model=ListedAccount, dependencies=[Depends(administrator)])
+def change_email(body: EmailAddress, account_id: int = _AccountId):
+    """Say whose account it is: the next person to sign in with this address gets it. Whoever signed in to it
+    at a provider before no longer can, and its sessions then end. Administrator only."""
+    taken = HTTPException(status_code=409, detail="Another account has this address")
+    with _Sessions() as db:
+        row = db.get(_AccountRow, account_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="Account not found")
+        if db.scalar(select(_EmailRow.account_id).where(_EmailRow.email == body.email)) not in (None, account_id):
+            raise taken
+        if _forget_identity(db, account_id):
+            db.execute(delete(_SessionRow).where(_SessionRow.account_id == account_id))
+        db.add(_EmailRow(account_id=account_id, email=body.email))
+        try:
+            _save(db)
+        except IntegrityError:
+            raise taken from None
+        return _listed(db, row)
+
+
+{% endif %}
 @router.put("/accounts/{account_id}", response_model=Account, dependencies=[Depends(administrator)])
 def change_account(body: AccountChange, account_id: int = _AccountId):
     """Change the role of an account, or give it a new password (its sessions end). Administrator only."""
@@ -519,6 +680,9 @@ def remove_account(account_id: int = _AccountId):
         if row is None:
             raise HTTPException(status_code=404, detail="Account not found")
         db.execute(delete(_SessionRow).where(_SessionRow.account_id == row.id))
+{% if providers %}
+        _forget_identity(db, row.id)
+{% endif %}
         db.delete(row)
         try:
             db.flush()
@@ -537,6 +701,11 @@ def install(app) -> None:
     of it, add the routes above, and say in its OpenAPI document which routes need a session."""
     app.add_middleware(SignedIn)
     app.include_router(router)
+{% if providers %}
+    import sign_in_providers  # here, because it uses this file
+
+    sign_in_providers.install(app)
+{% endif %}
     PUBLIC_ROUTES.update(("GET", path) for path in (app.docs_url, app.redoc_url, app.openapi_url,
                                                     app.swagger_ui_oauth2_redirect_url) if path)
     described = app.openapi

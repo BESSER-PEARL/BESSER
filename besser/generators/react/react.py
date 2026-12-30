@@ -58,7 +58,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
                  built_with_besser: bool = True,
                  read_aloud_audio: bool = False, openai_api_key: str = None,
                  read_aloud_budget: ReadAloudBudget = None, list_search: bool = False,
-                 accounts: bool = False, chats: Dict[str, str | None] = None):
+                 accounts: bool = False, chats: Dict[str, str | None] = None, uniform_responses: bool = False):
         """
         ``read_aloud_audio``: synthesize the audio of read-aloud texts while generating (the one
         step that calls an external service); off by default. When on and no TTS key is
@@ -66,8 +66,10 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         ``openai_api_key``: key for that call; falls back to ``OPENAI_API_KEY``.
         ``read_aloud_budget``: the request's audio cap, shared by every app one request generates.
         ``list_search``: whether the backend is generated with it (the types of the API client).
+        ``uniform_responses``: whether the backend is generated with it (what the API client reads from an answer).
         ``accounts``: people sign in before they see the app (``src/accounts``), for a backend generated with
-        ``accounts``, which answers only them.
+        ``accounts``, which answers only them. With a ``LoginComponent`` in the GUI model they do so on its page;
+        without ``accounts`` that component only says that it needs the backend.
         ``chats``: by the ``agent_name`` of a chat (``""`` without one), why it has no agent to talk to, which the
         chat then shows instead of connecting. A chat with ``None``, or not in here, connects.
         """
@@ -77,6 +79,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         self.read_aloud_budget = read_aloud_budget or ReadAloudBudget()
         self.gui_model = gui_model
         self.list_search = list_search
+        self.uniform_responses = uniform_responses
         # The application's name as its users see it (browser tab, README)
         self.app_name = app_name
         # A small "Built with BESSER" link at the foot of the app
@@ -104,7 +107,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         Generates all chart component files (ChartBlock imports them unconditionally).
         """
 
-        self._api_context = api_client_context(self.model, self.list_search)
+        self._api_context = api_client_context(self.model, self.list_search, self.uniform_responses)
         context = self._build_generation_context()
         context.update(self._api_context)
         used_component_types = self._get_used_component_types()
@@ -176,7 +179,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         """
         written = []
         with self._placeholders_pruned():
-            context = api_client_context(self.model, self.list_search)
+            context = api_client_context(self.model, self.list_search, self.uniform_responses)
             for template in API_CLIENT_TEMPLATES:
                 self._write_traced(template[:-3], self.env.get_template(template).render(**context))
                 written.append(template[:-3])
@@ -185,6 +188,8 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
     def _should_generate_file(self, rel_path: str, used_component_types: set) -> bool:
         """Determine if a file should be generated based on component usage."""
         if os.path.join("src", "accounts") + os.sep in rel_path:
+            if os.path.basename(rel_path) in ("SignInPanel.tsx", "providers.ts", "signIn.css"):
+                return self.accounts and "LoginComponent" in used_component_types
             return self.accounts
 
         # MapBlock (and its leaflet deps in package.json.j2) only ship when the

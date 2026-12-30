@@ -161,6 +161,26 @@ def test_the_keys_of_an_agent_come_from_the_environment_of_the_host(
     assert config["nlp"]["mistral"]["api_key"] == "YOUR-API-KEY" and config["nlp"]["pre_processing"] is True
 
 
+@pytest.mark.parametrize("target, path", [("agent", "config.yaml"), ("webapp", "agents/helper/config.yaml")])
+def test_the_agent_starts_on_a_computer_after_what_the_repository_says(github, target, path):  # noqa: F811
+    """Only Render's start command fills in the keys: ``python Helper.py`` and Docker read the file as it is."""
+    answer, files = _publish(github, [_agent(WITH_KEYS)], target)
+    config, readme = files[path].decode(), files["README.md"].decode()
+
+    [told] = answer["warnings"]
+    assert f"write each value over its ${{NAME}} in {path}, and do not commit that" in told
+    assert ("docker-compose up needs --build" in told) is (target == "webapp")
+    # Before the commands, and once.
+    assert readme.count(told) == 1 and readme.index(told) < readme.index("## Local Development")
+    assert config.startswith("# Each ${NAME} below stands for a key")
+
+    # Done as the file says.
+    for name, value in KEYS.items():
+        assert config.count(f"${{{name}}}") == 1
+        config = config.replace(f"${{{name}}}", value.replace("'", "''"))
+    assert yaml.safe_load(config) == yaml.safe_load(WITH_KEYS)
+
+
 @pytest.fixture
 def stub_web_app(monkeypatch):
     """A web app generator that writes the agents' configuration only."""

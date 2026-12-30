@@ -156,9 +156,11 @@ is ``${OPENAI_API_KEY}``, ``platforms.telegram.token`` ``${TELEGRAM_TOKEN}`` and
 password of the database ``shop`` ``${SQL_SHOP_DB_PASSWORD}``. ``render.yaml`` lists
 them with ``sync: false``, so Render asks for the values when it creates the
 service (for an existing service they are entered on its Environment page), and
-its start command writes them into ``config.yaml`` there. ``warnings`` of the
-answer names the settings of each service, and so does the README of a new
-repository. A credential in another place, such as the code of a tool, is
+its start command writes them into ``config.yaml`` there. Any other start (``python
+<agent_name>.py``, ``docker-compose up --build``) reads ``config.yaml`` as it is:
+write each value over its ``${NAME}`` first, and do not commit that. ``warnings`` of
+the answer names the settings of each service and says this, and so does the README of
+a new repository; ``config.yaml`` says it in its first lines. A credential in another place, such as the code of a tool, is
 ``[REDACTED]`` in the generated file, which ``warnings`` names too. An agent without
 credentials is deployed with the ``config.yaml`` the user wrote.
 

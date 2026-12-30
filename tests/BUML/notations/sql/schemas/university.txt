@@ -5,7 +5,7 @@ class Course
 class Department
   dept_name: str is_id max_length=20
   building: str? max_length=15
-  budget: float?
+  budget: float? precision=12 scale=2
 class Section
   sec_id: str max_length=8
   semester: SectionSemester

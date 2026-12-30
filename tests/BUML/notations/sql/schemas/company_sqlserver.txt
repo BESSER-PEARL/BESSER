@@ -12,7 +12,7 @@ class OrderDetails
   Total: str? is_derived
 class Orders
   OrderDate: date
-  Freight: float?
+  Freight: float? precision=18 scale=2
   Paid: bool default_value=False
   Priority: OrdersPriority
 enum OrdersPriority: high, normal, low

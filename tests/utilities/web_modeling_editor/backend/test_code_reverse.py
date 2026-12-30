@@ -9,9 +9,12 @@ import pytest
 from httpx._transports.asgi import ASGITransport
 
 from besser.BUML.metamodel.structural import (
-    Class, DomainModel, Enumeration, EnumerationLiteral, Property, StringType,
+    Class, DomainModel, Enumeration, EnumerationLiteral, FloatType, Property, StringType,
 )
+from besser.generators.django import DjangoGenerator
+from besser.generators.pydantic_classes import PydanticGenerator
 from besser.generators.registry import get_generator
+from besser.generators.sql_alchemy import SQLAlchemyGenerator
 from besser.utilities.web_modeling_editor.backend.backend import app
 from besser.utilities.web_modeling_editor.backend.routers import spec_driven_router
 from besser.utilities.web_modeling_editor.backend.services.spec_driven import github_sync
@@ -871,7 +874,7 @@ def test_a_django_field_the_model_has_no_type_or_check_for_is_named(tmp_path):
     assert pet["age"] == pet["chip"] == "int"
     assert sorted(analysis.left_out) == [
         "types the model does not have became text: Pet.tags (JSONField), Pet.vet (ForeignKey)",
-        "validators, formats and numbers of decimals were left out: Pet.age, Pet.email, Pet.weight"]
+        "validators, formats and numbers of decimals were left out: Pet.age, Pet.email"]
 
 
 def test_the_defaults_of_django_and_pydantic_are_kept(tmp_path):
@@ -1024,3 +1027,55 @@ def test_what_the_model_has_no_place_for_is_named(tmp_path):
         "unique constraints over several columns were left out: Room (name, floor)",
         "check constraints were left out: Room (floor_ok)",
         "deletes that cascade to other objects were left out: Room.owner"]
+
+
+def _digits(tmp_path, source):
+    analysis, model = analyze_repository(_repo(tmp_path, {"app/models.py": textwrap.dedent(source)}))
+    return analysis.left_out, {attribute.name: (attribute.precision, attribute.scale)
+                               for cls in model.get_classes() for attribute in cls.attributes}
+
+
+def test_the_digits_of_sqlalchemy_numbers_are_kept(tmp_path):
+    """They were dropped without a word."""
+    left_out, digits = _digits(tmp_path, '''
+        class Book(Base):
+            id = Column(Integer, primary_key=True)
+            price = Column(Numeric(10, 2))
+            rate: Mapped[Decimal] = mapped_column(DECIMAL(precision=8, scale=3))
+            whole = Column(db.Numeric(5))
+            plain = Column(Numeric)
+            single = Column(Float(24))
+            named = Column(Numeric(PRECISION, 2))
+    ''')
+    assert digits == {"price": (10, 2), "rate": (8, 3), "whole": (5, 0), "plain": (None, None), "single": (None, None),
+                      "named": (None, None)}
+    assert left_out == ["validators, formats and numbers of decimals were left out: Book.named"]
+
+
+def test_the_digits_of_pydantic_numbers_are_kept(tmp_path):
+    left_out, digits = _digits(tmp_path, '''
+        class Book(BaseModel):
+            price: Decimal = Field(max_digits=10, decimal_places=2)
+            total: Decimal = Field(max_digits=10)
+            pages: int = Field(ge=1)
+    ''')
+    assert digits == {"price": (10, 2), "total": (None, None), "pages": (None, None)}
+    assert left_out == ["validators, formats and numbers of decimals were left out: Book.total"]
+
+
+@pytest.mark.parametrize("generator", [SQLAlchemyGenerator, PydanticGenerator, DjangoGenerator])
+def test_the_digits_of_the_code_besser_writes_come_back(tmp_path, generator):
+    """A Django field with digits was not read at all."""
+    if generator is DjangoGenerator:
+        pytest.importorskip("django")
+    book = Class("Book", attributes={Property("title", StringType), Property("price", FloatType, precision=10, scale=2),
+                                     Property("whole", FloatType, precision=5), Property("plain", FloatType)})
+    names = {"project_name": "site_", "app_name": "shop"} if generator is DjangoGenerator else {}
+    generator(DomainModel("Shop", types={book}), output_dir=str(tmp_path), **names).generate()
+
+    analysis, model = analyze_repository(str(tmp_path))
+
+    [cls] = [cls for cls in model.get_classes() if cls.name == "Book"]
+    assert {a.name: (a.type.name, a.precision, a.scale) for a in cls.attributes} == {
+        "title": ("str", None, None), "price": ("float", 10, 2), "whole": ("float", 5, 0), "plain": ("float", None, None)}
+    assert not any("decimals" in message for message in analysis.left_out)

@@ -30,6 +30,7 @@ _VALUES = {"object": AnyType, **{type_.name: type_ for type_ in (
 _DECIMALS = {_Kind.DECIMAL, _Kind.BIGDECIMAL, _Kind.UDECIMAL}
 
 _AS_TEXT = "Types the model does not have became text"
+_DIGITS = "Precisions and scales were left out, a model has from 0 digits after the point up to the precision"
 _DEFAULTS = "Defaults and values the database computes were left out"
 _KEYS = "Keys the database numbers are not attributes, the generated app has its own id"
 _KEYS_TOGETHER = "Rules that several columns are unique together were left out"
@@ -230,11 +231,11 @@ class _ModelBuilder:
         is_key = table.primary == [key_of(column.name)]
         if wanted.lower() == "id" and not is_key:
             wanted = f"{_role(table.name)}_id"  # generated code keeps ``id`` for the key
-        type_, max_length = self._type(table, column)
+        type_, size = self._type(table, column)
         attribute = Property(
             self._member_name(table, wanted, column.name), type_, owner=cls, is_id=is_key,
             is_optional=not column.required and key_of(column.name) not in table.primary,
-            max_length=max_length, is_derived=column.computed, metadata=_metadata(column.comment),
+            is_derived=column.computed, metadata=_metadata(column.comment), **size,
         )
         if column.several:
             attribute.multiplicity = Multiplicity(1 if column.required else 0, UNLIMITED_MAX_MULTIPLICITY)
@@ -250,32 +251,38 @@ class _ModelBuilder:
     def _attribute_of(self, table: Table, name: str) -> Property | None:
         return self.attributes.get(id(table.columns.get(name)))
 
-    def _type(self, table: Table, column: Column) -> tuple[Type, int | None]:
-        """The type of an attribute, and the maximum length of a text."""
+    def _type(self, table: Table, column: Column) -> tuple[Type, dict[str, int]]:
+        """The type of an attribute, and the maximum length of a text or the digits of a number, as ``Property`` takes
+        them."""
         if column.several and (column.several[1] or column.several[0] in _VALUES):
             name, literals = column.several
-            return self._enumeration(name, literals, shared=True) if literals else _VALUES[name], None
+            return self._enumeration(name, literals, shared=True) if literals else _VALUES[name], {}
         kind = column.type
         if not isinstance(kind, exp.DataType):
             if kind is None:  # SQLite: any value
-                return StringType, None
+                return StringType, {}
             self.left_out.add(_AS_TEXT, f"{table.name}.{column.name} ({kind.sql()})")
-            return StringType, None
+            return StringType, {}
         if kind.this in (_Kind.ENUM, _Kind.ENUM8, _Kind.ENUM16):
             values = [literal.name for literal in kind.expressions if isinstance(literal, exp.Literal)]
-            return self._enumeration(f"{table.name}_{column.name}", values), None
+            return self._enumeration(f"{table.name}_{column.name}", values), {}
         if kind.this == _Kind.USERDEFINED:
             declared = str(kind.args.get("kind") or "").replace('"', "").split(".")[-1]
             if key_of(declared) in self.script.enumerations:
-                return self._enumeration(*self.script.enumerations[key_of(declared)], shared=True), None
+                return self._enumeration(*self.script.enumerations[key_of(declared)], shared=True), {}
         size = [parameter.this.name for parameter in kind.expressions if isinstance(parameter, exp.DataTypeParam)]
         type_ = _primitive(kind, size)
         if type_ is None:
             shown = str(kind.args["kind"]) if kind.args.get("kind") else kind.sql(dialect=self.script.dialect)
             self.left_out.add(_AS_TEXT, f"{table.name}.{column.name} ({shown})")
-            return StringType, None
-        is_sized_text = type_ is StringType and size and size[0].isdigit() and int(size[0]) > 0
-        return type_, int(size[0]) if is_sized_text else None
+            return StringType, {}
+        if type_ is StringType and size and size[0].isdigit() and int(size[0]) > 0:
+            return type_, {"max_length": int(size[0])}
+        if type_ is FloatType and kind.this in _DECIMALS and len(size) == 2:
+            if all(number.isdigit() for number in size) and int(size[1]) <= int(size[0]):
+                return type_, {"precision": int(size[0]), "scale": int(size[1])}
+            self.left_out.add(_DIGITS, f"{table.name}.{column.name} ({', '.join(size)})")
+        return type_, {}
 
     def _enumeration(self, name: str, values: list[str], shared: bool = False) -> Enumeration:
         """The enumeration of ``values``; a ``shared`` one is a type of the script that several columns have."""

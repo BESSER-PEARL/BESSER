@@ -8,7 +8,7 @@ class Loans on LOANS
 class Members
   FULL_NAME: str max_length=100
   JOINED: date
-  FEE: float?
+  FEE: float? precision=8 scale=2
 enum BooksKind: F, N
 link LOANS: Members.members 0..* -- Books.books 0..*
 left out The database's functions, procedures and triggers were left out: line 25

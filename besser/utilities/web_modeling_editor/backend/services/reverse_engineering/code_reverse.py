@@ -18,7 +18,8 @@ BESSER's own generators write them. A class counts as a model when its bases
 lead to a model base anywhere in the repo, and the fields of abstract bases and
 mixins move into the classes that extend them. A text's maximum length is kept
 (``String(80)``, ``CharField(max_length=80)``, ``Field(max_length=80)``), but not
-the 255 that BESSER's generators write for a text without one. A key the database
+the 255 that BESSER's generators write for a text without one. So are the digits of
+a number (``Numeric(10, 2)``, ``DecimalField(max_digits=10, decimal_places=2)``). A key the database
 or the server assigns is no attribute: the generated code has its own ``id``. What
 the model has no place for is named in ``CodeAnalysis.left_out``. Stacks other than
 Python are reported but contribute no model.
@@ -80,6 +81,8 @@ _TYPE_BY_NAME = {
 
 # The column and field types whose length is that of a text (a Django TextField's is only its form's).
 _ORM_TEXT_TYPES = {"String", "Unicode", "VARCHAR", "NVARCHAR", "CHAR", "NCHAR"}
+# The column types with a precision and a scale; ``_Decimal`` is that of BESSER's own code.
+_ORM_DECIMAL_TYPES = {"Numeric", "NUMERIC", "DECIMAL", "_Decimal"}
 _DJANGO_TEXT_FIELDS = {"CharField", "SlugField", "EmailField", "URLField"}
 # The types a text is the right reading of, in lower case; another without a type of the model is named as such.
 _TEXTS = {"str", "text", "unicodetext", "clob", "textfield", "emailstr",
@@ -166,6 +169,7 @@ class _Field:
     one: bool = False  # one-to-one: at most one object on the other end
     back: Optional[str] = None  # the code's name for the other end (Django ``related_name``)
     max_length: Optional[int] = None  # of a text
+    digits: Optional[tuple[int, int]] = None  # the precision and scale of a number
     default: Optional[ast.expr] = None
     unique: bool = False
     numbered: bool = False  # a key the database assigns, when it is an integer
@@ -440,6 +444,12 @@ def _length(node) -> Optional[int]:
     return value if type(value) is int and value > 0 else None
 
 
+def _digits(precision, scale) -> Optional[tuple[int, int]]:
+    """A precision and a scale written as numbers that the model can have."""
+    most, after = _length(precision), scale.value if isinstance(scale, ast.Constant) else None
+    return (most, after) if most and type(after) is int and 0 <= after <= most else None
+
+
 def _strings(node) -> list[str]:
     """The texts of a list or tuple of texts."""
     return [text for item in getattr(node, "elts", ()) if (text := _const_str(item))]
@@ -607,7 +617,8 @@ def _read_class(node: ast.ClassDef, source: str, module: _Module) -> tuple[str, 
                 relation = _relation(node.name, name, value)
                 if relation is not None:
                     module.relations.append(relation)
-            elif isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and is_django:
+            elif is_django and isinstance(value, ast.Call) and (
+                    isinstance(value.func, ast.Attribute) or _call_name(value) == "_DecimalField"):
                 django = _django_field(name, value, node.name)
                 if django is not None:
                     django_fields.append(django)
@@ -668,6 +679,7 @@ def _is_relationship(value) -> bool:
 
 def _orm_field(name: str, call: ast.Call, annotation) -> _Field:
     type_name, target, max_length, cascades = "str", None, None, False
+    digits, states_digits = None, False
     held = _annotated_field(name, annotation)  # a list: Mapped[list[str]] = mapped_column(JSON)
     is_id = _is_true(_kw(call, "primary_key"))
     increment = _kw(call, "autoincrement")
@@ -695,6 +707,11 @@ def _orm_field(name: str, call: ast.Call, annotation) -> _Field:
                 max_length = _length(arg.args[0] if arg.args else _kw(arg, "length"))
                 if (is_id or unique) and max_length == _DEFAULT_LENGTH:
                     max_length = None
+            if type_name in _ORM_DECIMAL_TYPES:
+                precision, scale = [*arg.args, None, None][:2]
+                precision, scale = precision or _kw(arg, "precision"), scale or _kw(arg, "scale")
+                states_digits = precision is not None
+                digits = _digits(precision, scale or ast.Constant(0))  # NUMERIC(5) has none after the point
     nullable = _kw(call, "nullable")
     if annotation is not None:
         # Typed mapping: the annotation decides (Mapped[Optional[int]] is nullable)
@@ -710,11 +727,11 @@ def _orm_field(name: str, call: ast.Call, annotation) -> _Field:
     return _Field(name=name, type_name=type_name, is_id=is_id, optional=optional and not is_id, target=target,
                   max_length=max_length, default=_kw(call, "default") or _kw(call, "server_default"), unique=unique,
                   numbered=numbered, cascades=cascades, many=held.many, items=held.items, around=held.around,
-                  is_column=True)
+                  is_column=True, digits=digits, checked=states_digits and digits is None)
 
 
 def _django_field(name: str, call: ast.Call, owner: str) -> Optional[_Field]:
-    kind = call.func.attr if isinstance(call.func, ast.Attribute) else None
+    kind = call.func.attr if isinstance(call.func, ast.Attribute) else "DecimalField"  # _DecimalField of BESSER's code
     if not kind or not kind.endswith("Field") and kind not in _DJANGO_RELATIONS:
         return None
     optional = _is_true(_kw(call, "null")) or _is_true(_kw(call, "blank"))
@@ -726,6 +743,7 @@ def _django_field(name: str, call: ast.Call, owner: str) -> Optional[_Field]:
                       back=_const_str(_kw(call, "related_name")), unique=_is_true(_kw(call, "unique")),
                       cascades=_type_name(_kw(call, "on_delete")) == "CASCADE")
     max_length = _length(_kw(call, "max_length")) if kind in _DJANGO_TEXT_FIELDS else None
+    digits = _digits(_kw(call, "max_digits"), _kw(call, "decimal_places")) if kind == "DecimalField" else None
     choices = _kw(call, "choices")
     if isinstance(choices, ast.Attribute) and choices.attr == "choices" and isinstance(choices.value, ast.Name):
         kind = choices.value.id  # choices=Genre.choices: the field holds a Genre
@@ -733,7 +751,8 @@ def _django_field(name: str, call: ast.Call, owner: str) -> Optional[_Field]:
                   max_length=None if max_length == _DEFAULT_LENGTH else max_length,
                   default=_kw(call, "default") or _kw(call, "auto_now") or _kw(call, "auto_now_add"),
                   unique=_is_true(_kw(call, "unique")), numbered=kind.endswith("AutoField"),
-                  checked=kind in {"EmailField", "URLField", "DecimalField"} or _kw(call, "validators") is not None)
+                  digits=digits, checked=kind in {"EmailField", "URLField"} or kind == "DecimalField" and digits is None
+                  or _kw(call, "validators") is not None)
 
 
 def _layers(annotation) -> Iterator[Optional[ast.expr]]:
@@ -796,9 +815,15 @@ def _annotated_field(name: str, annotation, value=None) -> _Field:
         return next(filter(None, (_length(_kw(call, limit)) for call in among)), None)
 
     of_list = [call for call in calls if call not in of_items]
+    stated = [(_kw(call, "max_digits"), _kw(call, "decimal_places")) for call in of_items]
+    stated += [call.args for part in layers[:1] if part is not None for call in ast.walk(part)
+               if _call_name(call) == "_fits_decimal" and len(call.args) == 2]  # what BESSER's Pydantic classes write
+    stated = [pair for pair in stated if any(pair)]
+    digits = next(filter(None, (_digits(*pair) for pair in stated)), None)
     most = min(length(of_list, "max_length") or UNLIMITED_MAX_MULTIPLICITY, UNLIMITED_MAX_MULTIPLICITY)
     return _Field(name=name, type_name=type_name or "str", optional=optional, many=bool(lists),
                   max_length=length(of_items, "max_length"), default=_schema_default(value),
+                  digits=digits, checked=bool(stated) and digits is None,
                   items=(min(length(of_list, "min_length") or 0, most), most),
                   around=next(iter(others), _outer_name(lists[0]) if len(lists) > 1 else None))
 
@@ -1005,6 +1030,7 @@ def _build_model(entities: list[_Entity], module: _Module, left_out: dict[str, l
                 multiplicity=Multiplicity(0 if f.optional else least, most),
                 max_length=f.max_length if kind is StringType and not f.around else None,
                 default_value=default,
+                **(dict(zip(("precision", "scale"), f.digits)) if f.digits and kind is FloatType and not f.around else {}),
             )
             owner.add_attribute(attribute)
             if f.unique and not f.is_id:

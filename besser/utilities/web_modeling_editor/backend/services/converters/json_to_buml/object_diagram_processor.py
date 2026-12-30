@@ -19,13 +19,11 @@ from besser.BUML.metamodel.object import ObjectModel
 logger = logging.getLogger(__name__)
 from besser.BUML.metamodel.object.builder import ObjectBuilder
 from besser.BUML.metamodel.object import Link, LinkEnd
-from besser.BUML.metamodel.structural import Class, Element, Metadata
+from besser.BUML.metamodel.structural import Class, Element
 from besser.utilities.web_modeling_editor.backend.services.converters.parsers import parse_attribute
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
+    append_description,
     node_data,
-)
-from besser.utilities.web_modeling_editor.backend.constants.user_buml_model import (
-    domain_model as user_reference_domain_model,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.utils import sanitize_name
 from datetime import datetime, timedelta
@@ -140,15 +138,6 @@ def _reference_association_name(assoc_id: str, reference_data: dict) -> str:
     return ""
 
 
-def _is_shared_domain_model(domain_model) -> bool:
-    """Return True if *domain_model* is a process-wide model shared across requests.
-
-    The user reference domain model is a module-level global, so per-request
-    processing must never mutate it.
-    """
-    return domain_model is user_reference_domain_model
-
-
 def _index_elements(elements):
     """Preserve the first match for each identifier and fallback name."""
     by_id, by_name = {}, {}
@@ -157,16 +146,6 @@ def _index_elements(elements):
             by_id.setdefault(element.id, element)
         by_name.setdefault(element.name, element)
     return by_id, by_name
-
-
-def _append_description(element, text):
-    """Append *text* to the metadata description of *element*."""
-    if not element.metadata:
-        element.metadata = Metadata(description=text)
-    elif element.metadata.description:
-        element.metadata.description += f"\n{text}"
-    else:
-        element.metadata.description = text
 
 
 def _is_kind_of(classifier, end_type) -> bool:
@@ -489,25 +468,17 @@ def process_object_diagram(json_data, domain_model):
                     element_ids=(edge.get("id"),),
                 )
 
-    # Comments linked to objects are recorded on the object's class. A class of a
-    # shared domain model (the module-level user reference model behind
-    # UserDiagrams) is never annotated: mutating it would leak this request's
-    # comments into every later and concurrent request, so such a comment is
-    # kept on this request's object model instead. (Objects cannot carry
-    # metadata themselves: their attribute access is mapped onto slots/links.)
-    annotate_classifiers = not _is_shared_domain_model(domain_model)
+    # An object cannot carry metadata (attribute access is mapped onto its slots and links), and its class is
+    # not what the note is about: the object model keeps the notes of its objects.
+    object_notes: dict = {}
     for comment_id, comment_text in comment_nodes.items():
-        linked_objects = [
-            objects_by_id[element_id]
-            for element_id in comment_links.get(comment_id, ())
-            if element_id in objects_by_id
-        ]
-        if linked_objects and annotate_classifiers:
-            for obj in linked_objects:
-                _append_description(obj.classifier, comment_text)
-        elif comment_id not in comment_links or linked_objects:
-            # Unlinked, or linked to objects of a shared model: keep it once
-            # on the object model.
-            _append_description(object_model, comment_text)
+        linked_objects = [objects_by_id[node_id] for node_id in comment_links.get(comment_id, ())
+                          if node_id in objects_by_id]
+        for obj in linked_objects:
+            object_notes[obj] = f"{object_notes[obj]}\n{comment_text}" if obj in object_notes else comment_text
+        if not linked_objects:
+            append_description(object_model, comment_text)
+    if object_notes:
+        object_model.object_notes = object_notes
 
     return object_model

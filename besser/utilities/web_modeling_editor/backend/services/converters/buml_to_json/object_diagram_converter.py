@@ -113,23 +113,27 @@ def _resolve_association_index(domain_json: Dict[str, Any]) -> list:
     return out
 
 
-def link_statements(node: ast.AST) -> List[Tuple[str, str, List[str]]]:
-    """``(object, end, linked objects)``, as variables, for each end the statement ``node`` sets or adds to.
+def link_statements(node: ast.AST) -> List[Tuple[str, str, List[str], str]]:
+    """``(object, end, linked objects, link name)``, objects as variables, for each end the statement ``node`` sets
+    or adds to.
 
-    ``object_model_to_code`` writes ``x.end = y``, ``x.end = {y, z}`` and ``x.add_link(y, "end")``. Any other value
-    links no object.
+    ``object_model_to_code`` writes ``x.end = y``, ``x.end = {y, z}`` and ``x.add_link(y, "end")``, the last also
+    with ``name="..."``: without it the link is named after the end. Any other value links no object.
     """
     if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
         call = node.value
         if (isinstance(call.func, ast.Attribute) and call.func.attr == "add_link"
                 and isinstance(call.func.value, ast.Name) and len(call.args) == 2
                 and isinstance(call.args[0], ast.Name) and isinstance(call.args[1], ast.Constant)):
-            return [(call.func.value.id, call.args[1].value, [call.args[0].id])]
+            end_name = call.args[1].value
+            names = [keyword.value.value for keyword in call.keywords
+                     if keyword.arg == "name" and isinstance(keyword.value, ast.Constant)]
+            return [(call.func.value.id, end_name, [call.args[0].id], next(iter(names), None) or end_name)]
     if not isinstance(node, ast.Assign):
         return []
     values = node.value.elts if isinstance(node.value, (ast.Set, ast.List, ast.Tuple)) else [node.value]
     linked = [value.id for value in values if isinstance(value, ast.Name)]
-    return [(target.value.id, target.attr, linked) for target in node.targets
+    return [(target.value.id, target.attr, linked, target.attr) for target in node.targets
             if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name)]
 
 
@@ -200,8 +204,9 @@ def object_buml_to_json(
         om_comment = None
 
         for node in ast.walk(tree):
-            if isinstance(node, ast.Assign):
-                for target in node.targets:
+            if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
                     if isinstance(target, ast.Name):
                         var_name = target.id
                         if isinstance(node.value, ast.Call):
@@ -262,7 +267,12 @@ def object_buml_to_json(
                                                             "Could not evaluate ObjectModel metadata description: %s", e
                                                         )
 
-                target = node.targets[0]
+                target = targets[0]
+                if (isinstance(target, ast.Attribute) and target.attr == "object_notes"
+                        and isinstance(node.value, ast.Dict)):
+                    object_comments.update({
+                        key.id: text.value for key, text in zip(node.value.keys, node.value.values)
+                        if isinstance(key, ast.Name) and isinstance(text, ast.Constant)})
                 if isinstance(target, ast.Attribute) and target.attr == "metadata":
                     if isinstance(target.value, ast.Attribute) and target.value.attr == "classifier":
                         obj_var = target.value.value.id if isinstance(target.value.value, ast.Name) else None
@@ -356,7 +366,7 @@ def object_buml_to_json(
             return fallback
 
         for node in ast.walk(tree):
-            for obj_name, relationship_name, target_vars in link_statements(node):
+            for obj_name, relationship_name, target_vars, link_name in link_statements(node):
                 source_id = object_var_to_node_id.get(obj_name)
                 if not source_id:
                     continue
@@ -371,7 +381,7 @@ def object_buml_to_json(
                         target=target_id,
                         type_=link_edge_type,
                         data={
-                            "name": relationship_name,
+                            "name": link_name,
                             "associationId": assoc_id,
                             "points": [],
                         },
@@ -402,8 +412,9 @@ def object_buml_to_json(
             ))
             comment_y += 130
 
+        drawn_ids = {node["id"] for node in nodes}
         for obj_var, comment_text in object_comments.items():
-            if obj_var in object_var_to_node_id:
+            if object_var_to_node_id.get(obj_var) in drawn_ids:
                 comment_id = new_id()
                 nodes.append(make_node(
                     node_id=comment_id,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -14,6 +15,12 @@ from besser.utilities.workspace_fs import walk_plain
 
 _EXCLUDED = {"node_modules", ".git", ".venv", "venv", "__pycache__", "dist", "build",
              ".next", "target", ".gradle"}
+# The build runs with no network: a web font or data it downloads cannot be fetched here.
+_DOWNLOAD_FAILED_RE = re.compile(r"\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH)\b|Failed to fetch [^\n]*Google Fonts")
+# Errors of the code, whatever the network. A bundler prints them beside a failed download.
+_CODE_ERROR_RE = re.compile(
+    r"Can't resolve '(?!@vercel/turbopack-next/)|Syntax ?Error|Parsing [^\n]*failed|ReferenceError|error TS\d+"
+    r"|Type error:|is not exported|TypeError: (?!fetch failed)|Unexpected token")
 _APP_FRAMEWORKS = {"next", "nuxt", "@angular/core", "@sveltejs/kit"}
 
 
@@ -144,11 +151,10 @@ def collect_frontend_build_issues(
             if build_verdicts[key]:
                 issues.append(build_verdicts[key])
             continue
-        env = _safe_subprocess_env()
-        env["CI"] = "true"
         try:
+            # Without ``CI``: with it Create React App fails the build on a lint warning, and a user's build does not.
             result = run_confined(
-                [npm, "run", "build"], workspace=output_dir, cwd=folder, env=env,
+                [npm, "run", "build"], workspace=output_dir, cwd=folder, env=_safe_subprocess_env(),
                 timeout=max(1, min(timeout, 120)),
             )
         except SandboxUnavailable as exc:
@@ -165,8 +171,14 @@ def collect_frontend_build_issues(
             output = ((result.stdout or "") + "\n" + (result.stderr or "")).strip()
             finding = (f"{label}: configured npm run build failed (exit {result.returncode}): "
                        + (output[-2500:] or "no diagnostic output"))
+            if _DOWNLOAD_FAILED_RE.search(output):
+                if _CODE_ERROR_RE.search(output):
+                    finding += "\n(This check has no network: the failed downloads above are no fault of the app.)"
+                else:
+                    finding = required_check_unverified(
+                        label, "the build downloads a font or data, and this check has no network")
             issues.append(finding)
-            if unchanged:
+            if unchanged and finding.startswith(label):
                 build_verdicts[key] = finding
         elif not unchanged:
             issues.append(required_check_unverified(label, "source changed during build; rerun against the final files"))

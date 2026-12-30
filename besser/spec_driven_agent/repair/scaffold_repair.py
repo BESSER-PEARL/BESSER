@@ -704,6 +704,16 @@ def _vite_out_dir(frontend_dir: str) -> str:
     return "dist"
 
 
+# What gives TypeScript the type of ``import.meta.env``: Vite's client types, or a declaration of the project's own.
+_VITE_TYPES_RE = _re.compile(r"vite/client|\bImportMetaEnv\b|\binterface\s+ImportMeta\b")
+
+
+def _has_vite_types(frontend_dir: str) -> bool:
+    return any(_VITE_TYPES_RE.search(_read_text(os.path.join(folder, name)))
+               for folder, files in _iter_project_dirs(frontend_dir) for name in files
+               if name.endswith((".ts", ".tsx")) or name.startswith("tsconfig"))
+
+
 def _rewrite_api_base(frontend_dir: str) -> list:
     """Read the API base from VITE_API_URL, keeping the literal as fallback.
 
@@ -712,8 +722,10 @@ def _rewrite_api_base(frontend_dir: str) -> list:
     way to point the bundle anywhere else at all. Browser source only: ``src``
     when the project has one, and never a tool's config beside package.json. The variable holds the
     server's address, so a path in the literal stays outside the fallback.
+    A TypeScript file of a project without Vite's types refers to them, or it would not compile.
     """
     changed = []
+    typed = _has_vite_types(frontend_dir)
 
     def _sub(match):
         quote = match.group("q")
@@ -739,6 +751,8 @@ def _rewrite_api_base(frontend_dir: str) -> list:
             # cannot match it.
             for pattern in (_API_BASE_DECL_RE, _API_BASE_OPTION_RE):
                 updated = pattern.sub(_sub, updated)
+            if updated != original and not typed and fname.endswith((".ts", ".tsx")):
+                updated = '/// <reference types="vite/client" />\n' + updated
             if updated != original and _write_text(path, updated):
                 changed.append(os.path.relpath(path, frontend_dir).replace("\\", "/"))
     return changed

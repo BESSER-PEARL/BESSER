@@ -16,6 +16,7 @@ stays an orchestrator attribute and comes back out with the ruff issue list.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re as _re
@@ -44,6 +45,7 @@ from besser.spec_driven_agent.validation.issues import (
 from besser.utilities.workspace_fs import (
     copy_plain_file,
     is_plain_file,
+    is_plain_relpath,
     open_plain,
     open_plain_write,
     walk_plain,
@@ -482,13 +484,18 @@ def _collect_tsc_issues(
             continue
         if not deps_installed and not setup_allowed:
             issues.append(required_check_unverified(f"tsc [{rel}]", "dependencies are not installed; only partial source checks are possible"))
-        project_arg, cleanup = _tsc_project_arg(project_dir, deps_installed)
+        results = []
         try:
-            result = run_confined(
-                [tsc_bin, "--noEmit", "-p", project_arg],
-                workspace=output_dir, cwd=project_dir, timeout=60,
-                env=_safe_subprocess_env(),
-            )
+            for config in _tsc_configs(project_dir):
+                project_arg, cleanup = _tsc_project_arg(project_dir, deps_installed, config)
+                try:
+                    results.append(run_confined(
+                        [tsc_bin, "--noEmit", "-p", project_arg],
+                        workspace=output_dir, cwd=project_dir, timeout=60,
+                        env=_safe_subprocess_env(),
+                    ))
+                finally:
+                    cleanup()
         except SandboxUnavailable as exc:
             issues.append(required_check_unverified(
                 f"tsc [{rel}]", str(exc)))
@@ -501,14 +508,14 @@ def _collect_tsc_issues(
                 required_check_unverified(f"tsc [{rel}]", f"could not be launched: {exc}")
             )
             continue
-        finally:
-            cleanup()
 
         # tsc emits errors on stdout (not stderr) in the classic
         # ``file(line,col): error TSxxxx: message`` format.
-        output = (result.stdout or "").strip().splitlines()
-        err_lines = [ln.strip() for ln in output if ln.strip() and "error" in ln.lower()]
-        if not err_lines and result.returncode == 0:
+        output = [line for result in results for line in (result.stdout or "").strip().splitlines()]
+        found = list(dict.fromkeys(ln.strip() for ln in output if ln.strip() and "error" in ln.lower()))
+        err_lines = [ln for ln in found if not _TSC_COMPONENT_FILE_RE.search(ln)]
+        result = next((result for result in results if result.returncode != 0), results[0])
+        if not err_lines and (found or result.returncode == 0):
             continue
         if not err_lines:
             # Non-zero exit with nothing parseable — a missing typescript
@@ -566,6 +573,8 @@ def _collapse_repeated_names(err_lines: list[str], pattern: _re.Pattern | None =
 # one names a package. Only the first is checkable without an install.
 _TSC_MISSING_MODULE_RE = _re.compile(
     r"error TS2307:.*?Cannot find module ['\"](?P<spec>[^'\"]+)['\"]")
+# Only the framework's own compiler (vue-tsc, svelte-check) reads these files.
+_TSC_COMPONENT_FILE_RE = _re.compile(r"error TS2307: Cannot find module ['\"][^'\"]+\.(?:vue|svelte|astro)['\"]")
 # TS1000-TS1999 is the syntactic range; no dependency install can change it.
 _TSC_SYNTAX_RE = _re.compile(r"error TS1\d{3}:")
 
@@ -579,7 +588,7 @@ _TSC_PROBE_NAME = "tsconfig.besser-probe.json"
 # time -- the same zero-files-checked abort this probe exists to
 # avoid. Neither option affects TS2304, the only code promoted here.
 _TSC_PROBE_BODY = (
-    '{\n  "extends": "./tsconfig.json",\n'
+    '{\n  "extends": "./%s",\n'
     '  "compilerOptions": {\n'
     '    "types": [], "noEmit": true,\n'
     '    "target": "es2020", "module": "esnext", "moduleResolution": "bundler"\n'
@@ -587,7 +596,42 @@ _TSC_PROBE_BODY = (
 )
 
 
-def _tsc_project_arg(project_dir: str, deps_installed: bool):
+def _tsc_configs(project_dir: str) -> list[str]:
+    """The configs of ``project_dir`` that name source files, relative to it.
+
+    ``npm create vite`` writes a ``tsconfig.json`` with ``"files": []`` and ``references``: with ``-p``
+    tsc checks nothing there and passes, so the projects it refers to are checked instead.
+    """
+    from besser.spec_driven_agent.validation.write_diagnostics import _jsonc_to_json
+
+    found: list[str] = []
+    pending, seen = ["tsconfig.json"], set()
+    while pending:
+        config = pending.pop(0)
+        if config in seen:
+            continue
+        seen.add(config)
+        try:
+            with open_plain(os.path.join(project_dir, config), root=project_dir, encoding="utf-8-sig") as handle:
+                options = json.loads(_jsonc_to_json(handle.read()))
+        except (OSError, ValueError):
+            options = None  # tsc says what is wrong with it
+        references = options.get("references") if isinstance(options, dict) else None
+        if not (isinstance(references, list) and options.get("files") == [] and "include" not in options):
+            found.append(config)
+            continue
+        for reference in references:
+            path = reference.get("path") if isinstance(reference, dict) else None
+            if isinstance(path, str) and path:
+                target = os.path.normpath(os.path.join(os.path.dirname(config), path))
+                if os.path.isdir(os.path.join(project_dir, target)):
+                    target = os.path.join(target, "tsconfig.json")
+                if is_plain_relpath(target.replace("\\", "/")):
+                    pending.append(target.replace("\\", "/"))
+    return found or ["tsconfig.json"]
+
+
+def _tsc_project_arg(project_dir: str, deps_installed: bool, config: str = "tsconfig.json"):
     """Return the ``-p`` target for tsc, plus a cleanup callable.
 
     A ``types`` entry naming an uninstalled package (``"types":
@@ -600,15 +644,16 @@ def _tsc_project_arg(project_dir: str, deps_installed: bool):
     There is no CLI equivalent: ``--types ""`` is TS6044 and
     ``--typeRoots`` does not suppress an explicit ``types`` entry.
     """
+    own = "." if config == "tsconfig.json" else config
     if deps_installed:
-        return ".", lambda: None
+        return own, lambda: None
 
     probe = os.path.join(project_dir, _TSC_PROBE_NAME)
     try:
         with open_plain_write(probe, "w", root=project_dir, encoding="utf-8") as handle:
-            handle.write(_TSC_PROBE_BODY)
+            handle.write(_TSC_PROBE_BODY % config)
     except OSError:
-        return ".", lambda: None
+        return own, lambda: None
 
     def cleanup():
         try:

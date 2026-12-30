@@ -59,7 +59,7 @@ _EXTERNAL_IMPORT_ROOTS = frozenset({
     "jinja2", "markupsafe", "itsdangerous", "click", "marshmallow",
     # Drivers / infra
     "psycopg", "psycopg2", "pymysql", "mysql", "aiosqlite", "asyncpg",
-    "pymongo", "motor", "redis", "celery", "boto3", "botocore", "gunicorn",
+    "pymongo", "bson", "gridfs", "motor", "redis", "celery", "boto3", "botocore", "gunicorn",
     # HTTP / auth / serialisation
     "httpx", "requests", "aiohttp", "websockets", "urllib3", "certifi",
     "idna", "charset_normalizer", "jose", "jwt", "passlib", "bcrypt",
@@ -114,6 +114,9 @@ _DIST_TO_IMPORT_ROOT = {
     "opencv-python-headless": "cv2",
     "mysql-connector-python": "mysql",
     "pyserial": "serial",
+    "dnspython": "dns",
+    "pyzmq": "zmq",
+    "pygithub": "github",
 }
 
 # Distribution-name prefixes the import name usually drops

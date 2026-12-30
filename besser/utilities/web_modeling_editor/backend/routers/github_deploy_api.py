@@ -22,7 +22,7 @@ from fastapi import APIRouter, HTTPException, Request, Body, Header, Query
 from pydantic import BaseModel, Field, field_validator
 
 from besser.utilities.path_utils import is_repo_json_path, safe_join
-from besser.utilities.secret_redaction import REDACTED_SECRET, redact_credentials, sanitize_config
+from besser.utilities.secret_redaction import REDACTED_SECRET, redact_credentials
 from besser.utilities.provenance import readme_about
 from besser.utilities.web_modeling_editor.backend.services.deployment import render_blueprint, repo_model
 from besser.utilities.web_modeling_editor.backend.services.deployment.chatbot_blueprint import (
@@ -244,13 +244,6 @@ async def deploy_webapp_to_github(
             settings_config = settings.get("config") or {}
             agent_config = agent_diagram_data.get("config") or settings_config
 
-            logger.info(
-                "[chatbot deploy] agent_config: %s; has personalizationMapping: %s (len=%s)",
-                sanitize_config(agent_config) if isinstance(agent_config, dict) else type(agent_config).__name__,
-                isinstance(agent_config, dict) and isinstance(agent_config.get("personalizationMapping"), list),
-                len(agent_config.get("personalizationMapping", [])) if isinstance(agent_config, dict) and isinstance(agent_config.get("personalizationMapping"), list) else 0,
-            )
-
             # If the agent config ships a personalization mapping, normalize it
             # the same way the generation router does. Without this step the
             # BAF generator receives raw UML JSON for ``user_profile`` /
@@ -411,12 +404,6 @@ async def deploy_webapp_to_github(
             require_agent_when_gui_needs_one(agent_models, agent_diagrams)
             for name, config_yaml in agent_config_yamls.items():
                 agent_config_yamls[name], key_settings[name] = _keys_as_settings(config_yaml)
-            for name, cfg in agent_configs.items():
-                logger.debug(
-                    "Resolved agent_config for %s: %s",
-                    name,
-                    json.dumps(sanitize_config(cfg), indent=2, default=str) if isinstance(cfg, dict) else 'None',
-                )
 
         # Try to reuse the service suffix from a previous deployment so
         # redeploys don't create a fresh set of zombie Render services.

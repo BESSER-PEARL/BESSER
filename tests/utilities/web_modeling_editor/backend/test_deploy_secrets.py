@@ -330,3 +330,21 @@ def test_a_managed_database_keeps_the_password_render_gives_it(tmp_path):
     assert [variable["key"] for variable in service["envVars"]].count("STREAMLIT_DB_PASSWORD") == 1
     config = _started(files, service, tmp_path, "Helper.py", {"STREAMLIT_DB_PASSWORD": "made-by-render", "STREAMLIT_DB_HOST": "db"})
     assert config["db"]["streamlit"]["password"] == "made-by-render" and config["db"]["streamlit"]["enabled"] is True
+
+
+@pytest.mark.parametrize("target", ["agent", "webapp"])
+def test_nothing_of_the_agents_configuration_is_in_the_log(github, monkeypatch, caplog, target):  # noqa: F811
+    """Not the keys, and not what the user wrote: a password can stand in any of its texts."""
+    class Generator(_WebAppGenerator):
+        def __init__(self, model, *_args, output_dir, **_kwargs):
+            super().__init__(model, None, output_dir)
+
+    monkeypatch.setattr(github_deploy_api, "get_generator_info", lambda _name: SimpleNamespace(generator_class=Generator))
+    agent = {**_agent(WITH_KEYS), "config": {
+        "system": {"openaiApiKey": API_KEY}, "agentLanguage": "french",
+        "content": {"greeting": "Hello Ana, the door code is 4711"}}}
+    with caplog.at_level("DEBUG", logger="besser"):
+        _publish(github, [agent], target)
+
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    assert [text for text in (*KEYS.values(), "4711", "greeting", "agentLanguage") if text in logged] == []

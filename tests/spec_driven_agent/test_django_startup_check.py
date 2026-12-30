@@ -112,6 +112,20 @@ def test_a_project_that_starts_and_migrates_passes_and_the_workspace_is_untouche
     assert _tree(tmp_path) == before  # no db.sqlite3, no migration, no bytecode written here
 
 
+@pytest.mark.parametrize("exception", ["RuntimeError", "ValueError", "OSError"])
+def test_a_fault_after_reading_a_required_secret_stays_a_blocker(tmp_path, exception):
+    _project(tmp_path, files={"shopsite/shopsite/settings.py":
+        "import os\nSECRET_KEY = os.environ['JWT_SECRET']\n"
+        f"raise {exception}('adapter is broken')\n"})
+
+    report = django_check.collect_django_report(str(tmp_path))
+
+    assert report["projects"] == [{"project": "shopsite", "boot": "failed"}]
+    assert len(report["issues"]) == 1
+    assert _classify_issue(report["issues"][0]).severity == "blocker"
+    assert f"{exception}: adapter is broken" in report["issues"][0]
+
+
 # A relation to a class the model renamed: Django refuses it at start (fields.E300).
 BROKEN_FIELD = GOOD_MODELS.replace("models.ForeignKey(Shelf,", 'models.ForeignKey("Shelve",')
 

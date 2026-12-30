@@ -80,6 +80,10 @@ def test_a_value_the_check_cannot_guess_is_not_checked_rather_than_broken(tmp_pa
 
 @pytest.mark.parametrize("head, error", [
     ("import os\nSECRET = os.environ['JWT_SECRET']\nX = undefined_name\n", "NameError"),
+    ("import os\nSECRET = os.environ['JWT_SECRET']\nraise RuntimeError('adapter is broken')\n",
+     "RuntimeError: adapter is broken"),
+    ("import os\nSECRET = os.environ['JWT_SECRET']\nraise ValueError('invalid adapter')\n",
+     "ValueError: invalid adapter"),
     ("import os\nSECRET = os.getenv('JWT_SECRET')\nraise RuntimeError('wrong')\n", "RuntimeError: wrong"),
     ("X = {'a': 1}['b']\n", "KeyError: 'b'"),
 ])
@@ -93,6 +97,15 @@ def test_an_api_scenario_runs_on_an_app_that_needs_a_secret(tmp_path, player_tea
     output = _app(tmp_path, player_team_domain_model, "import os\nSECRET = os.environ['JWT_SECRET']\n")
 
     assert probe_api_scenario(output, [{"method": "GET", "path": "/openapi.json"}])["status"] == "passed"
+
+
+def test_an_api_scenario_keeps_the_fault_after_supplying_a_secret(tmp_path, player_team_domain_model):
+    output = _app(tmp_path, player_team_domain_model,
+                  "import os\nSECRET = os.environ['JWT_SECRET']\nraise RuntimeError('adapter is broken')\n")
+
+    report = probe_api_scenario(output, [{"method": "GET", "path": "/openapi.json"}])
+
+    assert report["boot"] == "boot_error" and "RuntimeError: adapter is broken" in report["error"]
 
 
 def test_an_orm_module_that_needs_its_database_address_imports(tmp_path):

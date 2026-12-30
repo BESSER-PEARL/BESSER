@@ -27,9 +27,6 @@ _NAMED_RE = re.compile(r"\b[A-Z][A-Z0-9_]{2,}\b")
 # pydantic-settings names the missing field in its error only; the variable has the class's prefix.
 _MISSING_FIELD_RE = re.compile(r"^(\w+)\s*\n\s+Field required", re.M)
 _PREFIX_RE = re.compile(r"""\benv_prefix['"]?\s*[=:]\s*['"](\w+)['"]""")
-# Raised by code that is wrong whatever the variables hold.
-_CODE_ERROR_RE = re.compile(r"(?:NameError|UnboundLocalError|AttributeError|TypeError|ImportError|"
-                            r"ModuleNotFoundError|SyntaxError|IndentationError|TabError)\b|KeyError: (?!'[A-Z][A-Z0-9_]+')")
 
 
 def placeholder_env(folder: str, env: dict, error: str = "") -> dict[str, str]:
@@ -74,9 +71,13 @@ def retried(run, folder: str, env: dict, failed):
 
 
 def needs_values(error: str, first_error: str) -> str | None:
-    """Why a start that failed with placeholders too (``error``) proves no defect, or ``None`` when it does:
-    the variables changed nothing, or the code itself is wrong."""
-    if error == first_error or (_CODE_ERROR_RE.match(error) and PLACEHOLDER not in error):
+    """Explain a rejected placeholder; keep other startup errors actionable.
+
+    Reaching a different exception after supplying a missing value does not
+    establish that the value caused it. Only a diagnostic naming our value
+    provides evidence for that conclusion.
+    """
+    if error == first_error or PLACEHOLDER not in error:
         return None
     return (f"the app needs environment variables ({first_error}); with placeholder values it stopped at: "
             + error.replace(PLACEHOLDER, "<placeholder>"))

@@ -12,7 +12,7 @@ import sys
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    UNLIMITED_MAX_MULTIPLICITY, Class, DateType, DomainModel, Generalization, IntegerType, Multiplicity, Property,
+    UNLIMITED_MAX_MULTIPLICITY, Class, DateType, DomainModel, FloatType, Generalization, IntegerType, Multiplicity, Property,
     StringType,
 )
 from besser.generators.django import DjangoGenerator
@@ -217,3 +217,69 @@ def test_a_project_recorded_before_there_was_a_dockerignore_keeps_that_of_the_us
     report = generator().regenerate()
     assert not (report.merged or report.conflicted or report.written)
     assert _files(tmp_path) == before
+
+
+def _with(folder, *attributes):
+    """A project for ``Book`` with a title and ``attributes``, its database migrated; the output of ``migrate``."""
+    book = Class(name="Book", attributes={Property(name="title", type=StringType), *attributes})
+    DjangoGenerator(DomainModel(name="Shop", types={book}), output_dir=str(folder), project_name="shopsite",
+                    app_name="shop").generate()
+    project = folder / "shopsite"
+    (project / "own_settings.py").write_text(_SETTINGS, encoding="utf-8")
+    _manage(project, "makemigrations")
+    return project
+
+
+def _price(*digits):
+    return Property(name="price", type=FloatType, is_optional=True, **dict(zip(("precision", "scale"), digits)))
+
+
+def _tags(**options):
+    return Property(name="tags", type=StringType, multiplicity=Multiplicity(0, UNLIMITED_MAX_MULTIPLICITY), **options)
+
+
+@pytest.mark.parametrize("attribute", [_price(10, 2), _tags(), _tags(default_value=["new"])],
+                         ids=["precision", "list", "list with a default"])
+def test_a_project_migrates_after_its_last_attribute_of_a_kind_is_gone(tmp_path, attribute):
+    """The migrations of before named a class of models.py that it did not have any more."""
+    project = _with(tmp_path, attribute)
+    _manage(project, "migrate")
+    _with(tmp_path, attribute)
+    _manage(project, "makemigrations", "--check", "--dry-run")  # the same model is no change
+    _with(tmp_path)
+    _manage(project, "migrate")
+    (project / "db.sqlite3").unlink()
+    _manage(project, "migrate")  # and from the start
+
+
+def test_a_number_that_gets_its_digits_keeps_its_value_or_stops_the_migration(tmp_path):
+    """SQLite kept 12345.5 in a column of 6 digits, and Django could then read no book; 19.999 was read as 20.00."""
+    project = _with(tmp_path, _price())
+    _manage(project, "migrate")
+
+    def books(*statement):
+        with contextlib.closing(sqlite3.connect(project / "db.sqlite3")) as database, database:
+            return database.execute(*statement).fetchall()
+
+    books("INSERT INTO shop_book (title, price) VALUES ('a', 19.99), ('b', ?), ('c', NULL)", (0.1 + 0.2,))
+    for value in (19.999, 12345.5):
+        books("INSERT INTO shop_book (title, price) VALUES ('d', ?)", (value,))
+        _with(tmp_path, _price(6, 2))
+        with pytest.raises(AssertionError, match=f"CommandError: Book.price holds {value}, which does not fit 6 digits with 2 "
+                                                 "after the point"):
+            _manage(project, "migrate")
+        books("DELETE FROM shop_book WHERE title = 'd'")
+    _manage(project, "migrate")
+    assert [round(price, 2) if price else None for price, in books("SELECT price FROM shop_book ORDER BY id")] == [
+        19.99, 0.3, None]
+
+
+def test_a_number_with_digits_becomes_a_list_of_numbers(tmp_path):
+    project = _with(tmp_path, _price(6, 2))
+    _manage(project, "migrate")
+    with contextlib.closing(sqlite3.connect(project / "db.sqlite3")) as database, database:
+        database.execute("INSERT INTO shop_book (title, price) VALUES ('Dune', 19.99)")
+    _with(tmp_path, Property(name="price", type=FloatType, multiplicity=Multiplicity(0, UNLIMITED_MAX_MULTIPLICITY)))
+    _manage(project, "migrate")
+    with contextlib.closing(sqlite3.connect(project / "db.sqlite3")) as database:
+        assert database.execute("SELECT price FROM shop_book").fetchall() == [("[19.99]",)]

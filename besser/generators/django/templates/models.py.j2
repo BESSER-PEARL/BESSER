@@ -37,13 +37,20 @@ from datetime import {{ signature_types(model) | join(", ") }}
 
 {% endif %}
 from django.db import models
-{% if ns_re.checks or lists %}
+{% if ns_re.checks or lists or has_decimals %}
 from django.core.exceptions import ValidationError
+{% endif %}
+{% if has_decimals %}
+from django.core.management.base import CommandError as _CommandError
 {% endif %}
 {% if lists %}
 from django.core.serializers.json import DjangoJSONEncoder
+{% endif %}
+{% if lists or has_decimals %}
 from django.db.migrations import AlterField as _AlterField
 from django.db.models.signals import pre_migrate as _pre_migrate
+{% endif %}
+{% if lists %}
 from django.utils.deconstruct import deconstructible
 
 
@@ -74,6 +81,14 @@ class _ListField(models.JSONField):
     def save_form_data(self, instance, data):
         super().save_form_data(instance, [] if data is None else data)  # an emptied input
 
+    def deconstruct(self):
+        """What a migration writes: nothing of this file, where it is gone once no attribute has several values."""
+        name, _, args, kwargs = super().deconstruct()
+        kwargs.pop("validators", None)
+        if "default" in kwargs:
+            kwargs["default"] = self.get_default()
+        return name, "django.db.models.JSONField", args, kwargs
+
 
 class _ValueToList(_AlterField):
     """Turns a column that holds one value, as BESSER 9.0 and earlier made it, into a list with that value."""
@@ -86,6 +101,8 @@ class _ValueToList(_AlterField):
             super().database_forwards(app_label, schema_editor, from_state, to_state)
             return
         values = list(model._base_manager.using(database).values_list("pk", self.name))
+        if isinstance(model._meta.get_field(self.name), models.DecimalField):
+            values = [(key, None if value is None else float(value)) for key, value in values]
         # Through a text column: the old one may have no room for a list, and the new one takes nothing else.
         as_text = _AlterField(self.model_name, self.name, models.TextField(null=True))
         text_state = from_state.clone()
@@ -106,7 +123,8 @@ def _keep_values(plan=(), **kwargs):
     for migration, _ in plan:
         migration.operations = [
             _ValueToList(operation.model_name, operation.name, operation.field, operation.preserve_default)
-            if type(operation) is _AlterField and isinstance(operation.field, _ListField) else operation
+            if type(operation) is _AlterField and migration.app_label == __package__
+            and getattr(operation.field, "encoder", None) is DjangoJSONEncoder else operation
             for operation in migration.operations]
 
 
@@ -126,11 +144,53 @@ class _DecimalField(models.DecimalField):
         return None if value is None else float(value)
 
     def to_python(self, value):
-        return super().to_python(repr(value) if isinstance(value, float) else value)  # the digits of 19.99, not 19.9899...
+        # The 15 digits that a float keeps: 19.99, not 19.9899..., and 0.3 for 0.1 + 0.2.
+        return super().to_python(f"{value:.15g}" if isinstance(value, float) else value)
 
     def clean(self, value, instance):
         value = super().clean(value, instance)
         return None if value is None else float(value)
+
+    def deconstruct(self):
+        """What a migration writes: not this class, which is gone once no attribute has a precision."""
+        name, _, args, kwargs = super().deconstruct()
+        return name, "django.db.models.DecimalField", args, kwargs
+
+
+class _ToDecimal(_AlterField):
+    """Refuses to give a column fewer digits than one of its values has: PostgreSQL would round the value, and SQLite
+    keep one that Django then cannot read."""
+
+    def database_forwards(self, app_label, schema_editor, from_state, to_state):
+        connection = schema_editor.connection
+        old, new = (state.apps.get_model(app_label, self.model_name) for state in (from_state, to_state))
+        field = new._meta.get_field(self.name)
+        if isinstance(field, models.DecimalField) and self.allow_migrate_model(connection.alias, new):
+            digits = _DecimalField(max_digits=field.max_digits, decimal_places=field.decimal_places)
+            column, table = map(connection.ops.quote_name, (old._meta.get_field(self.name).column, old._meta.db_table))
+            with connection.cursor() as cursor:  # the values as they are stored
+                cursor.execute(f"SELECT {column} FROM {table} WHERE {column} IS NOT NULL")
+                for value, in cursor:
+                    try:
+                        digits.clean(value.normalize() if hasattr(value, "normalize") else value, None)
+                    except ValidationError as exc:
+                        raise _CommandError(
+                            f"{old.__name__}.{self.name} holds {value}, which does not fit {field.max_digits} digits with "
+                            f"{field.decimal_places} after the point. The column was not changed: correct the value in the "
+                            "database, or give the attribute its old digits back and delete the new migration.") from exc
+        super().database_forwards(app_label, schema_editor, from_state, to_state)
+
+
+def _keep_digits(plan=(), **kwargs):
+    """``migrate`` calls this with the migrations it is about to run."""
+    for migration, _ in plan:
+        migration.operations = [
+            _ToDecimal(operation.model_name, operation.name, operation.field, operation.preserve_default)
+            if type(operation) is _AlterField and migration.app_label == __package__ else operation
+            for operation in migration.operations]
+
+
+_pre_migrate.connect(_keep_digits, dispatch_uid=f"{__name__}._keep_digits")
 
 {% endif %}
 

@@ -1144,3 +1144,29 @@ def test_the_type_of_an_enumeration_is_created_once(tmp_path):
     """PostgreSQL stopped at the second CREATE TYPE of the same name."""
     SQLGenerator(_company(), output_dir=str(tmp_path), sql_dialect="postgresql").generate()
     assert _read_sql(tmp_path, "postgresql").count("CREATE TYPE") == 1
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "postgresql", "mysql", "mariadb", "mssql", "oracle"])
+def test_tables_that_refer_to_each_other_by_optional_links(tmp_path, dialect):
+    """Both keys were in CREATE TABLE: the first one named a table that did not exist yet."""
+    employee, department, company = (Class(name, attributes={Property("name", StringType)})
+                                     for name in ("Employee", "Department", "Company"))
+    maybe, many = Multiplicity(0, 1), Multiplicity(0, "*")
+
+    def link(name, one, other):
+        return BinaryAssociation(name, {Property(one[0], one[1], multiplicity=maybe),
+                                        Property(other[0], other[1], multiplicity=many)})
+
+    SQLGenerator(DomainModel("Firm", types={employee, department, company}, associations={
+        link("works_in", ("department", department), ("staff", employee)),
+        link("manages", ("manager", employee), ("managed", department)),
+        link("employs", ("company", company), ("people", employee))}),
+        output_dir=str(tmp_path), sql_dialect=dialect).generate()
+
+    sql = _read_sql(tmp_path, dialect).replace("`", "").replace('"', "").replace("[", "").replace("]", "")
+    assert len(re.findall(r"FOREIGN KEY", sql)) == 3
+    made = set()
+    for statement in sql.split(";"):
+        for table in re.findall(r"REFERENCES (\w+)", statement):
+            assert dialect == "sqlite" or table in made, statement
+        made |= set(re.findall(r"CREATE TABLE (\w+)", statement))

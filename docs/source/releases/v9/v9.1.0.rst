@@ -756,6 +756,8 @@ Terraform
   ``terraform plan`` before you apply it.
 * A cluster with networks and subnets of its own (``net_config=False``) gives files that Terraform accepts, on both
   providers. So does a deployment with several containers, and a service of type ``ingress`` or ``egress``.
+* **On AWS, the subnets of your own must all lie in one /16 network.** ``10.0.0.0/16`` together with ``10.1.0.0/16`` fails:
+  AWS has no larger network for a cluster.
 
 Backends of models with inheritance
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -476,7 +476,11 @@ class FakeGitHub:
             behind = fake.out(repo, "rev-list", f"{head}..{base}").split()
             status = "identical" if not ahead and not behind else "ahead" if not behind else \
                 "behind" if not ahead else "diverged"
+            merge_base = fake.git(repo, "merge-base", base, head, check=False).stdout.decode().strip()
+            if not merge_base:  # GitHub: "No common ancestor between ..."
+                return JSONResponse({"message": "Not Found"}, status_code=404)
             return {"status": status, "ahead_by": len(ahead), "behind_by": len(behind),
+                    "merge_base_commit": fake.commit_json(repo, merge_base),
                     "commits": [fake.commit_json(repo, c) for c in ahead]}
 
         @app.get("/repos/{owner}/{name}/commits")

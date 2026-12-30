@@ -1,4 +1,4 @@
-"""Render blueprints install PyTorch whenever the generated agent needs it.
+"""Render blueprints install PyTorch, and the packages of a document store, whenever the generated agent needs them.
 
 An agent with no intent classifier set and no LLM gets BAF's classical (PyTorch)
 classifier from the BAF generator, without ``intentRecognitionTechnology`` being
@@ -7,19 +7,21 @@ classifier from the BAF generator, without ``intentRecognitionTechnology`` being
 import builtins
 import json
 import pathlib
+import re
 
 import pytest
 
-from besser.BUML.metamodel.state_machine.agent import LLMOpenAI
+from besser.BUML.metamodel.structural import DomainModel
+from besser.BUML.metamodel.state_machine.agent import LLMOpenAI, RAGTextSplitter, RAGVectorStore
 from besser.generators.agents.baf_generator import BAFGenerator
-from besser.generators.web_app.web_app_generator import agent_slug
+from besser.generators.web_app.web_app_generator import WebAppGenerator, agent_slug
 from besser.utilities.web_modeling_editor.backend.routers.github_deploy_api import _add_deployment_configs
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.agent_diagram_processor import (
     process_agent_diagram,
 )
 from besser.utilities.web_modeling_editor.backend.services.deployment.chatbot_blueprint import (
     add_chatbot_deployment_configs,
-    agent_needs_torch,
+    agent_build_command,
 )
 
 FIXTURE = (pathlib.Path(__file__).parents[3] / "generators" / "fixtures"
@@ -76,8 +78,8 @@ def test_agent_file_outside_generation_dir_is_not_opened(tmp_path, monkeypatch, 
     real_open = builtins.open
     monkeypatch.setattr(builtins, "open", lambda path, *a, **kw: opened.append(path) or real_open(path, *a, **kw))
 
-    assert agent_needs_torch(str(base_dir), agent_file, "llm-based") is False
-    assert agent_needs_torch(str(base_dir), agent_file, "classical") is True
+    assert TORCH_INSTALL not in agent_build_command(str(base_dir), agent_file, "llm-based")
+    assert TORCH_INSTALL in agent_build_command(str(base_dir), agent_file, "classical")
     assert opened == []
 
 
@@ -85,4 +87,37 @@ def test_agent_file_inside_generation_dir_is_read(tmp_path):
     (tmp_path / "agents" / "a").mkdir(parents=True)
     (tmp_path / "agents" / "a" / "a.py").write_text(TORCH_AGENT, encoding="utf-8")
 
-    assert agent_needs_torch(str(tmp_path), "agents/a/a.py", "llm-based") is True
+    assert TORCH_INSTALL in agent_build_command(str(tmp_path), "agents/a/a.py", "llm-based")
+
+
+def _with_documents(agent):
+    agent.new_rag("docs", RAGVectorStore("openai"), RAGTextSplitter("recursive_character", 1000, 100), "gpt-4o-mini")
+    return agent
+
+
+@pytest.mark.parametrize("blueprint", [_chatbot_blueprint, _web_app_blueprint])
+@pytest.mark.parametrize("with_llm", [True, False])
+def test_an_agent_with_a_document_store_installs_its_packages(tmp_path, blueprint, with_llm):
+    """Its code imports langchain at the top, which is in BAF's extras only: the service stopped with an ImportError."""
+    render_yaml = blueprint(tmp_path, _with_documents(_library_agent(with_llm)))
+
+    assert re.findall(r"besser-agentic-framework\[(.*?)\]", render_yaml) == ["extras,llms"]
+    assert (TORCH_INSTALL in render_yaml) is not with_llm
+    assert "scikit-learn==" not in render_yaml  # the extras ask for a newer one, and pip would refuse both
+
+
+@pytest.mark.parametrize("config", [{}, {"intentRecognitionTechnology": "classical"}])
+@pytest.mark.parametrize("with_documents", [True, False])
+def test_the_image_of_an_agent_installs_what_its_document_store_needs(tmp_path, config, with_documents):
+    agent = _library_agent(with_llm=True)
+    if with_documents:
+        _with_documents(agent)
+    generator = WebAppGenerator(DomainModel("Library"), None, output_dir=str(tmp_path), agent_models=[agent],
+                                agent_configs={agent.name: config})
+    generator._generate_docker_files(generator.env)
+    dockerfile = (tmp_path / "agents" / agent_slug(agent.name) / "Dockerfile").read_text(encoding="utf-8")
+
+    assert dockerfile.startswith("FROM python:3.11-slim\n")
+    assert f"besser-agentic-framework[{'extras,llms' if with_documents else 'llms'}]==" in dockerfile
+    assert (TORCH_INSTALL in dockerfile.replace("--no-cache-dir ", "")) is bool(config)
+    assert ("scikit-learn==1.6.1" in dockerfile) is (bool(config) and not with_documents)

@@ -750,6 +750,7 @@ def scrub_secret_files(
     excluded_names: Iterable[str] = (),
     secrets: Iterable[str] = (),
     also: Iterable[str] = (),
+    yaml_credentials: bool = False,
 ) -> SecretScrubResult:
     """Remove populated ``.env`` files and redact secrets in other text files.
 
@@ -758,6 +759,8 @@ def scrub_secret_files(
     ``workdir`` are never opened.
     Unreadable, binary, and files larger than 2 MiB are left untouched. ``also`` names
     files (relative, ``/``-separated) to scrub although a folder of theirs is excluded.
+    ``yaml_credentials`` also redacts every value under a credential's name in a YAML file, as
+    :func:`redact_credentials` does in an agent's configuration.
     """
     root_path = os.path.realpath(workdir)
     also_by_folder: dict[str, list[str]] = {}
@@ -800,8 +803,14 @@ def scrub_secret_files(
             lowered = name.lower()
             is_env = lowered.startswith(".env")
             file_kinds: set[str] = set()
+            yaml_findings = 0
+            if yaml_credentials and lowered.endswith((".yaml", ".yml")):
+                content, yaml_findings = _redact_yaml_credentials(content)
+                if yaml_findings:
+                    file_kinds.add("yaml_credential")
             safe_content, file_findings = redact_text(
                 content, env_style=is_env, secrets=secrets, kinds=file_kinds)
+            file_findings += yaml_findings
             if not file_findings:
                 continue
 

@@ -9,6 +9,8 @@ import re
 import uuid
 from typing import Sequence
 
+import yaml
+
 from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
 from besser.generators.agents.agent_dependencies import baf_dependency_extras
 from besser.generators.web_app.web_app_generator import resolve_intent_recognition_technology
@@ -37,8 +39,26 @@ def is_chatbot_blueprint(render_yaml: str) -> bool:
     return _CHATBOT_COMMENT in render_yaml
 
 
-def agent_needs_torch(base_dir: str, agent_file: str, ic_tech: str) -> bool:
-    """Whether the generated agent at ``agent_file`` (relative to ``base_dir``) builds a PyTorch component.
+# What the generated code of an agent with a document store (RAG) imports, from BAF's ``extras``.
+_RAG_IMPORT_RE = re.compile(r"^from langchain_", re.MULTILINE)
+
+
+def agent_build_command(base_dir: str, agent_file: str, ic_tech: str, *requirements: str) -> str:
+    """The build command of a Render service for the generated agent at ``agent_file`` (relative to ``base_dir``):
+    BAF with what the agent's document store and PyTorch component need, if it has them, and ``requirements``."""
+    needs_torch, has_rag = _agent_needs(base_dir, agent_file, ic_tech)
+    packages = [f"besser-agentic-framework[{'extras,llms' if has_rag else 'llms'}]=={BAF_VERSION}", *requirements]
+    if needs_torch:
+        # One pip call, so PyTorch CPU comes from its own index and the rest from PyPI. BAF's extras bring a newer
+        # scikit-learn than the one pinned here, and refuse this one.
+        packages = ["torch==2.6.0+cpu", *([] if has_rag else ["scikit-learn==1.6.1"]), *packages,
+                    "--extra-index-url https://download.pytorch.org/whl/cpu"]
+    return (f"pip install {' '.join(packages)} "
+            '&& python -c "import nltk; nltk.download(\'punkt\', quiet=True); nltk.download(\'punkt_tab\', quiet=True)"')
+
+
+def _agent_needs(base_dir: str, agent_file: str, ic_tech: str) -> tuple[bool, bool]:
+    """Whether the generated agent at ``agent_file`` builds a PyTorch component, and whether it has a document store.
 
     The BAF generator also emits the classical (PyTorch) intent classifier for an
     agent with no intent classifier set and no LLM, so the config alone is not enough.
@@ -50,31 +70,49 @@ def agent_needs_torch(base_dir: str, agent_file: str, ic_tech: str) -> bool:
     if not agent_path.startswith(root + os.sep):
         logger.warning("Agent file %r is outside the generation directory; installing PyTorch only for classical IC",
                        agent_file)
-        return ic_tech == "classical"
+        return ic_tech == "classical", False
     try:
         with open(agent_path, encoding="utf-8") as agent_source:
-            return "torch" in baf_dependency_extras(agent_source.read())
+            code = agent_source.read()
+        return "torch" in baf_dependency_extras(code), bool(_RAG_IMPORT_RE.search(code))
     except OSError:
         logger.warning("Generated agent %s not found; installing PyTorch only for classical IC", agent_file)
-        return ic_tech == "classical"
+        return ic_tech == "classical", False
 
 
-def load_config_code(settings: Sequence[str] = ()) -> str:
-    """The Python of a start command that reads ``config.yaml`` into ``c``. ``settings`` names the environment
+# The parts of config.yaml that a start command sets values in.
+_PARTS_SET = (("platforms", "websocket"), ("db", "monitoring"), ("db", "streamlit"), ("nlp", "openai"))
+
+
+def load_config_code(config_path: str, settings: Sequence[str] = ()) -> str:
+    """The Python of a start command that reads ``config.yaml`` into ``c``, with every part the command sets values in:
+    the editor leaves out what is off. ``config_path`` is the generated file. ``settings`` names the environment
     variables whose values take the place of the ``${NAME}`` texts in it; one that is not set stays a text.
 
     It stands between double quotes of a shell in a plain YAML text: no ``$``, no ``"`` and no colon before a space.
     """
-    if not settings:
+    if not settings and _has_parts_set(config_path):
         return "c = yaml.safe_load(open('config.yaml')); "
-    return (
-        "f = lambda v:({k:f(x) for k, x in v.items()} if isinstance(v, dict) else [f(x) for x in v] "
-        "if isinstance(v, list) else os.path.expandvars(v) if isinstance(v, str) else v); "
-        "c = f(yaml.safe_load(open('config.yaml'))); "
-        # The editor leaves out what is off, and the rest of the command sets values in these.
-        "[c.setdefault(a, {}).setdefault(b, {}) for a, b in (('platforms', 'websocket'), ('db', 'monitoring'), "
-        "('db', 'streamlit'), ('nlp', 'openai'))]; "
-    )
+    load = "c = yaml.safe_load(open('config.yaml')) or {}; "
+    if settings:
+        load = (
+            "f = lambda v:({k:f(x) for k, x in v.items()} if isinstance(v, dict) else [f(x) for x in v] "
+            "if isinstance(v, list) else os.path.expandvars(v) if isinstance(v, str) else v); "
+            "c = f(yaml.safe_load(open('config.yaml'))); ")
+    return (f"{load}[c.update({{a:c.get(a) or {{}}}}) or c[a].update({{b:c[a].get(b) or {{}}}}) "
+            f"for a, b in {_PARTS_SET}]; ")
+
+
+def _has_parts_set(config_path: str) -> bool:
+    try:
+        with open(config_path, encoding="utf-8") as config_file:
+            config = yaml.safe_load(config_file)
+        return all(isinstance(config[section][part], dict) for section, part in _PARTS_SET)
+    except (KeyError, TypeError):
+        return False
+    except (OSError, yaml.YAMLError):
+        logger.warning("%s cannot be read; the agent's start command takes it as it is", config_path)
+        return True
 
 
 def _has_personalization(agent_config: object) -> bool:
@@ -147,24 +185,14 @@ def add_chatbot_deployment_configs(
     raw_agent_name = getattr(agent_model, "name", "agent")
     agent_script = f"{safe_var_name(raw_agent_name, lowercase=False)}.py"
 
-    if agent_needs_torch(directory, agent_script, ic_tech):
-        build_cmd = (
-            f"pip install torch==2.6.0+cpu scikit-learn==1.6.1 besser-agentic-framework[llms]=={BAF_VERSION} {PYARROW_REQUIREMENT} "
-            "--extra-index-url https://download.pytorch.org/whl/cpu "
-            '&& python -c "import nltk; nltk.download(\'punkt\', quiet=True); nltk.download(\'punkt_tab\', quiet=True)"'
-        )
-    else:
-        build_cmd = (
-            f"pip install besser-agentic-framework[llms]=={BAF_VERSION} {PYARROW_REQUIREMENT} "
-            '&& python -c "import nltk; nltk.download(\'punkt\', quiet=True); nltk.download(\'punkt_tab\', quiet=True)"'
-        )
+    build_cmd = agent_build_command(directory, agent_script, ic_tech, PYARROW_REQUIREMENT)
 
     # Bind Streamlit to Render's $PORT and populate db.streamlit.* from the
     # STREAMLIT_DB_* env vars Render injects from the managed Postgres. When no
     # DB env vars are present (e.g. no personalization), keep the DB disabled.
     yaml_patch = (
         "import yaml, os; "
-        f"{load_config_code(settings)}"
+        f"{load_config_code(os.path.join(directory, 'config.yaml'), settings)}"
         "c['platforms']['websocket']['host'] = '0.0.0.0'; "
         "c['platforms']['websocket']['port'] = 8765; "
         "ws = c['platforms']['websocket']; "

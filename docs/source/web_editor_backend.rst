@@ -17,6 +17,7 @@ into the HTTP response. Endpoints are organized by concern:
 - **``routers/generation_router.py``** -- Code generation (single-diagram and project-based) and agent-configuration recommendation
 - **``routers/conversion_router.py``** -- BUML import/export, CSV reverse engineering, image-to-model, SVG rendering
 - **``routers/kg_router.py``** -- Knowledge Graph endpoints: OWL/RDF import and export, KG-to-class-diagram conversion with its preflight and Refine-KG flow, consistency checking, and the LLM cleanup endpoints (see `Knowledge Graph Diagrams`_)
+- **``routers/reverse_router.py``** -- Reverse engineering: a class diagram and its trace recovered from a database or a ``.sql`` dump
 - **``routers/validation_router.py``** -- Diagram validation (metamodel + OCL constraints)
 - **``routers/deployment_router.py``** -- Docker deployment and feedback
 - **``routers/spec_driven_router.py``** -- The :doc:`Spec-Driven Agent <spec_driven_agent/index>`: SSE generation runs, preview, config, durable run status and event replay, resume, cancel, download, and GitHub push/import
@@ -918,6 +919,15 @@ Conversion
   and ``name``. An ``existing_model`` that is not JSON, not a v4 model, of another diagram type, or of a type
   without layout adoption leaves the import as is, with a ``layout-not-adopted`` warning saying why. Without the
   field the response is unchanged
+- ``POST /reverse/db-to-domain-model`` -- The schema of a database or of a ``.sql`` dump to domain model JSON, the response of
+  ``/csv-to-domain-model`` plus ``trace``: the trace file (one ``ModelExtraction``, a link from each database item to the element
+  recovered from it) for the editor to merge into the project trace. The body is
+  ``{"kind": "ddl", "source": "<the SQL text>", "dialect": "mysql"}`` or
+  ``{"kind": "live", "source": "mysql+pymysql://user:password@host:3306/database"}`` (``dialect``, ``name`` and
+  ``modelName`` are optional). Each thing the model cannot hold is a ``warnings`` entry
+  (``code``, ``message``, ``object``, ``line``, ``elementId``, ``limit``: ``model``, ``generator`` or null). A live import needs
+  ``BESSER_DB_IMPORT_ALLOW_LIVE`` and a server URL: a file path, a ``sqlite:`` URL and ``env:NAME`` are refused. 400 for invalid
+  input or a failed connection (the URL is never echoed). See :doc:`buml_language/model_building/db_to_buml`.
 - ``POST /get-json-model-from-image`` -- Image to ClassDiagram JSON (requires OpenAI API key);
   what could not be read of the model's answer is in ``warnings`` (``image-import``); with an ``existing_model`` it is a 400
   instead, so that nothing of that diagram is lost
@@ -1488,6 +1498,12 @@ demo token are on ``BackendSettings``; the rest are on the agent's
   process may run (Django's ``startproject`` / ``startapp``, the SQL
   generator's DDL script). Past it the child is killed and the request answers
   504. A blank, unparsable or non-positive value gives the default.
+
+**Database import** (``POST /reverse/db-to-domain-model``, read once at startup):
+
+- ``BESSER_DB_IMPORT_ALLOW_LIVE`` (off) -- Accept an import from a live database URL. Off by default, like
+  ``BESSER_LLM_ALLOW_CUSTOM_BASE_URL``: a hosted server should not connect to any address for anyone. Only the
+  local ``docker-compose.yml`` turns it on. Importing a ``.sql`` dump needs no setting.
 
 **SDMX import** (``POST /sdmx-to-domain-model``, read once at startup):
 

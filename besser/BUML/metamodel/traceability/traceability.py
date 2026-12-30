@@ -9,8 +9,9 @@ an :class:`Artifact` is an entity, an :class:`Operation` is an activity and an
   Its kind is its class: :class:`ModelingSession` edits models and holds the granular
   :class:`ChangeEvent` records of what it did, :class:`CodeGeneration` (a
   :class:`Transformation`) derives code from models, :class:`RequirementExtraction`
-  (a :class:`Transformation` too) derives requirements from a prompt, :class:`Conversation`
-  is a dialogue between a user and an agent. Whether a person or an agent did the
+  (a :class:`Transformation` too) derives requirements from a prompt, :class:`ModelExtraction`
+  (a :class:`Transformation` too) recovers a model from existing code or a database schema
+  (reverse engineering), :class:`Conversation` is a dialogue between a user and an agent. Whether a person or an agent did the
   work is told by its actors, not by its kind; whether edits were made by hand or
   derived by a model generator is told by its tools.
 * An operation reaches its Tools only through its :class:`ToolCall` records: each
@@ -72,6 +73,7 @@ __all__ = [
     "Transformation",
     "CodeGeneration",
     "RequirementExtraction",
+    "ModelExtraction",
     "Conversation",
     "Evidence",
     "RuleEvidence",
@@ -1159,7 +1161,8 @@ class ChangeEvent(TraceElement):
 
 class Operation(TraceElement, ABC):
     """An activity on the project. Abstract: an operation is a :class:`ModelingSession`, a
-    :class:`CodeGeneration`, a :class:`RequirementExtraction` or a :class:`Conversation`.
+    :class:`CodeGeneration`, a :class:`RequirementExtraction`, a :class:`ModelExtraction` or a
+    :class:`Conversation`.
 
     ``started_at`` is the element's timestamp.
 
@@ -1184,7 +1187,7 @@ class Operation(TraceElement, ABC):
                  id: str = None):
         if type(self) in (Operation, Transformation):
             raise TypeError(f"{type(self).__name__} is abstract: use ModelingSession, CodeGeneration, "
-                            "RequirementExtraction or Conversation.")
+                            "RequirementExtraction, ModelExtraction or Conversation.")
         super().__init__(id, started_at)
         self.performed_by: List[Actor] = performed_by
         self.status: ExecutionStatus = status
@@ -1321,8 +1324,8 @@ class ModelingSession(Operation):
 
 class Transformation(Operation, ABC):
     """An operation that derives new artifacts from others (and the trace links
-    between them) without editing anything. Abstract: see :class:`CodeGeneration` and
-    :class:`RequirementExtraction`."""
+    between them) without editing anything. Abstract: see :class:`CodeGeneration`,
+    :class:`RequirementExtraction` and :class:`ModelExtraction`."""
 
 
 class CodeGeneration(Transformation):
@@ -1343,6 +1346,20 @@ class RequirementExtraction(Transformation):
     nothing but requirements (both checked by ``TraceModel.validate``). The
     :class:`Conversation` whose turn gave the prompt is a separate operation, and so is the
     :class:`ModelingSession` that reads the requirements to build the model.
+    """
+
+
+class ModelExtraction(Transformation):
+    """A code-to-model transformation (reverse engineering): a model recovered from existing
+    code or a database schema, by a model generator or by an LLM.
+
+    It reads the :class:`CodeArtifact` records of the source (a table, a column, a foreign key,
+    a class in a source file), writes the :class:`ModelArtifact` records of the recovered
+    elements and links each source to the elements recovered from it. It calls at least one
+    :class:`ModelGenerator` or :class:`LLM` and writes nothing but model artifacts (both checked
+    by ``TraceModel.validate``). Which of the two made a link is told by its evidence: a
+    :class:`RuleEvidence` for a deterministic mapping rule, an :class:`AIEvidence` for an LLM.
+    It is the reverse of a :class:`CodeGeneration`.
     """
 
 
@@ -1783,6 +1800,13 @@ class TraceModel(Model):
                     if not isinstance(artifact, RequirementArtifact):
                         errors.append(f"{where} is a RequirementExtraction that writes {type(artifact).__name__} "
                                       f"{artifact.id!r}: it writes only requirements.")
+            elif isinstance(operation, ModelExtraction):
+                if not any(isinstance(tool, (ModelGenerator, LLM)) for tool in operation.tools):
+                    errors.append(f"{where} is a ModelExtraction that calls no ModelGenerator or LLM.")
+                for artifact in operation.writes:
+                    if not isinstance(artifact, ModelArtifact):
+                        errors.append(f"{where} is a ModelExtraction that writes {type(artifact).__name__} "
+                                      f"{artifact.id!r}: it writes only model artifacts.")
             elif isinstance(operation, Conversation):
                 if not any(isinstance(actor, Agent) for actor in operation.performed_by):
                     errors.append(f"{where} is a Conversation with no Agent among its actors.")

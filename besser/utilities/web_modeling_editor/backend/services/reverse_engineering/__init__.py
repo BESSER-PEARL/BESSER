@@ -12,3 +12,4 @@ from .text_reverse import MAX_TEXT_SIZE as MAX_TEXT_SIZE
 from .text_reverse import TEXT_EXTENSIONS as TEXT_EXTENSIONS
 from .text_reverse import text_import_slots as text_import_slots
 from .text_reverse import text_to_class_diagram as text_to_class_diagram
+from .db_reverse import db_to_domain_model as db_to_domain_model

@@ -11,7 +11,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from besser.BUML.metamodel.traceability import (
     LLM, AIEvidence, Agent, ChangeEvent, ChangeKind, CodeArtifact, CodeGeneration, CodeGenerator, Confidence,
-    Conversation, Editor, ExecutionStatus, LogRecord, LogType, ModelArtifact, ModelGenerator,
+    Conversation, Editor, ExecutionStatus, LogRecord, LogType, ModelArtifact, ModelExtraction, ModelGenerator,
     ModelingSession, Person, PromptArtifact,
     RequirementArtifact, RequirementExtraction, RequirementKind, RuleEvidence, ToolCall, TraceLink, TraceModel,
 )
@@ -23,7 +23,8 @@ from besser.utilities.web_modeling_editor.backend.services.exceptions import Con
 _ACTOR_TYPES = {"Person": Person, "Agent": Agent}
 _OPERATION_TYPES = {
     "ModelingSession": ModelingSession, "CodeGeneration": CodeGeneration,
-    "RequirementExtraction": RequirementExtraction, "Conversation": Conversation,
+    "RequirementExtraction": RequirementExtraction, "ModelExtraction": ModelExtraction,
+    "Conversation": Conversation,
 }
 _TOOL_TYPES = {"Editor": Editor, "CodeGenerator": CodeGenerator, "ModelGenerator": ModelGenerator, "LLM": LLM}
 

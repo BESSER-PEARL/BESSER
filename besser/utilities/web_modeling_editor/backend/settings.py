@@ -288,6 +288,12 @@ class BackendSettings(BaseSettings):
         description="Incident log directory (unset or blank: /app/incidents); set, it also keeps run "
                     "traces and each run's full record (runs/). Read per call.")
 
+    # -- Database import -----------------------------------------------------
+    # Off: a server connecting to any user-given database URL is an SSRF vector.
+    db_import_allow_live: _Flag = Field(
+        False, validation_alias="BESSER_DB_IMPORT_ALLOW_LIVE",
+        description="Accept an import from a live database URL (an SSRF risk on a shared host).")
+
     # -- SDMX import ---------------------------------------------------------
     # The largest message seen (Eurostat Comext DS-045409) is 23.6 MB; parsing
     # takes about 15 times a message's size in memory.

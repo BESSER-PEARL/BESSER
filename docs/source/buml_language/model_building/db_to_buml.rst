@@ -1,0 +1,138 @@
+From an existing database to B-UML
+==================================
+
+BESSER can recover a :doc:`../model_types/structural` from the schema of a database it did not
+generate, and record where each recovered element came from as a
+:doc:`../model_types/traceability`. No LLM is involved: the mapping is deterministic, and the same
+schema always gives the same model, with the same element ids.
+
+.. code-block:: python
+
+    from besser.BUML.notations.db_to_buml import db_to_buml
+
+    result = db_to_buml("mysql+pymysql://user:password@localhost:3306/shop")
+    result.model      # the DomainModel
+    result.trace      # a TraceModel: one ModelExtraction, a link per recovered element
+    result.deviations     # what the model cannot hold, each with where it was read
+
+The source is a SQLAlchemy database URL, or the path of a SQLite file (``.db``, ``.sqlite``,
+``.sqlite3`` or ``.db3``). ``env:NAME`` as the source reads the URL from the environment variable
+``NAME``, so that a password is not typed into a command line or a form.
+MySQL and SQLite are the databases this is written and tested for; another database that
+SQLAlchemy has a dialect and a driver for is read the same way, but is not tested. SQLite
+needs nothing more; MySQL needs ``pymysql``, installed with ``pip install besser[db]``. Only the
+default schema is read. A SQLite file is opened read-only: reading never creates or changes
+it, and a path that does not exist is an error, not an empty model.
+
+The URL is a credential: it is never logged or stored. The trace and the snapshot keep it
+without user name, password or query, and a driver error is redacted before it is logged or
+raised.
+
+A ``.sql`` dump
+---------------
+
+A dump is read with ``kind="ddl"``: the text is parsed (with `sqlglot <https://sqlglot.com>`_), never
+run, so no database is needed. It gives the same snapshot as a live read, so the mapping, the
+trace and the deviations are the same; each item records the line of the dump it was read from.
+
+.. code-block:: python
+
+    result = db_to_buml(open("shop.sql").read(), kind="ddl", dialect="mysql", name="shop.sql")
+
+``CREATE TABLE`` (columns, keys, indexes, checks, comments, enumerations), ``CREATE [UNIQUE] INDEX``,
+``ALTER TABLE ... ADD`` of a constraint and ``CREATE VIEW`` are read. ``INSERT``, ``SET``, ``DROP``
+and the like are skipped; any other statement that could change the schema (a trigger, an
+``ALTER TABLE ... ADD COLUMN``) is logged at warning level and not read. The dialects are
+``mysql`` (tested), ``sqlite`` and ``postgresql``. A dump has no schema name, so the model is
+named by ``model_name``.
+
+Mapping rules
+-------------
+
+* A table becomes a class and a column an attribute of the matching primitive type
+  (``VARCHAR`` → ``str``, ``DECIMAL`` → ``float``, MySQL's ``TINYINT(1)`` → ``bool``). A
+  nullable column is an optional attribute, and the column of a single-column primary key is
+  the ``is_id`` attribute.
+* The length of a ``VARCHAR(n)`` is the attribute's ``max_length`` when the metamodel in use has that field
+  (it is read from ``Property``, so nothing in the importer changes when the field arrives), and is then
+  no deviation. A ``CHAR(n)`` keeps its length too, but stays a deviation: the generators write it as
+  ``VARCHAR``: ``CHAR(2)`` and ``VARCHAR(2)`` are both a string of at most 2 characters in the model, and the
+  difference (fixed length, padding) is the database's, so it is recorded. A column's character set and collation are not held and stay a type detail. With a metamodel
+  that has no ``max_length``, every length is a type detail, as before.
+* The digits of a ``DECIMAL(p, s)`` or ``NUMERIC(p, s)`` are the ``precision`` and ``scale`` of a ``float`` attribute
+  when the metamodel in use has those fields (a ``NUMERIC(p)`` has scale 0), and are then no deviation; the
+  SQL generator writes them back as ``DECIMAL(p, s)``. A pair that is no valid one (a scale above the precision)
+  or a bare ``DECIMAL`` stays as it was.
+* A server default becomes the attribute's ``default_value``, typed as the generators read it: ``DEFAULT 0`` of a
+  boolean column is ``False``, ``'7'`` of an integer column is ``7``, a number of a ``DECIMAL`` is a ``float``,
+  a date or time is its ISO text and a string is its text (parentheses and a cast such as ``::character varying`` are
+  taken off). The SQL generator writes it back as a ``DEFAULT`` clause. A default that is no value of the column's
+  type, such as ``CURRENT_TIMESTAMP``, ``now()`` or ``nextval('s')``, is a ``default`` deviation, and so is any
+  default of a foreign key column (the generators write that column from the association).
+* A column of an enumerated type is typed by an enumeration: one per named database type,
+  else one per column. A default naming one of its values becomes the attribute's default (the literal's name).
+* A foreign key becomes a binary association, and its columns are not attributes, a primary key
+  column that is also a foreign key included (a ``key_is_foreign`` deviation: a generated table gets
+  its own ``id`` primary key and the key is an ordinary column). The end on the referencing class is ``0..1`` when the key
+  columns are nullable, else ``1..1``. The end on the referenced class is ``0..1`` when the key
+  columns are unique or are the primary key (one-to-one), else ``0..*``.
+* A link table (exactly two foreign keys and no other column) becomes a many-to-many
+  association named after the table, instead of a class.
+* A ``CHECK`` that compares one column with a literal (``price > 0``, ``qty >= 1 AND qty <= 100``,
+  ``status = 'open'``) becomes an OCL invariant on the class (``context product inv price_ok: self.price > 0``),
+  the form the SQL generator writes back as a ``CHECK``. A check the reader cannot express this way (``OR``, ``IN``,
+  functions, two columns) stays a ``check`` deviation with the reason.
+
+Element ids
+-----------
+
+Each element gets an id derived from its source, so a later read of the same schema matches
+elements by id: ``db:table:order``, ``db:column:order:customer_id``,
+``db:fk:order:customer_id`` (an association) and ``db:fk_end:order:customer_id:ref`` (its end),
+``db:link:order_product``, ``db:enum:status``. The ids use only the characters the web editor
+keeps (``[A-Za-z0-9_:-]``, at most 128): a name with other characters has them replaced and a
+hash of it appended.
+
+Deviations
+----------
+
+What the model cannot hold is not dropped silently: each item is a ``Deviation`` of the result,
+with its kind, the source item and the id of the element it concerns, and a warning is logged.
+The kinds (``DeviationKind``) are a type detail (a length or precision the metamodel cannot hold, ``UNSIGNED``, a character set, the fixed length of a ``CHAR``), a type typed
+as a string (``JSON``, ``BLOB``, an unknown type), a server default that is an expression, not a value, a composite or missing
+primary key, a primary key that is also a foreign key, a unique constraint, an index, a check, an ``ON DELETE`` / ``ON UPDATE`` action,
+a foreign key to a table that is not a class, a foreign key to a column that is not the
+primary key (``fk_target``), a comment the generators do not write (``comment``), a view, a nullable column the model can only hold as mandatory (``nullable_lost``: an attribute that is unique through
+``is_external_id`` cannot be optional in the editor), an identifier renamed to be a valid B-UML name,
+and a statement of a dump the reader does not understand, such as a trigger or a procedure (``not_read``, with its line).
+A live read reports none of the last kind: it asks the database for tables, views and their constraints only.
+A ``generated_name`` deviation is a table or column the generators would name differently: they
+name a foreign key column after its association end plus ``_id``, make it one column, name a
+link table after the association in lower case and its columns after the association ends. A
+database migrated from the source to the generated schema would rename these columns.
+
+Each deviation also has a ``limit``: ``model`` when B-UML cannot hold the item (a composite key, a nullable unique column, an index, an
+``ON DELETE`` action, a view), ``generator`` when the model can hold it or could, but the SQL generator does not write it (the check is made with that generator; other generators were not compared)
+(a comment, a generated name), and ``None`` when the cause is not decided (a unique constraint).
+
+The trace
+---------
+
+``result.trace`` is a ``TraceModel`` with one ``ModelExtraction`` operation, performed by
+``actor_name`` (``"user"`` by default) with the ``db_to_buml`` ``ModelGenerator``. It reads one
+``CodeArtifact`` per database item (the schema, then each table and, under it, its columns,
+foreign keys, unique constraints, indexes and checks), whose content is the item as one line
+(``name VARCHAR(50) NOT NULL``). A table's artifact spans its statement's lines. For a dump, the schema's artifact
+keeps the dump text (``source_text``, up to one million characters; a larger dump keeps none and a warning is
+logged), so the editor can show the lines each table was read from. It writes one ``ModelArtifact`` per recovered element. Each
+trace link goes from a database item to an element recovered from it, with the mapping rule as
+``RuleEvidence`` (``db_to_buml:column->attribute``, ``db_to_buml:fk->association``...) and a
+confidence of 1.
+
+The three steps can also be run separately: ``read_live`` reads a schema into a
+``SchemaSnapshot``, ``snapshot_to_buml`` maps a snapshot, and ``recovery_trace`` builds the
+trace of a mapping.
+
+The web editor's import returns this trace (as the trace file JSON) with the diagram. Recording is off by default:
+the import dialog has a *Record a trace of this import* box, and only when it is ticked does the new project turn
+trace recording on and start its trace with this one. The project's trace then starts with this operation.

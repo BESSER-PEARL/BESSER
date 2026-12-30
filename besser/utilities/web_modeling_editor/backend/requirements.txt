@@ -39,6 +39,8 @@ cryptography
 openpyxl >= 3.1.0
 # Reads the SQL scripts people import (besser[sql], same pin): a release can change the trees it gives.
 sqlglot==30.41.0
+# The driver of a live MySQL import (db_to_buml), used only when BESSER_DB_IMPORT_ALLOW_LIVE is on; pure Python, MIT.
+pymysql>=1.1.1
 openai >= 1.52.0
 # Governance DSL parser for governed merging gateways (Docker Compose swarms).
 # It depends on besser itself (besser>=6.5.2) and on

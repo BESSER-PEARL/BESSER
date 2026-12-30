@@ -1,0 +1,71 @@
+"""POST /besser_api/reverse/db-to-domain-model: a model recovered from a .sql dump or a live database."""
+
+import sqlite3
+from pathlib import Path
+
+from besser.utilities.web_modeling_editor.backend.settings import get_settings
+
+URL = "/besser_api/reverse/db-to-domain-model"
+SHOP = (Path(__file__).parents[3] / "BUML" / "notations" / "db_to_buml" / "shop_mysql.sql").read_text(encoding="utf-8")
+
+
+def _classes(response):
+    return {n["data"]["name"] for n in response.json()["model"]["nodes"] if n.get("type") == "class"}
+
+
+def test_a_dump_gives_a_class_diagram_and_its_deviations(client):
+    response = client.post(URL, json={"kind": "ddl", "source": SHOP, "name": "shop_mysql.sql", "modelName": "shop"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["diagramType"] == "ClassDiagram" and body["title"] == "shop"
+    assert {"customer", "order", "product"} <= _classes(response)
+    kinds = {w["code"] for w in body["warnings"]}
+    assert {"view", "type_detail"} <= kinds
+    view = next(w for w in body["warnings"] if w["code"] == "view")
+    assert view["object"] == "vip_customer" and view["line"] == 58
+    assert view["limit"] == "model"
+    by_object = {(w["code"], w["object"]): w["limit"] for w in body["warnings"]}
+    assert by_object[("comment", "customer.name")] == "generator"
+    assert by_object[("unique", "customer.unique(email)")] is None
+
+
+def test_a_dump_that_is_not_sql_is_a_400(client):
+    response = client.post(URL, json={"kind": "ddl", "source": "CREATE TABLE ("})
+    assert response.status_code == 400 and "could not be parsed" in response.text
+
+
+def test_a_live_import_is_refused_unless_the_server_allows_it(client, monkeypatch):
+    monkeypatch.setattr(get_settings(), "db_import_allow_live", False)
+    response = client.post(URL, json={"kind": "live", "source": "mysql+pymysql://u:secret@db.example/shop"})
+    assert response.status_code == 400 and "BESSER_DB_IMPORT_ALLOW_LIVE" in response.text
+    assert "secret" not in response.text
+
+
+def test_a_live_import_never_reads_a_file_or_an_environment_variable_of_the_server(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(get_settings(), "db_import_allow_live", True)
+    path = tmp_path / "shop.db"
+    sqlite3.connect(path).executescript("CREATE TABLE a (id INTEGER PRIMARY KEY);")
+    for source in (str(path), f"sqlite:///{path}", "env:HOME"):
+        response = client.post(URL, json={"kind": "live", "source": source})
+        assert response.status_code == 400 and "URL of a database server" in response.text, source
+
+
+def test_a_failed_connection_does_not_echo_the_url(client, monkeypatch):
+    monkeypatch.setattr(get_settings(), "db_import_allow_live", True)
+    response = client.post(URL, json={"kind": "live", "source": "mysql+pymysql://u:hunter2@127.0.0.1:1/shop"})
+    assert response.status_code == 400 and "hunter2" not in response.text
+
+
+def test_the_response_carries_the_trace_of_the_recovery(client):
+    body = client.post(URL, json={"kind": "ddl", "source": SHOP, "name": "shop_mysql.sql", "modelName": "shop"}).json()
+    trace = body["trace"]
+    assert [op["type"] for op in trace["operations"]] == ["ModelExtraction"]
+    assert trace["traceLinks"]
+    assert all(link["evidence"][0]["type"] == "RuleEvidence" for link in trace["traceLinks"])
+    # every recovered attribute is linked from the database column it came from
+    targets = {a["id"]: a["elementId"] for a in trace["artifacts"] if "elementId" in a}
+    linked = {targets[link["targetId"]] for link in trace["traceLinks"]}
+    assert "db:column:customer:email" in linked
+    members = {row["id"] for node in body["model"]["nodes"] for row in node["data"].get("attributes", [])}
+    assert "db:column:customer:email" in members
+

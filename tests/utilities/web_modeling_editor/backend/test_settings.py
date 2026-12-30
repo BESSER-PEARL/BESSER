@@ -216,6 +216,8 @@ ROWS = [
      lambda: _env_float("BESSER_SDMX_MAX_TOTAL_MB", 64.0), lambda s: s.sdmx_max_total_mb),
     ("sdmx_max_concurrent_imports", "BESSER_SDMX_MAX_CONCURRENT_IMPORTS", 2,
      lambda: _env_int("BESSER_SDMX_MAX_CONCURRENT_IMPORTS", 2), lambda s: s.sdmx_max_concurrent_imports),
+    ("db_import_allow_live", "BESSER_DB_IMPORT_ALLOW_LIVE", False,
+     lambda: _env_bool("BESSER_DB_IMPORT_ALLOW_LIVE", False), lambda s: s.db_import_allow_live),
     ("sdmx_allow_custom_url", "BESSER_SDMX_ALLOW_CUSTOM_URL", False,
      lambda: _env_bool("BESSER_SDMX_ALLOW_CUSTOM_URL", False), lambda s: s.sdmx_allow_custom_url),
     ("alloy_max_concurrent_checks", "BESSER_ALLOY_MAX_CONCURRENT_CHECKS", 1,

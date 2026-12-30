@@ -137,7 +137,7 @@ PRIMITIVE_TYPE_MAPPING = {
 TRACE_IMPORT_NAMES = {name: name if name.startswith("Trace") else f"Trace{name}" for name in (
     "TraceModel", "Person", "Agent", "Editor", "CodeGenerator", "ModelGenerator", "LLM", "ModelArtifact",
     "CodeArtifact", "PromptArtifact", "RequirementArtifact", "RequirementKind", "ModelingSession",
-    "CodeGeneration", "RequirementExtraction", "Conversation", "ExecutionStatus", "ChangeEvent", "ChangeKind",
+    "CodeGeneration", "RequirementExtraction", "ModelExtraction", "Conversation", "ExecutionStatus", "ChangeEvent", "ChangeKind",
     "ToolCall", "LogRecord", "LogType", "RuleEvidence", "AIEvidence", "Confidence", "TraceLink",
 )}
 

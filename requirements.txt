@@ -10,6 +10,8 @@ pydantic>=2.6.3
 # which imports from a base install (its LLM SDKs load lazily).
 pydantic-settings>=2.4,<3
 SQLAlchemy>=2.0.29
+# Reads a .sql dump into a schema (db_to_buml); pure Python, MIT, pinned as in the `sql` extra.
+sqlglot==30.41.0
 # The Docker Compose generator writes YAML; the BAF generator reads it.
 PyYAML>=6.0
 # The Spec-Driven Agent's API probes. Not capped at a 0.x minor: besser has to

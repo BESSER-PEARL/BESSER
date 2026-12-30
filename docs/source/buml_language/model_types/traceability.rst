@@ -72,6 +72,13 @@ Concepts
     ``RequirementArtifact`` per requirement (and nothing else) and links the prompt to each;
     it calls at least one ``LLM``. When the editor holds no prompt stating the requirements
     (the request was sent before the page was reloaded), it reads none and links none.
+  - **ModelExtraction** -- a code-to-model **Transformation** (reverse engineering), the
+    reverse of a ``CodeGeneration``: the model elements recovered from existing source (a
+    database schema, a codebase). It reads one ``CodeArtifact`` per source item (a table, a
+    column, a foreign key), writes only ``ModelArtifact`` records and links each source item
+    to the elements recovered from it; it calls at least one ``ModelGenerator`` or ``LLM``
+    (``RuleEvidence`` for a deterministic rule, ``AIEvidence`` for an LLM). See
+    :doc:`../model_building/db_to_buml`.
   - **Conversation** -- a dialogue between a user and an agent (the BESSER assistant);
     each turn is a tool call to the agent's ``LLM``, holding the turn's messages. At
     least one actor is an ``Agent``. What it leads
@@ -123,7 +130,8 @@ messages of a tool call of the trace), that ids are unique, that no artifact is 
 operations and that the tool calls of an operation have distinct sequence numbers. It also
 checks each kind of operation: a ``ModelingSession`` has at least one change, a
 ``CodeGeneration`` calls a ``CodeGenerator`` or an ``LLM``, a ``RequirementExtraction`` calls an
-``LLM`` and writes only requirements, and a ``Conversation`` has an ``Agent`` among its actors.
+``LLM`` and writes only requirements, a ``ModelExtraction`` calls a ``ModelGenerator`` or an ``LLM``
+and writes only model artifacts, and a ``Conversation`` has an ``Agent`` among its actors.
 
 A check is not a concept of its own. A validation gate's outcome (tests run on generated
 code, a linter) is recorded in the ``LogRecord`` messages of the tool call that ran it

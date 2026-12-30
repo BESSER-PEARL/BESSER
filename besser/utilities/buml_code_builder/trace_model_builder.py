@@ -30,7 +30,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, TextIO, Tuple
 
 from besser.BUML.metamodel.traceability import (
     AIEvidence, Agent, Artifact, ChangeEvent, CodeArtifact, CodeGeneration, Confidence, Evidence, LLM,
-    Conversation, LogRecord, ModelArtifact, ModelingSession, Operation, PromptArtifact,
+    Conversation, LogRecord, ModelArtifact, ModelExtraction, ModelingSession, Operation, PromptArtifact,
     RequirementArtifact, RequirementExtraction, RuleEvidence, ToolCall, TraceElement, TraceLink, TraceModel,
 )
 from besser.BUML.metamodel.structural import AssociationClass, DomainModel
@@ -237,7 +237,8 @@ class _TraceWriter:
         kind = type(operation).__name__
         actors = ", ".join(_comment_safe(a.name) for a in operation.performed_by)
         self.out.write(f"\n# Operation {index}: {kind} by {actors}\n")
-        if not isinstance(operation, (ModelingSession, CodeGeneration, RequirementExtraction, Conversation)):
+        if not isinstance(operation, (ModelingSession, CodeGeneration, RequirementExtraction, ModelExtraction,
+                                          Conversation)):
             raise TypeError(f"Unsupported operation type {kind}.")
         specific = ""
         if isinstance(operation, ModelingSession):

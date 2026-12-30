@@ -172,6 +172,8 @@ class WebAppGenerator(GeneratorInterface):
         self.agent_config_yamls = dict(agent_config_yamls or {})
         #: The port of each agent once it is generated; None for one on Telegram, which opens none.
         self._agent_ports: "list[int | None]" = []
+        #: The folder of each agent in ``agents/``: two names that differ in capitals only need two.
+        self._agent_folders: "list[str]" = []
         # Jinja environment configuration
         templates_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
         self.env = CachedEnvironment(loader=FileSystemLoader(templates_path), trim_blocks=True,
@@ -290,6 +292,7 @@ class WebAppGenerator(GeneratorInterface):
 
         seen_slugs = set()
         self._agent_ports = []
+        self._agent_folders = []
         for place, (agent, cfg_yaml, port) in enumerate(
                 zip(self.agent_models, config_yamls, assign_ports(config_yamls))):
             slug = agent_slug(agent)
@@ -300,6 +303,7 @@ class WebAppGenerator(GeneratorInterface):
                 slug = f"{base}_{suffix}"
                 suffix += 1
             seen_slugs.add(slug)
+            self._agent_folders.append(slug)
 
             agent_dir = os.path.join(agents_root, slug)
             os.makedirs(agent_dir, exist_ok=True)
@@ -469,7 +473,7 @@ class WebAppGenerator(GeneratorInterface):
     def _generate_ignore_files(self, env):
         """Keep what a local run leaves behind (database, virtualenv, node_modules) out of git and of the images."""
         self._write_ignore_file('.gitignore', env.get_template('gitignore.j2').render())
-        for folder in ['frontend', 'backend', *(os.path.join('agents', agent_slug(agent)) for agent in self.agent_models)]:
+        for folder in ['frontend', 'backend', *(os.path.join('agents', folder) for folder in self._agent_folders)]:
             self._generate_dockerignore(env, folder)
 
     def _generate_dockerignore(self, env, folder):

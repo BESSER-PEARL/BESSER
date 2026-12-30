@@ -306,18 +306,20 @@ def test_files_that_main_deleted_replaced_or_added_itself_do_not_stop_the_push(g
     assert _sources(github, parted, waiting)["src/größe & co.py"] == "SIZE = 1\n"
 
 
-def test_a_file_that_cannot_be_deleted_in_the_pull_request_is_named(github, parted):  # noqa: F811
+def test_what_the_pull_request_cannot_take_back_is_named(github, parted):  # noqa: F811
     """Dev was squashed into main: both have the file, but not from a commit they share."""
-    github.commit_files(parted, {"src/app.py": _with(APP, LINE_1="main"), "src/draft.py": "DRAFT = 1\n"}, "Squash dev")
+    github.commit_files(parted, {"src/app.py": _with(APP, LINE_1="main"), "src/draft.py": "DRAFT = 1\n",
+                                 "src/other.py": _with(APP, LINE_1="dev", LINE_10=None)}, "Squash dev")
 
     def edit(workdir):
         _write(workdir, "src/app.py", _with(APP, LINE_1="run", LINE_10=None))
+        _write(workdir, "src/other.py", APP)
         os.remove(os.path.join(workdir, "src", "draft.py"))
 
     waiting, answer = _pushed_to_main(github, parted, DEV_MODEL, edit=edit)
 
     assert _conflicts(github, parted, waiting) == ["src/app.py"]
-    assert [warning for warning in answer["warnings"] if "src/draft.py" in warning and "delete" in warning]
+    assert [warning for warning in answer["warnings"] if "leaves out src/draft.py, src/other.py:" in warning]
 
 
 def test_a_save_after_the_branch_was_rewritten_keeps_what_the_branch_has(github, parted):  # noqa: F811

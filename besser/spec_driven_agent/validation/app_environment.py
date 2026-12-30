@@ -47,17 +47,18 @@ _FRAMES_RE = re.compile(r"^  File \".*\n(?:    .*\n)*", re.M)
 
 
 def placeholder_env(folder: str, env: dict, error: str = "", *, first: bool = True,
-                    optional: bool = True) -> dict[str, str]:
+                    optional: bool = True, dispensable: bool = False) -> dict[str, str]:
     """A placeholder for each variable the app in ``folder`` reads with no default and ``env`` lacks.
 
     ``error`` is what its start said: after the ``first``, a word in it is a variable only when the source
     has it as a string of its own. ``optional``: also those whose absence is no error where they are read.
+    ``dispensable``: also those the source says what to do without.
     """
     from besser.utilities.workspace_fs import walk_plain
 
     named = set(_NAMED_RE.findall(error))
     needed, prefixes = set(named) if first else set(), {""}
-    names, dispensable = set(), set()
+    names, without = set(), set()
     reads = (_ITEM_RE, _NAME_ARGUMENT_RE, *(_GET_RES if optional else ()))
     for root, dirs, files in walk_plain(folder):
         dirs[:] = [d for d in dirs if d not in _SKIP_DIRS and not d.startswith(".besser_")]
@@ -70,12 +71,13 @@ def placeholder_env(folder: str, env: dict, error: str = "", *, first: bool = Tr
             except OSError:
                 continue
             names |= {match[2] for pattern in reads for match in pattern.finditer(source)}
-            dispensable |= {match[2] for pattern in _DISPENSABLE_RES for match in pattern.finditer(source)}
+            without |= {match[2] for pattern in _DISPENSABLE_RES for match in pattern.finditer(source)}
             needed |= {name for name in named if f"'{name}'" in source or f'"{name}"' in source}
             prefixes |= set(_PREFIX_RE.findall(source))
     needed |= {prefix + field for field in _MISSING_FIELD_RE.findall(error) for prefix in prefixes}
+    needed |= names if dispensable else names - without
     found = {name: _DATABASE_PLACEHOLDER if name.upper().endswith(("DATABASE_URL", "DB_URL")) else PLACEHOLDER
-             for name in sorted(names - dispensable | needed) if name not in env}
+             for name in sorted(needed) if name not in env}
     if found:
         logger.warning("The app failed as it is; checking it with placeholder values for %s", ", ".join(found))
     return found
@@ -85,8 +87,8 @@ def run_supplied(run, folder: str, env: dict, error: str, failed, *, started: bo
     """``(result, extra)``: ``run(extra)`` with placeholders ``extra`` for an app that failed with ``error``.
 
     Again while it stops at one more variable: names read in a loop or through another name show one at
-    a time. The variables it may do without get one last, when it still fails. ``extra`` is empty, and
-    nothing ran, when it reads no variable. ``started``: ``error`` came after the start, so it is about more
+    a time. The variables it may do without get one last, when it still fails. ``extra`` is empty when it
+    reads no variable, or none that helps. ``started``: ``error`` came after the start, so it is about more
     than variables.
     """
     result, extra = None, {}
@@ -99,6 +101,11 @@ def run_supplied(run, folder: str, env: dict, error: str, failed, *, started: bo
             extra |= more
             if not error:
                 return result, extra
+    # What the source does without the others may be to stop (``else: raise``): then it starts with them.
+    if more := placeholder_env(folder, {**env, **extra}, error, first=False, dispensable=True):
+        last = run({**extra, **more})
+        if not failed(last):
+            return last, {**extra, **more}
     return result, extra
 
 

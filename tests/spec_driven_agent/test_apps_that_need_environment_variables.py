@@ -265,6 +265,12 @@ def test_variables_the_app_can_do_without_stay_unset(tmp_path, player_team_domai
     assert probe_api_scenario(output, [{"method": "GET", "path": "/openapi.json"}])["status"] == "passed"
 
 
+def test_an_app_that_stops_without_a_variable_it_asks_for_first_is_started_with_it(tmp_path, player_team_domain_model):
+    head = "import os\nif os.getenv('JWT_SECRET'):\n    KEY = os.environ['JWT_SECRET']\nelse:\n    raise RuntimeError('no signing key')\n"
+
+    assert collect_constructibility_report(_app(tmp_path, player_team_domain_model, head))["issues"] == []
+
+
 def test_a_real_fault_beside_optional_variables_stays_a_blocker(tmp_path, player_team_domain_model):
     """A placeholder in ``TTL`` stopped the app before the fault, which was then noted as not checked."""
     head = _NEEDS + _FALLBACK + _SWITCH + "raise RuntimeError('adapter is broken')\n"

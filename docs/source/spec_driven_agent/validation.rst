@@ -279,7 +279,8 @@ whose import needs a package only the server lacks, such as a database driver.
 
 A variable the app has a default for keeps it, also one written ``os.getenv("X") or "y"``, and one that only
 switches a feature on (``if os.getenv("X"):``) stays unset. Any other variable the app reads without failing gets a
-placeholder last, when the app still fails with those it needs. An app that starts and has a create or an action that
+placeholder last, when the app still fails with those it needs. If it fails even then, all of them get one, and that
+counts only when the app then works. An app that starts and has a create or an action that
 crashes is run again in the same way. Each entity then has the result of the run where it did best, so a crash that
 only a placeholder causes is not reported, and one that is there in every run is.
 

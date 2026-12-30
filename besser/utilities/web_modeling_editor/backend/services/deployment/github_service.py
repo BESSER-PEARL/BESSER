@@ -878,25 +878,25 @@ class GitHubService:
                             for path, entry in held.items() if merged.sources_built and entry["mode"] in _FILE_MODES
                             and model_merge.is_model_path(path) and path not in merged.files]
 
-        changed, not_deleted = [], []
+        changed, not_shown = [], []
         for entry in entries:
             path = entry["path"]
-            now = held.get(path) or {"sha": None, "mode": entry["mode"]}
             sha = entry["sha"] if "sha" in entry else git_blob_sha(entry["content"].encode("utf-8"))
+            now, then = [(tree.get(path) or {**entry, "sha": None}) for tree in (held, shared)]
             if (sha, entry["mode"]) == (now["sha"], now["mode"]):
                 continue  # the branch has it so already: left out, the branch's stays
-            if sha is None and path not in shared:
-                not_deleted.append(path)
+            if (sha, entry["mode"]) == (then["sha"], then["mode"]):
+                not_shown.append(path)  # as the shared commit has it, so there is no change to show
             else:
                 changed.append(entry)
         tree_sha = await self._get_commit_tree_sha(owner, repo_name, start)
         if changed:
             tree_sha = await self._create_tree(owner, repo_name, changed, base_tree=tree_sha)
         warnings = []
-        if not_deleted:
-            logger.warning("The pull request into %s/%s cannot delete %s", owner, repo_name, not_deleted)
-            warnings.append(f"The pull request does not delete {', '.join(sorted(not_deleted))}, because the branch it "
-                            "goes to got the file on its own. Delete it there if it is no longer needed.")
+        if not_shown:
+            logger.warning("The pull request into %s/%s cannot take back %s", owner, repo_name, not_shown)
+            warnings.append(f"The pull request leaves out {', '.join(sorted(not_shown))}: deleting it or setting it back "
+                            "would take back what the branch it goes to got on its own. Do that there if it is right.")
         return await self._create_commit(owner, repo_name, commit_message, tree_sha, start), warnings
 
     async def _merge_text(self, owner: str, repo_name: str, path: str, base: Optional[str], ours: str,

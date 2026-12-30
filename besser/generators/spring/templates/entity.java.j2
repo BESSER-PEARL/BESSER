@@ -28,6 +28,9 @@ public {% if is_abstract %}abstract {% endif %}class {{ class_name }}{% if paren
 {% endif %}
 {% if attribute.is_enum %}
     @Enumerated(EnumType.STRING)
+{% if not attribute.is_optional %}
+    @Column(nullable = false)
+{% endif %}
 {% else %}
     @Column(name = "{{ attribute.column_name }}"{% if attribute.max_length is not none %}, length = {{ attribute.max_length }}{% endif %}{% if not attribute.is_optional %}, nullable = false{% endif %})
 {% endif %}

@@ -59,6 +59,7 @@ from besser.utilities.buml_code_builder import (
     gui_model_to_code,
     agent_model_to_code,
 )
+from besser.BUML.metamodel.gui.dashboard import login_components
 from besser.generators.agents.baf_version import BAF_VERSION
 from besser.generators.web_app.web_app_generator import agent_slug
 from besser.utilities.buml_code_builder.common import safe_var_name
@@ -383,9 +384,6 @@ async def deploy_webapp_to_github(
             )
 
         web_app_options = kept_options("web_app", body.get("settings"))
-        if web_app_options["accounts"]:
-            raise HTTPException(status_code=400, detail=render_blueprint.ACCOUNTS_NOT_KEPT)
-
         # Process diagrams to BUML
         buml_model = process_class_diagram(class_diagram_data)
         gui_model = process_gui_diagram(
@@ -393,6 +391,8 @@ async def deploy_webapp_to_github(
             class_diagram_data.get("model"),
             buml_model
         )
+        if web_app_options["accounts"] or login_components(gui_model):
+            raise HTTPException(status_code=400, detail=render_blueprint.ACCOUNTS_NOT_KEPT)
 
         # Collect every AgentDiagram in the project (multi-agent support).
         # Uniqueness enforcement and BUML conversion live in the shared helper.

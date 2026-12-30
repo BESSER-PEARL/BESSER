@@ -278,7 +278,8 @@ inherited, else by its first own attribute.
 **Home page**
 
 `http://localhost:8000 <http://localhost:8000>`_ leads to the admin. With a GUI model that has a ``DataList`` with a data
-source (``list_sources``) it shows the home page of the generated pages instead. For a home page of your own, add its
+source (``list_sources``) it shows the home page of the generated pages instead. Its pages are open to everybody and leave out a
+:ref:`login component <gui-login>`, with a warning. For a home page of your own, add its
 path to the list in ``urls.py`` of the project.
 
 .. versionchanged:: 9.1.0

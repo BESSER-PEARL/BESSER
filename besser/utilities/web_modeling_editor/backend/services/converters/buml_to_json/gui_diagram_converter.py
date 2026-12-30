@@ -54,6 +54,7 @@ from besser.BUML.metamodel.gui.dashboard import (
     LookupColumn,
     ExpressionColumn,
     LineChart,
+    LoginComponent,
     Map,
     MetricCard,
     PieChart,
@@ -582,6 +583,8 @@ def _apply_component_specific_attributes(element: ViewComponent, attrs: Dict[str
         _apply_map_attributes(element, attrs)
     elif isinstance(element, AgentComponent):
         _apply_agent_component_attributes(element, attrs)
+    elif isinstance(element, LoginComponent):
+        _apply_login_component_attributes(element, attrs)
     elif isinstance(element, Alert):
         _apply_alert_attributes(element, attrs)
     elif isinstance(element, InputField):
@@ -1006,6 +1009,10 @@ def _apply_map_attributes(map_comp: Map, attrs: Dict[str, Any]) -> None:
 def _apply_agent_component_attributes(agent: AgentComponent, attrs: Dict[str, Any]) -> None:
     attrs.setdefault("agent-name", getattr(agent, "agent_name", None) or "")
     attrs.setdefault("agent-title", getattr(agent, "agent_title", None) or DEFAULT_AGENT_TITLE)
+def _apply_login_component_attributes(login: LoginComponent, attrs: Dict[str, Any]) -> None:
+    attrs["data-providers"] = ",".join(login.providers)
+    attrs["data-password"] = "true" if login.password else "false"
+    _set_attribute(attrs, "data-title", login.title)
 def _apply_alert_attributes(alert: Alert, attrs: Dict[str, Any]) -> None:
     """Expose Alert traits so parse_alert can rebuild them on re-import.
 
@@ -1366,6 +1373,7 @@ def _infer_component_type(element: ViewComponent) -> Optional[str]:
         MetricCard: "metric-card",
         Map: "map",
         AgentComponent: "agent-component",
+        LoginComponent: "login",
     }
     for cls, comp_type in mapping.items():
         if isinstance(element, cls):

@@ -1,15 +1,17 @@
-def generate_docker_files(path: str = "output_backend", include_nn: bool = False, accounts: bool = False):
+def generate_docker_files(path: str = "output_backend", include_nn: bool = False, accounts: bool = False,
+                          sign_in_providers: bool = False):
     """Write Dockerfile, requirements.txt, .dockerignore and the image script.
 
     ``include_nn`` adds the neural-network runtime, modules and PyTorch for
     backends with methods implemented by a neural network. ``accounts`` adds
-    ``accounts.py`` and what it needs installed.
+    ``accounts.py`` and what it needs installed, ``sign_in_providers`` the same
+    for ``sign_in_providers.py``.
     """
-    generate_dockerfile(path, include_nn, accounts)
+    generate_dockerfile(path, include_nn, accounts, sign_in_providers)
     generate_docker_image(path)
     pass
 
-def generate_dockerfile(path: str, include_nn: bool = False, accounts: bool = False):
+def generate_dockerfile(path: str, include_nn: bool = False, accounts: bool = False, sign_in_providers: bool = False):
     # Late imports: both pull in the metamodel, keep this module light.
     from besser.generators.backend.nn_methods import NN_PACKAGE, TORCH_REQUIREMENT
     from besser.generators.rest_api.rest_api_generator import ALEMBIC_REQUIREMENT
@@ -18,6 +20,9 @@ def generate_dockerfile(path: str, include_nn: bool = False, accounts: bool = Fa
     accounts_copy = "COPY accounts.py ./\n" if accounts else ""
     # The newest versions that install on the image's Python 3.9.
     accounts_requirements = "argon2-cffi==25.1.0\nlimits==4.2\n" if accounts else ""
+    if sign_in_providers:
+        accounts_copy += "COPY sign_in_providers.py ./\n"
+        accounts_requirements += "pyjwt[crypto]==2.10.1\n"
     with open(path + '/Dockerfile', 'w') as dockerfile:
         dockerfile.write('''FROM python:3.11-slim
 

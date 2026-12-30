@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 from besser.BUML.metamodel.gui import GUIModel, Module, Button, DataList, DataSourceElement
+from besser.BUML.metamodel.gui.dashboard import login_components
 from besser.BUML.metamodel.structural import (
     AssociationClass, Class, Constraint, DomainModel, Enumeration, Method, PrimitiveDataType, Property,
     UNLIMITED_MAX_MULTIPLICITY,
@@ -1140,6 +1141,9 @@ JAZZMIN_SETTINGS = {{
         database, the migrations and the user's own.
         """
         require_valid_identifiers(self.model)
+        if login_components(self.gui_model):
+            logger.warning("The Django project leaves out the login component of the GUI model: its pages are open to "
+                           "everybody, and only its admin asks people to sign in.")
 
         try:
             # Everything is anchored on the output directory; the caller's cwd is never touched.

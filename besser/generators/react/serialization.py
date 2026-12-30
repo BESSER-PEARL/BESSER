@@ -37,6 +37,7 @@ from besser.BUML.metamodel.gui.dashboard import (
     LookupColumn,
     ExpressionColumn,
     LineChart,
+    LoginComponent,
     Map,
     MetricCard,
     PieChart,
@@ -81,6 +82,7 @@ from besser.utilities.utils import display_order_key
 
 from .api_client import api_client_context
 from .editor_colors import follow_dark_setting_inline
+from .login import SIGN_IN_TITLE, login_context
 from .routes import page_route
 
 logger = logging.getLogger(__name__)
@@ -278,6 +280,7 @@ class GuiSerializationMixin:
             "font_stylesheets": font_stylesheets,
             "currency": self.gui_model.currency,
             "accounts": self.accounts,
+            **login_context(self.gui_model, components_payload["pages"], meta.get("main_page_id"), self.accounts),
         }
 
     def _serialize_gui_model(self) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
@@ -992,6 +995,10 @@ class GuiSerializationMixin:
             node["agent-title"] = self._agent_title(element)
             node["agent_name"] = element.agent_name or ""
             node["agent_title"] = node["agent-title"]
+
+        if isinstance(element, LoginComponent):
+            node["login"] = {"title": SIGN_IN_TITLE if element.title is None else element.title,
+                             "providers": element.providers, "password": element.password}
 
         # Clean up raw GrapesJS series from attributes for chart components
         # We use the processed series array instead of the raw JSON string
@@ -2398,6 +2405,8 @@ class GuiSerializationMixin:
             return "map"
         if isinstance(element, AgentComponent):
             return "agent-component"
+        if isinstance(element, LoginComponent):
+            return "login"
         if isinstance(element, Alert):
             return "alert"
         return "component"
@@ -2489,6 +2498,8 @@ class GuiSerializationMixin:
                 used_types.add('Map')
             elif isinstance(element, AgentComponent):
                 used_types.add('AgentComponent')
+            elif isinstance(element, LoginComponent):
+                used_types.add('LoginComponent')
             elif isinstance(element, RecordDetails):
                 used_types.add('RecordDetails')
 

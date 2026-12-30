@@ -70,7 +70,7 @@ What it refuses
 - a file another program is writing to.
 
 A table the model does not have, such as one of your own, is left as it is with a warning, unless ``--drop`` names
-it. The tables of an app's accounts, ``besser_account`` and ``besser_session``, always stay, and are not named.
+it. The tables of an app's accounts, such as ``besser_account`` and ``besser_session``, always stay, and are not named.
 
 Do not count on an index you added to a table of the model: a table that differs from ``sql_alchemy.py`` is made
 anew without it, also when the model did not change, as the index can be the difference. Warnings name such indexes,

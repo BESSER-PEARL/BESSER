@@ -333,8 +333,15 @@ An app or a FastAPI backend can ask people to sign in. The option is ``accounts`
   anybody. The administrator adds the other accounts, as member or administrator.
 * A web app has a sign-in screen and an account menu: change the password, manage the accounts, sign out. Every route
   of the API needs a signed-in account.
-* The app needs two more packages, ``argon2-cffi`` and ``limits``. They are in its ``requirements.txt``.
+* **A page to sign in on.** With a login component on a page of the GUI model, a web app asks people to sign in there, on
+  all its pages, without the option. It can offer **Google and Microsoft** beside the user name and the password. The
+  administrator adds people by e-mail address: having a Google or Microsoft account alone opens nothing. A button appears
+  once the client id and the secret are in the environment of the app, whose ``README.md`` says what to register. An app
+  that has accounts already keeps them. See :ref:`gui-login` and :ref:`backend-providers`.
+* The app needs two more packages, ``argon2-cffi`` and ``limits``, and with a provider ``pyjwt`` and ``httpx``. They are in its
+  ``requirements.txt``.
 * There are no rights per class or per record. An agent of the app answers anyone who reaches its port, signed in or not.
+* Django projects and Flutter apps leave the login component out, with a warning.
 * An app with accounts is refused for Render, whose free plan deletes the database, and the accounts with it.
 
 See :ref:`backend-accounts` and :doc:`../../generators/full_web_app`.

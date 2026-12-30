@@ -4,6 +4,7 @@ The editor's switch "People sign in" sends ``accounts: true`` in the request's c
 or with a project saved before the switch existed, the answer is the app as it was: open to anyone.
 """
 
+import copy
 import io
 import zipfile
 
@@ -69,16 +70,33 @@ def test_a_value_that_is_not_true_or_false_is_refused(client, generator):
     assert "accounts must be true or false" in response.text
 
 
-@pytest.mark.parametrize("accounts, status", [(True, 400), (False, 200)])
-def test_an_app_whose_people_sign_in_is_not_deployed_to_render(client, github, accounts, status):  # noqa: F811
+def _with_login(project, **attributes):
+    """The project with a login component on its first page."""
+    project = copy.deepcopy(project)
+    page = project["diagrams"]["GUINoCodeDiagram"][0]["model"]["pages"][0]
+    page["frames"][0]["component"].setdefault("components", []).append(
+        {"type": "login", "attributes": {"id": "login", "data-providers": "google", **attributes}})
+    return project
+
+
+def test_a_login_component_turns_it_on(client):
+    files = _files(client.post(PLAIN_PROJECT, json=_with_login(_project("web_app", {"accounts": False}))))
+    assert {"backend/accounts.py", "backend/sign_in_providers.py", "frontend/src/accounts/SignInPanel.tsx"} <= set(files)
+    assert "GOOGLE_CLIENT_ID" in files["README.md"].decode()
+
+
+@pytest.mark.parametrize("accounts, login, status", [(True, False, 400), (False, True, 400), (False, False, 200)])
+def test_an_app_whose_people_sign_in_is_not_deployed_to_render(client, github, accounts, login, status):  # noqa: F811
     """Render's free plan loses the accounts, and the next visitor would become the administrator."""
     project = _project("web_app", {})
+    if login:
+        project = _with_login(project)
     project["settings"]["generatorOptions"] = {"web_app": {"accounts": accounts}}
     project["deploy_config"] = {"repo_name": "library"}
 
     response = client.post("/besser_api/github/deploy-webapp", json=project, headers=SESSION)
 
     assert response.status_code == status, response.text
-    assert bool(github.repos) is not accounts
-    if accounts:
+    assert bool(github.repos) is (status == 200)
+    if status == 400:
         assert "would become its administrator" in response.json()["detail"]

@@ -563,6 +563,7 @@ KNOWN_FINDING_PREFIXES = NOT_CONFIRMED_PREFIXES + (
     "verification setup:", "syntax error in", "dependency conflict in", "frontend contract:",
     "api url:", "form create target:", "form route:", "form json textarea:", "form field type:",
     "screen:", "screen api route:", "screen crash:", "agent left out:", "api call:", "data contract:", "model conformance:",
+    "sign-in:",
     "missing module:", "mapper config:", "application startup:", "python contract:",
     "api scenario:", "regression:", "runtime gate:", "requirement:", "requirement partial:",
     REQUIREMENT_UNSUPPORTED, "action contract:", "task incomplete:", "model contract:", "create contract:", "action call:",
@@ -665,6 +666,9 @@ def _classify_issue(message: str) -> ValidationIssue:
     # previous run (model_conformance.py): a removed attribute still defined,
     # an added one missing, a stale type or optionality.
     if lower.startswith("model conformance:"):
+        return ValidationIssue("blocker", text)
+    # The app has accounts it does not use (sign_in.py): its data is open, or nobody can sign in.
+    if lower.startswith("sign-in:"):
         return ValidationIssue("blocker", text)
 
     # An import naming a module the app does not ship is fatal at startup, and

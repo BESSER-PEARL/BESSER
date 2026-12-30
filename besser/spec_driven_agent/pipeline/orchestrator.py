@@ -213,6 +213,7 @@ from besser.spec_driven_agent.validation.python_imports import (
     _import_time_server_starts,
     _unresolvable_local_imports,
 )
+from besser.spec_driven_agent.validation.sign_in import collect_sign_in_issues
 from besser.spec_driven_agent.validation.toolchain import (
     _collapse_repeated_names,
     PYTHON_CONTRACT_REPEATED_NAME_RE,
@@ -4527,6 +4528,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         raw_issues.extend(self._collect_missing_frontend_issue())
         raw_issues.extend(self._collect_data_contract_issues())
         raw_issues.extend(self._collect_model_conformance_issues())
+        raw_issues.extend(collect_sign_in_issues(self.output_dir))
         raw_issues.extend(self._diagram_link_issues())
 
         # Model-derived acceptance matrix: per entity — route present,

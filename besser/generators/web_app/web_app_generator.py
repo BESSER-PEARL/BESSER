@@ -235,9 +235,10 @@ class WebAppGenerator(GeneratorInterface):
         self._generate_readme(self.env)
 
     def generate_model_output(self):
-        """Write only the output derived from the domain model alone, as ``generate`` writes it:
-        the backend and the frontend's typed API client
-        (``backend/`` and ``frontend/src/api/generated/``). Needs no GUI model."""
+        """Write only the output that is no screen, as ``generate`` writes it: the backend and the
+        frontend's typed API client (``backend/`` and ``frontend/src/api/generated/``). Of the GUI
+        model it needs only the login components: without one the backend has accounts only when
+        the option ``accounts`` asks for them."""
         with self._placeholders_pruned():
             self._generate_backend(self.env)
             self._generate_backend_dockerfile(self.env)

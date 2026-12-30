@@ -158,6 +158,7 @@ _SIMPLE = (
     ("endpoint coherence:", "A screen calls an API route or client function the backend does not have."),
     ("data contract", "The code does not match the class diagram (an identifier or a field type)."),
     ("model conformance:", "The backend does not match the latest changes to the class diagram."),
+    ("sign-in:", "The app has a sign-in that is not in use, so its data is open or nobody can sign in."),
     ("missing module:", "The code imports a module that is not in the output, so the app cannot start."),
     ("mapper config:", "The database layer does not load, so requests that use the database fail."),
     ("application startup:", "The app does not start."),

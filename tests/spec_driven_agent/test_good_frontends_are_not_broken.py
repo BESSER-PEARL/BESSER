@@ -137,7 +137,7 @@ _UNDEFINED = "src/App.tsx(5,1): error TS2304: Cannot find name 'cuont'.\n"
 def test_the_projects_a_vite_tsconfig_refers_to_are_checked(tmp_path, monkeypatch, installed):
     issues, read = _tsc(tmp_path, monkeypatch, _VITE, {"tsconfig.app.json": _UNDEFINED}, installed)
 
-    assert read == ["tsconfig.app.json", "tsconfig.node.json"]
+    assert read == (["."] if installed else ["tsconfig.json"]) + ["tsconfig.app.json", "tsconfig.node.json"]
     assert f"tsc [.]: {_UNDEFINED.strip()}" in issues
     assert not (tmp_path / toolchain._TSC_PROBE_NAME).exists()
 
@@ -151,7 +151,7 @@ def test_a_good_vite_project_has_no_finding(tmp_path, monkeypatch):
     ({"tsconfig.json": "{broken"}, ["."]),
     ({"tsconfig.json": '{"files": [], "references": [{"path": "../other"}, {"path": "./web"}]}',
       "web/tsconfig.json": '{"files": [], "references": [{"path": "./tsconfig.app.json"}, {"path": ".."}]}',
-      "web/tsconfig.app.json": "{}"}, ["web/tsconfig.app.json"]),
+      "web/tsconfig.app.json": "{}"}, [".", "web/tsconfig.json", "web/tsconfig.app.json"]),
 ])
 def test_other_configs_are_read_as_they_are(tmp_path, monkeypatch, files, expected):
     assert _tsc(tmp_path, monkeypatch, files, {})[1][:len(expected)] == expected
@@ -161,3 +161,14 @@ def test_a_component_only_its_own_compiler_reads_is_no_type_error(tmp_path, monk
     said = ("src/main.ts(2,17): error TS2307: Cannot find module './App.vue' or its corresponding type "
             "declarations.\n")
     assert _tsc(tmp_path, monkeypatch, _VITE, {"tsconfig.app.json": said})[0] == []
+
+
+@pytest.mark.parametrize("diagnostic", [
+    "tsconfig.json(1,45): error TS6046: Argument for '--target' option must be: 'es2022'.",
+    "tsconfig.json(1,63): error TS5024: Compiler option 'references' requires a value of type object.",
+])
+@pytest.mark.parametrize("installed", [True, False])
+def test_a_solution_config_is_validated_as_well_as_its_sources(tmp_path, monkeypatch, diagnostic, installed):
+    issues, _ = _tsc(tmp_path, monkeypatch, _VITE, {".": diagnostic, "tsconfig.json": diagnostic}, installed)
+
+    assert f"tsc [.]: {diagnostic}" in issues

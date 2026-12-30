@@ -577,6 +577,8 @@ _TSC_MISSING_MODULE_RE = _re.compile(
 _TSC_COMPONENT_FILE_RE = _re.compile(r"error TS2307: Cannot find module ['\"][^'\"]+\.(?:vue|svelte|astro)['\"]")
 # TS1000-TS1999 is the syntactic range; no dependency install can change it.
 _TSC_SYNTAX_RE = _re.compile(r"error TS1\d{3}:")
+# Invalid option names/types/values are config syntax, independent of packages.
+_TSC_INVALID_OPTION_RE = _re.compile(r"error TS(?:5023|5024|5025|6046):")
 
 
 # Written next to the real tsconfig so its relative include/exclude/baseUrl
@@ -597,10 +599,10 @@ _TSC_PROBE_BODY = (
 
 
 def _tsc_configs(project_dir: str) -> list[str]:
-    """The configs of ``project_dir`` that name source files, relative to it.
+    """The solution and source configs of ``project_dir``, relative to it.
 
     ``npm create vite`` writes a ``tsconfig.json`` with ``"files": []`` and ``references``: with ``-p``
-    tsc checks nothing there and passes, so the projects it refers to are checked instead.
+    tsc checks no source there, so check its configuration and the projects it refers to.
     """
     from besser.spec_driven_agent.validation.write_diagnostics import _jsonc_to_json
 
@@ -611,6 +613,7 @@ def _tsc_configs(project_dir: str) -> list[str]:
         if config in seen:
             continue
         seen.add(config)
+        found.append(config)
         try:
             with open_plain(os.path.join(project_dir, config), root=project_dir, encoding="utf-8-sig") as handle:
                 options = json.loads(_jsonc_to_json(handle.read()))
@@ -618,7 +621,6 @@ def _tsc_configs(project_dir: str) -> list[str]:
             options = None  # tsc says what is wrong with it
         references = options.get("references") if isinstance(options, dict) else None
         if not (isinstance(references, list) and options.get("files") == [] and "include" not in options):
-            found.append(config)
             continue
         for reference in references:
             path = reference.get("path") if isinstance(reference, dict) else None
@@ -728,7 +730,7 @@ def _demote_tsc_without_deps(
             real.append(line)
         elif _is_real_undefined_name(line):
             real.append(line)
-        elif _TSC_SYNTAX_RE.search(line):
+        elif _TSC_SYNTAX_RE.search(line) or _TSC_INVALID_OPTION_RE.search(line):
             # TS1xxx is the grammar, not the type system: an unparseable file
             # is unparseable installed or not, so it stays a blocker.
             real.append(line)

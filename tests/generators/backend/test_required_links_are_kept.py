@@ -252,7 +252,7 @@ def test_null_for_a_required_list_is_an_empty_list(answers):
         _knows(), _add("person"), _add("person", knows=[1]), _change("person", 2, knows=None),
         ("GET", "/person/2/", None))[-2:]
 
-    assert refused == [400, "At least 1 Person(s) required"]
+    assert refused == [422, "At least 1 Person(s) required"]
     assert after[1]["knows_ids"] == [1]
 
 
@@ -288,8 +288,8 @@ def test_a_child_is_not_taken_from_the_parent_it_requires(answers):
 
 
 @pytest.mark.parametrize("request_, status, message", [
-    (_change("team", 1, players=[]), 400, "At least 1 Player(s) required"),
-    (_change("team", 1, players=None), 400, "At least 1 Player(s) required"),
+    (_change("team", 1, players=[]), 422, "At least 1 Player(s) required"),
+    (_change("team", 1, players=None), 422, "At least 1 Player(s) required"),
     (_change("player", 1, team=None), 409, "Team 1 requires at least 1 players"),
     (_change("player", 1, team=2), 409, "Team 1 requires at least 1 players"),
     (_change("team", 2, players=[1, 2]), 409, "Team 1 requires at least 1 players"),

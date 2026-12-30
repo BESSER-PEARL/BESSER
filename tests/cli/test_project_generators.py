@@ -295,8 +295,9 @@ def test_info_describes_a_class_as_the_projects_generator_writes_it(strict, bess
 def test_info_keeps_the_backend_of_besser_beside_a_generator_of_the_project(strict, besser, write):
     write("besser.toml", STRICT_CONFIG + '\n[output.api]\ngenerator = "backend"\ndir = "api"\n')
     lines = besser("info", "library.py", "--class", "Book").stdout.splitlines()
-    assert lines[-4].startswith("  backend routes: POST|GET /book/, ")
-    assert lines[-3] == "  backend code: sql_alchemy.Book (table book), pydantic_classes.BookCreate, database.get_db"
+    assert lines[-5].startswith("  backend routes: POST|GET /book/, ")
+    assert lines[-4] == "  backend code: sql_alchemy.Book (table book), pydantic_classes.BookCreate, database.get_db"
+    assert lines[-3].startswith("  backend answers: GET /book/, GET /book/search/: [object, ...]; ")
     assert lines[-2] == "  strict routes: POST|GET /book/, GET /book/{id}/"
     assert "backend routes per class X" in besser("info", "library.py").stdout
 

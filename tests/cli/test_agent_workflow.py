@@ -313,7 +313,10 @@ def test_guide_prints_the_rules_in_little_space(besser):
     # (Raised again, from 4850 bytes and 62 lines, for what sessions read generated code to find or lost
     # calls on: a route with its database imports as code to copy, 14 lines; derived and read-only on an
     # attribute that exists; a rename that runs once.)
-    assert len(GUIDE.encode("utf-8")) < 5700 and len(GUIDE.splitlines()) <= 81
+    # (Raised from 5700 bytes and 81 lines: what [1] and a default ask of a request, and which class of a
+    # many-to-many answers under other keys. A project without pages reads fewer lines than before.)
+    assert len(GUIDE.encode("utf-8")) < 5950 and len(GUIDE.splitlines()) <= 84
+    assert len(guide_text(pages=False).splitlines()) <= 81
     assert "`set-attribute Deal.total --derived` (or `--read-only`; `--no-derived` undoes it)" in GUIDE
     assert "Run a rename once: again, it fails (the old name is gone)." in GUIDE
     # After hand-written code too: a run that edited extensions.tsx at three steps ran no apply at those
@@ -411,12 +414,16 @@ def test_answers(client):
     library_id = library["library"]["id"]
     book = {"title": "T", "pages": 3, "release": "2024-01-31", "library": library_id}
     assert client.post("/book/", json=book).status_code == 422  # a required end missing
-    assert client.post("/book/", json={**book, "authors": []}).status_code == 400
-    assert client.post("/book/", json={**book, "authors": [999]}).status_code == 404  # an unknown id in a list
-    assert client.post("/book/", json={**book, "library": 999, "authors": [author["id"]]}).status_code == 400
+    assert client.post("/book/", json={**book, "authors": []}).status_code == 422
+    assert client.post("/book/", json={**book, "authors": [999]}).status_code == 404
+    assert client.post("/book/", json={**book, "library": 999, "authors": [author["id"]]}).status_code == 404
     created = client.post("/book/", json={**book, "authors": [author["id"]]}).json()
     assert set(created) == {"book", "author_ids"}  # many-to-many: "<other class>_ids"
     assert created["book"]["library_id"] == library_id  # a to-one end: "<end>_id"
+    # A default is not optional: the attribute can be left out, not be null.
+    assert client.post("/rating/", json={}).json()["score"] == 0
+    assert client.post("/rating/", json={"score": None}).status_code == 422
+    assert client.post("/rating/", json={"note": None}).status_code == 200
     deal = client.post("/deal/", json={"amount": 2}).json()  # no to-many end: the object
     assert deal == {"id": deal["id"], "amount": 2.0}
     assert client.put(f"/deal/{deal['id']}/", json={"amount": 3}).json()["amount"] == 3.0
@@ -444,6 +451,7 @@ add-class Sale title:str
 add-class Step title:str
 add-class Seat title:str
 add-class Badge title:str
+add-class Rating score:int=0 note:str?
 add-association sale_steps "sale:Sale[1]" "steps:Step[1..*]" --composite
 add-association badge_seat "badge:Badge[1]" "seat:Seat[1]"
 """)
@@ -453,7 +461,7 @@ add-association badge_seat "badge:Badge[1]" "seat:Seat[1]"
                          '[output.backend]\ngenerator = "backend"\ndir = "backend"\n')
     # With both options off the project reads the guide's other lines: a fixture to write, two answer shapes.
     guide = besser("guide", output=None).stdout
-    plain = guide_text(tests=False, uniform_responses=False)
+    plain = guide_text(tests=False, uniform_responses=False, pages=False)
     # The guide of a project names the extension file by its path there.
     assert guide == _project_guide(plain, "backend") != GUIDE
     assert 'read it as `body.get("x", body)`' in guide and "generated tests" not in guide
@@ -465,8 +473,26 @@ add-association badge_seat "badge:Badge[1]" "seat:Seat[1]"
     assert run.returncode == 0, run.stdout + run.stderr
     assert "tests: 1 passed" in run.stdout
     # What the test above checks.
-    assert ("an end with lower bound 1 is required (422 when missing, 400 when empty) unless\nthe other class holds the "
-            "link (one-to-many, 1:1); an unknown id is 400 (404 in a list)") in GUIDE
+    assert ("an end with lower bound 1 is required (422 when missing or empty) unless\nthe other class holds the "
+            "link (one-to-many, 1:1); an unknown id is 404") in GUIDE
+
+
+def test_a_backend_project_is_told_nothing_of_a_frontend(besser, tmp_path):
+    """Its guide sent the agent to web pages, and info spoke of pages it does not have."""
+    assert besser("init").returncode == 0
+    applied = besser("apply", "--json").json
+    texts = [(tmp_path / "AGENTS.md").read_text(encoding="utf-8"), besser("guide", output=None).stdout,
+             besser("info", "model.py").stdout, besser("info", "model.py", "--class", "Book").stdout,
+             besser("apply", output="full").stdout, *applied["notes"], *applied["warnings"]]
+
+    assert applied["ok"] and applied["frontend"] is None
+    for text in texts:
+        text = text.replace("/paginated/", "").replace("pages:int", "").replace("Book.pages", "")
+        assert not re.search(r"\b(react|frontend|pages?|screens?|npm|tsx?|vite|web_app|gui|UI)\b", text, re.IGNORECASE), text
+    # An added output that has pages brings their lines back.
+    config = tmp_path / "besser.toml"
+    config.write_text(config.read_text().replace('generator = "backend"', 'generator = "web_app"'))
+    assert GUI_GUIDE.splitlines()[0] in besser("guide", output=None).stdout
 
 
 def test_a_constraint_makes_the_generated_tests_send_values_a_rule_accepts(besser, write, tmp_path):
@@ -508,7 +534,7 @@ def test_a_build_keeps_the_guide_in_agents_md_in_step_with_the_options(besser, w
     run = besser("build", "--json")
 
     agents = (tmp_path / "AGENTS.md").read_text()
-    expected = _project_guide(guide_text(tests=False, uniform_responses=False), "backend")
+    expected = _project_guide(guide_text(tests=False, uniform_responses=False, pages=False), "backend")
     assert expected in agents and GUIDE not in agents
     assert "updated AGENTS.md: the guide follows the outputs of besser.toml" in run.json["notes"]
     assert besser("guide", output=None).stdout in agents
@@ -521,8 +547,9 @@ def test_the_guide_of_a_new_project_is_the_short_one(besser, tmp_path):
 
     guide = besser("guide", output=None).stdout
 
-    # GUIDE, with the project's file for hand-written backend code and its database named by their paths.
-    assert guide == _project_guide(GUIDE, "backend")
+    # GUIDE without its words on pages, with the project's file for hand-written backend code and its database
+    # named by their paths.
+    assert guide == _project_guide(guide_text(pages=False), "backend")
     assert guide in (tmp_path / "AGENTS.md").read_text()
     assert "`GET /x/{x_id}/`, `POST` and `PUT` answer" in guide and "```python" not in guide
     assert "generated tests of every" in guide and "body.get" not in guide

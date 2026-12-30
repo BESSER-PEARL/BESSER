@@ -422,6 +422,9 @@ the generated code nor this documentation. The guide follows ``besser.toml``:
 * it names the project's file for hand-written backend code by its path
   (``web_app/backend/extensions.py``), when the project has one such file;
 
+* a project that generates a backend only gets a guide without a word on pages or a
+  frontend;
+
 * an output that reads a GUI model (``web_app``, ``react``, ``flutter``) adds
   the lines on pages: ``add-screen``, ``add-menu``,
   ``add-column``, ``add-link``, ``add-page`` with its cards and charts and
@@ -770,7 +773,8 @@ its methods with their signatures, the association ends it navigates and
 those it inherits (with the association's name), the constraints on it, the
 ``backend`` generator's routes for it and the generated names custom code
 imports (the SQLAlchemy
-class and its table, the Pydantic create schema, the session dependency):
+class and its table, the Pydantic create schema, the session dependency),
+and what each route answers, with all its keys:
 
 .. code-block:: console
 
@@ -781,7 +785,11 @@ class and its table, the Pydantic create schema, the session dependency):
      constraints: pages_positive: self.pages > 0
      backend routes: POST|GET /book/, GET|PUT|DELETE /book/{book_id}/, POST|DELETE /book/bulk/, GET /book/count/, GET /book/paginated/, GET /book/search/
      backend code: sql_alchemy.Book (table book), pydantic_classes.BookCreate, database.get_db
+     backend answers: GET /book/, GET /book/search/: [object, ...]; GET /book/count/: {"count": int}; GET /book/paginated/: {"total": int, "skip": int, "limit": int, "data": [object, ...]}; GET /book/{book_id}/: {"book": object}; POST /book/, PUT /book/{book_id}/, DELETE /book/{book_id}/: the object itself; POST /book/bulk/: {"created_count": int, "created_ids": [...], "message": str}; DELETE /book/bulk/: {"deleted_count": int, "not_found": [...], "message": str}
 
+The answer to ``POST`` and ``PUT`` follows the option ``uniform_responses`` of the project's
+output (see :doc:`generators/backend`). ``<end>`` stands for each to-many end; an end linked over an
+association class is named, since its answer has the links too, with their attributes (``"courses_links"``).
 For a class linked over an association class, and for the association class itself,
 ``backend links`` shows how a request gives such a link, and what a rule on the links
 listens to:
@@ -860,7 +868,8 @@ name one of each).
      - What it does
    * - ``add-class NAME [ATTRIBUTE...] [--parent CLASS] [--abstract] [--screen] [--unique NAME...]``
      - A class, with its attributes and the generalization to its parent;
-       ``--screen`` adds its screen too, as ``add-screen`` does. ``--unique``
+       ``--screen`` adds its screen too, as ``add-screen`` does and with its
+       options (one of them alone, such as ``--no-button``, asks for the screen). ``--unique``
        names the attributes that are unique, see ``add-attribute``.
    * - ``add-attribute CLASS ATTRIBUTE... [--derived] [--read-only] [--unique]``
      - Attributes: ``name:type``, ``name:type?`` (optional) or
@@ -939,7 +948,7 @@ name one of each).
        leaves the rule to ``extensions.py``. A rule that reads an attribute
        the server sets (``--derived``, ``--read-only``) is one of those: the
        request bodies do not carry it.
-   * - ``add-screen CLASS [--title TITLE] [--route /PATH] [--rows N]``
+   * - ``add-screen CLASS [--title TITLE] [--route /PATH] [--rows N] [--no-button]``
      - A screen of the file's GUI model (``--use`` names one when there are
        several) that shows a table of the class: a column per attribute,
        inherited ones first, labelled after it in words (``workEmail``: "Work
@@ -952,7 +961,8 @@ name one of each).
        name in lower case, ``/publishers``). ``--rows`` sets the rows the table
        shows a page (5 without it); given alone for a class that has its
        screen, it changes the rows of that table. It joins the menu ``add-menu``
-       made and shows it; without a menu, a button on the main page opens it.
+       made and shows it; without a menu, a button on the main page opens it, unless ``--no-button``
+       is given (for an application with a navigation of its own).
        The line names the title when it is not the screen's name
        (``added screen DealLines titled 'Deal lines'``).
        The first page of a file without a GUI model adds the model too, and a
@@ -2229,7 +2239,8 @@ Each command adds its own:
        and, in their place, ``classes``: per domain model holding it, the class's ``model``,
        ``name``, ``is_abstract``, ``parents``, ``attributes``,
        ``inherited_attributes``, ``methods``, ``ends``, ``inherited_ends``,
-       ``constraints``, ``backend_endpoints``, ``backend_code`` and ``pages``
+       ``constraints``, ``backend_endpoints``, ``backend_code``,
+       ``backend_answers`` (what each route answers) and ``pages``
        (the screens with a table of the class); in a project with a
        generator of its own that describes the class, also ``generators``
        (generator id -> label -> texts).

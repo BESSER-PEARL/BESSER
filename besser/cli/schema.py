@@ -229,9 +229,10 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
                                                     "model, name, is_abstract, parents, attributes, "
                                                     "association (of an association class: its association), "
                                                     "inherited_attributes, methods, ends, inherited_ends, constraints, "
-                                                    "backend_endpoints, backend_code and pages (the screens with a "
-                                                    "table of the class); backend_passwords (the attributes no "
-                                                    "answer carries) and backend_links (how a request gives a link "
+                                                    "backend_endpoints, backend_code, backend_answers (what each "
+                                                    "route answers, with its keys) and pages (the "
+                                                    "screens with a table of the class); "
+                                                    "backend_passwords (the attributes no answer carries) and backend_links (how a request gives a link "
                                                     "of an association class) when there are any; generators (id -> label -> texts) when "
                                                     "a generator of the project describes the class"},
     },

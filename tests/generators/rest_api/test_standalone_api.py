@@ -130,7 +130,7 @@ def test_a_related_record_must_exist(company):
             client.get("/project/").json()[0]["members"],
         ]))
     """)
-    assert seen == [404, 400, 200, 200, 404, [5]]
+    assert seen == [404, 404, 200, 200, 404, [5]]
 
 
 def _one_way(far, own=()):

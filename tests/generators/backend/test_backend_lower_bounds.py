@@ -176,9 +176,9 @@ def test_edit_booking_cannot_drop_all_guests_or_rooms(app):
     base = {"id": 13, "reference": "B13", "managed_by": 5}
 
     response = request(app, "PUT", "/booking/13/", json={**base, "guests": [], "rooms": [{"target": 104, "price": 1.0}]})
-    assert response.status_code == 400 and response.json()["detail"] == "At least 1 Guest(s) required"
+    assert response.status_code == 422 and response.json()["detail"] == "At least 1 Guest(s) required"
     response = request(app, "PUT", "/booking/13/", json={**base, "guests": [4], "rooms": []})
-    assert response.status_code == 400 and response.json()["detail"] == "At least 1 Room(s) required"
+    assert response.status_code == 422 and response.json()["detail"] == "At least 1 Room(s) required"
     # Shrinking to the minimum is fine
     ok(request(app, "PUT", "/booking/13/", json={**base, "guests": [4], "rooms": [{"target": 104, "price": 1.0}]}))
     assert request(app, "GET", "/booking/13/").json()["guest_ids"] == [4]

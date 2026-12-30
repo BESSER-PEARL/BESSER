@@ -428,13 +428,13 @@ def _signature(method: Any) -> str:
 
 def describe_class(model: DomainModel, cls: Any, backend: bool = True,
                    described: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
-                   http_methods: Collection[str] | None = None) -> dict[str, Any]:
+                   http_methods: Collection[str] | None = None, uniform_responses: bool = False) -> dict[str, Any]:
     """One class as ``besser info --class`` shows it: its members, inherited ones, association ends,
     constraints, and what is generated for it: the routes and names of BESSER's backend generator
-    (``backend``; off for a project whose generators all describe their own output) with ``http_methods``, and what the
-    project's own generators say they write (``described``: generator id -> label -> texts, from
-    ``GeneratorInterface.describe_class``)."""
-    from besser.generators.backend.endpoints import class_endpoints
+    (``backend``; off for a project whose generators all describe their own output) with ``http_methods`` and
+    ``uniform_responses``, and what the project's own generators say they write (``described``: generator id ->
+    label -> texts, from ``GeneratorInterface.describe_class``)."""
+    from besser.generators.backend.endpoints import class_answers, class_endpoints
     from besser.generators.structural_utils import is_password_field
 
     association_of = {id(end): association.name for association in model.associations for end in association.ends}
@@ -462,6 +462,7 @@ def describe_class(model: DomainModel, cls: Any, backend: bool = True,
         "constraints": [f"{constraint.name}: {invariant_body(constraint.expression)}"
                         for constraint in sorted(model.constraints, key=lambda c: c.name) if constraint.context is cls],
         "backend_endpoints": class_endpoints(cls, model, http_methods) if backend else [],
+        "backend_answers": class_answers(cls, model, http_methods, uniform_responses) if backend else [],
         **({"backend_links": links} if backend and (links := _link_bodies(model, cls)) else {}),
         "backend_code": [f"sql_alchemy.{cls.name} (table {cls.name.lower()})", f"pydantic_classes.{cls.name}Create",
                          "database.get_db"] if backend else [],
@@ -516,6 +517,8 @@ def class_lines(entry: dict[str, Any]) -> list[str]:
         values = compact_routes(entry[key]) if key == "backend_endpoints" else entry[key]
         if values:
             lines.append(f"  {label}: {', '.join(values)}")
+    if entry["backend_answers"]:
+        lines.append(f"  backend answers: {'; '.join(entry['backend_answers'])}")
     lines.extend(f"  backend links: {text}" for text in entry.get("backend_links", []))
     if entry.get("backend_passwords"):
         lines.append(f"  {_password_line(entry['backend_passwords'], entry['backend_endpoints'])}")

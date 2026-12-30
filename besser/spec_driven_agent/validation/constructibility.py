@@ -532,7 +532,7 @@ def _issues_from_report(report: dict, rel: str) -> list[str]:
                 "test_api using a FRESH pair (create another related record "
                 "first), or leave it as designed"
             )
-        if not failure and entry.get("deferred_relationships") and attempt.get("status") == 400:
+        if not failure and entry.get("deferred_relationships") and attempt.get("status") in (400, 422):
             text += (
                 ". Creation-order check: " + ", ".join(entry["deferred_relationships"])
                 + f" accept existing child IDs, but those children require a {name} first. "
@@ -1059,14 +1059,18 @@ def _extract_id(body, entity: str | None = None):
     return _record(body, entity)[1]
 
 
-def _outcome(status) -> str:
+# How the generated create routes (router.py.j2) refuse a required link that is missing.
+_MISSING_LINK = re.compile(r'"detail":\s*"(?:At least \d+ [^"]+\(s\)|[^"]+ ID is) required"')
+
+
+def _outcome(status, text: str = "") -> str:
     if not isinstance(status, int):
         return "crashed"
     if 200 <= status < 300:
         return "created"
     if status in (401, 403):
         return "unauthorized"
-    if status == 422:
+    if status == 422 and not _MISSING_LINK.search(text):
         return "invalid"      # our payload, not the app's rule
     if status >= 500:
         return "crashed"
@@ -2360,7 +2364,7 @@ def _probe_cwd() -> dict:
                     lambda: post(path, payload)) or (response, status, text)
                 attempt = {
                     "variant": " ".join(str(v) for v in variant),
-                    "status": status, "outcome": _outcome(status),
+                    "status": status, "outcome": _outcome(status, text),
                     "body": text[:_BODY_CHARS], "payload": payload,
                 }
                 column = _missing_not_null_column(text)

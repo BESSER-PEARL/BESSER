@@ -672,10 +672,10 @@ def test_remove_refuses_a_member_a_constraint_uses(besser, project):
     unused = besser("model", "remove", "Author.email")
 
     assert attribute.returncode == 2 and navigated.returncode == 2 and end.returncode == 2
-    assert "constraint book_rule_1 uses Book.pages: remove or change it first (model.py not changed)" \
+    assert "constraint book_rule_1 uses Book.pages: remove it first (besser model remove book_rule_1); " \
         in attribute.stderr
-    assert "constraint titled uses Book.title: remove or change it first" in navigated.stderr
-    assert "constraint titled uses Library.books: remove or change it first" in end.stderr
+    assert "constraint titled uses Book.title: remove it first (besser model remove titled)" in navigated.stderr
+    assert "constraint titled uses Library.books: remove it first (besser model remove titled)" in end.stderr
     assert unused.returncode == 0 and project() == before.replace(
         '    Property(name="email", type=StringType),\n', "")
 

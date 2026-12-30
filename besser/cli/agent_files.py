@@ -46,10 +46,12 @@ it writes only a valid model.
 Types: `str int float bool date datetime time`, or an enumeration's name.
 - `besser model add-class Invoice number:str total:float paid:bool=false [--parent Document]`,
   `add-parent Invoice Document`
-- `besser model add-attribute Contact "source:str?" score:int=0 stage:Stage=LEAD`; `--unique`: no
-  duplicates (409); `--read-only`: sent values ignored; `--derived`: server-computed (set it in `extensions.py`:
+- `besser model add-attribute Contact "source:str?" score:int=0 stage:Stage=LEAD`. A default does not make it
+  optional: `score` can be left out, not null; only `?` takes null. `--unique`: no duplicates (409);
+  `--read-only`: sent values ignored; `--derived`: server-computed (set it in `extensions.py`:
   `@event.listens_for(Contact, "before_insert")` and `"before_update"`, `def f(mapper, connection, target)`)
-- `besser model add-association invoice_contact "invoices:Invoice[*]" "contact:Contact[1]"`, `add-association-class`
+- `besser model add-association invoice_contact "invoices:Invoice[*]" "contact:Contact[1]"` (`[1]`: an invoice
+  requires a contact; `[0..1]`: it can have none), `add-association-class`
 - `besser model set-enum Stage LEAD WON LOST` (sets all its literals)
 - `besser model rename Customer Account`, `rename Contact.mail email`, `rename Stage.WON CLOSED`, an
   association end as `Book.authors`, the model itself (`rename Library Shop`).
@@ -105,10 +107,11 @@ Hand-written code never goes in a generated file; a build never overwrites it:
 The `backend` API per class `X` (`x`: its name in lower case): `POST /x/`, `GET /x/`, `GET|PUT|DELETE /x/{x_id}/`,
 a `Method` as `POST /x/{x_id}/methods/<name>/` (body `{"params": {"rate": 0.1}}`), and more (`besser info`).
 Bodies take the attributes (a date `"2024-01-31"`, an enumeration a literal's name) and each end by name
-(`"author": 3`, `"books": [1, 2]`); an end with lower bound 1 is required (422 when missing, 400 when empty) unless
-the other class holds the link (one-to-many, 1:1); an unknown id is 400 (404 in a list). An object is `{attributes,
+(`"author": 3`, `"books": [1, 2]`); an end with lower bound 1 is required (422 when missing or empty) unless
+the other class holds the link (one-to-many, 1:1); an unknown id is 404. An object is `{attributes,
 "id", "<end>_id" per to-one end}`; `GET /x/` answers a list of them. `GET /x/{x_id}/`, `POST` and `PUT` answer `{"x": object}` plus the ids
-per to-many end: `"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. `besser run`
+per to-many end: `"<end>_ids"`, or `"<other class>_ids"` (lower case) for most many-to-many (`info --class X`: the exact
+keys); an association class answers the bare object. `besser run`
 starts it (`--check`: a try on an empty database); after a model change it updates its database
 (`data/*.db` there), rows kept, or stops and says why (a rename: `besser migrate`).
 """
@@ -117,6 +120,13 @@ starts it (`--check`: a try on an empty database); after a model change it updat
 # reads GUI_GUIDE: every other project would pay for those lines in each session's context. This pointer
 # saves an agent asked for a web app from reading the help of every operation.
 _NO_GUI_GUIDE = GUIDE[GUIDE.index("Web pages (React)"):GUIDE.index("Then one command, `besser apply`")]
+# What a project whose outputs are known and read no GUI model reads in place of GUIDE's words on pages: nothing
+# there is about a frontend. 'besser model add-screen' itself says what a project needs for pages.
+_WITHOUT_PAGES = {
+    _NO_GUI_GUIDE: "",
+    "one class and its page (a large\n": "one class (a large\n",
+    "only builds the model; a GUI model\n  goes in the same file as its domain model.": "only builds the model.",
+}
 # The line on hand-written UI: only where an output's frontend loads such a file (not flutter).
 _OWN_UI_GUIDE = '''\
 - Anything else in the UI: `<dir>/frontend/src/extensions.tsx`, yours (never edit a generated page). Type each
@@ -170,13 +180,15 @@ _NO_TESTS_GUIDE = '''- Check behaviour with tests, not by reading the output: se
   ```
 '''
 _UNIFORM_GUIDE = '''`GET /x/` answers a list of them. `GET /x/{x_id}/`, `POST` and `PUT` answer `{"x": object}` plus the ids
-per to-many end: `"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. `besser run`
+per to-many end: `"<end>_ids"`, or `"<other class>_ids"` (lower case) for most many-to-many (`info --class X`: the exact
+keys); an association class answers the bare object. `besser run`
 starts it (`--check`: a try on an empty database); after a model change it updates its database
 (`data/*.db` there), rows kept, or stops and says why (a rename: `besser migrate`).
 '''
 _NOT_UNIFORM_GUIDE = '''`GET /x/` answers a list of them. `GET /x/{x_id}/` answers `{"x": object}` plus the ids per to-many end:
-`"<end>_ids"` for one-to-many, `"<other class>_ids"` (lower case) for many-to-many. `POST` and `PUT` answer
-the same if `X` has a to-many end, else the bare object: read it as `body.get("x", body)`. `besser run`
+`"<end>_ids"`, or `"<other class>_ids"` (lower case) for most many-to-many (`info --class X`: the exact keys).
+`POST` and `PUT` answer the same if `X` has a to-many end, else the bare object: read it as `body.get("x", body)`.
+An association class answers the bare object. `besser run`
 starts it (`--check`: a try on an empty database); after a model change it updates its database
 (`data/*.db` there), rows kept, or stops and says why (a rename: `besser migrate`).
 '''
@@ -188,10 +200,10 @@ _FRONTEND_EXTENSION_FILE = "`<dir>/frontend/src/extensions.tsx`"
 _EXTENSION_FILE = "`extensions.py` beside `main_api.py`"
 
 
-def guide_text(gui: bool = False, tests: bool = True, uniform_responses: bool = True) -> str:
-    """The guide: with the lines on the GUI model when ``gui`` (an output of the project reads one), and the
-    lines on tests and answer shapes of a project whose backend does not generate its ``tests`` or does not
-    answer with ``uniform_responses``."""
+def guide_text(gui: bool = False, tests: bool = True, uniform_responses: bool = True, pages: bool = True) -> str:
+    """The guide: with the lines on the GUI model when ``gui`` (an output of the project reads one), without a word
+    on pages when not ``pages`` (no output has any), and the lines on tests and answer shapes of a project whose
+    backend does not generate its ``tests`` or does not answer with ``uniform_responses``."""
     text = GUIDE
     if not tests:
         text = text.replace(_TESTS_GUIDE, _NO_TESTS_GUIDE)
@@ -199,6 +211,9 @@ def guide_text(gui: bool = False, tests: bool = True, uniform_responses: bool = 
         text = text.replace(_UNIFORM_GUIDE, _NOT_UNIFORM_GUIDE)
     if gui:
         text = text.replace(_NO_GUI_GUIDE, GUI_GUIDE)
+    elif not pages:
+        for said, instead in _WITHOUT_PAGES.items():
+            text = text.replace(said, instead)
     return text
 
 
@@ -225,6 +240,8 @@ def _builtin_guide(generated: "Sequence[GeneratedDir]") -> str:
         gui=any(output.reads_gui for output in generated),
         tests=all(output.generates_tests is not False for output in generated),
         uniform_responses=all(output.uniform_responses is not False for output in generated),
+        # Without an output, or with one not read here, the project may still be one with pages.
+        pages=not generated or any(output.unknown for output in generated),
     )
     # The file for hand-written backend code by its path, when the project has one: "beside main_api.py"
     # left a small model writing it in the project folder, where nothing loads it.

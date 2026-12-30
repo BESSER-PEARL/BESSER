@@ -489,9 +489,10 @@ def _starter_hint(model_path: str, loaded: LoadedModels) -> str | None:
     # An object is an instance of one of the classes, so it goes first.
     objects = [element.name_ for model in loaded.of_kind("object") for element in model.model.objects]
     named = "" if name in classes else f"; 'rename {name} NAME' names the model after your application"
+    along = "associations and pages" if loaded.of_kind("gui") else "associations"
     return (f"This is the starter of 'besser init': to replace it, start your 'besser model batch' with "
             f"{', '.join(f'remove {name}' for name in [*sorted(objects), *classes])} "
-            f"(their associations and pages go with them){named}.")
+            f"(their {along} go with them){named}.")
 
 
 def info(model_path: str, class_name: str | None = None, everything: bool = False) -> Result:
@@ -534,8 +535,8 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
         models.append(entry)
         lines.extend(summary_lines(entry, overview, full=everything, http_methods=http_methods))
     if overview:
-        lines.append(f"A large model: names only. 'besser info {loaded.path} --class X' shows a class in full with "
-                     f"its page; --all shows everything.")
+        lines.append(f"A large model: names only. 'besser info {loaded.path} --class X' shows a class in full"
+                     f"{' with its page' if loaded.of_kind('gui') else ''}; --all shows everything.")
     hint = _starter_hint(model_path, loaded)
     if hint:
         lines.append(hint)
@@ -593,8 +594,10 @@ def _class_info(loaded: LoadedModels, class_name: str, data: dict[str, Any], own
                 continue
             if said:
                 described.setdefault(generator.spec.id, {label: list(texts) for label, texts in said.items()})
+        backends = _backends_of(outputs, loaded, model)
+        uniform = bool(backends) and all(output.options.get("uniform_responses") is True for output in backends)
         entries.append({"model": model.name, **describe_class(model.model, cls, backend, described,
-                                                              _backend_methods(outputs, loaded, model))})
+                                                              _backend_methods(outputs, loaded, model), uniform)})
     for entry in entries:  # and where the class shows: the screens with a table of it
         entry["pages"] = [page for gui in loaded.of_kind("gui") for page in class_pages(gui.model, entry["name"])]
     lines = []
@@ -1094,18 +1097,25 @@ def _is_own(output: OutputConfig) -> bool:
         return False
 
 
-def _backend_methods(outputs: Sequence[OutputConfig], loaded: LoadedModels, model: LoadedModel) -> set[str] | None:
-    """The ``http_methods`` of the backends that ``outputs`` generate from ``model`` of the file ``loaded``; None, for
-    all methods, when one of them has no such option set or there is no backend."""
-    methods: set[str] = set()
+def _backends_of(outputs: Sequence[OutputConfig], loaded: LoadedModels, model: LoadedModel) -> list[OutputConfig]:
+    """Those of ``outputs`` that generate a backend from ``model`` of the file ``loaded``."""
+    found = []
     for output in outputs:
         if output.generator not in _INIT_TEST_FIXTURES or Path(output.model).resolve() != loaded.path.resolve():
             continue
         try:
-            if _models_for(get_generator(output.generator), loaded, output.use)[0]["domain"] is not model:
-                continue
+            if _models_for(get_generator(output.generator), loaded, output.use)[0]["domain"] is model:
+                found.append(output)
         except GeneratorInputError:  # build reports it
             continue
+    return found
+
+
+def _backend_methods(outputs: Sequence[OutputConfig], loaded: LoadedModels, model: LoadedModel) -> set[str] | None:
+    """The ``http_methods`` of the backends that ``outputs`` generate from ``model`` of the file ``loaded``; None, for
+    all methods, when one of them has no such option set or there is no backend."""
+    methods: set[str] = set()
+    for output in _backends_of(outputs, loaded, model):
         given = output.options.get("http_methods") if output.generator == "backend" else None
         if not given:
             return None

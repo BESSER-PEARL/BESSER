@@ -235,6 +235,8 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("--title",), {"help": "the screen's title (asks for the screen)"}),
         (("--route",), {"metavar": "/PATH", "help": "the screen's address (asks for the screen)"}),
         (("--rows",), {"metavar": "N", "type": int, "help": "rows its table shows a page (asks for the screen)"}),
+        (("--no-button",), {"action": "store_true", "help": "no button on the main page opens the screen (asks for the "
+                                                            "screen)"}),
         (("--unique",), {"nargs": "+", "metavar": "NAME", "help": "the attribute no two objects have the same value "
                                                                   "of; several: not the same values of all"}),
     ],
@@ -279,6 +281,9 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("--title",), {"help": "the screen's title (default: the plural of the class name)"}),
         (("--route",), {"metavar": "/PATH", "help": "the page's address (default: the title's words, in lower case)"}),
         (("--rows",), {"metavar": "N", "type": int, "help": "rows the table shows a page (default: 5)"}),
+        (("--no-button",), {"action": "store_true",
+                            "help": "add no button on the main page that opens it (where a menu links the pages, "
+                                    "there is none anyway)"}),
     ],
     "add-page": [
         (("title",), {"help": "the page's title, also its heading"}),

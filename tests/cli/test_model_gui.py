@@ -1533,3 +1533,61 @@ def test_a_chart_groups_over_a_link_and_follows_its_renames(starter, change, bes
     several = besser("model", "set-multiplicity", "Visit.physician", "[*]")
     assert several.returncode == 0 and "chart 'Visits' groups by physician.label" in several.stderr
     assert "chart 'Visits'" in change("remove", "Doctor.label")
+
+
+def test_a_page_gets_no_button_on_the_main_page_when_told_so(starter, change, besser, app):
+    said = change("add-class", "Loan", "code:str", "--no-button")  # asks for the screen, as its other options do
+    change("add-class", "Member", "name:str")
+    alone = change("add-screen", "Member", "--no-button")
+    batch = change("batch", stdin="add-class Fine amount:float --screen --no-button\nadd-class Fee amount:float --screen\n")
+
+    assert "added screen Loans at /loans (table of Loan: code; no button on Authors)" in said
+    assert "(table of Member: name; no button on Authors)" in alone and "; no button on Authors)" in batch
+    pages, routes, _ = app()
+    assert [name for name in ("/loans", "/members", "/fines", "/fees") if name in routes] == \
+        ["/loans", "/members", "/fines", "/fees"]
+    # Only the page added without the option has its button.
+    screens = {screen["name"]: screen for screen in besser("info", "model.py", "--json").json["models"][1]["screens"]}
+    assert screens["Authors"]["opens"] == ["Books", "Fees"]
+    # A menu made later links them all, and a page that joins it is linked with the option too.
+    change("add-menu")
+    change("add-class", "Shelf", "label:str", "--no-button")
+    assert "Shelves" in {name for name in app()[0]} and "/shelves" in (starter.read_text(encoding="utf-8"))
+    assert 'MenuItem(label="Shelves", url="/shelves")' in starter.read_text(encoding="utf-8")
+
+
+INVOICES = """\
+add-class Invoice number:str total:float=0 paid:bool=false --screen
+add-class Customer name:str level:int=1
+add-association billed "invoices:Invoice[*]" "customer:Customer[1]"
+add-page Overview
+add-card Overview Total sum:Invoice.total
+add-card Overview Paid count:Invoice --where "paid == true"
+add-chart Overview "By level" count:Invoice --by customer.level
+add-column Invoice customer.level
+"""
+
+
+@pytest.mark.parametrize("converted", [False, True], ids=["init", "from the editor"])
+def test_an_attribute_that_cards_charts_and_tables_use_is_removed_with_one_command(starter, change, besser, app,
+                                                                                   tmp_path, converted):
+    """A file converted from the editor defines each table column on a line of its own, and the removal stopped at that
+    line: "Invoice.total is still used on line 389 of model.py: change those lines first"."""
+    change("batch", stdin=INVOICES)
+    if converted:
+        assert besser("convert", "model.py", "-o", "editor.json").returncode == 0
+        starter.unlink()
+        assert besser("convert", "editor.json", "-o", "model.py").returncode == 0
+        assert "invoice_table_col_1 = FieldColumn(" in starter.read_text(encoding="utf-8")
+
+    assert change("remove", "Invoice.total").endswith(
+        "removed Invoice.total; its column from table invoice_table; and card 'Total' of screen Overview")
+    assert "card 'Paid'" in change("remove", "Invoice.paid")
+    level = change("remove", "Customer.level")
+    assert "its column from table invoice_table" in level and "chart 'By level'" in level
+
+    text = starter.read_text(encoding="utf-8")
+    assert "Customer_level" not in text and "bind_association_end(domain_model" not in text
+    assert besser("validate", "model.py").stderr == ""
+    pages, _, _ = app()
+    assert _columns(pages["Invoices"]) == ["Number"]

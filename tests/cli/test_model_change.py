@@ -781,8 +781,11 @@ def test_an_attribute_the_filter_of_a_table_names_is_not_removed(besser, change,
     path.write_text(text.replace(bound, bound[:-1] + ", filter_expression=\"code == 'A'\")"), encoding="utf-8")
 
     for arguments in (("remove", "Work.code"), ("remove-parent", "Book", "Work")):
-        assert "the filter of table book_table of screen Books has a condition on code: change it first" \
+        assert "the filter of table book_table of screen Books has a condition on code: remove the page first " \
             in refused(*arguments)
+    # The commands it names clear the way.
+    assert "(besser model remove-page Books, then add-screen Book for one without it)" in refused("remove", "Work.code")
+    change("batch", stdin="remove-page Books\nadd-screen Book\nremove Work.code\n")
 
 
 def test_a_rename_into_another_class_names_the_commands_that_move_an_attribute(project, change, refused):

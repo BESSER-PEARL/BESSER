@@ -1258,9 +1258,9 @@ def add_attribute(editor: ModelEditor, class_name: str, attributes: Sequence[str
 
 def add_class(editor: ModelEditor, name: str, attributes: Sequence[str], parent: str | None,
               abstract: bool, screen: bool, title: str | None = None, route: str | None = None,
-              rows: int | None = None, unique: Sequence[str] | None = None) -> Edited:
+              rows: int | None = None, unique: Sequence[str] | None = None, no_button: bool = False) -> Edited:
     # An option of the screen asks for the screen: a refusal would undo the whole batch this line is part of.
-    screen = screen or title is not None or route is not None or rows is not None
+    screen = screen or title is not None or route is not None or rows is not None or no_button
     if editor.model.get_type_by_name(name) is not None:
         raise EditError(f"{editor.model.name} has a type named '{name}' already")
     parent_class = editor.find_type(parent, Class) if parent else None
@@ -1289,7 +1289,7 @@ def add_class(editor: ModelEditor, name: str, attributes: Sequence[str], parent:
     if not screen:
         return edited
     # The screen is added to the text with the class, as 'add-screen' would add it next.
-    with_screen = add_screen(ModelEditor(editor.path, edited.text, editor.use), name, title, route, rows)
+    with_screen = add_screen(ModelEditor(editor.path, edited.text, editor.use), name, title, route, rows, no_button)
     return Edited(with_screen.text, f"{edited.summary}; {with_screen.summary}", check, with_screen.warnings,
                   gui_check=with_screen.gui_check)
 
@@ -3049,7 +3049,9 @@ def remove(editor: ModelEditor, path: str) -> Edited:
     for item in (item for item in [*outer, *members] if isinstance(item, Property)):
         users = _constraints_using(editor, item, outer)
         if users:
-            raise EditError(f"constraint {', '.join(users)} uses {editor.describe(item)}: remove or change it first")
+            raise EditError(f"constraint {', '.join(users)} uses {editor.describe(item)}: remove it first "
+                            f"({', '.join(f'besser model remove {name}' for name in users)}); add-constraint adds "
+                            "a changed one")
     removed_vars: list[str] = []
     drops: dict[int, tuple[ast.AST, set[int]]] = {}
     for item in [*outer, *members]:
@@ -3098,9 +3100,11 @@ def remove(editor: ModelEditor, path: str) -> Edited:
         users = [column for column in table.columns if any(_columns_of(column, item) for item in removed_properties)]
         if users and located is None:
             raise EditError(f"table {table.name} has a column of {editor.describe(element)}: remove it by hand first")
-        for index, (column, _, literal) in enumerate(located or ()):
+        for index, (column, written, literal) in enumerate(located or ()):
             if column in users:
                 drops.setdefault(id(literal), (literal, set()))[1].add(index)
+                if isinstance(written, ast.Name):  # defined on a line of its own, as a converted file has it
+                    _forget_column(editor, written.id, removed_vars)
         if users:
             column_tables.append(table.name)
     _drop_items(editor, drops, removed_vars, editor.describe(element))
@@ -3239,6 +3243,21 @@ def _column_items(editor: ModelEditor, table: Table) -> list[tuple[Any, ast.AST,
     if len(items) != len(table.columns):
         return None
     return [(column, item, literal) for column, item in zip(table.columns, items)]
+
+
+def _forget_column(editor: ModelEditor, var: str, removed_vars: list[str]) -> None:
+    """Delete the line that defines the column ``var``, and the variable of the end it follows (``path``) when
+    nothing else reads that."""
+    statement = editor.src.assignment(var)
+    path = next((keyword_.value.id for keyword_ in getattr(getattr(statement, "value", None), "keywords", ())
+                 if keyword_.arg == "path" and isinstance(keyword_.value, ast.Name)), None)
+    removed_vars.append(var)
+    _forget_var(editor, var)
+    if path is not None and path not in removed_vars and len(_references(editor, [path])) == 2:  # set, then read here
+        assigned = editor.src.assignment(path)
+        if assigned is not None and _callee(assigned.value) == "bind_association_end":
+            removed_vars.append(path)
+            _forget_var(editor, path)
 
 
 def _columns_of(column: Any, member: Property) -> bool:
@@ -3495,11 +3514,11 @@ def _menu_items_to(editor: ModelEditor, literal: ast.AST, route: str) -> list[tu
 
 
 def _link_screen(editor: ModelEditor, screens: Sequence[Screen], anchor: ast.stmt, screen_var: str,
-                 screen_name: str, title: str, route: str, main: bool) -> tuple[list[str], str, str]:
+                 screen_name: str, title: str, route: str, main: bool, button: bool = True) -> tuple[list[str], str, str]:
     """Make a new screen (the variable ``screen_var``, defined before ``anchor``) reachable: an item in
     each navigation menu, which it shows too; without a menu, a button on the main page (on the new
-    screen to the others, when it becomes the main page). Returns the view elements the screen gets,
-    the code that follows its definition, and how it is reached, for the summary."""
+    screen to the others, when it becomes the main page), unless ``button`` is off. Returns the view
+    elements the screen gets, the code that follows its definition, and how it is reached, for the summary."""
     current = next((screen for screen in screens if screen.is_main_page), screens[0] if screens else None)
     if main and current is not None and current.is_main_page:
         _unmake_main_page(editor, current)
@@ -3517,9 +3536,11 @@ def _link_screen(editor: ModelEditor, screens: Sequence[Screen], anchor: ast.stm
         return [alike[0][1] for alike in menus], "", said
     if current is None:
         return [], "", said
+    if not button:
+        return [], "", f"no button on {current.name}"
     if not main:
-        button = editor.free_name(f"to_{_snake(screen_name)}")
-        return [], _navigation_button(editor, current, anchor, button, screen_var, screen_name, title), \
+        button_var = editor.free_name(f"to_{_snake(screen_name)}")
+        return [], _navigation_button(editor, current, anchor, button_var, screen_var, screen_name, title), \
             f"button on {current.name}"
     code, opened = "", []
     for target in screens:
@@ -3528,9 +3549,9 @@ def _link_screen(editor: ModelEditor, screens: Sequence[Screen], anchor: ast.stm
             editor.warnings.append(f"no button on {screen_name} opens screen {target.name}: it has no variable "
                                    "above the screens' list to refer to it by; add the button by hand")
             continue
-        button = editor.free_name(f"{_snake(screen_name)}_to_{_snake(target.name)}")
-        code += _button_code(editor, button, target_var, target.name, target.description or target.name)
-        code += f"{screen_var}.view_elements.add({button})\n"
+        button_var = editor.free_name(f"{_snake(screen_name)}_to_{_snake(target.name)}")
+        code += _button_code(editor, button_var, target_var, target.name, target.description or target.name)
+        code += f"{screen_var}.view_elements.add({button_var})\n"
         opened.append(target.name)
     return [], code, said + (f", with a button to {', '.join(opened)}" if opened else "")
 
@@ -3558,7 +3579,7 @@ def _has_screen(screen_name: str) -> Callable[[list[Any]], str | None]:
 
 
 def add_screen(editor: ModelEditor, class_name: str, title: str | None, route: str | None = None,
-               rows: int | None = None) -> Edited:
+               rows: int | None = None, no_button: bool = False) -> Edited:
     if rows is not None and rows < 1:
         raise EditError(f"--rows {rows}: a table shows at least 1 row a page")
     cls = editor.find_type(class_name, Class)
@@ -3586,7 +3607,8 @@ def add_screen(editor: ModelEditor, class_name: str, title: str | None, route: s
     heading, content = editor.free_name(f"{base}_heading"), editor.free_name(f"{base}_page")
     columns = "".join(f"        {editor._gui('FieldColumn')}(label={_q(_label(attribute.name))}, "
                       f"field={fields[id(attribute)]}),\n" for attribute in attributes)
-    shown, navigation, reached = _link_screen(editor, screens, anchor, screen_var, screen_name, title, route, False)
+    shown, navigation, reached = _link_screen(editor, screens, anchor, screen_var, screen_name, title, route, False,
+                                              button=not no_button)
     code = (
         f"{table} = {editor._gui('Table')}(\n"
         f"    name={_q(table)}, component_id={_q(table)}, title={_q(title)},\n"
@@ -4365,8 +4387,9 @@ def _refuse_in_table_filters(editor: ModelEditor, gone: dict[Class, list[Propert
     for screen, shown, binding in _filters(editor):
         names = [member.name for member in gone.get(binding.domain_concept, ()) if _filter_names(binding, member)]
         if names and isinstance(shown, Table):
+            shows = f", then add-screen {_bound_class(shown).name} for one without it" if _bound_class(shown) else ""
             raise EditError(f"the filter of table {shown.name} of screen {screen.name} has a condition on "
-                            f"{', '.join(names)}: change it first")
+                            f"{', '.join(names)}: remove the page first (besser model remove-page {screen.name}{shows})")
 
 
 # What remove-card, remove-chart and remove-link remove: the element's class, and how its title is read.
@@ -4606,7 +4629,7 @@ def _remove_gui_element(editor: ModelEditor, element: Any, drops: dict[int, tupl
 # Operation name -> what it does, the arguments it takes (for help and batch lines) and its function.
 DOMAIN_OPERATIONS: dict[str, tuple[str, Callable[..., Edited]]] = {
     "add-class": ("add a class: NAME [ATTRIBUTE...] [--parent CLASS] [--abstract] [--screen [--title TITLE] "
-                  "[--route /PATH] [--rows N]] [--unique NAME...]", add_class),
+                  "[--route /PATH] [--rows N] [--no-button]] [--unique NAME...]", add_class),
     "add-attribute": ("add attributes to a class: CLASS ATTRIBUTE... [--derived] [--read-only] [--unique]", add_attribute),
     "add-parent": ("make a class specialize another (a generalization): CLASS PARENT", add_parent),
     "add-association": ("add an association: NAME END END [--composite]", add_association),
@@ -4615,7 +4638,7 @@ DOMAIN_OPERATIONS: dict[str, tuple[str, Callable[..., Edited]]] = {
     "add-method": ("add a method: CLASS 'name(param:type, ...) -> type' [--code CODE]", add_method),
     "add-constraint": ("add an OCL invariant: CLASS EXPRESSION [--name NAME]", add_constraint),
     "add-screen": ("add a screen with a table of a class to the GUI model: CLASS [--title TITLE] [--route /PATH] "
-                   "[--rows N]",
+                   "[--rows N] [--no-button]",
                    add_screen),
     "add-page": ("add a screen with a heading, for cards and charts: TITLE [--route /PATH] [--main]", add_page),
     "add-menu": ("add a menu with a link to every screen, on every screen", add_menu),

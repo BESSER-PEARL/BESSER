@@ -39,7 +39,7 @@ FIELDS = {"task", "provider", "model", "repetition", "chain_id", "step", "intent
           "acceptance", "acceptance_counts", "workspace", "model_sync"}
 # Characters per token of the scripted provider's token count.
 CHARS_PER_TOKEN = 4
-COMPANY_POST = '@router.post("/company/", response_model=None, tags=["Company"])'
+COMPANY_POST = '@router.post("/company/", response_model=None, responses=REFUSALS, tags=["Company"])'
 TASK = "Carry out the request"
 INTENTS = {
     "i00": "Build the CRM application described in SPEC.md.",

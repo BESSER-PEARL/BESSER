@@ -21,7 +21,7 @@ import shutil
 import stat
 import tempfile
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from besser.generators.generated_header import (
     README_FILE, README_MARKER, find_readme, mark_generated, without_header,
@@ -682,6 +682,27 @@ def recorded_version(folder: str) -> str | None:
 def recorded_generator(folder: str) -> str | None:
     """The class name of the generator whose output ``folder`` holds; ``None`` when no record says so."""
     return _recorded(folder, "generator")
+
+
+def placing_options(generator_class: type[GeneratorInterface], folder: str) -> list[dict[str, Any]]:
+    """The options that decided where the files in ``folder`` went when ``generator_class`` generated them, one dict for
+    each output they can be (:meth:`GeneratorInterface._placing_options`): as the record has the files, or, in a folder
+    without a record, as they are there.
+
+    Raises:
+        RegenerationError: The record cannot be used, or is of another generator.
+    """
+    record = _load_record(folder, generator_class.__name__)
+    if record is not None and record["files"]:
+        files = record["files"]
+        return generator_class._placing_options(files, lambda rel: files[rel].decode("utf-8"))
+    paths = []
+    for root, dirs, names in walk_plain(folder):
+        dirs[:] = sorted(name for name in dirs if name not in _NOT_OUTPUT)
+        paths.extend(os.path.relpath(os.path.join(root, name), folder).replace(os.sep, "/") for name in sorted(names))
+    return generator_class._placing_options(
+        paths, lambda rel: read_plain_text(os.path.join(folder, *rel.split("/")), root=folder, encoding="utf-8",
+                                           errors="replace") or "")
 
 
 def _recorded(folder: str, key: str) -> str | None:

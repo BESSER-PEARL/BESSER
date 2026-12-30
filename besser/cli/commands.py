@@ -108,6 +108,7 @@ from besser.generators.registry import (
 )
 from besser.generators.runner import (
     GeneratorInputError,
+    kept_options,
     preview_generator,
     regenerate_generator,
     run_generator,
@@ -1877,7 +1878,13 @@ def regenerate(generator_id: str, model_path: str, output_dir: str, option_assig
 
     try:
         with _alone("regenerate", output_dir, data), stdout_to_stderr(), _without_regeneration_log():
-            report = regenerate_generator(spec.id, given.models, output_dir, given.options, adopt=adopt,
+            kept = kept_options(spec.id, output_dir, given.options)
+            if kept:
+                # The commands that a refusal names have them too.
+                option_assignments = [*option_assignments, *(f"{name}={value}" for name, value in kept.items())]
+                notes.append(f"{output_dir} was generated with {', '.join(option_assignments[-len(kept):])}: kept, as "
+                             "you gave no other value")
+            report = regenerate_generator(spec.id, given.models, output_dir, {**given.options, **kept}, adopt=adopt,
                                           dry_run=dry_run)
             if not dry_run:
                 regeneration.remove_leftovers(output_dir)

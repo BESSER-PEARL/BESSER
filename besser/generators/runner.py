@@ -241,6 +241,36 @@ def run_generator(
     return sorted(path for path, state in _file_states(output_dir).items() if before.get(path) != state)
 
 
+def kept_options(generator_id: str, output_dir: str, options: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """The options to add to ``options`` when the output in ``output_dir`` is regenerated: those that decide where its
+    files go, are not in ``options``, and had another value than their default when the files were generated. With the
+    default instead, the output would go elsewhere, and the files where it was would be deleted.
+
+    Raises:
+        GeneratorInputError: ``output_dir`` holds several outputs of the generator that differ in these options, and
+            ``options`` does not say which one is meant.
+        RegenerationError: The record in ``output_dir`` cannot be used, or is of another generator.
+    """
+    spec, given = get_generator(generator_id), dict(options or {})
+    found = regeneration.placing_options(spec.load_class(), os.fspath(output_dir))
+    meant = [output for output in found if all(given.get(name, value) == value for name, value in output.items())]
+    left_out: list[dict[str, Any]] = []
+    for output in meant or found:
+        missing = {name: value for name, value in output.items() if name in spec.options and name not in given}
+        if missing not in left_out:
+            left_out.append(missing)
+    if len(left_out) > 1:
+        outputs = "; ".join(_assigned(output) for output in left_out)
+        raise GeneratorInputError(f"{output_dir} holds several outputs of the '{spec.id}' generator. "
+                                  f"Say which one to regenerate, with the options of one of these: {outputs}")
+    defaults = {option.name: option.effective_default for option in spec.declared}
+    return {name: value for output in left_out for name, value in output.items() if value != defaults.get(name)}
+
+
+def _assigned(options: Mapping[str, Any]) -> str:
+    return ", ".join(f"{name}={value}" for name, value in options.items())
+
+
 def regenerate_generator(
     generator_id: str,
     models: Mapping[str, Any],
@@ -252,7 +282,8 @@ def regenerate_generator(
     """Bring ``output_dir`` up to ``models`` with the generator ``generator_id``, keeping edits made in it.
 
     The arguments are those of :func:`build_generator`; ``adopt`` and the report are those of
-    :meth:`GeneratorInterface.regenerate`. With ``dry_run``, the report is of the same run on a
+    :meth:`GeneratorInterface.regenerate`. An option left out of ``options`` has its default, also one that decides
+    where files go: :func:`kept_options` are those to add. With ``dry_run``, the report is of the same run on a
     copy of ``output_dir``, which is left as it is.
 
     Raises:

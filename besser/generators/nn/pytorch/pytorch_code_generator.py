@@ -47,6 +47,7 @@ class PytorchGenerator(NNCodeGenerator):
             convention.
     """
     regenerable = True
+    base_file_name = "pytorch_nn.py"
 
     def __init__(self, model: NN, output_dir: str | None = None,
                  generation_type: str = "subclassing",
@@ -62,7 +63,7 @@ class PytorchGenerator(NNCodeGenerator):
         setup_tensorop: Callable = get_tensorop_syntax
 
         template_dir: str = "pytorch"
-        file_name: str = "pytorch_nn.py"
+        file_name: str = self.base_file_name
 
         super().__init__(model, setup_layer, setup_tensorop, generation_type,
                          template_dir, channel_last, file_name, output_dir,

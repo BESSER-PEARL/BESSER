@@ -424,6 +424,16 @@ class DjangoGenerator(GeneratorInterface):
         """Check if the given value is an instance of Enumeration class."""
         return isinstance(value, Enumeration)
 
+    @classmethod
+    def _placing_options(cls, paths, read):
+        found = []
+        for project in sorted(path.split("/")[0] for path in paths if re.fullmatch(r"[^/]+/manage\.py", path)):
+            if f"{project}/{project}/settings.py" in paths:
+                apps = sorted(path.split("/")[1] for path in paths
+                              if re.fullmatch(rf"{re.escape(project)}/[^/]+/apps\.py", path))
+                found.extend({"project_name": project, "app_name": app} for app in apps)
+        return found
+
     def _settings_path(self) -> str:
         return f"{self.project_name}/{self.project_name}/settings.py"
 

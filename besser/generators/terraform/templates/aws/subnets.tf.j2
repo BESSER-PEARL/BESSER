@@ -1,5 +1,5 @@
-{%if public_cluster.net_config == True %}
 {% set region = public_cluster.regions | map(attribute="name") | sort | first %}
+{%if public_cluster.net_config == True %}
 
 resource "aws_subnet" "private-us-east-1a" {
     vpc_id            = aws_vpc.main.id
@@ -51,5 +51,23 @@ resource "aws_subnet" "private-us-east-1a" {
     }
   }
 
+  {%else%}
+{%for subnet in network.subnets%}
+{% trace subnet.element, "subnetwork" %}
+resource "aws_subnet" "{{subnet.address}}" {
+    vpc_id                  = aws_vpc.main.id
+    cidr_block              = "{{subnet.range}}"
+    availability_zone       = "{{ region }}{{ subnet.zone }}"
+    map_public_ip_on_launch = {{ "true" if subnet.public else "false" }}
+
+    tags = {
+      "Name"                       = "{{subnet.element.name}}"
+      "kubernetes.io/role/{{ "elb" if subnet.public else "internal-elb" }}" = "1"
+      "kubernetes.io/cluster/{{public_cluster.name}}" = "owned"
+    }
+  }
+{% endtrace %}
+
+{%endfor%}
   {%endif%}
   

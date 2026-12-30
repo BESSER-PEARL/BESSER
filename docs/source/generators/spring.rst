@@ -89,7 +89,8 @@ The generated project is configured for an in-memory
 so the schema is created at startup and no database has to be provisioned to try the
 application out. The data is discarded when the application stops. The H2 console is
 enabled at `http://localhost:8080/h2-console <http://localhost:8080/h2-console>`_.
-Point ``spring.datasource.*`` in ``src/main/resources/application.properties`` at a real
+Names that are words of SQL, such as ``order`` or ``value``, are put in quotes
+(``auto_quote_keyword``). Point ``spring.datasource.*`` in ``src/main/resources/application.properties`` at a real
 database to persist beyond a run.
 
 What is Generated
@@ -118,7 +119,8 @@ What is Generated
   annotated ``@Column(name = "...", length = n)``, so Hibernate creates a ``VARCHAR(n)`` column. Without one the
   column keeps JPA's default length of 255.
 - **Enumerations**: each enumeration becomes a Java ``enum``, and attributes typed by
-  it are annotated ``@Enumerated(EnumType.STRING)``.
+  it are annotated ``@Enumerated(EnumType.STRING)``. The column of a required one is
+  ``NOT NULL``.
 - **Associations**: the multiplicity of each end decides the JPA annotation —
   ``@OneToOne``, ``@OneToMany``, ``@ManyToOne`` or ``@ManyToMany`` — with
   ``@JoinColumn`` on the owning side, ``@JoinTable`` for many-to-many, and
@@ -145,7 +147,8 @@ What is Generated
   implementation per concrete class, providing CRUD over the repository.
 - **Controllers**: a ``@RestController`` per concrete class, mapped at
   ``/api/<class>``, exposing ``GET``, ``GET /{id}``, ``POST``, ``PUT /{id}`` and
-  ``DELETE /{id}``.
+  ``DELETE /{id}``. A ``POST`` with the identifier of a record that exists answers 409
+  and changes nothing; ``PUT`` changes a record.
 - **HTTP request files**: a ``.http`` file per concrete class under
   ``src/test/resources/http``, ready to run against the started application from an
   IDE or REST client.

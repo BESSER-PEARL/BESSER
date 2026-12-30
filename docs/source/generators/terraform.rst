@@ -62,6 +62,11 @@ The rest is set in the model, for each ``PublicCluster``:
 - ``regions``: the names of the provider, such as ``us-east1`` on Google Cloud and ``us-east-1`` on AWS. They are written as
   they are. On AWS the subnets are placed in the zones ``<region>a`` and ``<region>b``.
 - ``net_config``: with ``True``, the default, the generator writes the smallest network the cluster needs, and you model none.
+  With ``False`` it writes the ``networks`` and ``subnets`` of the cluster. On Google Cloud the cluster is in the first subnet
+  by name and uses its pod and service ranges. On AWS all subnets are in one VPC, and a subnet is public when its range is;
+  EKS needs at least two, and its nodes are in the private ones when there are any.
+- ``services``: each one reaches the deployment that has its application, also when that runs several containers. A service
+  of type ``lb`` or ``ingress`` gets a public address, and an ``egress`` one is reached inside the cluster only.
 
 What it does not do
 -------------------

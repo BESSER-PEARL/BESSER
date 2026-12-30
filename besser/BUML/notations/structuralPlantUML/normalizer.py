@@ -650,7 +650,7 @@ class _Normalizer:
     def _write_attribute(self, match: re.Match, visibility: str, properties: dict[str, str], name: str) -> None:
         type_ = self._typed(match, name)
         if type_.multiplicity and type_.multiplicity[1] not in (0, 1):
-            self._report("hold several values, of which the Java, Supabase and Flutter generators store one (a class "
+            self._report("hold several values, of which the Supabase and Flutter generators store one (a class "
                          "for the value and an association to it hold them all)", name)
         self._write(f"{visibility} {self._token(match['name'])} : {self._token(type_.name)}")
         self._out.attributes[len(self._output)] = AttributeDetails(

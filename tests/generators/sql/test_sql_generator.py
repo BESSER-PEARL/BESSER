@@ -582,6 +582,34 @@ def test_postgresql_keeps_quoting_mixed_case_names(tmpdir):
     assert '\t"createdAt" DATE NOT NULL,' in _read_sql(output_dir, "postgresql")
 
 
+def test_an_optional_one_to_one_is_unique_only_where_there_is_a_link(tmp_path):
+    """SQL Server takes one empty value in a UNIQUE column: the second car without a driver was refused."""
+    person, car = (Class(name, attributes={Property("name", StringType)}) for name in ("Person", "Car"))
+    drives = BinaryAssociation("drives", ends={Property("driver", person, multiplicity=Multiplicity(0, 1)),
+                                               Property("car", car, multiplicity=Multiplicity(0, 1))})
+    model = DomainModel("Cars", types={person, car}, associations={drives})
+    ddl = {}
+    for dialect in ("mssql", "postgresql"):
+        SQLGenerator(model, output_dir=str(tmp_path), sql_dialect=dialect).generate()
+        ddl[dialect] = (tmp_path / f"tables_{dialect}.sql").read_text(encoding="utf-8")
+    assert "UNIQUE (" not in ddl["mssql"]
+    (table, column), = re.findall(
+        r"CREATE UNIQUE INDEX \w+ ON (\w+) \((\w+)\) WHERE \2 IS NOT NULL", ddl["mssql"])
+    assert f"UNIQUE ({column})" in ddl["postgresql"] and table in ("car", "person")
+
+
+def test_an_enumeration_named_like_a_word_of_sql_is_quoted(tmp_path):
+    """``CREATE TYPE order`` is a syntax error, and the columns had the name in quotes already."""
+    order = Enumeration("Order", {EnumerationLiteral("ASC"), EnumerationLiteral("DESC")})
+    mood = Enumeration("Mood", {EnumerationLiteral("GOOD")})
+    sheet = Class("Sheet", attributes={Property("sorting", order), Property("mood", mood)})
+    SQLGenerator(DomainModel("Sheets", types={order, mood, sheet}), output_dir=str(tmp_path),
+                 sql_dialect="postgresql").generate()
+    ddl = (tmp_path / "tables_postgresql.sql").read_text(encoding="utf-8")
+    assert "CREATE TYPE \"order\" AS ENUM" in ddl and 'sorting "order" NOT NULL' in ddl
+    assert "CREATE TYPE mood AS ENUM" in ddl
+
+
 def _model_with_value_ranges():
     person = Class(name="Person", attributes={
         Property(name="name", type=StringType),

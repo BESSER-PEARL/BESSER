@@ -59,9 +59,12 @@ Types and names
 
 Attributes, method parameters and results are written with these Java types: ``str`` is ``String``, ``int``, ``float``
 and ``bool`` are ``int``, ``double`` and ``boolean``, ``date``, ``datetime`` and ``time`` are ``LocalDate``,
-``LocalDateTime`` and ``LocalTime``, ``timedelta`` is ``Duration`` and ``any`` is ``Object``. The constructor of a
+``LocalDateTime`` and ``LocalTime``, ``timedelta`` is ``Duration`` and ``any`` is ``Object``. An attribute with several
+values is a ``List``: ``tags: str [0..*]`` is ``List<String>``. The constructor of a
 subclass takes its own attributes and then those of all its ancestors, which it passes to ``super(...)``. An abstract
 class of the model is a Java ``abstract class``. A class with several parents is refused, since a Java class extends one.
+
+A method has the visibility of the model; ``package`` is written as no modifier, which is how Java says it.
 
 An operation with the name and the parameter types of an accessor (``getName()``) is that accessor and is written once.
 

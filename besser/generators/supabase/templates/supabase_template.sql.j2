@@ -124,7 +124,12 @@ DO {{ quote }} BEGIN
 {% endtrace %}
 {% endfor %}
     );
-EXCEPTION WHEN duplicate_object THEN NULL; END {{ quote }};
+EXCEPTION WHEN duplicate_object THEN
+    -- the type exists: add the literals it does not have
+{% for lit in enum.literals %}
+    ALTER TYPE "{{ enum.name }}" ADD VALUE IF NOT EXISTS '{{ lit }}'{% if not loop.first %} AFTER '{{ loop.previtem }}'{% endif %};
+{% endfor %}
+END {{ quote }};
 
 {% endtrace %}
 {% endfor %}
@@ -208,6 +213,9 @@ CREATE TRIGGER on_auth_user_created
 -- =============================================================================
 {% for fk in fk_alters %}
 {% trace fk[4], "foreign_key" %}
+{% if fk[6] %}
+-- required in the model, optional here: these classes require each other, and nobody could save a first row
+{% endif %}
 ALTER TABLE public."{{ fk[0] }}"
     ADD COLUMN IF NOT EXISTS "{{ fk[1] }}" UUID{% if not fk[3] %} NOT NULL{% endif %}{% if fk[5] %} UNIQUE{% endif %} {{ fk[2] }};
 {% if not fk[5] %}
@@ -216,3 +224,44 @@ CREATE INDEX IF NOT EXISTS "idx_{{ fk[0] }}_{{ fk[1] }}" ON public."{{ fk[0] }}"
 
 {% endtrace %}
 {% endfor %}
+{% set linking = tables | selectattr("links") | list %}
+{% if linking %}
+-- =============================================================================
+-- Links to rows the user can read, and to no others
+-- =============================================================================
+-- A foreign key does not ask the policies: without this, a user could refer to a row of somebody else.
+CREATE OR REPLACE FUNCTION public.check_linked_rows()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = ''
+AS {{ quote }}
+DECLARE
+    linked TEXT;
+    readable BOOLEAN;
+BEGIN
+    -- the arguments are a column, the table it refers to and the key of that table, for each link
+    FOR i IN 0 .. TG_NARGS - 1 BY 3 LOOP
+        linked := to_jsonb(NEW) ->> TG_ARGV[i]::name::text;
+        IF linked IS NOT NULL AND (TG_OP = 'INSERT' OR linked IS DISTINCT FROM to_jsonb(OLD) ->> TG_ARGV[i]::name::text) THEN
+            EXECUTE format('SELECT EXISTS (SELECT 1 FROM public.%I WHERE %I = $1)', TG_ARGV[i + 1], TG_ARGV[i + 2])
+                INTO readable USING linked::uuid;
+            IF NOT readable THEN
+                RAISE insufficient_privilege USING MESSAGE = format(
+                    '%s.%s refers to a row of %s that you cannot read', TG_TABLE_NAME, TG_ARGV[i], TG_ARGV[i + 1]);
+            END IF;
+        END IF;
+    END LOOP;
+    RETURN NULL;
+END;
+{{ quote }};
+
+{% for t in linking %}
+{% trace t.element, "link_check" %}
+DROP TRIGGER IF EXISTS check_linked_rows ON public."{{ t.name }}";
+CREATE TRIGGER check_linked_rows
+    AFTER INSERT OR UPDATE ON public."{{ t.name }}"
+    FOR EACH ROW EXECUTE FUNCTION public.check_linked_rows({{ t.links | join(", ") }});
+
+{% endtrace %}
+{% endfor %}
+{% endif %}

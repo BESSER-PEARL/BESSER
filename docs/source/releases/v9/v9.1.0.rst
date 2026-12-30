@@ -111,8 +111,8 @@ step cannot wait, and if you edited an app that you want to generate again, do :
    * More OCL rules are enforced by the generated FastAPI backend: those with ``let``, computations, dates, enumeration
      values or the type of an object. They were a ``TODO`` comment in the code. The backend answers 422 with the name of
      the rule, also when you change a record that breaks it already. Django and Pydantic check more rules on one record.
-   * An attribute with several values (``0..*``) gives a validation warning: the Java, Supabase and Flutter generators
-     store one value. The others hold a list, see
+   * An attribute with several values (``0..*``) gives a validation warning: the Supabase and Flutter generators store
+     one value. The others hold a list, see
      :ref:`the changes for such attributes <v910-several-values>`.
    * An association with three or more ends gives a validation warning, because every generator leaves it out.
    * An abstract class cannot be created in the generated Python classes, in a standalone Pydantic file and in Java.
@@ -689,7 +689,8 @@ Terraform
 * Several deployments or services of a cluster have a name each (``default-1``, ``default-2``). They all had the same one.
   They are numbered in the order of their names: one added earlier in the alphabet moves the numbers after it, so read
   ``terraform plan`` before you apply it.
-* A Google Cloud cluster with networks and subnets of its own can be generated. It stopped with an error.
+* A cluster with networks and subnets of its own (``net_config=False``) gives files that Terraform accepts, on both
+  providers. So does a deployment with several containers, and a service of type ``ingress`` or ``egress``.
 
 Backends of models with inheritance
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -853,11 +854,23 @@ gets it too, and so is an index for each foreign key. See :doc:`../../generators
 Deleting a record deletes the parts of a composition only: an optional reference to it becomes empty, and a required one
 refuses the deletion. Before, every record that referred to it was deleted as well. See :doc:`../../generators/supabase`.
 
+* Every link to the user class has a column: next to the owner of a task also its reviewer, and the manager of a user. They
+  were left out. A required one cannot be added to a table with rows: fill it in a migration of your own first.
+* A record links only records that its user can read, also in tables that exist.
+* Two classes that need each other take a first record, and a literal added to an enumeration reaches the database.
+* What has no table, an association class and its links, is named in a warning. A link to one stopped the whole file.
+
+**SQL.** An enumeration may be called like a word of SQL (``Order``) in PostgreSQL. SQL Server stores several records
+without a partner in an optional one-to-one association.
+
 **Java and Spring.** A class called like a library type (``Table``, ``Service``, ``List``), or with an operation called like
-a getter, gives code that compiles. A ``float`` attribute is a 64-bit ``double``.
+a getter, gives code that compiles. A ``float`` attribute is a 64-bit ``double``. In the Java classes an attribute with
+several values is a ``List``, and a method with package visibility compiles.
 
 **Spring.** Reading a record with links in both directions answers with it and its direct links; it failed before. A record
-without a required link is refused.
+without a required link is refused, and so is one without a required enumeration value. A class or attribute called like a
+word of SQL (``order``, ``value``, ``Group``) is stored; its table was not made. A ``POST`` with the identifier of a record
+that exists answers 409; it replaced the record.
 
 **RDF.** The property of a one-to-many association points from the class that has the end to the class at the end; its
 domain and range were the other way round. The range of an enumeration attribute is the enumeration, no longer a type of
@@ -887,7 +900,8 @@ needs ``besser`` installed where it runs. See :doc:`../../buml_language/model_bu
      one-to-one association can now be in the other table, that of the class that requires the link: copy the links there.
      The column
      of a required link is ``NOT NULL`` in new tables: give each record its link first. Java code of your own that reads a
-     decimal number as ``Float`` needs ``Double``.
+     decimal number as ``Float`` needs ``Double``. A column named like a word of SQL (``date``) is written in quotes: in a
+     database that keeps other names in capitals, such as Oracle or an H2 file, rename it to small letters first.
    * **MySQL and MariaDB:** a column that exists stays ``FLOAT``. Change it with
      ``ALTER TABLE bill MODIFY total DOUBLE NOT NULL;``, without ``NOT NULL`` for an optional attribute.
    * **Standalone REST API:** ``POST`` and ``PUT`` refuse related records that do not exist, unless the generator runs with

@@ -14,8 +14,8 @@ from itertools import count
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, BooleanType, Class, DateTimeType, DomainModel, Enumeration, EnumerationLiteral, IntegerType,
-    Multiplicity, Property, StringType, TimeDeltaType, UNLIMITED_MAX_MULTIPLICITY,
+    AssociationClass, BinaryAssociation, BooleanType, Class, DateTimeType, DomainModel, Enumeration,
+    EnumerationLiteral, IntegerType, Multiplicity, Property, StringType, TimeDeltaType, UNLIMITED_MAX_MULTIPLICITY,
 )
 from besser.generators.supabase import SupabaseGenerator
 
@@ -526,3 +526,134 @@ def test_deleting_an_account_deletes_its_records(shop):
     assert not shop.run(f"DELETE FROM auth.users WHERE id = '{ANN}'")
     assert [shop.ask(f"SELECT count(*) FROM {table}") for table in ("kind", "shelf", "folder", "cover", "memo")] == [
         "0", "1", "0", "0", "0"]
+
+
+OPTIONAL, SOME = Multiplicity(0, 1), Multiplicity(1, UNLIMITED_MAX_MULTIPLICITY)
+USERS = f"INSERT INTO auth.users VALUES ('{ANN}'), ('{BOB}');"
+
+
+def _columns(database, table):
+    """The columns of the table, with ``!`` after each that needs a value."""
+    return set(database.ask("SELECT column_name || CASE is_nullable WHEN 'NO' THEN '!' ELSE '' END "
+                            f"FROM information_schema.columns WHERE table_name = '{table}' AND table_schema = 'public'"
+                            ).split())
+
+
+def test_a_second_link_to_the_user_has_its_column(empty, tmp_path):
+    """The author was stored, and the reviewer and the manager of a user were in no column and no message."""
+    user, task = _class("User"), _class("Task")
+    model = DomainModel("Work", types={user, task}, associations={
+        _association("writes", ("author", user, ONE), ("tasks", task, MANY)),
+        _association("reviews", ("reviewer", user, OPTIONAL), ("to_review", task, MANY)),
+        _association("approves", ("approver", user, ONE), ("approved", task, MANY)),
+        _association("manages", ("manager", user, OPTIONAL), ("team", user, MANY))})
+    assert not empty.run(_file(model, tmp_path) + USERS)
+
+    # of two required links the first by name is the owner
+    assert _columns(empty, "task") == {"id!", "title!", "user_id!", "author_id!", "reviewer_id"}
+    assert _columns(empty, "user") == {"id!", "title", "manager_id"}
+    assert empty.ann(f"INSERT INTO task (title, user_id, author_id, reviewer_id) VALUES ('a', '{ANN}', '{BOB}', '{BOB}') "
+                     "RETURNING title") == "a"
+    assert empty.ann(f"UPDATE \"user\" SET manager_id = '{BOB}' RETURNING 1") == "1"
+    empty.ask(f"DELETE FROM auth.users WHERE id = '{BOB}'")
+    assert empty.ask('SELECT count(*), count(manager_id) FROM "user"') == "1|0"
+
+
+def _company():
+    department, employee = _class("Department"), _class("Employee")
+    return DomainModel("Company", types={department, employee}, associations={
+        _association("works", ("department", department, ONE), ("staff", employee, SOME)),
+        _association("heads", ("headed", department, OPTIONAL), ("head", employee, ONE))})
+
+
+def test_two_tables_that_need_each_other_take_a_first_record(empty, tmp_path):
+    """The department needed its head, who needed the department: neither could be stored."""
+    for _ in range(2):  # the file runs again
+        assert not empty.run(_file(_company(), tmp_path))
+
+    needed = {column for table in ("department", "employee") for column in _columns(empty, table)
+              if column in ("department_id!", "head_id!")}
+    assert len(needed) == 1
+    first, second, link = (("employee", "department", "head_id") if needed == {"head_id!"}
+                           else ("department", "employee", "department_id"))
+    key = empty.ask(f"INSERT INTO {first} (title) VALUES ('a') RETURNING id")
+    assert empty.ask(f"INSERT INTO {second} (title, {link}) VALUES ('b', '{key}') RETURNING title") == "b"
+    assert "null value" in empty.ask(f"INSERT INTO {second} (title) VALUES ('b')")
+
+
+def test_a_link_to_an_association_class_is_reported_and_the_file_runs(empty, tmp_path, caplog):
+    """The whole file stopped at a table that does not exist."""
+    order, product, discount = _class("Order"), _class("Product"), _class("Discount")
+    base = _association("orders_products", ("orders", order, MANY), ("products", product, MANY))
+    line = AssociationClass("OrderLine", {Property("amount", IntegerType)}, base)
+    model = DomainModel("Shop", types={order, product, discount, line}, associations={
+        base, _association("lowers", ("line", line, ONE), ("discounts", discount, MANY)),
+        _association("tags", ("lines", line, MANY), ("tags", discount, MANY))})
+
+    assert not empty.run(_file(model, tmp_path), "-1", "-v", "ON_ERROR_STOP=1")
+
+    assert set(empty.ask("SELECT tablename FROM pg_tables WHERE schemaname = 'public'").split()) == {
+        "discount", "order", "product", "orders_products"}
+    assert "'OrderLine' has no table" in caplog.text and "links to Discount" in caplog.text
+
+
+@pytest.fixture
+def bills(empty, tmp_path):
+    """Each user has customers and invoices; an invoice names its customer, and who else sees it."""
+    user, customer, invoice = _class("User"), _class("Customer"), _class("Invoice")
+    model = DomainModel("Bills", types={user, customer, invoice}, associations={
+        _association("owns", ("owner", user, ONE), ("customers", customer, MANY)),
+        _association("writes", ("writer", user, ONE), ("invoices", invoice, MANY)),
+        _association("bills", ("customer", customer, ONE), ("bills", invoice, MANY)),
+        _association("shares", ("seen_by", customer, MANY), ("seen", invoice, MANY))})
+    assert not empty.run(_file(model, tmp_path) + USERS + f"""
+INSERT INTO customer (id, title, user_id) VALUES ('{ANN}', 'of ann', '{ANN}'), ('{BOB}', 'of bob', '{BOB}');""")
+    return empty
+
+
+def test_a_record_links_only_records_its_user_can_read(bills):
+    """It was stored at the customer of somebody else, who could not delete that customer any more."""
+    add = "INSERT INTO invoice (title, user_id, customer_id) VALUES ('{0}', '%s', '{1}')" % ANN
+    refused = "invoice.customer_id refers to a row of customer that you cannot read"
+
+    assert refused in bills.ann(add.format("a", BOB))
+    assert bills.ann(add.format("a", ANN) + " RETURNING title") == "a"
+    assert refused in bills.ann(f"UPDATE invoice SET customer_id = '{BOB}'")
+
+    link = f"INSERT INTO shares (seen_by_id, seen_id, user_id) SELECT '{{0}}', id, '{ANN}' FROM invoice RETURNING 1"
+    assert "shares.seen_by_id refers to a row of customer that you cannot read" in bills.ann(link.format(BOB))
+    assert bills.ann(link.format(ANN)) == "1"
+    assert bills.ask("DELETE FROM customer RETURNING title", "authenticated", BOB) == "of bob"
+
+
+def test_a_link_from_before_stays_when_the_record_is_changed(bills):
+    """The service role stores what it wants, and the user can still edit the record."""
+    assert bills.ask("INSERT INTO invoice (title, user_id, customer_id) "
+                     f"VALUES ('a', '{ANN}', '{BOB}') RETURNING title", "service_role") == "a"
+    assert bills.ann("UPDATE invoice SET title = 'b' RETURNING title") == "b"
+
+
+def test_an_attribute_named_like_the_column_of_a_link_keeps_both(empty, tmp_path):
+    """The foreign key was left out without a word."""
+    customer = _class("Customer")
+    invoice = Class("Invoice", {Property("customer_id", StringType), Property("customer_id_fk", StringType)})
+    model = DomainModel("Bills", types={customer, invoice}, associations={
+        _association("bills", ("customer", customer, ONE), ("invoices", invoice, MANY))})
+
+    assert not empty.run(_file(model, tmp_path))
+
+    assert _columns(empty, "invoice") == {"id!", "customer_id!", "customer_id_fk!", "customer_id_fk_fk!"}
+    assert empty.ask("SELECT count(*) FROM pg_constraint WHERE contype = 'f'") == "1"
+
+
+def test_a_literal_added_to_the_model_can_be_stored(empty, tmp_path):
+    """The file ran without an error, and the type kept its first literals."""
+    def books(*names):
+        genre = Enumeration("Genre", {EnumerationLiteral(name) for name in names})
+        return DomainModel("Books", types={genre, Class("Book", {Property("genre", genre)})})
+
+    assert not empty.run(_file(books("NOVEL", "it's"), tmp_path))
+    assert not empty.run(_file(books("COMIC", "NOVEL", "it's", "ZINE"), tmp_path), "-1", "-v", "ON_ERROR_STOP=1")
+
+    for name in ("COMIC", "ZINE", "it''s"):
+        assert empty.ask(f"INSERT INTO book (genre) VALUES ('{name}') RETURNING 1") == "1"

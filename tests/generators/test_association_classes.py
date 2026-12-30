@@ -648,7 +648,7 @@ _JPA = {
         "Entity": "", "Id": "", "UniqueConstraint": "String[] columnNames();",
         "Table": "String name(); UniqueConstraint[] uniqueConstraints() default {};",
         "GeneratedValue": "GenerationType strategy();", "Enumerated": "EnumType value();",
-        "Column": "String name(); boolean nullable() default true;",
+        "Column": "String name() default \"\"; boolean nullable() default true;",
         "JoinColumn": "String name(); boolean nullable() default true;",
         "ManyToOne": "boolean optional() default true;",
         "OneToMany": 'String mappedBy() default ""; CascadeType[] cascade() default {};',

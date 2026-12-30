@@ -363,7 +363,7 @@ def test_an_attribute_with_several_values_names_the_generators_that_store_one():
     post = Class(name="Post", attributes={_attr("tags", multiplicity=Multiplicity(0, "*")), _attr("title")})
     found = _with("Multi-valued attribute", _warnings(DomainModel(name="Blog", types={post})))
     assert len(found) == 1
-    assert "the Java, Supabase and Flutter generators store one" in found[0]
+    assert "the Supabase and Flutter generators store one" in found[0]
 
 
 # ------------------------------------------------------------ isolated classes (warning)

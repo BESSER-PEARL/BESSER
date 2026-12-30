@@ -72,7 +72,8 @@ Supported Dialects
    * - ``mysql``
      - MySQL DDL with ``ENUM()`` column types.
    * - ``mssql``
-     - Microsoft SQL Server DDL.
+     - Microsoft SQL Server DDL. The link of an optional one-to-one association is unique
+       through an index that leaves out empty values: a ``UNIQUE`` column takes only one there.
    * - ``mariadb``
      - MariaDB DDL (similar to MySQL).
    * - ``oracle``

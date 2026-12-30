@@ -101,7 +101,7 @@ def test_what_only_draws_is_left_out_with_its_line(read):
     ]
 
 
-_SEVERAL = ("hold several values, of which the Java, Supabase and Flutter generators store one (a class for the value "
+_SEVERAL = ("hold several values, of which the Supabase and Flutter generators store one (a class for the value "
             "and an association to it hold them all): ")
 
 

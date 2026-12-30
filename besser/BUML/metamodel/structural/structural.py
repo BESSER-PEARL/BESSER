@@ -3558,7 +3558,7 @@ class DomainModel(Model):
     def _validate_multi_valued_attributes(self, warnings: list[str]):
         """Warn about an attribute that holds several values (``tags: str [0..*]``).
 
-        Legal UML, but the Java, Supabase and Flutter generators write a field or column for one value.
+        Legal UML, but the Supabase and Flutter generators write a field or column for one value.
         """
         for cls in sorted(self.get_classes(), key=lambda c: c.name):
             for attr in sorted(cls.attributes, key=lambda a: a.name):
@@ -3566,7 +3566,7 @@ class DomainModel(Model):
                 if attr.multiplicity.max > 1 and not isinstance(attr.type, Class):
                     warnings.append(ValidationIssue(
                         f"Multi-valued attribute: attribute '{attr.name}' of class '{cls.name}' holds several "
-                        f"values, and the Java, Supabase and Flutter generators store one. For these, replace it "
+                        f"values, and the Supabase and Flutter generators store one. For these, replace it "
                         f"with a class for the value and an association from '{cls.name}' to it.",
                         attr, cls,
                     ))

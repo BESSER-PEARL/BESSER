@@ -130,6 +130,8 @@ def _fit(engine, opened, file, base):
             base.metadata.create_all(engine)
             return differs
         with opened.connect() as connection:
+            if not file:  # wait for a process that changes the database before reading what it may need to change
+                connection.execute(sa.select(sa.func.pg_advisory_xact_lock_shared(LOCK_NUMBER)))
             comparison = Comparison(connection, base)
         _refuse(comparison, name, engine)
         if not comparison.changes and not comparison.marks and comparison.lists == comparison.lists_now:
@@ -368,6 +370,10 @@ def _is_text(type_):
     return isinstance(type_, sa.String)
 
 
+def _is_plain_text(type_):
+    return _is_text(type_) and not isinstance(type_, sa.Enum)
+
+
 def _is_marked(column):
     """Whether a column of the database, as the inspector describes it, is left over from an earlier model."""
     return (column["default"] or "").endswith(MARK_IN_SQLITE.strip()) or column.get("comment") == LEFT_OVER
@@ -429,7 +435,7 @@ class Comparison:
         for name in sorted(self.tables):
             if name not in self.existing:
                 self.changes.append(f"added {self._class_of(name)}")
-            elif self._keeps_key(name):
+            elif self._keeps_key(name, found.get(name, [])):
                 self._compare_columns(name, found.get(name, []))
                 self._compare_literals(name)
         self._find_new_literals()
@@ -539,15 +545,19 @@ class Comparison:
                       f"the model any more, and {new} links them now: the app would not show the old links. {KEEP_BOTH}",
                       migrate_helps=False)
 
-    def _keeps_key(self, name):
+    def _keeps_key(self, name, operations):
         """Whether the records keep their identifier, and the class they share it with (their parent). A part of the
-        earlier identifier will do when it tells the records apart."""
+        earlier identifier will do when it tells the records apart. PostgreSQL counts the whole numbers of an identifier
+        only in a table that was made with them."""
         key = self.inspector.get_pk_constraint(name)
         before, table = set(key["constrained_columns"]), self.tables[name]
         now = {column.name for column in table.primary_key.columns}
         same_parent = len(now) > 1 or not now <= before or all(
             self._targets(name).get(column.name) == _target(column) for column in table.primary_key.columns)
-        if same_parent and before == now:
+        is_counted_now = not self.sqlite and any(
+            operation.column_name in now and isinstance(operation.modify_type, sa.Integer)
+            for operation in operations if isinstance(operation, self.ops.AlterColumnOp))
+        if same_parent and before == now and not (is_counted_now and not _any(self.connection, name)):
             return True
         records, targets = self.count(name), self._targets(name)
         gone = [table for column, (table, _) in targets.items() if column in before and table not in self.tables]
@@ -907,6 +917,8 @@ class Comparison:
         broken, unusable = self._broken_references()
         self._add_literals(engine)
         self._drop_emptied_tables()
+        if not self.sqlite:
+            self._change_types()
         self.base.metadata.create_all(self.connection)
         for column in self.new_columns:
             if not self.sqlite and isinstance(column.type, sa.Enum):
@@ -982,19 +994,23 @@ class Comparison:
 
     def _drop_emptied_tables(self):
         """A table that the model does not have any more loses its link to a column that is gone; it named no record.
-        PostgreSQL drops no table that others refer to: there the other links go first too, and _alter_tables makes those
-        that the model still has again."""
-        for table in self.inspector.get_table_names() if self.emptied_keys else ():
+        PostgreSQL drops no table that others refer to, and lets no link join two types, as between a text and an
+        enumeration: there the other links go first too, and _alter_tables makes them again."""
+        retyped = set() if self.sqlite else {
+            (step.table_name, step.column_name) for step in self.steps if getattr(step, "modify_type", None) is not None
+            and not (_is_plain_text(step.existing_type) and _is_plain_text(step.modify_type))}
+        for table in self.inspector.get_table_names() if self.emptied_keys or retyped else ():
             for key in self.inspector.get_foreign_keys(table):
                 target = key["referred_table"]
-                if target not in self.emptied_keys:
+                ends = {(table, column) for column in key["constrained_columns"]} | {
+                    (target, column) for column in key["referred_columns"]}
+                if target not in self.emptied_keys and not ends & retyped:
                     continue
-                is_dead = table not in self.tables and not set(key["referred_columns"]) <= {
-                    column.name for column in self.tables[target].primary_key.columns}
+                is_dead = table not in self.tables and target in self.emptied_keys and not set(
+                    key["referred_columns"]) <= {column.name for column in self.tables[target].primary_key.columns}
                 if is_dead:
                     self.dead_links.setdefault(table, []).append(key["constrained_columns"])
-                    self.changes.append(f"{self._label(table, key['constrained_columns'][0], True)} is no link to a "
-                                        "record any more")
+                    self._note_dead_link(table, key["constrained_columns"][0])
                 if self.sqlite:
                     continue
                 self.op.drop_constraint(key["name"], table, type_="foreignkey")
@@ -1007,6 +1023,25 @@ class Comparison:
                         key["name"], table, target, key["constrained_columns"], key["referred_columns"], **key["options"]))
         for name in self.emptied_keys:
             self.op.drop_table(name)
+
+    def _note_dead_link(self, table, column):
+        self.changes.append(f"{self._label(table, column, True)} is no link to a record any more")
+
+    def _change_types(self):
+        """Before the new tables are made: they can refer to a column in its new type."""
+        for step in self.steps:
+            if getattr(step, "modify_type", None) is None:
+                continue
+            column = self.tables[step.table_name].columns[step.column_name]
+            if isinstance(column.type, sa.Enum):
+                column.type.create(self.connection, checkfirst=True)
+            # The default of the earlier type may be no value of the new one.
+            self.op.alter_column(step.table_name, step.column_name, server_default=None)
+            self.op.alter_column(step.table_name, step.column_name, type_=step.modify_type,
+                                 postgresql_using=step.kw.pop("postgresql_using"))
+            step.modify_type = None  # _alter_tables does the rest
+            if column.server_default is not None:
+                self.op.alter_column(step.table_name, step.column_name, server_default=column.server_default.arg)
 
     def _alter_tables(self):
         for name, key in self.narrower_keys.items():
@@ -1022,15 +1057,15 @@ class Comparison:
         order = [self.ops.DropConstraintOp, self.ops.AlterColumnOp, self.ops.CreateUniqueConstraintOp,
                  self.ops.CreateIndexOp, self.ops.CreateForeignKeyOp]
         for operation in sorted(self.steps, key=lambda operation: order.index(type(operation))):
-            changes_type = getattr(operation, "modify_type", None) is not None
-            if changes_type:  # the default of the earlier type may be no value of the new one
-                self.op.alter_column(operation.table_name, operation.column_name, server_default=None)
-            self.op.invoke(operation)
-            if changes_type:
-                columns = self.tables[operation.table_name].columns
-                default = {column.name: column.server_default for column in columns}[operation.column_name]
-                if default is not None:
-                    self.op.alter_column(operation.table_name, operation.column_name, server_default=default.arg)
+            if getattr(operation, "source_table", None) in self.existing - set(self.tables):
+                # The table is not in the model any more, and its column keeps its type.
+                try:
+                    with self.connection.begin_nested():
+                        self.op.invoke(operation)
+                except SQLAlchemyError:
+                    self._note_dead_link(operation.source_table, operation.local_cols[0])
+            else:
+                self.op.invoke(operation)
 
     def _sql(self, statement, name, **values):
         result = self.connection.execute(sa.text(statement), {"name": name, **values})

@@ -12,10 +12,12 @@ import io
 import json
 import logging
 import os
+import re
 import sqlite3
 import subprocess
 import sys
 import textwrap
+import time
 import uuid
 import warnings
 from pathlib import Path
@@ -530,7 +532,7 @@ def test_another_type(app):
     assert problem.startswith("Book.pages has another type now (TEXT before, INTEGER now), and 1 record has a value")
 
 
-def test_a_whole_number_that_becomes_a_decimal_one(app):
+def test_a_whole_lock_numberthat_becomes_a_decimal_one(app):
     with_book(app, number("price"), record={"price": 12})
     app.generate(cls("Book", Property("price", FloatType)))
     _, listed = app.updated(["POST", "/book/", {"price": 1.5}], BOOKS)
@@ -552,7 +554,7 @@ def test_one_value_that_becomes_a_list(app):
     assert {name: book[name] for name in values} == {name: [value] for name, value in record.items()}
 
 
-def test_a_decimal_number_in_a_list_keeps_its_digits(sqlite_app):
+def test_a_decimal_lock_numberin_a_list_keeps_its_digits(sqlite_app):
     """SQLite before 3.53 makes a text of 15 digits of a decimal number: the list is written with all of them."""
     with_book(sqlite_app, Property("price", FloatType), record={"price": 0.1 + 0.2})
     sqlite_app.generate(cls("Book", Property("price", FloatType, multiplicity=Multiplicity(0, "*")))).updated()
@@ -686,17 +688,23 @@ def authors(app, *key, has_parent=False, upper=1, books="Book"):
 
 
 @pytest.mark.parametrize("upper", [1, "*"])
-@pytest.mark.parametrize("change", ["identifier", "parent"])
-def test_a_class_without_records_that_others_refer_to(app, change, upper):
-    """PostgreSQL: 'cannot drop table author because other objects depend on it', at every start."""
-    authors(app, upper=upper).first(BOOK)
-    if change == "identifier":
-        authors(app, text("isbn", is_id=True), upper=upper)
-        author, key = {"name": "Herbert", "isbn": "x"}, "x"
-    else:
-        authors(app, has_parent=True, upper=upper)
-        author, key = {"name": "Herbert", "email": "h@x"}, 1
-    app.updated()
+@pytest.mark.parametrize("before, now, author, key", [
+    (None, text("isbn", is_id=True), {"isbn": "x"}, "x"),
+    (None, "parent", {"email": "h@x"}, 1),
+    # The column keeps its name, and gets another type.
+    (number("code", is_id=True), text("code", is_id=True), {"code": "x"}, "x"),
+    (None, text("id", is_id=True), {"id": "x"}, "x"),
+    (text("id", is_id=True), None, {}, 1),
+], ids=["identifier", "parent", "type", "own id", "no own id"])
+def test_a_class_without_records_that_others_refer_to(app, before, now, author, key, upper):
+    """PostgreSQL: 'cannot drop table author because other objects depend on it', or 'foreign key constraint cannot be
+    implemented', at every start."""
+    def attribute(own):  # models share no element
+        return [Property(own.name, own.type, is_id=True)] if isinstance(own, Property) else []
+
+    authors(app, *attribute(before), upper=upper).first(BOOK)
+    authors(app, *attribute(now), has_parent=now == "parent", upper=upper).updated()
+    author = {"name": "Herbert", **author}
     app.start(["POST", "/author/", author], ["PUT", "/book/1/", {"title": "Dune", "author": key if upper == 1 else [key]}])
     table, column = ("book", "author_id") if upper == 1 else ("writes", "author")
     assert app.sql(f"SELECT {column} FROM {table}") == [(key,)]
@@ -712,6 +720,47 @@ def test_a_removed_class_that_refers_to_one_without_records(app):
     app.updated(["POST", "/author/", {"name": "Herbert", "isbn": "x"}], ["DELETE", "/author/x/", None])
     assert "author_id in the table loan is no link to a record any more" in app.said
     assert app.sql("SELECT title FROM loan") == [("Dune",)]
+
+
+def test_an_identifier_with_records_whose_enumeration_has_another_name(app):
+    """PostgreSQL: 'foreign key constraint cannot be implemented', at every start. Every kind of link to the class: of a
+    subclass, of a class to itself, to many, of a removed class, and of one that is new."""
+    def shelves(name, other):
+        kind = enumeration(name, "NOVEL", "ESSAY")
+        shelf, big, book, last = cls("Shelf", Property("kind", kind, is_id=True)), cls("BigShelf", text("size")), cls(
+            "Book", text("title")), cls(other, text(other.lower()))
+        return app.generate(kind, shelf, big, book, last, generalizations=[Generalization(shelf, big)], associations=[
+            link("inside", ("outer", shelf), ("inner", shelf), to_one=(0, 1)),
+            link("holds", ("shelves", shelf), ("books", book), to_one=(0, "*")),
+            link("lends", ("shelf", shelf), ("lent", last), to_one=(0, 1))])
+
+    shelves("Genre", "Loan").first(
+        ["POST", "/shelf/", {"kind": "NOVEL"}], ["POST", "/bigshelf/", {"kind": "ESSAY", "size": "L", "outer": "NOVEL"}],
+        ["POST", "/book/", {"title": "Dune", "shelves": ["NOVEL", "ESSAY"]}],
+        ["POST", "/loan/", {"loan": "Ana", "shelf": "NOVEL"}])
+    [_, big] = shelves("Category", "Sale").updated(
+        ["POST", "/sale/", {"sale": "Ben", "shelf": "ESSAY"}], ["GET", "/bigshelf/", None])
+    assert [shelf["outer_id"] for shelf in big] == ["NOVEL"]
+    assert sorted(app.sql("SELECT shelves FROM holds")) == [("ESSAY",), ("NOVEL",)]
+    with app.connection() as connection:
+        inspector = sa.inspect(connection)
+        linked = {table for table in inspector.get_table_names()
+                  if any(key["referred_table"] == "shelf" for key in inspector.get_foreign_keys(table))}
+    assert linked == {"shelf", "bigshelf", "holds", "sale"} | ({"loan"} if app.is_sqlite else set())
+    assert ("shelf_id in the table loan is no link to a record any more" in app.said) != app.is_sqlite
+    assert app.sql("SELECT loan, shelf_id FROM loan") == [("Ana", "NOVEL")]
+
+
+@pytest.mark.parametrize("before, value, now, shown", [
+    (StringType, "NOVEL", "Genre", "NOVEL"), ("Genre", "NOVEL", StringType, "NOVEL"), (IntegerType, 3, FloatType, 3.0)])
+def test_an_identifier_of_another_type_that_keeps_its_values(app, before, value, now, shown):
+    def model(type_):
+        types = [enumeration(type_, "NOVEL")] if isinstance(type_, str) else []
+        book, shelf = cls("Book", text("title")), cls("Shelf", Property("code", types[0] if types else type_, is_id=True))
+        return app.generate(*types, book, shelf, associations=[link("holds", ("shelf", shelf), ("books", book))])
+
+    model(before).first(["POST", "/shelf/", {"code": value}], ["POST", "/book/", {"title": "Dune", "shelf": value}])
+    assert [book["shelf_id"] for book in model(now).updated(BOOKS)[0]] == [shown]
 
 
 def test_a_new_attribute_with_several_values_gets_its_default(app):
@@ -977,14 +1026,38 @@ def test_processes_that_start_together(app):
         assert [process.returncode for process in processes] == [0] * count, logs
         return sum(UPDATED in log for log in logs)
 
-    app.generate(cls("Book", text("title")), cls("Tag", text("name")))
+    app.generate(cls("Book", text("title"), text("tags", multiplicity=MANY)), cls("Tag", text("name")))
     assert start_together() == 0
     app.start(BOOK)
-    app.generate(cls("Book", text("title"), number("pages", default_value=1)), cls("Tag", text("name")),
-                 cls("Shelf", text("room")))
+    app.generate(cls("Book", text("title"), text("tags", multiplicity=MANY), text("notes", multiplicity=MANY),
+                     number("pages", default_value=1)), cls("Tag", text("name")), cls("Shelf", text("room")))
     assert start_together() == 1
     assert app.copies() == (["Shop.backup-1.db"] if app.is_sqlite else [])
-    assert app.start(BOOKS) == [[{"id": 1, "title": "Dune", "pages": 1}]]
+    assert app.start(BOOKS) == [[{"id": 1, "title": "Dune", "tags": [], "notes": [], "pages": 1}]]
+
+
+@pytest.mark.skipif(not POSTGRESQL_URL, reason="BESSER_TEST_POSTGRESQL_URL is not set")
+@pytest.mark.parametrize("app", ["postgresql"], indirect=True)
+def test_a_start_while_another_process_changes_the_tables(app):
+    """It read the note of the attributes with several values, then waited for a table with the note in its hands, which
+    the other process has to make again: 'deadlock detected'."""
+    app.generate(cls("Book", text("title"), text("tags", multiplicity=MANY))).first(BOOK)
+    lock_number = re.search(r"^LOCK_NUMBER = (\d+)$", (app.folder / "database_update.py").read_text(encoding="utf-8"), re.M)[1]
+    with app.process() as process:
+        with app.connection() as other:
+            other.exec_driver_sql(f"SELECT pg_advisory_xact_lock({lock_number})")
+            other.exec_driver_sql("LOCK TABLE book IN ACCESS EXCLUSIVE MODE")
+            process.stdin.write("[]")
+            process.stdin.close()
+            process.stdin = None  # communicate would close it again
+            until = time.monotonic() + 60
+            while not other.exec_driver_sql("SELECT 1 FROM pg_locks WHERE NOT granted").first():
+                assert time.monotonic() < until and process.poll() is None
+                time.sleep(0.1)
+            other.exec_driver_sql("SET LOCAL lock_timeout = '2s'")
+            other.exec_driver_sql("DROP VIEW besser_lists")
+        _, log = process.communicate(timeout=120)
+    assert process.returncode == 0, log
 
 
 def test_a_failure_halfway_leaves_the_database_as_it_was(app):

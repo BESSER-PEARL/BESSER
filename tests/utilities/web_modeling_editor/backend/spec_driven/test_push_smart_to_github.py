@@ -106,6 +106,12 @@ class _FakeGitHubService:
     async def get_branch_head(self, owner, repo_name, branch):
         return "a" * 40
 
+    async def holds_commit(self, owner, repo_name, head, commit):
+        return True
+
+    async def merge_base(self, owner, repo_name, base, head):
+        return head
+
     async def get_tree_entries(self, owner, repo_name, commit_sha):
         return {path: {"mode": "100644", "type": "blob", "sha": "0" * 40} for path in self._tree}
 

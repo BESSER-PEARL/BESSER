@@ -94,8 +94,8 @@ def _modify_run(base_run_id: str, edit) -> str:
     return run_id
 
 
-def _push(run_id: str, repo: str, **deploy) -> httpx.Response:
-    body = {"run_id": run_id, "projectExport": _envelope(),
+def _push(run_id: str, repo: str, projectExport=None, **deploy) -> httpx.Response:
+    body = {"run_id": run_id, "projectExport": projectExport or _envelope(),
             "deploy_config": {"repo_name": repo, "use_existing": True, **deploy}}
     return _call("POST", "/besser_api/spec-driven/push-to-github", json=body, headers=SESSION)
 
@@ -2004,7 +2004,7 @@ def test_a_push_reads_and_writes_the_tree_off_the_event_loop(github, monkeypatch
             return real(*args, **kwargs)
         monkeypatch.setattr(owner, name, staticmethod(watched) if isinstance(owner, type) else watched)
 
-    steps = ("copytree_plain", "_gitignored_files", "copy_results", "_remove_too_large", "_scrub_secret_env_files",
+    steps = ("copytree_plain", "_gitignored_files", "copy_results", "_remove_too_large", "scrub_secret_files",
              "_set_aside", "_push_writes", "add_readme_block", "_plain_file_hashes")
     for name in steps:
         watch(github_sync, name)

@@ -554,6 +554,9 @@ GitHub
   and the default branch stays as it is.
 * If the repository's model has elements your project does not have, and the editor cannot know whether you removed them,
   the deploy waits on such a branch too, and the editor names them.
+* **Code goes to the branch you choose, and only the code of the run.** When a run started from another branch, the other
+  changes of that branch stay out. When the branch does not exist any more, nothing is pushed and the message names it.
+* An agent with a document store is published with the packages it needs.
 * The last deploy is also found from another browser, for apps deployed with BESSER 8.11.0 or later.
 * **The keys, tokens and passwords of an agent stay out of the repository.** Render asks for them when it creates the
   service. To start the agent on your computer, write them into its ``config.yaml`` first and do not commit that; the file

@@ -648,7 +648,10 @@ class GitHubService:
         has moved on (someone pushed since), the commit goes on a side branch
         and GitHub's merge API merges it into ``branch``: both sides' changes
         are kept. A merge GitHub cannot resolve leaves the side branch in place
-        for a pull request.
+        for a pull request. When the base is not in the branch's history (a
+        commit of another branch), only the entries are added to ``branch``,
+        merged with its files from that base: a merge would bring every other
+        commit of the base's branch along.
 
         Args:
             layer_on_parent: Keep the parent's files that ``tree_entries`` does
@@ -694,6 +697,7 @@ class GitHubService:
         parent_sha = base_commit_sha or head_sha
         # A model derived from another commit differs from the branch's even where it equals the parent's.
         model_base = model_merge.base_sha if model_merge is not None and head_sha else None
+        other_branch = bool(head_sha) and not await self.holds_commit(owner, repo_name, head_sha, parent_sha)
 
         if not tree_entries and layer_on_parent and head_sha and not model_base:
             # Nothing differs from the parent: the branch already holds it, merged
@@ -722,10 +726,13 @@ class GitHubService:
             return {"commit_sha": commit_sha, "status": "pushed", "conflict_branch": None,
                     "own_commit_sha": commit_sha, "warnings": []}
 
-        if model_merge is not None and (model_base or any(model_merge.is_model_path(e["path"]) for e in tree_entries)):
+        if model_merge is not None and not (
+                model_base or any(model_merge.is_model_path(e["path"]) for e in tree_entries)):
+            model_merge = None
+        if model_merge is not None or other_branch:
             return await self._merge_with_model(
                 owner, repo_name, branch, head_sha, parent_sha, base_tree_sha,
-                commit_sha, commit_message, tree_entries, model_merge,
+                commit_sha, commit_message, tree_entries, model_merge, other_branch,
             )
 
         side_branch = f"{SYNC_BRANCH_PREFIX}{commit_sha[:7]}"
@@ -744,7 +751,7 @@ class GitHubService:
     async def _merge_with_model(
         self, owner: str, repo_name: str, branch: str, head_sha: str, parent_sha: str,
         base_tree_sha: Optional[str], own_sha: str, commit_message: str,
-        tree_entries: List[Dict[str, Any]], model_merge: Any,
+        tree_entries: List[Dict[str, Any]], model_merge: Optional[Any], other_branch: bool,
     ) -> Dict[str, Any]:
         """Merge ``own_sha`` into ``branch``: the code by GitHub, the model by ``model_merge``.
 
@@ -754,12 +761,21 @@ class GitHubService:
         its files are written from the result. The branch only moves, by a
         fast-forward, once both merges succeeded, to a merge commit whose
         parents are the branch head and ``own_sha``.
+
+        With ``other_branch`` the parent is not in the branch's history, and the
+        result is one commit on the branch head. The scratch branch then starts
+        from the branch's files as a commit on that parent, so GitHub merges
+        what changed since the parent and no commit before it.
         """
-        code_entries = [e for e in tree_entries if not model_merge.is_model_path(e["path"])]
+        code_entries = [e for e in tree_entries if model_merge is None or not model_merge.is_model_path(e["path"])]
         scratch = f"{SYNC_BRANCH_PREFIX}merge-{own_sha[:7]}"
-        await self._update_or_create_ref(owner, repo_name, scratch, head_sha, None)
+        start = head_sha
+        if other_branch:
+            head_tree = await self._get_commit_tree_sha(owner, repo_name, head_sha)
+            start = await self._create_commit(owner, repo_name, commit_message, head_tree, parent_sha)
+        await self._update_or_create_ref(owner, repo_name, scratch, start, None)
         try:
-            merged_head = head_sha
+            merged_head = start
             if code_entries:
                 code_tree = await self._create_tree(owner, repo_name, code_entries, base_tree=base_tree_sha)
                 code_sha = await self._create_commit(owner, repo_name, commit_message, code_tree, parent_sha)
@@ -770,26 +786,34 @@ class GitHubService:
                 )
                 await self.delete_branch(owner, repo_name, code_branch)
             merged = None
-            if merged_head is not None:
+            if merged_head is not None and model_merge is not None:
                 base_file = await self.get_file_content(owner, repo_name, model_merge.model_file, ref=model_merge.base_sha or parent_sha)
                 theirs_file = await self.get_file_content(owner, repo_name, model_merge.model_file, ref=head_sha)
                 merged = await asyncio.to_thread(
                     model_merge.merge,
                     base_file and base_file.get("content"), theirs_file and theirs_file.get("content"),
                 )
-            if merged is None:
+            if merged_head is None or (merged is None and model_merge is not None):
+                if other_branch:
+                    # On the branch's own files, or its pull request would bring the parent's branch along.
+                    held = await self.get_tree_entries(owner, repo_name, head_sha)
+                    own_tree = await self._create_tree(
+                        owner, repo_name, [e for e in tree_entries if e["path"] in held or e.get("sha", "") is not None],
+                        base_tree=head_tree)
+                    own_sha = await self._create_commit(owner, repo_name, commit_message, own_tree, head_sha)
                 return await self._keep_for_pull_request(owner, repo_name, branch, own_sha)
 
             current = await self.get_tree_entries(owner, repo_name, merged_head)
             entries = [
                 {"path": path, "mode": _FILE_MODE, "type": "blob",
                  "sha": await self.create_blob(owner, repo_name, content)}
-                for path, content in merged.files.items()
+                for path, content in (merged.files.items() if merged else ())
                 if (current.get(path) or {}).get("sha") != git_blob_sha(content)
             ]
             # Model files the merged model no longer produces (a removed agent's source).
             stale = [path for path, entry in current.items()
-                     if model_merge.is_model_path(path) and path not in merged.files and entry["mode"] in _FILE_MODES]
+                     if merged and model_merge.is_model_path(path) and path not in merged.files
+                     and entry["mode"] in _FILE_MODES]
             warnings = []
             if stale and not merged.sources_built:
                 logger.warning("Kept %s in %s/%s: the merged model's B-UML export failed", stale, owner, repo_name)
@@ -800,9 +824,12 @@ class GitHubService:
             merged_tree = await self._get_commit_tree_sha(owner, repo_name, merged_head)
             if entries:
                 merged_tree = await self._create_tree(owner, repo_name, entries, base_tree=merged_tree)
+            if other_branch and merged_tree == head_tree:  # the branch has these changes already
+                return {"commit_sha": head_sha, "status": "merged", "conflict_branch": None,
+                        "own_commit_sha": own_sha, "warnings": warnings}
             merge_sha = await self._create_commit(
-                owner, repo_name, _merge_message(branch, commit_message), merged_tree, head_sha,
-                second_parent=own_sha,
+                owner, repo_name, commit_message if other_branch else _merge_message(branch, commit_message),
+                merged_tree, head_sha, second_parent=None if other_branch else own_sha,
             )
             # A fast-forward: it fails, rather than reverting, if the branch moved again meanwhile.
             await self._update_or_create_ref(owner, repo_name, branch, merge_sha, head_sha)
@@ -836,6 +863,19 @@ class GitHubService:
     async def get_branch_head(self, owner: str, repo_name: str, branch: str) -> Optional[str]:
         """Return the commit SHA ``branch`` points at, or None when it does not exist."""
         return await self._get_ref_sha(owner, repo_name, branch)
+
+    async def holds_commit(self, owner: str, repo_name: str, head: str, commit: str) -> bool:
+        """Whether ``commit`` is in the history of ``head``."""
+        return head == commit or await self.merge_base(owner, repo_name, head, commit) == commit
+
+    async def merge_base(self, owner: str, repo_name: str, head: str, commit: str) -> Optional[str]:
+        """The newest commit that the histories of ``head`` and ``commit`` share; None without one."""
+        try:
+            return (await self.compare_commits(owner, repo_name, commit, head))["merge_base"]
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:  # nothing in common, or no such commit any more
+                return None
+            raise
 
     async def merge_branch(
         self, owner: str, repo_name: str, base: str, head: str, commit_message: str
@@ -920,7 +960,7 @@ class GitHubService:
     async def compare_commits(
         self, owner: str, repo_name: str, base: str, head: str
     ) -> Dict[str, Any]:
-        """Compare ``base...head``: how many commits ``head`` is ahead/behind and which."""
+        """Compare ``base...head``: how many commits ``head`` is ahead/behind and which, and where they parted."""
         async with _client() as client:
             response = await client.get(
                 f"{self.base_url}/repos/{owner}/{repo_name}/compare/{_url_path(base)}...{_url_path(head)}",
@@ -934,6 +974,7 @@ class GitHubService:
             "status": data.get("status", ""),
             "ahead_by": data.get("ahead_by", 0),
             "behind_by": data.get("behind_by", 0),
+            "merge_base": (data.get("merge_base_commit") or {}).get("sha"),
             "commits": [self._simplify_commit(c) for c in data.get("commits", [])],
         }
 
@@ -1048,8 +1089,9 @@ class GitHubService:
         repo_name: str = "",
         deployment_type: str = "webapp",
         description: Optional[str] = "",
+        baf_package: str = "besser-agentic-framework[llms]",
     ) -> str:
-        """Generate README.md content; ``description`` is the project's."""
+        """Generate README.md content; ``description`` is the project's, ``baf_package`` what a chatbot runs on."""
         about = readme_about(description, "Generated")
         if deployment_type == "chatbot":
             readme = f"""<div align=\"center\">
@@ -1088,7 +1130,7 @@ The Render blueprint runs one Python web service with Streamlit UI and websocket
 ## Local Development
 
 ```bash
-pip install "besser-agentic-framework[llms]=={BAF_VERSION}" "{PYARROW_REQUIREMENT}"
+pip install "{baf_package}=={BAF_VERSION}" "{PYARROW_REQUIREMENT}"
 python <agent_name>.py
 ```
 

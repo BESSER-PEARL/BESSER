@@ -230,8 +230,29 @@ def test_an_agent_without_keys_is_published_as_before(github, monkeypatch, targe
     assert given == [config_yaml] and answer["warnings"] == []
     service = _service(files, "-chatbot-" if target == "agent" else "-helper-agent-")
     assert _asked(service) == ["OPENAI_API_KEY"]
-    assert "c = yaml.safe_load(open('config.yaml')); c['platforms']" in service["startCommand"]
+    assert "expandvars" not in service["startCommand"]
     assert "Keys of the agent" not in files["README.md"].decode()
+
+
+@needs_sh
+@pytest.mark.parametrize("target, folder, name_part", [
+    ("agent", "", "-chatbot-"), ("webapp", "agents/helper/", "-helper-agent-")])
+@pytest.mark.parametrize("config_yaml, whole", [
+    (None, True), (_config(), False), ("", False), ("nlp:\n  language: fr\nplatforms:\ndb:\n", False)],
+    ids=["the generator's own", "without a database", "empty", "empty parts"])
+def test_an_agent_starts_whatever_its_configuration_leaves_out(
+        github, tmp_path, target, folder, name_part, config_yaml, whole):  # noqa: F811
+    """The start command set ``db.monitoring`` of a config.yaml that has none, as the editor writes it, and stopped."""
+    _, files = _publish(github, [_agent(config_yaml)], target)
+    service = _service(files, name_part)
+
+    assert ("c = yaml.safe_load(open('config.yaml')); c['platforms']" in service["startCommand"]) is whole
+    config = _started(files, service, tmp_path, f"{folder}Helper.py", {"OPENAI_API_KEY": API_KEY})
+
+    assert config["db"]["monitoring"]["enabled"] is False and config["db"]["streamlit"]["enabled"] is False
+    assert config["nlp"]["openai"]["api_key"] == API_KEY and config["platforms"]["websocket"]["host"] == "0.0.0.0"
+    if config_yaml and "fr" in config_yaml:
+        assert config["nlp"]["language"] == "fr"
 
 
 def test_publishing_again_replaces_the_keys_and_still_asks_for_them(github):  # noqa: F811

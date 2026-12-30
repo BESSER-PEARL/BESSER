@@ -42,8 +42,9 @@ def test_every_pin_in_besser_is_the_shared_version():
     assert any(simulator in f for f in found.get(BAF_VERSION, []))
 
 
-# They start no chat page: the test sessions of the editor, and the agents of a web app on Render.
-NO_CHAT_PAGE = {"requirements.txt", "github_deploy_api.py"}
+# The test sessions of the editor start no chat page. The build command on Render is shared by the agents of a web app,
+# which start none either, and by a chatbot, whose PyArrow test_render_agent_torch.py checks.
+NO_CHAT_PAGE = {"requirements.txt", "chatbot_blueprint.py"}
 
 
 def test_every_install_that_shows_a_chat_page_pins_pyarrow():
@@ -51,9 +52,9 @@ def test_every_install_that_shows_a_chat_page_pins_pyarrow():
     installs = [
         (path.name, line) for path in (ROOT / "besser").rglob("*")
         if path.suffix in (".py", ".j2", ".txt") and not SKIPPED_PARTS & set(path.parts)
-        for line in path.read_text(encoding="utf-8").splitlines() if re.search(r"agentic-framework\[.*\]==", line)
+        for line in path.read_text(encoding="utf-8").splitlines() if re.search(r"(agentic-framework\[.*\]|baf_package})==", line)
     ]
-    assert len(installs) >= 10
+    assert len(installs) >= 7
     assert [install for install in installs
             if install[0] not in NO_CHAT_PAGE and "pyarrow_requirement" not in install[1].lower()] == []
 

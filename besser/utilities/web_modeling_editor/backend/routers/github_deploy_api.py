@@ -29,7 +29,7 @@ from besser.utilities.web_modeling_editor.backend.services.deployment.chatbot_bl
     CHATBOT_NAME_RE,
     OPENAI_API_KEY_ENV,
     add_chatbot_deployment_configs,
-    agent_needs_torch,
+    agent_build_command,
     fit_chatbot_service_name,
     load_config_code,
 )
@@ -60,7 +60,6 @@ from besser.utilities.buml_code_builder import (
     agent_model_to_code,
 )
 from besser.BUML.metamodel.gui.dashboard import login_components
-from besser.generators.agents.baf_version import BAF_VERSION
 from besser.generators.web_app.web_app_generator import agent_slug
 from besser.utilities.buml_code_builder.common import safe_var_name
 from besser.utilities.provenance import write_generation_provenance
@@ -257,7 +256,7 @@ async def deploy_webapp_to_github(
                     len(agent_config.get("personalizationMapping", [])),
                 )
 
-            existing_suffix = await _read_existing_chatbot_service_suffix(github, username, repo_name)
+            existing_suffix = await _read_existing_service_suffix(github, username, repo_name, CHATBOT_NAME_RE)
             service_suffix = existing_suffix or uuid.uuid4().hex[:6]
 
             with tempfile.TemporaryDirectory(prefix=f"besser_github_{uuid.uuid4().hex}_") as temp_dir:
@@ -410,7 +409,7 @@ async def deploy_webapp_to_github(
         # On a brand-new repo (or if the existing render.yaml can't be read)
         # a random suffix is minted — that's the right behavior for a first
         # deploy since the hostname is not yet taken on Render.
-        existing_suffix = await _read_existing_service_suffix(github, username, repo_name)
+        existing_suffix = await _read_existing_service_suffix(github, username, repo_name, _RENDER_BACKEND_NAME_RE)
         service_suffix = existing_suffix or uuid.uuid4().hex[:6]
 
         # Generate web app
@@ -674,6 +673,7 @@ async def _push_app(
         temp_dir, body, diagrams, github, owner, repo, branch, base.model if base else None)
     write_generation_provenance(temp_dir, generator, {"target": deploy_target})
     is_agent = generator == "agent"
+    packages = re.search(r"besser-agentic-framework\[[\w,]+\]", _read_text(os.path.join(temp_dir, "render.yaml")) or "")
     readme = github.generate_readme_content(
         body.get("name", repo),
         deploy_instructions=True,
@@ -681,6 +681,7 @@ async def _push_app(
         repo_name=repo,
         deployment_type="chatbot" if is_agent else "webapp",
         description=body.get("description", ""),
+        **({"baf_package": packages.group()} if is_agent and packages else {}),
     )
     if key_warnings:  # before the commands that need the keys
         intro, heading, local = readme.rpartition("## Local Development\n")
@@ -884,62 +885,26 @@ async def _keep_files_of_repo(github, owner: str, repo_name: str, head_sha: Opti
         os.remove(start_file)
 
 
-async def _read_existing_service_suffix(github, owner: str, repo_name: str) -> Optional[str]:
-    """Return the suffix used by the repo's current render.yaml, if any.
+async def _read_existing_service_suffix(github, owner: str, repo_name: str, name_re: re.Pattern) -> Optional[str]:
+    """The suffix that ``name_re`` finds in the repo's render.yaml, or None when the repo or the file is not there.
 
-    Tries ``main`` then ``master`` as the default branch. Any failure
-    (repo not found, render.yaml absent, parse miss, network error) returns
-    ``None`` so the caller falls back to minting a fresh suffix.
+    Reads the default branch, which a deploy writes to, then ``main`` and ``master``: the default branch may have
+    been another one at the last deploy. An answer GitHub did not give stops the deploy, or it would name new
+    services beside the ones that run.
     """
-    for branch in ("main", "master"):
-        try:
-            result = await github.get_file_content(owner, repo_name, "render.yaml", branch=branch)
-        except Exception:
-            logger.debug(
-                "[GitHub deploy] error reading render.yaml from %s/%s@%s",
-                owner, repo_name, branch, exc_info=True,
-            )
-            continue
-        if not result or not result.get("content"):
-            continue
-        match = _RENDER_BACKEND_NAME_RE.search(result["content"])
+    try:
+        default_branch = await github.get_default_branch(owner, repo_name)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            return None
+        raise
+    for branch in dict.fromkeys((default_branch, "main", "master")):
+        result = await github.get_file_content(owner, repo_name, "render.yaml", branch=branch)
+        match = name_re.search((result or {}).get("content") or "")
         if match:
-            suffix = match.group(1)
-            logger.info(
-                "[GitHub deploy] reusing existing service suffix %s from %s/%s@%s",
-                suffix, owner, repo_name, branch,
-            )
-            return suffix
-    return None
-
-
-async def _read_existing_chatbot_service_suffix(github, owner: str, repo_name: str) -> Optional[str]:
-    """Return the suffix used by the repo's current chatbot service in render.yaml, if any."""
-    for branch in ("main", "master"):
-        try:
-            result = await github.get_file_content(owner, repo_name, "render.yaml", branch=branch)
-        except Exception:
-            logger.debug(
-                "[GitHub deploy] error reading render.yaml from %s/%s@%s",
-                owner,
-                repo_name,
-                branch,
-                exc_info=True,
-            )
-            continue
-        if not result or not result.get("content"):
-            continue
-        match = CHATBOT_NAME_RE.search(result["content"])
-        if match:
-            suffix = match.group(1)
-            logger.info(
-                "[GitHub deploy] reusing existing chatbot suffix %s from %s/%s@%s",
-                suffix,
-                owner,
-                repo_name,
-                branch,
-            )
-            return suffix
+            logger.info("[GitHub deploy] reusing existing service suffix %s from %s/%s@%s",
+                        match.group(1), owner, repo_name, branch)
+            return match.group(1)
     return None
 
 
@@ -1025,21 +990,7 @@ def _add_deployment_configs(
         cfg = agent_configs.get(agent.name) or {}
         ic_tech = cfg.get("intentRecognitionTechnology") if isinstance(cfg, dict) else None
 
-        if agent_needs_torch(directory, os.path.join("agents", slug, agent_script), ic_tech):
-            # Classical IC needs PyTorch CPU + scikit-learn, plus [llms] for unconditional imports in generated code
-            # Single pip call with --extra-index-url so PyTorch CPU resolves from the wheel index while the rest comes from PyPI.
-            # BAFGenerator does NOT emit a requirements.txt, so everything has to be pinned inline here.
-            build_cmd = (
-                f"pip install torch==2.6.0+cpu scikit-learn==1.6.1 besser-agentic-framework[llms]=={BAF_VERSION} "
-                "--extra-index-url https://download.pytorch.org/whl/cpu "
-                '&& python -c "import nltk; nltk.download(\'punkt\', quiet=True); nltk.download(\'punkt_tab\', quiet=True)"'
-            )
-        else:
-            # LLM-based IC (default)
-            build_cmd = (
-                f"pip install besser-agentic-framework[llms]=={BAF_VERSION} "
-                '&& python -c "import nltk; nltk.download(\'punkt\', quiet=True); nltk.download(\'punkt_tab\', quiet=True)"'
-            )
+        build_cmd = agent_build_command(directory, os.path.join("agents", slug, agent_script), ic_tech)
 
         # Patch config.yaml + agent script at container start.
         # - Bind websocket to 0.0.0.0:$PORT so Render's port scanner sees it
@@ -1050,7 +1001,7 @@ def _add_deployment_configs(
         settings = (agent_settings or {}).get(agent.name, [])
         yaml_patch = (
             "import yaml, os, re, pathlib; "
-            f"{load_config_code(settings)}"
+            f"{load_config_code(os.path.join(directory, 'agents', slug, 'config.yaml'), settings)}"
             "c['platforms']['websocket']['host'] = '0.0.0.0'; "
             "c['platforms']['websocket']['port'] = int(os.environ['PORT']); "
             "c['db']['monitoring']['enabled'] = False; "

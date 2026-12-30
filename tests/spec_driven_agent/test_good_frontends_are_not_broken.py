@@ -100,7 +100,8 @@ def test_a_refused_proxy_is_distinguished_from_an_apps_service(tmp_path, monkeyp
     assert [_classify_issue(issue).severity for issue in issues] == [severity]
 
 
-def _tsc(tmp_path, monkeypatch, files: dict, said: dict, installed: bool = True) -> tuple[list[str], list[str]]:
+def _tsc(tmp_path, monkeypatch, files: dict, said: dict, installed: bool = True,
+         trace: str = "") -> tuple[list[str], list[str]]:
     """The findings, and the configs tsc read, when it prints ``said[config]``."""
     for name, text in files.items():
         path = tmp_path / name
@@ -111,12 +112,19 @@ def _tsc(tmp_path, monkeypatch, files: dict, said: dict, installed: bool = True)
     read = []
 
     def run(argv, *, cwd, **_kwargs):
-        config = argv[-1]
+        config = argv[argv.index("-p") + 1]
         if config == toolchain._TSC_PROBE_NAME:
             with open(os.path.join(cwd, config), encoding="utf-8") as handle:
                 config = json.load(handle)["extends"].removeprefix("./")
+        if "--traceResolution" in argv:
+            if isinstance(trace, Exception):
+                raise trace
+            out = trace.get(config, "") if isinstance(trace, dict) else trace
+            return subprocess.CompletedProcess(argv, 2, out, "")
         read.append(config)
         out = said.get(config, "")
+        if isinstance(out, Exception):
+            raise out
         return subprocess.CompletedProcess(argv, 2 if out else 0, out, "")
 
     monkeypatch.setattr("shutil.which", lambda name: "/tools/tsc" if name == "tsc" else None)
@@ -160,7 +168,9 @@ def test_other_configs_are_read_as_they_are(tmp_path, monkeypatch, files, expect
 def test_a_component_only_its_own_compiler_reads_is_no_type_error(tmp_path, monkeypatch):
     said = ("src/main.ts(2,17): error TS2307: Cannot find module './App.vue' or its corresponding type "
             "declarations.\n")
-    assert _tsc(tmp_path, monkeypatch, _VITE, {"tsconfig.app.json": said})[0] == []
+    trace = _component_trace(tmp_path, "./App.vue", "src/main.ts", "src/App.vue")
+    assert _tsc(tmp_path, monkeypatch, {**_VITE, "src/App.vue": "<h1>Shop</h1>"},
+                {"tsconfig.app.json": said}, trace=trace)[0] == []
 
 
 @pytest.mark.parametrize("diagnostic", [
@@ -172,3 +182,74 @@ def test_a_solution_config_is_validated_as_well_as_its_sources(tmp_path, monkeyp
     issues, _ = _tsc(tmp_path, monkeypatch, _VITE, {".": diagnostic, "tsconfig.json": diagnostic}, installed)
 
     assert f"tsc [.]: {diagnostic}" in issues
+
+
+def test_an_older_compiler_rejecting_the_checks_probe_is_not_an_app_defect(tmp_path, monkeypatch):
+    diagnostic = (f"{toolchain._TSC_PROBE_NAME}(5,65): error TS6046: "
+                  "Argument for '--moduleResolution' option must be: 'node', 'classic'.")
+    issues, _ = _tsc(tmp_path, monkeypatch, _VITE, {"tsconfig.json": diagnostic}, installed=False)
+
+    assert issues and all(_classify_issue(issue).severity == "warning" for issue in issues)
+
+
+def _component_trace(folder, spec, source, target):
+    return (f"======== Resolving module '{spec}' from '{folder / source}'. ========\n"
+            f"Loading module as file / folder, candidate module location '{folder / target}', "
+            "target file type 'TypeScript'.\n"
+            f"======== Module name '{spec}' was not resolved. ========\n")
+
+
+@pytest.mark.parametrize("extension", ["vue", "svelte", "astro"])
+@pytest.mark.parametrize("aliased", [False, True])
+@pytest.mark.parametrize("exists", [False, True])
+def test_only_existing_components_are_left_to_the_framework_compiler(
+        tmp_path, monkeypatch, extension, aliased, exists):
+    spec = ("@/" if aliased else "./") + f"View.{extension}"
+    source, target = "src/main.ts", f"src/View.{extension}"
+    diagnostic = f"{source}(1,18): error TS2307: Cannot find module '{spec}' or its corresponding type declarations."
+    files = {**_VITE, **({target: "<h1>Shop</h1>"} if exists else {})}
+    trace = _component_trace(tmp_path, spec, source, target)
+
+    issues, _ = _tsc(tmp_path, monkeypatch, files, {"tsconfig.app.json": diagnostic}, trace=trace)
+
+    assert issues == ([] if exists else [f"tsc [.]: {diagnostic}"])
+
+
+def test_an_existing_component_elsewhere_does_not_hide_a_missing_import(tmp_path, monkeypatch):
+    diagnostic = "src/main.ts(1,18): error TS2307: Cannot find module './View.vue'."
+    files = {**_VITE, "other/View.vue": "<h1>Shop</h1>"}
+    trace = _component_trace(tmp_path, "./View.vue", "src/main.ts", "src/View.vue")
+    trace += _component_trace(tmp_path, "./View.vue", "other/main.ts", "other/View.vue")
+
+    issues, _ = _tsc(tmp_path, monkeypatch, files, {"tsconfig.app.json": diagnostic}, trace=trace)
+
+    assert issues == [f"tsc [.]: {diagnostic}"]
+
+
+def test_component_resolution_is_specific_to_each_project_config(tmp_path, monkeypatch):
+    diagnostic = "src/main.ts(1,18): error TS2307: Cannot find module '@/View.vue'."
+    files = {**_VITE, "src/View.vue": "<h1>Shop</h1>"}
+    traces = {"tsconfig.app.json": _component_trace(tmp_path, "@/View.vue", "src/main.ts", "src/View.vue"),
+              "tsconfig.node.json": _component_trace(tmp_path, "@/View.vue", "src/main.ts", "missing/View.vue")}
+
+    issues, _ = _tsc(tmp_path, monkeypatch, files,
+                     {"tsconfig.app.json": diagnostic, "tsconfig.node.json": diagnostic}, trace=traces)
+
+    assert issues == [f"tsc [.]: {diagnostic}"]
+
+
+def test_a_failed_resolution_trace_preserves_the_original_errors(tmp_path, monkeypatch):
+    diagnostic = "src/main.ts(1,18): error TS2307: Cannot find module './View.vue'."
+    issues, _ = _tsc(tmp_path, monkeypatch, _VITE, {"tsconfig.app.json": diagnostic + "\n" + _UNDEFINED},
+                     trace=subprocess.TimeoutExpired("tsc", 60))
+
+    assert issues == [f"tsc [.]: {diagnostic}", f"tsc [.]: {_UNDEFINED.strip()}"]
+
+
+def test_a_later_project_timeout_preserves_an_earlier_config_error(tmp_path, monkeypatch):
+    diagnostic = "tsconfig.json(1,45): error TS6046: Argument for '--target' option must be: 'es2022'."
+    issues, _ = _tsc(tmp_path, monkeypatch, _VITE,
+                     {".": diagnostic, "tsconfig.app.json": subprocess.TimeoutExpired("tsc", 60)})
+
+    assert f"tsc [.]: {diagnostic}" in issues
+    assert any("timed out" in issue for issue in issues)

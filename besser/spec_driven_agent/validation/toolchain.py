@@ -485,35 +485,61 @@ def _collect_tsc_issues(
         if not deps_installed and not setup_allowed:
             issues.append(required_check_unverified(f"tsc [{rel}]", "dependencies are not installed; only partial source checks are possible"))
         results = []
+        err_lines = []
         try:
             for config in _tsc_configs(project_dir):
                 project_arg, cleanup = _tsc_project_arg(project_dir, deps_installed, config)
                 try:
-                    results.append(run_confined(
-                        [tsc_bin, "--noEmit", "-p", project_arg],
+                    argv = [tsc_bin, "--noEmit", "-p", project_arg]
+                    result = run_confined(
+                        argv,
                         workspace=output_dir, cwd=project_dir, timeout=60,
                         env=_safe_subprocess_env(),
-                    ))
+                    )
+                    results.append(result)
+                    existing_components = set()
+                    if _TSC_COMPONENT_FILE_RE.search(result.stdout or ""):
+                        try:
+                            trace = run_confined(
+                                [*argv, "--traceResolution"], workspace=output_dir,
+                                cwd=project_dir, timeout=60, env=_safe_subprocess_env(),
+                            )
+                            existing_components.update(_existing_tsc_components(trace.stdout or "", project_dir))
+                        except (SandboxUnavailable, subprocess.TimeoutExpired, OSError):
+                            pass  # Keep the original diagnostics when resolution cannot be verified.
+                    for line in (result.stdout or "").splitlines():
+                        line = line.strip()
+                        if not line or "error" not in line.lower():
+                            continue
+                        component = _TSC_COMPONENT_FILE_RE.search(line)
+                        if component:
+                            source = os.path.normcase(os.path.abspath(os.path.join(project_dir, component["file"])))
+                            if (source, component["spec"]) in existing_components:
+                                continue
+                        err_lines.append(line)
                 finally:
                     cleanup()
         except SandboxUnavailable as exc:
             issues.append(required_check_unverified(
                 f"tsc [{rel}]", str(exc)))
-            continue
+            if not results:
+                continue
         except subprocess.TimeoutExpired as exc:
             issues.append(required_check_unverified(f"tsc [{rel}]", timeout_cause(exc, "timed out after 60s")))
-            continue
+            if not results:
+                continue
         except OSError as exc:
             issues.append(
                 required_check_unverified(f"tsc [{rel}]", f"could not be launched: {exc}")
             )
-            continue
+            if not results:
+                continue
 
         # tsc emits errors on stdout (not stderr) in the classic
         # ``file(line,col): error TSxxxx: message`` format.
         output = [line for result in results for line in (result.stdout or "").strip().splitlines()]
         found = list(dict.fromkeys(ln.strip() for ln in output if ln.strip() and "error" in ln.lower()))
-        err_lines = [ln for ln in found if not _TSC_COMPONENT_FILE_RE.search(ln)]
+        err_lines = list(dict.fromkeys(err_lines))
         result = next((result for result in results if result.returncode != 0), results[0])
         if not err_lines and (found or result.returncode == 0):
             continue
@@ -573,12 +599,40 @@ def _collapse_repeated_names(err_lines: list[str], pattern: _re.Pattern | None =
 # one names a package. Only the first is checkable without an install.
 _TSC_MISSING_MODULE_RE = _re.compile(
     r"error TS2307:.*?Cannot find module ['\"](?P<spec>[^'\"]+)['\"]")
-# Only the framework's own compiler (vue-tsc, svelte-check) reads these files.
-_TSC_COMPONENT_FILE_RE = _re.compile(r"error TS2307: Cannot find module ['\"][^'\"]+\.(?:vue|svelte|astro)['\"]")
+# Only existing files can be left to the framework's own compiler (vue-tsc, svelte-check).
+_TSC_COMPONENT_FILE_RE = _re.compile(
+    r"^(?P<file>.+)\(\d+,\d+\): error TS2307: Cannot find module ['\"]"
+    r"(?P<spec>[^'\"]+\.(?:vue|svelte|astro))['\"]", _re.M)
+_TSC_RESOLUTION_RE = _re.compile(r"^======== Resolving module '([^']+)' from '([^']+)'. ========")
+_TSC_CANDIDATE_RE = _re.compile(r"^Loading module as file / folder, candidate module location '([^']+)'")
 # TS1000-TS1999 is the syntactic range; no dependency install can change it.
 _TSC_SYNTAX_RE = _re.compile(r"error TS1\d{3}:")
 # Invalid option names/types/values are config syntax, independent of packages.
 _TSC_INVALID_OPTION_RE = _re.compile(r"error TS(?:5023|5024|5025|6046):")
+
+
+def _existing_tsc_components(trace: str, project_dir: str) -> set[tuple[str, str]]:
+    """Existing component candidates, keyed by importing file and specifier.
+
+    Let tsc resolve aliases, inherited options and fallback paths. Its normal
+    resolution ignores framework extensions, but the trace names the paths
+    it considered; their existence is the evidence for leaving them to the
+    framework compiler.
+    """
+    existing = set()
+    current = None
+    for line in trace.splitlines():
+        resolution = _TSC_RESOLUTION_RE.match(line)
+        if resolution:
+            spec, source = resolution.groups()
+            current = (os.path.normcase(os.path.abspath(source)), spec)
+        elif line.startswith("========"):
+            current = None
+        elif current and current[1].endswith((".vue", ".svelte", ".astro")):
+            candidate = _TSC_CANDIDATE_RE.match(line)
+            if candidate and is_plain_file(candidate[1], root=project_dir):
+                existing.add(current)
+    return existing
 
 
 # Written next to the real tsconfig so its relative include/exclude/baseUrl
@@ -730,9 +784,12 @@ def _demote_tsc_without_deps(
             real.append(line)
         elif _is_real_undefined_name(line):
             real.append(line)
-        elif _TSC_SYNTAX_RE.search(line) or _TSC_INVALID_OPTION_RE.search(line):
+        elif (_TSC_SYNTAX_RE.search(line)
+              or (_TSC_INVALID_OPTION_RE.search(line) and _TSC_PROBE_NAME + "(" not in line)):
             # TS1xxx is the grammar, not the type system: an unparseable file
-            # is unparseable installed or not, so it stays a blocker.
+            # is unparseable installed or not. Invalid app options also stay
+            # blockers, but an older compiler rejecting our probe's options
+            # says nothing about the app's own config.
             real.append(line)
         else:
             demoted += 1

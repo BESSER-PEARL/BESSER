@@ -30,6 +30,8 @@ from besser.utilities.buml_code_builder.common import (
     NameDispenser,
     _escape_python_string,
     emit_layout_line,
+    emit_note_line,
+    note_of,
 )
 from besser.utilities.utils import sort_by_timestamp
 
@@ -160,6 +162,7 @@ def _emit_component(component: Component, var_name: str, dispenser: NameDispense
     layout_line = emit_layout_line(var_name, component.layout)
     if layout_line is not None:
         lines.append(layout_line)
+    lines.append(emit_note_line(var_name, component))
     return lines
 
 
@@ -173,6 +176,7 @@ def _emit_interface(interface: Interface, var_name: str) -> list:
     layout_line = emit_layout_line(var_name, interface.layout)
     if layout_line is not None:
         lines.append(layout_line)
+    lines.append(emit_note_line(var_name, interface))
     return lines
 
 
@@ -258,6 +262,8 @@ def component_model_to_code(model: ComponentModel,
         for symbol in needed_imports:
             lines.append(f"    {symbol},")
         lines.append(")")
+    if any(note_of(element) for element in (model, *model.all_components(), *model.interfaces)):
+        lines.append("from besser.BUML.metamodel.structural import Metadata")
     lines.append("")
 
     # ----- Model constructor -----
@@ -266,6 +272,7 @@ def component_model_to_code(model: ComponentModel,
         f"{model_var_name} = {model_class}("
         f"name='{_escape_python_string(model.name)}')"
     )
+    lines.append(emit_note_line(model_var_name, model))
     lines.append("")
 
     # ----- Components — every component, including those reachable only

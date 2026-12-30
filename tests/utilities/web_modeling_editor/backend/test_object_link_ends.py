@@ -80,7 +80,7 @@ def test_the_b_uml_export_writes_links_in_a_stable_order(tmp_path):
     ], "edges": links}}
     path = tmp_path / "objects.py"
     object_model_to_code(process_object_diagram(payload, domain), str(path))
-    link_lines = [line for line in path.read_text(encoding="utf-8").splitlines() if "_obj." in line and " = " in line]
+    link_lines = [line for line in path.read_text(encoding="utf-8").splitlines() if "_obj.add_link(" in line]
 
     assert link_lines == sorted(link_lines) and len(link_lines) == 3
 

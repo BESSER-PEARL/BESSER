@@ -34,6 +34,9 @@ from besser.utilities.web_modeling_editor.backend.constants.constants import (
     DEPLOYMENT_REQUIRED_INTERFACE_EDGE_TYPES,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
+    COMMENT_LINK_TYPES,
+    COMMENT_NODE_TYPES,
+    apply_comments,
     edge_layout,
     node_data,
     node_layout,
@@ -84,6 +87,9 @@ def process_deployment_diagram(json_data: dict) -> DeploymentModel:
 
     # Elements and relationships take their editor id: the id a trace refers to them by.
     editor_ids = EditorIds()
+    drawn_nodes, drawn_edges = nodes, edges
+    nodes = [n for n in nodes if n.get("type") not in COMMENT_NODE_TYPES]
+    edges = [e for e in edges if e.get("type") not in COMMENT_LINK_TYPES]
     objects_by_id, parsed_multiplicities = _build_nodes(nodes, editor_ids)
     owner_links = _reconstruct_containment(nodes, objects_by_id)
     relationship_objects = _build_relationships(
@@ -96,13 +102,15 @@ def process_deployment_diagram(json_data: dict) -> DeploymentModel:
                       if isinstance(obj, Artifact) and obj.parent is None}
     interfaces = {obj for obj in objects_by_id.values() if isinstance(obj, Interface)}
 
-    return DeploymentModel(
+    model = DeploymentModel(
         name=name,
         nodes=root_nodes,
         artifacts=root_artifacts,
         interfaces=interfaces,
         relationships=set(relationship_objects),
     )
+    apply_comments(drawn_nodes, drawn_edges, model, objects_by_id)
+    return model
 
 
 def _build_nodes(nodes: list, editor_ids: EditorIds) -> tuple:

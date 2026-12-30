@@ -9,6 +9,7 @@ Build style: empty containers first, then ``add_*`` calls. Mirrors
 existing diagram-type builders.
 """
 
+import re
 from typing import Optional
 
 from besser.BUML.metamodel.bpmn import (
@@ -36,6 +37,7 @@ from besser.utilities.buml_code_builder.common import (
     _comment_safe,
     _escape_python_string,
     buml_header,
+    emit_note_line,
 )
 from besser.utilities.utils import sort_by_timestamp
 
@@ -49,8 +51,8 @@ def _quoted(value: str) -> str:
     return f"'{_escape_python_string(value or '')}'"
 
 
-def _emit_layout_if_present(obj, var: str, body: list) -> None:
-    """Emit ``<var>.layout = {...}`` when the object carries a non-empty layout dict.
+def _emit_layout_and_note(obj, var: str, body: list) -> None:
+    """Emit ``<var>.layout = {...}`` when the object carries a non-empty layout dict, and its sticky note.
 
     ``repr`` produces a valid Python literal for str / int / float / bool / None / dict /
     list payloads — exactly what the converter stashes (see
@@ -59,6 +61,13 @@ def _emit_layout_if_present(obj, var: str, body: list) -> None:
     """
     if getattr(obj, "layout", None):
         body.append(f"{var}.layout = {repr(obj.layout)}")
+    _emit_note(obj, var, body)
+
+
+def _emit_note(obj, var: str, body: list) -> None:
+    note = emit_note_line(var, obj)
+    if note:
+        body.append(note)
 
 
 def _emit_flow_node(node, container_var: str, dispenser: NameDispenser,
@@ -155,7 +164,7 @@ def _emit_flow_node(node, container_var: str, dispenser: NameDispenser,
             f"bpmn_model_to_code: unexpected FlowNode type {type(node).__name__}"
         )
 
-    _emit_layout_if_present(node, var, body)
+    _emit_layout_and_note(node, var, body)
     body.append(f"{container_var}.add_flow_node({var})")
     return var
 
@@ -176,7 +185,7 @@ def _emit_artifact(artifact, process_var: str, dispenser: NameDispenser,
         raise TypeError(
             f"bpmn_model_to_code: unexpected Artifact type {type(artifact).__name__}"
         )
-    _emit_layout_if_present(artifact, var, body)
+    _emit_layout_and_note(artifact, var, body)
     body.append(f"{process_var}.add_artifact({var})")
     return var
 
@@ -186,7 +195,7 @@ def _emit_data_object(data_object, process_var: str, dispenser: NameDispenser,
     var = dispenser.name_for(data_object)
     needed.add("DataObject")
     body.append(f"{var} = DataObject(name={_quoted(data_object.name)})")
-    _emit_layout_if_present(data_object, var, body)
+    _emit_layout_and_note(data_object, var, body)
     body.append(f"{process_var}.add_data_object({var})")
     return var
 
@@ -212,7 +221,7 @@ def _emit_lane(lane, process_var: str, dispenser: NameDispenser,
         needed.add("Lane")
         body.append(f"{var} = Lane(name={_quoted(lane.name)})")
 
-    _emit_layout_if_present(lane, var, body)
+    _emit_layout_and_note(lane, var, body)
     body.append(f"{process_var}.add_lane({var})")
     for member in sort_by_timestamp(lane.flow_nodes):
         member_var = dispenser.name_for(member)
@@ -276,7 +285,7 @@ def _emit_connecting_object(flow, ctor_expr: str, target_var: str, add_method: s
 
     When the flow carries a non-empty ``layout`` it is materialised under a temporary
     variable so the layout can be attached before the ``add_*`` call — mirroring
-    ``_emit_layout_if_present`` for nodes, which keeps the flow's WME ids/waypoints on
+    ``_emit_layout_and_note`` for nodes, which keeps the flow's WME ids/waypoints on
     the ``.py`` round-trip. Otherwise the object is constructed inline inside the
     ``add_*`` call to keep the emitted code compact.
     """
@@ -338,6 +347,7 @@ def bpmn_model_to_code(model: BPMNModel, file_path: Optional[str] = None,
 
     # Empty model + empty processes
     body.append(f"{model_var_name} = BPMNModel(name={_quoted(model.name)})")
+    _emit_note(model, model_var_name, body)
     body.append("")
 
     # Data stores — model-level. Emitted BEFORE the processes: a process's data
@@ -349,7 +359,7 @@ def bpmn_model_to_code(model: BPMNModel, file_path: Optional[str] = None,
         for ds in sort_by_timestamp(model.data_stores):
             ds_var = dispenser.name_for(ds)
             body.append(f"{ds_var} = DataStore(name={_quoted(ds.name)})")
-            _emit_layout_if_present(ds, ds_var, body)
+            _emit_layout_and_note(ds, ds_var, body)
             body.append(f"{model_var_name}.add_data_store({ds_var})")
         body.append("")
 
@@ -360,7 +370,7 @@ def bpmn_model_to_code(model: BPMNModel, file_path: Optional[str] = None,
         process_vars[process] = var
         body.append(f"# --- Process: {_comment_safe(process.name) or '(unnamed)'} ---")
         body.append(f"{var} = Process(name={_quoted(process.name)})")
-        _emit_layout_if_present(process, var, body)
+        _emit_layout_and_note(process, var, body)
         body.append(f"{model_var_name}.add_process({var})")
         body.append("")
 
@@ -414,7 +424,7 @@ def bpmn_model_to_code(model: BPMNModel, file_path: Optional[str] = None,
         body.append(
             f"collaboration = Collaboration(name={_quoted(model.collaboration.name)})"
         )
-        _emit_layout_if_present(model.collaboration, "collaboration", body)
+        _emit_layout_and_note(model.collaboration, "collaboration", body)
         for participant in sort_by_timestamp(model.collaboration.participants):
             part_var = dispenser.name_for(participant)
             process_ref = (process_vars.get(participant.process)
@@ -423,7 +433,7 @@ def bpmn_model_to_code(model: BPMNModel, file_path: Optional[str] = None,
             if process_ref:
                 ctor_args.append(f"process={process_ref}")
             body.append(f"{part_var} = Participant({', '.join(ctor_args)})")
-            _emit_layout_if_present(participant, part_var, body)
+            _emit_layout_and_note(participant, part_var, body)
             body.append(f"collaboration.add_participant({part_var})")
         for mflow in sort_by_timestamp(model.collaboration.message_flows):
             _emit_message_flow(mflow, dispenser, body, needed)
@@ -432,6 +442,8 @@ def bpmn_model_to_code(model: BPMNModel, file_path: Optional[str] = None,
 
     # ---- Assemble: header → imports → body
     import_lines = _format_imports(needed)
+    if any(re.match(r"\w+\.metadata = ", line) for line in body):
+        import_lines += "\nfrom besser.BUML.metamodel.structural import Metadata"
     pieces = [
         buml_header().rstrip("\n"),
         _BANNER,

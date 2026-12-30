@@ -16,6 +16,8 @@ content laid out like the existing diagram:
   any other rename reads as a removal plus an addition;
 - member rows (class attributes and methods, agent state bodies) and agent
   components keep their existing ids, matched by name inside their match;
+- what a ``.py`` file cannot hold stays: the colours of a matched node, edge or
+  row, and the diagram a method is implemented by while its kind is the same;
 - an edge is matched by id, else by type and (matched) ends, preferring one
   with the same content. A matched edge takes the existing id and handles, and
   its bend points while neither end changed size;
@@ -55,6 +57,9 @@ _ROW_FIELDS = {
 }
 # An editor id: a uuid, or what the GUI converter mints ("page-0123456789").
 EDITOR_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b[a-z-]+-[0-9a-f]{10}\b")
+# Node and edge data fields a .py file never holds: the colours, and the diagram a method is implemented by.
+_COLOUR_FIELDS = ("fillColor", "strokeColor", "textColor", "highlight")
+_METHOD_LINK_FIELDS = ("stateMachineId", "quantumCircuitId", "neuralNetworkId")
 # Edge data fields that are layout, not content.
 _EDGE_LAYOUT_FIELDS = ("points", "isManuallyLayouted")
 # Also no content, as a .py file never has it. Not kept either: the numbers of the file are not "as drawn".
@@ -87,11 +92,19 @@ def adopt_layout(existing: Dict[str, Any], imported: Dict[str, Any]) -> Tuple[Di
         if old is None:
             continue
         _keep_place(node, old, node_map, resized)
+        _keep_fields(node.setdefault("data", {}), old.get("data") or {}, _COLOUR_FIELDS)
         for field, key_fields in _ROW_FIELDS.items():
-            id_map.update(_match_items(
+            row_map = _match_items(
                 _rows(old, field), _rows(node, field), taken_ids,
                 key=lambda row, fields=key_fields: tuple(_norm(row.get(f)) for f in fields),
-            ))
+            )
+            id_map.update(row_map)
+            old_rows = {row.get("id"): row for row in _rows(old, field)}
+            for row in _rows(node, field):
+                old_row = old_rows.get(row_map.get(row.get("id"), row.get("id")), {})
+                _keep_fields(row, old_row, _COLOUR_FIELDS)
+                if row.get("implementationType") == old_row.get("implementationType"):
+                    _keep_fields(row, old_row, _METHOD_LINK_FIELDS)
     id_map.update(_match_components(existing.get("components"), result.get("components"), taken_ids))
     result = _replace_ids(result, id_map)
 
@@ -257,12 +270,13 @@ def _match_edges(existing: dict, result: dict, resized: set, taken_ids: set) -> 
             if old.get(handle):
                 edge[handle] = old[handle]
         data = edge.setdefault("data", {})
+        old_data = old.get("data") or {}
+        _keep_fields(data, old_data, _COLOUR_FIELDS)
         if {edge.get("source"), edge.get("target")} & resized:
             rerouted += 1
             data["points"] = []
             data.pop("isManuallyLayouted", None)
             continue
-        old_data = old.get("data") or {}
         for field in _EDGE_LAYOUT_FIELDS:
             if field in old_data:
                 data[field] = copy.deepcopy(old_data[field])
@@ -288,6 +302,13 @@ def _keep_place(node: dict, old: dict, node_map: Dict[str, str], resized: set) -
         resized.add(old["id"])
     node["width"], node["height"] = width, height
     node["measured"] = {"width": width, "height": height}
+
+
+def _keep_fields(new: dict, old: dict, fields: Iterable[str]) -> None:
+    """Copy the ``fields`` the import does not have from the existing item."""
+    for field in fields:
+        if old.get(field) and not new.get(field):
+            new[field] = old[field]
 
 
 def _place_new_nodes(result: dict, kept_ids: set) -> List[Dict[str, Any]]:

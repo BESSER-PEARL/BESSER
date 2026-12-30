@@ -51,6 +51,7 @@ def _descriptions(object_model):
     texts = []
     if object_model.metadata and object_model.metadata.description:
         texts.append(object_model.metadata.description)
+    texts += object_model.object_notes.values()
     for obj in object_model.objects:
         meta = obj.classifier.metadata
         if meta and meta.description:
@@ -74,15 +75,14 @@ def test_user_diagram_comments_do_not_leak_between_requests():
     # The second result carries nothing from the first request.
     assert "first request comment" not in _descriptions(second)
     # Each comment is kept on its own request's object model, not dropped.
-    assert first.metadata.description == "first request comment"
-    assert second.metadata.description == "second request comment"
+    assert list(first.object_notes.values()) == ["first request comment"]
+    assert list(second.object_notes.values()) == ["second request comment"]
 
     # The shared reference model is untouched.
     assert _metadata_snapshot(user_reference_domain_model) == before
 
 
-def test_object_diagram_comments_still_annotate_per_request_classes():
-    """An ordinary ObjectDiagram keeps annotating its own (per-request) classes."""
+def test_a_comment_on_an_object_is_not_about_its_class():
     book = Class(name="Book", metadata=Metadata(description="A book"))
     model = DomainModel(name="Library", types={book})
     payload = _user_diagram("Objects", "linked comment")
@@ -92,5 +92,6 @@ def test_object_diagram_comments_still_annotate_per_request_classes():
 
     object_model = process_object_diagram(payload, model)
 
-    assert len(object_model.objects) == 1
-    assert book.metadata.description == "A book\nlinked comment"
+    [book_1] = object_model.objects
+    assert object_model.object_notes == {book_1: "linked comment"}
+    assert book.metadata.description == "A book"

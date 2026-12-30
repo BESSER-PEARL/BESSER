@@ -377,6 +377,18 @@ def emit_layout_line(var_name: str, layout: Optional[dict]) -> Optional[str]:
     return f"{var_name}.layout = {layout!r}"
 
 
+def note_of(element) -> Optional[str]:
+    """The text of the sticky notes on ``element``: the description in its metadata."""
+    metadata = getattr(element, "metadata", None)
+    return (metadata.description or None) if metadata else None
+
+
+def emit_note_line(var_name: str, element) -> Optional[str]:
+    """Return ``<var>.metadata = Metadata(description=...)``, or ``None`` when ``element`` has no note."""
+    note = note_of(element)
+    return f"{var_name}.metadata = Metadata(description='{_escape_python_string(note)}')" if note else None
+
+
 def bind_domain_field(domain_model: Optional["DomainModel"], class_name: str,
                       field_name: str) -> Optional["Property"]:
     """Return the ``Property`` named *field_name* of *class_name*, own or inherited, or ``None``.
@@ -395,6 +407,28 @@ def bind_domain_field(domain_model: Optional["DomainModel"], class_name: str,
         return None
     return next((attribute for attribute in (*owner.attributes, *owner.inherited_attributes())
                  if attribute.name == field_name), None)
+
+
+def domain_element_variables(domain_model: "DomainModel") -> dict:
+    """The classes, enumerations, attributes and methods of *domain_model*, by the variable its code binds them to."""
+    variables = {}
+    for type_ in sorted(domain_model.types, key=lambda type_: type_.name):
+        if hasattr(type_, "attributes") or hasattr(type_, "literals"):
+            variables[safe_class_name(type_.name)] = type_
+        for attribute in getattr(type_, "attributes", ()):
+            variables[attribute_var_name(type_.name, attribute.name)] = attribute
+        for method in getattr(type_, "methods", ()):
+            variables[method_var_name(type_.name, method.name)] = method
+    return variables
+
+
+def bind_domain_element(domain_model: "DomainModel", variable: str):
+    """Return the element of *domain_model* that its code binds to *variable*.
+
+    A project file with two class diagrams that both have a ``Book`` binds the name twice. A section about the first
+    diagram takes it back with this call.
+    """
+    return domain_element_variables(domain_model).get(variable)
 
 
 def bind_domain_class(domain_model: Optional["DomainModel"], class_name: str) -> Optional["Class"]:

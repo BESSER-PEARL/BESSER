@@ -11,23 +11,14 @@ import re
 from besser.BUML.metamodel.state_machine.state_machine import (
     StateMachine, Body, Event, Condition, CustomCodeAction,
 )
-from besser.BUML.metamodel.structural import Metadata
 from besser.utilities.buml_code_builder.common import _sanitize_identifier
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import EditorIds
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
-    node_data,
-)
-from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
-    reject_unreadable_model,
+    apply_comments, node_data, reject_unreadable_model,
 )
 
 logger = logging.getLogger(__name__)
-
-# The React Flow frontend creates ``comment`` nodes tethered by
-# ``CommentLink`` edges; ``Comments`` / ``Link`` are the legacy spellings.
-COMMENT_NODE_TYPES = ("comment", "Comments")
-COMMENT_LINK_TYPES = ("CommentLink", "Link")
 
 
 def process_state_machine(json_data):
@@ -38,11 +29,7 @@ def process_state_machine(json_data):
             in the v4 wire shape (``model.nodes`` / ``model.edges``).
     """
     reject_unreadable_model(json_data, "StateMachineDiagram")
-    sm_name = json_data.get("title", "Generated_State_Machine")
-    if ' ' in sm_name:
-        sm_name = sm_name.replace(' ', '_')
-
-    sm = StateMachine(name=sm_name)
+    sm = StateMachine(name=re.sub(r"[ -]", "_", json_data.get("title", "Generated_State_Machine")))
     # States, transitions and code-block bodies take the id of the editor element they are built
     # from: the id a trace refers to them by.
     editor_ids = EditorIds()
@@ -63,18 +50,10 @@ def process_state_machine(json_data):
     body_names = set()
     event_names = set()
 
-    comment_nodes = {}  # comment_id -> text
-    comment_links = {}  # comment_id -> [linked_node_ids]
-
-    # First pass: collect body / fallback body names from State data, and
-    # comments.
+    # First pass: collect body / fallback body names from State data.
     for node in nodes:
         node_type = node.get("type")
-        node_id = node.get("id")
         data = node_data(node)
-        if node_type in COMMENT_NODE_TYPES:
-            comment_nodes[node_id] = data.get("name", "")
-            continue
         if node_type == "State":
             for body in data.get("bodies") or []:
                 if body.get("name"):
@@ -85,33 +64,21 @@ def process_state_machine(json_data):
 
     guard_names = set()
 
-    # Collect event names + guards from edges, and comment links.
+    # Collect event names + guards from the edges between states, which become transitions.
     for edge in edges:
-        edge_type = edge.get("type")
+        ends = {(nodes_by_id.get(edge.get(end)) or {}).get("type") for end in ("source", "target")}
         edge_data = edge.get("data") or {}
-        if edge_type == "StateTransition":
+        if edge.get("type") == "StateTransition" and not ends & {"StateInitialNode", "StateFinalNode"}:
             if edge_data.get("name"):
                 event_names.add(edge_data["name"])
             if edge_data.get("guard"):
                 guard_names.add(edge_data["guard"])
-        elif edge_type in COMMENT_LINK_TYPES:
-            source_id = edge.get("source")
-            target_id = edge.get("target")
-            comment_id = None
-            target = None
-            if source_id in comment_nodes:
-                comment_id = source_id
-                target = target_id
-            elif target_id in comment_nodes:
-                comment_id = target_id
-                target = source_id
-            if comment_id and target:
-                comment_links.setdefault(comment_id, []).append(target)
 
     # Build Body / Event / Condition objects from StateCodeBlock nodes.
     body_objects = {}
     event_objects = {}
     condition_objects = {}
+    unused_blocks = []
     for node in nodes:
         if node.get("type") != "StateCodeBlock":
             continue
@@ -122,7 +89,7 @@ def process_state_machine(json_data):
             function_match = re.search(r'def\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(', code_content)
             if function_match:
                 name = function_match.group(1)
-        if not name:
+        if not name and not code_content.strip():
             continue
         cleaned_code = "\n".join(line for line in code_content.splitlines() if line.strip())
         if name in body_names:
@@ -134,10 +101,17 @@ def process_state_machine(json_data):
         if name in guard_names:
             condition = Condition(name=name, source=cleaned_code)
             condition_objects[name] = condition
+        if name not in body_names | event_names | guard_names:
+            body = Body(name=name, actions=[CustomCodeAction(source=cleaned_code)])
+            editor_ids.assign(body, node.get("id"))
+            unused_blocks.append(body)
+    # The metamodel has no place for a block nothing uses: the code builder writes it like the others.
+    if unused_blocks:
+        sm._unused_code_blocks = unused_blocks
 
     # Determine initial / final state ids from edges.
     initial_state_ids = set()
-    final_state_ids = set()
+    final_edges = {}  # id of a final state -> what is written on its transitions into a final node
     for edge in edges:
         if edge.get("type") != "StateTransition":
             continue
@@ -146,7 +120,9 @@ def process_state_machine(json_data):
         if (nodes_by_id.get(source_id) or {}).get("type") == "StateInitialNode":
             initial_state_ids.add(target_id)
         if (nodes_by_id.get(target_id) or {}).get("type") == "StateFinalNode":
-            final_state_ids.add(source_id)
+            edge_data = edge.get("data") or {}
+            final_edges.setdefault(source_id, []).append(
+                {key: edge_data[key] for key in ("name", "guard", "params") if edge_data.get(key)})
 
     # Create states; initial state(s) first to satisfy ordering constraint.
     state_nodes = [n for n in nodes if n.get("type") == "State"]
@@ -160,7 +136,7 @@ def process_state_machine(json_data):
             logger.warning("State node '%s' has an empty name, using 'unnamed'.", node_id)
             raw_name = "unnamed"
         is_initial = node_id in initial_state_ids
-        is_final = node_id in final_state_ids
+        is_final = node_id in final_edges
         try:
             state = sm.new_state(name=raw_name, initial=is_initial, final=is_final)
         except ValueError as e:
@@ -168,6 +144,9 @@ def process_state_machine(json_data):
             raise ConversionError(str(e), element_ids=(node_id, same_name)) from e
         editor_ids.assign(state, node_id)
         states_by_id[node_id] = state
+        # A final state is a flag in the metamodel, which has no transition for these.
+        if any(final_edges.get(node_id, ())):
+            state._final_transitions = final_edges[node_id]
 
     # Assign bodies / fallback bodies.
     for node in state_nodes:
@@ -247,13 +226,6 @@ def process_state_machine(json_data):
         if len(source_state.transitions) == transitions_before + 1:
             editor_ids.assign(source_state.transitions[-1], edge.get("id"))
 
-    # Apply comments.
-    for comment_id, comment_text in comment_nodes.items():
-        if comment_id in comment_links:
-            for linked_id in comment_links[comment_id]:
-                if linked_id in states_by_id:
-                    states_by_id[linked_id].metadata = Metadata(description=comment_text)
-        else:
-            sm.metadata = Metadata(description=comment_text)
+    apply_comments(nodes, edges, sm, states_by_id)
 
     return sm

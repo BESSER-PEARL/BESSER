@@ -3,7 +3,7 @@ Quantum diagram processing for converting JSON to BUML format.
 """
 
 from besser.BUML.metamodel.quantum.quantum import (
-    QuantumCircuit, GateDefinition,
+    INITIAL_STATES, QuantumCircuit, GateDefinition,
     HadamardGate, PauliXGate, PauliYGate, PauliZGate,
     SGate, TGate, SwapGate, RXGate, RYGate, RZGate,
     ControlState, Measurement, InputGate, QFTGate, PhaseGradientGate,
@@ -174,6 +174,17 @@ def _two_wire_gate(gate_class, first, second, theta, controls):
     return gate
 
 
+def _initial_states(states) -> list:
+    """The start state of each wire, up to the last one that is not the default."""
+    if not states:
+        return []
+    unknown = [state for state in states if state not in INITIAL_STATES] if isinstance(states, list) else [states]
+    if unknown:
+        raise ConversionError(f"A wire of the quantum circuit starts in {unknown[0]!r}; "
+                              f"it can start in {', '.join(INITIAL_STATES)}.")
+    return states[:max((wire for wire, state in enumerate(states, 1) if state != INITIAL_STATES[0]), default=0)]
+
+
 def process_quantum_diagram(json_data):
     model_data = json_data.get('model', {})
     if not model_data:
@@ -208,9 +219,11 @@ def process_quantum_diagram(json_data):
         if len(col) > num_qubits:
             num_qubits = len(col)
     heights = _stored_heights(cols, gate_metadata, num_qubits)
-    num_qubits = max([num_qubits, *(wire + height for (_, wire), height in heights.items())])
+    initial_states = _initial_states(model_data.get('initialStates'))
+    num_qubits = max([num_qubits, len(initial_states), *(wire + height for (_, wire), height in heights.items())])
 
     qc = QuantumCircuit(name=title, qubits=num_qubits)
+    qc.initial_states = initial_states
 
     # A circuit's cells have no ids: the editor's trace knows a gate by its cell, its column and
     # wire under the diagram id (``<diagram id>:gate:<column>:<wire>``), and so does the gate here

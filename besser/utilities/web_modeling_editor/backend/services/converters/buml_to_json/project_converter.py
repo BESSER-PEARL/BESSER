@@ -142,11 +142,11 @@ def _model_title(name: Optional[str], base_name: str, default_title: str) -> Opt
     if name in (default_title, default_title.replace(" ", "_"), _UNTITLED_MODEL_NAMES.get(base_name)):
         return default_title
     return name
-def _string_kwarg(prefix: str, code: str) -> str:
-    """The string literal after ``<prefix> = `` in ``code`` (escapes decoded), or ''."""
+def _string_kwarg(prefix: str, code: str, default: str = "") -> str:
+    """The string literal after ``<prefix> = `` in ``code`` (escapes decoded), or ``default``."""
     match = re.search(prefix + r'\s*=\s*"((?:[^"\\]|\\.)*)"', code)
     if not match:
-        return ""
+        return default
     try:
         return ast.literal_eval(f'"{match.group(1)}"')
     except (ValueError, SyntaxError):
@@ -169,6 +169,7 @@ _DIAGRAM_ID_LINE = re.compile(r'^# diagram-id (\w+): (".*")\s*$', re.MULTILINE)
 _DIAGRAM_TITLE_LINE = re.compile(r'^# diagram-title (\w+): (".*")\s*$', re.MULTILINE)
 _DIAGRAM_REFERENCES_LINE = re.compile(r'^# diagram-references (\w+): (\{.*\})\s*$', re.MULTILINE)
 _CLASS_IDS_LINE = re.compile(r'^# class-ids (\{.*\})\s*$', re.MULTILINE)
+_METHOD_DIAGRAMS_LINE = re.compile(r'^# method-diagrams (\{.*\})\s*$', re.MULTILINE)
 _PROJECT_NAME_LINE = re.compile(r'^# project-name (".*")\s*$', re.MULTILINE)
 
 
@@ -197,23 +198,23 @@ def _parse_recorded_values(pattern: re.Pattern, content: str, value_type: type =
     return values
 
 
-def _parse_editor_ids(content: str) -> Tuple[Dict[str, List[str]], Dict[str, Dict[str, str]]]:
-    """Read the web editor ids a project export carries.
+def _parse_by_diagram(pattern: re.Pattern, content: str, value_type: type) -> Dict[str, Any]:
+    """``{class diagram id: value}`` from the ``# <key> <JSON object>`` line of ``pattern``; {} when malformed."""
+    match = pattern.search(content)
+    try:
+        parsed = json.loads(match.group(1)) if match else {}
+    except ValueError:
+        parsed = {}
+    return {k: v for k, v in parsed.items() if isinstance(v, value_type)} if isinstance(parsed, dict) else {}
 
-    Returns ``(diagram ids per diagram type, in section order;
-    {class diagram id: {class name: class node id}})``. Malformed lines are ignored.
-    """
-    diagram_ids = _parse_recorded_values(_DIAGRAM_ID_LINE, content)
-    class_ids: Dict[str, Dict[str, str]] = {}
-    match = _CLASS_IDS_LINE.search(content)
-    if match:
-        try:
-            parsed = json.loads(match.group(1))
-        except ValueError:
-            parsed = {}
-        if isinstance(parsed, dict):
-            class_ids = {k: v for k, v in parsed.items() if isinstance(v, dict)}
-    return diagram_ids, class_ids
+
+def _method_diagram_refs(rows: List[Any]) -> Dict[Tuple[str, str], Dict[str, str]]:
+    """``DomainModel.method_diagram_refs`` from the ``[class, method, references]`` rows of a class diagram."""
+    return {
+        (row[0], row[1]): {key: value for key, value in row[2].items() if isinstance(value, str)}
+        for row in rows
+        if isinstance(row, list) and [type(value) for value in row] == [str, str, dict]
+    }
 
 
 def _ids_for(diagram_ids: Dict[str, List[str]], diagram_type: str, count: int) -> List[Optional[str]]:
@@ -372,6 +373,7 @@ def _convert_section(
     user_reference_json: Dict[str, Any] = None,
     diagram_id: Optional[str] = None,
     class_ids: Optional[Dict[str, str]] = None,
+    method_diagrams: Optional[List[Any]] = None,
     references: Optional[Dict[str, str]] = None,
     warnings: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
@@ -388,6 +390,7 @@ def _convert_section(
             JSON (needed for ``user_object_model`` sections)
         diagram_id: The diagram's editor id, kept when the export recorded it
         class_ids: ``{class name: class node id}`` recorded for a class diagram
+        method_diagrams: ``[class name, method name, references]`` of each method another diagram implements
         references: the editor ``references`` recorded for an object or GUI diagram
         warnings: Receives a message for every repair made to load the section
 
@@ -410,6 +413,8 @@ def _convert_section(
                     for name, wid in class_ids.items()
                     if isinstance(wid, str) and parsed.get_class_by_name(name) is not None
                 }
+            if method_diagrams:
+                parsed.method_diagram_refs = _method_diagram_refs(method_diagrams)
             model = class_buml_to_json(parsed)
 
         elif model_name == "object_model":
@@ -721,12 +726,14 @@ def _project_to_json(content: str, warnings: Optional[List[str]] = None) -> Dict
     # first Metadata(...) / owner= of some model section above it.
     project_name = (_project_display_name(project_code)
                     or _string_kwarg(r'Project\s*\(\s*name', project_code) or "Unnamed Project")
-    project_description = _string_kwarg(r'Metadata\s*\(\s*description', project_code) or "No description"
-    project_owner = _string_kwarg(r'\bowner', project_code) or "Unknown"
+    project_description = _string_kwarg(r'Metadata\s*\(\s*description', project_code, "No description")
+    project_owner = _string_kwarg(r'\bowner', project_code, "Unknown")
 
     # diagram_jsons maps diagram type -> list of diagram entries
     diagram_jsons: Dict[str, List[Dict[str, Any]]] = {}
-    recorded_ids, recorded_class_ids = _parse_editor_ids(content)
+    recorded_ids = _parse_recorded_values(_DIAGRAM_ID_LINE, content)
+    recorded_class_ids = _parse_by_diagram(_CLASS_IDS_LINE, content, dict)
+    recorded_method_diagrams = _parse_by_diagram(_METHOD_DIAGRAMS_LINE, content, list)
     recorded_titles = _parse_recorded_values(_DIAGRAM_TITLE_LINE, content)
     recorded_references = _parse_recorded_values(_DIAGRAM_REFERENCES_LINE, content, dict)
 
@@ -843,6 +850,7 @@ def _project_to_json(content: str, warnings: Optional[List[str]] = None) -> Dict
                 domain_sections, class_diagrams,
                 diagram_id=section_ids[idx],
                 class_ids=recorded_class_ids.get(section_ids[idx]) if section_ids[idx] else None,
+                method_diagrams=recorded_method_diagrams.get(section_ids[idx]) if section_ids[idx] else None,
                 references=section_references[idx],
                 warnings=warnings,
             )

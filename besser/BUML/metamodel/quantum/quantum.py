@@ -104,6 +104,10 @@ class ClassicalBit:
 # Quantum Circuit
 # ============================================
 
+#: The states a qubit can start in, as the web editor writes them. The first is the default.
+INITIAL_STATES = ("|0⟩", "|1⟩", "|+⟩", "|−⟩", "|i⟩", "|−i⟩")
+
+
 class QuantumCircuit(Model):
     """
     Represents a quantum circuit containing registers and a sequence of operations.
@@ -111,16 +115,38 @@ class QuantumCircuit(Model):
     Args:
         name (str): The name of the circuit.
         qubits (int): The number of qubits in the circuit (default register).
+
+    Attributes:
+        initial_states (list[str]): The state each qubit starts in, one of ``INITIAL_STATES``, by position.
+            A qubit without an entry starts in ``|0⟩``.
     """
     def __init__(self, name: str, qubits: int = 0):
         super().__init__(name)
         self.qregs: List[QuantumRegister] = []
         self.cregs: List[ClassicalRegister] = []
         self.operations: List['QuantumOperation'] = []
+        self.initial_states = []
 
         # Create a default quantum register if qubits > 0
         if qubits > 0:
             self.add_qreg(QuantumRegister("q", qubits))
+
+    @property
+    def initial_states(self) -> List[str]:
+        """list[str]: Get the state each qubit starts in."""
+        return self.__initial_states
+
+    @initial_states.setter
+    def initial_states(self, initial_states: List[str]):
+        """list[str]: Set the state each qubit starts in.
+
+        Raises:
+            ValueError: If a state is not one of ``INITIAL_STATES``.
+        """
+        unknown = [state for state in initial_states if state not in INITIAL_STATES]
+        if unknown:
+            raise ValueError(f"A qubit cannot start in {unknown[0]!r}. Its states are: {', '.join(INITIAL_STATES)}")
+        self.__initial_states = list(initial_states)
 
     def add_qreg(self, qreg: QuantumRegister):
         """Add a quantum register to the circuit."""

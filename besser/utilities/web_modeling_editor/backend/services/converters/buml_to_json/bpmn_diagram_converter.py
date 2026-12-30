@@ -70,15 +70,17 @@ from besser.BUML.metamodel.bpmn import (
     TextAnnotation,
     Transaction,
 )
+from besser.BUML.metamodel.structural import Metadata
 from besser.utilities.utils import sort_by_timestamp
 from besser.utilities.web_modeling_editor.backend.constants.constants import BPMN_DIAGRAM_TYPE
 from besser.utilities.web_modeling_editor.backend.services.converters.bpmn_event_mapping import (
     serialise_event_type,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._node_builders import (
-    envelope_size, make_edge, make_node, make_positions_parent_relative, points_from_layout,
+    add_comments, envelope_size, make_edge, make_node, make_positions_parent_relative, points_from_layout,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import element_id_taker
+from besser.utilities.web_modeling_editor.backend.services.converters.minted_values import new_id
 from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json._safe_buml_loader import (
     safe_load_buml,
 )
@@ -250,6 +252,7 @@ def bpmn_object_to_json(model: BPMNModel) -> dict:
         for flow in sort_by_timestamp(model.collaboration.message_flows):
             _emit_flow(flow, edges, id_for, emitted_ids)
 
+    add_comments(nodes, edges, model, {node_id: obj for obj, node_id in id_map.items()}, new_id)
     return {
         "version": "4.0.0",
         "type": BPMN_DIAGRAM_TYPE,
@@ -438,7 +441,7 @@ def bpmn_buml_to_json(content: str) -> dict:
         "Gateway": Gateway, "GatewayType": GatewayType, "SequenceFlow": SequenceFlow,
         "MessageFlow": MessageFlow, "Association": Association, "DataAssociation": DataAssociation,
         "DataObject": DataObject, "DataStore": DataStore, "Lane": Lane, "Group": Group,
-        "TextAnnotation": TextAnnotation, "set": set,
+        "TextAnnotation": TextAnnotation, "Metadata": Metadata, "set": set,
         "Project": lambda *args, **kwargs: None,
         "AgenticTask": AgenticTask,
         "AgenticGateway": AgenticGateway,

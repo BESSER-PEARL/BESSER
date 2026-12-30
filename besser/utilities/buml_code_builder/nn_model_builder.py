@@ -14,7 +14,7 @@ from besser.BUML.metamodel.nn import (
     Dataset,
 )
 from besser.utilities.buml_code_builder.common import (
-    _comment_safe, _escape_python_string, buml_header, safe_var_name, section_banner,
+    _comment_safe, _escape_python_string, buml_header, emit_note_line, note_of, safe_var_name, section_banner,
 )
 from besser.utilities.buml_code_builder.nn_explicit_attrs import is_explicit
 
@@ -150,16 +150,19 @@ def _collect_used_types(model: NN, used_types: set = None) -> set:
     # Always need NN
     used_types.add('NN')
 
+    datasets = [ds for ds in (getattr(model, 'train_data', None), getattr(model, 'test_data', None)) if ds is not None]
+    if any(note_of(element) for element in (model, *model.modules, *datasets)):
+        used_types.add('Metadata')
+
     # Check for Configuration
     if model.configuration:
         used_types.add('Configuration')
 
     # Check for datasets
-    for ds in (getattr(model, 'train_data', None), getattr(model, 'test_data', None)):
-        if ds is not None:
-            used_types.add('Dataset')
-            if getattr(ds, 'image', None) is not None:
-                used_types.add('Image')
+    for ds in datasets:
+        used_types.add('Dataset')
+        if getattr(ds, 'image', None) is not None:
+            used_types.add('Image')
 
     # Check modules (layers and tensor_ops)
     for module in model.modules:
@@ -211,8 +214,11 @@ def nn_model_to_code(model: NN, file_path: str, model_var_name: str = None, titl
         f.write(section_banner("NN", title))
         # Generate imports for only the used types
         f.write("from besser.BUML.metamodel.nn import (\n")
-        f.write(f"    {', '.join(sorted(used_types))},\n")
-        f.write(")\n\n")
+        f.write(f"    {', '.join(sorted(used_types - {'Metadata'}))},\n")
+        f.write(")\n")
+        if 'Metadata' in used_types:
+            f.write("from besser.BUML.metamodel.structural import Metadata\n")
+        f.write("\n")
 
         # Main NN's variable name — caller can override for project-level
         # disambiguation; otherwise derive from the model's name. Route both
@@ -250,6 +256,7 @@ def nn_model_to_code(model: NN, file_path: str, model_var_name: str = None, titl
         if model.return_vars:
             params.append(f"return_vars='{_esc(model.return_vars)}'")
         f.write(f"{main_var} = NN({', '.join(params)})\n")
+        _write_note(f, model, main_var)
 
         # Add modules in order (sub_nns, layers, tensor_ops)
         # Using model.modules preserves the order from the diagram's NNNext relationships
@@ -377,6 +384,7 @@ def _write_all_sub_nns(f, sub_nns: list, sub_nn_vars: dict, written: set = None,
         if sub_nn.return_vars:
             params.append(f"return_vars='{_esc(sub_nn.return_vars)}'")
         f.write(f"{var_name} = NN({', '.join(params)})\n")
+        _write_note(f, sub_nn, var_name)
 
         # Add modules in order (preserves NNNext relationship order)
         if sub_nn.modules:
@@ -427,6 +435,15 @@ def _write_layer(f, layer, var_name: str):
         _write_batch_norm(f, layer, var_name)
     else:
         f.write(f"# Unknown layer type: {_safe_comment(type(layer).__name__)}\n")
+        return
+    _write_note(f, layer, var_name)
+
+
+def _write_note(f, element, var_name: str):
+    """Write the sticky note of an element, if it has one."""
+    note = emit_note_line(var_name, element)
+    if note:
+        f.write(f"{note}\n")
 
 
 def _write_conv(f, layer, var_name: str):
@@ -844,6 +861,7 @@ def _write_tensor_op(f, tensor_op: TensorOp, var_name: str):
         params.append(f"input_reused={tensor_op.input_reused}")
 
     f.write(f"{var_name} = TensorOp({', '.join(params)})\n")
+    _write_note(f, tensor_op, var_name)
 
 
 def _write_dataset(f, dataset: Dataset, var_name: str):
@@ -864,6 +882,7 @@ def _write_dataset(f, dataset: Dataset, var_name: str):
     if dataset.image is not None:
         params.append("image=image")
     f.write(f"{var_name} = Dataset({', '.join(params)})\n")
+    _write_note(f, dataset, var_name)
 
 
 def _write_configuration(f, config: Configuration, var_name: str):

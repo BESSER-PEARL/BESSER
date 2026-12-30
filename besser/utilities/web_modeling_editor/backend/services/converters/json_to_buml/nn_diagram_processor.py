@@ -34,6 +34,7 @@ from besser.BUML.metamodel.nn import (
 )
 from besser.utilities.buml_code_builder.nn_explicit_attrs import mark_explicit
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
+    apply_comments,
     node_data,
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import EditorIds
@@ -779,11 +780,17 @@ def process_nn_diagram(json_data):
             f"NN diagram contains {len(test_nodes)} TestDataset elements; "
             f"only one is supported per NN model"
         )
+    elements_by_id = {
+        **nn_by_id, **{ref_id: nn_by_id[target] for ref_id, target in nn_references.items() if target in nn_by_id}}
+    for modules in (*layers_by_container.values(), *tensor_ops_by_container.values()):
+        elements_by_id.update(modules)
     for nodes_of_kind, add in ((train_nodes, main_nn.add_train_data), (test_nodes, main_nn.add_test_data)):
         if nodes_of_kind:
             dataset = create_dataset(nodes_of_kind[0])
             editor_ids.assign(dataset, nodes_of_kind[0].get('id'))
+            elements_by_id[nodes_of_kind[0].get('id')] = dataset
             add(dataset)
+    apply_comments(nodes, edges, main_nn, elements_by_id)
 
     main_nn.validate(raise_exception=True)
     return main_nn

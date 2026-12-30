@@ -377,6 +377,18 @@ def emit_layout_line(var_name: str, layout: Optional[dict]) -> Optional[str]:
     return f"{var_name}.layout = {layout!r}"
 
 
+def note_of(element) -> Optional[str]:
+    """The text of the sticky notes on ``element``: the description in its metadata."""
+    metadata = getattr(element, "metadata", None)
+    return (metadata.description or None) if metadata else None
+
+
+def emit_note_line(var_name: str, element) -> Optional[str]:
+    """Return ``<var>.metadata = Metadata(description=...)``, or ``None`` when ``element`` has no note."""
+    note = note_of(element)
+    return f"{var_name}.metadata = Metadata(description='{_escape_python_string(note)}')" if note else None
+
+
 def bind_domain_field(domain_model: Optional["DomainModel"], class_name: str,
                       field_name: str) -> Optional["Property"]:
     """Return the ``Property`` named *field_name* of *class_name*, own or inherited, or ``None``.

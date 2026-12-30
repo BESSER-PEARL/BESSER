@@ -127,7 +127,7 @@ from sql_alchemy import {{ underscore_types | join(', ') }}
 {% do enum_aliases.update({name: (name ~ '_values') | free_variable}) %}
 from pydantic_classes import {{ name }} as {{ enum_aliases[name] }}
 {% endfor %}
-from database import get_db, integrity_error_detail
+from database import REFUSALS, get_db, integrity_error_detail
 from bal_stdlib import *
 {# The client-supplied password fields of the class (see is_password_field): PUT takes them in
     <Class>Update, optional and ignored, so a read-then-PUT round trip works without them. #}
@@ -316,6 +316,14 @@ Limit = Annotated[int, Query(ge=1, le=1000)]
     {% do mn_name.update({x[3]: x[3] if x[1] == class.name or mn_targets.count(x[1]) > 1 else x[1] | lower}) %}
     {% do mn_var.update({x[3]: 'related_' ~ mn_name[x[3]]}) %}
 {% endfor %}
+
+{# What the OpenAPI document says of a create or update besides FastAPI's own validation (see REFUSALS). A class without
+   a link to write has one refusal of its own: the record to update that is not there. #}
+{% set key_here = namespace(any=false) %}
+{% for x in ns.end_name_one if fkeys[x[3]][1] == x[2] %}{% set key_here.any = true %}{% endfor %}
+{% set writes_links = is_assoc_class or key_here.any or ns.end_name_multiple or ns.one_to_many or ns.assoc_links or ns.reverse_one %}
+{% set create_refusals = 'responses=' ~ ('REFUSALS' | own) ~ ', ' if writes_links else '' %}
+{% set update_refusals = 'responses=' ~ ('REFUSALS' | own) ~ ', ' if writes_links else 'responses={404: ' ~ ('REFUSALS' | own) ~ '[404]}, ' %}
 
 {# The related records to-one of a detailed answer; a link also has the two records it links #}
 {% set detailed_one = ns.end_name_one | list %}
@@ -718,7 +726,7 @@ async def get_{{ class.name | lower}}({{ own_argument }}{{ kind_argument }}, dat
 {% set has_lists = ns.one_to_many or ns.reverse_one or ns.assoc_links or ns.end_name_multiple %}
 {% if is_assoc_class %}
 {% set ac_ends = assoc_classes[class.name].ends %}
-@router.post("/{{ class.name | lower}}/", response_model=None, tags=["{{ class.name }}"])
+@router.post("/{{ class.name | lower}}/", response_model=None, {{ create_refusals }}tags=["{{ class.name }}"])
 async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.name }}Create, database: Session = Depends(get_db)) -> {{ class.name }}:
     """Create a {{ class.name }} link.
 
@@ -739,7 +747,7 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
         raise HTTPException(status_code=404, detail="{{x[0]}} not found")
     {% endfor %}
 {% else %}
-@router.post("/{{ class.name | lower}}/", response_model=None, tags=["{{ class.name }}"])
+@router.post("/{{ class.name | lower}}/", response_model=None, {{ create_refusals }}tags=["{{ class.name }}"])
 async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.name }}Create, database: Session = Depends(get_db)) -> {{ class.name }}:
 
     {% if class.name | shares_key_of %}
@@ -1334,7 +1342,7 @@ class {{ class.name }}Update({{ class.name }}Create):
 {% if is_assoc_class %}
 {% set ac_ends = assoc_classes[class.name].ends %}
 {% set ac_params = path_parameters(ac_ends[0].name ~ '_id', ac_ends[1].name ~ '_id') %}
-@router.put("/{{ class.name | lower }}/{{ path_segment(ac_params[0], int_segment(ac_ends[0])) }}/{{ path_segment(ac_params[1], int_segment(ac_ends[1])) }}/", response_model=None, tags=["{{ class.name }}"])
+@router.put("/{{ class.name | lower }}/{{ path_segment(ac_params[0], int_segment(ac_ends[0])) }}/{{ path_segment(ac_params[1], int_segment(ac_ends[1])) }}/", response_model=None, {{ update_refusals }}tags=["{{ class.name }}"])
 async def update_{{ class.name | lower }}({{ path_argument(ac_ends[0].name ~ '_id', ac_params[0], pk_types.get(ac_ends[0].type_name, 'int')) }}, {{ path_argument(ac_ends[1].name ~ '_id', ac_params[1], pk_types.get(ac_ends[1].type_name, 'int')) }}, {{ class.name | lower }}_data: {{ put_body }}, database: Session = Depends(get_db)) -> {{ class.name }}:
     """Update the attributes of the {{ class.name }} link identified by both foreign keys"""
     db_{{ class.name | lower }} = database.query({{ class.name }}).filter(
@@ -1364,7 +1372,7 @@ async def update_{{ class.name | lower }}({{ path_argument(ac_ends[0].name ~ '_i
     {% endif %}
     {% endfor %}
 {% else %}
-@router.put("/{{ class.name | lower }}/{{ own_path }}/", response_model=None, tags=["{{ class.name }}"])
+@router.put("/{{ class.name | lower }}/{{ own_path }}/", response_model=None, {{ update_refusals }}tags=["{{ class.name }}"])
 async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lower }}_data: {{ put_body }}{{ kind_argument }}, database: Session = Depends(get_db)) -> {{ class.name }}:
     db_{{ class.name | lower }} = {{ own_record(own_id) }}
     if db_{{ class.name | lower }} is None:

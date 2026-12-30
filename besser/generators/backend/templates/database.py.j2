@@ -114,6 +114,22 @@ def get_db(slot=Depends(connection_slot)):
         db.close()
 
 
+# For the OpenAPI document: how a route that writes links refuses an id that names no record (404), and
+# a missing link or a broken rule (422, with a text as detail; FastAPI's own validation sends a list).
+_TEXT = {"type": "string"}
+REFUSALS = {
+    404: {"description": "Record not found", "content": {"application/json": {"schema": {
+        "type": "object", "required": ["error", "message", "detail"],
+        "properties": {"error": _TEXT, "message": _TEXT, "detail": _TEXT}}}}},
+    422: {"description": "Request refused", "content": {"application/json": {"schema": {
+        "type": "object", "required": ["detail"],
+        "properties": {"error": _TEXT, "message": _TEXT, "detail": {"anyOf": [_TEXT, {"type": "array", "items": {
+            "type": "object", "required": ["loc", "msg", "type"],
+            "properties": {"loc": {"type": "array", "items": {"anyOf": [_TEXT, {"type": "integer"}]}},
+                           "msg": _TEXT, "type": _TEXT}}}]}}}}}},
+}
+
+
 def integrity_error_detail(exc) -> str:
     """What a constraint violation tells the client.
 

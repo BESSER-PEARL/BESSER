@@ -534,20 +534,19 @@ class _ContractBuilder:
             code = self._method_code(cls, method)
             class_level = bool(code) and is_class_level(code)
             implemented = code is None or bool(code)
+            response = method_response(cls, class_level)
             params = [self._method_param(parameter) for parameter in sort_by_timestamp(sent_parameters(method))]
             route = {"entity": name, "group": "method", "op": method_name, "method": "POST",
                      "query": [], "parameters": params,
                      "implemented": implemented, "class_level": class_level}
             if class_level:
                 route.update(path=f"/{lower}/methods/{method_name}/", path_params=[],
-                             body={"kind": "method_params"} if params else None,
-                             response={"kind": "method_result", "result": "any", "owner_key": "class"})
+                             body={"kind": "method_params"} if params else None, response=response)
             else:
                 own_id = self._path_params((f"{lower}_id", name))
                 route.update(path=f"/{lower}/{{{own_id[0]['name']}}}/methods/{method_name}/",
                              path_params=own_id, query=self._kind_query(cls),
-                             body={"kind": "method_params"},
-                             response={"kind": "method_result", "result": "str", "owner_key": f"{lower}_id"})
+                             body={"kind": "method_params"}, response=response)
             routes.append(route)
         return routes
 
@@ -650,14 +649,52 @@ def relationship_routes(cls: Class, model: DomainModel) -> List[dict]:
     return builder.relationship_routes(cls, _Relations(cls, builder.fkeys, builder.assoc_by_association))
 
 
-def record_routes(cls: Class, model: DomainModel, http_methods=None,
-                  uniform_responses: bool = False) -> tuple[List[dict], List[str]]:
-    """The routes of ``cls`` alone that list, create, read and update its records or list the records at one of its
-    ends, as the contract of ``model`` has them, and the ``<end>_ids`` keys beside a wrapped record."""
+def class_routes(cls: Class, model: DomainModel, http_methods=None,
+                 uniform_responses: bool = False) -> tuple[List[dict], List[dict]]:
+    """The routes of ``cls`` alone as the contract of ``model`` has them, without those of its methods, and the
+    ``<end>_ids`` lists beside a wrapped record (``record_ids`` of the contract's entity)."""
     builder = _ContractBuilder(model, http_methods, uniform_responses=uniform_responses)
     relations = _Relations(cls, builder.fkeys, builder.assoc_by_association)
-    ids = [field["name"] for field in builder._record_ids(relations)]
-    return [route for route in builder.routes(cls, relations) if route["op"] in ("list", "create", "get", "update")], ids
+    return builder.routes(cls, relations), builder.entity(cls, relations)["record_ids"]
+
+
+def method_response(cls: Class, class_level: bool) -> dict:
+    """What the route of a method of ``cls`` answers."""
+    if class_level:
+        return {"kind": "method_result", "result": "any", "owner_key": "class"}
+    return {"kind": "method_result", "result": "str", "owner_key": f"{cls.name.lower()}_id"}
+
+
+def response_keys(response: dict, record_ids: List[dict]) -> Optional[List[tuple]]:
+    """Each key of an answer of the contract with the type of its value, or None for an answer that is a record or a
+    list of them. ``API.md`` and ``besser info --class`` both show these. ``record_ids``: those of the record's class."""
+    kind, entity = response["kind"], response.get("entity")
+    if kind == "wrapped_record":
+        return [(response["key"], entity), *((field["name"], f"{field['type']}[]") for field in record_ids)]
+    if kind == "count":
+        return [("count", "int")]
+    if kind == "page":
+        return [("total", "int"), ("skip", "int"), ("limit", "int"), ("data", f"{entity}[]")]
+    if kind == "related":
+        keys = [(response["owner_key"], "id"), (f"{response['key']}_count", "int"), (response["key"], f"{entity}[]")]
+        if response.get("links_key"):
+            keys.append((response["links_key"], f"{response['link_entity']}[]"))
+        return keys
+    if kind == "message":
+        return [("message", "str")]
+    if kind == "bulk_create":
+        return [("created_count", "int"), ("created_ids", f"{response['id_type']}[]"), ("message", "str")]
+    if kind == "bulk_delete":
+        return [("deleted_count", "int"), ("not_found", f"{response['id_type']}[]"), ("message", "str")]
+    if kind == "method_result":
+        return [(response["owner_key"], "..."), ("method", "str"), ("status", '"executed"'), ("result", "..."),
+                ("output", "str | null")]
+    return None
+
+
+def keys_text(keys: List[tuple]) -> str:
+    """``response_keys`` as one object: ``{"count": int}``."""
+    return "{" + ", ".join(f'"{key}": {value}' for key, value in keys) + "}"
 
 
 # -- API.md ---------------------------------------------------------------------------------------
@@ -700,31 +737,18 @@ def _response_text(response: dict, entities: dict) -> str:
         return text
     if kind == "record":
         return f"`{entity}` record"
-    if kind == "wrapped_record":
-        ids = "".join(f', "{f["name"]}": {f["type"]}[]' for f in entities[entity]["record_ids"])
-        return f'`{{"{response["key"]}": {entity}{ids}}}` (the record is under `"{response["key"]}"`)'
-    if kind == "count":
-        return '`{"count": int}`'
-    if kind == "page":
-        when = "`detailed=true`" if response.get("detailed") else "`detailed=true` and relations"
-        return (f'`{{"total": int, "skip": int, "limit": int, "data": {entity}[]}}`; with {when} '
-                f"each item of `data` is shaped like GET by id")
-    if kind == "related":
-        text = (f'`{{"{response["owner_key"]}": id, "{response["key"]}_count": int, '
-                f'"{response["key"]}": {entity}[]')
-        if response.get("links_key"):
-            text += f', "{response["links_key"]}": {response["link_entity"]}[]'
-        return text + "}`"
-    if kind == "message":
-        return '`{"message": str}`'
-    if kind == "bulk_create":
-        return f'`{{"created_count": int, "created_ids": {response["id_type"]}[], "message": str}}`'
-    if kind == "bulk_delete":
-        return f'`{{"deleted_count": int, "not_found": {response["id_type"]}[], "message": str}}`'
-    if kind == "method_result":
-        result = "str | null (the return value converted with str())" if response["result"] == "str" else "any"
-        return (f'`{{"{response["owner_key"]}": ..., "method": str, "status": "executed", '
-                f'"result": ..., "output": str | null}}`; `result` is {result}')
+    keys = response_keys(response, entities[entity]["record_ids"] if kind == "wrapped_record" else [])
+    if keys is not None:
+        text = f"`{keys_text(keys)}`"
+        if kind == "wrapped_record":
+            text += f' (the record is under `"{response["key"]}"`)'
+        elif kind == "page":
+            when = "`detailed=true`" if response.get("detailed") else "`detailed=true` and relations"
+            text += f"; with {when} each item of `data` is shaped like GET by id"
+        elif kind == "method_result":
+            result = "str | null (the return value converted with str())" if response["result"] == "str" else "any"
+            text += f"; `result` is {result}"
+        return text
     return {"info": '`{"name": str, "version": str, "status": str}`',
             "health": '`{"status": str, "timestamp": str, "database": str}`',
             "statistics": '`{"<class>_count": int, ..., "total_entities": int}`'}[kind]

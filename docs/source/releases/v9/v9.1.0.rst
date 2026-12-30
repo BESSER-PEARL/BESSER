@@ -484,7 +484,8 @@ the editor it is "Search and number ranges in lists".
 infinite, a page of more than 1000 records, and more than 1000 items in one bulk request.
 
 **The id of a record that does not exist answers 404** in a request body too, for every kind of association; for some it
-was 400. A required link that is missing answers 422, an empty list included.
+was 400. A required link that is missing answers 422, an empty list included. A bulk create still answers 400 with the
+errors of its items.
 
 * A generated backend has a ``README.md`` that says how to install and start it and create a first record. A README of your
   own is kept.

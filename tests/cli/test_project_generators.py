@@ -297,7 +297,7 @@ def test_info_keeps_the_backend_of_besser_beside_a_generator_of_the_project(stri
     lines = besser("info", "library.py", "--class", "Book").stdout.splitlines()
     assert lines[-5].startswith("  backend routes: POST|GET /book/, ")
     assert lines[-4] == "  backend code: sql_alchemy.Book (table book), pydantic_classes.BookCreate, database.get_db"
-    assert lines[-3].startswith("  backend answers: GET /book/: [object, ...]; ")
+    assert lines[-3].startswith("  backend answers: GET /book/, GET /book/search/: [object, ...]; ")
     assert lines[-2] == "  strict routes: POST|GET /book/, GET /book/{id}/"
     assert "backend routes per class X" in besser("info", "library.py").stdout
 

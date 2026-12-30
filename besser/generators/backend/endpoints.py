@@ -13,8 +13,10 @@ from __future__ import annotations
 
 from typing import Collection
 
-from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Property
-from besser.generators.backend.api_contract import record_routes, relationship_routes
+from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Method, Property
+from besser.generators.backend.api_contract import (
+    class_routes, keys_text, method_response, relationship_routes, response_keys,
+)
 from besser.generators.backend.api_generator import clean_method_name, is_class_level
 from besser.generators.rest_api.rest_api_generator import BACKEND_HTTP_METHODS
 from besser.generators.structural_utils import (
@@ -47,6 +49,11 @@ def _item_path(cls: Class, pk_types: dict[str, str]) -> str:
     return f"{path}{'/'.join(segments)}/"
 
 
+def _runs_on_class(method: Method) -> bool:
+    """Whether the route of ``method`` has no record id: only Python code can say so (see ``method_route_code``)."""
+    return method.implementation_type.name == "CODE" and is_class_level(method.code)
+
+
 def class_endpoints(cls: Class, model: DomainModel,
                     http_methods: Collection[str] | None = None) -> list[str]:
     """The method and path of each create, read, update, delete, bulk, count, paginated, search,
@@ -67,28 +74,52 @@ def class_endpoints(cls: Class, model: DomainModel,
     routes = [route for route in routes if route.partition(" ")[0] in http_methods]
     routes += [f"{route['method']} {route['path']}" for route in relationship_routes(cls, model)]
     for method in sorted(cls.methods, key=lambda method: method.name) if "POST" in http_methods else ():
-        target = path if is_class_level(getattr(method, "code", "") or "") else item
+        target = path if _runs_on_class(method) else item
         routes.append(f"POST {target}methods/{clean_method_name(method.name)}/")
     return routes
 
 
 def class_answers(cls: Class, model: DomainModel, http_methods: Collection[str] | None = None,
                   uniform_responses: bool = False) -> list[str]:
-    """What the routes that list, create, read and update the records of ``cls`` answer, as the API contract has it,
-    routes with the same answer together: ``POST /book/, PUT /book/{book_id}/: {"book": object, "author_ids": [...]}``."""
-    routes, ids = record_routes(cls, model, http_methods, uniform_responses)
-    wrapped = ", ".join([f'"{cls.name.lower()}": object', *(f'"{name}": [...]' for name in ids)])
+    """What each route of ``cls`` answers, with the keys the API contract has for it (``response_keys``), routes with the
+    same answer together: ``POST /book/, PUT /book/{book_id}/: {"book": object, "author_ids": [...]}``.
+
+    ``<end>`` stands for each to-many end, except one linked over an association class: its answer has the links too, so it
+    is named. A method without code is left out: its route answers 501."""
+    routes, record_ids = class_routes(cls, model, http_methods, uniform_responses)
+    records = {type_.name for type_ in model.get_classes()}
+
+    def shown(value: str) -> str:
+        if value in records:
+            return "object"
+        if value.endswith("[]"):
+            return "[object, ...]" if value[:-2] in records else "[...]"
+        return value
+
     asked: dict[str, list[str]] = {}
-    for route in routes:
-        response, path = route["response"], route["path"]
-        if response["kind"] == "related":  # one line for all ends
-            end = response["key"]
-            path = f"{path[:-len(end) - 1]}<end>/"
-            answer = f'{{"{response["owner_key"]}": id, "<end>_count": int, "<end>": [object, ...]}}'
+
+    def add(route: str, response: dict, end: str | None = None) -> None:
+        keys = response_keys(response, record_ids)
+        if keys is None:
+            answer = "[object, ...]" if response["kind"] == "records" else "the object itself"
         else:
-            answer = {"wrapped_record": f"{{{wrapped}}}", "records": "[object, ...]"}.get(
-                response["kind"], "the object itself")
-        text = f"{route['method']} {path}"
-        if text not in asked.setdefault(answer, []):
-            asked[answer].append(text)
+            answer = keys_text([(f"<end>{key[len(end):]}" if end and key in (end, f"{end}_count") else key, shown(value))
+                                for key, value in keys])
+        if route not in asked.setdefault(answer, []):
+            asked[answer].append(route)
+
+    for route in routes:
+        path, end = route["path"], route.get("end")
+        if route["group"] == "relation" and not route["response"].get("links_key"):
+            own = path[:path.index("}/") + 2]
+            path = f"{own}<end>/" if route["op"] == "list" else f"{own}<end>/{{id}}/"
+        else:
+            end = None
+        add(f"{route['method']} {path}", route["response"], end)
+    for method in cls.methods if "POST" in (http_methods or BACKEND_HTTP_METHODS) else ():
+        kind = method.implementation_type.name
+        if kind == "NEURAL_NETWORK" or (kind in ("CODE", "BAL") and method.code):
+            class_level = _runs_on_class(method)
+            target = f"/{cls.name.lower()}/" if class_level else _item_path(cls, get_pk_py_types(model))
+            add(f"POST {target}methods/<method>/", method_response(cls, class_level))
     return [f"{', '.join(texts)}: {answer}" for answer, texts in asked.items()]

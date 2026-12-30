@@ -774,7 +774,7 @@ those it inherits (with the association's name), the constraints on it, the
 ``backend`` generator's routes for it and the generated names custom code
 imports (the SQLAlchemy
 class and its table, the Pydantic create schema, the session dependency),
-and what the routes answer, with the keys of the ids beside the object:
+and what each route answers, with all its keys:
 
 .. code-block:: console
 
@@ -785,10 +785,12 @@ and what the routes answer, with the keys of the ids beside the object:
      constraints: pages_positive: self.pages > 0
      backend routes: POST|GET /book/, GET|PUT|DELETE /book/{book_id}/, POST|DELETE /book/bulk/, GET /book/count/, GET /book/paginated/, GET /book/search/
      backend code: sql_alchemy.Book (table book), pydantic_classes.BookCreate, database.get_db
-     backend answers: GET /book/: [object, ...]; GET /book/{book_id}/: {"book": object}; POST /book/, PUT /book/{book_id}/: the object itself
+     backend answers: GET /book/, GET /book/search/: [object, ...]; GET /book/count/: {"count": int}; GET /book/paginated/: {"total": int, "skip": int, "limit": int, "data": [object, ...]}; GET /book/{book_id}/: {"book": object}; POST /book/, PUT /book/{book_id}/, DELETE /book/{book_id}/: the object itself; POST /book/bulk/: {"created_count": int, "created_ids": [...], "message": str}; DELETE /book/bulk/: {"deleted_count": int, "not_found": [...], "message": str}
 
 The answer to ``POST`` and ``PUT`` follows the option ``uniform_responses`` of the project's
-output (see :doc:`generators/backend`). For a class linked over an association class, and for the association class itself,
+output (see :doc:`generators/backend`). ``<end>`` stands for each to-many end; an end linked over an
+association class is named, since its answer has the links too, with their attributes (``"courses_links"``).
+For a class linked over an association class, and for the association class itself,
 ``backend links`` shows how a request gives such a link, and what a rule on the links
 listens to:
 
@@ -2238,7 +2240,7 @@ Each command adds its own:
        ``name``, ``is_abstract``, ``parents``, ``attributes``,
        ``inherited_attributes``, ``methods``, ``ends``, ``inherited_ends``,
        ``constraints``, ``backend_endpoints``, ``backend_code``,
-       ``backend_answers`` (what the routes answer) and ``pages``
+       ``backend_answers`` (what each route answers) and ``pages``
        (the screens with a table of the class); in a project with a
        generator of its own that describes the class, also ``generators``
        (generator id -> label -> texts).

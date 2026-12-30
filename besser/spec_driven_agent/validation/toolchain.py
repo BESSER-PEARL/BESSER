@@ -504,7 +504,7 @@ def _collect_tsc_issues(
                                 [*argv, "--traceResolution"], workspace=output_dir,
                                 cwd=project_dir, timeout=60, env=_safe_subprocess_env(),
                             )
-                            existing_components.update(_existing_tsc_components(trace.stdout or "", project_dir))
+                            existing_components.update(_existing_tsc_components(trace.stdout or "", workspace))
                         except (SandboxUnavailable, subprocess.TimeoutExpired, OSError):
                             pass  # Keep the original diagnostics when resolution cannot be verified.
                     for line in (result.stdout or "").splitlines():
@@ -513,7 +513,7 @@ def _collect_tsc_issues(
                             continue
                         component = _TSC_COMPONENT_FILE_RE.search(line)
                         if component:
-                            source = os.path.normcase(os.path.abspath(os.path.join(project_dir, component["file"])))
+                            source = os.path.normcase(os.path.realpath(os.path.join(project_dir, component["file"])))
                             if (source, component["spec"]) in existing_components:
                                 continue
                         err_lines.append(line)
@@ -602,16 +602,20 @@ _TSC_MISSING_MODULE_RE = _re.compile(
 # Only existing files can be left to the framework's own compiler (vue-tsc, svelte-check).
 _TSC_COMPONENT_FILE_RE = _re.compile(
     r"^(?P<file>.+)\(\d+,\d+\): error TS2307: Cannot find module ['\"]"
-    r"(?P<spec>[^'\"]+\.(?:vue|svelte|astro))['\"]", _re.M)
-_TSC_RESOLUTION_RE = _re.compile(r"^======== Resolving module '([^']+)' from '([^']+)'. ========")
-_TSC_CANDIDATE_RE = _re.compile(r"^Loading module as file / folder, candidate module location '([^']+)'")
+    r"(?P<spec>.+\.(?:vue|svelte|astro))['\"]", _re.M)
+_TSC_RESOLUTION_RE = _re.compile(r"^======== Resolving module '(.+)' from '(.+)'\. ========")
+# A file or an alias has a candidate location; of a package's component the trace names only ``Button.vue.ts``
+# (TypeScript 4) or the ``File name`` whose extension it strips (5).
+_TSC_CANDIDATE_RE = _re.compile(
+    r"^(?:Loading module as file / folder, candidate module location|File(?: name)?) "
+    r"'(.+\.(?:vue|svelte|astro))(?:\.(?:d\.)?tsx?)?'(?:,| has a | does not exist| exists)")
 # TS1000-TS1999 is the syntactic range; no dependency install can change it.
 _TSC_SYNTAX_RE = _re.compile(r"error TS1\d{3}:")
 # Invalid option names/types/values are config syntax, independent of packages.
 _TSC_INVALID_OPTION_RE = _re.compile(r"error TS(?:5023|5024|5025|6046):")
 
 
-def _existing_tsc_components(trace: str, project_dir: str) -> set[tuple[str, str]]:
+def _existing_tsc_components(trace: str, workspace: str) -> set[tuple[str, str]]:
     """Existing component candidates, keyed by importing file and specifier.
 
     Let tsc resolve aliases, inherited options and fallback paths. Its normal
@@ -625,12 +629,13 @@ def _existing_tsc_components(trace: str, project_dir: str) -> set[tuple[str, str
         resolution = _TSC_RESOLUTION_RE.match(line)
         if resolution:
             spec, source = resolution.groups()
-            current = (os.path.normcase(os.path.abspath(source)), spec)
+            current = (os.path.normcase(os.path.realpath(source)), spec)
         elif line.startswith("========"):
             current = None
         elif current and current[1].endswith((".vue", ".svelte", ".astro")):
             candidate = _TSC_CANDIDATE_RE.match(line)
-            if candidate and is_plain_file(candidate[1], root=project_dir):
+            path = os.path.realpath(candidate[1]) if candidate else ""
+            if path.startswith(workspace + os.sep) and os.path.isfile(path):
                 existing.add(current)
     return existing
 

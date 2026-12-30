@@ -23,10 +23,16 @@ _DOWNLOAD_FAILED_RE = re.compile(r"\b(?:ENOTFOUND|EAI_AGAIN|ENETUNREACH)\b|Faile
 _DIAGNOSTIC_RE = re.compile(
     r"\b(?:\w*error\w*|fail(?:ed|ure)|cannot|can't|fatal)\b|(?-i:\bE[A-Z_]{3,}\b)"
     r"|not (?:found|defined|exported)|Unexpected token", re.I)
+# So can lines that never state the error: a warning, a stack or code frame, and what npm adds at the end.
 _DOWNLOAD_CONTEXT_RE = re.compile(
-    r"Failed to fetch font [^\n]*|.*TypeError: fetch failed.*|.*next/font.*error:.*"
+    r"(?:\w*Error: )?Failed to fetch .*|.*TypeError: fetch failed.*|.*next/font.*error:.*"
+    r"|.*Inlining of fonts failed\. .*"
+    r"|(?:Error: )?Module not found: Can't resolve '@vercel/turbopack-next/internal/font/[^']+'"
     r"|Failed to compile\.?|(?:Error: )?(?:Turbopack )?[Bb]uild failed with \d+ errors?:?"
-    r"|> Build failed because of webpack errors|Error occurred prerendering page .*\.?"
+    r"|> Build failed because of webpack errors|Error occurred prerendering page .*"
+    r"|.*Export encountered (?:an error|errors) on .*|> Build error occurred"
+    r"|\[?(?:Error: )?Failed to collect page data for .*"
+    r"|(?:\d+:\d+\s+)?[Ww]arn(?:ing)?\b.*|at \S.*|(?:> )?\d+ \|.*|npm (?:ERR!|error)(?: .*)?"
 )
 _APP_FRAMEWORKS = {"next", "nuxt", "@angular/core", "@sveltejs/kit"}
 
@@ -52,7 +58,7 @@ def _only_download_errors(output: str, env: dict) -> bool:
             continue
         if (_DOWNLOAD_FAILED_RE.search(line) or _DOWNLOAD_CONTEXT_RE.fullmatch(line)
                 or any(message in line for message in proxies)
-                or (proxies and line == "code: 'ECONNREFUSED',")):
+                or (proxies and line.endswith("'ECONNREFUSED',"))):
             continue
         return False
     return True

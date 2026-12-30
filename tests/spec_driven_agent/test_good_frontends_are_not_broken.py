@@ -23,8 +23,13 @@ _FONT_15 = ("Failed to fetch font `Inter`: https://fonts.googleapis.com/css2?fam
             "Failed to compile.\n\napp/layout.js\n`next/font` error:\nFailed to fetch `Inter` from Google Fonts.\n")
 _FONT_16 = ("Error: Turbopack build failed with 1 error:\n[next]/internal/font/google/inter_396b12ce.module.css\n"
             "Error: next/font: error:\nFailed to fetch Inter from Google Fonts.\n")
-_FETCH = ("Error occurred prerendering page \"/\".\n[TypeError: fetch failed] {\n"
-          "  [cause]: [Error: getaddrinfo ENOTFOUND api.example.com] {\n    code: 'ENOTFOUND'\n")
+_FAILED_FETCH = ("[TypeError: fetch failed] {\n  digest: '3227098399',\n"
+                 "  [cause]: [Error: getaddrinfo ENOTFOUND api.example.com] {\n    errno: -3008,\n"
+                 "    code: 'ENOTFOUND',\n    syscall: 'getaddrinfo',\n  }\n}\n")
+_PRERENDER = 'Error occurred prerendering page "/". Read more: https://nextjs.org/docs/messages/prerender-error\n'
+_EXPORT_END = ("Export encountered an error on /page: /, exiting the build.\n"
+               " \u2a2f Next.js build worker exited with code: 1 and signal: null\n")
+_FETCH = _PRERENDER + _FAILED_FETCH + _EXPORT_END
 
 
 def _build(tmp_path, monkeypatch, code: int, output: str, verdicts=None) -> tuple[list[str], dict]:
@@ -50,7 +55,16 @@ def test_the_build_runs_as_a_users_does(tmp_path, monkeypatch):
     assert issues == [] and env and "CI" not in env
 
 
-@pytest.mark.parametrize("output", [_FONT_15, _FONT_16, _FETCH])
+@pytest.mark.parametrize("output", [
+    _FONT_15, _FONT_16, _FETCH,
+    _FONT_16 + "Module not found: Can't resolve '@vercel/turbopack-next/internal/font/google/font'\n",
+    _FAILED_FETCH + _PRERENDER + "Error: Failed to fetch products\n    at e (.next/server/app/page.js:1:542) {\n"
+    + _EXPORT_END,
+    _FAILED_FETCH + "> Build error occurred\n[Error: Failed to collect page data for /[id]] { type: 'Error' }\n",
+    _FONT_15 + "./app/page.js\n5:3  Warning: 'error' is defined but never used.  no-unused-vars\n",
+    "Error: Inlining of fonts failed. An error has occurred while retrieving https://fonts.googleapis.com/icon over "
+    "the internet.\ngetaddrinfo ENOTFOUND fonts.googleapis.com\nnpm ERR! code ELIFECYCLE\n",
+])
 def test_a_download_the_check_cannot_make_is_no_defect(tmp_path, monkeypatch, output):
     verdicts: dict = {}
     issues, _env = _build(tmp_path, monkeypatch, 1, output, verdicts)
@@ -69,6 +83,7 @@ def test_a_download_the_check_cannot_make_is_no_defect(tmp_path, monkeypatch, ou
     (_FONT_16 + "Error: ENOENT: no such file or directory, open 'template.html'\n", True),
     (_FONT_16 + "Error: Build plugin rejected configuration\n", True),
     (_FONT_15 + "[eslint]\nsrc/App.js\n  Line 7:15: 'total' is not defined  no-undef\n", True),
+    (_FAILED_FETCH + _PRERENDER + "ReferenceError: undefinedThing is not defined\n" + _EXPORT_END, True),
     ("Error occurred prerendering page \"/\".\nReferenceError: undefinedThing is not defined\n", False),
     ("[eslint]\nsrc/App.js\n  Line 7:15:  'total' is not defined  no-undef\n", False),
     ("TypeError: fetch failed: connect ECONNREFUSED 127.0.0.1:8000\n", False),
@@ -108,7 +123,7 @@ def _tsc(tmp_path, monkeypatch, files: dict, said: dict, installed: bool = True,
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     if installed:
-        (tmp_path / "node_modules").mkdir()
+        (tmp_path / "node_modules").mkdir(exist_ok=True)
     read = []
 
     def run(argv, *, cwd, **_kwargs):
@@ -213,6 +228,34 @@ def test_only_existing_components_are_left_to_the_framework_compiler(
     issues, _ = _tsc(tmp_path, monkeypatch, files, {"tsconfig.app.json": diagnostic}, trace=trace)
 
     assert issues == ([] if exists else [f"tsc [.]: {diagnostic}"])
+
+
+@pytest.mark.parametrize("line", [
+    "File '{}.ts' does not exist.",
+    "File name '{}' has a '.vue' extension - stripping it.",
+])
+@pytest.mark.parametrize("exists", [False, True])
+def test_a_component_of_a_package_is_left_to_the_framework_compiler(tmp_path, monkeypatch, line, exists):
+    """What TypeScript 4 and 5 print for one: there is no candidate location."""
+    diagnostic = "src/main.ts(1,18): error TS2307: Cannot find module 'ui-kit/Button.vue'."
+    target = "node_modules/ui-kit/Button.vue"
+    trace = (f"======== Resolving module 'ui-kit/Button.vue' from '{tmp_path / 'src/main.ts'}'. ========\n"
+             + line.format(tmp_path / target) + "\n")
+
+    issues, _ = _tsc(tmp_path, monkeypatch, {**_VITE, **({target: "<b/>"} if exists else {})},
+                     {"tsconfig.app.json": diagnostic}, trace=trace)
+
+    assert issues == ([] if exists else [f"tsc [.]: {diagnostic}"])
+
+
+def test_a_component_beside_the_project_or_under_a_quoted_name_is_found(tmp_path, monkeypatch):
+    spec = "../../it's shared/View.vue"
+    diagnostic = f"src/main.ts(1,18): error TS2307: Cannot find module '{spec}' or its corresponding type declarations."
+    files = {**{f"web/{name}": text for name, text in _VITE.items()}, "it's shared/View.vue": "<b/>",
+             "web/node_modules/x/package.json": "{}"}
+    trace = _component_trace(tmp_path, spec, "web/src/main.ts", "it's shared/View.vue")
+
+    assert _tsc(tmp_path, monkeypatch, files, {"tsconfig.app.json": diagnostic}, trace=trace)[0] == []
 
 
 def test_an_existing_component_elsewhere_does_not_hide_a_missing_import(tmp_path, monkeypatch):

@@ -358,3 +358,18 @@ def test_a_circuit_starts_in_the_states_of_the_model(tmp_path):
 
 def test_a_circuit_without_start_states_has_no_lines_for_them(tmp_path):
     assert "# Start states" not in _script(_circuit(HadamardGate(0)), tmp_path)
+
+
+@pytest.mark.parametrize("qubits, device", [(5, "FakeManilaV2"), (6, "FakeSherbrooke")])
+def test_the_noisy_simulation_uses_a_device_with_enough_qubits(qubits, device, tmp_path):
+    """It always used a device of 5 qubits, which refuses a larger circuit."""
+    circuit = _circuit(HadamardGate(0), *(CNOT(0, i) for i in range(1, qubits)), qregs=[("q", qubits)], cregs=[])
+    text = _script(circuit, tmp_path, backend_type="fake_backend")
+    assert f"import {device}\n" in text and f"fake_backend = {device}()" in text
+
+
+def test_a_circuit_of_six_qubits_runs_with_noise(tmp_path):
+    pytest.importorskip("qiskit_ibm_runtime")
+    circuit = _circuit(HadamardGate(0), *(CNOT(0, i) for i in range(1, 6)), qregs=[("q", 6)], cregs=[])
+    _, counts = _run(_script(circuit, tmp_path, backend_type="fake_backend"))
+    assert sum(counts.values()) == 1024

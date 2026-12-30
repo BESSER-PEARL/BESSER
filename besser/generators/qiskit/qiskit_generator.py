@@ -143,6 +143,8 @@ class QiskitGenerator(GeneratorInterface):
             operations_code=operations_code,
             provider=self.provider,
             backend_type=self.backend_type,
+            # The noise of an IBM device that is large enough
+            fake_backend="FakeManilaV2" if self.model.num_qubits <= 5 else "FakeSherbrooke",
             shots=self.shots,
             helper_classes=helper_classes,
             has_measurements=has_measurements,

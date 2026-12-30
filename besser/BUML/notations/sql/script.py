@@ -370,9 +370,31 @@ class _Reader:
         self.left_out.add("Not understood", f"line {line} ({_shortened(what)})")
 
     def _name_other_statement(self) -> None:
+        if self.statement.words(2) == ["ALTER", "TYPE"]:
+            self._alter_type()
+            return
+        if self.statement.words(2) == ["CREATE", "UNIQUE"]:  # an index
+            self._unread(self.statement.text, self.statement.line)
         kind = next((word for word in self.statement.words(8) if word in _KINDS_NAMED), None)
         if kind and self.statement.words(1) != ["DROP"]:
             self.left_out.add(_KINDS_NAMED[kind], f"line {self.statement.line}")
+
+    def _alter_type(self) -> None:
+        """``ALTER TYPE mood ADD VALUE 'sad' AFTER 'ok'`` adds to an enumeration; another change of one is named."""
+        tokens = self.statement.tokens
+        words = [token.text.upper() for token in tokens]
+        end = next((index for index, word in enumerate(words)
+                    if index > 2 and word in ("ADD", "RENAME", "DROP")), 0)
+        _, values = self.script.enumerations.get(key_of(tokens[end - 1].text) if end else "", ("", None))
+        if values is None:
+            return  # no enumeration of the script, or nothing a model holds (OWNER TO)
+        texts = [index for index in range(end, len(tokens)) if tokens[index].token_type == TokenType.STRING]
+        if words[end:end + 2] != ["ADD", "VALUE"] or not texts:
+            self._unread(self.statement.text, self.statement.line)
+        elif (value := tokens[texts[0]].text) not in values:
+            beside = tokens[texts[1]].text if len(texts) > 1 else ""
+            at = values.index(beside) + (words[texts[1] - 1] == "AFTER") if beside in values else len(values)
+            values.insert(at, value)
 
     def _readable(self, before: str, start: int, end: int, after: str, kind: type[exp.Expression]) -> int:
         """Where the longest beginning of the tokens ``start`` to ``end`` ends that is a ``kind`` between ``before``
@@ -443,11 +465,11 @@ class _Reader:
         kind = (tree.args.get("kind") or "").upper()
         if kind == "TYPE" and isinstance(tree.expression, exp.DataType):
             self.script.enumerations[key_of(tree.this.name)] = (tree.this.name, _texts(tree.expression.expressions))
-        elif kind == "INDEX" and tree.args.get("unique"):
+        elif kind.endswith("INDEX") and tree.args.get("unique"):  # SQL Server: CLUSTERED INDEX
             table = self.script.find(tree.this.args["table"])
             params = tree.this.args.get("params")
-            columns = _column_names(params.args.get("columns") if params else None)
-            if table is not None and columns:
+            columns = self._key(table, params.args.get("columns") if params else None) if table is not None else []
+            if columns:
                 if params.args.get("where"):
                     self.left_out.add(CHECKS, f"{table.name} (unique {', '.join(columns)}, for some rows)")
                 else:
@@ -580,11 +602,11 @@ class _Reader:
 
     def _table_constraint(self, table: Table, item: exp.Expression, indexed: exp.Expression | None) -> None:
         if isinstance(item, (exp.PrimaryKey, exp.PrimaryKeyColumnConstraint)):
-            table.primary = _column_names(item.expressions or (indexed.this if indexed else None)) or table.primary
+            table.primary = self._key(table, item.expressions or (indexed.this if indexed else None)) or table.primary
         elif isinstance(item, exp.UniqueColumnConstraint):
             inner = item.this if item.this is not None else indexed
-            columns = _column_names(inner.this if isinstance(inner, _CLUSTERED) else inner.expressions if inner else None)
-            if columns:
+            items = inner.this if isinstance(inner, _CLUSTERED) else inner.expressions if inner else None
+            if columns := self._key(table, items):
                 table.uniques.append(columns)
         elif isinstance(item, exp.ForeignKey) and isinstance(item.args.get("reference"), exp.Reference):
             self._foreign_key(table, _column_names(item.expressions), item.args["reference"])
@@ -592,6 +614,15 @@ class _Reader:
             table.checks.append(item.this)
         elif isinstance(item, exp.ExcludeColumnConstraint):
             self.left_out.add(CHECKS, f"{table.name} (EXCLUDE)")
+
+    def _key(self, table: Table, items: list[exp.Expression] | None) -> list[str]:
+        """The columns that are unique together; a key of an expression or of the beginning of a text is named."""
+        columns = _column_names(items)
+        if items and not columns:
+            shown = ", ".join((item.this if isinstance(item, exp.Ordered) else item).sql(self.script.dialect)
+                              for item in items)
+            self.left_out.add(CHECKS, f"{table.name} (unique {shown})")
+        return columns
 
     def _column_constraint(self, table: Table, column: Column, kind: exp.Expression) -> None:
         name = key_of(column.name)

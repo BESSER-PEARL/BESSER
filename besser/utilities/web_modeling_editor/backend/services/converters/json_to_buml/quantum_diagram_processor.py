@@ -236,11 +236,6 @@ def process_quantum_diagram(json_data):
             editor_ids.assign(gate, f"{diagram_id}:gate:{column}:{wire}")
         qc.add_operation(gate)
 
-    # Add classical register if there are classical bits
-    if classical_bit_count > 0:
-        from besser.BUML.metamodel.quantum.quantum import ClassicalRegister
-        qc.add_creg(ClassicalRegister("c", classical_bit_count))
-
     for col_idx, col in enumerate(cols):
         col_gates = {}
         controls = []
@@ -411,6 +406,13 @@ def process_quantum_diagram(json_data):
 
             if gate:
                 add_gate(gate, col_idx, q_idx)
+
+    # Add classical register if there are classical bits. A wire is measured into the bit of its number, and the
+    # stored count can be from before a measurement was added.
+    if classical_bit_count > 0:
+        from besser.BUML.metamodel.quantum.quantum import ClassicalRegister
+        measured = [op.output_bit + 1 for op in qc.operations if isinstance(op, Measurement)]
+        qc.add_creg(ClassicalRegister("c", max([classical_bit_count, *measured])))
 
     return qc
 

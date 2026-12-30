@@ -28,7 +28,7 @@ import ast
 import json
 import logging
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import Optional
 
@@ -36,7 +36,6 @@ from besser.BUML.metamodel.structural import (
     BinaryAssociation,
     BooleanType,
     Class,
-    Constraint,
     DateTimeType,
     DateType,
     DomainModel,
@@ -52,6 +51,7 @@ from besser.BUML.metamodel.structural import (
     UNLIMITED_MAX_MULTIPLICITY,
 )
 
+from besser.BUML.notations.unique_rule import unique_rule
 from besser.generators.default_literals import python_default
 
 logger = logging.getLogger(__name__)
@@ -97,6 +97,10 @@ _LISTED = 8  # the elements a message of what was left out names before "and N m
 # What the code states and the model has no place for.
 _CHECKS = "check constraints were left out"
 _UNIQUE_TOGETHER = "unique constraints over several columns were left out"
+_UNIQUE_ALONE = "unique columns were left out, OCL cannot read the name of the column or its class"
+_KEY_LISTS = "links to a class the code does not name were read as lists of keys"
+_SAME_NAME = "classes were left out, another class of the same name was read"
+_NO_FIELDS = "classes without fields of their own were left out"
 _DEFAULTS = "defaults that are computed, not a value, were left out"
 _CASCADES = "deletes that cascade to other objects were left out"
 _AS_TEXT = "types the model does not have became text"
@@ -112,6 +116,11 @@ _ENUM_BASES = {"Enum", "IntEnum", "StrEnum", "enum.Enum", "enum.IntEnum", "enum.
 _DJANGO_RELATIONS = {"ForeignKey", "OneToOneField", "ManyToManyField"}
 _DJANGO_BASES = {"models.Model", "Model", "AbstractBaseUser", "AbstractUser"}
 _SCHEMA_BASES = {"BaseModel", "SQLModel"}
+# The types that hold several values, and those the model has none for.
+_LISTS = {"List", "list", "Sequence", "Set", "set", "FrozenSet", "frozenset"}
+_NO_LISTS = {"Dict", "dict", "Mapping", "MutableMapping", "DefaultDict", "defaultdict", "OrderedDict", "Tuple", "tuple"}
+# What BESSER's Pydantic classes write after a list of keys: its name need not tell the class it refers to.
+_KEY_LIST_MARK = "# N:M Relationship"
 # A schema field holding a list of these is a list of keys (``authors: List[int]``), named after the class.
 _KEY_TYPES = {"int", "UUID"}
 # Fields Django's auth base classes declare for their subclasses.
@@ -162,6 +171,10 @@ class _Field:
     numbered: bool = False  # a key the database assigns, when it is an integer
     cascades: bool = False  # deleted with the object it refers to
     checked: bool = False  # by a validator, or the format its type has (EmailField)
+    items: tuple[int, int] = (0, UNLIMITED_MAX_MULTIPLICITY)  # the fewest and the most values of a list
+    around: Optional[str] = None  # what the model has no type for and holds the field's type: ``Dict``, a list of lists
+    is_column: bool = False  # of a table: a list in it holds values, not the keys of other objects
+    many_to_many: bool = False  # a list of keys that BESSER's own code marks as one end of a link
 
 
 @dataclass
@@ -212,7 +225,8 @@ def analyze_repository(root: str) -> tuple[CodeAnalysis, Optional[DomainModel]]:
     for path in _python_files(root, unread):
         try:
             with open(path, "r", encoding="utf-8", errors="replace") as fh:
-                tree = ast.parse(fh.read(), filename=path)
+                text = fh.read()
+            tree = ast.parse(text, filename=path)
         except (SyntaxError, ValueError) as exc:
             line = f":{exc.lineno}" if getattr(exc, "lineno", None) else ""
             unread.setdefault(str(getattr(exc, "msg", exc)), []).append(f"{_shown(path, root)}{line}")
@@ -220,6 +234,11 @@ def analyze_repository(root: str) -> tuple[CodeAnalysis, Optional[DomainModel]]:
         tree = _Unalias(_import_aliases(tree)).visit(tree)
         _read_module(tree, module)
         trees.append((_shown(path, root), tree))
+        if _KEY_LIST_MARK in text:
+            lines = text.split("\n")
+            for node in ast.walk(tree):
+                if isinstance(node, ast.AnnAssign):
+                    node.marked = _KEY_LIST_MARK in lines[node.end_lineno - 1]
     if unread:  # all of them, not _listed: each can hold classes that the model misses
         named = "; ".join(f"{', '.join(files)} ({why})" for why, files in unread.items())
         analysis.left_out.append(f"{_UNREAD}: {named}")
@@ -229,7 +248,8 @@ def analyze_repository(root: str) -> tuple[CodeAnalysis, Optional[DomainModel]]:
             if isinstance(node, ast.ClassDef):
                 kind, entity = _read_class(node, rel, module)
                 if entity is not None:
-                    candidates[kind].append(entity)
+                    candidates.setdefault(kind, []).append(entity)
+    unplaced = _place_without_fields(candidates.pop("without fields", []), candidates)
 
     for kind, label in (("sqlalchemy", "SQLAlchemy models"), ("django", "Django models"),
                         ("schema", SCHEMA_MODEL_SOURCE)):
@@ -245,6 +265,12 @@ def analyze_repository(root: str) -> tuple[CodeAnalysis, Optional[DomainModel]]:
             for what, where in ((_VALUES, module.values), (_ROUTES, module.routes)):
                 if where:
                     left_out[what] = where
+            # All of them, not _listed: each is a class the model misses.
+            kept = {id(e) for e in read}
+            for what, missing in ((_SAME_NAME, [e for e in candidates[kind] if id(e) not in kept]),
+                                  (_NO_FIELDS, unplaced.get(kind, []))):
+                if missing:
+                    analysis.left_out.append(f"{what}: " + ", ".join(f"{e.name} ({e.source})" for e in missing))
             analysis.left_out += [f"{what}: {_listed(where)}" for what, where in left_out.items()]
             if any(e.table and e.table != e.name.lower() for e in read):
                 analysis.left_out.append("table names were left out: the generated code makes a new database")
@@ -520,6 +546,13 @@ def _is_abstract(node: ast.ClassDef) -> bool:
     return False
 
 
+def _is_proxy(node: ast.ClassDef) -> bool:
+    """Django ``class Meta: proxy = True``: another way to work with the table of its base, not a table."""
+    return any(isinstance(meta, ast.ClassDef) and meta.name == "Meta" and any(
+        isinstance(s, ast.Assign) and any(getattr(t, "id", None) == "proxy" for t in s.targets) and _is_true(s.value)
+        for s in meta.body) for meta in node.body)
+
+
 def _uniques(node: ast.ClassDef) -> list[list[str]]:
     """The column names of each unique constraint the class declares beside its columns."""
     found = []
@@ -593,6 +626,7 @@ def _read_class(node: ast.ClassDef, source: str, module: _Module) -> tuple[str, 
                 orm_fields.append(_annotated_field(name, statement.annotation))
             else:
                 annotated.append(_annotated_field(name, statement.annotation, statement.value))
+                annotated[-1].many_to_many = getattr(statement, "marked", False)
 
     own_bases = _simple_base_names(node)
     left_out = _class_left_out(node)
@@ -611,8 +645,13 @@ def _read_class(node: ast.ClassDef, source: str, module: _Module) -> tuple[str, 
     if django_fields and is_django:
         return "django", _Entity(node.name, None, django_fields, source, own_bases, _is_abstract(node), left_out)
     if annotated and (_derives_from(bases, _SCHEMA_BASES, module) or "dataclass" in decorators):
+        for f in annotated:
+            # The number an object is known by, as in a table: the generated code has its own.
+            f.is_id = f.numbered = f.name == "id" and f.type_name == "int" and not f.many and not f.around
         return "schema", _Entity(node.name, None, annotated, source, own_bases, left_out=left_out)
-    return "schema", None
+    if annotated or _is_proxy(node):
+        return "schema", None
+    return "without fields", _Entity(node.name, table, [], source, own_bases, _is_abstract(node), left_out)
 
 
 def _is_mapped(annotation) -> bool:
@@ -629,6 +668,7 @@ def _is_relationship(value) -> bool:
 
 def _orm_field(name: str, call: ast.Call, annotation) -> _Field:
     type_name, target, max_length, cascades = "str", None, None, False
+    held = _annotated_field(name, annotation)  # a list: Mapped[list[str]] = mapped_column(JSON)
     is_id = _is_true(_kw(call, "primary_key"))
     increment = _kw(call, "autoincrement")
     numbered = _is_true(increment) or (increment is None and name.lower().endswith(("id", "pk")))
@@ -648,6 +688,9 @@ def _orm_field(name: str, call: ast.Call, annotation) -> _Field:
             type_name = arg.args[0].id  # Enum(Priority)
         elif isinstance(arg, ast.Call) and _type_name(arg.func):
             type_name = _type_name(arg.func)  # String(80), db.String(80)
+            if held.many and any(_call_name(part) == "_Several" for part in ast.walk(arg)) \
+                    and not _is_true(_kw(call, "nullable")):
+                held.items = (1, held.items[1])  # BESSER's own column of several values: at least one of them
             if type_name in _ORM_TEXT_TYPES:
                 max_length = _length(arg.args[0] if arg.args else _kw(arg, "length"))
                 if (is_id or unique) and max_length == _DEFAULT_LENGTH:
@@ -666,7 +709,8 @@ def _orm_field(name: str, call: ast.Call, annotation) -> _Field:
         optional = nullable.value
     return _Field(name=name, type_name=type_name, is_id=is_id, optional=optional and not is_id, target=target,
                   max_length=max_length, default=_kw(call, "default") or _kw(call, "server_default"), unique=unique,
-                  numbered=numbered, cascades=cascades)
+                  numbered=numbered, cascades=cascades, many=held.many, items=held.items, around=held.around,
+                  is_column=True)
 
 
 def _django_field(name: str, call: ast.Call, owner: str) -> Optional[_Field]:
@@ -723,16 +767,40 @@ def _unwrap_annotation(annotation) -> tuple[Optional[str], bool]:
     return _type_name(node) or _const_str(node), optional
 
 
+def _is_list(node) -> bool:
+    """``list[str]``, and ``tuple[str, ...]``: a tuple of any length."""
+    parts = getattr(node.slice, "elts", []) if isinstance(node, ast.Subscript) else []
+    return _outer_name(node) in _LISTS or _outer_name(node) in {"Tuple", "tuple"} and len(parts) == 2 \
+        and isinstance(parts[1], ast.Constant) and parts[1].value is ...
+
+
+def _is_empty_list(node) -> bool:
+    """The default of a list without a value: ``[]``, ``list``, ``lambda: []``, the ``_empty_list`` of BESSER's code."""
+    node = node.body if isinstance(node, ast.Lambda) else node
+    return isinstance(node, (ast.List, ast.Tuple)) and not node.elts \
+        or (_type_name(node) or _call_name(node)) in {"list", "set", "frozenset", "tuple", "_empty_list"}
+
+
 def _annotated_field(name: str, annotation, value=None) -> _Field:
     layers = list(_layers(annotation))
-    many = any(_outer_name(layer) in {"List", "list", "Sequence", "Set", "set"} for layer in layers)
+    lists = [layer for layer in layers if _is_list(layer)]
+    others = [_outer_name(layer) for layer in layers if _outer_name(layer) in _NO_LISTS and layer not in lists]
     type_name, optional = _unwrap_annotation(annotation)
-    # ``= Field(max_length=80)``, ``Annotated[str, Field(max_length=80)]``, ``constr(max_length=80)``: of a
-    # list, it is how many items it holds.
-    lengths = [_length(_kw(call, "max_length")) for part in (value, layers[0]) if part is not None and not many
-               for call in ast.walk(part) if _call_name(call) in _SCHEMA_LENGTH_CALLS]
-    return _Field(name=name, type_name=type_name or "str", optional=optional, many=many,
-                  max_length=next(filter(None, lengths), None), default=_schema_default(value))
+    # ``= Field(max_length=80)``, ``Annotated[str, Field(max_length=80)]``, ``constr(max_length=80)``: around a list,
+    # it is how many items it holds.
+    calls = [call for part in (value, layers[0]) if part is not None
+             for call in ast.walk(part) if _call_name(call) in _SCHEMA_LENGTH_CALLS]
+    of_items = [call for call in calls if not lists or call in list(ast.walk(lists[0]))]
+
+    def length(among: list[ast.Call], limit: str) -> Optional[int]:
+        return next(filter(None, (_length(_kw(call, limit)) for call in among)), None)
+
+    of_list = [call for call in calls if call not in of_items]
+    most = min(length(of_list, "max_length") or UNLIMITED_MAX_MULTIPLICITY, UNLIMITED_MAX_MULTIPLICITY)
+    return _Field(name=name, type_name=type_name or "str", optional=optional, many=bool(lists),
+                  max_length=length(of_items, "max_length"), default=_schema_default(value),
+                  items=(min(length(of_list, "min_length") or 0, most), most),
+                  around=next(iter(others), _outer_name(lists[0]) if len(lists) > 1 else None))
 
 
 def _schema_default(value) -> Optional[ast.expr]:
@@ -773,6 +841,38 @@ def _dedupe(entities: list[_Entity]) -> list[_Entity]:
         if entity.name not in seen or len(entity.fields) > len(seen[entity.name].fields):
             seen[entity.name] = entity
     return list(seen.values())
+
+
+def _place_without_fields(classes: list[_Entity], candidates: dict[str, list[_Entity]]) -> dict[str, list[_Entity]]:
+    """Adds the classes that only have the fields of their bases to the tables among ``candidates``: ``class
+    Status(Base, NamedMixin)``, ``class Genre(Named): pass``. Returns the others that extend a data class, by its kind.
+
+    A base is the class of that name in the same file, else the only kind of data class that has the name."""
+    declared = {(e.source, e.name) for found in (classes, *candidates.values()) for e in found}
+    named: dict[str, list[tuple[str, _Entity]]] = {}  # the data classes of each name, with their kinds
+    for kind, found in candidates.items():
+        for e in found:
+            named.setdefault(e.name, []).append((kind, e))
+    others: dict[str, list[_Entity]] = {}
+    count = -1
+    while count != len(classes):  # a base can be such a class itself
+        count, waiting, others = len(classes), classes, {}
+        classes = []
+        for entity in waiting:
+            bases = [(kind, e) for name in entity.bases for kind, e in named.get(name, ())
+                     if e.source == entity.source or (entity.source, name) not in declared]
+            kinds = {kind for kind, _ in bases}
+            if len(kinds) == 1 and kinds <= {"sqlalchemy", "django"}:
+                kind = kinds.pop()
+                # Without a table, and with no base that has one, it is a mixin of mixins.
+                entity.abstract |= kind == "sqlalchemy" and not entity.table and all(e.abstract for _, e in bases)
+                candidates[kind].append(entity)
+                named.setdefault(entity.name, []).append((kind, entity))
+                continue
+            classes.append(entity)
+            for kind in kinds or ({"sqlalchemy"} if entity.table else ()):
+                others.setdefault(kind, []).append(entity)
+    return others
 
 
 def _with_inherited_fields(entities: list[_Entity]) -> list[_Entity]:
@@ -858,53 +958,57 @@ def _build_model(entities: list[_Entity], module: _Module, left_out: dict[str, l
         used[owner].add(candidate)
         return candidate
 
-    constraints = set()
+    _pair_key_lists(entities, lambda f: f.type_name if f.type_name in classes else resolve(f.name.removesuffix("_ids")))
+    unique_columns = []
     for entity in entities:
         owner = classes[entity.name]
         inherited = set().union(*(declared[a] for a in ancestors(entity.name)))
         own = []
         for f in entity.fields:
             target = resolve(f.target) or (resolve(f.type_name) if f.type_name in classes else None)
-            if not target and f.many and f.type_name in _KEY_TYPES:
+            if not target and f.many and not f.is_column and (f.type_name in _KEY_TYPES or f.many_to_many):
                 target = resolve(f.name.removesuffix("_ids"))
             if f.name in inherited or (f.is_id and target in parents[entity.name]):
                 continue  # declared by a parent, or the key joining a subclass table to its parent's
             if target and target in classes:
                 links.append((entity, f, target))
                 continue
-            kind = enums.get(f.type_name) or _TYPE_BY_NAME.get(f.type_name.lower(), StringType)
+            kind = StringType if f.around else \
+                enums.get(f.type_name) or _TYPE_BY_NAME.get(f.type_name.lower(), StringType)
+            if f.many_to_many:
+                left_out.setdefault(_KEY_LISTS, []).append(f"{entity.name}.{f.name}")
             used[entity.name].add(f.name)
             own.append((f, kind))
         # A class has one id, so the columns of a composite primary key become its external ids.
         composite = sum(f.is_id for f in entity.fields) > 1
         for f, kind in own:
-            default = None if f.default is None or f.is_id else _default_value(f.default, kind)
+            default = None if f.default is None or f.is_id or f.many else _default_value(f.default, kind)
             computed = default is None and f.default is not None and not (
-                isinstance(f.default, ast.Constant) and f.default.value is None)
+                isinstance(f.default, ast.Constant) and f.default.value is None
+                or f.many and _is_empty_list(f.default))
             # ``_new_str_id``: BESSER's own code writes it for a text ``id`` of the model.
             if f.is_id and not composite and (f.numbered and kind is IntegerType
                                               or computed and _type_name(f.default) != "_new_str_id"):
                 if f.name != "id" or kind is not IntegerType:
                     left_out.setdefault(_KEYS, []).append(f"{entity.name}.{f.name}")
                 continue
-            if kind is StringType and f.type_name and f.type_name.lower() not in _TEXTS:
-                left_out.setdefault(_AS_TEXT, []).append(f"{entity.name}.{f.name} ({f.type_name})")
+            if kind is StringType and (f.around or f.type_name and f.type_name.lower() not in _TEXTS):
+                left_out.setdefault(_AS_TEXT, []).append(f"{entity.name}.{f.name} ({f.around or f.type_name})")
             if f.checked:
                 left_out.setdefault(_FORMATS, []).append(f"{entity.name}.{f.name}")
             if computed and not f.is_id and f.name.replace("_", "").lower() not in _STAMPED:
                 left_out.setdefault(_DEFAULTS, []).append(f"{entity.name}.{f.name}")
-            if f.unique and not f.is_id:
-                name = f"{entity.name}_{f.name}_unique"
-                constraints.add(Constraint(
-                    name=name, context=owner, language="OCL",
-                    expression=f"context {entity.name} inv {name}: {entity.name}.allInstances()->isUnique({f.name})"))
-            owner.add_attribute(Property(
+            least, most = f.items if f.many else (1, 1)
+            attribute = Property(
                 name=f.name, type=kind, owner=owner, is_id=f.is_id and not composite,
                 is_external_id=f.is_id and composite,
-                multiplicity=Multiplicity(0 if f.optional else 1, 1),
-                max_length=f.max_length if kind is StringType else None,
+                multiplicity=Multiplicity(0 if f.optional else least, most),
+                max_length=f.max_length if kind is StringType and not f.around else None,
                 default_value=default,
-            ))
+            )
+            owner.add_attribute(attribute)
+            if f.unique and not f.is_id:
+                unique_columns.append((owner, attribute))
 
     def multiplicity(f: _Field) -> Multiplicity:
         return Multiplicity(0, UNLIMITED_MAX_MULTIPLICITY) if f.many else Multiplicity(0 if f.optional else 1, 1)
@@ -965,7 +1069,12 @@ def _build_model(entities: list[_Entity], module: _Module, left_out: dict[str, l
         }))
 
     model = DomainModel(name="ImportedModel", types=set(classes.values()) | set(enums.values()),
-                        generalizations=generalizations, constraints=constraints)
+                        generalizations=generalizations)
+    rules = [(unique_rule(model, owner, attribute), attribute) for owner, attribute in unique_columns]
+    model.constraints = {rule for rule, _ in rules if rule is not None}
+    unnamed = [f"{attribute.owner.name}.{attribute.name}" for rule, attribute in rules if rule is None]
+    if unnamed:
+        left_out[_UNIQUE_ALONE] = unnamed
     # Two links between the same classes (two association tables, two foreign
     # keys) share a default name; the second one gets a numbered name.
     taken: set[str] = set()
@@ -979,6 +1088,25 @@ def _build_model(entities: list[_Entity], module: _Module, left_out: dict[str, l
         taken.add(name)
         model.add_association(association)
     return model
+
+
+def _pair_key_lists(entities: list[_Entity], named: Callable[[_Field], Optional[str]]) -> None:
+    """Gives a key list whose name tells no class (``writtenBy: List[int]  # N:M Relationship``) the class at the other
+    end, where only one is possible: both classes of a many-to-many write their end of it. ``named``: the class a name
+    tells."""
+    ends = [(entity.name, f, named(f)) for entity in entities for f in entity.fields if f.many_to_many]
+    linked = {(owner, target) for owner, _, target in ends}
+    unnamed = [(owner, f) for owner, f, target in ends if target is None]
+    left = []
+    for owner, f in unnamed:
+        facing = [other for other, _, target in ends if target == owner and (owner, other) not in linked]
+        if not facing:
+            left.append((owner, f))
+        elif len(facing) == 1 and [other for other, _ in unnamed].count(owner) == 1:
+            f.type_name = facing[0]
+    if len(left) == 2:
+        (one, its), (other, others) = left
+        its.type_name, others.type_name = other, one
 
 
 def _root(family: dict[str, str], name: str) -> str:

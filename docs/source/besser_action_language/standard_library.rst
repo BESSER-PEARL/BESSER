@@ -10,7 +10,8 @@ For the sequence standard library we assume a sequence of type ``T[]`` with elem
 
 .. note::
 
-    The sequence read from an association end is a copy. To save what ``add`` or ``remove`` changes, assign it back:
+    ``add`` and ``remove`` on a field are saved: ``this.books.add(book);`` links the book. A variable holds a copy of an
+    association end. To save its changes, assign it back:
 
     .. code-block::
 

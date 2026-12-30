@@ -2024,7 +2024,9 @@ import calls a language model or the network. (A :doc:`picture of a class diagra
      - ``.csv``
      - CSV files with a header row, as a domain model: a class per file, its
        columns as attributes, and an association where a column names another
-       file's id (``author_id``). The only format that takes several inputs.
+       file's id (``author_id``). Of a file with a header row only, the types are not
+       known: keys are read as numbers, the other columns as text, and a warning
+       says so. The only format that takes several inputs.
    * - ``rdf``
      - ``.ttl``, ``.owl``, ``.rdf``, ``.nt``, ``.n3``
      - An OWL / RDF / SHACL file, as a knowledge graph.
@@ -2044,7 +2046,9 @@ import calls a language model or the network. (A :doc:`picture of a class diagra
        (a composition) are kept. A key the server assigns (an integer key named ``id`` or
        ``..._id``, an identity column, a generated UUID) is no attribute: the generated code has its
        own ``id``. A natural key (a text, a ``year``, ``autoincrement=False``) stays the id of its
-       class. What the model has no place for is named in one warning per kind: check constraints,
+       class. A list (``List[str]``, ``Mapped[list[str]]``) is an attribute of several values.
+       What the model has no place for is named in one warning per kind: a second class of the same
+       name, types such as ``Dict`` (they become text), check constraints,
        unique constraints over several columns, computed defaults, deletes that cascade, properties
        and methods, the values of enumeration literals, routes, table names.
 

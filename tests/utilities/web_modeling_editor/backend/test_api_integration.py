@@ -2321,8 +2321,10 @@ class TestStandaloneChatbotDeploy:
                 }
 
             def generate_readme_content(self, name, deploy_instructions=False,
-                                        owner="", repo_name="", deployment_type="webapp", description=""):
+                                        owner="", repo_name="", deployment_type="webapp", description="",
+                                        baf_package=""):
                 captured["deployment_type_in_readme"] = deployment_type
+                captured["baf_package_in_readme"] = baf_package
                 captured["description_in_readme"] = description
                 return f"# {name}\n"
 
@@ -2406,6 +2408,9 @@ class TestStandaloneChatbotDeploy:
         # The chatbot render.yaml startCommand contains `python -u "<slug>.py"`.
         render_yaml = captured["render_yaml_content"] or ""
         assert "python -u" in render_yaml, render_yaml
+        # The README installs what the service does.
+        assert captured["baf_package_in_readme"] == "besser-agentic-framework[llms]"
+        assert f'{captured["baf_package_in_readme"]}==' in render_yaml
         assert ".py" in render_yaml
         # Sanity: it's a chatbot service, not a webapp blueprint.
         assert "chatbot" in render_yaml

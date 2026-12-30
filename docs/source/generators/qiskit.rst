@@ -79,6 +79,9 @@ The generator automatically maps BESSER quantum gates to their Qiskit equivalent
 * **Controlled Roots and Powers**: ``X^t`` and roots such as ``X^(1/4)`` differ from the rotation by a phase, which matters under a control. The controlled gate is therefore followed by a ``PhaseGate`` on a control wire.
 * **Arithmetic & Custom**: Complex gates like ``ArithmeticGate`` or ``CustomGate`` are currently generated as placeholders or specific library calls if supported. An addition or subtraction with as many ``input_qubits`` as target qubits uses ``DraperQFTAdder``; without them (as in the web editor, which draws one register) it is a placeholder.
 
+A qubit that starts in another state than ``|0⟩`` (``circuit.initial_states``, the state in front of a wire in the editor)
+is brought there by the gates under ``# Start states``.
+
 An operation that does nothing in the script (a placeholder, a comment) is named in a warning.
 
 Qubits and classical bits are numbered across the registers of the circuit, whatever the registers are called: with

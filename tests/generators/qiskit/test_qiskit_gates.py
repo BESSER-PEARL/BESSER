@@ -339,3 +339,22 @@ def test_a_circuit_with_a_measurement_is_measured_only_there(tmp_path):
     text = _script(_circuit(HadamardGate(0), CNOT(0, 1), Measurement(1, 0), qregs=[("q", 2)], cregs=[("c", 1)]), tmp_path)
     assert "measure_all" not in text and "has no measurement" not in text
     assert set(_run(text)[1]) == {"0", "1"}
+
+
+def test_a_circuit_starts_in_the_states_of_the_model(tmp_path):
+    circuit = _circuit(qregs=[("q", 7)], cregs=[])
+    circuit.initial_states = ["|1⟩", "|+⟩", "|−⟩", "|i⟩", "|−i⟩", "|0⟩"]
+    text = _script(circuit, tmp_path)
+    prepared = text.split("# Start states\n")[1].split("\n\n")[0].splitlines()
+    assert prepared == ["qc.x(q[0])", "qc.h(q[1])", "qc.x(q[2])", "qc.h(q[2])",
+                        "qc.h(q[3])", "qc.s(q[3])", "qc.h(q[4])", "qc.sdg(q[4])"]
+    qiskit = pytest.importorskip("qiskit")
+    from qiskit.quantum_info import Statevector
+
+    qc = qiskit.QuantumCircuit(7)
+    exec("\n".join(prepared), {"qc": qc, "q": range(7)})
+    assert Statevector(qc).equiv(Statevector.from_label("00lr-+1"))
+
+
+def test_a_circuit_without_start_states_has_no_lines_for_them(tmp_path):
+    assert "# Start states" not in _script(_circuit(HadamardGate(0)), tmp_path)

@@ -346,7 +346,7 @@ def _load_json(path: Path, text: str) -> LoadedModels:
         raise ModelLoadError(f"{path}: not an editor project or diagram: {'; '.join(shown)}") from exc
     try:
         with stdout_to_stderr():
-            project = json_to_buml_project(project_input, translate=False)
+            project = json_to_buml_project(project_input)
     except Exception as exc:
         # The converters raise what the metamodel setters raise (ValueError), ConversionError,
         # and KeyError / TypeError / AttributeError on a malformed payload.

@@ -60,6 +60,10 @@ _SCALAR_PHASES = {
     '1': "0", '-1': "np.pi", 'i': "np.pi/2", '-i': "-np.pi/2", '√i': "np.pi/4", '√-i': "-np.pi/4", '-√i': "-np.pi/4",
 }
 
+# The gates that make each start state of a qubit from |0⟩
+_PREPARATIONS = {"|0⟩": (), "|1⟩": ("x",), "|+⟩": ("h",), "|−⟩": ("x", "h"), "|i⟩": ("h", "s"), "|−i⟩": ("h", "sdg")}
+
+
 def _factor(expression: str) -> str:
     """``expression`` as a factor of a product: in parentheses unless it is one number or name."""
     return expression if re.fullmatch(r"-?[\w.]+", expression) else f"({expression})"
@@ -131,6 +135,7 @@ class QiskitGenerator(GeneratorInterface):
 
         rendered = template.render(
             circuit=self.model,
+            preparation=self._preparation_code(),
             variables=variables,
             function_gates=list(self._function_gates().values()),
             function_gates_code=function_gates_code,
@@ -274,6 +279,11 @@ class QiskitGenerator(GeneratorInterface):
         if method in ("x", "y", "z") and gate.control_states == [ControlState.CONTROL]:
             return f"qc_func.c{method}({qubits})"
         return self._map_operation(gate, "qc_func", str)
+
+    def _preparation_code(self) -> list[str]:
+        """The lines that bring each qubit from ``|0⟩``, where Qiskit starts, to its start state."""
+        return [f"qc.{gate}({self._qubit(index)})" for index, state in enumerate(self.model.initial_states)
+                for gate in _PREPARATIONS[state]]
 
     def _generate_operations_code(self) -> list[str]:
         """

@@ -360,8 +360,8 @@ def _export_buml(input_data: DiagramInput, settings: SettingsDep):
             )
 
         elif elements_data.get("type") == "AgentDiagram":
-            # An export keeps a transition the agent could not run, with a logged warning.
-            agent_model = process_agent_diagram(json_data, warnings=[])
+            # An export keeps a transition the agent could not run, with a logged warning, and the texts as written.
+            agent_model = process_agent_diagram(json_data, warnings=[], translate=False)
             annotate_agent_with_a2a(agent_model, json_data)
             output_file_path = os.path.join(temp_dir, "agent_buml.py")
             agent_model_to_code(agent_model, output_file_path)

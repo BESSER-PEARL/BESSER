@@ -132,6 +132,12 @@ t = 0.5
 # Initialize Circuit
 qc = QuantumCircuit({% for qreg in circuit.qregs %}{{ variables[qreg.name] }}{% if not loop.last %}, {% endif %}{% endfor %}{% if circuit.qregs and circuit.cregs %}, {% endif %}{% for creg in circuit.cregs %}{{ variables[creg.name] }}{% if not loop.last %}, {% endif %}{% endfor %})
 
+{% if preparation -%}
+# Start states
+{% for line in preparation -%}
+{{ line }}
+{% endfor %}
+{% endif -%}
 # Operations
 {% for line in operations_code %}
 {% trace operations[loop.index0], "operation" %}{{ line }}{% endtrace %}

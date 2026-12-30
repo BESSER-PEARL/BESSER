@@ -1,5 +1,7 @@
 """A B-UML file the backend exports is read back by both import endpoints as what it was."""
 
+import sys
+import types
 
 import pytest
 
@@ -624,3 +626,11 @@ def test_objects_without_their_class_diagram_are_not_left_out_silently(client):
     response = client.post("/besser_api/export-project-as-buml", json=_project(ObjectDiagram=[_OBJECTS]))
     assert response.status_code == 400
     assert "The object diagram 'ObjectDiagram 0' cannot be exported without the class diagram" in response.text
+
+
+def test_the_export_of_an_agent_does_not_translate_it(client, monkeypatch):
+    """The language of its configuration is the one it is generated in."""
+    monkeypatch.setitem(sys.modules, "deep_translator", types.SimpleNamespace(
+        GoogleTranslator=lambda source, target: types.SimpleNamespace(translate=lambda text: f"[{target}] {text}")))
+    exported = _export(client, _AGENT, config={"language": "french"})
+    assert "Hi" in exported and "[fr]" not in exported

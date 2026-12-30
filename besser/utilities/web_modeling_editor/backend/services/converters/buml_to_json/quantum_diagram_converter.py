@@ -431,6 +431,7 @@ def quantum_circuit_to_editor_json(circuit: QuantumCircuit) -> dict:
         "gateMetadata": quirk_data["model"].get("gateMetadata", {}),
         "qubitCount": quirk_data["model"]["qubitCount"],
         "classicalBitCount": quirk_data["model"]["classicalBitCount"],
+        **({"initialStates": circuit.initial_states} if circuit.initial_states else {}),
         "gates": []  # Custom gates would go here
     }
 

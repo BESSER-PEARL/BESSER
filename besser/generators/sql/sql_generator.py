@@ -124,7 +124,7 @@ from sqlalchemy import (
     CheckConstraint as _CheckConstraint, Index as _Index, String as _String, UniqueConstraint as _UniqueConstraint,
     and_ as _and, column as _column, create_mock_engine as _create_mock_engine, literal as _literal,
 )
-from sqlalchemy.schema import AddConstraint, CreateIndex, CreateTable
+from sqlalchemy.schema import AddConstraint, CreateIndex, CreateTable, sort_tables_and_constraints
 import os
 import re
 
@@ -179,6 +179,11 @@ if 'DIALECT_PLACEHOLDER'.lower() == 'postgresql':
                     statement = f"CREATE TYPE {enum_name} AS ENUM ({', '.join(enum_values)})"
                     if statement not in ddl_statements:  # one type, however many columns have it
                         ddl_statements.append(statement)
+
+# The keys of tables that refer to each other: neither table can come first.
+for table, keys in sort_tables_and_constraints(sorted(Base.metadata.tables.values(), key=lambda table: table.name)):
+    for key in keys if table is None else ():
+        key.use_alter = True
 
 for table in Base.metadata.sorted_tables:
     if 'DIALECT_PLACEHOLDER' in ('sqlite', 'mssql', 'oracle'):  # they have no type for an enumeration

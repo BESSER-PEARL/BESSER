@@ -808,13 +808,13 @@ def _check_max_length(attr_name: str, type_: Any, max_length: Any) -> int:
     return max_length
 
 
-def _fits_decimal(value: int | float, precision: int, scale: int) -> bool:
-    """bool: Whether ``value``, rounded to ``scale`` digits, has at most ``precision`` digits in all."""
-    number = _Decimal(repr(value))
-    if scale < -number.as_tuple().exponent:  # it has more digits after the point
-        number = round(number, scale)
-    digits_before_point = max(number.adjusted() + 1, 0) if number else 0
-    return digits_before_point <= precision - scale
+def fits_decimal(value: Any, precision: int, scale: int) -> bool:
+    """bool: Whether the number ``value`` has at most ``precision - scale`` digits before the decimal point and
+    ``scale`` after it, so that a column with these digits holds it as it is. Of a ``float`` the 15 digits it keeps
+    count, as in the generated code: 0.1 + 0.2 is 0.3."""
+    number = _Decimal(f"{value:.15g}" if isinstance(value, float) else value)
+    before, _, after = format(number, "f").lstrip("-").partition(".")
+    return number.is_finite() and len(before.lstrip("0")) <= precision - scale and len(after.rstrip("0")) <= scale
 
 
 def _check_decimal(attr_name: str, type_: Any, precision: Any, scale: Any) -> tuple[int | None, int | None]:
@@ -3450,7 +3450,7 @@ class DomainModel(Model):
                         continue
                     if isinstance(value, float) and not _math.isfinite(value):
                         continue
-                    if not _fits_decimal(value, attr.precision, attr.scale):
+                    if not fits_decimal(round(value, attr.scale), attr.precision, attr.scale):
                         warnings.append(ValidationIssue(
                             f"Attribute '{attr.name}' of class '{cls.name}' has {label} "
                             f"{_format_range_bound(value)}, which does not fit its precision and scale "

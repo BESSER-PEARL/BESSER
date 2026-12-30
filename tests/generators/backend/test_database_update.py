@@ -558,6 +558,37 @@ def test_a_number_that_gets_its_digits(app):
         assert "besser migrate" in app.log
 
 
+def test_a_sum_that_gets_its_digits(app):
+    """The app takes 0.1 + 0.2 as 0.3, and did not start when it was stored before the digits."""
+    def price(**digits):
+        return cls("Book", Property("price", FloatType, **digits))
+
+    with_book(app, Property("price", FloatType), record={"price": 0.1 + 0.2})
+    app.generate(price(precision=10, scale=2))
+    [[book]] = app.updated(BOOKS)
+    assert book["price"] == 0.3
+
+
+@pytest.mark.parametrize("value", [19.999, 123456789.0])
+def test_a_number_with_more_digits_than_it_gets_is_kept(app, value):
+    with_book(app, Property("price", FloatType), record={"price": value})
+    app.generate(cls("Book", Property("price", FloatType, precision=10, scale=2)))
+    assert app.refused()[0].startswith("Book.price has another type now")
+
+
+@pytest.mark.parametrize("default", [2.345, 12345.6])
+def test_a_default_with_more_digits_than_its_attribute_fills_no_record(app, default):
+    """SQLite stored 2.35, and 12345.6 as it is."""
+    with_book(app, text("title"), record={"title": "Dune"})
+    price = Property("price", FloatType, precision=5, scale=2, default_value=default)
+    app.generate(cls("Book", text("title"), price))
+    [problem] = app.refused()
+    assert problem.startswith(f"Book.price is new, and its default in the model is {default}, which has more digits than")
+    price = Property("price", FloatType, precision=5, scale=2, default_value=2.5)
+    [[book]] = app.generate(cls("Book", text("title"), price)).updated(BOOKS)
+    assert book["price"] == 2.5
+
+
 def test_one_value_that_becomes_a_list(app):
     genre, many = enumeration("Genre", "NOVEL", "ESSAY"), Multiplicity(0, "*")
     values = {"note": (StringType, "red"), "pages": (IntegerType, 600), "price": (FloatType, 0.1 + 0.2),

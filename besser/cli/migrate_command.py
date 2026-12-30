@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Sequence
 
+from besser.BUML.metamodel.structural import fits_decimal
 from besser.cli.config import CONFIG_FILENAME
 from besser.cli.output import EXIT_FAILED, EXIT_USAGE, Result, failure, plural, stdout_to_stderr
 from besser.cli.run_command import _CannotRun, _command_line, _find_output, _is_web_app, migration_in_docker
@@ -413,6 +414,11 @@ class _Migration:
         elif name == _CLASS_OF_ROW and mapper is not None and mapper.polymorphic_identity:
             self.values[table, name] = mapper.polymorphic_identity
         elif rows and is_new and (default := self._default_for_rows(column, rows)) is not None:
+            if problem := _misfit(default, column.type):
+                self.ask(f"{path} is new, and its default in the model is {default}, which {problem}: correct the "
+                         f"default, or give the {plural(rows, 'row')} another value: --set {path}=VALUE",
+                         "--set", f"{path}=VALUE")
+                return
             self.values[table, name] = default
             why = ", the default of the model"
         elif rows and not column.nullable:
@@ -674,6 +680,11 @@ class _Migration:
         self._rebuild(self.tables_that_differ(differences), generated)
         self.metadata.create_all(self.connection)
         self._verify(violations, unusable)
+        for column in self.converted:
+            if _digits(column.type):  # 0.1 + 0.2 fits as 0.3, which a server stores; SQLite keeps all it is given
+                stored = sa.column(column.name)
+                self.connection.execute(sa.table(column.table.name, stored).update().where(
+                    stored.is_not(None)).values({stored: sa.func.round(stored, column.type.scale)}))
 
     def _warn_of_kept_columns(self) -> None:
         for table in self.model.tables:
@@ -852,12 +863,13 @@ class _Migration:
             if not _fits(value, column.type, self.connection.dialect):
                 return (f"{self.model.label(column.table.name)}.{column.name} holds {value!r}, which is no "
                         f"{column.type.python_type.__name__}: correct the value in the database first, or keep the type")
-            if (scale := getattr(column.type, "scale", None)) is not None and (
-                    round(value, scale) != value or abs(value) >= 10.0 ** min(column.type.precision - scale, 308)):
-                return (f"{self.model.label(column.table.name)}.{column.name} holds {value!r}, which does not fit "
-                        f"{column.type.precision} digits with {scale} after the point: correct the value in the "
-                        "database first, or keep the type")
+            if problem := _misfit(value, column.type):
+                return self._too_many_digits(column, value, problem)
         return None
+
+    def _too_many_digits(self, column: Column, value: Any, problem: str) -> str:
+        return (f"{self.model.label(column.table.name)}.{column.name} holds {value}, which {problem}: correct the value "
+                "in the database first, or keep the type")
 
     # Another database: the SQL.
 
@@ -882,6 +894,11 @@ class _Migration:
                            "book RENAME TO volume; ALTER TABLE book RENAME COLUMN title TO name), then run this for "
                            "the rest")
         self.check_lists()
+        for column in [self.model.tables[entry[2]].columns[_key(self.model, entry[2], entry[3])]
+                       for entry in differences if entry[0] == "modify_type"]:
+            if _digits(column.type):  # the server would round what does not fit, without a word
+                self.problems += [self._too_many_digits(column, value, problem) for value, _ in self._values(
+                    column.table.name, column.name) if (problem := _misfit(value, column.type))][:1]
         self.raise_problems(base)
         self._warn_of_kept_columns()
 
@@ -997,10 +1014,30 @@ def _parsed(path: str, text: str, column: Column) -> Any:
     if (longest := _longest(column.type)) and len(text) > longest:
         raise _Refused(f"--set {path}={text}: more than {longest} characters")
     try:
-        return TypeAdapter(kind).validate_strings(text)
+        value = TypeAdapter(kind).validate_strings(text)
     except ValidationError as exc:
         raise _Refused(f"--set {path}={text}: not a value of {kind.__name__} "
                        f"({exc.errors()[0]['msg'].lower()})") from exc
+    if problem := _misfit(value, column.type):
+        raise _Refused(f"--set {path}={text}: it {problem}")
+    return value
+
+
+def _digits(type_: Any) -> tuple[int, int] | None:
+    """The precision and scale of a column of the type _Decimal of sql_alchemy.py; None for any other."""
+    scale = getattr(type_, "scale", None)
+    return None if scale is None else (type_.precision, scale)
+
+
+def _misfit(value: Any, type_: Any) -> str | None:
+    """What is wrong with ``value`` as a number with the digits of ``type_``; None when it fits."""
+    digits = _digits(type_)
+    try:
+        if digits is None or fits_decimal(value, *digits):
+            return None
+    except ArithmeticError:  # a text that is no number
+        pass
+    return f"does not fit {digits[0]} digits with {digits[1]} after the point"
 
 
 def _longest(type_: Any) -> int | None:

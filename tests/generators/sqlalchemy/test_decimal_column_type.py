@@ -13,6 +13,7 @@ from sqlalchemy.schema import CreateTable
 from besser.BUML.metamodel.structural import (
     Class, DomainModel, FloatType, Generalization, IntegerType, Multiplicity, Property, StringType,
 )
+from besser.generators.python_names import UnusableModelError
 from besser.generators.sql_alchemy import SQLAlchemyGenerator
 
 
@@ -119,3 +120,25 @@ def test_an_inherited_price_has_its_digits_in_the_table_that_holds_it(tmpdir):
     spec.loader.exec_module(module)
     ddl = str(CreateTable(module.Base.metadata.tables["book"]).compile(dialect=postgresql.dialect()))
     assert "price DECIMAL(10, 2) DEFAULT 1.5 NOT NULL" in ddl
+
+
+@pytest.mark.parametrize("dbms, most", [("mssql", (38, 38)), ("oracle", (38, 38)), ("mysql", (65, 30)),
+                                        ("mariadb", (65, 38)), ("postgresql", (1000, 1000))])
+def test_more_digits_than_the_database_takes_are_refused(tmp_path, dbms, most):
+    """The script had them, and the database refused its CREATE TABLE."""
+    def generate(precision, scale, **options):
+        item = Class("Item", attributes={Property("price", FloatType, precision=precision, scale=scale, **options)})
+        SQLAlchemyGenerator(DomainModel("Shop", types={item}), output_dir=str(tmp_path)).generate(dbms=dbms)
+
+    generate(*most)
+    generate(most[0] + 1, 2, multiplicity=Multiplicity(0, "*"))  # a text column
+    for digits in ((most[0] + 1, 2), (most[0], most[1] + 1) if most[1] < most[0] else (most[0] + 1, most[1] + 1)):
+        with pytest.raises(UnusableModelError, match=rf"Item\.price is a float\({digits[0]},{digits[1]}\), and a column of "
+                                                     rf"{dbms} has at most {most[0]} digits, {most[1]} of them"):
+            generate(*digits)
+
+
+def test_sqlite_takes_any_number_of_digits(tmp_path):
+    item = Class("Item", attributes={Property("price", FloatType, precision=2000, scale=50)})
+    SQLAlchemyGenerator(DomainModel("Shop", types={item}), output_dir=str(tmp_path)).generate(dbms="sqlite")
+    assert "_Decimal(2000, 50)" in (tmp_path / "sql_alchemy.py").read_text(encoding="utf-8")

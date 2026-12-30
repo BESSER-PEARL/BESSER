@@ -31,8 +31,9 @@ What a script becomes
    * - A table
      - A class. Its name is in camel case (``order_items`` becomes ``OrderItems``)
    * - A column
-     - An attribute, optional unless the column is ``NOT NULL``. ``VARCHAR(80)`` gives the maximum length, ``DEFAULT 5``
-       the default value
+     - An attribute, optional unless the column is ``NOT NULL``. ``VARCHAR(80)`` gives the maximum length,
+       ``NUMERIC(10,2)`` the precision and scale of a ``float`` (without digits after the point it is an ``int``),
+       ``DEFAULT 5`` the default value
    * - A text column with the comment ``/* several values of int */``, as the :doc:`SQL generator </generators/sql>`
        writes it
      - An attribute with several values of that type

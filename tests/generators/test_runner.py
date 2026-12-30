@@ -17,6 +17,7 @@ from besser.generators.runner import (
     regenerate_generator,
     run_generator,
 )
+from tests.generators.regenerable_builders import library_gui
 
 # What a generator declares in ``GeneratorSpec.models``.
 MODEL_KINDS = {"domain", "gui", "object", "agent", "quantum", "nn", "bpmn", "deployment", "uml_deployment"}
@@ -238,3 +239,14 @@ def test_the_registry_entry_describes_the_constructor(spec):
 def test_the_agent_tool_agrees_with_the_registry_entry(spec):
     assert spec.agent_tool.requires == frozenset(spec.models)
     assert spec.agent_tool.parameters.items() <= spec.options.items()
+
+
+def test_the_react_client_reads_the_answers_of_a_backend_with_uniform_responses(simple_library_book_model, tmp_path):
+    """Only ``web_app`` had the option: a separate frontend read ``{"book": {...}}`` as the Book, without an id."""
+    models = {"domain": simple_library_book_model, "gui": library_gui(simple_library_book_model)}
+    clients = []
+    for options in ({}, {"uniform_responses": True}):
+        run_generator("react", models, tmp_path / str(len(clients)), options)
+        [client] = (tmp_path / str(len(clients))).rglob("api/generated/client.ts")
+        clients.append(client.read_text(encoding="utf-8"))
+    assert clients[0] != clients[1]

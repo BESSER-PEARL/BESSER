@@ -238,7 +238,7 @@ def test_checks_become_enumerations_and_ranges_or_are_named():
         s text CHECK (s = 'a' OR s = 'b'), p numeric(4,2) CHECK (p BETWEEN 0 AND 99.99), q int CHECK (0 < q),
         k int CHECK (k IN (1, 2, 3)), t text CHECK (length(t) > 3));""")
     assert outline(model).splitlines() == [
-        "class A", "  s: AS?", "  p: float? min_value=0.0 max_value=99.99", "  q: int? min_value=1", "  k: int?",
+        "class A", "  s: AS?", "  p: float? precision=4 scale=2 min_value=0.0 max_value=99.99", "  q: int? min_value=1", "  k: int?",
         "  t: str?", "enum AS: a, b"]
     assert left_out == [
         "Conditions the model has no place for were left out: a (k IN (1, 2, 3)), a (LENGTH(t) > 3)"]
@@ -380,3 +380,34 @@ def test_a_script_that_drops_every_table_keeps_them_and_says_so():
 def test_sp_rename_is_named(head, statement):
     _, left_out = read_sql(head + statement, "teams")
     assert any(message.startswith("Not understood") and "sp_rename 'team.name'" in message for message in left_out)
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "postgresql", "mysql", "mariadb", "mssql", "oracle"])
+def test_the_digits_of_a_script_besser_wrote_come_back(tmp_path, dialect):
+    """The precision and scale were dropped without a word."""
+    book = Class("Book", attributes={Property("price", FloatType, precision=10, scale=2, default_value=1.5),
+                                     Property("rate", FloatType, precision=5, scale=5), Property("plain", FloatType)})
+    SQLGenerator(DomainModel("Shop", types={book}), str(tmp_path), sql_dialect=dialect).generate()
+
+    model, left_out = read_sql((tmp_path / f"tables_{dialect}.sql").read_text(encoding="utf-8"))
+
+    [cls] = model.get_classes()
+    assert {a.name: (a.type.name, a.precision, a.scale, a.default_value) for a in cls.attributes} == {
+        "price": ("float", 10, 2, 1.5), "rate": ("float", 5, 5, None), "plain": ("float", None, None, None)}
+    assert left_out == []
+
+
+def test_a_default_with_more_digits_than_its_column_is_named():
+    model, left_out = read_sql("CREATE TABLE a (n numeric(4,2) DEFAULT 1.005, m numeric(4,2) DEFAULT 100, k numeric(4,2) DEFAULT 1.5)")
+    assert outline(model).splitlines() == [
+        "class A", "  n: float? precision=4 scale=2", "  m: float? precision=4 scale=2",
+        "  k: float? precision=4 scale=2 default_value=1.5"]
+    assert left_out == ["Defaults with more digits than their column were left out: a.n (1.005), a.m (100.0)"]
+
+
+def test_digits_that_a_model_cannot_have_are_named():
+    model, left_out = read_sql("CREATE TABLE a (n numeric(3,5), whole numeric(8), real_ double precision, f float(24))")
+    assert outline(model).splitlines() == [
+        "class A", "  n: float?", "  whole: int?", "  real_: float?", "  f: float?"]
+    assert left_out == ["Precisions and scales were left out, a model has from 0 digits after the point up to the "
+                        "precision: a.n (3, 5)"]

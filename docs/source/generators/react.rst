@@ -62,8 +62,8 @@ Options
   :ref:`backend-accounts`. With a :ref:`login component <gui-login>` they do so on its page, and the backend needs the
   same ``sign_in_providers``; the :doc:`full_web_app` generator sees to both. Without ``accounts`` the component says that
   nobody can sign in here.
-- ``list_search``: whether the backend is generated with ``list_search``, for the types of the API client. Default:
-  ``False``.
+- ``list_search`` and ``uniform_responses``: whether the backend is generated with the option of that name, so that the API
+  client knows its routes and answers. Default: ``False``.
 - ``chats``: by the name of the agent of a chat, why the chat has no agent to talk to; it shows that instead of connecting.
 
 What it does not do

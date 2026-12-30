@@ -10,8 +10,8 @@ from besser.generators.sql_alchemy.ocl_check_constraints import (
     constraint_name, get_check_constraints, get_unique_invariants,
 )
 from besser.generators.python_names import (
-    discriminator_name, free_name, python_safe_model, register_table_names, require_mappable_inheritance,
-    share_objects, with_own_members_in_links,
+    UnusableModelError, discriminator_name, free_name, python_safe_model, register_table_names,
+    require_mappable_inheritance, share_objects, with_own_members_in_links,
 )
 from besser.utilities.generation_trace import traced_environment
 from besser.utilities.utils import sort_by_timestamp
@@ -104,6 +104,10 @@ class SQLAlchemyGenerator(GeneratorInterface):
     MAX_STRING_LENGTH = {"mysql": 4000, "mariadb": 4000, "mssql": 8000, "oracle": 4000}
     # The same for a primary-key or unique column: the longest one the database can index.
     MAX_KEY_LENGTH = {"mysql": 768, "mariadb": 768, "mssql": 900, "oracle": 4000}
+
+    # The most digits a DECIMAL can have, and the most of them after the point; SQLite has no limit.
+    MAX_DIGITS = {"postgresql": (1000, 1000), "mysql": (65, 30), "mariadb": (65, 38), "mssql": (38, 38),
+                  "oracle": (38, 38)}
 
     VALID_DBMS = {"sqlite", "postgresql", "mysql", "mssql", "mariadb", "oracle"}
     # Databases that tell the quoted column "ID" from id.
@@ -376,6 +380,22 @@ class SQLAlchemyGenerator(GeneratorInterface):
                 + f"\n\nSupported types: {', '.join(sorted(self.TYPES))}."
             )
 
+    def validate_digits(self, dbms: str) -> None:
+        """Refuse a precision or scale that ``dbms`` takes for no column.
+
+        Raises:
+            UnusableModelError: Naming each such attribute.
+        """
+        most, most_after = self.MAX_DIGITS.get(dbms, (None, None))
+        problems = [f"The attribute {cls.name}.{attribute.name} is a float({attribute.precision},{attribute.scale}), and a "
+                    f"column of {dbms} has at most {most} digits, {most_after} of them after the point: give it fewer."
+                    for cls in sorted(self.model.get_classes(), key=lambda cls: cls.name)
+                    for attribute in sorted(cls.attributes, key=lambda attribute: attribute.name)
+                    if most and attribute.precision and not is_many_valued(attribute)
+                    and (attribute.precision > most or attribute.scale > most_after)]
+        if problems:
+            raise UnusableModelError("\n".join(problems))
+
     def generate(self, dbms: str = None, ocl_check_constraints: bool = None, methods: bool = True):
         """
         Generates SQLAlchemy code based on the provided B-UML model and saves it to the specified
@@ -400,7 +420,8 @@ class SQLAlchemyGenerator(GeneratorInterface):
 
         Raises:
             UnusableModelError: If the table of a class cannot extend that of its parents, as with two parents
-                that both have a table, or both have none.
+                that both have a table, or both have none; or if an attribute has more digits than a column of
+                ``dbms`` can.
         """
         require_valid_identifiers(self.model)
         dbms = self.dbms if dbms is None else dbms
@@ -416,6 +437,7 @@ class SQLAlchemyGenerator(GeneratorInterface):
 
         # Validate that every attribute type can be mapped to a SQLAlchemy type
         self.validate_attribute_types()
+        self.validate_digits(dbms)
         require_mappable_inheritance(self.model, tables_only=not methods)
 
         # Read from the model itself: a constraint names columns, which keep the model's names.

@@ -288,6 +288,22 @@ FastAPI REST endpoints (``rest_api``)
      - any of ``GET``, ``POST``, ``PUT``, ``PATCH``, ``DELETE``
      - ``GET``, ``POST``, ``PUT``, ``PATCH``, ``DELETE``
 
+React frontend (``react``)
+--------------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 42 23 15
+
+   * - Option
+     - What it does
+     - Values
+     - Default
+   * - ``uniform_responses``
+     - Creating, updating and listing answer in the same JSON shape as reading one record, for every class; otherwise the shape depends on the links of the class.
+     - on, off
+     - off
+
 PyTorch neural network (``pytorch``)
 ------------------------------------
 

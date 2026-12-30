@@ -376,7 +376,9 @@ A ``str`` attribute with a ``max_length`` (see :ref:`buml-property-max-length`) 
 A ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) becomes
 ``_DecimalField(max_digits=p, decimal_places=s)``, a ``DecimalField`` of ``models.py`` whose value in Python is a ``float``,
 so methods and rules can compute with it. Without a precision it stays a ``FloatField``. ``makemigrations`` turns the
-column of an existing project into the new one; the database rounds the values it holds.
+column of an existing project into the new one. ``migrate`` keeps every value that fits, and stops with the name of the
+attribute at one that does not (``19.999`` for two digits after the point), before it changes the column. Of a ``float``,
+15 digits count: ``0.1 + 0.2`` is stored as ``0.3``.
 
 Trace Links
 -----------

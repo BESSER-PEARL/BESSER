@@ -89,7 +89,7 @@ values is a text column with a JSON list. A comment beside its type names what t
 (``tags TEXT /* several values of str */``), and :doc:`the SQL import </buml_language/model_building/sql_structural>`
 makes it an attribute with several values again.
 
-Every link has its foreign key. Where tables need each other, or a class needs itself (an employee with a required
+Every link has its foreign key. Where tables refer to each other, or a class needs itself (an employee with a required
 manager), an ``ALTER TABLE`` after the tables adds the key that closes the circle; SQLite takes it within the table.
 
 The script creates the same indexes on foreign keys as the :doc:`SQLAlchemy models <alchemy>`, after each table.
@@ -148,7 +148,8 @@ the ``ocl_check_constraints`` flag.
 
 A ``float`` attribute with a ``precision`` and ``scale`` (see :ref:`buml-property-precision-scale`) is written
 ``DECIMAL(precision, scale)`` on every dialect, for example ``DECIMAL(10, 2)``; a ``precision`` alone gives
-``DECIMAL(5, 0)``. SQLite does not round to the scale; the other databases do. Without a precision the column stays
+``DECIMAL(5, 0)``. SQLite does not round to the scale; the other databases do. More digits than a column of the dialect
+can have are refused, see :doc:`alchemy`. Without a precision the column stays
 ``FLOAT`` (``DOUBLE`` on MySQL and MariaDB). The ``DEFAULT`` clause and the value range check
 of the attribute are written as for any other number.
 

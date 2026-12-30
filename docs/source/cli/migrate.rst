@@ -65,7 +65,10 @@ What it refuses
 ---------------
 
 - a value the new type cannot hold (``'abc'`` for an ``int``, a text longer than the new ``str(3)``, ``19.999`` for
-  a ``float(10,2)``): correct it in the database first;
+  a ``float(10,2)``): correct it in the database first. A ``--dry-run`` for a database server refuses such a number
+  too, as the server would round it. Of a ``float``, 15 digits count, as everywhere in the generated code: the sum
+  ``0.1 + 0.2`` fits, and is stored as ``0.3``;
+- a ``--set``, or the default of a new attribute, with more digits than the attribute has;
 - another identifier or another parent of a class that has rows, and an association that leads to another class. The key
   ``(id, <identifier>)`` that BESSER 9.0 gave a class below another becomes ``id`` in SQLite, with its rows;
 - a renamed class whose old and new tables both have rows, and a table with a trigger;

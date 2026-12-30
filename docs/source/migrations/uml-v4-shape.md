@@ -448,6 +448,9 @@ type ObjectAttribute = {
   owning object's node as `data.icon: string`. Do not emit a separate v4
   node.
 - `ObjectLink.associationId` survives end-to-end on `edge.data.associationId`.
+  A link imported from B-UML whose name is not that of the end it leads to also has
+  `associationEnd`, the name of that end: it finds the association in a project whose
+  class diagram has other ids.
 
 ---
 

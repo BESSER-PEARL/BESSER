@@ -14,6 +14,7 @@ from besser.BUML.notations.action_language.ActionLanguageASTBuilder import parse
 from besser.generators.action_language.ActionLanguageTypeChecker import BALTypeChecker, TypeCheckingContext, \
     check_bal, constructor_attributes
 from besser.generators.default_literals import enum_default
+from besser.generators.structural_utils import is_many_valued, is_tableless, key_attribute
 
 
 def bal_to_rest(method: FunctionDefinition, class_name:str) -> str:
@@ -47,8 +48,28 @@ def method_issues(model: DomainModel) -> list[ValidationIssue]:
 def _create_value(attribute: Property, value: str) -> str:
     """``value`` as ``<Class>Create`` takes it: an enumeration by name, the schemas have enums of their own."""
     if isinstance(attribute.type, Enumeration):
+        if is_many_valued(attribute):
+            return f"([_literal.name for _literal in _literals] if (_literals := {value}) is not None else None)"
         return f"(_literal.name if (_literal := {value}) is not None else None)"
     return value
+
+
+def _key(clazz: Class) -> str:
+    """The attribute that holds the identifier of a record of ``clazz``, which its routes take."""
+    key = key_attribute(clazz)
+    return key.name if key else "id"
+
+
+def _record(clazz: Class, record: str) -> str:
+    """What a route function of ``clazz`` finds ``record`` by: its identifier, or the record itself for an abstract
+    class without a table, where records of several subclasses can have the same identifier."""
+    return record if is_tableless(clazz) else f"{record}.{_key(clazz)}"
+
+
+def _is_link_list(node) -> bool:
+    """Whether ``node`` reads an association end that holds several records."""
+    return isinstance(node, FieldAccess) and isinstance(node.field.type, Class) and node.field.multiplicity.max > 1
+
 
 class RESTGenerationContext:
     def __init__(self):
@@ -141,68 +162,82 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
     def visit_Nothing(self, node: Nothing, context: RESTGenerationContext) -> list[str]:
         return ["None"]
 
+    def _update(self, clazz: Class, field: Property, value: str) -> str:
+        """The update of the record ``inst_to_update`` that sets ``field`` and keeps the rest. ``value`` is what
+        ``<Class>Create`` takes: ids for related records."""
+        mapping = []
+        for attr in sorted(clazz.all_attributes(), key=lambda a: a.name):
+            kept = _create_value(attr, f"inst_to_update.{attr.name}")
+            mapping.append(f"{attr.name} = {value if attr.name == field.name else kept}")
+
+        # <Class>Create takes related ids, not ORM objects
+        for end in sorted(clazz.all_association_ends(), key=lambda e: e.name):
+            key = _key(end.type)
+            if end.name == field.name:
+                mapping.append(f"{end.name} = {value}")
+            elif end.multiplicity.max > 1:
+                mapping.append(f"{end.name} = [x.{key} for x in inst_to_update.{end.name}]")
+            else:
+                mapping.append(f"{end.name} = (inst_to_update.{end.name}.{key} "
+                               f"if inst_to_update.{end.name} is not None else None)")
+
+        # the route of an abstract class without a table has a parameter before the session
+        database = "database=database" if is_tableless(clazz) else "database"
+        return (f"await update_{clazz.name.lower()}({_record(clazz, 'inst_to_update')}, "
+                f"{clazz.name}Create({', '.join(mapping)}), {database})")
+
     def visit_Assignment(self, node: Assignment, context: RESTGenerationContext) -> list[str]:
 
         target = node.target
         assignee = node.assignee.accept(self, context)[0]
-        assignee_by_id = f"{assignee}.id"
         list_update = None
 
-        if isinstance(target, ArrayAccess):
-            a_access:ArrayAccess = target
-            if isinstance(a_access.receiver, FieldAccess):
-                a_receiver = a_access.receiver.accept(self, context)[0]
-                index = a_access.index.accept(self, context)[0]
-                list_update = [f"list_update = {a_receiver}", "list_update = [x.id for x in list_update]",
-                               f"list_update[{index}] = {assignee_by_id}"]
-                target = a_access.receiver
-                assignee = assignee_by_id = "list_update"
-
+        if isinstance(target, ArrayAccess) and isinstance(target.receiver, FieldAccess):
+            items = target.receiver.accept(self, context)[0]
+            index = target.index.accept(self, context)[0]
+            target = target.receiver
+            if isinstance(target.field.type, Class):
+                key = _key(target.field.type)
+                list_update = [f"list_update = {items}", f"list_update = [x.{key} for x in list_update]",
+                               f"list_update[{index}] = {assignee}.{key}"]
+            else:
+                list_update = [f"list_update = list({items})", f"list_update[{index}] = {assignee}"]
 
         if isinstance(target, FieldAccess):
-            f_access: FieldAccess = target
-            receiver = f_access.receiver.accept(self, context)[0]
-
+            field = target.field
+            receiver = target.receiver.accept(self, context)[0]
             out = [f"inst_to_update = {receiver}"]
-            if list_update is not None:
-                out.extend(list_update)
 
             # We use the typechecker to know the type of the object on which we access the field
-            tc = BALTypeChecker()
-            tc_context = TypeCheckingContext()
-            type = f_access.receiver.accept(tc, tc_context)
+            type = target.receiver.accept(BALTypeChecker(), TypeCheckingContext())
+            if not isinstance(type, ObjectType):
+                return []
 
-            if isinstance(type, ObjectType):
-                class_name = type.clazz.name
-                mapping = []
-                for attr in sorted(type.clazz.all_attributes(), key=lambda a: a.name):
-                    value = assignee if attr.name == f_access.field.name else f"inst_to_update.{attr.name}"
-                    mapping.append(f"{attr.name} = {_create_value(attr, value)}")
-
-                # <Class>Create takes related ids, not ORM objects
-                for end in sorted(type.clazz.all_association_ends(), key=lambda e: e.name):
-                    many = end.multiplicity.max > 1
-                    if end.name == f_access.field.name:
-                        if many and list_update is None:
-                            out.append(f"list_update = {assignee}")
-                            mapping.append(f"{end.name} = [x.id for x in list_update]")
-                        else:
-                            mapping.append(f"{end.name} = {assignee_by_id}")
-                    elif many:
-                        mapping.append(f"{end.name} = [x.id for x in inst_to_update.{end.name}]")
-                    else:
-                        mapping.append(f"{end.name} = (inst_to_update.{end.name}.id "
-                                       f"if inst_to_update.{end.name} is not None else None)")
-
-                out.append(
-                    f"await update_{class_name.lower()}(inst_to_update.id, "
-                    f"{class_name}Create({', '.join(mapping)}), database)"
-                )
-                return out
-            return []
+            if list_update is not None:
+                out.extend(list_update)
+                value = "list_update" if isinstance(field.type, Class) else _create_value(field, "list_update")
+            elif _is_link_list(target):
+                out.append(f"list_update = {assignee}")
+                value = f"[x.{_key(field.type)} for x in list_update]"
+            elif isinstance(field.type, Class):
+                value = f"{assignee}.{_key(field.type)}"
+            else:
+                value = _create_value(field, assignee)
+            return [*out, self._update(type.clazz, field, value)]
         else:
             target = node.target.accept(self, context)[0]
             return [f"{target} = {assignee}"]
+
+    def _link_change(self, node: StandardLibCall, context: RESTGenerationContext) -> list[str]:
+        """``add`` or ``remove`` on an association end: the list read from the database is a copy, so the record
+        is updated with it."""
+        ends = node.receiver
+        elem = node.arguments[0].accept(self, context)[0]
+        clazz = ends.receiver.accept(BALTypeChecker(), TypeCheckingContext()).clazz
+        return [f"inst_to_update = {ends.receiver.accept(self, context)[0]}",
+                f"list_update = {self._linked(ends, 'inst_to_update')}",
+                f"await BAL_{node.function}(list_update, {elem})",
+                self._update(clazz, ends.field, f"[x.{_key(ends.field.type)} for x in list_update]")]
 
     def visit_Statement(self, node: Statement, context: RESTGenerationContext) -> list[str]:
         pass
@@ -316,10 +351,11 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
 
         receiver = node.receiver.accept(self, context)[0]
         # the endpoint belongs to the receiver's class, not necessarily this one
-        receiver_type = node.receiver.accept(BALTypeChecker(), TypeCheckingContext())
-        owner = receiver_type.clazz.name if isinstance(receiver_type, ObjectType) else self.class_name
+        owner = node.method.owner
 
-        return [f"(await execute_{owner.lower()}_{node.method.name}({receiver}.id, {{ {', '.join(param_dict_str)} }}, database))"]
+        # the route answers with the result as text, and leaves the value itself in the session
+        return [f"(await execute_{owner.name.lower()}_{node.method.name}({_record(owner, receiver)}, "
+                f"{{ {', '.join(param_dict_str)} }}, database=database), database.info.pop('result'))[1]"]
 
     def visit_StandardLibCall(self, node: StandardLibCall, context: RESTGenerationContext) -> list[str]:
         args = [node.receiver.accept(self, context)[0]]
@@ -336,18 +372,23 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
     def visit_This(self, node: This, context: RESTGenerationContext) -> list[str]:
         return ['_' + self.class_name.lower() + '_object']
 
+    def _linked(self, node: FieldAccess, receiver: str) -> str:
+        """The records of the association end ``node`` reads, of the record ``receiver``."""
+        other_end = [end for end in node.field.owner.ends if end is not node.field][0]
+        return (f"(await get_{node.field.name.lower()}_of_{other_end.type.name.lower()}"
+                f"({receiver}.{_key(other_end.type)}, database))['{node.field.name}']")
+
     def visit_FieldAccess(self, node: FieldAccess, context: RESTGenerationContext) -> list[str]:
         receiver = node.receiver.accept(self, context)[0]
         if not isinstance(node.field.type, Class):
             return [f"{receiver}.{node.field.name}"]
         elif node.field.multiplicity.max > 1:
-            assoc = node.field.owner
-            other_end = [end for end in assoc.ends if end is not node.field][0]
-            return [f"(await get_{node.field.name.lower()}_of_{other_end.type.name.lower()}({receiver}.id, database))['{node.field.name}']"]
+            return [self._linked(node, receiver)]
         else:
             # get_<class> wraps the instance as {"<class>": obj, "<end>_ids": [...]}
             target = node.field.type.name.lower()
-            return [f"(await get_{target}({receiver}.{node.field.name}.id, database))['{target}']"]
+            return [f"(await get_{target}({receiver}.{node.field.name}.{_key(node.field.type)}, "
+                    f"database))['{target}']"]
 
     def visit_ArrayAccess(self, node: ArrayAccess, context: RESTGenerationContext) -> list[str]:
         receiver = node.receiver.accept(self, context)[0]
@@ -475,7 +516,11 @@ class BALRESTGenerator(BALVisitor[RESTGenerationContext, list[str]]):
     def visit_Block(self, node: Block, context: RESTGenerationContext) -> list[str]:
         statements = []
         for statement in node.statements:
-            statements += statement.accept(self, context)
+            if isinstance(statement, StandardLibCall) and statement.function in ("add", "remove") \
+                    and _is_link_list(statement.receiver):
+                statements += self._link_change(statement, context)
+            else:
+                statements += statement.accept(self, context)
 
         if len(statements) > 0:
             return statements

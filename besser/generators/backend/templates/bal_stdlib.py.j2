@@ -291,7 +291,10 @@ def abstract_record(database, abstract_class, subclasses, key, value, name, kind
     """The record of ``abstract_class`` whose ``key`` is ``value``, or None; ``subclasses`` are its direct ones.
 
     409 when several have that key, unless ``kind``, the class of one as the answers carry it, tells which is meant.
+    A method that calls another one passes the record itself.
     """
+    if _inspect(value, raiseerr=False) is not None:
+        return value
     records = [record for subclass in subclasses
                for record in database.query(subclass).filter(getattr(subclass, key) == value)]
     if kind is not None:

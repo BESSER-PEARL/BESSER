@@ -111,6 +111,10 @@ def state_machine_to_code(model: StateMachine, file_path: str = None,
             f"{state_vars[state]} = {model_var_name}.new_state("
             f"name='{state_name_safe}', initial={state.initial}, final={state.final})"
         )
+        # What the editor shows on the transitions into the final node, which the metamodel has no field for.
+        final_transitions = getattr(state, "_final_transitions", None)
+        if final_transitions:
+            code_lines.append(f"{state_vars[state]}._final_transitions = {final_transitions!r}")
     code_lines.append("")
 
     # Assign bodies to states
@@ -138,6 +142,11 @@ def state_machine_to_code(model: StateMachine, file_path: str = None,
             params = getattr(transition, "_event_params", None)
             if params:
                 code_lines.append(f"{state_vars[state]}.transitions[-1]._event_params = {params!r}")
+
+    # The code blocks of the editor nothing refers to, which the metamodel has no field for.
+    unused_blocks = getattr(model, "_unused_code_blocks", None)
+    if unused_blocks:
+        code_lines.append(f"{model_var_name}._unused_code_blocks = {unused_blocks!r}")
 
     # Process metadata/comments
     for state in model.states:

@@ -572,7 +572,7 @@ nothing happens. A newer version can add an index or a rule to the same model; t
      - The application does not start: a database cannot tell a new name from a removal and an addition. The same goes
        for an attribute that is removed while one of the same type is added. If it was no rename, start the application
        once without the new one, then add it.
-   * - Another type, or a shorter text that some records do not fit
+   * - Another type, or a shorter text that some records do not fit, or one value where there were several
      - The application does not start.
    * - A removed value of an enumeration, or a removed subclass, that records have
      - The application does not start: it could not read these records.

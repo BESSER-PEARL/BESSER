@@ -276,6 +276,10 @@ async def execute_{{ class.name | lower }}_{{ clean_name }}(
         sys.stdout = sys.__stdout__
         output = _{{ clean_name }}_stdout.getvalue()
 
+        {% if class is called_by_methods(clean_name) %}
+        # For the method that called this one: the answer below has the result as text
+        database.info["result"] = result
+        {% endif %}
         return {
             "{{ class.name | lower }}_id": {{ class.name | lower }}_id,
             "method": "{{ clean_name }}",

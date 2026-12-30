@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
+
+from besser.utilities.buml_code_builder.common import note_of
 
 # Default values applied when callers omit them. They mirror the spec
 # defaults documented in uml-v4-shape.md.
@@ -299,6 +301,24 @@ def node_from_layout(obj, node_id: str, node_type: str, data: dict, parent_id, d
         parent_id=parent_id,
         width=bounds.get("width") or width, height=bounds.get("height") or height,
     )
+
+
+def add_comments(nodes: list, edges: list, model, elements_by_id: dict, next_id: Callable[[], str]) -> None:
+    """Draw the sticky notes left of the diagram: the description of ``model`` on its own, and the one of each
+    element (``elements_by_id``, by node id) linked to its node. The reverse of ``_node_helpers.apply_comments``."""
+    x = min((node["position"]["x"] for node in nodes if not node.get("parentId")), default=0) - 260
+    noted = [(None, model)] + [(node["id"], elements_by_id.get(node["id"])) for node in nodes]
+    y = 0
+    for node_id, element in noted:
+        text = note_of(element)
+        if not text:
+            continue
+        note = make_node(node_id=next_id(), type_="comment", data={"name": text}, position={"x": x, "y": y},
+                         width=200, height=100)
+        nodes.append(note)
+        if node_id:
+            edges.append(make_edge(next_id(), note["id"], node_id, "CommentLink"))
+        y += 130
 
 
 def stereotyped_edge(rel, id_for, edge_type: str, stereotype: str) -> dict:

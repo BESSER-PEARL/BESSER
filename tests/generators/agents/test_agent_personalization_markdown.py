@@ -186,3 +186,21 @@ def test_language_pass_is_one_llm_call_for_intents_and_options(mock_chat):
     # one call for training sentences + option labels (there is no plain/Markdown text)
     assert mock_chat.call_count == 1
     assert _bodies(agent)[0].options == ["Yes_de", "No_de"]
+
+
+@pytest.mark.parametrize("config", [
+    {"interfaceStyle": {"size": 14}},
+    {"agentStyle": "formal", "openaiApiKey": "k"},
+    {"adaptContentToUserProfile": True, "userProfileModel": {"age": 30}, "openaiApiKey": "k"},
+], ids=["no LLM", "style", "profile"])
+def test_an_apostrophe_of_a_reply_stays_as_it_is(config):
+    """The reply was escaped here and again in the generated code: the chat showed a backslash before it."""
+    agent = Agent("Quotes")
+    state = agent.new_state("start", initial=True)
+    replies = [AgentReply("I didn't understand"), WebSocketReplyMarkdown("**Don't** worry"),
+               WebSocketReplyOptions(["Yes"], label="What's next?")]
+    state.set_body(Body("start_body", actions=replies))
+    with patch("besser.generators.agents.agent_personalization.call_openai_chat", side_effect=_fake_llm(str)):
+        configure_agent(agent, config)
+    assert [replies[0].message, replies[1].message, replies[2].label] == [
+        "I didn't understand", "**Don't** worry", "What's next?"]

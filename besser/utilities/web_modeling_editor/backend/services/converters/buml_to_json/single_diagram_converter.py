@@ -192,7 +192,7 @@ def _restore_links(content: str, variables: Dict[str, Any]) -> None:
     tree = ast.parse(content.removeprefix("\ufeff"))
     bound = Counter(node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store))
     links = []
-    for name, end_name, targets in (link for statement in tree.body if isinstance(statement, ast.Assign)
+    for name, end_name, targets, _ in (link for statement in tree.body if isinstance(statement, ast.Assign)
                                     for link in link_statements(statement)):
         obj = variables.get(name)
         if isinstance(obj, Object) and end_name in {end.name for end in obj.classifier.all_association_ends()}:
@@ -245,6 +245,8 @@ def _load_objects(content: str, warnings: List[str]) -> Tuple[DomainModel, Objec
             f"{more}. A later line replaces them, or one of their objects is not in the object model.")
     merged = ObjectModel("object_model", objects)
     merged.metadata = next((model.metadata for model in object_models if model.metadata), None)
+    merged.object_notes = {obj: note for model in object_models
+                           for obj, note in getattr(model, "object_notes", {}).items()}
     return domain_model, merged
 
 

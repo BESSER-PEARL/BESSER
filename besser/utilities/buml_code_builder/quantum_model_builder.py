@@ -54,7 +54,11 @@ def _write_circuit(f, model: QuantumCircuit, var_name: str, numbers):
     """Helper to write a circuit definition; ``numbers`` numbers its gate variables."""
     f.write(f"# Quantum Circuit: {_comment_safe(model.name)}\n")
     total_qubits = sum(reg.size for reg in model.qregs)
-    f.write(f"{var_name} = QuantumCircuit(name='{_escape_python_string(model.name)}', qubits={total_qubits})\n\n")
+    f.write(f"{var_name} = QuantumCircuit(name='{_escape_python_string(model.name)}', qubits={total_qubits})\n")
+    if model.initial_states:
+        states = ", ".join(f"'{_escape_python_string(state)}'" for state in model.initial_states)
+        f.write(f"{var_name}.initial_states = [{states}]\n")
+    f.write("\n")
 
     # Add classical registers if any
     if model.cregs:

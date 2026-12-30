@@ -1113,6 +1113,7 @@ def _process_constraints(
             "kind": details.get("kind") or row.get("kind"),
             "expression": expression,
             "original_text": original_text,
+            **({"description": row["description"]} if row.get("description") else {}),
         }
 
     method_by_qualified_name: dict[tuple[str, str], Method] = {}

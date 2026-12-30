@@ -260,10 +260,10 @@ class Object(Instance):
                 return True
         return False
 
-    def add_link(self, target: "Object", end_name: str):
+    def add_link(self, target: "Object", end_name: str, name: str = None):
         """Link this object to ``target`` at the association end ``end_name`` and keep every other link, also
         one the multiplicity of the association does not allow: ``ObjectModel.validate`` reports it. Calling it
-        twice with the same object stores two links.
+        twice with the same object stores two links. ``name`` names the link, by default after the two objects.
 
         Raises:
             ValueError: The class of this object has no association end ``end_name``.
@@ -273,7 +273,8 @@ class Object(Instance):
         if tgt_end is None:
             raise ValueError(f"Association end '{end_name}' not found in class '{self.classifier.name}'")
         self._check_objects(end_name, [target], target, "Object")
-        self._create_link(next(end for end in tgt_end.owner.ends if end is not tgt_end), tgt_end, target, tgt_end.owner)
+        src_end = next(end for end in tgt_end.owner.ends if end is not tgt_end)
+        self._create_link(src_end, tgt_end, target, tgt_end.owner, name)
 
     def _objects_for(self, key: str, value) -> set:
         """The objects of ``value``, an object or a set of objects, for the association end ``key``."""
@@ -316,14 +317,14 @@ class Object(Instance):
                 if end.association_end is association_end
                 and any(other is not end and other.object is self for other in link.connections)]
 
-    def _create_link(self, src_end, tgt_end, target, association):
+    def _create_link(self, src_end, tgt_end, target, association, name=None):
         """Create a link between the source end and the target object.
 
-        The link is named after the two objects. Object names may contain
+        Without a ``name``, the link is named after the two objects. Object names may contain
         spaces or hyphens (the editor allows them) but a link name may not,
         so they become underscores in the link name only.
         """
-        link_name = re.sub(r"[\s-]", "_", f"{self.name_}_to_{target.name_}")
+        link_name = name or re.sub(r"[\s-]", "_", f"{self.name_}_to_{target.name_}")
         Link(
             name=link_name,
             association=association,

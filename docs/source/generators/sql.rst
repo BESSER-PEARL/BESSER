@@ -84,7 +84,9 @@ SQLite, SQL Server and Oracle use ``CHECK`` constraints.
 
 Deleting the whole of a composition deletes its parts: the key of the part has ``ON DELETE CASCADE``. SQL Server gets
 none, since it refuses a table that two such keys can reach; delete the parts there first. An attribute with several
-values is a text column with a JSON list.
+values is a text column with a JSON list. A comment beside its type names what the list holds
+(``tags TEXT /* several values of str */``), and :doc:`the SQL import </buml_language/model_building/sql_structural>`
+makes it an attribute with several values again.
 
 Every link has its foreign key. Where tables need each other, or a class needs itself (an employee with a required
 manager), an ``ALTER TABLE`` after the tables adds the key that closes the circle; SQLite takes it within the table.

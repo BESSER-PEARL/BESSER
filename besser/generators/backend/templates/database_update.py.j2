@@ -35,6 +35,9 @@ LEFT_OVER = "Not in the model any more: database_update.py keeps its values"
 MARK_IN_SQLITE = f" /* {LEFT_OVER} */"
 # The start of the name of the tables that generated code has for itself, beside those of the model.
 OWN_TABLES = "besser_"
+# A view that names the columns with several values, which reads no table. The database has them as a text, and nothing
+# else tells them from an attribute with one text. 'besser migrate' reads it too.
+LISTS = "besser_lists"
 # What to do about records that only a person can place.
 KEEP_BOTH = ("To keep the old links, give the old one back and add the new one under another name, start the app, enter "
              "the links in the new one, and remove the old one later. To go on without them, start the app once with "
@@ -127,9 +130,11 @@ def _fit(engine, opened, file, base):
             base.metadata.create_all(engine)
             return differs
         with opened.connect() as connection:
+            if not file:  # wait for a process that changes the database before reading what it may need to change
+                connection.execute(sa.select(sa.func.pg_advisory_xact_lock_shared(LOCK_NUMBER)))
             comparison = Comparison(connection, base)
         _refuse(comparison, name, engine)
-        if not comparison.changes and not comparison.marks:
+        if not comparison.changes and not comparison.marks and comparison.lists == comparison.lists_now:
             _tell(comparison)
             return None
 
@@ -139,6 +144,7 @@ def _fit(engine, opened, file, base):
             _lock(connection)
             if not _has_tables(connection):
                 base.metadata.create_all(connection)
+                _note_lists(connection, _lists_of(base))
                 connection.commit()
                 return None
             comparison = Comparison(connection, base)  # again: another process may have made the changes meanwhile
@@ -275,6 +281,26 @@ def _marked_tables(inspector):
     return {name for (_, name), comment in inspector.get_multi_table_comment().items() if comment["text"] == LEFT_OVER}
 
 
+def _lists_of(base):
+    """The (table, column) of each attribute with several values: those of the type _Several of sql_alchemy.py."""
+    return {(table.name, column.name) for table in base.metadata.tables.values() for column in table.columns
+            if hasattr(column.type, "of")}
+
+
+def _noted_lists(connection):
+    """The (table, column) that held several values when the app last started."""
+    if LISTS not in sa.inspect(connection).get_view_names():
+        return set()
+    return {tuple(row) for row in connection.exec_driver_sql(f"SELECT table_name, column_name FROM {LISTS}")}
+
+
+def _note_lists(connection, lists):
+    connection.exec_driver_sql(f"DROP VIEW IF EXISTS {LISTS}")
+    if lists:
+        rows = ", ".join(f"('{table}', '{column}')" for table, column in sorted(lists))
+        connection.exec_driver_sql(f"CREATE VIEW {LISTS} (table_name, column_name) AS VALUES {rows}")
+
+
 def _has_tables(bind):
     """Whether this is no new database. Any table counts: the only class of the model can have been renamed."""
     return bool(sa.inspect(bind).get_table_names())
@@ -344,6 +370,10 @@ def _is_text(type_):
     return isinstance(type_, sa.String)
 
 
+def _is_plain_text(type_):
+    return _is_text(type_) and not isinstance(type_, sa.Enum)
+
+
 def _is_marked(column):
     """Whether a column of the database, as the inspector describes it, is left over from an earlier model."""
     return (column["default"] or "").endswith(MARK_IN_SQLITE.strip()) or column.get("comment") == LEFT_OVER
@@ -380,6 +410,7 @@ class Comparison:
         self.steps = []  # Alembic's operations, for PostgreSQL
         self.changed_tables = []  # copied into new ones, for SQLite
         self.emptied_keys = []  # tables without records and with another key: made again
+        self.dead_links = {}  # table that is not in the model any more -> the columns that refer to one that is gone
         self.narrower_keys = {}  # table -> name of the key constraint it has
         self.new_columns = []
         self.values = []  # (column, value for the records that exist)
@@ -391,6 +422,10 @@ class Comparison:
         self.op = Operations(self.context)
         self.ops = ops
 
+        self.lists = _noted_lists(connection)
+        # One that the model does not have any more keeps its values, and can come back with one value.
+        in_model = {(table.name, column.name) for table in self.tables.values() for column in table.columns}
+        self.lists_now = _lists_of(base) | self.lists - in_model
         self.new_links = self._find_new_links()
         found = {}
         for group in produce_migrations(self.context, base.metadata).upgrade_ops.ops:
@@ -400,9 +435,10 @@ class Comparison:
         for name in sorted(self.tables):
             if name not in self.existing:
                 self.changes.append(f"added {self._class_of(name)}")
-            elif self._keeps_key(name):
+            elif self._keeps_key(name, found.get(name, [])):
                 self._compare_columns(name, found.get(name, []))
                 self._compare_literals(name)
+        self._find_new_literals()
 
     # Reading the database.
 
@@ -509,15 +545,19 @@ class Comparison:
                       f"the model any more, and {new} links them now: the app would not show the old links. {KEEP_BOTH}",
                       migrate_helps=False)
 
-    def _keeps_key(self, name):
+    def _keeps_key(self, name, operations):
         """Whether the records keep their identifier, and the class they share it with (their parent). A part of the
-        earlier identifier will do when it tells the records apart."""
+        earlier identifier will do when it tells the records apart. PostgreSQL counts the whole numbers of an identifier
+        only in a table that was made with them."""
         key = self.inspector.get_pk_constraint(name)
         before, table = set(key["constrained_columns"]), self.tables[name]
         now = {column.name for column in table.primary_key.columns}
         same_parent = len(now) > 1 or not now <= before or all(
             self._targets(name).get(column.name) == _target(column) for column in table.primary_key.columns)
-        if same_parent and before == now:
+        is_counted_now = not self.sqlite and any(
+            operation.column_name in now and isinstance(operation.modify_type, sa.Integer)
+            for operation in operations if isinstance(operation, self.ops.AlterColumnOp))
+        if same_parent and before == now and not (is_counted_now and not _any(self.connection, name)):
             return True
         records, targets = self.count(name), self._targets(name)
         gone = [table for column, (table, _) in targets.items() if column in before and table not in self.tables]
@@ -624,6 +664,8 @@ class Comparison:
             if change is not None:
                 self.steps.append(operation)
                 changes.append(change)
+        retyped = {operation.column_name for operation in operations if getattr(operation, "modify_type", None) is not None}
+        self._compare_lists([column for column in table.columns if column.name in existing], retyped)
         if changes:
             self.changed_tables.append(name)
             self.changes += filter(None, changes)
@@ -653,7 +695,8 @@ class Comparison:
         value = self._value_for_records(column) if records else NO_VALUE
         if value is not NO_VALUE:
             self.values.append((column, value))
-            shown = getattr(value, "name", value)
+            shown = column.type.process_bind_param(value, None) if hasattr(column.type, "of") else getattr(
+                value, "name", value)
             return f"added {label}" + ("" if column.name == CLASS_OF_RECORD else f" ({shown} in {_records(records)})")
         if records and not column.nullable and not is_renamed:
             self._ask(f"{label} is new and required, and {_records(records)} {'has' if records == 1 else 'have'} no "
@@ -673,6 +716,8 @@ class Comparison:
             return NO_VALUE
         if column.default is not None and column.default.is_scalar:
             return column.default.arg
+        if column.default is not None and hasattr(column.type, "of"):  # a function that makes the list
+            return column.default.arg(None)
         if column.server_default is not None:
             value = column.server_default.arg
             return sa.literal(value) if isinstance(value, str) else value
@@ -685,14 +730,16 @@ class Comparison:
         change = None
         if operation.modify_type is not None and operation.modify_type is not False:
             filled = self._filled(name, column.name)
-            if filled and not self._keeps_values(column, operation.existing_type):
+            if filled and not self._lists_in(column) and not self._keeps_values(column, operation.existing_type):
                 dialect = self.connection.dialect
                 self._ask(
                     f"{label} has another type now ({operation.existing_type.compile(dialect)} before, "
                     f"{column.type.compile(dialect)} now), and {_records(filled)} "
                     f"{'has' if filled == 1 else 'have'} a value that may not fit: give it its old type back.")
             type_ = column.type.compile(self.connection.dialect)
-            value = f'"{column.name}"::{type_}' if filled else f"NULL::{type_}"
+            # PostgreSQL makes no value of one enumeration from that of another, only from its text.
+            holder = f'"{column.name}"' + ("::TEXT" if isinstance(column.type, sa.Enum) else "")
+            value = f"{holder}::{type_}" if filled else f"NULL::{type_}"
             operation.kw["postgresql_using"] = value
             change = (f"{label} takes the values that {column.type.enum_class.__name__} has now"
                       if getattr(column.type, "enum_class", None) else f"{label} is {type_} now")
@@ -738,16 +785,44 @@ class Comparison:
         return length is None or not self.count(
             column.table.name, sa.func.length(sa.cast(sa.column(column.name), sa.Text)) > length)
 
+    def _lists_in(self, column):
+        """How many records have a list in a column that has one value in the model, and held several before."""
+        if hasattr(column.type, "of") or (column.table.name, column.name) not in self.lists:
+            return 0
+        return self.count(column.table.name, sa.cast(sa.column(column.name), sa.Text).like("[%"))
+
+    def _compare_lists(self, columns, retyped):
+        """Several values are a text in the database, whatever their type is, so that Alembic sees no other type.
+        ``retyped``: the columns where it does."""
+        for column in columns:
+            label = self._label_of(column)
+            if records := self._lists_in(column):
+                self._ask(f"{label} has one value now, and {_records(records)} {'has' if records == 1 else 'have'} a "
+                          "list from before: let it have several values again, or give the attribute with one value a "
+                          "new name.", migrate_helps=False)
+            elif hasattr(column.type, "of") and column.name not in retyped and (records := self._unread(column)):
+                if hasattr(column.type.of, "__members__"):
+                    self._ask_about_literals(column, records, column.type.of.__name__)
+                else:
+                    self._ask(f"{label} has values of another type now, and {_records(records)} "
+                              f"{'has' if records == 1 else 'have'} one that does not fit: give it its old type back.",
+                              migrate_helps=False)
+
     def _reads_as_list(self, column):
         """Whether each value, as the text it becomes, is one of the type that the values of the attribute have."""
-        as_text = sa.cast(sa.column(column.name), sa.Text)
-        values = sa.select(as_text).distinct().select_from(sa.table(column.table.name)).where(as_text.is_not(None))
-        try:
-            for value in self.connection.execute(values).scalars():
+        return not self._unread(column)
+
+    def _unread(self, column):
+        """How many records have a value that, as the text it becomes, is not one of the type of the attribute."""
+        as_text, unread = sa.cast(sa.column(column.name), sa.Text), 0
+        values = sa.select(as_text, sa.func.count()).select_from(sa.table(column.table.name)).where(
+            as_text.is_not(None)).group_by(as_text)
+        for value, records in self.connection.execute(values):
+            try:
                 column.type.process_bind_param(column.type.process_result_value(value, None), None)
-        except (TypeError, ValueError, KeyError):
-            return False
-        return True
+            except (TypeError, ValueError, LookupError, OverflowError):
+                unread += records
+        return unread
 
     def _compare_added_rule(self, name, operation, existing):
         columns = [getattr(column, "name", column) for column in operation.columns]
@@ -809,26 +884,39 @@ class Comparison:
                       "new name, and the records start without it.")
 
     def _compare_literals(self, name):
-        """The app fails on a value that its enumeration does not have. PostgreSQL has to know the new ones."""
+        """The app fails on a value that its enumeration does not have."""
         existing = {column["name"]: column for column in self.inspector.get_columns(name)}
         for column in self.tables[name].columns:
             if column.name not in existing or getattr(column.type, "enum_class", None) is None:
                 continue
             literals = column.type.enums
             before = getattr(existing[column.name]["type"], "enums", None)  # None in SQLite, which keeps text
-            if not self.sqlite and before is not None:
-                known = {literal for _, literal in self.new_literals}
-                new = [literal for literal in literals if literal not in before and literal not in known]
-                self.new_literals += [(column.type, literal) for literal in new]
-                self.changes += [f"added {column.type.enum_class.__name__}.{literal}" for literal in new]
-                if set(before) <= set(literals):
-                    continue
+            if self._lists_in(column) or not self.sqlite and before is not None and set(before) <= set(literals):
+                continue
             records = self.count(name, sa.column(column.name).is_not(None),
                                  sa.cast(sa.column(column.name), sa.Text).not_in(literals))
             if records:
-                self._ask(f"{self._label_of(column)} has a value in {_records(records)} that "
-                          f"{column.type.enum_class.__name__} does not have: give the enumeration that value, or, if "
-                          f"{self._label_of(column)} was no {column.type.enum_class.__name__} before, its old type back.")
+                self._ask_about_literals(column, records, column.type.enum_class.__name__)
+
+    def _ask_about_literals(self, column, records, enumeration):
+        """'besser migrate' renames a literal in an SQLite file only."""
+        label = self._label_of(column)
+        self._ask(f"{label} has a value in {_records(records)} that {enumeration} does not have: give the enumeration "
+                  f"that value, or, if {label} was no {enumeration} before, its old type back.", migrate_helps=self.sqlite)
+
+    def _find_new_literals(self):
+        """PostgreSQL has to know the literals of each enumeration that it has, also of one that no column used for a
+        while."""
+        known = {} if self.sqlite else {type_["name"]: set(type_["labels"]) for type_ in self.inspector.get_enums()}
+        for table in self.tables.values():
+            for column in table.columns:
+                if getattr(column.type, "enum_class", None) is None or column.type.name not in known:
+                    continue
+                for literal in column.type.enums:
+                    if literal not in known[column.type.name]:
+                        known[column.type.name].add(literal)
+                        self.new_literals.append((column.type, literal))
+                        self.changes.append(f"added {column.type.enum_class.__name__}.{literal}")
 
     # Changing the database.
 
@@ -836,8 +924,9 @@ class Comparison:
         """Make the changes in the transaction of the connection."""
         broken, unusable = self._broken_references()
         self._add_literals(engine)
-        for name in self.emptied_keys:
-            self.op.drop_table(name)
+        self._drop_emptied_tables()
+        if not self.sqlite:
+            self._change_types()
         self.base.metadata.create_all(self.connection)
         for column in self.new_columns:
             if not self.sqlite and isinstance(column.type, sa.Enum):
@@ -862,7 +951,8 @@ class Comparison:
                                + "; ".join([*again.changes, *again.problems] or ["records refer to missing ones"]))
 
     def mark_tables(self):
-        """Note which tables the model does not have any more, so that a later new one is not taken for their new name.
+        """Note which tables the model does not have any more, so that a later new one is not taken for their new name,
+        and which columns hold several values.
         One that cannot be marked, such as a table of another owner, holds nothing up."""
         quote = self.connection.dialect.identifier_preparer.quote
         for name, is_left_over in self.marks.items():
@@ -878,6 +968,12 @@ class Comparison:
                         self.op.drop_table_comment(name)
             except SQLAlchemyError as exc:
                 logger.info("The table %s could not be marked as left over or not: %s", name, _reason(exc))
+        if self.lists != self.lists_now:
+            try:
+                with self.connection.begin_nested():
+                    _note_lists(self.connection, self.lists_now)
+            except SQLAlchemyError as exc:
+                logger.info("The attributes with several values could not be noted: %s", _reason(exc))
 
     def _broken_references(self):
         """How many records of an SQLite file refer to a missing one, and the tables with a link to a column that is not
@@ -904,6 +1000,57 @@ class Comparison:
                     connection.exec_driver_sql(f"ALTER TYPE {quoted} ADD VALUE IF NOT EXISTS '{value}'".replace(
                         "%", "%%"))
 
+    def _drop_emptied_tables(self):
+        """A table that the model does not have any more loses its link to a column that is gone; it named no record.
+        PostgreSQL drops no table that others refer to, and lets no link join two types, as between a text and an
+        enumeration: there the other links go first too, and _alter_tables makes them again."""
+        retyped = set() if self.sqlite else {
+            (step.table_name, step.column_name) for step in self.steps if getattr(step, "modify_type", None) is not None
+            and not (_is_plain_text(step.existing_type) and _is_plain_text(step.modify_type))}
+        for table in self.inspector.get_table_names() if self.emptied_keys or retyped else ():
+            for key in self.inspector.get_foreign_keys(table):
+                target = key["referred_table"]
+                ends = {(table, column) for column in key["constrained_columns"]} | {
+                    (target, column) for column in key["referred_columns"]}
+                if target not in self.emptied_keys and not ends & retyped:
+                    continue
+                is_dead = table not in self.tables and target in self.emptied_keys and not set(
+                    key["referred_columns"]) <= {column.name for column in self.tables[target].primary_key.columns}
+                if is_dead:
+                    self.dead_links.setdefault(table, []).append(key["constrained_columns"])
+                    self._note_dead_link(table, key["constrained_columns"][0])
+                if self.sqlite:
+                    continue
+                self.op.drop_constraint(key["name"], table, type_="foreignkey")
+                dropped = [step for step in self.steps if isinstance(step, self.ops.DropConstraintOp)
+                           and (step.table_name, step.constraint_name) == (table, key["name"])]
+                if dropped:
+                    self.steps.remove(dropped[0])
+                elif not is_dead and table not in self.emptied_keys:
+                    self.steps.append(self.ops.CreateForeignKeyOp(
+                        key["name"], table, target, key["constrained_columns"], key["referred_columns"], **key["options"]))
+        for name in self.emptied_keys:
+            self.op.drop_table(name)
+
+    def _note_dead_link(self, table, column):
+        self.changes.append(f"{self._label(table, column, True)} is no link to a record any more")
+
+    def _change_types(self):
+        """Before the new tables are made: they can refer to a column in its new type."""
+        for step in self.steps:
+            if getattr(step, "modify_type", None) is None:
+                continue
+            column = self.tables[step.table_name].columns[step.column_name]
+            if isinstance(column.type, sa.Enum):
+                column.type.create(self.connection, checkfirst=True)
+            # The default of the earlier type may be no value of the new one.
+            self.op.alter_column(step.table_name, step.column_name, server_default=None)
+            self.op.alter_column(step.table_name, step.column_name, type_=step.modify_type,
+                                 postgresql_using=step.kw.pop("postgresql_using"))
+            step.modify_type = None  # _alter_tables does the rest
+            if column.server_default is not None:
+                self.op.alter_column(step.table_name, step.column_name, server_default=column.server_default.arg)
+
     def _alter_tables(self):
         for name, key in self.narrower_keys.items():
             self.op.drop_constraint(key, name, type_="primary")
@@ -918,15 +1065,15 @@ class Comparison:
         order = [self.ops.DropConstraintOp, self.ops.AlterColumnOp, self.ops.CreateUniqueConstraintOp,
                  self.ops.CreateIndexOp, self.ops.CreateForeignKeyOp]
         for operation in sorted(self.steps, key=lambda operation: order.index(type(operation))):
-            changes_type = getattr(operation, "modify_type", None) is not None
-            if changes_type:  # the default of the earlier type may be no value of the new one
-                self.op.alter_column(operation.table_name, operation.column_name, server_default=None)
-            self.op.invoke(operation)
-            if changes_type:
-                columns = self.tables[operation.table_name].columns
-                default = {column.name: column.server_default for column in columns}[operation.column_name]
-                if default is not None:
-                    self.op.alter_column(operation.table_name, operation.column_name, server_default=default.arg)
+            if getattr(operation, "source_table", None) in self.existing - set(self.tables):
+                # The table is not in the model any more, and its column keeps its type.
+                try:
+                    with self.connection.begin_nested():
+                        self.op.invoke(operation)
+                except SQLAlchemyError:
+                    self._note_dead_link(operation.source_table, operation.local_cols[0])
+            else:
+                self.op.invoke(operation)
 
     def _sql(self, statement, name, **values):
         result = self.connection.execute(sa.text(statement), {"name": name, **values})
@@ -936,8 +1083,14 @@ class Comparison:
         """SQLite can alter little of a table: copy its records into a new one, made as the model makes it. Columns the
         model does not have any more stay, with their default or else optional, and bound to nothing."""
         kept = []
-        for name in self.changed_tables:
-            table = self.tables[name].to_metadata(sa.MetaData())
+        for name in [*self.changed_tables, *sorted(self.dead_links)]:
+            if name in self.tables:
+                table = self.tables[name].to_metadata(sa.MetaData())
+            else:
+                table = sa.Table(name, sa.MetaData(), autoload_with=self.connection, resolve_fks=False)
+                table.indexes.clear()
+                table.constraints -= {key for key in table.foreign_key_constraints
+                                      if key.column_keys in self.dead_links[name]}
             for constraint in list(table.constraints):
                 if (name, {column.name for column in constraint.columns}) in self.broken_rules and isinstance(
                         constraint, sa.UniqueConstraint):

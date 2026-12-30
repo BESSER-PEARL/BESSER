@@ -1,5 +1,7 @@
 """A B-UML file the backend exports is read back by both import endpoints as what it was."""
 
+import sys
+import types
 
 import pytest
 
@@ -278,7 +280,8 @@ def test_objects_are_read_however_the_file_builds_them(client, endpoint, code):
             for n in objects["nodes"]} == {"john": ("Person", [("name", "John")]), "rex": ("Dog", [])}
     names = {n["id"]: n["data"]["name"] for n in objects["nodes"]}
     [link] = objects["edges"]
-    assert (names[link["source"]], names[link["target"]], link["data"]["name"]) == ("john", "rex", "dogs")
+    assert (names[link["source"]], names[link["target"]], link["data"]["name"]) == (
+        "john", "rex", "l" if 'Link(name="l"' in code else "dogs")
     if endpoint == "get-project-json-model":
         assert [_size(m) for m in found["ClassDiagram"]] == [(2, 1)] and warnings is None
 
@@ -460,8 +463,8 @@ def test_imported_objects_work_with_the_class_diagram_already_in_the_project(cli
     project = _project(ClassDiagram=[classes], ObjectDiagram=[imported])
     for source in (_export(client, imported, referenceDiagramData=classes),
                    _export(client, project, "export-project-as-buml")):
-        # The association comes back from the end the link is named after.
-        assert "joe_obj.orders = o1_obj" in source
+        # The association comes back from the end the imported link leads to, and the link keeps its name.
+        assert 'joe_obj.add_link(o1_obj, "orders", name="l")' in source
 
 
 @pytest.mark.parametrize("endpoint", IMPORTS)
@@ -624,3 +627,11 @@ def test_objects_without_their_class_diagram_are_not_left_out_silently(client):
     response = client.post("/besser_api/export-project-as-buml", json=_project(ObjectDiagram=[_OBJECTS]))
     assert response.status_code == 400
     assert "The object diagram 'ObjectDiagram 0' cannot be exported without the class diagram" in response.text
+
+
+def test_the_export_of_an_agent_does_not_translate_it(client, monkeypatch):
+    """The language of its configuration is the one it is generated in."""
+    monkeypatch.setitem(sys.modules, "deep_translator", types.SimpleNamespace(
+        GoogleTranslator=lambda source, target: types.SimpleNamespace(translate=lambda text: f"[{target}] {text}")))
+    exported = _export(client, _AGENT, config={"language": "french"})
+    assert "Hi" in exported and "[fr]" not in exported

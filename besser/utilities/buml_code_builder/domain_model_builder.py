@@ -8,6 +8,7 @@ import datetime
 import keyword
 import logging
 import os
+import re
 from typing import Callable, Dict, Optional
 from besser.BUML.metamodel.structural.structural import (
     Class,
@@ -659,11 +660,28 @@ def domain_model_to_code(
             f.write("    metadata=None\n")
         f.write(")\n")
 
+        unread = _unread_constraints(model)
+        if unread:
+            f.write("\n# OCL rules that could not be read: kept as they were written, and not checked\n")
+            f.write(f"{model_var_name}.unread_constraints = [\n")
+            for rule in unread:
+                pairs = [f'"{key}": "{_escape_python_string(str(value))}"' for key, value in rule.items()]
+                f.write(f"    {{{', '.join(pairs)}}},\n")
+            f.write("]\n")
+
         # Generate object model code if provided
         if objectmodel:
             _write_object_model_section(f, objectmodel, object_model_var_name)
 
     logger.info("BUML model saved to %s", file_path)
+
+
+def _unread_constraints(model: DomainModel) -> list:
+    """The OCL rules of ``model`` that could not be read, as text: the ones its diagram has (the class diagram
+    importer lists them in ``conversion_issues``) and the ones its file had."""
+    issues = [issue for issue in getattr(model, "conversion_issues", None) or [] if issue.get("category") == "ocl"]
+    rules = [{key: issue[key] for key in ("name", "expression", "description") if issue.get(key)} for issue in issues]
+    return [*rules, *getattr(model, "unread_constraints", [])]
 
 
 def _end_to_set(links: list):
@@ -684,6 +702,17 @@ def _end_to_set(links: list):
         if len(set(pairs)) == len(pairs):
             return end
     return None
+
+
+def _given_link_name(link) -> str:
+    """The name of ``link``, or '' for one that code makes of its two objects (``Object.add_link``, the object
+    diagram importer, the instance finder)."""
+    generated = set()
+    for source, target in (link.connections, link.connections[::-1]):
+        generated.add(f"{source.object.name_}_to_{target.object.name_}")
+        generated.add(f"{source.object.name}_{target.object.name}_link")
+        generated.add(f"{source.object.name_}_{target.association_end.name}_{target.object.name_}")
+    return "" if link.name in {re.sub(r"[\s-]", "_", name) for name in generated} else link.name
 
 
 def _write_object_model_section(f, objectmodel: ObjectModel, object_model_var_name: str = "object_model",
@@ -769,14 +798,17 @@ def _write_object_model_section(f, objectmodel: ObjectModel, object_model_var_na
             set_end = _end_to_set(links)
             for link in links:
                 end1, end2 = link.connections
-                if end1.association_end is set_end:
+                name = _given_link_name(link)
+                if end1.association_end is set_end and name in ("", set_end.name):
                     end1, end2 = end2, end1
                 obj1_var = _object_var_name(end1.object)
                 obj2_var = _object_var_name(end2.object)
                 end2_name = _require_identifier(end2.association_end.name, "Association end")
 
-                if set_end is None:
-                    added_links.append((obj1_var, end2_name, obj2_var))
+                # A link is imported with the name of the end it is set at, unless another is written.
+                name = "" if name == end2_name else name
+                if name or end2.association_end is not set_end:
+                    added_links.append((obj1_var, end2_name, obj2_var, name))
                 else:
                     grouped_links.setdefault((obj1_var, end2_name), set()).add(obj2_var)
 
@@ -789,8 +821,9 @@ def _write_object_model_section(f, objectmodel: ObjectModel, object_model_var_na
             else:
                 target_str = ", ".join(sorted(targets))  # sorted for consistency
                 f.write(f"{obj_var}.{end_name} = {{{target_str}}}\n")
-        for obj_var, end_name, target in sorted(added_links):
-            f.write(f'{obj_var}.add_link({target}, "{end_name}")\n')
+        for obj_var, end_name, target, name in sorted(added_links):
+            named = f', name="{_escape_python_string(name)}"' if name else ""
+            f.write(f'{obj_var}.add_link({target}, "{end_name}"{named})\n')
 
         f.write("\n")
 
@@ -811,6 +844,14 @@ def _write_object_model_section(f, objectmodel: ObjectModel, object_model_var_na
     else:
         f.write("\n")
     f.write(")\n")
+    # An object cannot carry metadata (its attributes are those of its class): the object model holds the notes.
+    notes = getattr(objectmodel, "object_notes", {})
+    if notes:
+        f.write(f"{object_model_var_name}.object_notes = {{\n")
+        for obj in objects:
+            if obj in notes:
+                f.write(f'    {_object_var_name(obj)}: "{_escape_python_string(notes[obj])}",\n')
+        f.write("}\n")
 
 
 def object_model_to_code(

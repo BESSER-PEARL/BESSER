@@ -1777,7 +1777,7 @@ class TestProjectBuilder:
 
         compile(code, file_path, "exec")
         assert "my_book_book_obj = " in code
-        assert "citylib_library_obj.books = book_2_book_obj" in code
+        assert 'citylib_library_obj.add_link(book_2_book_obj, "books", name="holds_link")' in code
 
         namespace: dict = {}
         exec(code, namespace)

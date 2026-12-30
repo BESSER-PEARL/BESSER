@@ -45,6 +45,9 @@ from besser.utilities.web_modeling_editor.backend.services.converters.component_
 )
 from besser.utilities.web_modeling_editor.backend.services.converters.element_ids import EditorIds
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml._node_helpers import (
+    COMMENT_LINK_TYPES,
+    COMMENT_NODE_TYPES,
+    apply_comments,
     edge_layout,
     node_data,
     node_layout,
@@ -105,6 +108,9 @@ def process_component_diagram(json_data: dict) -> ComponentModel:
     name = json_data.get("title") or "Generated_Component_Model"
 
     editor_ids = EditorIds()
+    drawn_nodes, drawn_edges = nodes, edges
+    nodes = [n for n in nodes if n.get("type") not in COMMENT_NODE_TYPES]
+    edges = [e for e in edges if e.get("type") not in COMMENT_LINK_TYPES]
     objects_by_id = _build_nodes(nodes, editor_ids)
     _reconstruct_containment(nodes, objects_by_id)
     relationships_set = set(_build_relationships(edges, objects_by_id, editor_ids))
@@ -114,7 +120,9 @@ def process_component_diagram(json_data: dict) -> ComponentModel:
     # Skill / Tool count as agentic-notation vocabulary.
     is_agentic = any(isinstance(c, (AgenticComponent, Skill, Tool)) for c in components)
     model_type = AgenticComponentModel if is_agentic else ComponentModel
-    return model_type(name=name, components=components, interfaces=interfaces, relationships=relationships_set)
+    model = model_type(name=name, components=components, interfaces=interfaces, relationships=relationships_set)
+    apply_comments(drawn_nodes, drawn_edges, model, objects_by_id)
+    return model
 
 
 def _build_nodes(nodes: list, editor_ids: EditorIds) -> dict:

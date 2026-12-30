@@ -47,7 +47,7 @@ Options
 - ``model``: the circuit.
 - ``output_dir``: the folder to write to. Default: ``output`` in the current folder.
 - ``backend_type``: where the circuit runs. ``aer_simulator`` (default) is the simulator on your computer, ``fake_backend``
-  imitates a real device, and ``ibm_quantum`` is a quantum computer of IBM, for which you need an account.
+  imitates a real device (of 5 qubits, or of 127 for a larger circuit), and ``ibm_quantum`` is a quantum computer of IBM, for which you need an account.
 - ``shots``: how often the circuit runs. Default: 1024.
 - ``provider``: ``ibm`` (default) or ``quobly``, see `Providers`_.
 
@@ -78,6 +78,9 @@ The generator automatically maps BESSER quantum gates to their Qiskit equivalent
 * **Time-Dependent Gates**: ``X^t`` becomes ``RXGate(np.pi*t)`` and ``Exp(-iXt)`` becomes ``RXGate(2*t)``. The script defines ``t`` (0.5) once, above the circuit; change it there to simulate another time.
 * **Controlled Roots and Powers**: ``X^t`` and roots such as ``X^(1/4)`` differ from the rotation by a phase, which matters under a control. The controlled gate is therefore followed by a ``PhaseGate`` on a control wire.
 * **Arithmetic & Custom**: Complex gates like ``ArithmeticGate`` or ``CustomGate`` are currently generated as placeholders or specific library calls if supported. An addition or subtraction with as many ``input_qubits`` as target qubits uses ``DraperQFTAdder``; without them (as in the web editor, which draws one register) it is a placeholder.
+
+A qubit that starts in another state than ``|0⟩`` (``circuit.initial_states``, the state in front of a wire in the editor)
+is brought there by the gates under ``# Start states``.
 
 An operation that does nothing in the script (a placeholder, a comment) is named in a warning.
 

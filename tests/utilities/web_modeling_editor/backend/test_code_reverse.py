@@ -709,7 +709,7 @@ def test_pydantic_text_lengths_are_kept(tmp_path):
             free: str = Field(default="x")
             quoted: "constr(max_length=30)"
             inside: "Optional[Annotated[str, Field(max_length=40)]]" = None
-    ''') == {"title": 80, "code": 12, "note": 300, "label": 7, "name": 255, "tags": None, "words": None, "free": None,
+    ''') == {"title": 80, "code": 12, "note": 300, "label": 7, "name": 255, "tags": None, "words": 9, "free": None,
              "quoted": 30, "inside": 40}
 
 

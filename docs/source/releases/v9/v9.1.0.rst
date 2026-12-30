@@ -607,11 +607,12 @@ Import and export
 * A B-UML file is opened as the diagram its model makes: a state machine no longer opens as an agent.
 * Object, user, deployment and knowledge graph diagrams exported as B-UML can be imported again. The export starts with all
   diagrams selected. An object diagram needs its class diagram with it: alone, it was left out without a message.
-* **A project saved as Python keeps more of what it holds**: sticky notes in every diagram, the names of object links, OCL
-  rules that cannot be read (with a comment that says they are not checked), the unused code blocks and the final arrow of a
-  state machine, the state a qubit starts in, the diagram that implements a method, the length limits and the pattern of an
-  input field, and the settings of tensor operations. Diagrams with quotes in their title, objects of classes that share a
-  name, and sub-networks that share a name no longer get lost or mixed up. An agent's texts are no longer translated.
+* **A project saved as Python keeps more of what it holds**: sticky notes of object, state machine, BPMN, component,
+  deployment and neural network diagrams, the names of object links, OCL rules that cannot be read (with a comment that
+  says they are not checked), the unused code blocks and the final arrow of a state machine, the state a qubit starts
+  in, the diagram that implements a method, the length limits and the pattern of an input field, and the settings of
+  tensor operations. Diagrams with quotes in their title, objects of classes that share a name, and sub-networks that
+  share a name no longer get lost or mixed up. An agent's texts are no longer translated.
 * A class diagram read from a picture or a knowledge graph opens as a new diagram. It changed the one that was open.
 * When the editor reads a model from a GitHub repository BESSER did not create, the chat lists what the code has and the
   model cannot hold, such as check constraints and routes.

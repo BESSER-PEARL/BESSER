@@ -391,6 +391,7 @@ def state_machine_to_json(content: str):
                             "is_final": is_final,
                             "bodies_data": [],
                             "fallback_data": [],
+                            "final_transitions": [{}],
                         }
                         nodes.append(make_node(
                             node_id=state_id,
@@ -409,6 +410,12 @@ def state_machine_to_json(content: str):
                         else:
                             states_x = -280
                             states_y += 220
+
+        # ``s._final_transitions = [...]`` follows the state it is about.
+        if (isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Attribute)
+                and node.targets[0].attr == "_final_transitions" and isinstance(node.targets[0].value, ast.Name)
+                and node.targets[0].value.id in states):
+            states[node.targets[0].value.id]["final_transitions"] = ast.literal_eval(node.value)
 
     nodes_by_id = {n["id"]: n for n in nodes}
 
@@ -443,13 +450,14 @@ def state_machine_to_json(content: str):
                 width=45,
                 height=45,
             ))
-            edges.append(make_edge(
-                edge_id=new_id(),
-                source=state_id,
-                target=final_node_id,
-                type_="StateTransition",
-                data={"name": "", "points": []},
-            ))
+            for written in state_info["final_transitions"]:
+                edges.append(make_edge(
+                    edge_id=new_id(),
+                    source=state_id,
+                    target=final_node_id,
+                    type_="StateTransition",
+                    data={"name": "", "points": [], **written},
+                ))
 
     # (name, code) of every code block: a function takes the name of the element it belongs to.
     block_names = {id(element["function"]): element["name"] for element in elements.values() if element["function"]}

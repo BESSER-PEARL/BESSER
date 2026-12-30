@@ -30,6 +30,7 @@ Design points (mirror of the processor):
   not unique — sorting by name is not an option).
 """
 
+import ast
 import logging
 
 from besser.BUML.metamodel.bpmn import (
@@ -409,6 +410,14 @@ def _walk_subprocesses(model: BPMNModel):
         yield from _recurse(process)
 
 
+def _runs_generator(statement: ast.stmt) -> bool:
+    """Whether ``statement`` creates a generator (``g = BPMNGenerator(...)``) or calls ``g.generate(...)``."""
+    calls = [node.func for node in ast.walk(statement) if isinstance(node, ast.Call)]
+    return any(func.id.endswith("Generator") if isinstance(func, ast.Name)
+               else isinstance(func, ast.Attribute) and (func.attr == "generate" or func.attr.endswith("Generator"))
+               for func in calls)
+
+
 def bpmn_buml_to_json(content: str) -> dict:
     """Convert a BPMN BUML ``.py`` source string into a v4 WME BPMN diagram JSON dict.
 
@@ -439,14 +448,10 @@ def bpmn_buml_to_json(content: str) -> dict:
         "AgentRole": AgentRole,
     }
 
-    # A BPMN file may end with a generator run; only the model is loaded.
-    cleaned_content = "\n".join(
-        line for line in content.splitlines()
-        if not any(gen in line for gen in ("Generator(", ".generate("))
-    )
-
     try:
-        local_vars = safe_load_buml(cleaned_content, allowed_names)
+        # A BPMN file may end with a generator run; only the model is loaded.
+        statements = [statement for statement in ast.parse(content).body if not _runs_generator(statement)]
+        local_vars = safe_load_buml(ast.unparse(ast.Module(statements, [])), allowed_names)
     except (SyntaxError, NameError, TypeError, ValueError) as exc:
         raise ConversionError(f"BPMN BUML file failed to execute: {exc}") from exc
 

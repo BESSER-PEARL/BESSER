@@ -7,7 +7,12 @@ v4 node and never mutate their input.
 
 from __future__ import annotations
 
+from besser.BUML.metamodel.structural import Metadata
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
+
+# The editor's sticky notes and the edges that tie them to an element; the second names are the legacy ones.
+COMMENT_NODE_TYPES = ("comment", "Comments")
+COMMENT_LINK_TYPES = ("CommentLink", "Link")
 
 _ROWS, _OBJECT, _TEXT, _KEY = "a list of objects", "an object", "text", "text or a number"
 _ANY = ""  # anything: only what it holds is checked
@@ -29,6 +34,30 @@ def node_data(node: dict) -> dict:
     """Return the ``data`` dict of a node (always a dict, never ``None``)."""
     data = node.get("data")
     return data if isinstance(data, dict) else {}
+
+
+def append_description(element, text: str) -> None:
+    """Add ``text`` as a line of its own to the description in the metadata of ``element``."""
+    if not element.metadata:
+        element.metadata = Metadata(description=text)
+    else:
+        element.metadata.description = "\n".join(filter(None, (element.metadata.description, text)))
+
+
+def apply_comments(nodes: list, edges: list, model, elements_by_id: dict) -> None:
+    """Keep the sticky notes of a diagram as descriptions: a note linked to elements (``elements_by_id``, by node
+    id) on each of them, any other on ``model``."""
+    texts = {node.get("id"): node_data(node).get("name") for node in nodes if node.get("type") in COMMENT_NODE_TYPES}
+    linked: dict = {}
+    for edge in edges:
+        if edge.get("type") in COMMENT_LINK_TYPES:
+            for note, element in ((edge.get("source"), edge.get("target")), (edge.get("target"), edge.get("source"))):
+                if note in texts and element in elements_by_id:
+                    linked.setdefault(note, []).append(elements_by_id[element])
+    for note, text in texts.items():
+        if text:
+            for element in linked.get(note) or [model]:
+                append_description(element, text)
 
 
 def node_bounds(node: dict) -> dict:

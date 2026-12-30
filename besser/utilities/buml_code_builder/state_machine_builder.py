@@ -63,6 +63,7 @@ def state_machine_to_code(model: StateMachine, file_path: str = None,
     # Every Body, Event and Condition once; two that share a name but not their code stay apart.
     transitions = [transition for state in model.states for transition in state.transitions]
     bodies = [body for state in model.states for body in (state.body, state.fallback_body) if body]
+    bodies += getattr(model, "_unused_code_blocks", ())  # the code blocks of the editor nothing refers to
     events = [transition.event for transition in transitions if transition.event]
     conditions = [condition for transition in transitions for condition in transition.conditions]
     elements = {_element_key(element): element for element in [*bodies, *events, *conditions]}
@@ -111,6 +112,10 @@ def state_machine_to_code(model: StateMachine, file_path: str = None,
             f"{state_vars[state]} = {model_var_name}.new_state("
             f"name='{state_name_safe}', initial={state.initial}, final={state.final})"
         )
+        # What the editor shows on the transitions into the final node, which the metamodel has no field for.
+        final_transitions = getattr(state, "_final_transitions", None)
+        if final_transitions:
+            code_lines.append(f"{state_vars[state]}._final_transitions = {final_transitions!r}")
     code_lines.append("")
 
     # Assign bodies to states

@@ -95,24 +95,31 @@ def _suffixed_name(base_name: str, index: int, total: int) -> str:
     return f"{base_name}_{index}"
 
 
+def _section_label(model, fallback: str) -> str:
+    """The title of a section header: the name of its model, on one line and without the ``"`` that ends a title."""
+    return (_comment_safe(getattr(model, "name", "")) or fallback).replace('"', "'")
+
+
 # The fixed "# <KIND> MODEL #" banner a model builder writes, with its borders.
 _BUILDER_BANNER = re.compile(r"^#+\n# [A-Z ]+ MODEL #\n#+\n", re.MULTILINE)
 
 
 def _editor_id_lines(project: Project) -> list:
     """``# diagram-id`` / ``# diagram-title`` / ``# diagram-references`` /
-    ``# class-ids`` comment lines for the web editor.
+    ``# class-ids`` / ``# method-diagrams`` comment lines for the web editor.
 
     ``json_to_buml_project`` records the diagram each model came from; the
     importer restores those ids, titles and object and GUI diagram references (in
-    section order per diagram type) and the class node ids, which
+    section order per diagram type), the class node ids, which
     cross-diagram references (object ``classId``, component ``realizes`` /
-    ``processModelRefs``, ...) point at.
+    ``processModelRefs``, ...) point at, and the diagrams methods are
+    implemented by.
     """
     diagram_ids = getattr(project, "_diagram_ids", None) or {}
     diagram_references = getattr(project, "_diagram_references", None) or {}
     lines = []
     class_ids = {}
+    method_diagrams = {}
     for model in project.models:
         entry = diagram_ids.get(id(model))
         if entry is None:
@@ -128,8 +135,13 @@ def _editor_id_lines(project: Project) -> list:
         index = getattr(model, "_wme_class_index", None)
         if diagram_type == "ClassDiagram" and index:
             class_ids[diagram_id] = {cls.name: wid for wid, cls in index.items()}
+        method_refs = getattr(model, "method_diagram_refs", None)
+        if diagram_type == "ClassDiagram" and method_refs:
+            method_diagrams[diagram_id] = [[*method, refs] for method, refs in sorted(method_refs.items())]
     if class_ids:
         lines.append(f"# class-ids {json.dumps(class_ids, sort_keys=True)}")
+    if method_diagrams:
+        lines.append(f"# method-diagrams {json.dumps(method_diagrams, sort_keys=True)}")
     return lines
 
 
@@ -325,7 +337,7 @@ def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bo
 
                 section = ""
                 if n_domain > 1:
-                    label = _comment_safe(getattr(dm, "name", "")) or f"Model {idx}"
+                    label = _section_label(dm, f"Model {idx}")
                     section = f"# STRUCTURAL MODEL {idx}: \"{label}\" #\n\n"
 
                 tmp_path = os.path.join(temp_dir, f"domain_model_{idx}.py")
@@ -374,7 +386,7 @@ def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bo
 
                     header_label = None
                     if n_standalone_obj > 1:
-                        label = (_comment_safe(getattr(om, "name", "")) or f"Object Model {idx}").replace('"', "'")
+                        label = _section_label(om, f"Object Model {idx}")
                         header_label = f'OBJECT MODEL {idx}: "{label}"'
 
                     tmp_path = os.path.join(temp_dir, f"object_model_{idx}.py")
@@ -397,7 +409,7 @@ def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bo
 
                 section = ""
                 if n_user > 1:
-                    label = _comment_safe(getattr(udm, "name", "")) or f"User Model {idx}"
+                    label = _section_label(udm, f"User Model {idx}")
                     section = f"# USER MODEL {idx}: \"{label}\" #\n\n"
 
                 tmp_path = os.path.join(temp_dir, f"user_model_{idx}.py")
@@ -425,7 +437,7 @@ def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bo
 
                 header_label = None
                 if n_standalone_user > 1:
-                    label = (_comment_safe(getattr(uom, "name", "")) or f"User Diagram {idx}").replace('"', "'")
+                    label = _section_label(uom, f"User Diagram {idx}")
                     header_label = f'OBJECT MODEL {idx}: "{label}"'
 
                 tmp_path = os.path.join(temp_dir, f"user_object_model_{idx}.py")
@@ -446,7 +458,7 @@ def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bo
 
                 section = ""
                 if n_agent > 1:
-                    label = _comment_safe(getattr(am, "name", "")) or f"Agent {idx}"
+                    label = _section_label(am, f"Agent {idx}")
                     section = f"# AGENT MODEL {idx}: \"{label}\" #\n\n"
 
                 tmp_path = os.path.join(temp_dir, f"agent_model_{idx}.py")
@@ -477,7 +489,7 @@ def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bo
 
                     section = ""
                     if n_gui > 1:
-                        label = _comment_safe(getattr(gm, "name", "")) or f"GUI {idx}"
+                        label = _section_label(gm, f"GUI {idx}")
                         section = f"# GUI MODEL {idx}: \"{label}\" #\n\n"
 
                     tmp_path = os.path.join(temp_dir, f"gui_model_{idx}.py")
@@ -503,7 +515,7 @@ def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bo
 
                 # quantum_model_to_code writes no section header, and the editor's importer finds a
                 # circuit by its header: a lone circuit gets one too.
-                label = _comment_safe(getattr(qm, "name", "")) or f"Quantum {idx}"
+                label = _section_label(qm, f"Quantum {idx}")
                 section = f"# QUANTUM MODEL {idx}: \"{label}\" #\n\n"
 
                 tmp_path = os.path.join(temp_dir, f"quantum_model_{idx}.py")
@@ -543,7 +555,7 @@ def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bo
 
                 section = ""
                 if n_sm > 1:
-                    label = _comment_safe(getattr(smm, "name", "")) or f"State Machine {idx}"
+                    label = _section_label(smm, f"State Machine {idx}")
                     section = f"# STATE MACHINE MODEL {idx}: \"{label}\" #\n\n"
 
                 tmp_path = os.path.join(temp_dir, f"state_machine_{idx}.py")
@@ -597,7 +609,7 @@ def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bo
                 # fix; not reproduced here to keep `04-` scope tight).
                 section = ""
                 if n_bpmn > 1:
-                    label = _comment_safe(bpmn.name) or f"BPMN {idx}"
+                    label = _section_label(bpmn, f"BPMN {idx}")
                     section = f"# BPMN MODEL {idx}: \"{label}\" #\n\n"
 
                 tmp_path = os.path.join(temp_dir, f"bpmn_model_{idx}.py")
@@ -618,7 +630,7 @@ def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bo
 
                 section = ""
                 if n_comp > 1:
-                    label = _comment_safe(getattr(cm, "name", "")) or f"Component {idx}"
+                    label = _section_label(cm, f"Component {idx}")
                     section = f'# COMPONENT MODEL {idx}: "{label}" #\n\n'
 
                 tmp_path = os.path.join(temp_dir, f"component_model_{idx}.py")
@@ -639,7 +651,7 @@ def project_to_code(project: Project, file_path: str, sm: str = "", emit_ids: bo
 
                 section = ""
                 if n_dep > 1:
-                    label = _comment_safe(getattr(dm, "name", "")) or f"Deployment {idx}"
+                    label = _section_label(dm, f"Deployment {idx}")
                     section = f'# DEPLOYMENT MODEL {idx}: "{label}" #\n\n'
 
                 tmp_path = os.path.join(temp_dir, f"deployment_model_{idx}.py")

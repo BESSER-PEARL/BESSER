@@ -14,6 +14,12 @@ import { Problem } from "./AccountForm";
 import { Account, accountsApi } from "./accountsApi";
 import { useReturn } from "./providers";
 import { getToken, subscribe } from "./session";
+{% elif login_providers %}
+import { Problem } from "./AccountForm";
+import { Account, accountsApi } from "./accountsApi";
+import { useReturn } from "./providers";
+import { SignInPanel } from "./SignInPanel";
+import { getToken, subscribe } from "./session";
 {% else %}
 import { AccountForm, Field, NOT_REPEATED, NewPasswordField, Problem, RepeatField, UserNameField, isRepeated, useRequest } from "./AccountForm";
 import { [[ "Account, " if has_login ]]accountsApi } from "./accountsApi";
@@ -87,7 +93,17 @@ const Waiting: React.FC<{ problem: string; silent: boolean; retry: () => void }>
   </Screen>
 );
 
-{% if not login_pages %}
+{% if login_providers and not login_pages %}
+/** The screen to sign in on, for an app whose own place for it is only on the page of one record. */
+const SignedOut: React.FC = () => useReturn().busy ? (
+  <Screen><p role="status" className="accounts-loading">Signing in...</p></Screen>
+) : (
+  <main className="bsr-runtime accounts-screen">
+    <SignInPanel title="Sign in" providers={[[ login_providers | tojson ]]}[[ "" if login_password else " password={false}" ]] />
+  </main>
+);
+
+{% elif not login_pages %}
 const SignedOut: React.FC = () => {
   const { answer: signUpOpen, retry, ...waiting } = useAnswer(accountsApi.isSignUpOpen, "");
   const { busy, problem, setProblem, run } = useRequest();

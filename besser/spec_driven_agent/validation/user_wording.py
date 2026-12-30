@@ -137,7 +137,7 @@ _FORM_NOT_SHOWN = re.compile(r"^screen warning: \[[^\]]*\] route .*?: the create
 _OFF_PHONE = re.compile(r"^screen warning: \[[^\]]*\] these controls are outside the screen of a phone \([^)]*\): "
                         r"(?P<where>.*)\. Let rows of ")
 # What the screen check could not look at (ui_probe.COVERAGE), as opposed to what it saw.
-_SCREEN_COVERAGE = re.compile(r"^screen warning: \[[^\]]*\](?: route \S+(?: \([^)]*\))?)?:? not checked: ")
+_SCREEN_COVERAGE = re.compile(r"^screen warning: \[[^\]]*\](?: route \S+(?: \([^)]*\))?(?: signed out)?)?:? not checked: ")
 
 _NOT_DELIVERED = re.compile(r"^not delivered: (?P<path>\S+): (?P<detail>.+?)\.(?: Put the finished file.*)?$", re.S)
 
@@ -158,6 +158,7 @@ _SIMPLE = (
     ("endpoint coherence:", "A screen calls an API route or client function the backend does not have."),
     ("data contract", "The code does not match the class diagram (an identifier or a field type)."),
     ("model conformance:", "The backend does not match the latest changes to the class diagram."),
+    ("sign-in:", "The backend and the pages do not agree on the sign-in, so the app's data is open or nobody gets in."),
     ("missing module:", "The code imports a module that is not in the output, so the app cannot start."),
     ("mapper config:", "The database layer does not load, so requests that use the database fail."),
     ("application startup:", "The app does not start."),
@@ -385,6 +386,9 @@ def user_finding(message: str) -> Finding:
     if off_phone := _OFF_PHONE.match(text):
         where = re.sub(r" \([^()]*/[^()]*\)", "", off_phone.group("where"))  # without the page's file
         return Finding(f"On a phone, some controls are outside the screen: {where}.")
+    if _SCREEN_COVERAGE.match(text) and "the screens behind the sign-in" in text:
+        return Finding("The screens behind the sign-in could not be checked in a browser: the check saw only the page "
+                       "to sign in on.")
     if _SCREEN_COVERAGE.match(text):
         return Finding("Part of the app's screens could not be checked in a browser; the run's detailed report "
                        "says what was not covered.", "screens_unchecked")
@@ -428,6 +432,8 @@ def user_finding(message: str) -> Finding:
     if lower.startswith("agent left out:"):
         # Written for the user already: the message after its prefix.
         return Finding(text[len("agent left out:"):].strip())
+    if lower.startswith("sign-in notice:"):  # written for the user already, as the one above
+        return Finding(text[len("sign-in notice:"):].strip())
     if lower.startswith(DIAGRAM_LINK):  # written for the user already, as the one above
         return Finding(text[len(DIAGRAM_LINK):].strip())
     if _TRUNCATION_NOTE_RE.match(text):

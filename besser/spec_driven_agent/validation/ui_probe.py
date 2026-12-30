@@ -13,6 +13,10 @@ a fresh tab of a headless Chromium (``ui_probe_driver.mjs``, the DevTools
 protocol over Node's own WebSocket). Then, in a browser context of its own, it
 fills in and submits the create forms of those screens (``ui_probe_forms.mjs``).
 
+In an app with BESSER's accounts it does so signed in, as the account the create
+probe made, after one look at the first screen signed out. When it cannot sign in,
+a ``not checked:`` warning says that it saw only the page to sign in on.
+
 Screens are the router's paths read from the source (nested routes resolved),
 ``/`` first, plus same-origin links found on the opened pages that match a
 declared route, up to :data:`MAX_SCREENS`. Paths with parameters are opened only
@@ -67,6 +71,7 @@ from besser.spec_driven_agent.settings import AgentSettings
 from besser.spec_driven_agent.validation.acceptance import _blank_literals
 from besser.spec_driven_agent.validation.frontend_forms import _DYNAMIC, _attr, _jsx_tags, _path_text
 from besser.spec_driven_agent.validation.frontend_resolution import _read, _walk
+from besser.spec_driven_agent.validation.sign_in import has_accounts
 
 logger = logging.getLogger(__name__)
 
@@ -615,7 +620,8 @@ def _screen_findings(screen: dict, sample_records: bool, server: str = "") -> tu
             candidate = "" if cause else first
     elif not shown:
         data = "the check's sample records" if sample_records else "an empty database"
-        parts.append(f"the page showed nothing with no signed-in user and {data} "
+        user = "the administrator signed in" if screen.get("signed_in") else "no signed-in user"
+        parts.append(f"the page showed nothing with {user} and {data} "
                      f"(no text and no control after {seconds}s){cause}" if screen.get("idle")
                      else f"nothing shown yet after {seconds}s with requests still pending")
     elif not screen.get("idle") and not screen.get("error"):
@@ -791,6 +797,7 @@ def _run_driver(config: dict, *, workspace: str, work: str, env: dict, timeout: 
 def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None, domain_model,
                    deadline: float, forms_seconds: float = FORMS_SECONDS) -> dict:
     from besser.spec_driven_agent.execution.process import _safe_subprocess_env
+    from besser.spec_driven_agent.validation.constructibility import _PROBE_PASSWORD, _PROBE_USERNAME
     from besser.utilities.workspace_fs import copytree_plain
 
     project = os.path.join(output_dir, rel)
@@ -826,7 +833,9 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
                               "env": {}, "port": ports[0], "ready_path": "/openapi.json",
                               "boot_ms": _BACKEND_BOOT_SECONDS * 1000,
                               "seed": [{"entity": entity, "path": record["path"], "texts": record["texts"]}
-                                       for entity, record in created.items()]}
+                                       for entity, record in created.items()],
+                              "sign_in": ({"username": _PROBE_USERNAME, "password": _PROBE_PASSWORD}
+                                          if has_accounts(backend) else None)}
         os.makedirs(os.path.join(work, "profile"))
         delivered = delivered_api_routes(output_dir, project)
         timeout = deadline - time.monotonic()
@@ -871,10 +880,14 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
     if backend and backend_state.get("status") != "up":
         issues.append(f"{WARNING_PREFIX} {label} {COVERAGE} the backend did not start for the screen check "
                       f"({backend_state.get('status')}): {_first_line(backend_state.get('log'))}")
+    if backend_state.get("signed_in") is False:
+        issues.append(f"{WARNING_PREFIX} {label} {COVERAGE} the screens behind the sign-in: the check could not sign in "
+                      "to the app, so it saw only the page to sign in on")
     for screen in screens:
         route = screen.get("route") or "/"
         file = _matching_file(route, routes, rel)
-        where = f"{label} route {route}" + (f" ({file})" if file else "")
+        where = f"{label} route {route}" + (f" ({file})" if file else "") + (
+            " signed out" if screen.get("signed_out") else "")
         parts, coverage, candidate = _screen_findings(screen, bool(created), delivered.source)
         if parts:
             issues.append(f"{WARNING_PREFIX} {where}: " + "; ".join(parts))

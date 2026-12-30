@@ -30,7 +30,8 @@ def _norm(path: str) -> str:
 
 
 def _compose_builds(output_dir: str):
-    """``(normalised Dockerfile path, build context dir, build mapping)`` of every compose service that builds."""
+    """``(normalised Dockerfile path, build context dir, build mapping, service, compose file)`` of every compose
+    service that builds."""
     try:
         import yaml
     except ImportError:
@@ -53,25 +54,36 @@ def _compose_builds(output_dir: str):
                     continue
                 context = os.path.join(root, str(build.get("context") or "."))
                 dockerfile = os.path.join(context, str(build.get("dockerfile") or "Dockerfile"))
-                yield _norm(dockerfile), context, build
+                yield _norm(dockerfile), context, build, service, os.path.join(root, name)
 
 
 def compose_build_contexts(output_dir: str) -> dict[str, str]:
     """``{normalised Dockerfile path: build context dir}`` from compose files."""
-    return {dockerfile: context for dockerfile, context, _ in _compose_builds(output_dir)}
+    return {dockerfile: context for dockerfile, context, *_ in _compose_builds(output_dir)}
 
 
 def compose_build_args(output_dir: str) -> dict[str, dict[str, str]]:
     """``{normalised Dockerfile path: {build arg: value}}`` from compose files (``build.args``,
     mapping or ``NAME=value`` list form; a name without a value maps to "")."""
     found: dict[str, dict[str, str]] = {}
-    for dockerfile, _, build in _compose_builds(output_dir):
+    for dockerfile, _, build, *_ in _compose_builds(output_dir):
         args = build.get("args")
         if isinstance(args, list):
             args = dict(str(arg).partition("=")[::2] for arg in args)
         if isinstance(args, dict):
             found.setdefault(dockerfile, {}).update(
                 {str(name): "" if value is None else str(value) for name, value in args.items()})
+    return found
+
+
+def compose_environments(output_dir: str, folder: str) -> list[tuple[str, set[str]]]:
+    """``(compose file, names under environment)`` of every compose service that is built from ``folder``.
+    One with an ``env_file`` is left out: what it gets is not in the compose file."""
+    found = []
+    for dockerfile, context, _, service, path in _compose_builds(output_dir):
+        if _norm(folder) in (_norm(context), os.path.dirname(dockerfile)) and "env_file" not in service:
+            # A mapping, or a list of ``NAME=value`` and ``NAME``.
+            found.append((path, {str(name).partition("=")[0] for name in service.get("environment") or ()}))
     return found
 
 

@@ -45,7 +45,10 @@ import shutil
 import tempfile
 from dataclasses import dataclass, field
 
+from besser.BUML.metamodel.gui import GUIModel, Module, Screen
+from besser.BUML.metamodel.gui.dashboard import LoginComponent, login_components, login_providers
 from besser.BUML.metamodel.structural import DomainModel
+from besser.generators.backend.api_generator import provider_variables
 from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
 from besser.spec_driven_agent.pipeline.constants import (
     _APPLICATION_OUTPUT_DIRS,
@@ -73,8 +76,11 @@ from besser.spec_driven_agent.state.generator_output import (
     store_generator_output,
 )
 from besser.spec_driven_agent.validation.model_conformance import follows_change
+from besser.spec_driven_agent.validation.sign_in import ACCOUNTS_TABLE, providers_in
 from besser.utilities.provenance import get_besser_version
-from besser.utilities.three_way_merge import lf, merge_available, merge_trees, same_text, with_endings_of
+from besser.utilities.three_way_merge import (
+    MergeUnavailableError, lf, merge_available, merge_trees, same_text, with_endings_of,
+)
 from besser.utilities.workspace_fs import is_plain_relpath, is_text, open_plain_write, walk_plain
 
 logger = logging.getLogger(__name__)
@@ -153,6 +159,10 @@ class Regeneration:
     caught_up: list[str] = field(default_factory=list)
     # The run also brought the generator's screens up to the models (``follow_screens``).
     screens_followed: bool = False
+    # What the agent has to know when the screens got, lost or changed their sign-in ("" otherwise).
+    sign_in: str = ""
+    # The screens lost their login component, so the backend is generated without accounts.
+    sign_in_removed: bool = False
 
     @property
     def written(self) -> list[str]:
@@ -190,6 +200,8 @@ class Regeneration:
             lines.append(
                 f"Only {_paths(list(REGENERATED_PATHS[self.generator]))} follow the model by regeneration; the "
                 "generator's other files (its screens) do not: apply the model change to them where it shows.")
+        if self.sign_in:
+            lines.append(self.sign_in)
         if self.upgraded_from:
             lines.append(
                 f"BESSER was upgraded since these files were generated (from {self.upgraded_from}): the "
@@ -227,7 +239,7 @@ class Regeneration:
 def regenerate(
     workspace: str, generator: str, domain_model: DomainModel, previous_files: set[str] | None,
     renamed_classes: tuple[tuple[str, str], ...] = (), previous_domain_model: DomainModel | None = None,
-    app_name: str | None = None,
+    app_name: str | None = None, gui_model: GUIModel | None = None, agent_model=None,
 ) -> tuple[Regeneration | None, str]:
     """Bring ``generator``'s files in ``workspace`` up to ``domain_model``.
 
@@ -237,9 +249,12 @@ def regenerate(
     change's ``(old, new)`` class renames, whose files move with their edits.
     ``previous_domain_model`` is the model the stored output was generated from:
     it checks the stored files, and rebuilds the merge base after a BESSER upgrade.
-    ``app_name`` is the app's name, as Phase 1 gave it to the generator.
+    ``app_name`` is the app's name, as Phase 1 gave it to the generator. ``gui_model`` are the
+    screens of a web app, which say whether and how people sign in; without them the app keeps
+    the sign-in it has. ``agent_model`` is the project's agent, which the README of a web app speaks of.
     Only the generator's paths ``is_regenerated`` names are written (the web app's
-    backend and typed client); its other files are left alone.
+    backend and typed client), and, when the sign-in changed, the web app's ``_RUN_FILES``;
+    its other files are left alone.
     Returns the regeneration, or None and the reason it did not happen.
     """
     if generator not in REGENERABLE_GENERATORS:
@@ -257,9 +272,12 @@ def regenerate(
     if stored is not None and not merge_available():
         stored = None
         warnings.append("edited files are not merged: pygit2 is not installed (pip install besser[agents])")
+    screens_before = _sign_in_screens(workspace, stored) if generator == "generate_web_app" else None
+    if gui_model is None:
+        gui_model = screens_before
     checked = False
     if stored is not None and previous_domain_model is not None and stored.besser_version == get_besser_version():
-        expected, error = _generate(generator, previous_domain_model, out_dir, app_name)
+        expected, error = _generate(generator, previous_domain_model, out_dir, app_name, screens_before)
         if expected is None:
             warnings.append(f"the stored generator output was not checked: generating its model failed ({error})")
         elif _without(expected, stored.pending) != _without(stored.files, stored.pending):
@@ -294,14 +312,21 @@ def regenerate(
                           "so edited files cannot be told apart")
         if previous_files is None:
             logger.warning("No seed recipe: a generated file deleted since the last run may come back")
-    new_files, error = _generate(generator, domain_model, out_dir, app_name)
+    new_files, error = _generate(generator, domain_model, out_dir, app_name, gui_model)
     if new_files is None:
         return None, error
+    run_files = ()
+    if generator == "generate_web_app" and _sign_in(gui_model) != _sign_in(screens_before):
+        agents = [agent_model] if agent_model is not None and os.path.isdir(
+            os.path.join(workspace, out_dir, "agents")) else []
+        # Both for the model the app's files were written for, so only the sign-in differs between them.
+        run_files = [_run_files(previous_domain_model or domain_model, screens, app_name, agents)
+                     for screens in (screens_before, gui_model)]
     upgraded_from, rebuilt = None, None
     if stored is not None:
         if stored.besser_version != get_besser_version():
             upgraded_from = stored.besser_version or "an unknown version"
-            rebuilt, warning = _rebuild_base(generator, previous_domain_model, out_dir, app_name)
+            rebuilt, warning = _rebuild_base(generator, previous_domain_model, out_dir, app_name, screens_before)
             warnings += [warning] if warning else []
         regenerator: _Apply = _Merger(workspace, out_dir, stored.files, rebuilt, renamed_classes)
     else:
@@ -312,10 +337,115 @@ def regenerate(
     result.upgraded_from, result.base_rebuilt = upgraded_from, rebuilt is not None
     result.caught_up = sorted(caught_up)
     next_base, pending = _next_base(stored, new_files, result)
+    if run_files:
+        # After the next base: these files are not in it.
+        result.sign_in = _sign_in_note(gui_model, _follow_sign_in(workspace, *run_files, result))
+        result.sign_in_removed = not login_components(gui_model)
+        logger.warning("Regeneration: the sign-in of the app follows its screens. %s", result.sign_in)
     if not store_generator_output(workspace, out_dir, next_base, get_besser_version(), pending):
         warnings.append("the new generator output was not stored, so the next model change is not merged")
     result.merge_warning = "; ".join(warnings)[:MAX_REASON_CHARS]
     return result, ""
+
+
+def _sign_in(gui_model: GUIModel | None) -> tuple[bool, list[str]]:
+    """Whether the app of these screens has accounts, and the providers people can sign in with."""
+    return bool(login_components(gui_model)), login_providers(gui_model)
+
+
+def sign_in_differs(workspace: str, gui_model: GUIModel) -> bool:
+    """Whether the backend of the web app was generated for another sign-in than these screens have."""
+    try:
+        stored = load_generator_output(workspace, _APPLICATION_OUTPUT_DIRS["generate_web_app"])
+    except GeneratorOutputError:
+        stored = None  # ``regenerate`` says so
+    return _sign_in(gui_model) != _sign_in(_sign_in_screens(workspace, stored))
+
+
+def _sign_in_screens(workspace: str, stored) -> GUIModel | None:
+    """Screens with the sign-in the web app's backend was generated with; None for one without accounts.
+
+    The screens of the previous run are kept nowhere, but its backend says what they asked for. It is
+    read from the stored output, else from the app."""
+    def written(rel: str, user: str) -> str:
+        """The backend file ``rel``; "" when it is only left over: still in the folder, as some file
+        names it, while ``user``, which would load it, does not."""
+        module, rel, user = _stem(rel), f"web_app/backend/{rel}", f"web_app/backend/{user}"
+        if stored is None:
+            return _text(read_text_bytes(workspace, rel))
+        if rel in stored.pending and f"import {module}" not in _text(stored.files.get(user)):
+            return ""
+        return _text(stored.files.get(rel))
+
+    if ACCOUNTS_TABLE not in written("accounts.py", "main_api.py"):
+        return None
+    login = LoginComponent("login", providers_in(written("sign_in_providers.py", "accounts.py")))
+    return GUIModel("App", "app", "1", "1", {Module("app", {Screen("Home", "Home", {login}, is_main_page=True)})}, "")
+
+
+# What says how to run a web app, and so how people sign in: generated files that no other model change touches.
+_README, _COMPOSE = "web_app/README.md", "web_app/docker-compose.yml"
+_RUN_FILES = (_README, _COMPOSE)
+
+
+def _follow_sign_in(workspace: str, old: dict[str, bytes], new: dict[str, bytes], result: Regeneration) -> list[str]:
+    """Merge what another sign-in changes in the ``_RUN_FILES``, from ``old`` to ``new``, into the app's,
+    and add that to ``result``. Returns the files left to the agent."""
+    by_hand = []
+    for rel in _RUN_FILES:
+        try:
+            followed = _Merger(workspace, "web_app", {rel: old[rel]}, None, ()).run("generate_web_app", {rel: new[rel]})
+        except MergeUnavailableError:
+            followed = Regeneration("generate_web_app",
+                                    to_update=[_file_update(rel, _lines(old[rel]), None, _lines(new[rel]))])
+        for files in ("replaced", "merged", "to_update", "not_restored", "not_checked"):
+            getattr(result, files).extend(getattr(followed, files))
+        if followed.to_update or followed.not_checked:
+            by_hand.append(rel)
+    return by_hand
+
+
+def _run_files(domain_model: DomainModel, gui_model: GUIModel | None, app_name: str | None,
+               agents: list) -> dict[str, bytes]:
+    """The ``_RUN_FILES`` as the generator writes them for these screens, by workspace path."""
+    from besser.generators.web_app import WebAppGenerator
+
+    work = tempfile.mkdtemp(prefix="besser_llm_regen_")
+    try:
+        os.makedirs(os.path.join(work, "web_app"))
+        WebAppGenerator(domain_model, gui_model, output_dir=os.path.join(work, "web_app"), app_name=app_name,
+                        agent_models=agents).generate_run_files()
+        return {rel: read_text_bytes(work, rel) for rel in _RUN_FILES}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _sign_in_note(gui_model: GUIModel | None, by_hand: list[str]) -> str:
+    """What the agent has to know of another sign-in. ``by_hand``: the ``_RUN_FILES`` it has to bring up itself."""
+    accounts, providers = _sign_in(gui_model)
+    if not accounts:
+        return ("The GUI model has no login component any more, so nobody signs in: the backend has no accounts and "
+                "answers anyone who reaches it. In the frontend, take `AccountGate` out of `src/index.tsx` if it is "
+                "still there, or nobody gets into the app."
+                + (f" Take what `{_README}` says about accounts and signing in out of it." if _README in by_hand else ""))
+    note = ("The GUI model's login component is new or changed, and the backend has the accounts for it: only a "
+            "signed-in person gets an answer. In the frontend, `src/index.tsx` has to wrap the app in `AccountGate` "
+            "of `src/accounts`, inside the router, or nobody can sign in.")
+    variables = ", ".join(provider_variables(providers))
+    if providers and _COMPOSE in by_hand:
+        note += (f" The backend service in `{_COMPOSE}` has to list these variables under `environment`, "
+                 f"without values: {variables}.")
+    if _README in by_hand:
+        note += (f" `{_README}` has to say that the first account, made with a user name and a password, is the "
+                 "administrator, who adds the other people and gives a new password to whoever forgot theirs")
+        if providers:
+            addresses = " and ".join(f"`http://localhost:8000/auth/providers/{name}/callback`" for name in providers)
+            note += (f"; that the backend needs the variables {variables} (`backend/sign_in_providers.py` says what "
+                     f"each is); that {addresses} is the redirect address to register")
+            if "microsoft" in providers:
+                note += "; that the app registration at Microsoft has to ask for the optional claims `email` and `xms_edov`"
+        note += "."
+    return note
 
 
 _WEB_APP_FRONTEND = "web_app/frontend/"
@@ -325,6 +455,8 @@ _IMPORTED_MODULE = re.compile(r"""\b(?:from|import)\s*\(?\s*["']([^"']+)["']""")
 _PAGES = _WEB_APP_FRONTEND + "src/pages/"
 # Runtime components a new page may import, written only when the app has none of that name.
 _COMPONENTS = _WEB_APP_FRONTEND + "src/components/"
+# What a login component needs beside them, written the same way.
+_ACCOUNTS = _WEB_APP_FRONTEND + "src/accounts/"
 _APP_TSX = _WEB_APP_FRONTEND + "src/App.tsx"
 # The generator's lines of one page in App.tsx (page_builder._write_app_tsx).
 _PAGE_IMPORT = re.compile(r'import \w+ from "\./pages/\w+";')
@@ -351,6 +483,8 @@ class ScreenGeneration:
         return [{"path": self.route_update.path, "reason": LEFT_EDITS_CONFLICT}] if self.route_update else []
 
     def note(self) -> str:
+        if not self.pages:
+            return f"BESSER generated what the GUI model's login component needs: {_paths(self.components)}."
         lines = [f"BESSER generated the pages of the GUI model's new screens: {_paths(self.pages)}"
                  + (f", with the components they use: {_paths(self.components)}" if self.components else "")
                  + ". They follow the model: do not rewrite them. Add each to the app's navigation where "
@@ -370,7 +504,7 @@ def generate_new_screens(
 ) -> tuple[ScreenGeneration | None, str]:
     """Write the page of each screen the GUI model gained since the previous run delivered the app.
 
-    A modify run regenerates only the files the domain model alone derives
+    A modify run regenerates only the files that are no screen
     (``REGENERATED_PATHS``), so a screen added to the GUI model was written by the
     agent by hand. A page is new when the GUI model generates it, the app has no
     file there and ``previous_files`` (what the previous run delivered, and what
@@ -391,9 +525,10 @@ def generate_new_screens(
         return rel not in previous_files and not os.path.lexists(os.path.join(workspace, rel))
 
     result = ScreenGeneration(pages=sorted(rel for rel in generated if rel.startswith(_PAGES) and new(rel)))
-    if not result.pages:
+    accounts = [rel for rel in generated if rel.startswith(_ACCOUNTS) and new(rel)]
+    if not result.pages and not accounts:
         return None, "the GUI model has no new screen"
-    result.components = sorted(rel for rel in generated if rel.startswith(_COMPONENTS) and new(rel))
+    result.components = sorted([*(rel for rel in generated if rel.startswith(_COMPONENTS) and new(rel)), *accounts])
     for rel in result.written:
         path = os.path.join(workspace, rel)
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -401,7 +536,7 @@ def generate_new_screens(
             handle.write(generated[rel])
     record_generated_files(workspace, result.written, "web_app", get_besser_version())
     _route_new_pages(workspace, generated.get(_APP_TSX), result)
-    logger.info("Generated the pages of new screens: %s", ", ".join(result.pages))
+    logger.info("Generated for the new screens: %s", ", ".join(result.written))
     return result, ""
 
 
@@ -517,13 +652,14 @@ def generate_web_app_frontend(domain_model: DomainModel, gui_model,
 
 
 def _rebuild_base(
-    generator: str, previous_domain_model: DomainModel | None, out_dir: str, app_name: str | None
+    generator: str, previous_domain_model: DomainModel | None, out_dir: str, app_name: str | None,
+    gui_model: GUIModel | None,
 ) -> tuple[dict[str, bytes] | None, str]:
     """The new generator's output for the model the stored output came from."""
     if previous_domain_model is None:
         return None, ("BESSER was upgraded and the stored output has no model to rebuild the merge base "
                       "with: edited files are merged against the older generator's output")
-    rebuilt, error = _generate(generator, previous_domain_model, out_dir, app_name)
+    rebuilt, error = _generate(generator, previous_domain_model, out_dir, app_name, gui_model)
     if rebuilt is None:
         return None, f"BESSER was upgraded and rebuilding the merge base failed ({error})"
     return rebuilt, ""
@@ -666,7 +802,7 @@ class _Apply:
             self._apply(new_files)
             names = self._names_in_use(new_files) if self.gone_untouched else set()
             for rel in self.gone_untouched:
-                if os.path.splitext(posixpath.basename(rel))[0] in names:
+                if (rel.startswith(_WEB_APP_FRONTEND), os.path.splitext(posixpath.basename(rel))[0]) in names:
                     self.result.kept_in_use.append(rel)
                 elif self._remove(rel):
                     self.result.removed.append(rel)
@@ -686,7 +822,7 @@ class _Apply:
     def _apply(self, new_files: dict[str, bytes]) -> None:
         raise NotImplementedError
 
-    def _names_in_use(self, new_files: dict[str, bytes]) -> set[str]:
+    def _names_in_use(self, new_files: dict[str, bytes]) -> set[tuple[bool, str]]:
         """The names that keep a file the generator no longer writes: one named so is still referred to.
         A file that is what the generator writes for the new model needs none of them, whatever words it holds."""
         as_generated = {rel for rel, content in new_files.items() if read_text_bytes(self.workspace, rel) == content}
@@ -914,7 +1050,7 @@ class _ScreenFollower(_Regenerator):
         if update.no_longer_generated or update.added or update.removed:
             self.result.to_update.append(update)
 
-    def _names_in_use(self, new_files: dict[str, bytes]) -> set[str]:
+    def _names_in_use(self, new_files: dict[str, bytes]) -> set[tuple[bool, str]]:
         """The modules the frontend's remaining files import by path: a page's name is also its
         class's, which the backend and the typed client go on using. A file kept for such an
         import remains as well, so the scan is repeated until it keeps no further file."""
@@ -930,7 +1066,7 @@ class _ScreenFollower(_Regenerator):
             names = {name for rel, modules in imported.items() if rel not in going for name in modules}
             kept = {rel for rel in going if os.path.splitext(posixpath.basename(rel))[0] in names}
             if not kept:
-                return names
+                return {(True, name) for name in names}
             going -= kept
 
 
@@ -1001,18 +1137,19 @@ def _file_update(rel: str, current: list[str], generated: list[bool] | None, new
     return update
 
 
-def _generate(generator: str, domain_model: DomainModel, out_dir: str,
-              app_name: str | None = None) -> tuple[dict[str, bytes] | None, str]:
+def _generate(generator: str, domain_model: DomainModel, out_dir: str, app_name: str | None = None,
+              gui_model: GUIModel | None = None) -> tuple[dict[str, bytes] | None, str]:
     """Run the generator into a scratch folder, exactly as Phase 1 does: each text file's
     bytes by workspace path. Bytes, because the generator mixes CRLF and LF files on Windows.
-    A generator regenerated in part writes only that part, which needs the domain model alone."""
+    A generator regenerated in part writes only that part: of the web app the backend and the typed
+    client, which need the domain model and, of the screens, whether and how people sign in."""
     work = tempfile.mkdtemp(prefix="besser_llm_regen_")
     try:
         if generator == "generate_web_app":
             from besser.generators.web_app import WebAppGenerator
 
             try:
-                WebAppGenerator(domain_model, None, output_dir=os.path.join(work, out_dir),
+                WebAppGenerator(domain_model, gui_model, output_dir=os.path.join(work, out_dir),
                                 app_name=app_name).generate_model_output()
             except Exception as exc:
                 return None, f"the generator failed: {type(exc).__name__}: {exc}"[:MAX_REASON_CHARS]
@@ -1035,16 +1172,19 @@ def _generate(generator: str, domain_model: DomainModel, out_dir: str,
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _names_used(workspace: str, skip: set[str]) -> set[str]:
-    """Every word in the app's files outside ``skip``: a module named there is still in use.
+def _names_used(workspace: str, skip: set[str]) -> set[tuple[bool, str]]:
+    """Every word in the app's files outside ``skip``, and whether a web app's frontend says it: a module
+    named there is still in use. The frontend loads no module of the backend, nor the backend one of the
+    frontend, and a text about the app loads none: the README says "accounts" in its sentences.
 
     One pass over the workspace, however many files the new model drops.
     """
-    names: set[str] = set()
+    names: set[tuple[bool, str]] = set()
     for rel in iter_attributable_files(workspace, WORKSPACE_SKIP_DIRS):
-        if rel not in skip:
+        if rel not in skip and not rel.endswith(".md"):
+            in_frontend = rel.startswith(_WEB_APP_FRONTEND)
             for line in read_text_lines(workspace, rel) or []:
-                names.update(_WORD.findall(line))
+                names.update((in_frontend, word) for word in _WORD.findall(line))
     return names
 
 

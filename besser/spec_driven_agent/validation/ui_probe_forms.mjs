@@ -274,7 +274,7 @@ const fromSubmit = (stack) => Boolean(stack)
 // One tab of the forms' context: evaluates in the page, waits for its network to go quiet and keeps
 // the POSTs a submit caused.
 class Tab {
-  static async open(cdp, gate, browserContextId, url, end) {
+  static async open(cdp, gate, browserContextId, url, prepare, end) {
     const tab = Object.assign(new Tab(), { cdp, browserContextId, end, posts: new Map(), inflight: new Set(),
       sockets: new Set(), last: Date.now(), loaded: false });
     tab.listener = (message) => {
@@ -286,7 +286,7 @@ class Tab {
       ({ sessionId: tab.sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true }));
       for (const domain of ["Runtime", "Network", "Page"]) await tab.send(`${domain}.enable`);
       await tab.send("Runtime.setAsyncCallStackDepth", { maxDepth: 64 });
-      await tab.send("Page.addScriptToEvaluateOnNewDocument", { source: WATCH_TIMERS });
+      await tab.send("Page.addScriptToEvaluateOnNewDocument", { source: `${WATCH_TIMERS}\n${prepare}` });
       const passed = gate.passed;
       await tab.send("Page.navigate", { url });
       tab.quiet = await tab.settle();
@@ -514,9 +514,9 @@ async function tryForm(tab, opener, key, marker, backend) {
   return result;
 }
 
-// ``screens``: [{route, url}]. ``backend``: {log(): what it printed, routes: ["POST /book/"]}. Each result goes to
+// ``screens``: [{route, url}]. ``prepare``: a script to run in each page before its own. ``backend``: {log(): what it printed, routes: ["POST /book/"]}. Each result goes to
 // ``record`` as it is known; true when some form was left out, "screens" when only screens were not looked at.
-export async function tryForms({ cdp, gate, screens, deadline, record, backend }) {
+export async function tryForms({ cdp, gate, screens, prepare, deadline, record, backend }) {
   const { browserContextId } = await cdp.send("Target.createBrowserContext",
     { proxyServer: gate.address, proxyBypassList: "<-loopback>" }); // loopback too, which a browser leaves out itself
   await cdp.send("Browser.setDownloadBehavior", { behavior: "deny", browserContextId });
@@ -524,7 +524,7 @@ export async function tryForms({ cdp, gate, screens, deadline, record, backend }
   const onTab = async (url, use, ms = FORM_MS) => {
     let tab;
     try {
-      tab = await Tab.open(cdp, gate, browserContextId, url, Math.min(Date.now() + ms, deadline));
+      tab = await Tab.open(cdp, gate, browserContextId, url, prepare, Math.min(Date.now() + ms, deadline));
       return await use(tab);
     } catch {
       return null;

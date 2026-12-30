@@ -48,7 +48,7 @@ def test_the_component_brings_accounts_and_its_providers(generate, providers, va
     assert _environment(folder)[1:] == variables
 
     readme = (folder / "README.md").read_text(encoding="utf-8")
-    assert "## Accounts" in readme and "whoever is signed out sees only that page" in readme
+    assert "## Accounts" in readme and "whoever is signed out sees only the page to sign in on" in readme
     for variable in COMMON + GOOGLE + MICROSOFT:
         assert bool(re.search(rf"\b{variable}\b", readme)) is (variable in variables), variable
     for provider, where in {"google": "console.cloud.google.com", "microsoft": "entra.microsoft.com"}.items():

@@ -602,8 +602,8 @@ not retire this finding either. A finding names the route
 and, when the router names it, the page's source file:
 
 - a page that showed nothing (no text and no visible control anywhere in the
-  body, portals included), with what it was opened with: no signed-in user, and
-  the check's sample records or an empty database;
+  body, portals included), with what it was opened with: no signed-in user (or the
+  administrator, see below), and the check's sample records or an empty database;
 - an uncaught exception, said apart for a page that still rendered;
 - React Router's default error page, which hides a render error from the
   exception log, and console errors;
@@ -636,6 +636,12 @@ and, when the router names it, the page's source file:
   did once it was loaded again. A page that does not show the record after that
   either is not judged, nor is one whose form had no empty text field, because the
   check looks for the text it typed.
+
+In an app with BESSER's accounts (an ``accounts.py`` with the table ``besser_account``)
+the check signs in as the administrator, whom the create probe made, and opens the screens
+and submits the forms as that person. Before that it opens the first screen once signed out,
+where people sign in. When it cannot sign in, a ``not checked:`` warning says that it
+saw only the page to sign in on. An app with a login of another make is opened signed out.
 
 A warning that starts with ``not checked:`` says what the check could not look
 at, not what the app does: a 5xx "in the sandbox (no network there)" when the
@@ -1084,7 +1090,10 @@ Findings are classified into three severities:
        in``, ``Dependency conflict in``, ``... but it doesn't exist``,
        ``frontend contract:``, ``api url:``, ``form create target:``,
        ``form route:``, ``form json textarea:``, ``api call:``, ``data contract:``,
-       ``model conformance:``, ``model contract:``, ``missing module:``,
+       ``model conformance:``, ``sign-in:`` (the backend and the pages do not agree on
+       BESSER's accounts: no backend file calls ``accounts.install(app)``, so the API is open,
+       no page uses ``AccountGate``, so nobody can sign in, or the pages use it and the backend
+       has no accounts, so nobody gets in), ``model contract:``, ``missing module:``,
        ``mapper config:``, ``application startup:``, ``python contract:``
        (which also reports undefined names, those behind ``from x import *``
        included), ``api scenario:``, ``regression:`` (a modify run's workflow that
@@ -1123,7 +1132,10 @@ Findings are classified into three severities:
        missing behavior behind it is still caught by the build, startup and
        create checks and by the requirements judge when the request states
        it),
-       ``form field type:``, ``agent left out:`` (the project has an
+       ``form field type:``, ``sign-in notice:`` (this run took the sign-in out of the app,
+       as its login component went, so its data is open; or the app offers Google or
+       Microsoft, and the backend's service in the Compose file does not pass on the
+       variables that needs, or no README names them), ``agent left out:`` (the project has an
        agent diagram, and the web app generator's output has no ``agents``
        folder because it was generated when no screen held an agent
        component; read from the files, so a modify run that changes the GUI

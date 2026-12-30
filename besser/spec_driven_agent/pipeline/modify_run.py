@@ -41,6 +41,7 @@ from besser.spec_driven_agent.pipeline.regeneration import (
     generate_web_app_frontend,
     regenerate,
     screen_output,
+    sign_in_differs,
 )
 from besser.spec_driven_agent.planning.architecture import recorded_plan
 from besser.spec_driven_agent.planning.gap_analyzer import task_paths
@@ -1139,12 +1140,12 @@ class ModifyRunMixin:
         """Whether Phase 2's prompt carries the runtime runbook. A modify run loses it only when
         every task is known to be frontend work: it names files only under the frontend folder
         (or, naming none, that folder itself) and never the backend folder. A fix run, a model
-        change, an opening blocker or an empty checklist keeps it."""
+        change, a regenerated backend, an opening blocker or an empty checklist keeps it."""
         if not self._modify_mode or not gap_tasks:
             return True
         change = getattr(self, "_model_change", None)
         if (self._is_fix_run or (change is not None and change.changes) or self._model_sync_deltas
-                or self._seed_unresolved_issues
+                or getattr(self, "_regeneration", None) is not None or self._seed_unresolved_issues
                 or any(_classify_issue(issue).severity == "blocker" for issue in scoped_issues)):
             return True
         backend = find_backend(self.output_dir)
@@ -1292,14 +1293,23 @@ class ModifyRunMixin:
                 "the app has no FastAPI backend (sql_alchemy.py / pydantic_classes.py)")]
         return issues
 
+    def _generated_files_change(self) -> bool:
+        """Whether the generator now writes the backend for another class model or, in a web app,
+        for another sign-in."""
+        change = getattr(self, "_model_change", None)
+        return bool((change is not None and change.changes) or self._model_sync_deltas) or (
+            self._seed_generator_used == "generate_web_app" and self.gui_model is not None
+            and self.domain_model is not None and sign_in_differs(self.output_dir, self.gui_model))
+
     def _regenerate_generated_files(self) -> None:
         """Bring the generated files up to the new model, merging into edited ones (#659).
 
-        Only when the model changed: with the same model it would at most bring in a
-        newer generator's output, which the modify request did not ask for.
+        Only when the class model changed, or whether and how people sign in, which the screens
+        of a web app say: with the same model it would at most bring in a newer generator's
+        output, which the modify request did not ask for.
         """
         change = getattr(self, "_model_change", None)
-        if not ((change is not None and change.changes) or self._model_sync_deltas):
+        if not self._generated_files_change():
             return
         generator = self._seed_generator_used
         if not generator:
@@ -1311,7 +1321,8 @@ class ModifyRunMixin:
         try:
             regeneration, reason = regenerate(
                 self.output_dir, generator, self.domain_model, self._seed_output_files,
-                change.class_renames if change else (), self._previous_domain_model, self.executor.app_name)
+                change.class_renames if change else (), self._previous_domain_model, self.executor.app_name,
+                self.gui_model, self.executor.agent_model)
         except Exception as exc:
             # The run goes on as before: the agent applies the whole model change.
             logger.warning("Regenerating generated files failed", exc_info=True)
@@ -1322,6 +1333,7 @@ class ModifyRunMixin:
             return
         self._regeneration = regeneration
         self._left_to_agent = regeneration.left_to_agent()
+        self._sign_in_removed = regeneration.sign_in_removed
         # A moved file counts once, under its new path.
         self._regenerated_files = sorted({
             *regeneration.written, *regeneration.merged, *regeneration.removed,
@@ -1399,16 +1411,15 @@ class ModifyRunMixin:
         later run still sees the difference."""
         recorded = self._seed_screen_output
         now = {"besser_version": get_besser_version(), "files": screen_output(generated)}
-        change = getattr(self, "_model_change", None)
         followed, reason = None, ""
         if recorded is None or recorded["besser_version"] != now["besser_version"]:
             self._screen_output = now
             reason = ("the previous run recorded no screens to compare with" if recorded is None
                       else "BESSER was upgraded since the previous run recorded the screens")
-        elif ((change is not None and change.changes) or self._model_sync_deltas) and self._regeneration is None:
+        elif self._regeneration is None and self._generated_files_change():
             # The new pages are written for the new backend and typed client.
             self._screen_output = recorded
-            reason = "the class model changed and its generated files were not regenerated"
+            reason = "the class model or the sign-in changed and the generated files were not regenerated"
         else:
             try:
                 followed, reason = follow_screens(self.output_dir, generated, recorded["files"], delivered)
@@ -1770,6 +1781,7 @@ class ModifyRunMixin:
             "seed_control_failures": self._seed_control_failures,
             "regenerated_files": self._regenerated_files,
             "left_to_agent": self._left_to_agent,
+            "sign_in_removed": self._sign_in_removed,
             "previous_verdicts": self._previous_verdicts,
             "previous_verdicts_on_seed": self._previous_verdicts_on_seed,
             "previous_instructions": self._previous_instructions,
@@ -1846,6 +1858,7 @@ class ModifyRunMixin:
         self._left_to_agent = [
             e for e in state.get("left_to_agent") or [] if isinstance(e, dict)
             and isinstance(e.get("path"), str) and isinstance(e.get("reason"), str)]
+        self._sign_in_removed = state.get("sign_in_removed") is True
         verdicts = state.get("previous_verdicts")
         self._previous_verdicts = verdicts if isinstance(verdicts, list) and verdicts else None
         self._previous_verdicts_on_seed = state.get("previous_verdicts_on_seed") is True

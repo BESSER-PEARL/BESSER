@@ -101,9 +101,10 @@ and dark, and work on a phone and with the keyboard.
 **A page to sign in on.** Put a :ref:`login component <gui-login>` on a page of the GUI model, and the app has accounts
 without the option. Whoever is signed out is led to that page and sees no other; after signing in the person gets to
 the page they wanted. The component can offer Google and Microsoft beside the user name and the password. Their buttons
-appear once the client ids and secrets are in the environment of the backend: ``docker-compose.yml`` and ``start.py``
-pass them on, and the app's ``README.md`` says which to set and what to register. See :ref:`backend-providers`, also for
-what it does not do.
+appear once the client id and the secret, and for Microsoft also the tenant, are in the environment of the backend:
+``docker-compose.yml`` and ``start.py`` pass them on, and the app's ``README.md`` says which to set and what to register.
+The page of one record cannot be the page to sign in on: with the component only there, the app shows a sign-in screen of
+its own, with the same buttons. See :ref:`backend-providers`, also for what it does not do.
 
 .. code-block:: console
 

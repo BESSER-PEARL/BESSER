@@ -66,10 +66,10 @@ What it refuses
 
 - a value the new type cannot hold (``'abc'`` for an ``int``, a text longer than the new ``str(3)``): correct it in the
   database first;
-- an attribute that had several values and has one now, in rows with a list: give the new attribute another name;
 - another identifier or another parent of a class that has rows, and an association that leads to another class. The key
   ``(id, <identifier>)`` that BESSER 9.0 gave a class below another becomes ``id`` in SQLite, with its rows;
 - a renamed class whose old and new tables both have rows, and a table with a trigger;
+- an attribute that had several values and has one now, in rows with a list: give the new attribute another name;
 - a file another program is writing to.
 
 A table the model does not have, such as one of your own, is left as it is with a warning, unless ``--drop`` names

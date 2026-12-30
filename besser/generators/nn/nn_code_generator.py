@@ -92,6 +92,10 @@ def require_activation_names(model: NN) -> None:
                 f"Cannot generate the network: '{actv_func}' of layer '{module.name}' is not an activation function.")
 
 
+def _file_of(base_file_name: str, generation_type: str) -> str:
+    return f"{base_file_name[:-3]}_{generation_type}.py"
+
+
 class NNCodeGenerator(GeneratorInterface):
     """
     NNCodeGenerator is a class that implements the GeneratorInterface
@@ -122,6 +126,14 @@ class NNCodeGenerator(GeneratorInterface):
             and attributes.
 
     """
+    # The file it writes, before the code style is added to its name.
+    base_file_name = "nn.py"
+
+    @classmethod
+    def _placing_options(cls, paths, read):
+        return [{"generation_type": style} for style in ("subclassing", "sequential")
+                if _file_of(cls.base_file_name, style) in paths]
+
     def __init__(self, model: NN,
                  setup_layer: SetupLayerTF | SetupLayerTorch,
                  get_tensorop_syntax: Callable, generation_type: str,
@@ -663,7 +675,7 @@ class NNCodeGenerator(GeneratorInterface):
             None, but stores the generated code as a file
                 named nn_code.py
         """
-        file_name = f"{self.file_name[:-3]}_{self.generation_type}.py"
+        file_name = _file_of(self.file_name, self.generation_type)
         file_path = self.build_generation_path(file_name=file_name)
         templates_path = os.path.join(os.path.dirname(
             os.path.abspath(__file__)), self.template_dir, "templates")

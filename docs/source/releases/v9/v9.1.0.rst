@@ -187,6 +187,11 @@ first.
       $ python -m pip install --upgrade "besser[regen]"
       $ besser regenerate backend library.py -o app
 
+**Give the other options the app was made with again**, each as ``--option NAME=VALUE``: without
+``--option containerization=true`` a Django project loses its Docker files and is set to SQLite. The options that name
+folders and files stay as they are when you leave them out: project, app and package names, the SQL database, the kind of
+JSON Schema and the code style of a neural network. To change one, give it.
+
 Recording it with 9.1.0 instead is refused, with nothing written, when the folder lacks generated files and others differ
 (``NotThisOutputError``). When only the contents differ, nothing tells the old code from your edits: check that the list
 names only files you edited. The steps for Windows are in :doc:`../../generators/regenerating`.
@@ -377,7 +382,7 @@ price: ``besser model add-attribute Book "price:float(10,2)"``. Without them not
 ``DECIMAL(precision, scale)``, and the values in Python stay ``float``. Pydantic, the FastAPI backend and Django refuse a value
 with more digits, the forms of a web app say so before it is sent, and Supabase, Spring, JSON Schema and the generated tests follow
 them too. A generated backend keeps its records when an attribute
-gets them later, if every value fits; so does a Django project. The import of SQL scripts and of code reads them. See
+gets them later or loses them again, if every value fits; so does a Django project. The import of SQL scripts and of code reads them. See
 :doc:`../../buml_language/model_types/structural`.
 
 Easier to use
@@ -513,6 +518,8 @@ Django
    * ``DjangoGenerator(...).generate()`` keeps the database, the migrations and the files you added. Version 9.0.3 and
      earlier delete the project folder first, so generate with the new version. Edits in generated files are overwritten;
      ``regenerate()`` keeps them. See :ref:`django_required_columns`.
+   * ``besser regenerate django library.py -o site`` keeps the names of the project and the app. Add
+     ``--option containerization=true`` if the project has Docker files.
    * Docker Compose stops until ``POSTGRES_PASSWORD`` and ``DJANGO_SECRET_KEY`` are set. An existing database keeps the
      password it was made with. Run ``docker-compose up --build`` once.
    * The account ``admin`` of an earlier container keeps the password ``admin``. Change it.
@@ -756,6 +763,8 @@ Terraform
   ``terraform plan`` before you apply it.
 * A cluster with networks and subnets of its own (``net_config=False``) gives files that Terraform accepts, on both
   providers. So does a deployment with several containers, and a service of type ``ingress`` or ``egress``.
+* **On AWS, the subnets of your own must all lie in one /16 network.** ``10.0.0.0/16`` together with ``10.1.0.0/16`` fails:
+  AWS has no larger network for a cluster.
 
 Backends of models with inheritance
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

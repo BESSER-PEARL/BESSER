@@ -3,7 +3,7 @@ import copy
 import functools
 import os
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Set
+from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, List, Optional, Sequence, Set
 
 from besser.BUML.metamodel.structural import Class, DomainModel, Model
 
@@ -203,6 +203,18 @@ class GeneratorInterface(ABC):
     def _keep_generated_values(self, previous: dict[str, bytes], generated: dict[str, bytes]) -> dict[str, bytes]:
         """``generated`` with any value that must stay the same across regenerations taken from ``previous``."""
         return generated
+
+    @classmethod
+    def _placing_options(cls, paths: Collection[str], read: Callable[[str], str]) -> list[dict[str, Any]]:
+        """The options that decide where the files of its output go, such as the name of the project folder, with the
+        values that an output of the files ``paths`` was generated with; one dict for each output they can be. Empty
+        when the paths of the generator depend on the model only, or none of its output is there.
+
+        Args:
+            paths: Relative to the output folder, with ``/``.
+            read: The text of one of them.
+        """
+        return []
 
     def _without_secrets(self, files: dict[str, bytes]) -> dict[str, bytes]:
         """``files`` as the record holds them: it stays with the code, even once a secret has moved out of it."""

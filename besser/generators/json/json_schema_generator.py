@@ -41,6 +41,13 @@ class JSONSchemaGenerator(GeneratorInterface):
 
     regenerable = True
 
+    @classmethod
+    def _placing_options(cls, paths, read):
+        if "json_schema.json" in paths:
+            return [{"mode": "regular"}]
+        is_smart_data = any(path.count("/") == 1 and path.endswith("/ADOPTERS.yaml") for path in paths)
+        return [{"mode": "smart_data"}] if is_smart_data else []
+
     def __init__(self, model: DomainModel, output_dir: str = None, mode: str = 'regular'):
         super().__init__(model, output_dir)
         self.mode = mode

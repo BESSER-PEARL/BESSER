@@ -770,9 +770,9 @@ class Comparison:
         return change
 
     def _keeps_values(self, column, old):
-        """Whether each value stays as it is: a whole number that becomes a decimal one, and text that fits the new
-        length. The literals of an enumeration are compared elsewhere. An attribute with several values keeps those that
-        it reads as a list of one. One of texts or of any type reads every text, so it keeps only what was a text."""
+        """Whether each value stays as it is: a number that the new column holds, and text that fits the new length. The
+        literals of an enumeration are compared elsewhere. An attribute with several values keeps those that it reads as
+        a list of one. One of texts or of any type reads every text, so it keeps only what was a text."""
         if hasattr(column.type, "of"):  # _Several of sql_alchemy.py
             if isinstance(old, sa.LargeBinary) or (column.type.of in (str, object) and not _is_text(old)):
                 return False
@@ -787,6 +787,8 @@ class Comparison:
 {% endif %}
         if isinstance(old, sa.Integer) and isinstance(column.type, sa.Float):
             return not self.count(column.table.name, sa.func.abs(sa.column(column.name)) > EXACT_IN_A_FLOAT)
+        if isinstance(old, sa.Numeric) and isinstance(column.type, sa.Float):  # that had a precision and scale
+            return not self.count(column.table.name, self._changes_in_a_float(sa.column(column.name), column.type))
         if not (_is_text(old) and _is_text(column.type)):
             return False
         length = None if isinstance(column.type, sa.Enum) else column.type.length
@@ -802,6 +804,18 @@ class Comparison:
                       sa.func.abs(value) >= 10.0 ** min(type_.precision - type_.scale, 308))
 
 {% endif %}
+    def _changes_in_a_float(self, value, type_):
+        """The condition that a decimal number is another one once it is a float (``type_``). The app reads and writes
+        floats, so only a number that another program entered can be."""
+        as_float = sa.cast(value, type_)
+        if self.sqlite:
+            return as_float != value
+        # PostgreSQL would compare both as floats, and makes a number of 15 digits of a float that is no text first. It
+        # stops at a number that is too large or too small for a float.
+        size = sa.func.abs(value)
+        return sa.case((sa.or_(size >= 1e308, sa.and_(size > 0, size < 1e-307)), sa.true()),
+                       else_=sa.cast(sa.cast(as_float, sa.Text), sa.Numeric) != value)
+
     def _lists_in(self, column):
         """How many records have a list in a column that has one value in the model, and held several before."""
         if hasattr(column.type, "of") or (column.table.name, column.name) not in self.lists:

@@ -3,6 +3,7 @@
 import copy
 import logging
 import os
+import re
 import shutil
 import stat
 from pathlib import Path
@@ -32,6 +33,8 @@ DEFAULT_JAVA_VERSION: str = "21"
 DEFAULT_SPRING_APP_NAME: str = "Application"
 DEFAULT_SPRING_PACKAGE_NAME: str = "com.example"
 DEFAULT_SPRING_GROUP_ID: str = "com.example"
+
+PROPERTIES_FILE = "src/main/resources/application.properties"
 
 #: Name of the identifier added to a class hierarchy that declares none.
 SURROGATE_ID_NAME: str = "id"
@@ -136,6 +139,20 @@ class SpringBackendGenerator(GeneratorInterface):
         self.description: str = description
         #: What the generated code leaves out of the model, one message each, after ``generate()``.
         self.warnings: list[str] = []
+
+    @classmethod
+    def _placing_options(cls, paths, read):
+        found = []
+        for path in sorted(paths):
+            place = re.fullmatch(r"src/main/java/(.+)/([^/]+)\.java", path)
+            if place and "@SpringBootApplication" in read(path):
+                package, main_class = place[1].replace("/", "."), place[2]
+                properties = read(PROPERTIES_FILE) if PROPERTIES_FILE in paths else ""
+                name = re.search(r"^spring\.application\.name=(.*)$", properties, re.MULTILINE)
+                # The name of the class is made from that of the application, which can have other characters.
+                app_name = name[1] if name and to_java_class_name(name[1]) == main_class else main_class
+                found.append({"app_name": app_name, "package_name": package})
+        return found
 
     @property
     def project_dir(self) -> Path:
@@ -251,7 +268,7 @@ class SpringBackendGenerator(GeneratorInterface):
     def _generate_properties_file(self):
         self._render(
             "application.properties.j2",
-            Path("src", "main", "resources", "application.properties"),
+            PROPERTIES_FILE,
             name=self.app_name,
         )
 

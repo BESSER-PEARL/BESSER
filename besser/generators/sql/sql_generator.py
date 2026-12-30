@@ -66,6 +66,10 @@ class SQLGenerator(GeneratorInterface):
 
     regenerable = True
 
+    @classmethod
+    def _placing_options(cls, paths, read):
+        return [{"sql_dialect": dialect} for dialect in DDL_DIALECT_URLS if f"tables_{dialect}.sql" in paths]
+
     def __init__(self, model: DomainModel, output_dir: str = None, sql_dialect: str = "sqlite",
                  ocl_check_constraints: bool = True):
         super().__init__(model, output_dir)

@@ -64,7 +64,9 @@ The rest is set in the model, for each ``PublicCluster``:
 - ``net_config``: with ``True``, the default, the generator writes the smallest network the cluster needs, and you model none.
   With ``False`` it writes the ``networks`` and ``subnets`` of the cluster. On Google Cloud the cluster is in the first subnet
   by name and uses its pod and service ranges. On AWS all subnets are in one VPC, and a subnet is public when its range is;
-  EKS needs at least two, and its nodes are in the private ones when there are any.
+  EKS needs at least two, and its nodes are in the private ones when there are any. **They must all lie in one /16
+  network**, the largest that a VPC of AWS can have: ``10.0.0.0/20`` with ``10.0.16.0/20`` works, ``10.0.0.0/16`` with
+  ``10.1.0.0/16`` fails at ``terraform apply``.
 - ``services``: each one reaches the deployment that has its application, also when that runs several containers. A service
   of type ``lb`` or ``ingress`` gets a public address, and an ``egress`` one is reached inside the cluster only.
 

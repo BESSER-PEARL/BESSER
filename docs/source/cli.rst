@@ -1645,7 +1645,26 @@ versions, and a file then changes without the model having changed.
 
 ``regenerate`` takes the same ``--option`` and ``--use`` as ``generate``. Give
 the same options on every run: a different option changes the output like a
-model change does.
+model change does. A switch that you leave out is off, and the files it added
+(``tests``, ``docker_image``, ``containerization``) are removed.
+
+**Options that name folders and files are kept** when you leave them out, also
+in ``besser.toml``: ``project_name`` and ``app_name`` (``django``), ``app_name``
+and ``package_name`` (``spring``), ``sql_dialect`` (``sql``), ``mode``
+(``jsonschema``) and ``generation_type`` (``pytorch``, ``tensorflow``). A note
+names them. To rename a project, give the new name; the files nobody edited move
+to it:
+
+.. code-block:: console
+
+   $ besser regenerate django library.py -o site
+   note: site was generated with project_name=proj, app_name=core: kept, as you gave no other value
+   Regenerated site with the 'django' generator (2 written):
+     written  site/proj/core/admin.py
+     written  site/proj/core/models.py
+
+When the directory has no record and holds several projects or files these
+options could mean, the command stops with status 2 and lists them.
 
 The command is refused with status 2, and nothing is written, when:
 

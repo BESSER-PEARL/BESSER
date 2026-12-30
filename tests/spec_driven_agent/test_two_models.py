@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from besser.spec_driven_agent.execution import deadline
 from besser.spec_driven_agent.generator import LLMGenerator
 from besser.spec_driven_agent.pipeline import model_router
 from besser.spec_driven_agent.pipeline.model_router import SIMPLE_STEPS, SecondModel
@@ -510,8 +511,9 @@ def backend(monkeypatch, tmp_path):
 
 
 def request_with(backend, simple=SIMPLE, **fields):
+    # Not the 60 s of _build_request: the last 50 start no model call, so a slow machine's runs were never judged.
     return backend._build_request(**{"api_key": FIRST_KEY, "llm_model": FIRST, "instructions": REQUEST,
-                                     "simple_llm": simple, **fields})
+                                     "simple_llm": simple, "max_runtime_seconds": 300, **fields})
 
 
 def run_in_backend(backend, monkeypatch, request, second_script=None, first_script=None):
@@ -534,7 +536,10 @@ def run_in_backend(backend, monkeypatch, request, second_script=None, first_scri
         folder=folder, recipe=json.loads(recipe.read_text(encoding="utf-8")) if recipe.is_file() else None)
 
 
-def test_a_backend_run_records_both_models_and_neither_key(backend, monkeypatch, caplog):
+@pytest.mark.parametrize("lost", [0, 45], ids=["usual", "slow machine"])
+def test_a_backend_run_records_both_models_and_neither_key(backend, monkeypatch, caplog, lost):
+    """``lost``: the seconds of the run's cap that a slow machine needs for the steps without a model."""
+    monkeypatch.setattr(deadline, "PACKAGING_RESERVE_SECONDS", deadline.PACKAGING_RESERVE_SECONDS + lost)
     with caplog.at_level(logging.DEBUG):
         run = run_in_backend(backend, monkeypatch, request_with(backend))
     assert run.events[-1]["event"] == "done"

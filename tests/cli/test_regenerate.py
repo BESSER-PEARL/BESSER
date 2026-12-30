@@ -632,3 +632,86 @@ def test_your_own_start_file_survives_adopting_and_each_later_besser(besser_in_p
     (app / "start.py").unlink()
     assert "written  app/start.py" in besser(*regenerate).stdout
     assert b"print('latest')" in (app / "start.py").read_bytes()
+
+
+NAMES = ("--option", "project_name=proj", "--option", "app_name=core")
+
+
+def _files(folder):
+    return {path.relative_to(folder).as_posix(): path.read_bytes() for path in folder.rglob("*")
+            if path.is_file() and "__pycache__" not in path.parts}
+
+
+@pytest.fixture
+def django_project(besser, model, tmp_path):
+    """The project ``proj`` with the app ``core``, one line edited, and a model that changed since."""
+    pytest.importorskip("django")
+    assert besser("generate", "django", model, "-o", "site", *NAMES).returncode == 0
+    settings = tmp_path / "site" / "proj" / "proj" / "settings.py"
+    settings.write_text(settings.read_text().replace("TIME_ZONE = 'UTC'", "TIME_ZONE = 'Europe/Luxembourg'"))
+    (tmp_path / "library.py").write_text(LIBRARY_MODEL_WITH_ISBN)
+    return tmp_path / "site"
+
+
+@needs_pygit2
+def test_a_project_is_regenerated_under_its_own_names_when_they_are_left_out(besser, model, django_project):
+    """A second project was written under the default names, and the files of the first one were deleted."""
+    before = _files(django_project)
+
+    dry_run = besser("regenerate", "django", model, "-o", "site", "--dry-run", "--json")
+    assert set(dry_run.json["would_write"].values()) == {"written"} and _files(django_project) == before
+
+    run = besser("regenerate", "django", model, "-o", "site", "--json")
+
+    assert run.returncode == 0 and run.json["deleted"] == []
+    assert "site was generated with project_name=proj, app_name=core: kept, as you gave no other value" in (
+        run.json["notes"])
+    after = _files(django_project)
+    assert after.keys() == before.keys()
+    assert b"isbn" in after["proj/core/models.py"] and b"Europe/Luxembourg" in after["proj/proj/settings.py"]
+
+
+@needs_pygit2
+def test_a_project_is_renamed_when_the_name_is_given(besser, model, django_project):
+    run = besser("regenerate", "django", model, "-o", "site", "--option", "project_name=shop", "--json")
+
+    assert run.returncode == 0
+    files = _files(django_project)
+    assert "shop/shop/settings.py" in files and "shop/core/models.py" in files  # the app was not renamed
+    assert [path for path in files if path.startswith("proj/")] == ["proj/proj/settings.py"]  # it was edited
+
+
+def test_a_project_without_a_record_is_not_generated_a_second_time(besser, model, django_project):
+    (django_project / RECORD).unlink()
+    before = _files(django_project)
+
+    run = besser("regenerate", "django", model, "-o", "site")
+
+    assert run.returncode == 2 and _files(django_project) == before
+    assert ("'besser regenerate django <that model> -o site --option project_name=proj --option app_name=core "
+            "--adopt'") in run.stderr
+    (django_project.parent / "library.py").write_text(LIBRARY_MODEL)
+    adopted = besser("regenerate", "django", model, "-o", "site", "--adopt", "--json")
+    assert adopted.returncode == 0 and adopted.json["written"] == []
+    assert adopted.json["differs_from_model"] == ["site/proj/proj/settings.py"]
+
+
+def test_a_folder_with_two_projects_asks_which_one(besser, model, django_project):
+    (django_project / RECORD).unlink()
+    shutil.copytree(django_project / "proj" / "core", django_project / "proj" / "blog")
+    before = _files(django_project)
+
+    run = besser("regenerate", "django", model, "-o", "site")
+
+    assert run.returncode == 2 and _files(django_project) == before
+    assert "project_name=proj, app_name=blog; project_name=proj, app_name=core" in run.stderr
+
+
+@needs_pygit2
+def test_a_build_keeps_the_names_that_besser_toml_leaves_out(besser, model, django_project):
+    (django_project.parent / "besser.toml").write_text(
+        f'model = "{model}"\n\n[output.site]\ngenerator = "django"\ndir = "site"\n')
+    before = _files(django_project)
+
+    assert besser("build").returncode == 0
+    assert _files(django_project).keys() == before.keys()

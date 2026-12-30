@@ -272,8 +272,8 @@ tree ranks behind the measured one.
 A generated app may need environment variables that its operator sets, such as a secret key or a
 database address. When an app does not start without one, the startup checks run it once more with a
 placeholder for each variable that its code or its error names. A fault that is still there is the
-app's own and is reported; one that only the placeholder causes (it is no number, no host) is noted
-as not checked. A variable the app has a default for keeps it.
+app's own and is reported; one whose error shows the placeholder or names its variable (it is no number,
+no host, not one of the allowed values) is noted as not checked. A variable the app has a default for keeps it.
 
 The same applies when these checks are turned off for the run
 (``enable_import_smoke_check=False``): the finding is a warning, not a

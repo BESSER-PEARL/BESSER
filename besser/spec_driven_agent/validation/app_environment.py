@@ -20,13 +20,18 @@ _DATABASE_PLACEHOLDER = "sqlite://"
 _SKIP_DIRS = frozenset({"node_modules", "__pycache__", "venv", ".venv", ".git"})
 # ``environ["X"]``, ``environ.get("X")``, ``getenv("X")``, and a call on one upper-case name, as in a
 # helper of the app (``require("X")``, ``config("X")``). One with a default is not read: it has a value.
-_READ_RE = re.compile(r"""(?:\benviron\s*\[|\benviron\.get\(|\bgetenv\()\s*(['"])([A-Za-z_]\w*)\1\s*[\])]""")
+_READ_RE = re.compile(r"""(?:\benv(?:iron)?\s*\[|\benv(?:iron)?\.get\(|\bgetenv\()\s*(['"])([A-Za-z_]\w*)\1\s*[\])]""")
 _NAME_ARGUMENT_RE = re.compile(r"""\(\s*(['"])([A-Z][A-Z0-9_]+)\1\s*\)""")
 # The variable an error names: ``KeyError: 'JWT_SECRET'``, ``JWT_SECRET must be set``.
 _NAMED_RE = re.compile(r"\b[A-Z][A-Z0-9_]{2,}\b")
 # pydantic-settings names the missing field in its error only; the variable has the class's prefix.
-_MISSING_FIELD_RE = re.compile(r"^(\w+)\s*\n\s+Field required", re.M)
+_MISSING_FIELD_RE = re.compile(r"\b(\w+)\s+Field required")
 _PREFIX_RE = re.compile(r"""\benv_prefix['"]?\s*[=:]\s*['"](\w+)['"]""")
+# Raised by code that is wrong whatever the variables hold, also when it names one of them.
+_CODE_ERROR_RE = re.compile(r"(?:NameError|UnboundLocalError|AttributeError|TypeError|ImportError|KeyError|"
+                            r"ModuleNotFoundError|SyntaxError|IndentationError|TabError)\b")
+# The frames of a traceback; what follows the last one is the exception, on one line or more (pydantic).
+_FRAMES_RE = re.compile(r"^  File \".*\n(?:    .*\n)*", re.M)
 
 
 def placeholder_env(folder: str, env: dict, error: str = "") -> dict[str, str]:
@@ -67,23 +72,29 @@ def retried(run, folder: str, env: dict, failed):
         return result
     second = run({**env, **extra})
     second_error = failed(second)
-    return result if second_error and needs_values(second_error, error) else second
+    return result if second_error and needs_values(second_error, error, extra) else second
 
 
-def needs_values(error: str, first_error: str) -> str | None:
-    """Explain a rejected placeholder; keep other startup errors actionable.
+def needs_values(error: str, first_error: str, supplied: dict) -> str | None:
+    """Why a start that failed with the placeholders ``supplied`` (``error``) proves no defect, else ``None``.
 
-    Reaching a different exception after supplying a missing value does not
-    establish that the value caused it. Only a diagnostic naming our value
-    provides evidence for that conclusion.
+    Another exception than the first is no evidence that a placeholder caused it: the error has to show
+    the placeholder, or to name its variable (``APP_ENV must be dev or prod``).
     """
-    if error == first_error or PLACEHOLDER not in error:
+    named = not _CODE_ERROR_RE.match(error) and not supplied.keys().isdisjoint(_NAMED_RE.findall(error))
+    if error == first_error or not (PLACEHOLDER in error or named):
         return None
     return (f"the app needs environment variables ({first_error}); with placeholder values it stopped at: "
             + error.replace(PLACEHOLDER, "<placeholder>"))
 
 
+def exception_text(output: str) -> str:
+    """The exception that ended a Python child, else the last line it printed."""
+    frames = list(_FRAMES_RE.finditer(output))
+    text = output[frames[-1].end():].strip() if frames else ""
+    return text or (output.strip().splitlines() or [""])[-1]
+
+
 def import_error(result) -> str:
-    """The last line a Python child printed when it failed, else ``""``."""
-    lines = (result.stderr or "").strip().splitlines()
-    return lines[-1] if result.returncode and lines else ""
+    """The exception a Python child failed with, else ``""``."""
+    return exception_text(result.stderr or "") if result.returncode else ""

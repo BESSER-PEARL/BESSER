@@ -309,7 +309,7 @@ def _run_probe(folder: str, env: dict, model_actions: dict | None = None,
         return report
     second = run({**env, **extra}, max(timeout - (time.monotonic() - started), 1))
     if second.get("boot") == "import_error":
-        reason = needs_values(str(second.get("error") or ""), error)
+        reason = needs_values(str(second.get("error") or ""), error, extra)
         second = second if reason is None else {"boot": "probe_error", "error": reason}
     if second.get("boot") != "ok" and not failed_start:
         return report

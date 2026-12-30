@@ -78,6 +78,23 @@ def test_a_value_the_check_cannot_guess_is_not_checked_rather_than_broken(tmp_pa
     assert not _blockers(issues) and PLACEHOLDER not in issues[0]
 
 
+@pytest.mark.parametrize("head", [
+    "import os\nif os.environ['APP_ENV'] not in ('dev', 'prod'):\n    raise ValueError('APP_ENV must be dev or prod')\n",
+    pytest.param(_SETTINGS.replace("jwt_secret: str", "smtp_port: int"), marks=pytest.mark.skipif(
+        importlib.util.find_spec("pydantic_settings") is None, reason="pydantic-settings is not installed")),
+], ids=["named in the error", "settings class"])
+def test_a_rejected_placeholder_is_not_checked_rather_than_broken(tmp_path, player_team_domain_model, head):
+    issues = collect_constructibility_report(_app(tmp_path, player_team_domain_model, head))["issues"]
+
+    assert len(issues) == 1 and "did not run" in issues[0] and not _blockers(issues)
+
+
+def test_variables_read_through_a_short_name_get_a_value(tmp_path, player_team_domain_model):
+    head = "import os\nenv = os.environ\nSECRET, MAIL = env['JWT_SECRET'], env['MAIL_KEY']\n"
+
+    assert collect_constructibility_report(_app(tmp_path, player_team_domain_model, head))["issues"] == []
+
+
 @pytest.mark.parametrize("head, error", [
     ("import os\nSECRET = os.environ['JWT_SECRET']\nX = undefined_name\n", "NameError"),
     ("import os\nSECRET = os.environ['JWT_SECRET']\nraise RuntimeError('adapter is broken')\n",
@@ -86,6 +103,8 @@ def test_a_value_the_check_cannot_guess_is_not_checked_rather_than_broken(tmp_pa
      "ValueError: invalid adapter"),
     ("import os\nSECRET = os.getenv('JWT_SECRET')\nraise RuntimeError('wrong')\n", "RuntimeError: wrong"),
     ("X = {'a': 1}['b']\n", "KeyError: 'b'"),
+    ("import os\nSECRET = os.environ['JWT_SECRET']\nprint(JWT_SECRET)\n", "NameError"),
+    ("import os\nSECRET = os.environ['JWT_SECRET']\nX = {}['JWT_SECRET']\n", "KeyError: 'JWT_SECRET'"),
 ])
 def test_a_broken_app_stays_a_blocker(tmp_path, player_team_domain_model, head, error):
     issues = _blockers(collect_constructibility_report(_app(tmp_path, player_team_domain_model, head))["issues"])

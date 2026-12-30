@@ -100,7 +100,7 @@ def _not_checked(rel: str, reason: str) -> str:
 
 def _check_project(folder: str, workspace: str, rel: str, env: dict) -> tuple[str, str | None]:
     """``(boot, finding)`` of one project; never raises."""
-    from besser.spec_driven_agent.validation.app_environment import needs_values, placeholder_env
+    from besser.spec_driven_agent.validation.app_environment import exception_text, needs_values, placeholder_env
     from besser.utilities.workspace_fs import copytree_plain
 
     work = tempfile.mkdtemp(prefix="besser_probe_")
@@ -118,7 +118,8 @@ def _check_project(folder: str, workspace: str, rel: str, env: dict) -> tuple[st
         extra = placeholder_env(app_dir, env, error) if boot == "failed" else {}
         if extra:
             boot, finding, second = _run_commands(app_dir, work, workspace, rel, {**env, **extra}, ends_at)
-            reason = needs_values(_error_text(second), _error_text(error)) if boot == "failed" else None
+            reason = (needs_values(exception_text(second), exception_text(error), extra)
+                      if boot == "failed" else None)
             # The system check's own list names wrong fields, whatever the variables hold.
             if reason and "ERRORS:" not in second:
                 return "probe_error", _not_checked(rel, reason)

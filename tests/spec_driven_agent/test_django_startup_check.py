@@ -228,9 +228,12 @@ def test_settings_that_need_a_secret_are_checked_with_one(tmp_path):
     [issue] = django_check.collect_django_report(str(tmp_path))["issues"]
     assert _classify_issue(issue).severity == "blocker" and "NameError" in issue
 
-    settings.write_text(needs + "PORT = int(os.environ['MAIL_PORT'])\n")
-    [issue] = django_check.collect_django_report(str(tmp_path))["issues"]
-    assert _classify_issue(issue).severity == "warning" and "did not run" in issue
+    # Pydantic's message has several lines, and the last one is only a web address.
+    for rejects in ("PORT = int(os.environ['MAIL_PORT'])\n",
+                    "raise ValueError(f\"1 error\\n  input={os.environ['MAIL_PORT']}\\n    For more visit x\")\n"):
+        settings.write_text(needs + rejects)
+        [issue] = django_check.collect_django_report(str(tmp_path))["issues"]
+        assert _classify_issue(issue).severity == "warning" and "did not run" in issue
 
 
 def test_the_check_has_a_wall_time_cap(tmp_path, monkeypatch):

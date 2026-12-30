@@ -7,7 +7,6 @@ not ``main`` or ``master`` named new services; and generated code was saved with
 
 import asyncio
 import io
-import json
 import os
 import re
 import zipfile
@@ -120,6 +119,18 @@ def test_a_pull_request_from_another_branch_shows_only_the_changes_of_the_run(gi
     assert not github.is_ancestor(shop, dev, head) and _sources(github, shop, head) == ON_MAIN
     github.merge_pull(shop, 1)
     assert _sources(github, shop) == ON_MAIN and _saved_classes(github, shop) == {"Author", "Book", "Loan"}
+
+
+def test_no_pull_request_is_opened_for_what_the_branch_has(github, shop):  # noqa: F811
+    """GitHub refuses a pull request without commits."""
+    run_id, _ = _run_from("dev", _edit)
+    assert _push(run_id, "shop", branch="main", projectExport=_envelope(RUN_MODEL)).json()["status"] == "merged"
+    before = github.ref(shop, "main")
+
+    answer = _push(run_id, "shop", branch="main", push_mode="pull_request", projectExport=_envelope(RUN_MODEL))
+
+    assert answer.status_code == 422 and "main already has everything" in answer.json()["detail"]
+    assert github.ref(shop, "main") == before and _branches(github, shop) == ["dev", "main"]
 
 
 @pytest.mark.parametrize("push_mode", ["commit", "pull_request"])

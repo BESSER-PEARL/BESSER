@@ -289,7 +289,7 @@ def _resolve_target_branch(
     return default_branch
 
 
-def _copy_run_tree(run_dir: str, workdir: str, generated: bool):
+def _copy_run_tree(run_dir: str, workdir: str, generated: bool = False):
     """Copy the run's tree into ``workdir`` as the push sends it. Returns what stays out of it: the built
     files withheld, the files too large (``path -> warning``), what the secret scrub did, and the files
     the app's ``.gitignore`` excludes with their content (``_restore_tracked``). ``generated``: the code is
@@ -596,6 +596,10 @@ async def push_run_to_github(
         status = push_results.get("status") or "pushed"
         deploy_warnings += push_results.get("warnings", [])
         if push_branch != target_branch:
+            if from_other_branch and push_results["commit_sha"] == target_head:
+                await github.delete_branch(owner, repo_name, push_branch)
+                raise UpstreamError(f"The branch {target_branch} already has everything this run changed, so there is "
+                                    "no pull request to open.", status_code=422)
             if status == "conflict":  # only a run from another branch: its changes wait on a branch of their own
                 await github.delete_branch(owner, repo_name, push_branch)
                 push_branch = push_results["conflict_branch"]

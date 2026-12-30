@@ -14,6 +14,7 @@ import pytest
 from besser.BUML.metamodel.structural import DomainModel
 from besser.BUML.metamodel.state_machine.agent import LLMOpenAI, RAGTextSplitter, RAGVectorStore
 from besser.generators.agents.baf_generator import BAFGenerator
+from besser.generators.agents.baf_version import PYARROW_REQUIREMENT
 from besser.generators.web_app.web_app_generator import WebAppGenerator, agent_slug
 from besser.utilities.web_modeling_editor.backend.routers.github_deploy_api import _add_deployment_configs
 from besser.utilities.web_modeling_editor.backend.services.converters.json_to_buml.agent_diagram_processor import (
@@ -53,11 +54,13 @@ def _web_app_blueprint(tmp_path, agent):
 
 
 def test_chatbot_without_llm_installs_torch(tmp_path):
-    assert TORCH_INSTALL in _chatbot_blueprint(tmp_path, _library_agent())
+    blueprint = _chatbot_blueprint(tmp_path, _library_agent())
+    assert TORCH_INSTALL in blueprint and f" {PYARROW_REQUIREMENT} " in blueprint
 
 
 def test_chatbot_with_llm_does_not_install_torch(tmp_path):
-    assert TORCH_INSTALL not in _chatbot_blueprint(tmp_path, _library_agent(with_llm=True))
+    blueprint = _chatbot_blueprint(tmp_path, _library_agent(with_llm=True))
+    assert TORCH_INSTALL not in blueprint and f" {PYARROW_REQUIREMENT} " in blueprint
 
 
 def test_web_app_agent_without_llm_installs_torch(tmp_path):

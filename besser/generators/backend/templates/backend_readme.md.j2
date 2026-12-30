@@ -66,6 +66,29 @@ Before you put it online:
 - `besser migrate` leaves the tables `besser_account` and `besser_session` as they are. Do not delete them by hand:
   that removes every account and opens sign-up again.
 {% endif %}
+{% if providers %}
+
+## Sign in with {{ labels }}
+
+People can also sign in with {{ labels }}, once the API is started with the variables below. Without
+them the API runs all the same, and its log says what is missing. Keep the secret{{ 's' if providers | length > 1 }} out of the code and out of git.
+
+Having a {{ labels }} account alone lets nobody in. The first account is still made with a user name and a
+password, and that administrator then adds each person by e-mail address:
+
+```bash
+curl -X POST {{ url }}/auth/accounts/by-email -H "Content-Type: application/json" -H "Authorization: Bearer <token>" -d "{\"email\": \"<address>\"}"
+```
+
+`PUT /auth/accounts/<id>/email` gives an account that exists an address. The first sign-in ties the account to that person
+at that provider; saving the address again undoes it. The page with the button is yours to make: the top of
+`sign_in_providers.py` says how it starts a sign-in and gets the session.
+
+{% include "providers_setup.md.j2" %}
+
+These accounts are also in the tables {% for table in tables %}`{{ table }}`{{ ' and ' if loop.revindex == 2 else ', ' if not loop.last }}{% endfor %}.
+Do not delete them by hand either.
+{% endif %}
 {% if record %}
 
 ## Create a record

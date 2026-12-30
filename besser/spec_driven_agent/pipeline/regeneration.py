@@ -48,7 +48,7 @@ from dataclasses import dataclass, field
 from besser.BUML.metamodel.gui import GUIModel, Module, Screen
 from besser.BUML.metamodel.gui.dashboard import LoginComponent, login_components, login_providers
 from besser.BUML.metamodel.structural import DomainModel
-from besser.generators.backend.api_generator import PROVIDER_VARIABLES
+from besser.generators.backend.api_generator import PROVIDER_VARIABLES, provider_variables
 from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
 from besser.spec_driven_agent.pipeline.constants import (
     _APPLICATION_OUTPUT_DIRS,
@@ -379,9 +379,8 @@ def _sign_in_note(gui_model: GUIModel | None) -> str:
             "signed-in person gets an answer. In the frontend, `src/index.tsx` has to wrap the app in `AccountGate` "
             "of `src/accounts`, inside the router, or nobody can sign in.")
     if providers:
-        variables = [name for provider in providers for name in PROVIDER_VARIABLES[provider]]
         note += (" The backend service in `web_app/docker-compose.yml` has to list these variables under `environment`, "
-                 f"without values: {', '.join(['APP_URL', 'API_URL', 'SIGN_IN_DOMAINS', *variables])}.")
+                 f"without values: {', '.join(provider_variables(providers))}.")
     return note
 
 

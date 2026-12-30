@@ -22,7 +22,7 @@ from besser.generators.pydantic_classes import PydanticGenerator
 from besser.generators.backend.api_contract import build_api_contract, render_api_markdown
 from besser.generators.backend.api_generator import (
     ACCOUNTS_FILE, ACCOUNTS_REQUIREMENTS, ACCOUNTS_TABLES, PROVIDER_LABELS, PROVIDERS_FILE, PROVIDERS_REQUIREMENTS,
-    PROVIDERS_TABLES, default_api_title, generate_modular_api,
+    PROVIDERS_TABLES, default_api_title, generate_modular_api, provider_texts,
 )
 from besser.generators.backend.api_tests import (
     _ApiShape, _json_value, _Planner, _Unbuildable, generate_api_tests,
@@ -268,6 +268,8 @@ class BackendGenerator(GeneratorInterface):
             record=self._first_record(served_model),
             tests=self.tests,
             accounts=self.accounts,
+            tables=PROVIDERS_TABLES,
+            **provider_texts(self.sign_in_providers),
             marker=README_MARKER,
         ), output_dir=backend_folder_path)
 

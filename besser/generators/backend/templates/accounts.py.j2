@@ -21,7 +21,7 @@ tables of the model; no class of the model is an account.
 An account can also be made for an e-mail address. Its person signs in with {{ providers }}: see
 sign_in_providers.py. The first sign-in ties the account to that identity at the provider, and from then
 on the address opens it to nobody else. These accounts add the tables ``besser_email``,
-``besser_identity`` and ``besser_sign_in``.
+``besser_identity``, ``besser_sign_in`` and ``besser_removed``.
 {% endif %}
 """
 
@@ -143,6 +143,15 @@ class _SignInRow(_Base):
     nonce: Mapped[Optional[str]] = mapped_column(String(43))
     code_verifier: Mapped[Optional[str]] = mapped_column(String(43))
     account_id: Mapped[Optional[int]] = mapped_column(Integer)
+
+
+class _RemovedRow(_Base):
+    """Who had an account that an administrator removed: ``SIGN_IN_DOMAINS`` gives that person no new one."""
+
+    __tablename__ = "besser_removed"
+
+    # The SHA-256 of an address, or an identity as in ``besser_identity``.
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
 
 
 #: In place of a password hash: the account has no password, so none is right.
@@ -449,6 +458,20 @@ def _forget_identity(db, account_id: int) -> bool:
     return db.execute(delete(_IdentityRow).where(_IdentityRow.account_id == account_id)).rowcount > 0
 
 
+def _remember_removed(db, row: _AccountRow) -> None:
+    """Keep out whoever this account is for: by its address, by its user name where that is one, by its identity."""
+    keys = {_digest(row.username)}
+    keys.update(_digest(email) for email in db.scalars(select(_EmailRow.email).where(_EmailRow.account_id == row.id)))
+    keys.update(db.scalars(select(_IdentityRow.identity).where(_IdentityRow.account_id == row.id)))
+    for key in sorted(keys):
+        db.merge(_RemovedRow(key_hash=key))
+
+
+def _was_removed(db, email: str, identity: str) -> bool:
+    keys = (_digest(email), _digest(_normal_username(email)), identity)
+    return db.scalar(select(func.count()).select_from(_RemovedRow).where(_RemovedRow.key_hash.in_(keys))) > 0
+
+
 def add_person(db, email: str, role: str = MEMBER) -> Optional[_AccountRow]:
     """A new account without a password for the person with this address, which is also its user name.
     None when an account has the name or the address already."""
@@ -674,13 +697,15 @@ def change_account(body: AccountChange, account_id: int = _AccountId):
 
 @router.delete("/accounts/{account_id}", status_code=204, dependencies=[Depends(administrator)])
 def remove_account(account_id: int = _AccountId):
-    """Remove an account and end its sessions. Administrator only."""
+    """Remove an account and end its sessions. {% if providers %}Its person stays out until an administrator adds them again.
+    {% endif %}Administrator only."""
     with _Sessions() as db:
         row = db.get(_AccountRow, account_id)
         if row is None:
             raise HTTPException(status_code=404, detail="Account not found")
         db.execute(delete(_SessionRow).where(_SessionRow.account_id == row.id))
 {% if providers %}
+        _remember_removed(db, row)
         _forget_identity(db, row.id)
 {% endif %}
         db.delete(row)

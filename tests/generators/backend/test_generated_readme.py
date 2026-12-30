@@ -13,6 +13,7 @@ from besser.BUML.metamodel.structural import (
     IntegerType, Multiplicity, Property, StringType,
 )
 from besser.generators.backend import BackendGenerator
+from besser.generators.backend.api_generator import PROVIDER_VARIABLES, PROVIDERS_TABLES
 from besser.generators.backend.api_tests import _Planner
 from besser.generators.regeneration import preview_output
 from tests.generators.backend.generated_app import booted
@@ -223,6 +224,22 @@ def test_a_name_with_markup_characters_reads_as_it_is(tmp_path):
     named.name = "a`b#c?d"
     texts = [_generate(tmp_path / str(n), model).split("\n", 1)[1] for n, model in enumerate((plain, named))]
     assert texts[0] == texts[1]
+
+
+@pytest.mark.parametrize("providers", [("google",), ("microsoft",), ("google", "microsoft")])
+def test_it_says_how_people_sign_in_with_a_provider(tmp_path, providers):
+    """``sign_in_providers.py`` and its log send the reader here."""
+    assert "Sign in with" not in _generate(tmp_path / "without", _library(), accounts=True)
+    readme = _generate(tmp_path / "with", _library(), accounts=True, sign_in_providers=providers, port=9100)
+    code = (tmp_path / "with" / "sign_in_providers.py").read_text(encoding="utf-8")
+    for name in ("google", "microsoft"):
+        for variable in PROVIDER_VARIABLES[name]:
+            assert (f"`{variable}`" in readme) is (variable in code) is (name in providers), variable
+        assert (f"`http://localhost:9100/auth/providers/{name}/callback`" in readme) is (name in providers)
+    assert ('"name": "xms_edov"' in readme) is ("microsoft" in providers)
+    assert "/auth/accounts/by-email" in readme and "Manage accounts" not in readme and "start.py" not in readme
+    assert all(f"`{table}`" in readme for table in PROVIDERS_TABLES)
+    assert "\n\n\n" not in readme and "8000" not in readme
 
 
 def test_it_mentions_the_tests_only_when_there_are_some(tmp_path):

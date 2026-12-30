@@ -602,8 +602,8 @@ not retire this finding either. A finding names the route
 and, when the router names it, the page's source file:
 
 - a page that showed nothing (no text and no visible control anywhere in the
-  body, portals included), with what it was opened with: no signed-in user, and
-  the check's sample records or an empty database;
+  body, portals included), with what it was opened with: no signed-in user (or the
+  administrator, see below), and the check's sample records or an empty database;
 - an uncaught exception, said apart for a page that still rendered;
 - React Router's default error page, which hides a render error from the
   exception log, and console errors;
@@ -636,6 +636,12 @@ and, when the router names it, the page's source file:
   did once it was loaded again. A page that does not show the record after that
   either is not judged, nor is one whose form had no empty text field, because the
   check looks for the text it typed.
+
+In an app with BESSER's accounts (an ``accounts.py`` with the table ``besser_account``)
+the check signs in as the administrator, whom the create probe made, and opens the screens
+and submits the forms as that person. Before that it opens the first screen once signed out,
+where people sign in. When it cannot sign in, a ``not checked:`` warning says that it
+saw only the page to sign in on. An app with a login of another make is opened signed out.
 
 A warning that starts with ``not checked:`` says what the check could not look
 at, not what the app does: a 5xx "in the sandbox (no network there)" when the
@@ -1084,7 +1090,9 @@ Findings are classified into three severities:
        in``, ``Dependency conflict in``, ``... but it doesn't exist``,
        ``frontend contract:``, ``api url:``, ``form create target:``,
        ``form route:``, ``form json textarea:``, ``api call:``, ``data contract:``,
-       ``model conformance:``, ``model contract:``, ``missing module:``,
+       ``model conformance:``, ``sign-in:`` (BESSER's accounts are in the app but not in
+       use: no backend file calls ``accounts.install(app)``, so the API is open, or no page
+       uses ``AccountGate``, so nobody can sign in), ``model contract:``, ``missing module:``,
        ``mapper config:``, ``application startup:``, ``python contract:``
        (which also reports undefined names, those behind ``from x import *``
        included), ``api scenario:``, ``regression:`` (a modify run's workflow that

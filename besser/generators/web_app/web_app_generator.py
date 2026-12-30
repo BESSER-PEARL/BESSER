@@ -6,7 +6,7 @@ from besser.BUML.metamodel.gui import GUIModel, ViewContainer
 from besser.BUML.metamodel.gui.dashboard import AgentComponent, login_components, login_providers
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators.backend import BackendGenerator
-from besser.generators.backend.api_generator import PROVIDER_LABELS, PROVIDER_VARIABLES
+from besser.generators.backend.api_generator import provider_texts, provider_variables
 from besser.generators.react import ReactGenerator
 from besser.generators import GeneratorInterface
 from besser.generators.generated_header import without_header
@@ -175,8 +175,9 @@ class WebAppGenerator(GeneratorInterface):
         #: The folder of each agent in ``agents/``: two names that differ in capitals only need two.
         self._agent_folders: "list[str]" = []
         # Jinja environment configuration
-        templates_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
-        self.env = CachedEnvironment(loader=FileSystemLoader(templates_path), trim_blocks=True,
+        generators = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        templates_paths = [os.path.join(generators, name, "templates") for name in ("web_app", "backend")]
+        self.env = CachedEnvironment(loader=FileSystemLoader(templates_paths), trim_blocks=True,
                                      lstrip_blocks=True, extensions=['jinja2.ext.do'])
         self.env.filters['agent_slug'] = agent_slug
         self.env.globals['start_command'] = start_command
@@ -381,13 +382,6 @@ class WebAppGenerator(GeneratorInterface):
             return None
         return {"dialect": "sqlite", "file": webapp_database_file(self.model.name)}
 
-    def _provider_variables(self) -> "list[str]":
-        """The environment variables of the backend's sign-in with providers (``sign_in_providers.py``)."""
-        if not self.sign_in_providers:
-            return []
-        return ["APP_URL", "API_URL", "SIGN_IN_DOMAINS",
-                *(name for provider in self.sign_in_providers for name in PROVIDER_VARIABLES[provider])]
-
     def _generate_start_file(self, env):
         """Write ``start.py``, which installs, starts and opens the app without Docker, unless the user wrote the one
         that is there. It is the same for every app."""
@@ -407,9 +401,8 @@ class WebAppGenerator(GeneratorInterface):
                 agent_models=self.agent_models,
                 agent_ports=self._agent_ports,
                 accounts=self.accounts,
-                providers=[PROVIDER_LABELS[provider] for provider in self.sign_in_providers],
-                labels=" or ".join(PROVIDER_LABELS[provider] for provider in self.sign_in_providers),
-                variables=self._provider_variables(),
+                **provider_texts(self.sign_in_providers),
+                url="http://localhost:8000",
                 login_page=bool(login_components(self.gui_model)),
             ))
 
@@ -443,7 +436,7 @@ class WebAppGenerator(GeneratorInterface):
                 link_agent_database=self.link_agent_database,
                 webapp_db_mount=WEBAPP_DB_MOUNT,
                 docker_name=self.docker_name,
-                provider_variables=self._provider_variables(),
+                provider_variables=provider_variables(self.sign_in_providers),
             ))
 
         # Generate frontend Dockerfile

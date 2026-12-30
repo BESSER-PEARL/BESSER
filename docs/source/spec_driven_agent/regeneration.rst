@@ -36,12 +36,17 @@ Before Phase 2 of a modify run, when all of these hold:
 
 - the class model changed since the previous run, or the
   :ref:`model sync <spec-driven-modify-mode>` added or changed elements; with the same
-  model there is nothing to bring in;
+  model there is nothing to bring in. For a web app also when its sign-in changed: a
+  login component, or a provider of one, was added to or removed from the GUI model;
 - the app came from ``generate_fastapi_backend`` or ``generate_web_app``. Of a
-  web app only the part derived from the domain model alone is regenerated:
+  web app only the part that is no screen is regenerated:
   ``web_app/backend/`` (with ``api_contract.json`` and ``API.md``) and the typed
   client ``web_app/frontend/src/api/generated/``, with the app's name the run
-  gave the generator. Its screens follow by the rule below. The other
+  gave the generator. Whether that backend has accounts is said by the login
+  components of the GUI model; a run without a GUI model keeps the sign-in the app has. When the
+  sign-in changed, the agent's note says what is left to do: ``AccountGate`` around the app
+  in ``src/index.tsx``, and the variables of the providers in ``docker-compose.yml``, a file
+  BESSER does not merge. Its screens follow by the rule below. The other
   generators are not regenerated yet.
 
 A web app also gets the page of each screen the GUI model gained since the

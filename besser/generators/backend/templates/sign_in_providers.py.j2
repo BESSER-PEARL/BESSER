@@ -9,7 +9,8 @@ It is OpenID Connect, the authorization code flow with PKCE, state and nonce, an
    minute. The page that started the sign-in exchanges it for a session at ``POST /auth/exchange``.
 
 A sign-in opens an account only when an administrator added its e-mail address, or when ``SIGN_IN_DOMAINS``
-names its domain. The first one ties the account to the identity (issuer and subject) at the provider.
+names its domain and no account of this person was removed. The first one ties the account to the identity
+(issuer and subject) at the provider.
 
 Nothing here is a secret: the client ids and secrets come from the environment. A provider without them is off,
 and the page then has no button for it.
@@ -174,7 +175,8 @@ def _discover(provider: Provider) -> Tuple[dict, _Keys]:
             if (ours.scheme, ours.netloc) != (theirs.scheme, theirs.netloc):
                 raise ValueError("it names another issuer")
             document["authorization_endpoint"], document["token_endpoint"]
-            keys = _Keys(document["jwks_uri"], timeout=10)
+            # With the certificates httpx trusts: those of Python itself are missing in some installations.
+            keys = _Keys(document["jwks_uri"], timeout=10, ssl_context=httpx.create_ssl_context())
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as failure:
             raise _Refused("unreachable", f"{provider.label} cannot be asked how to sign in: "
                                           f"{type(failure).__name__}") from None
@@ -200,6 +202,9 @@ def _claims(provider: Provider, code: str, started) -> dict:
         raise _Refused("failed", f"{provider.label} gave no token: {answer.status_code}, {error}")
     try:
         return _checked(answered["id_token"], document["issuer"], keys, client_id, started.nonce)
+    except jwt.PyJWKClientConnectionError as failure:
+        raise _Refused("unreachable", f"{provider.label} does not give its signing keys: "
+                                      f"{type(failure.__cause__ or failure).__name__}") from None
     except jwt.PyJWTError as failure:
         raise _Refused("failed", f"The ID token of {provider.label} is refused: {type(failure).__name__}") from None
 
@@ -245,6 +250,9 @@ def _account_for(db, provider: Provider, claims: dict) -> int:
     domain = email.rpartition("@")[2]
     account_id = db.scalar(select(accounts._EmailRow.account_id).where(accounts._EmailRow.email == email))
     if account_id is None and domain in DOMAINS and provider.is_managed_by(claims, domain):
+        if accounts._was_removed(db, email, identity):
+            raise _Refused("not_invited", f"The account of somebody who signs in with {provider.label} was removed: "
+                                          "an administrator has to add their e-mail address again to let them in.")
         added = accounts.add_person(db, email) if len(email) <= 254 else None
         account_id = added.id if added is not None else None
     if account_id is None:

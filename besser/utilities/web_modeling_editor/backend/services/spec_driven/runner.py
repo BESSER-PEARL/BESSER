@@ -71,7 +71,7 @@ from besser.spec_driven_agent.pipeline.constants import (
     INSTALLED_AND_BUILT_DIRS,
     is_excluded_output_file as _is_excluded_output_file,
 )
-from besser.spec_driven_agent.pipeline.model_router import SecondModel
+from besser.spec_driven_agent.pipeline.model_router import SecondModel, cost_note
 from besser.spec_driven_agent.pipeline.modify_run import MODEL_SYNC_ERRORS
 from besser.spec_driven_agent.pipeline.orchestrator import FINISH_NOW_DETAIL, LLMOrchestrator
 from besser.spec_driven_agent.planning.model_rules import DROPPED, is_dropped_by_model_change
@@ -189,6 +189,7 @@ from besser.utilities.web_modeling_editor.backend.services.spec_driven.sse_event
     PhaseEvent,
     PhaseUpdateEvent,
     PlannedArchitecture,
+    SimpleLlmInfo,
     StartEvent,
     StepEvent,
     TextDeltaEvent,
@@ -1757,6 +1758,23 @@ def _strip_seed(dest_dir: str) -> None:
 # ---------------------------------------------------------------------
 
 
+def _model_name(choice: Any, requested: Optional[str]) -> str:
+    """The model that serves ``choice``, the request's first or second model, when it asks for ``requested``."""
+    if choice.provider == "free":
+        # Free tier is pinned to the server's hosted model unless the request
+        # named another id the factory honors (the FALLBACK model, or an alt
+        # on the primary endpoint). Mirror the factory's decision in the same
+        # order, so the run card shows the model actually serving the run.
+        if is_free_fallback_choice(requested):
+            return (requested or "").strip()
+        return free_secondary_choice(requested) or free_alt_choice(requested) or free_tier_model() or "free"
+    if choice.provider == "sponsored":
+        from besser.spec_driven_agent.providers.llm_client import sponsored_tier_model
+        return requested or sponsored_tier_model() or "sponsored"
+    return (requested or default_model(choice.provider)
+            or load_model_catalog().default_model(choice.provider) or "")
+
+
 class SmartGenerationRunner:
     """Drive one spec-driven generation run and yield SSE events."""
 
@@ -2024,31 +2042,8 @@ class SmartGenerationRunner:
         """
         loop = asyncio.get_running_loop()
         self._started_at = time.monotonic()
-        if self.request.provider == "free":
-            # Free tier is pinned to the server's hosted model unless the request
-            # named another id the factory honors (the FALLBACK model, or an alt
-            # on the primary endpoint). Mirror the factory's decision in the same
-            # order, so the run card shows the model actually serving the run.
-            requested = self._requested_llm_model()
-            if is_free_fallback_choice(requested):
-                llm_model = (requested or "").strip()
-            else:
-                llm_model = (
-                    free_secondary_choice(requested)
-                    or free_alt_choice(requested)
-                    or free_tier_model()
-                    or "free"
-                )
-        elif self.request.provider == "sponsored":
-            from besser.spec_driven_agent.providers.llm_client import sponsored_tier_model
-            llm_model = self.request.llm_model or sponsored_tier_model() or "sponsored"
-        else:
-            llm_model = (
-                self.request.llm_model
-                or default_model(self.request.provider)
-                or load_model_catalog().default_model(self.request.provider)
-                or ""
-            )
+        llm_model = _model_name(self.request, self._requested_llm_model())
+        simple = self.request.simple_llm
 
         self._llm_model = llm_model
         # ---- 1. Emit start (no api_key anywhere in the payload) --------
@@ -2056,6 +2051,8 @@ class SmartGenerationRunner:
             runId=self.run_id,
             provider=self.request.provider,
             llmModel=llm_model,
+            simpleLlm=SimpleLlmInfo(provider=simple.provider, llmModel=_model_name(simple, simple.llm_model))
+            if simple is not None else None,
             maxCost=self.request.max_cost_usd,
             maxRuntime=self.request.max_runtime_seconds,
         ))
@@ -2309,7 +2306,7 @@ class SmartGenerationRunner:
             return
         self._t_client = client
         second_model = None
-        if (simple := self.request.simple_llm) is not None:
+        if simple is not None:
             try:
                 second_client = await self._runtime.run_blocking(
                     create_llm_client, provider=simple.provider, api_key=simple.resolved_api_key(),
@@ -2327,6 +2324,8 @@ class SmartGenerationRunner:
                 yield self._sse(ErrorEvent(code="INTERNAL", message="Internal server error"))
                 self._cleanup_temp_dir()
                 return
+            if note := cost_note(client):
+                yield self._sse(ErrorEvent(code="INCOMPLETE", message=note))
 
         # ---- 5. Build the orchestrator with thread-safe callbacks ------
         # Bounded queue so a runaway orchestrator can't pile up events

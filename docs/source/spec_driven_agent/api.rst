@@ -455,7 +455,9 @@ SSE event types
    * - Event
      - Meaning
    * - ``start``
-     - Run accepted; carries ``runId``, provider, model, and caps.
+     - Run accepted; carries ``runId``, ``provider``, ``llmModel`` and the caps ``maxCost`` and
+       ``maxRuntime``. In a run with a second model (``simple_llm``) also ``simpleLlm``:
+       its ``provider`` and ``llmModel``. A run with one model has no such field.
    * - ``phase``
      - Pipeline advanced to a phase: ``select``, ``generate``, ``gap``,
        ``customize``, ``validate``. Carries the run's ``usd``, ``turns`` and
@@ -651,7 +653,9 @@ SSE event types
        run is ``INCOMPLETE``, not ``INVALID_KEY``, when the run wrote files (a
        resumed run keeps ``INVALID_KEY`` and its workspace). A refused key of the second model
        (``simple_llm``) is always ``INCOMPLETE``, and names that model: the first one does its
-       steps. A run the server process stopped ends with
+       steps. A run with a second model starts with one ``INCOMPLETE`` when that usually costs
+       more (:ref:`when a second model saves money <spec-driven-two-models-cost>`). A run the
+       server process stopped ends with
        ``INTERNAL``, ``resumeAvailable`` and ``cause``: ``"shutdown"`` when a
        SIGTERM ended it (new starts then answer ``503`` with ``Retry-After``),
        ``"worker_lost"`` when the next start, or the next read after a store

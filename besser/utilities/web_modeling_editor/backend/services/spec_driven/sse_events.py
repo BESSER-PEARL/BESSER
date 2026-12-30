@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 from typing import Any, Iterable, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_serializer
 
 from besser.utilities.secret_redaction import (
     redact_data,
@@ -34,17 +34,37 @@ class BaseSseEvent(BaseModel):
     event: str
 
 
+ProviderName = Literal["anthropic", "openai", "mistral", "nebius", "free", "sponsored", "pia", "gateway"]
+
+
+class SimpleLlmInfo(BaseModel):
+    """The run's second model, under the names the start event has for the first."""
+
+    provider: ProviderName
+    llmModel: str
+
+
 class StartEvent(BaseSseEvent):
-    """Emitted once at the start of a run, before any BUML assembly."""
+    """Emitted once at the start of a run, before any BUML assembly.
+
+    ``simpleLlm`` names the second model (the request's ``simple_llm``), which the editor shows on the run card;
+    a run with one model has no such field.
+    """
 
     event: Literal["start"] = "start"
     runId: str
-    provider: Literal[
-        "anthropic", "openai", "mistral", "nebius", "free", "sponsored", "pia", "gateway"
-    ]
+    provider: ProviderName
     llmModel: str
+    simpleLlm: Optional[SimpleLlmInfo] = None
     maxCost: float
     maxRuntime: int
+
+    @model_serializer(mode="wrap")
+    def _without_absent_second_model(self, serialize) -> dict[str, Any]:
+        data = serialize(self)
+        if self.simpleLlm is None:
+            data.pop("simpleLlm", None)
+        return data
 
 
 PhaseName = Literal["select", "generate", "gap", "customize", "validate"]

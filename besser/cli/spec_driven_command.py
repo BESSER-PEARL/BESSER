@@ -371,6 +371,8 @@ def _require_server(provider: str, url: str | None) -> None:
 
 def _start_line(client: Any, about: dict[str, Any], args: argparse.Namespace, second: Any = None,
                 about_second: dict[str, Any] | None = None) -> str:
+    from besser.spec_driven_agent.pipeline.model_router import cost_note
+
     def said(provider: str, model: str, of: dict[str, Any]) -> str:
         return (f"{provider} {model}" + (f" at {of['base_url']}" if of["base_url"] else "")
                 + (f", key from {of['key_from']}" if of["key_from"] else ""))
@@ -382,7 +384,8 @@ def _start_line(client: Any, about: dict[str, Any], args: argparse.Namespace, se
         line += " (this model is counted as free: only the time cap limits the run)"
     elif args.provider == LOCAL_PROVIDER:
         line += " (counted at a list price: raise --max-cost if nobody bills you for this model)"
-    return line
+    note = cost_note(client) if second else None
+    return f"{line}\n{note}" if note else line
 
 
 # ── the models ──────────────────────────────────────────────────────────────

@@ -468,6 +468,9 @@ caching, and ``claude-sonnet-5`` as the first model:
      - $0.070
      - $0.070
 
+A run with a second model says so when it starts, if the first model has a planning model: the editor in a warning, the
+command in the line under its start line.
+
 To see whether your first model has one, look at the run log of a run with one model: its ``llm_call`` records then name
 a ``planning_model``. The recipe's ``usage`` shows what each run cost.
 
@@ -523,7 +526,7 @@ you would trust to read code.
 
 **When the second model fails a step** (an error, a rate limit, a refusal, an answer that is cut off or not
 usable, a request too long for it), it is not retried: the first model does that step, once, and the run goes on.
-The run says so with one ``INCOMPLETE`` warning that names the second model, and the recipe's ``simple_llm`` lists
+The run says so with one ``INCOMPLETE`` warning that names the step and the second model, and the recipe's ``simple_llm`` lists
 each such step. When the provider refuses the second model's key, the warning says that, and the second model is not
 asked again in that run.
 

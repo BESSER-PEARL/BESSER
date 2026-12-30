@@ -72,6 +72,15 @@ SIMPLE_STEPS = {
 _STOPS = {"refusal": "it refused to answer", "max_tokens": "its answer was cut off", "length": "its answer was cut off"}
 
 
+def cost_note(first: LLMProvider) -> str | None:
+    """What a run with a second model says before it starts when that seldom saves money: ``first`` has a planning
+    model, which the run then does not use."""
+    if not getattr(first, "planning_model", None):
+        return None
+    return ("With a second model this run usually costs more, not less: without one, a cheap model of the first model's "
+            "provider does the simple steps and several others.")
+
+
 class UnusableAnswer(RuntimeError):
     """The second model answered, and the step cannot use the answer."""
 

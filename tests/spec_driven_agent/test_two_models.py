@@ -372,7 +372,8 @@ def test_every_place_that_offers_a_second_model_says_it_can_cost_more(capsys):
         main(["spec-driven", "--help"])
     texts = {"help": capsys.readouterr().out, "LLMGenerator": LLMGenerator.__doc__,
              "request": SmartGenerateRequest.__doc__, "SimpleLLM": SimpleLLM.__doc__}
-    for page in ("cli/spec_driven", "spec_driven_agent/models", "spec_driven_agent/api", "spec_driven_agent/usage"):
+    for page in ("cli/spec_driven", "spec_driven_agent/models", "spec_driven_agent/api", "spec_driven_agent/usage",
+                 "releases/v9/v9.1.0"):
         texts[page] = (_REPO / f"docs/source/{page}.rst").read_text(encoding="utf-8")
     for place, text in texts.items():
         assert re.search(r"cost\s+more,\s+not\s+less|usually\s+costs?\s+more", text), place
@@ -547,6 +548,41 @@ def test_a_backend_run_records_both_models_and_neither_key(backend, monkeypatch,
     assert_no_key(run.folder, run.stream, caplog.text)
 
 
+def test_the_start_event_names_the_second_model(backend, monkeypatch):
+    """Under ``simpleLlm``, which the editor's run card reads; a run with one model has no such field."""
+    first = {"provider": "anthropic", "llmModel": FIRST}
+    both = run_in_backend(backend, monkeypatch, request_with(backend)).events[0]
+    alone = run_in_backend(backend, monkeypatch, request_with(backend, None)).events[0]
+    assert both["event"] == "start" and both.items() >= first.items()
+    assert both.pop("simpleLlm") == {"provider": "mistral", "llmModel": SECOND}
+    assert set(both) == set(alone) == {"event", "runId", "provider", "llmModel", "maxCost", "maxRuntime"}
+
+
+@pytest.mark.parametrize("simple, model", [
+    ({"provider": "mistral", "api_key": SECOND_KEY}, "mistral-default"),
+    ({"provider": "free"}, "acme/hosted:free"),
+    ({"provider": "free", "llm_model": "not-offered"}, "acme/hosted:free"),
+    ({"provider": "sponsored", "llm_model": "acme/large"}, "acme/large"),
+])
+def test_the_start_event_names_the_model_that_serves_the_second(backend, monkeypatch, simple, model):
+    """As it does for the first: the provider's default, and in the free tier the one the server has."""
+    monkeypatch.setenv("BESSER_FREE_LLM_BASE_URL", "https://cloud.example/v1")
+    monkeypatch.setenv("BESSER_FREE_LLM_MODEL", "acme/hosted:free")
+    monkeypatch.setattr(backend.runner_module, "default_model", lambda provider: f"{provider}-default")
+    start = run_in_backend(backend, monkeypatch, request_with(backend, simple)).events[0]
+    assert start["simpleLlm"] == {"provider": simple["provider"], "llmModel": model}
+
+
+@pytest.mark.parametrize("planning, simple, told", [(None, SIMPLE, 1), ("primary", SIMPLE, 0), (None, None, 0)])
+def test_a_run_says_when_its_second_model_usually_costs_more(backend, monkeypatch, planning, simple, told):
+    if planning:
+        monkeypatch.setenv("BESSER_LLM_PLANNING_MODEL", planning)
+    run = run_in_backend(backend, monkeypatch, request_with(backend, simple))
+    said = [event["code"] for event in run.events if "costs more, not less" in (event.get("message") or "")]
+    assert said == ["INCOMPLETE"] * told
+    assert run.events[-1]["event"] == "done" and not run.events[-1].get("incomplete")
+
+
 def test_a_wrong_second_key_is_said_and_the_app_is_delivered(backend, monkeypatch, caplog):
     error = openai_error("AuthenticationError", 401, f"Incorrect API key provided: {SECOND_KEY}")
     with caplog.at_level(logging.DEBUG):
@@ -687,6 +723,7 @@ def test_the_command_takes_a_second_model(command, monkeypatch, capsys):
     assert set(made["mistral"].model.asked) == set(SIMPLE_STEPS)
     assert "anthropic claude-sonnet-5, key from ANTHROPIC_API_KEY; simple steps: mistral mistral-small-latest, " \
            "key from MISTRAL_API_KEY; at most $2.00" in err
+    assert err.count("costs more, not less") == 1
     assert_no_key("app", err, json.dumps(result))
 
 

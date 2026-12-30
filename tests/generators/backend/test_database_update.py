@@ -552,10 +552,40 @@ def test_a_number_that_gets_its_digits(app):
     _, listed = app.updated(["POST", "/book/", {"price": 0.1 + 0.2}], BOOKS)
     assert [book["price"] for book in listed] == [19.99, 0.3]
     app.generate(price(12, 3)).updated()
-    for digits in ((12, 1), (3, 2), ()):  # 19.99 has more digits after the point, or before it; and without a limit
+    for digits in ((12, 1), (3, 2)):  # 19.99 has more digits after the point, or before it
         app.generate(price(*digits))
         assert app.refused()[0].startswith("Book.price has another type now")
         assert "besser migrate" in app.log
+
+
+@pytest.mark.parametrize("digits, prices", [
+    ((10, 2), [19.99, 12, -0.01, 0, 99999999.99, None]), ((20, 2), [123456789012345680, 1234567890123.45]),
+    ((17, 16), [0.1234567890123456, 0.1])])
+def test_a_number_that_loses_its_digits_again(app, digits, prices):
+    """The app did not start, although a number without a precision and a scale holds each of these."""
+    def books(**options):
+        return cls("Book", text("title"), Property("price", FloatType, is_optional=True, **options))
+
+    records = [{"title": str(number), "price": price} for number, price in enumerate(prices)]
+    app.generate(books(precision=digits[0], scale=digits[1])).start(*(["POST", "/book/", book] for book in records))
+    _, listed = app.generate(books()).updated(["POST", "/book/", {"title": "new", "price": 1.23456789}], BOOKS)
+    assert {book["title"]: book["price"] for book in listed} == {
+        **{book["title"]: book["price"] for book in records}, "new": 1.23456789}
+    app.start()  # nothing is left to change
+    assert UPDATED not in app.log
+
+
+@pytest.mark.parametrize("value", ["9007199254740993", "-9007199254740993", "0.12345678901234567891", "1e350"])
+def test_a_number_that_a_float_does_not_hold_stops_the_start(app, value):
+    """Entered with another program: the app itself writes only numbers that a float holds."""
+    with_book(app, Property("price", FloatType, precision=400, scale=20), record={"price": 1.5})
+    app.sql(f"UPDATE book SET price = {value}")
+    app.generate(cls("Book", Property("price", FloatType)))
+    if app.is_sqlite and not value.lstrip("-").isdigit():  # it made a float of the number when it was entered
+        app.updated()
+    else:
+        [problem] = app.refused()
+        assert problem.startswith("Book.price has another type now (") and "1 record has a value that may not" in problem
 
 
 def test_a_sum_that_gets_its_digits(app):

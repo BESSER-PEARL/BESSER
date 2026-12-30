@@ -54,7 +54,8 @@ from baf import nlp
 {% endif %}
 {% endfor %}
 {% for mapping in (personalization_mapping if personalization_mapping is defined and personalization_mapping else []) %}
-{% for state in (mapping.agent_model if mapping.agent_model is defined else mapping.model).states if is_class(state, 'ReasoningState') %}
+{% set profile_agent = mapping.agent_model if mapping.agent_model is defined else mapping.model %}
+{% for state in (profile_agent.states if profile_agent else []) if is_class(state, 'ReasoningState') %}
 {% set reasoning_states_ns.items = reasoning_states_ns.items + [state] %}
 {% endfor %}
 {% endfor %}

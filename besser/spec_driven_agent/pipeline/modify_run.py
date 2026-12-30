@@ -68,6 +68,12 @@ from besser.spec_driven_agent.planning.requirements_ledger import (
 )
 from besser.spec_driven_agent.planning.user_request import user_request
 from besser.spec_driven_agent.planning.specification import validate_specification
+from besser.spec_driven_agent.planning.stack_metadata import (
+    is_scaffold_stack,
+    replaces_scaffold,
+    routed_frontend_framework,
+    scaffold_stack,
+)
 from besser.spec_driven_agent.planning.target import (
     MODIFY_RULES,
     OTHER,
@@ -1348,6 +1354,9 @@ class ModifyRunMixin:
         """Generate the pages of the screens the GUI model gained since the previous run (web app only)."""
         if self._seed_generator_used != "generate_web_app" or self.gui_model is None or self.domain_model is None:
             return
+        if routed_frontend_framework(self._unsupported_stack) not in ("", "React"):
+            logger.info("No screens generated: the user asked for them in %s", self._unsupported_stack)
+            return
         started = time.time()
         delivered = (None if self._seed_output_files is None
                      else self._seed_output_files | self._seed_deleted_files)
@@ -1550,7 +1559,9 @@ class ModifyRunMixin:
         recorded = recipe.get("screen_output")
         if (isinstance(recorded, dict) and isinstance(recorded.get("besser_version"), str)
                 and isinstance(recorded.get("files"), dict)):
-            self._seed_screen_output = {"besser_version": recorded["besser_version"], "files": {
+            # This run's own record too, until it brings the screens up to the models: a run that
+            # does not must not lose it, or no later run could.
+            self._screen_output = self._seed_screen_output = {"besser_version": recorded["besser_version"], "files": {
                 rel: digest for rel, digest in recorded["files"].items()
                 if is_plain_relpath(rel) and isinstance(digest, str)}}
         run = recipe.get("run")
@@ -1637,11 +1648,19 @@ class ModifyRunMixin:
         self._modify_routing = routing
         # A feature is sometimes answered as a change: the same kind of app in the same stack is none.
         # "other" holds many kinds of software, so there the answer decides.
-        stack = routing.unsupported_stack.lower()
+        stack = routing.unsupported_stack
+        family = self._SCAFFOLD_FAMILIES.get(self._seed_generator_used or "")
+        same_stack = stack.lower() in ("", self._unsupported_stack.lower()) or (
+            not self._unsupported_stack and is_scaffold_stack(family, stack))
         changed = routing.changes_target and (
             routing.target.kind == OTHER
             or (seed is not None and seed.kind != routing.target.kind)
-            or stack not in ("", self._unsupported_stack.lower()))
+            or not same_stack)
+        if changed and replaces_scaffold(family, stack):
+            logger.info("Modify run: the app is rebuilt in %s; it is no longer %s output", stack, self._seed_generator_used)
+            self._seed_generator_used = None
+        elif same_stack and not self._unsupported_stack:
+            routing = dataclasses.replace(routing, unsupported_stack="")
         if changed:
             # An imported project has no recorded target; the request still replaces its stack.
             self._previous_target = seed or dataclasses.replace(routing.target, description="project")
@@ -1658,6 +1677,9 @@ class ModifyRunMixin:
             f"The existing app was built as: {seed.description or seed.kind} ({seed.kind}).\n"
             if seed is not None else "The existing app's target was not recorded.\n"
         )
+        stack = self._unsupported_stack or scaffold_stack(self._SCAFFOLD_FAMILIES.get(self._seed_generator_used or ""))
+        if stack:
+            existing += f"Its stack: {stack}.\n"
         try:
             classes = sorted(c.name for c in self.domain_model.get_classes()) if self.domain_model else []
         except Exception:

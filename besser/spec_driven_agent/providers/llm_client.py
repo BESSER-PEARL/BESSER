@@ -324,8 +324,9 @@ class UsageTracker:
         if self._run is not None:
             self._run.record_reasoning(chars)
 
-    def seed_cost(self, usd: float) -> None:
-        """Add already-spent cost (e.g. from a checkpoint on resume).
+    def seed_cost(self, usd: float, other_payer_usd: float = 0.0) -> None:
+        """Add already-spent cost (e.g. from a checkpoint on resume), ``other_payer_usd`` of it by a
+        second model somebody else pays for.
 
         Without this, a crash-resume cycle restarts the tracker at $0
         and the cost cap only covers post-resume spend — a resumed run
@@ -334,6 +335,7 @@ class UsageTracker:
         if usd and usd > 0:
             self._extra_cost_usd += float(usd)
             self.seeded_cost_usd += float(usd)
+            self.other_payer_cost_usd += float(other_payer_usd)
 
     def reprice(self, model: str, billed: bool, route: "str | None" = None, reason: "str | None" = None,
                 route_kind: "str | None" = None, seconds: "float | None" = None) -> None:

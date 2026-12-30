@@ -396,6 +396,26 @@ def test_repair_resume_retains_corrected_state_but_rechecks_results(simple_model
     assert load_checkpoint(str(tmp_path)) is None
 
 
+@pytest.mark.parametrize("own_key_first, user_pays", [(True, 0.30), (False, 0.10)])
+def test_resume_keeps_who_paid_for_the_spend_before_the_stop(
+        simple_model, tmp_path, monkeypatch, own_key_first, user_pays):
+    """The checkpoint held one total, so a resume counted a second model's spend as the first payer's."""
+    client = _ScriptedClient([])
+    client.usage.billed_to_user = own_key_first
+    client.usage.seed_cost(0.40)
+    client.usage.other_payer_cost_usd = 0.10  # what the second model, on somebody else's account, spent
+    stopped = LLMOrchestrator(llm_client=client, domain_model=simple_model, output_dir=str(tmp_path),
+                              use_streaming=False, enable_tracing=False)
+    stopped._project_fingerprint = stopped._compute_project_fingerprint("Build a blog")
+    stopped._save_checkpoint_for_turn(1, [{"role": "user", "content": "Build a blog"}], "Build a blog")
+
+    resumed = _resume_without_llm(simple_model, tmp_path, monkeypatch)
+
+    resumed.client.usage.billed_to_user = own_key_first
+    assert resumed.client.usage.estimated_cost == pytest.approx(0.40)
+    assert resumed.client.usage.user_cost == pytest.approx(user_pays)
+
+
 class _KilledWorker(_ScriptedClient):
     """Dies like a killed worker on the call after its script: Phase 2 cannot catch it."""
 

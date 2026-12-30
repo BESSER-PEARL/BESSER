@@ -127,6 +127,8 @@ class Checkpoint:
     # The routing answer's ``unsupported_stack`` (``None``: no routing answer);
     # it picks the prompt's stack idioms.
     routed_stack: str | None = None
+    # The part of ``estimated_cost_usd`` a second model with another payer spent.
+    other_payer_cost_usd: float = 0.0
     # The architecture the run planned (``planning/architecture.py``): an LLM call, not asked again.
     architecture: dict | None = None
     # Set once the packaged run's installed and built folders were removed
@@ -147,6 +149,7 @@ class Checkpoint:
             "inventory": self.inventory,
             "generator_used": self.generator_used,
             "estimated_cost_usd": self.estimated_cost_usd,
+            "other_payer_cost_usd": self.other_payer_cost_usd,
             "compaction_count": self.compaction_count,
             "project_fingerprint": self.project_fingerprint,
             "saved_at": self.saved_at,
@@ -463,6 +466,7 @@ def load_checkpoint(output_dir: str) -> Checkpoint | None:
             inventory=data.get("inventory", ""),
             generator_used=data.get("generator_used"),
             estimated_cost_usd=float(data.get("estimated_cost_usd", 0.0)),
+            other_payer_cost_usd=float(data.get("other_payer_cost_usd") or 0.0),
             compaction_count=int(data.get("compaction_count", 0)),
             project_fingerprint=data.get("project_fingerprint", ""),
             saved_at=float(data.get("saved_at", 0.0)),

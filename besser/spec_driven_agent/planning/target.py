@@ -89,6 +89,15 @@ MODIFY_TOOL_PROPERTIES = {
     "is_failure_report": {"type": "boolean"},
     "reported_entity": {"type": "string"},
 }
+# There the stack is also what tells a rewrite into BESSER's own stack from a feature.
+MODIFY_STACK_PROPERTIES = {
+    "unsupported_stack": {
+        "type": "string",
+        "description": (STACK_TOOL_PROPERTIES["unsupported_stack"]["description"]
+                        + " When the request rebuilds the existing app in another stack: that stack, "
+                          "also one BESSER generates, e.g. 'Django'."),
+    },
+}
 
 MODIFY_RULES = """\
 EXISTING APP: this request changes an app that already exists (described below).
@@ -98,6 +107,9 @@ EXISTING APP: this request changes an app that already exists (described below).
   API-only backend a web UI is one too: it becomes a web_app. Everything else is false:
   new features, endpoints, status codes, error handling, logging, fixes, and naming the
   same target in other words.
+- unsupported_stack here: when the request rebuilds the app in another stack than the
+  one it has, name the new one, also when BESSER generates it ("rewrite it in Django":
+  "Django"; "move it to React and FastAPI": "React + FastAPI").
 - target_kind / target_description: the whole app after this request. Unless
   changes_target is true, answer the existing app's kind and description, even when
   the request is about one part of it (the API, a screen, the database).

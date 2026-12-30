@@ -639,6 +639,14 @@ Spec-Driven Agent
 * When the provider starts to refuse your API key in the middle of a run, you get the files written so far. When only the
   connection is lost, **Reconnect** follows the run again. Opening another project stops a run, so the editor asks first.
 * A run for a web app stops when its screens cannot be read, and says where. It built the app without them before.
+* **A request to rewrite an app in another framework is followed**, also when BESSER generates that framework ("rewrite it
+  in Django"). Before, the run kept the framework the app had. Screens you change in the editor still reach the pages after
+  a run that was stopped and resumed.
+* **A good app is not called broken.** An app that needs environment variables, a Django app named ``data`` and a frontend
+  with lint warnings pass the checks. A build that loads fonts from the internet is listed as not checked. The agent no
+  longer changes such code.
+* **A run leaves nothing running.** What its commands started stops with it, on macOS too, and a run on a Linux server may
+  use 10 GB of disk.
 * **It repeats less.** A check that BESSER ran after the agent's last change counts, so the agent is not asked to run it
   again. A menu that several screens share is described to the model once.
 

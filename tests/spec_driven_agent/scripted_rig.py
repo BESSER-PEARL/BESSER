@@ -287,8 +287,10 @@ def runner_request(*, max_runtime_seconds: int = 1200):
 
 
 def run_through_runner(monkeypatch, runtime, agent: ScriptedAgent, transport: FakeAnthropic | None = None, *,
-                       resume_run_id: str | None = None, run_id: str | None = None) -> RunnerRun:
+                       resume_run_id: str | None = None, run_id: str | None = None,
+                       edit: tuple[str, str] | None = None) -> RunnerRun:
     """One whole run of the Shelf request through the backend runner, as the editor starts it.
+    ``edit`` is (base run id, message) of an edit; a resume gets no mode, as from its route.
 
     The runner builds the real ``ClaudeLLMClient`` and orchestrator; only the SDK client under the
     provider is ``transport`` (default: :class:`FakeAnthropic`). Settings, the workspace root and the
@@ -316,8 +318,12 @@ def run_through_runner(monkeypatch, runtime, agent: ScriptedAgent, transport: Fa
     monkeypatch.setattr(runner_module, "create_llm_client", scripted_client)
     monkeypatch.setattr(runner_module, "LLMOrchestrator", Orchestrator)
     monkeypatch.setattr(llm_client, "_backoff_seconds", lambda error, attempt: 0.0)
-    runner = runner_module.SmartGenerationRunner(runner_request(), runtime=runtime, run_id=run_id,
-                                                 resume_run_id=resume_run_id)
+    request, options = runner_request(), {}
+    if edit:
+        request = request.model_copy(update={"mode": "modify", "base_run_id": edit[0], "instructions": edit[1]})
+        options = {} if resume_run_id else {"mode": "modify", "base_run_id": edit[0]}
+    runner = runner_module.SmartGenerationRunner(request, runtime=runtime, run_id=run_id,
+                                                 resume_run_id=resume_run_id, **options)
     frames: list[dict] = []
 
     async def consume():

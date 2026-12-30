@@ -121,8 +121,8 @@ class SQLGenerator(GeneratorInterface):
             ddl_dump_code = '''
 
 from sqlalchemy import (
-    CheckConstraint as _CheckConstraint, String as _String, column as _column,
-    create_mock_engine as _create_mock_engine, literal as _literal,
+    CheckConstraint as _CheckConstraint, Index as _Index, String as _String, UniqueConstraint as _UniqueConstraint,
+    and_ as _and, column as _column, create_mock_engine as _create_mock_engine, literal as _literal,
 )
 from sqlalchemy.schema import CreateIndex, CreateTable
 import os
@@ -161,7 +161,8 @@ if 'DIALECT_PLACEHOLDER'.lower() == 'postgresql':
     for table in Base.metadata.tables.values():
         for col in table.columns:
             if isinstance(col.type, Enum):
-                enum_name = getattr(col.type, 'name', None) or (getattr(col, 'name', 'unknown_enum') + '_enum')
+                enum_name = _ddl_dialect.identifier_preparer.quote(  # as the column names it: an enumeration Order
+                    getattr(col.type, 'name', None) or (getattr(col, 'name', 'unknown_enum') + '_enum'))
                 enum_class = getattr(col.type, 'enum_class', None)
                 if enum_class:
                     enum_values = [repr(e.value) for e in enum_class]
@@ -174,6 +175,13 @@ for table in Base.metadata.sorted_tables:
             if enum_class:
                 table.append_constraint(_CheckConstraint(
                     _column(col.name).in_([_literal(e.value, _String) for e in enum_class])))
+    if 'DIALECT_PLACEHOLDER' == 'mssql':  # UNIQUE takes one row without a value there: an index can leave these out
+        for key in [key for key in table.constraints if isinstance(key, _UniqueConstraint)]:
+            optional = [col for col in key.columns if col.nullable]
+            if optional:
+                table.constraints.remove(key)
+                _Index("_".join(["uq", table.name, *(col.name for col in key.columns)])[:128], *key.columns, unique=True,
+                       mssql_where=_and(*(col.isnot(None) for col in optional)))
     ddl_statements.append(str(CreateTable(table).compile(dialect=_ddl_dialect)))
     for index in sorted(table.indexes, key=lambda index: index.name):
         ddl_statements.append(str(CreateIndex(index).compile(dialect=_ddl_dialect)))

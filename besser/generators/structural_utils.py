@@ -342,8 +342,8 @@ def settable_ends(domain_class: Class, model: DomainModel) -> List[Property]:
     """The ends a record of ``domain_class`` can be created or changed with, oldest first: each end the
     ``<Class>Create`` schema has a field for and the class can navigate or a new record must name.
 
-    An association class has the two ends of the association it materializes and its other to-one ends: the
-    backend stores no list that is sent with a link."""
+    An association class has the two ends of the association it materializes and its other to-one ends: no
+    form offers its lists, though the backend stores one that is sent with a link."""
     fkeys, link_classes, demanded = get_foreign_keys(model), _link_classes(model), get_demanded_ends(model)
     ends = {end for end in domain_class.all_association_ends()
             if _is_offered(end, fkeys, link_classes) or end_key(end) in demanded}

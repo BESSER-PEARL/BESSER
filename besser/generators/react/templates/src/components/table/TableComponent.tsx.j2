@@ -561,7 +561,8 @@ export const TableComponent: React.FC<Props> = ({
   const coerceLinkAttrValue = (field: { type?: string; nullable?: boolean }, value: any): any => {
     const { type } = field;
     if (value === "" || value === undefined || value === null) {
-      if (type === 'bool' || type === 'boolean') return false;
+      // A box that is not ticked is "no", but a link that was stored without a value keeps none
+      if (type === 'bool' || type === 'boolean') return value === "" && field.nullable ? null : false;
       return field.nullable ? null : undefined; // undefined is not sent: the backend applies its default
     }
 {% if many_valued %}
@@ -1368,7 +1369,7 @@ export const TableComponent: React.FC<Props> = ({
                             col.associationClass!.fields.forEach(linkField => {
                               link[linkField.name] = coerceLinkAttrValue(
                                 linkField,
-                                getLinkAttrValue(col.field, String(v), linkField.name)
+                                linkAttrValues[col.field]?.[String(v)]?.[linkField.name]
                               );
                             });
                             return link;
@@ -1386,6 +1387,11 @@ export const TableComponent: React.FC<Props> = ({
                       }
                     } else {
                       const value = formValues[col.field];
+                      if (modalMode === 'edit' && col.nullable && value === '') {
+                        // Stored without a value, or cleared: a box nobody ticked is not "no", nor is a default chosen
+                        processedValues[col.field] = null;
+                        return;
+                      }
                       if (col.type === 'enum' && (value === undefined || value === null || value === '')) {
                         // No literal chosen: leave the field out so the backend applies the
                         // attribute's default (or reports it missing) instead of rejecting ""

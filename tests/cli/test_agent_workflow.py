@@ -7,11 +7,13 @@ import re
 import sys
 import textwrap
 import time
+import tomllib
 from pathlib import Path
 
 import pytest
 
 from besser.cli.agent_files import GUI_GUIDE, GUIDE, guide_text
+from besser.generators.regeneration import RECORD_FILENAME
 
 needs_pygit2 = pytest.mark.skipif(importlib.util.find_spec("pygit2") is None,
                                   reason='regenerate merges with pygit2: pip install "besser[regen]"')
@@ -200,9 +202,9 @@ def test_init_sets_up_a_project_that_apply_builds(besser, tmp_path):
 def test_init_turns_on_uniform_responses(besser, tmp_path, kind, generator):
     assert besser("init", "--kind", kind).returncode == 0
 
-    assert (tmp_path / "besser.toml").read_text().endswith(
-        f'[output.{generator}]\ngenerator = "{generator}"\ndir = "{generator}"\n'
-        "options = { tests = true, uniform_responses = true }\n")
+    config = re.sub(r', docker_name = "[a-z0-9-]+"', "", (tmp_path / "besser.toml").read_text())
+    assert config.endswith(f'[output.{generator}]\ngenerator = "{generator}"\ndir = "{generator}"\n'
+                           "options = { tests = true, uniform_responses = true }\n")
 
 
 # A class of the starter model without a to-many end answers POST and PUT like GET, in the new project.
@@ -954,3 +956,28 @@ def test_apply_says_when_the_database_of_the_app_has_the_earlier_tables(besser, 
             "its next start the backend changes it and keeps its rows, or stops and says why; after a rename, "
             "'besser migrate' keeps its rows") in changed.stderr
     assert "still has the earlier ones" not in besser("apply", output=None).stderr  # nothing changed since
+
+
+def test_every_new_web_app_has_a_name_of_its_own_in_docker(besser_process, tmp_path):
+    """Each project has its app in ``web_app/``, so Compose gave all of them one volume and mixed their records."""
+    def docker_name(folder):
+        root = tmp_path / folder
+        root.mkdir(parents=True, exist_ok=True)
+        assert besser_process("init", str(root), "--kind", "gui").returncode == 0
+        options = tomllib.loads((root / "besser.toml").read_text(encoding="utf-8"))["output"]["web_app"]["options"]
+        assert options["tests"] and options["uniform_responses"]
+        return options.get("docker_name")
+
+    names = [docker_name(folder) for folder in ("a/shop", "b/shop", "Ma Bibliothèque", "図書館")]
+    assert len(set(names)) == 4
+    assert [re.sub(r"-[0-9a-f]{6}$", "", name) for name in names] == ["shop", "shop", "ma-biblioth-que", "app"]
+
+    # Set up again beside its app, a project keeps the name it runs under, and an app without one stays without:
+    # another name is another volume, without the records.
+    web_app = tmp_path / "a" / "shop" / "web_app"
+    web_app.mkdir()
+    (web_app / RECORD_FILENAME).write_text("{}", encoding="utf-8")
+    for compose, kept in (('name: "shop-old"\n\nservices:\n', "shop-old"), ("services:\n", None)):
+        (web_app / "docker-compose.yml").write_text(compose, encoding="utf-8")
+        (tmp_path / "a" / "shop" / "besser.toml").unlink()
+        assert docker_name("a/shop") == kept

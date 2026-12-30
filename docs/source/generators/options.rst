@@ -171,6 +171,10 @@ full-stack web app (FastAPI + React + Docker) (``web_app``)
      - Every route needs a signed-in account, and a web app shows sign-in, the account menu and the accounts. The first person who opens the app becomes its administrator and adds the others, so open it yourself first.
      - on, off
      - off
+   * - ``docker_name``
+     - Name of the app's containers and of the volume with its records, instead of the folder's name: apps in folders of the same name then keep their own records. Under a new name the app starts without records.
+     - text
+     - none
 
 SQLAlchemy ORM models (``sqlalchemy``)
 --------------------------------------

@@ -86,6 +86,9 @@ Deleting the whole of a composition deletes its parts: the key of the part has `
 none, since it refuses a table that two such keys can reach; delete the parts there first. An attribute with several
 values is a text column with a JSON list.
 
+Every link has its foreign key. Where tables need each other, or a class needs itself (an employee with a required
+manager), an ``ALTER TABLE`` after the tables adds the key that closes the circle; SQLite takes it within the table.
+
 The script creates the same indexes on foreign keys as the :doc:`SQLAlchemy models <alchemy>`, after each table.
 
 .. _sql-ocl-check-constraints:

@@ -8,6 +8,7 @@ from decimal import ROUND_CEILING, Decimal
 from enum import Enum
 from functools import cached_property
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
+from urllib.parse import urlencode
 
 from besser.BUML.metamodel.gui import (
     Alert,
@@ -1267,8 +1268,19 @@ class GuiSerializationMixin:
             node["mode"] = form.mode
             if domain_class is not None:
                 node["kept"] = self._kept_values(domain_class, offered)
+                node["open_as"] = self._open_record_as(domain_class)
         node.update(self._success_page(form))
         node["success_message"] = form.success_message
+
+    def _open_record_as(self, cls: Class) -> Optional[Dict[str, Any]]:
+        """How the API addresses the record of the page as one of ``cls``, a parent of its class: a subclass can have a
+        key of its own. None when the page shows a record of ``cls`` itself, or of a class that is no ``cls``."""
+        shown = self._current_screen.record_class
+        if shown is cls or not self._is_kind_of(shown, cls):
+            return None
+        type_field = self._type_field(cls)
+        return self._clean_dict({"cls": shown.name, "keyFields": self._row_key_fields(cls),
+                                 "query": f"?{urlencode({type_field: shown.name.lower()})}" if type_field else None})
 
     def _success_page(self, form: Form) -> Dict[str, Any]:
         """The page a form opens after saving and, for a record page, the record it opens there: the one just saved

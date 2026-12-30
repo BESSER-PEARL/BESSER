@@ -61,6 +61,7 @@ Options
   ``Generated app`` when it still has the editor's default name. The editor passes the name of the project. The database file is
   named after the class diagram in any case, so a new name moves no data.
 - ``uniform_responses`` and ``tests``: passed to the :doc:`backend` generator. Default: ``False``.
+- ``docker_name``: the name of the app in Docker, see `The records in Docker`_. Default: none.
 - ``built_with_besser``: show a small "Built with BESSER" link at the foot of the app. Default: ``True``.
 - ``agent_models``, ``agent_configs`` and ``link_agent_database``: agents in the app, see `Multi-agent projects`_. The older
   ``agent_model`` and ``agent_config`` take one agent.
@@ -148,6 +149,26 @@ This starts:
 On a phone in the same network, open ``http://<address of the computer>:3000``: the app calls the
 backend and the agents of the host it was opened on. To use another backend, set ``VITE_API_URL``
 when building: ``VITE_API_URL=https://api.example.com docker compose up --build``.
+
+The records in Docker
+"""""""""""""""""""""
+
+The records are in a Docker volume, which stays when you build the app again or run ``docker compose down``. Compose names
+the volume after the folder of ``docker-compose.yml``, so two apps in folders of the same name (``web_app``) share one.
+``docker_name`` gives an app a name of its own: lowercase letters, digits, ``-`` and ``_``. ``besser init`` writes one into
+the ``besser.toml`` of each new project, such as ``docker_name = "library-1a2b3c"``.
+
+Another name is another, empty volume. So an app that ran before keeps the one it has until you set the option yourself. To
+take its records along, copy them out under the old name and in under the new one:
+
+.. code-block:: bash
+
+   docker compose cp backend:/app/data/. backend/data    # in the app's folder, while it runs
+   docker compose down
+   # set docker_name, generate the app again, then:
+   docker compose up --build -d
+   docker compose cp backend/data/. backend:/app/data
+   docker compose restart backend
 
 Without Docker
 ^^^^^^^^^^^^^^

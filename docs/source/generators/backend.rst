@@ -969,7 +969,8 @@ adds a key. The default is off because deployed apps and their clients read the
 historical shapes; ``besser init`` turns it on for a new project
 (``options = { uniform_responses = true }`` in its ``besser.toml``), and the
 :doc:`full_web_app` (``web_app``) takes the same option and passes it to the backend it
-writes (its React frontend reads only the status of a create or update, then the list).
+writes. The typed client of its frontend and ``API.md`` follow it: ``(await bookApi.create(...)).id`` is the new id
+with and without the option.
 
 The option changes nothing else: an association class is addressed by the ids of
 its two ends and answers the bare link on ``GET``, ``POST`` and ``PUT`` alike;
@@ -1028,7 +1029,9 @@ plain join table:
 - ``GET /booking/?detailed=true`` returns the linked records and, as ``<end>_links`` (``rooms_links``), the rows of the
   association class. On the association class itself it returns the two linked records under the names of the ends.
 - The association class has its own endpoints. Its create body holds one field per end plus its attributes, and a
-  single link is addressed by both keys (``/reservedroom/{bookings_id}/{rooms_id}/``).
+  single link is addressed by both keys (``/reservedroom/{bookings_id}/{rooms_id}/``). Further lists of the class, such as
+  the discounts of an order line, are stored with it: ``PUT`` replaces a list it is sent and keeps one left out, and an id
+  that does not exist is refused.
 - The id attribute of a linked class need not be called ``id``: ``Room.number`` is the key of its records.
 
 

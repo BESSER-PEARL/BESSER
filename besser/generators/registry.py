@@ -425,7 +425,17 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
         id="web_app",
         class_path="besser.generators.web_app:WebAppGenerator",
         models=("domain", "gui"),
-        declared=(_UNIFORM_RESPONSES, _LIST_SEARCH, _API_TESTS, _ACCOUNTS),
+        declared=(
+            _UNIFORM_RESPONSES, _LIST_SEARCH, _API_TESTS, _ACCOUNTS,
+            GeneratorOption(
+                # Unset by default: an app that has records in Docker would start without them. ``besser init`` sets it.
+                name="docker_name", label="Name in Docker", type="string", optional=True,
+                description=(
+                    "Name of the app's containers and of the volume with its records, instead of the folder's name: apps "
+                    "in folders of the same name then keep their own records. Under a new name the app starts without records"
+                ),
+            ),
+        ),
         category="web_framework",
         output_type="zip",
         file_extension=".zip",

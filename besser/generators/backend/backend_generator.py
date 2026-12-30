@@ -203,7 +203,7 @@ class BackendGenerator(GeneratorInterface):
 
         # The routes above as data, and as a reference for people and coding agents.
         served_model = without_repetitions(model)
-        contract = build_api_contract(served_model, self.http_methods, self.list_search)
+        contract = build_api_contract(served_model, self.http_methods, self.list_search, self.uniform_responses)
         # A name is text, not markup: "_draft_" and "C#" stay as they are.
         title = re.sub(r"([\\`*_\[\]<>#])", r"\\\1", " ".join((self.api_title or default_api_title(self.model)).split()))
         self._write_file(API_CONTRACT_FILE, json.dumps(contract, indent=2) + "\n", output_dir=backend_folder_path)

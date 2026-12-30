@@ -386,7 +386,9 @@ neither a ``besser.toml`` nor the agent files, which describe the
 Both options are also on the ``web_app`` output of ``--kind gui``. ``uniform_responses`` makes
 ``POST /x/`` and ``PUT /x/{x_id}/`` of the generated API answer what
 ``GET /x/{x_id}/`` answers, for every class; it is off by default, for apps
-generated before it (see :ref:`backend-response-shapes`). ``.ignore`` then reads:
+generated before it (see :ref:`backend-response-shapes`). A web app also gets a ``docker_name`` made of the name of
+the project's folder and a short code, so that two projects do not share their records in Docker (see
+:doc:`generators/full_web_app`). ``.ignore`` then reads:
 
 .. code-block:: text
 

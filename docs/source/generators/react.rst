@@ -186,6 +186,8 @@ Dynamic data tables with:
   entry with ``"fixed": true`` is asked for in the Add dialog and only shown in the
   Edit dialog: the key of a record, a password and the two records an association
   class joins, which the backend's update never changes. An edit form shows these too
+- An optional yes/no that nobody answered stays empty when another field of its row is changed in the table
+- An edit form of a class also works on the page of a record of its subclass: a form of Person on the page of a Student
 - The binding's filter (``DataBinding.filter_expression``) applied to the rows,
   as charts and metric cards apply it, also after a write reloads them. A text
   filter joins conditions with ``and`` and ``or`` (``and`` binds closer), and

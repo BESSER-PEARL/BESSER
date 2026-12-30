@@ -1081,3 +1081,38 @@ def test_an_enumeration_column_takes_its_literals_only(tmp_path, dialect):
     SQLGenerator(DomainModel("Work", types={task, status}), output_dir=str(tmp_path), sql_dialect=dialect).generate()
     ddl = (tmp_path / f"tables_{dialect}.sql").read_text(encoding="utf-8")
     assert re.search(r"CHECK \(\[?\"?status\]?\"? IN \(N?'(OPEN|DONE)', N?'(OPEN|DONE)'\)\)", ddl), ddl
+
+
+def _company(association="manages"):
+    """An Employee with a required manager; a Head and a Dept that need each other; one enumeration in three columns."""
+    level = Enumeration("Level", literals={EnumerationLiteral("LOW"), EnumerationLiteral("HIGH")})
+    employee, head, dept = (Class(name, attributes={Property("name", StringType), Property("level", level)})
+                            for name in ("Employee", "Head", "Dept"))
+    one, many = Multiplicity(1, 1), Multiplicity(0, "*")
+    return DomainModel("Company", types={employee, head, dept, level}, associations={
+        BinaryAssociation(association, {Property("manager", employee, multiplicity=one),
+                                        Property("reports", employee, multiplicity=many)}),
+        BinaryAssociation("runs", {Property("head", head, multiplicity=one), Property("runs", dept, multiplicity=one)}),
+        BinaryAssociation("works", {Property("dept", dept, multiplicity=one),
+                                    Property("staff", head, multiplicity=many)})})
+
+
+@pytest.mark.parametrize("association", ["manages", "manages_" + "a" * 60])
+@pytest.mark.parametrize("dialect", ["sqlite", "postgresql", "mysql", "mariadb", "mssql", "oracle"])
+def test_every_link_has_its_foreign_key(tmp_path, dialect, association):
+    """The key that closes a circle of tables was left out of the script without a word."""
+    SQLGenerator(_company(association), output_dir=str(tmp_path), sql_dialect=dialect).generate()
+    sql = _read_sql(tmp_path, dialect)
+    columns = set(re.findall(r"^\s*[\"`\[]?(\w+_id)[\"`\]]? \w+", sql, re.M))
+    keys = re.findall(r"FOREIGN KEY\s*\([\"`\[]?(\w+)", sql)
+    assert "manager_id" in columns and sorted(keys) == sorted(columns)
+    # SQLite adds no key to a table that exists, and needs none: it takes one to a table that comes later
+    added = re.findall(r"^ALTER TABLE .* ADD FOREIGN KEY.*;$", sql, re.M)
+    assert bool(added) == (dialect != "sqlite")
+    assert all(sql.index(line) > sql.rindex("CREATE TABLE") for line in added)
+
+
+def test_the_type_of_an_enumeration_is_created_once(tmp_path):
+    """PostgreSQL stopped at the second CREATE TYPE of the same name."""
+    SQLGenerator(_company(), output_dir=str(tmp_path), sql_dialect="postgresql").generate()
+    assert _read_sql(tmp_path, "postgresql").count("CREATE TYPE") == 1

@@ -417,3 +417,24 @@ def test_the_dialog_steps_by_the_scale_of_an_attribute_and_of_a_link(build_app):
         # A browser counts the steps from the minimum, and without one from the value typed: it took 5.555
         assert ("min={linkField.minValue}" in dialog) == ("step?: string" in dialog) == (fields is link)
         assert ('"step": "0.01"' in page) == ('"minValue": -9999.99' in page) == (fields is link)
+
+
+def test_an_edit_leaves_an_empty_yes_no_and_an_empty_choice_empty(build_app, run_ts):
+    """Saving another field of the row stored "no" where nobody had answered, and the default of a choice."""
+    table = build_app(CLASSES, PAGES).file("components", "table", "TableComponent.tsx")
+    start = table.index("const value = formValues[col.field];\n                      if (")
+    branch = table[start:table.index("\n                    }\n                  });", start)]
+    sent = run_ts("""
+const toValue = (type: string, text: string): any => Number(text);
+const sent = (modalMode: string, type: string, nullable: boolean, value: any) => {
+  const processedValues: any = {}, col = { type, nullable, field: "f" }, formValues: any = { f: value }, editRowData: any = {};
+  (() => { """ + branch + """ })();
+  return processedValues;
+};
+console.log(JSON.stringify([
+  sent("edit", "bool", true, ""), sent("edit", "enum", true, ""), sent("edit", "bool", true, false),
+  sent("edit", "bool", true, true), sent("edit", "bool", false, ""), sent("edit", "enum", false, ""),
+  sent("add", "bool", true, ""), sent("add", "enum", true, ""), sent("edit", "int", true, ""),
+]));
+""")
+    assert sent == [{"f": None}, {"f": None}, {"f": False}, {"f": True}, {"f": False}, {}, {"f": False}, {}, {"f": None}]

@@ -650,6 +650,16 @@ def relationship_routes(cls: Class, model: DomainModel) -> List[dict]:
     return builder.relationship_routes(cls, _Relations(cls, builder.fkeys, builder.assoc_by_association))
 
 
+def record_routes(cls: Class, model: DomainModel, http_methods=None,
+                  uniform_responses: bool = False) -> tuple[List[dict], List[str]]:
+    """The routes of ``cls`` alone that list, create, read and update its records or list the records at one of its
+    ends, as the contract of ``model`` has them, and the ``<end>_ids`` keys beside a wrapped record."""
+    builder = _ContractBuilder(model, http_methods, uniform_responses=uniform_responses)
+    relations = _Relations(cls, builder.fkeys, builder.assoc_by_association)
+    ids = [field["name"] for field in builder._record_ids(relations)]
+    return [route for route in builder.routes(cls, relations) if route["op"] in ("list", "create", "get", "update")], ids
+
+
 # -- API.md ---------------------------------------------------------------------------------------
 
 def _value_type(field: dict, enums: dict) -> str:

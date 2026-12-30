@@ -119,4 +119,4 @@ def test_an_association_class_saves_its_own_relation(run_generated_backend):
                       "moved": [moved.status_code, moved.json().get("teacher_id") == teachers[1]],
                       "unknown": unknown.status_code}))
     """)
-    assert result == {"created": [200, True], "moved": [200, True], "unknown": 400}
+    assert result == {"created": [200, True], "moved": [200, True], "unknown": 404}

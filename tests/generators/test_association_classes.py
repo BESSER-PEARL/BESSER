@@ -376,7 +376,7 @@ def test_standalone_rest_api_refuses_a_link_to_an_unknown_object(tmp_path, monke
     student, course = {"id": 1, "name": "Ana"}, {"id": 1, "title": "Maths"}
     link = {"id": 1, "grade": 5, "student": student, "course": course}
     assert client.post("/student/", json=student).status_code == 200
-    assert client.post("/enrollment/", json=link).status_code == 400
+    assert client.post("/enrollment/", json=link).status_code == 404
     assert client.post("/course/", json=course).status_code == 200
     assert client.post("/enrollment/", json=link).json()["student"]["name"] == "Ana"
 

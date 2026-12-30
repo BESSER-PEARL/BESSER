@@ -87,11 +87,11 @@ In ``rest_api.py``:
   integer ``id``;
 - ``PATCH /<class>/{id}/{attribute}?updated_data=<value>`` answers ``422`` for a value the class does not accept, and
   ``400`` for an attribute it does not have;
-- ``POST`` and ``PUT`` refuse a many-to-many id (``404``) or a many-to-one record (``400``) that does not exist yet,
+- ``POST`` and ``PUT`` refuse a many-to-many id or a many-to-one record that does not exist yet (``404``),
   unless the generator runs with ``nested_creations=True``;
 - an association class is posted with the two objects it links
   (``{"id": 1, "grade": 5, "student": {...}, "course": {...}}``), as the :doc:`Pydantic classes <pydantic>` require; a
-  linked object that does not exist is answered ``400``.
+  linked object that does not exist is answered ``404``.
 
 With ``backend=True`` the links of an association class are sent differently: see
 :ref:`backend-association-classes`.

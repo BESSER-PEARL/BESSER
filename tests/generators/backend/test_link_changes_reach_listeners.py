@@ -135,7 +135,7 @@ def test_a_rule_runs_when_the_link_is_changed_from_the_other_side(run_generated_
     assert found["create twice a day"][:2] == [422, taken] and found["add twice a day"][:2] == [422, taken]
     # The rule of the record that is sent reads its new links and its new attributes.
     assert found["too many"][:2] == [422, "The room is full"]
-    assert found["unknown"] == [400, "Booking with id 99 not found", []]
+    assert found["unknown"] == [404, "Booking with id 99 not found", []]
     # What was refused left nothing behind.
     assert found["stored"] == [[None, 1, 2, None], ["r1", "r2"]]
     assert found["reports"] == [200, [1, 2], [["x", [], 4, "boss"], ["y", [], 4, "boss"]]]

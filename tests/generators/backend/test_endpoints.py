@@ -8,7 +8,7 @@ from besser.BUML.metamodel.structural import (
     Multiplicity, Property, StringType,
 )
 from besser.generators.backend import BackendGenerator
-from besser.generators.backend.endpoints import class_endpoints
+from besser.generators.backend.endpoints import class_answers, class_endpoints
 
 ROUTE = re.compile(r'@router\.(get|post|put|patch|delete)\("([^"]+)"')
 
@@ -155,3 +155,67 @@ def test_only_the_routes_of_the_http_methods_are_listed(tmp_path, http_methods):
         assert listed == _generated(model, tmp_path / str(number), http_methods=http_methods)
         # Creating brings no route that deletes records, and deleting brings the one for many
         assert ("DELETE" in http_methods) == any(route.startswith("DELETE") and route.endswith("/bulk/") for route in listed)
+
+
+def _linked_model():
+    """A class with each kind of to-many end (one-to-many, many-to-many to another class, twice to the same class and
+    to itself, over an association class) and classes with one or none."""
+    person, team, task, tag, plain = (
+        Class(name=name, attributes={Property(name="label", type=StringType)})
+        for name in ("Person", "Team", "Task", "Tag", "Plain"))
+
+    def link(name, first, second, most=("*", "*")):
+        return BinaryAssociation(name=name, ends={
+            Property(name=end, type=cls, multiplicity=Multiplicity(0, upper))
+            for (end, cls), upper in zip((first, second), most)})
+
+    works = link("works", ("people", person), ("tasks", task))
+    return DomainModel(name="Links", types={
+        person, team, task, tag, plain,
+        AssociationClass(name="Work", attributes={Property(name="hours", type=IntegerType, is_optional=True)},
+                         association=works),
+    }, associations={
+        works, link("leads", ("leads", team), ("leader", person), ("*", 1)),
+        link("helps", ("helps", team), ("helpers", person)), link("reviews", ("reviews", team), ("reviewers", person)),
+        link("tagging", ("tagged", task), ("tags", tag)), link("friends", ("friends", person), ("friend_of", person)),
+    })
+
+
+@pytest.mark.parametrize("uniform", [True, False])
+def test_the_answers_info_names_are_those_the_backend_gives(run_generated_backend, uniform):
+    """An agent guessed the keys: a many-to-many end is "<other class>_ids" for one class and "<end>_ids" for another."""
+    model = _linked_model()
+    said = {cls.name.lower(): class_answers(cls, model, uniform_responses=uniform) for cls in model.get_classes()}
+
+    given = run_generated_backend(model, """
+    found = {}
+    for name in ("person", "team", "task", "tag", "plain"):
+        created = client.post(f"/{name}/", json={"label": "a"}).json()
+        found[name] = {"POST": created, "GET": client.get(f"/{name}/1/").json(),
+                       "PUT": client.put(f"/{name}/1/", json={"label": "b"}).json(),
+                       "list": client.get(f"/{name}/").json()}
+    link = {"people": 1, "tasks": 1}
+    found["work"] = {"POST": client.post("/work/", json=link).json(), "GET": client.get("/work/1/1/").json(),
+                     "PUT": client.put("/work/1/1/", json=link).json(), "list": client.get("/work/").json()}
+    found["related"] = client.get("/person/1/helps/").json()
+    print(json.dumps(found))
+    """, uniform_responses=uniform)
+
+    assert list(given.pop("related")) == ["person_id", "helps_count", "helps"]
+    assert 'GET /person/{person_id}/<end>/: {"person_id": id, "<end>_count": int, "<end>": [object, ...]}' \
+        in said["person"]
+    for name, answers in given.items():
+        shape_of = {route: shape for text in said[name] for routes, shape in [text.split(": ", 1)]
+                    for route in routes.split(", ")}
+        for verb, body in answers.items():
+            route = next(route for route in shape_of if (
+                route == f"GET /{name}/" if verb == "list" else
+                route.startswith(f"{verb} /{name}/") and "<end>" not in route
+                and (verb == "POST" or "{" in route)))
+            if verb == "list":
+                assert shape_of[route] == "[object, ...]" and isinstance(body, list)
+            elif shape_of[route] == "the object itself":
+                assert name not in body and not [key for key in body if key.endswith("_ids")], (route, body)
+            else:
+                keys = re.findall(r'"(\w+)": ', shape_of[route])
+                assert sorted(keys) == sorted(body) and keys[0] == name, (route, body)

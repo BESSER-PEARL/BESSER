@@ -45,7 +45,7 @@ def _model(minimum: int, use_is_navigable: bool = False) -> DomainModel:
 def test_a_mandatory_end_is_accepted_and_stored(run_generated_backend):
     answers = run_generated_backend(_model(minimum=1), _FAMILY)
 
-    expected = {"without": 422, "unknown": 400, "created": [200, 1], "bulk": 200, "moved": 2}
+    expected = {"without": 422, "unknown": 404, "created": [200, 1], "bulk": 200, "moved": 2}
     assert answers == {"repair": expected, "warrantyrepair": expected}
 
 

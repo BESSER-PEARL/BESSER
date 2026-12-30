@@ -534,7 +534,7 @@ def test_make(client, make):
     assert (stay["room_id"], stay["nights"]) == (room["number"], 9)
     assert len(client.get("/room/").json()) == 3
 
-    with pytest.raises(AssertionError, match=r"POST /stay/ answered 400.*Room not found"):
+    with pytest.raises(AssertionError, match=r"POST /stay/ answered 404.*Room not found"):
         make("Stay", room="no such room")
     with pytest.raises(LookupError, match="Cabin is not a class of this API.*guest, room, stay"):
         make("Cabin")

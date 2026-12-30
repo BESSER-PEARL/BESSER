@@ -483,6 +483,9 @@ the editor it is "Search and number ranges in lists".
 **Requests that the API cannot handle answer 422** and name the field: a whole number of more than 64 bits, a number that is
 infinite, a page of more than 1000 records, and more than 1000 items in one bulk request.
 
+**The id of a record that does not exist answers 404** in a request body too, for every kind of association; for some it
+was 400. A required link that is missing answers 422, an empty list included.
+
 * A generated backend has a ``README.md`` that says how to install and start it and create a first record. A README of your
   own is kept.
 * A method that raises ``ValueError`` answers 400 with its message instead of 500.
@@ -494,6 +497,8 @@ infinite, a page of more than 1000 records, and more than 1000 items in one bulk
    * Split bulk requests of more than 1000 items. ``limit=0`` is refused: ``/count/`` gives the total.
    * Records of a class with a text identifier, and of an association class, can come in another order. A client that sent
      ``sort`` or an enumeration to a list was ignored before, and is obeyed now.
+   * Code that checks for 400 after it sent an unknown id, or an empty list for a required link, now gets 404 or 422. The
+     standalone REST API answers 404 to an unknown record too.
    * In a chart, write a filter on an enumeration as in the model: ``ACTIVE``, not ``active``.
    * The backend needs FastAPI 0.110 or newer.
    * Foreign key columns have an index. The backend adds them to an existing SQLite or PostgreSQL database when it starts.

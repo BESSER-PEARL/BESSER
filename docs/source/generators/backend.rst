@@ -911,11 +911,11 @@ How the model shapes these endpoints:
   long text: unbounded on PostgreSQL and SQLite, up to 64 KB on MySQL, 4000
   characters on Oracle (see :doc:`alchemy`).
 * An association end with a **lower bound of 1** is required by ``POST``: a to-one end on the side that holds
-  the foreign key, and a many-to-many end (a missing one is refused with ``422``, an empty list with ``400``).
+  the foreign key, and a many-to-many end (a missing one and an empty list are refused with ``422``).
   The many end of a one-to-many without an association class is not, whatever its lower bound, since each of its
   records names this one: an order is created without lines, then its lines are added, and deleting the last line
   is refused unless the whole order goes. An order also keeps the number of lines it needs: an empty list, or
-  moving a line away, is refused (``400`` or ``409``) when that would leave too few. While it has fewer than it
+  moving a line away, is refused (``422`` or ``409``) when that would leave too few. While it has fewer than it
   needs, an empty list is accepted if its lines can do without an order. Of a one-to-one required on both ends,
   only the side that holds the key requires the other.
 
@@ -931,6 +931,8 @@ How the model shapes these endpoints:
   An app generated again over the database of an earlier version of BESSER can have a waiting link whose column
   there is still required: the first record without it is refused with ``409`` until
   :doc:`besser migrate <../cli/migrate>` has changed the table.
+* An id in a request body that names no record is answered ``404``, at every kind of association end, as is one in
+  the path.
 * A ``DELETE`` that would leave another record without a link it requires is
   refused with ``409`` and a message naming that record, including when the other
   record is of the same class (a category with subcategories that need their

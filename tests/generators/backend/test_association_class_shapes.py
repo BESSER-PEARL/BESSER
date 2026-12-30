@@ -133,7 +133,7 @@ def test_a_minimum_is_kept_at_its_own_end(backend):
         assert client.delete("/requirement/2/1/").status_code == 409
         assert client.delete("/course/2/prerequisite/1/").status_code == 409
         without = {"prerequisite": []}
-        assert client.put("/course/2/", json={"title": "Algebra", **without}).status_code == 400
+        assert client.put("/course/2/", json={"title": "Algebra", **without}).status_code == 422
         assert client.put("/course/1/", json={"title": "Counting to ten", **without}).status_code == 200
 
 

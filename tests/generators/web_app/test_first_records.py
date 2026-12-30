@@ -288,7 +288,7 @@ print(json.dumps([answer.status_code for answer in (
 )]))
 """], cwd=str(tmp_path), capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout.strip().splitlines()[-1]) == [422, 400, 200, 200, 200, 200, 400, 400]
+    assert json.loads(result.stdout.strip().splitlines()[-1]) == [422, 422, 200, 200, 200, 200, 422, 422]
 
 
 def test_a_link_waits_only_if_no_record_could_be_entered_otherwise():

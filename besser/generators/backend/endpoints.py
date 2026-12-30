@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Collection
 
 from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Property
-from besser.generators.backend.api_contract import relationship_routes
+from besser.generators.backend.api_contract import record_routes, relationship_routes
 from besser.generators.backend.api_generator import clean_method_name, is_class_level
 from besser.generators.rest_api.rest_api_generator import BACKEND_HTTP_METHODS
 from besser.generators.structural_utils import (
@@ -71,3 +71,24 @@ def class_endpoints(cls: Class, model: DomainModel,
         routes.append(f"POST {target}methods/{clean_method_name(method.name)}/")
     return routes
 
+
+def class_answers(cls: Class, model: DomainModel, http_methods: Collection[str] | None = None,
+                  uniform_responses: bool = False) -> list[str]:
+    """What the routes that list, create, read and update the records of ``cls`` answer, as the API contract has it,
+    routes with the same answer together: ``POST /book/, PUT /book/{book_id}/: {"book": object, "author_ids": [...]}``."""
+    routes, ids = record_routes(cls, model, http_methods, uniform_responses)
+    wrapped = ", ".join([f'"{cls.name.lower()}": object', *(f'"{name}": [...]' for name in ids)])
+    asked: dict[str, list[str]] = {}
+    for route in routes:
+        response, path = route["response"], route["path"]
+        if response["kind"] == "related":  # one line for all ends
+            end = response["key"]
+            path = f"{path[:-len(end) - 1]}<end>/"
+            answer = f'{{"{response["owner_key"]}": id, "<end>_count": int, "<end>": [object, ...]}}'
+        else:
+            answer = {"wrapped_record": f"{{{wrapped}}}", "records": "[object, ...]"}.get(
+                response["kind"], "the object itself")
+        text = f"{route['method']} {path}"
+        if text not in asked.setdefault(answer, []):
+            asked[answer].append(text)
+    return [f"{', '.join(texts)}: {answer}" for answer, texts in asked.items()]

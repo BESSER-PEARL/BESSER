@@ -83,7 +83,7 @@ def test_bulk_create_reports_a_failed_item_without_sql(run_generated_backend):
 
 def test_a_refused_request_is_not_logged_as_a_database_failure(run_generated_backend):
     result = run_generated_backend(_model(), SCRIPT)
-    assert (result["missing"], result["refused"], result["invalid"]) == (404, 400, 422)
+    assert (result["missing"], result["refused"], result["invalid"]) == (404, 404, 422)
     assert not [line for line in result["client_error_log"] if line.startswith("ERROR")]
     # A constraint violation is a failure: it stays an error, with the driver's text.
     assert any(line.startswith("ERROR:database:") for line in result["failure_log"])

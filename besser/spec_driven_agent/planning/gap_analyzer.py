@@ -1247,7 +1247,7 @@ def _note_present_relationships(tasks: list, domain_model) -> list:
 
     Example: "Ensure the '<end>' relationship in Booking enforces that ... is
     a valid ... in the create_booking endpoint", when the generated router
-    already has the 400/404 existence check and the minimum-cardinality check
+    already has the 404 existence check and the minimum-cardinality check
     for that end, emitted from the model's multiplicities. Such tasks occupy
     a checklist slot for work that is already done.
 

@@ -364,7 +364,9 @@ export const TableComponent: React.FC<Props> = ({
           : undefined;
         return {
           field: actualField,
-          label: humanize(col.label || col.field),
+          // A heading somebody typed stays as it is; the name of what the column shows is made readable
+          label: col.column_type === "expression" || (col.label && ![col.field, col.path, col.entity].includes(col.label))
+            ? col.label! : humanize(col.label || col.field),
           // A formula gives a number
           type: col.column_type === "expression" ? "float" : col.type || "string",
           columnType: col.column_type,

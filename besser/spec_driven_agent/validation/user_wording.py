@@ -158,7 +158,7 @@ _SIMPLE = (
     ("endpoint coherence:", "A screen calls an API route or client function the backend does not have."),
     ("data contract", "The code does not match the class diagram (an identifier or a field type)."),
     ("model conformance:", "The backend does not match the latest changes to the class diagram."),
-    ("sign-in:", "The app has a sign-in that is not in use, so its data is open or nobody can sign in."),
+    ("sign-in:", "The backend and the pages do not agree on the sign-in, so the app's data is open or nobody gets in."),
     ("missing module:", "The code imports a module that is not in the output, so the app cannot start."),
     ("mapper config:", "The database layer does not load, so requests that use the database fail."),
     ("application startup:", "The app does not start."),
@@ -432,6 +432,8 @@ def user_finding(message: str) -> Finding:
     if lower.startswith("agent left out:"):
         # Written for the user already: the message after its prefix.
         return Finding(text[len("agent left out:"):].strip())
+    if lower.startswith("sign-in notice:"):  # written for the user already, as the one above
+        return Finding(text[len("sign-in notice:"):].strip())
     if lower.startswith(DIAGRAM_LINK):  # written for the user already, as the one above
         return Finding(text[len(DIAGRAM_LINK):].strip())
     if _TRUNCATION_NOTE_RE.match(text):

@@ -1033,6 +1033,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._regenerated_files: list[str] = []
         # Modify runs: the generated files the model change was left to the agent for, and why.
         self._left_to_agent: list[dict] = []
+        # Modify runs: the screens lost their login component, and the backend its accounts.
+        self._sign_in_removed = False
         # The model the app's stored generator output came from (modify runs), to
         # rebuild the merge base after a BESSER upgrade (#659).
         self._previous_domain_model = previous_domain_model
@@ -4528,7 +4530,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         raw_issues.extend(self._collect_missing_frontend_issue())
         raw_issues.extend(self._collect_data_contract_issues())
         raw_issues.extend(self._collect_model_conformance_issues())
-        raw_issues.extend(collect_sign_in_issues(self.output_dir))
+        raw_issues.extend(collect_sign_in_issues(self.output_dir, self._sign_in_removed))
         raw_issues.extend(self._diagram_link_issues())
 
         # Model-derived acceptance matrix: per entity — route present,

@@ -48,7 +48,7 @@ from dataclasses import dataclass, field
 from besser.BUML.metamodel.gui import GUIModel, Module, Screen
 from besser.BUML.metamodel.gui.dashboard import LoginComponent, login_components, login_providers
 from besser.BUML.metamodel.structural import DomainModel
-from besser.generators.backend.api_generator import PROVIDER_VARIABLES, provider_variables
+from besser.generators.backend.api_generator import provider_variables
 from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
 from besser.spec_driven_agent.pipeline.constants import (
     _APPLICATION_OUTPUT_DIRS,
@@ -76,9 +76,11 @@ from besser.spec_driven_agent.state.generator_output import (
     store_generator_output,
 )
 from besser.spec_driven_agent.validation.model_conformance import follows_change
-from besser.spec_driven_agent.validation.sign_in import ACCOUNTS_TABLE
+from besser.spec_driven_agent.validation.sign_in import ACCOUNTS_TABLE, providers_in
 from besser.utilities.provenance import get_besser_version
-from besser.utilities.three_way_merge import lf, merge_available, merge_trees, same_text, with_endings_of
+from besser.utilities.three_way_merge import (
+    MergeUnavailableError, lf, merge_available, merge_trees, same_text, with_endings_of,
+)
 from besser.utilities.workspace_fs import is_plain_relpath, is_text, open_plain_write, walk_plain
 
 logger = logging.getLogger(__name__)
@@ -159,6 +161,8 @@ class Regeneration:
     screens_followed: bool = False
     # What the agent has to know when the screens got, lost or changed their sign-in ("" otherwise).
     sign_in: str = ""
+    # The screens lost their login component, so the backend is generated without accounts.
+    sign_in_removed: bool = False
 
     @property
     def written(self) -> list[str]:
@@ -235,7 +239,7 @@ class Regeneration:
 def regenerate(
     workspace: str, generator: str, domain_model: DomainModel, previous_files: set[str] | None,
     renamed_classes: tuple[tuple[str, str], ...] = (), previous_domain_model: DomainModel | None = None,
-    app_name: str | None = None, gui_model: GUIModel | None = None,
+    app_name: str | None = None, gui_model: GUIModel | None = None, agent_model=None,
 ) -> tuple[Regeneration | None, str]:
     """Bring ``generator``'s files in ``workspace`` up to ``domain_model``.
 
@@ -247,9 +251,10 @@ def regenerate(
     it checks the stored files, and rebuilds the merge base after a BESSER upgrade.
     ``app_name`` is the app's name, as Phase 1 gave it to the generator. ``gui_model`` are the
     screens of a web app, which say whether and how people sign in; without them the app keeps
-    the sign-in it has.
+    the sign-in it has. ``agent_model`` is the project's agent, which the README of a web app speaks of.
     Only the generator's paths ``is_regenerated`` names are written (the web app's
-    backend and typed client); its other files are left alone.
+    backend and typed client), and, when the sign-in changed, the web app's ``_RUN_FILES``;
+    its other files are left alone.
     Returns the regeneration, or None and the reason it did not happen.
     """
     if generator not in REGENERABLE_GENERATORS:
@@ -310,6 +315,13 @@ def regenerate(
     new_files, error = _generate(generator, domain_model, out_dir, app_name, gui_model)
     if new_files is None:
         return None, error
+    run_files = ()
+    if generator == "generate_web_app" and _sign_in(gui_model) != _sign_in(screens_before):
+        agents = [agent_model] if agent_model is not None and os.path.isdir(
+            os.path.join(workspace, out_dir, "agents")) else []
+        # Both for the model the app's files were written for, so only the sign-in differs between them.
+        run_files = [_run_files(previous_domain_model or domain_model, screens, app_name, agents)
+                     for screens in (screens_before, gui_model)]
     upgraded_from, rebuilt = None, None
     if stored is not None:
         if stored.besser_version != get_besser_version():
@@ -324,10 +336,12 @@ def regenerate(
     result = regenerator.run(generator, new_files)
     result.upgraded_from, result.base_rebuilt = upgraded_from, rebuilt is not None
     result.caught_up = sorted(caught_up)
-    if generator == "generate_web_app" and _sign_in(gui_model) != _sign_in(screens_before):
-        result.sign_in = _sign_in_note(gui_model)
-        logger.warning("Regeneration: the sign-in of the app follows its screens. %s", result.sign_in)
     next_base, pending = _next_base(stored, new_files, result)
+    if run_files:
+        # After the next base: these files are not in it.
+        result.sign_in = _sign_in_note(gui_model, _follow_sign_in(workspace, *run_files, result))
+        result.sign_in_removed = not login_components(gui_model)
+        logger.warning("Regeneration: the sign-in of the app follows its screens. %s", result.sign_in)
     if not store_generator_output(workspace, out_dir, next_base, get_besser_version(), pending):
         warnings.append("the new generator output was not stored, so the next model change is not merged")
     result.merge_warning = "; ".join(warnings)[:MAX_REASON_CHARS]
@@ -365,22 +379,72 @@ def _sign_in_screens(workspace: str, stored) -> GUIModel | None:
 
     if ACCOUNTS_TABLE not in written("accounts.py", "main_api.py"):
         return None
-    providers = written("sign_in_providers.py", "accounts.py")
-    login = LoginComponent("login", [name for name, variables in PROVIDER_VARIABLES.items() if variables[0] in providers])
+    login = LoginComponent("login", providers_in(written("sign_in_providers.py", "accounts.py")))
     return GUIModel("App", "app", "1", "1", {Module("app", {Screen("Home", "Home", {login}, is_main_page=True)})}, "")
 
 
-def _sign_in_note(gui_model: GUIModel | None) -> str:
+# What says how to run a web app, and so how people sign in: generated files that no other model change touches.
+_README, _COMPOSE = "web_app/README.md", "web_app/docker-compose.yml"
+_RUN_FILES = (_README, _COMPOSE)
+
+
+def _follow_sign_in(workspace: str, old: dict[str, bytes], new: dict[str, bytes], result: Regeneration) -> list[str]:
+    """Merge what another sign-in changes in the ``_RUN_FILES``, from ``old`` to ``new``, into the app's,
+    and add that to ``result``. Returns the files left to the agent."""
+    by_hand = []
+    for rel in _RUN_FILES:
+        try:
+            followed = _Merger(workspace, "web_app", {rel: old[rel]}, None, ()).run("generate_web_app", {rel: new[rel]})
+        except MergeUnavailableError:
+            followed = Regeneration("generate_web_app",
+                                    to_update=[_file_update(rel, _lines(old[rel]), None, _lines(new[rel]))])
+        for files in ("replaced", "merged", "to_update", "not_restored", "not_checked"):
+            getattr(result, files).extend(getattr(followed, files))
+        if followed.to_update or followed.not_checked:
+            by_hand.append(rel)
+    return by_hand
+
+
+def _run_files(domain_model: DomainModel, gui_model: GUIModel | None, app_name: str | None,
+               agents: list) -> dict[str, bytes]:
+    """The ``_RUN_FILES`` as the generator writes them for these screens, by workspace path."""
+    from besser.generators.web_app import WebAppGenerator
+
+    work = tempfile.mkdtemp(prefix="besser_llm_regen_")
+    try:
+        os.makedirs(os.path.join(work, "web_app"))
+        WebAppGenerator(domain_model, gui_model, output_dir=os.path.join(work, "web_app"), app_name=app_name,
+                        agent_models=agents).generate_run_files()
+        return {rel: read_text_bytes(work, rel) for rel in _RUN_FILES}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _sign_in_note(gui_model: GUIModel | None, by_hand: list[str]) -> str:
+    """What the agent has to know of another sign-in. ``by_hand``: the ``_RUN_FILES`` it has to bring up itself."""
     accounts, providers = _sign_in(gui_model)
     if not accounts:
         return ("The GUI model has no login component any more, so nobody signs in: the backend has no accounts and "
-                "answers anyone who reaches it.")
+                "answers anyone who reaches it. In the frontend, take `AccountGate` out of `src/index.tsx` if it is "
+                "still there, or nobody gets into the app."
+                + (f" Take what `{_README}` says about accounts and signing in out of it." if _README in by_hand else ""))
     note = ("The GUI model's login component is new or changed, and the backend has the accounts for it: only a "
             "signed-in person gets an answer. In the frontend, `src/index.tsx` has to wrap the app in `AccountGate` "
             "of `src/accounts`, inside the router, or nobody can sign in.")
-    if providers:
-        note += (" The backend service in `web_app/docker-compose.yml` has to list these variables under `environment`, "
-                 f"without values: {', '.join(provider_variables(providers))}.")
+    variables = ", ".join(provider_variables(providers))
+    if providers and _COMPOSE in by_hand:
+        note += (f" The backend service in `{_COMPOSE}` has to list these variables under `environment`, "
+                 f"without values: {variables}.")
+    if _README in by_hand:
+        note += (f" `{_README}` has to say that the first account, made with a user name and a password, is the "
+                 "administrator, who adds the other people and gives a new password to whoever forgot theirs")
+        if providers:
+            addresses = " and ".join(f"`http://localhost:8000/auth/providers/{name}/callback`" for name in providers)
+            note += (f"; that the backend needs the variables {variables} (`backend/sign_in_providers.py` says what "
+                     f"each is); that {addresses} is the redirect address to register")
+            if "microsoft" in providers:
+                note += "; that the app registration at Microsoft has to ask for the optional claims `email` and `xms_edov`"
+        note += "."
     return note
 
 
@@ -440,7 +504,7 @@ def generate_new_screens(
 ) -> tuple[ScreenGeneration | None, str]:
     """Write the page of each screen the GUI model gained since the previous run delivered the app.
 
-    A modify run regenerates only the files the domain model alone derives
+    A modify run regenerates only the files that are no screen
     (``REGENERATED_PATHS``), so a screen added to the GUI model was written by the
     agent by hand. A page is new when the GUI model generates it, the app has no
     file there and ``previous_files`` (what the previous run delivered, and what

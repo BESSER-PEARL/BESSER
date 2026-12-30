@@ -1322,7 +1322,7 @@ class ModifyRunMixin:
             regeneration, reason = regenerate(
                 self.output_dir, generator, self.domain_model, self._seed_output_files,
                 change.class_renames if change else (), self._previous_domain_model, self.executor.app_name,
-                self.gui_model)
+                self.gui_model, self.executor.agent_model)
         except Exception as exc:
             # The run goes on as before: the agent applies the whole model change.
             logger.warning("Regenerating generated files failed", exc_info=True)
@@ -1333,6 +1333,7 @@ class ModifyRunMixin:
             return
         self._regeneration = regeneration
         self._left_to_agent = regeneration.left_to_agent()
+        self._sign_in_removed = regeneration.sign_in_removed
         # A moved file counts once, under its new path.
         self._regenerated_files = sorted({
             *regeneration.written, *regeneration.merged, *regeneration.removed,
@@ -1780,6 +1781,7 @@ class ModifyRunMixin:
             "seed_control_failures": self._seed_control_failures,
             "regenerated_files": self._regenerated_files,
             "left_to_agent": self._left_to_agent,
+            "sign_in_removed": self._sign_in_removed,
             "previous_verdicts": self._previous_verdicts,
             "previous_verdicts_on_seed": self._previous_verdicts_on_seed,
             "previous_instructions": self._previous_instructions,
@@ -1856,6 +1858,7 @@ class ModifyRunMixin:
         self._left_to_agent = [
             e for e in state.get("left_to_agent") or [] if isinstance(e, dict)
             and isinstance(e.get("path"), str) and isinstance(e.get("reason"), str)]
+        self._sign_in_removed = state.get("sign_in_removed") is True
         verdicts = state.get("previous_verdicts")
         self._previous_verdicts = verdicts if isinstance(verdicts, list) and verdicts else None
         self._previous_verdicts_on_seed = state.get("previous_verdicts_on_seed") is True

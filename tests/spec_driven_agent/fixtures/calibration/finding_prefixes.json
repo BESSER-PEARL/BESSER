@@ -61,6 +61,7 @@
     "screen api route:": {"severity": "blocker"},
     "screen crash:": {"severity": "blocker"},
     "sign-in:": {"severity": "blocker"},
+    "sign-in notice:": {"severity": "warning"},
     "screen:": {"severity": "warning", "note": "a row of _classify_issue only: ui_probe.py emits 'screen warning:'"},
     "screens:": {"severity": "warning", "note": "the 'screens: not run (...)' note"},
     "syntax error in": {"severity": "blocker", "note": "python_source.py writes 'Syntax error in'; the classifier compares lower case"},

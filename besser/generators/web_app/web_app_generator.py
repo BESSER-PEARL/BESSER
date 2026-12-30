@@ -250,6 +250,13 @@ class WebAppGenerator(GeneratorInterface):
             client.generate_api_client()
             self._merge_traced_files(client, "frontend")
 
+    def generate_run_files(self):
+        """Write what says how to run the app, as ``generate`` writes it: ``README.md`` and ``docker-compose.yml``,
+        with the Dockerfiles and ignore files. No agent is generated, so one on Telegram gets a port in them too."""
+        self._agent_ports = [FIRST_AGENT_PORT + place for place in range(len(self.agent_models))]
+        self._generate_docker_files(self.env)
+        self._generate_readme(self.env)
+
     def _generate_frontend(self, env):
         # Generate frontend code in 'frontend' subfolder
         frontend_dir = os.path.join(self.output_dir, "frontend") if self.output_dir else "frontend"

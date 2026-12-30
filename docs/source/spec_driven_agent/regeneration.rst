@@ -44,9 +44,11 @@ Before Phase 2 of a modify run, when all of these hold:
   client ``web_app/frontend/src/api/generated/``, with the app's name the run
   gave the generator. Whether that backend has accounts is said by the login
   components of the GUI model; a run without a GUI model keeps the sign-in the app has. When the
-  sign-in changed, the agent's note says what is left to do: ``AccountGate`` around the app
-  in ``src/index.tsx``, and the variables of the providers in ``docker-compose.yml``, a file
-  BESSER does not merge. Its screens follow by the rule below. The other
+  sign-in changed, what that changes in ``web_app/README.md`` and ``web_app/docker-compose.yml``
+  is merged into these two files as well; edits stay, and where they are in the way, the
+  agent's note says what the file has to say. The note also names ``AccountGate`` in
+  ``src/index.tsx``. When the sign-in went, the result of the run says that the data is open
+  (``sign-in notice:``). Its screens follow by the rule below. The other
   generators are not regenerated yet.
 
 A web app also gets the page of each screen the GUI model gained since the

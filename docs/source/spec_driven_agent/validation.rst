@@ -1090,9 +1090,10 @@ Findings are classified into three severities:
        in``, ``Dependency conflict in``, ``... but it doesn't exist``,
        ``frontend contract:``, ``api url:``, ``form create target:``,
        ``form route:``, ``form json textarea:``, ``api call:``, ``data contract:``,
-       ``model conformance:``, ``sign-in:`` (BESSER's accounts are in the app but not in
-       use: no backend file calls ``accounts.install(app)``, so the API is open, or no page
-       uses ``AccountGate``, so nobody can sign in), ``model contract:``, ``missing module:``,
+       ``model conformance:``, ``sign-in:`` (the backend and the pages do not agree on
+       BESSER's accounts: no backend file calls ``accounts.install(app)``, so the API is open,
+       no page uses ``AccountGate``, so nobody can sign in, or the pages use it and the backend
+       has no accounts, so nobody gets in), ``model contract:``, ``missing module:``,
        ``mapper config:``, ``application startup:``, ``python contract:``
        (which also reports undefined names, those behind ``from x import *``
        included), ``api scenario:``, ``regression:`` (a modify run's workflow that
@@ -1131,7 +1132,10 @@ Findings are classified into three severities:
        missing behavior behind it is still caught by the build, startup and
        create checks and by the requirements judge when the request states
        it),
-       ``form field type:``, ``agent left out:`` (the project has an
+       ``form field type:``, ``sign-in notice:`` (this run took the sign-in out of the app,
+       as its login component went, so its data is open; or the app offers Google or
+       Microsoft, and the backend's service in the Compose file does not pass on the
+       variables that needs, or no README names them), ``agent left out:`` (the project has an
        agent diagram, and the web app generator's output has no ``agents``
        folder because it was generated when no screen held an agent
        component; read from the files, so a modify run that changes the GUI

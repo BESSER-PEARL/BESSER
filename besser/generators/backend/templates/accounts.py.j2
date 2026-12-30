@@ -698,7 +698,7 @@ def change_account(body: AccountChange, account_id: int = _AccountId):
 @router.delete("/accounts/{account_id}", status_code=204, dependencies=[Depends(administrator)])
 def remove_account(account_id: int = _AccountId):
     """Remove an account and end its sessions. {% if providers %}Its person stays out until an administrator adds them again.
-    {% endif %}Administrator only."""
+    {%+ endif %}Administrator only."""
     with _Sessions() as db:
         row = db.get(_AccountRow, account_id)
         if row is None:

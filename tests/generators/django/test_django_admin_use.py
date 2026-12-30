@@ -124,3 +124,54 @@ print(json.dumps([act("add", ("a", 4)), act("add_unsaved", ("a", 4)), act("add_b
 """) == [["1 item(s)", [["a", 5]]], ["1 item(s)", [["a", 5]]], ["1 item(s)", [["a", 5]]],
          ["3 item(s)", [["child", 5], ["child", 5], ["top", 10]]], ["2 item(s)", [["a", 1], ["b", 1]]],
          ["1 item(s)", [["a", 4], ["a", 4]]]]
+
+
+def test_a_method_changes_nothing_for_somebody_who_may_only_look(run_site):
+    """The admin offered every method to a staff account with only the permission to view."""
+    item = Class("Item", attributes={Property("name", StringType), Property("stock", IntegerType)},
+                 methods={Method("clear", code="def clear(self):\n    self.stock = 0")})
+    assert run_site(DomainModel("Shop", types={item}), """
+from django.contrib.auth.models import Permission
+pen = Item.objects.create(name="pen", stock=4)
+seen = []
+for allowed in (["view_item"], ["view_item", "change_item"]):
+    staff = get_user_model().objects.create_user(f"staff{len(allowed)}", is_staff=True)
+    staff.user_permissions.set(Permission.objects.filter(codename__in=allowed))
+    client.force_login(staff)
+    messages("item/", action="item_clear_action", _selected_action=[pen.pk])
+    seen.append([client.get("/admin/shop/item/").status_code, Item.objects.get().stock])
+print(json.dumps(seen))
+""") == [[200, 4], [200, 0]]
+
+
+def test_the_checks_of_the_foreign_keys_run_before_a_column_becomes_a_list(run_site):
+    """PostgreSQL refuses to change a table with checks that wait: the upgrade of a class with a link stopped there."""
+    item = Class("Item", attributes={Property("sizes", IntegerType, multiplicity=Multiplicity(0, "*"))})
+    assert run_site(DomainModel("Shop", types={item}), """
+from django.db import connection, models as fields
+from django.db.migrations.state import ModelState, ProjectState
+from shop.models import _ValueToList
+
+class Recorded:
+    vendor, alias = "postgresql", connection.alias
+    def check_constraints(self):
+        steps.append("check")
+
+class Editor:
+    connection = Recorded()
+    def alter_field(self, *change):
+        steps.append("alter")
+        editor.alter_field(*change)
+
+steps, before = [], ProjectState()
+before.add_model(ModelState("shop", "Old", [("id", fields.AutoField(primary_key=True)), ("sizes", fields.IntegerField())]))
+change = _ValueToList("old", "sizes", Item._meta.get_field("sizes").clone())
+after = before.clone()
+change.state_forwards("shop", after)
+with connection.schema_editor() as editor:
+    editor.create_model(before.apps.get_model("shop", "Old"))
+before.apps.get_model("shop", "Old").objects.create(sizes=5)
+with connection.schema_editor() as editor:
+    change.database_forwards("shop", Editor(), before, after)
+print(json.dumps([steps, after.apps.get_model("shop", "Old").objects.get().sizes]))
+""") == [["alter", "check", "alter"], [5]]

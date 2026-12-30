@@ -95,6 +95,9 @@ class _ValueToList(_AlterField):
         for key, value in values:
             text = _json.dumps([] if value in (None, "") else [value], cls=DjangoJSONEncoder)
             records.filter(pk=key).update(**{self.name: text})
+        if schema_editor.connection.vendor == "postgresql":
+            # It refuses to change a table while the check of a foreign key waits for the end of the migration.
+            schema_editor.connection.check_constraints()
         super().database_forwards(app_label, schema_editor, text_state, to_state)
 
 

@@ -44,7 +44,7 @@ def _call_on_each(modeladmin, request, queryset, method):
 # Admin actions for {{class.name}} methods
 {% for method in methods %}
 {% trace method, "method" %}
-@admin.action(description='Execute {{method.name}}() on selected {{class.name|lower}}s')
+@admin.action(permissions=['change'], description='Execute {{method.name}}() on selected {{class.name|lower}}s')
 def {{class.name|lower}}_{{method.name}}_action(modeladmin, request, queryset):
     """Execute {{method.name}} on selected objects"""
     _call_on_each(modeladmin, request, queryset, '{{method.name}}')

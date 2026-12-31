@@ -5,7 +5,7 @@ from jinja2 import FileSystemLoader
 from besser.BUML.metamodel.gui import GUIModel, ViewContainer
 from besser.BUML.metamodel.gui.dashboard import AgentComponent, login_components, login_providers
 from besser.BUML.metamodel.structural import DomainModel
-from besser.generators.backend import BackendGenerator
+from besser.generators.backend import BackendGenerator, sign_in
 from besser.generators.backend.api_generator import provider_texts, provider_variables
 from besser.generators.react import ReactGenerator
 from besser.generators import GeneratorInterface
@@ -122,7 +122,9 @@ class WebAppGenerator(GeneratorInterface):
             also take a text to look for in every text attribute, and number ranges. Defaults to False.
         accounts (bool, optional): People sign in. The backend answers only a signed-in account (see the
             ``accounts`` option of :class:`BackendGenerator`) and the React app shows a sign-in screen, a screen
-            for the first account, an account menu and, for the administrator, the accounts. Defaults to False. A
+            for the first account, an account menu and, for the administrator, the accounts. With False everyone
+            who reaches the app can read and change its data. Left out, an app that is generated over one with accounts
+            keeps them, and any other has none. A
             :class:`~besser.BUML.metamodel.gui.dashboard.LoginComponent` in the GUI model turns it on: people then sign
             in on its page, also with the OpenID providers it names, once the environment has their client id and secret.
         docker_name (str, optional): The name Docker Compose gives the app's containers and the volume with its
@@ -144,7 +146,7 @@ class WebAppGenerator(GeneratorInterface):
                  built_with_besser: bool = True,
                  read_aloud_audio: bool = False, openai_api_key: str = None, read_aloud_budget=None,
                  uniform_responses: bool = False, tests: bool = False, list_search: bool = False,
-                 accounts: bool = False, docker_name: str = None):
+                 accounts: bool = None, docker_name: str = None):
         super().__init__(model, output_dir)
         if docker_name is not None and not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", docker_name):
             raise ValueError(f"docker_name must be lowercase letters, digits, '-' and '_', and start with a letter or a "
@@ -152,7 +154,7 @@ class WebAppGenerator(GeneratorInterface):
         self.docker_name = docker_name
         self.tests = tests
         self.list_search = list_search
-        self.accounts = accounts or bool(login_components(gui_model))
+        self.accounts = bool(login_components(gui_model)) or sign_in.settled(accounts, output_dir or "")
         self.sign_in_providers = login_providers(gui_model)
         self.read_aloud_audio = read_aloud_audio
         self.openai_api_key = openai_api_key
@@ -276,8 +278,9 @@ class WebAppGenerator(GeneratorInterface):
         api_title = f"{self._title()} API" if self.app_name and not is_default_name(self.app_name) else None
         backend_gen = BackendGenerator(self.model, output_dir=backend_dir, api_title=api_title,
                                        uniform_responses=self.uniform_responses, tests=self.tests, readme=False,
-                                       list_search=self.list_search, accounts=self.accounts,
+                                       list_search=self.list_search, accounts=True,
                                        sign_in_providers=self.sign_in_providers)
+        backend_gen.accounts = self.accounts  # settled for the app: with False above, it would be said twice
         backend_gen.generate()
         self._merge_traced_files(backend_gen, "backend")
 

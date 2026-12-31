@@ -684,6 +684,18 @@ def recorded_generator(folder: str) -> str | None:
     return _recorded(folder, "generator")
 
 
+def recorded_file(folder: str, rel: str) -> str | None:
+    """The generated file ``rel`` as the record of ``folder`` has it; ``None`` when there is no record, it cannot be
+    used, or it has no such text file."""
+    generator = recorded_generator(folder)
+    try:
+        record = _load_record(folder, generator) if generator else None
+    except RegenerationError:
+        return None
+    content = record["files"].get(rel) if record else None
+    return None if content is None else content.decode("utf-8")
+
+
 def placing_options(generator_class: type[GeneratorInterface], folder: str) -> list[dict[str, Any]]:
     """The options that decided where the files in ``folder`` went when ``generator_class`` generated them, one dict for
     each output they can be (:meth:`GeneratorInterface._placing_options`): as the record has the files, or, in a folder

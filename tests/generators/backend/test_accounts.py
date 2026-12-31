@@ -80,7 +80,9 @@ def test_without_the_option_nothing_of_it_is_generated(library_book_author_model
     for name in _files(tmp_path / "default"):
         assert "accounts" not in name
         text = (tmp_path / "default" / name).read_text(encoding="utf-8")
-        assert "accounts" not in text and "argon2" not in text and "sign-in" not in text, name
+        assert "import accounts" not in text and "accounts.install" not in text and "argon2" not in text, name
+        if name not in ("README.md", "main_api.py"):  # they say that the data is open, and how to change that
+            assert "accounts" not in text and "sign-in" not in text, name
 
 
 def test_the_option_adds_one_file_and_its_requirements(library_book_author_model, tmp_path):
@@ -108,7 +110,9 @@ def test_the_option_is_declared_for_the_backend(library_book_author_model, tmp_p
     assert (tmp_path / "accounts.py").is_file()
     with pytest.raises(GeneratorInputError, match="accounts"):
         run_generator("backend", {"domain": library_book_author_model}, str(tmp_path), {"accounts": "yes"})
-    assert get_generator("backend").options["accounts"]["default"] is False
+    # Off, but no default that is filled in: left out, a backend that asks people to sign in goes on doing so.
+    [option] = [option for option in get_generator("backend").declared if option.name == "accounts"]
+    assert option.effective_default is False and "default" not in option.schema()
 
 
 def test_a_model_table_named_like_the_accounts_table_is_refused(tmp_path):

@@ -209,14 +209,15 @@ _DBMS = {
     "choice_labels": ("SQLite", "PostgreSQL", "MySQL", "MS SQL Server", "MariaDB", "Oracle"),
 }
 _ACCOUNTS = GeneratorOption(
-    # Off by default: the generated app then answers anyone who reaches it, as before.
+    # No default: left out, an app that asks people to sign in goes on doing so (``backend/sign_in.py``).
     name="accounts",
     label="People sign in",
     description=(
-        "Every route needs a signed-in account, and a web app shows sign-in, the account menu and the accounts. "
-        "The first person who opens the app becomes its administrator and adds the others, so open it yourself first"
+        "Only people with an account see and change the data. Make the first account before you share the app: the first "
+        "to register becomes the administrator, then sign-up closes. Everyone signed in sees and changes all records. "
+        "The API's docs and health check stay public. When it is off, everyone who reaches the app can change its data"
     ),
-    default=False,
+    unset=False,
 )
 
 

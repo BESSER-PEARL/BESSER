@@ -146,6 +146,8 @@ class LoadedModels:
     # Kind -> why the editor project names no current model for it, for each kind it holds several of
     # and has no current one for.
     current_unresolved: dict[str, str] = field(default_factory=dict)
+    # Generator id -> the options somebody chose for it in the editor, which keeps them with the project.
+    saved_options: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def of_kind(self, kind: str) -> list[LoadedModel]:
         return [loaded for loaded in self.models if loaded.kind == kind]
@@ -370,7 +372,13 @@ def _load_json(path: Path, text: str) -> LoadedModels:
                   "service, which only the web editor does, when it generates the agent"
                   for language in languages if language],
         current=current, current_unresolved=unresolved,
+        saved_options=_saved_options(project_input.settings),
     )
+
+
+def _saved_options(settings: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    saved = (settings or {}).get("generatorOptions")
+    return {name: options for name, options in saved.items() if isinstance(options, dict)} if isinstance(saved, dict) else {}
 
 
 def _diagram_positions(

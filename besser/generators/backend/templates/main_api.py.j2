@@ -351,6 +351,24 @@ configure_mappers()
 # What the database holds from an earlier version of the model, and the app does not show.
 for _sentence in database_module.left_over(database_module.Base.metadata):
     logger.info(_sentence)
+{% if not accounts %}
+
+
+def _has_unused_accounts():
+    """Whether people made accounts in this database, for a version of the app that asked them to sign in."""
+    if "besser_account" in database_module.Base.metadata.tables:  # a table of the model
+        return False
+    from sqlalchemy import inspect as _inspect, text as _sql_text
+    with database_module.SessionLocal() as session:
+        return (_inspect(session.connection()).has_table("besser_account")
+                and session.execute(_sql_text("SELECT COUNT(*) FROM besser_account")).scalar() > 0)
+
+
+if _has_unused_accounts():
+    logger.warning("Everybody who reaches this app can read and change its data: it was generated without sign-in, and its "
+                   "database has the accounts of people who signed in before. To ask them to sign in again, generate the "
+                   "app with the option accounts=true ('People sign in' in the editor): their accounts are still there.")
+{% endif %}
 
 ############################################
 # Maintaining the server

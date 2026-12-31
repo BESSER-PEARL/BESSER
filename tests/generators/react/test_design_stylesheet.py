@@ -99,12 +99,13 @@ def test_the_restored_defaults_leave_runtime_components_alone(tmp_path):
     headings and buttons and are written for Tailwind's reset."""
     src = _generate(tmp_path, STYLESHEET)
 
-    # ChartFrame is the root element of every chart
-    for parts in (("table", "TableComponent.tsx"), ("charts", "ChartFrame.tsx"), ("MethodButton.tsx",)):
+    for parts in (("table", "TableComponent.tsx"),):
         assert "bsr-runtime" in _read(src, "components", *parts), parts
     # Emitted only when a page uses them
     components = os.path.join(os.path.dirname(react_package.__file__), "templates", "src", "components")
-    for parts in (("runtime", "MapBlock.tsx"), ("AgentComponent.tsx.j2",)):
+    # ChartFrame is the root element of every chart
+    for parts in (("runtime", "MapBlock.tsx"), ("AgentComponent.tsx.j2",), ("charts", "ChartFrame.tsx"),
+                  ("MethodButton.tsx.j2",)):
         assert "bsr-runtime" in _read(components, *parts), parts
 
 

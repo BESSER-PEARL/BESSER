@@ -123,6 +123,7 @@ code {
     margin-bottom: 4px;
   }
 
+{% if uses('method-button') %}
   /* Look of a method button without one of its own (MethodButton.tsx). */
   .method-button {
     padding: 8px 16px;
@@ -133,6 +134,7 @@ code {
     cursor: pointer;
   }
 
+{% endif %}
   /* Checkboxes, radio buttons and sliders in the colour of the theme, as on the canvas. */
   input {
     accent-color: var(--ds-primary, auto);
@@ -147,14 +149,19 @@ code {
   }
 
   /* The default look of inputs. Any rule of the design wins. */
+{% if uses('bsr-field') %}
   .bsr-field {
     margin-bottom: 16px;
   }
+{% endif %}
+{% if uses('bsr-label') %}
   .bsr-label {
     display: block;
     margin-bottom: 5px;
     font-weight: 500;
   }
+{% endif %}
+{% if uses('ds-field') %}
   .ds-field {
     display: flex;
     flex-direction: column;
@@ -164,6 +171,8 @@ code {
   .ds-field > .bsr-label {
     margin-bottom: 0;
   }
+{% endif %}
+{% if uses('bsr-check') %}
   .bsr-check {
     display: flex;
     align-items: center;
@@ -172,6 +181,7 @@ code {
   .bsr-check .bsr-label {
     margin: 0;
   }
+{% endif %}
   .bsr-control {
     width: 100%;
     box-sizing: border-box;
@@ -185,6 +195,7 @@ code {
   textarea.bsr-control {
     resize: vertical;
   }
+{% if uses('bsr-fixed') %}
   .bsr-fixed {
     display: contents;
   }
@@ -192,6 +203,8 @@ code {
     opacity: 0.6;
     cursor: not-allowed;
   }
+{% endif %}
+{% if uses('bsr-submit') %}
   .bsr-submit {
     padding: 8px 16px;
     border: none;
@@ -203,6 +216,7 @@ code {
   .bsr-submit:disabled {
     opacity: 0.6;
   }
+{% endif %}
 }
 
 /* Fingers: on a phone, and on a touch screen of any width, whatever is tapped is at least 44 x 44 px. Not in
@@ -306,9 +320,11 @@ code {
     }
   }
 }
+{% if uses('recharts') %}
 :where(.recharts-polar-angle-axis, .recharts-polar-radius-axis) .recharts-text {
   fill: var(--bsr-muted, color-mix(in srgb, currentColor 70%, transparent));
 }
+{% endif %}
 
 /* Dark follows the device's setting. A component writes a colour as var(--bsr-<role>, <its light colour>): only the
    dark sets the roles, so in the light every colour is the one written there. */
@@ -364,6 +380,7 @@ code {
   input[type="color"][style*="rgb(203, 213, 225)"] {
     border-color: var(--bsr-border, #cbd5e1) !important;
   }
+{% if uses('recharts') %}
   /* The chart library writes the colours of its axes and tooltips itself; #e0e0e0 is a grid nobody coloured. */
   .recharts-text {
     fill: var(--bsr-muted, #666);
@@ -381,6 +398,7 @@ code {
   .recharts-tooltip-item, .recharts-legend-item-text {
     color: var(--bsr-text, #000) !important;
   }
+{% endif %}
   /* In a layer: the colours of the design win. */
   @layer components {
     body {

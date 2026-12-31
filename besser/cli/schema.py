@@ -301,6 +301,14 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
         "backup": {"type": ["string", "null"], "description": "the copy of the file as it was before"},
         "sql": {**_STRINGS, "description": "for a database server, with --dry-run: the statements to run yourself"},
     },
+    "component": {
+        "action": {"enum": ["add", "remove-unused"]},
+        "config": {"type": "string", "description": "the configuration file read"},
+        "output": {"type": "string", "description": "the output of it whose frontend it is"},
+        "component": {"type": "string", "description": "with add: the component"},
+        "unused": {**_STRINGS, "description": "with remove-unused: the files nothing uses, still there"},
+        "deleted": {**_STRINGS, "description": "with remove-unused --yes: those files, deleted"},
+    },
     "convert": {
         "input": {"type": "string"}, "inputs": _STRINGS, "output": {"type": "string"},
         "dry_run": {"type": "boolean"}, "would_write": _WOULD_WRITE,

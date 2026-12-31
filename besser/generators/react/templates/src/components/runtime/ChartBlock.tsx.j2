@@ -14,11 +14,9 @@ const onDemand = (load: () => Promise<React.ComponentType<any>>) => lazy<React.C
 ));
 
 const CHARTS = {
-  "bar-chart": onDemand(() => import("../charts/BarChartComponent").then((file) => file.BarChartComponent)),
-  "line-chart": onDemand(() => import("../charts/LineChartComponent").then((file) => file.LineChartComponent)),
-  "pie-chart": onDemand(() => import("../charts/PieChartComponent").then((file) => file.PieChartComponent)),
-  "radar-chart": onDemand(() => import("../charts/RadarChartComponent").then((file) => file.RadarChartComponent)),
-  "radial-bar-chart": onDemand(() => import("../charts/RadialBarChartComponent").then((file) => file.RadialBarChartComponent)),
+{% for name, file in charts.items() %}
+  "[[ name ]]": onDemand(() => import("../charts/[[ file ]]").then((file) => file.[[ file ]])),
+{% endfor %}
 };
 
 export interface ChartBlockProps {
@@ -109,7 +107,7 @@ export const ChartBlock: React.FC<ChartBlockProps> = (props) => {
   }, [bound, recordKey, waiting, gone, dataVersion, attempt]);
 
   const data = useMemo(
-    () => chartRows(bound, records, { fillPeriods: chartType === "line-chart" }),
+    () => chartRows(bound, records, { fillPeriods: (chartType as string) === "line-chart" }),
     [bound, records, chartType]
   );
   const retry = () => setAttempt((last) => last + 1);
@@ -139,7 +137,7 @@ export const ChartBlock: React.FC<ChartBlockProps> = (props) => {
 
   // One series that nobody named: a legend would say nothing, and the tooltip says what the numbers are.
   const unnamed = bound.length === 1 && isUnnamed(bound[0]);
-  const byLabel = chartType === "pie-chart" || chartType === "radial-bar-chart";
+  const byLabel = ["pie-chart", "radial-bar-chart"].includes(chartType);
   const Chart = CHARTS[chartType];
   if (!Chart) return null;
   return (

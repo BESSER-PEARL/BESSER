@@ -55,6 +55,7 @@ def test_the_dark_colours_are_readable(app, contrast):
 
 def test_only_the_dark_sets_a_colour(app):
     """In the light a component shows the colour it names itself, so nothing changes there."""
+    app = app.with_library()
     css = app.file("index.css")
     colours = _roles(_dark(app), ":root")
     sizes = {"--bsr-tap", "--bsr-control-text", "--bsr-form-columns", "--bsr-option-padding",
@@ -96,6 +97,7 @@ def test_only_what_no_design_can_colour_is_forced(app):
 
 def test_the_components_write_no_light_background_of_their_own(app, contrast):
     """A white panel left in a component is a bright box on a dark page."""
+    app = app.with_library()
     for path in _sources(app):
         if not path.startswith("components"):
             continue

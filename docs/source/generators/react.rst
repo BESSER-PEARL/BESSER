@@ -65,6 +65,8 @@ Options
 - ``list_search`` and ``uniform_responses``: whether the backend is generated with the option of that name, so that the API
   client knows its routes and answers. Default: ``False``.
 - ``chats``: by the name of the agent of a chat, why the chat has no agent to talk to; it shows that instead of connecting.
+- ``components``: components to write although no page uses them, for code of your own, such as ``["FormBlock"]``. Default:
+  none. See :ref:`react-components`.
 
 What it does not do
 -------------------
@@ -80,6 +82,36 @@ A menu, a header or a footer that several pages show alike becomes one component
 ``Header.tsx``, ``Footer.tsx``), and each page uses it: ``<Navigation current="/orders" />``, where ``current`` is the
 page whose link is marked. Copies are alike when only their ids, their names in the model or the marked link differ. One
 that has other content, another style, an id the design or a link names, or a link to the open record stays in its page.
+
+.. _react-components:
+
+Only what the app uses
+----------------------
+
+An app gets the components, chart types, helpers, styles and npm packages that its pages, its shell or your own code
+import. The rest of the library stays out. When you generate again into the same folder, your code in it is read too: a
+component that ``src/extensions.tsx`` or an edited page imports is written. An import whose path is only known when the
+app runs brings the whole library.
+
+To use a component that is not there yet, in a project with a ``besser.toml``:
+
+.. code-block:: console
+
+    besser component add FormBlock
+
+It writes the component with its styles, its npm packages and their lock entries, and adds it to the option ``components``
+in ``besser.toml``, so that it stays. Run ``npm install`` afterwards when it brought a package. A second time it changes
+nothing, and a wrong name lists the components. In Python, ``add_component("FormBlock")`` of ``besser.cli.component_command``
+does the same, and ``ReactGenerator`` and ``WebAppGenerator`` take ``components=["FormBlock"]``.
+
+An app that you have keeps its files, also those that nothing uses. To see them, and then to delete them:
+
+.. code-block:: console
+
+    besser component remove-unused
+    besser component remove-unused --yes
+
+A file that you edited, and what it imports, stays.
 
 Generated Components
 --------------------
@@ -674,18 +706,15 @@ Generated Structure
 One ``.tsx`` file is written per page in the GUI model, named after that page
 (PascalCase), and ``App.tsx`` wires them into the router. A page whose name is one
 the app's code already uses gets the suffix ``Page`` (a page "Routes" is
-``RoutesPage.tsx``); its route and title stay as modelled. ``MapBlock.tsx`` is
-only emitted when the model contains a ``Map`` component, ``fonts/`` only when a style
-names the typeface Inter or Fraunces (the two the web editor ships), ``TableBlock.tsx`` and
-``components/table/`` only when it contains a table, and
-``components/AgentComponent.tsx`` with its ``public/img`` background only when
-it contains an agent component.
+``RoutesPage.tsx``); its route and title stay as modelled. Of ``components/`` and
+``contexts/`` an app holds the files it uses (:ref:`react-components`), and ``fonts/`` is there only when a style
+names the typeface Inter or Fraunces (the two the web editor ships).
 
 Dependencies
 ------------
 
 The app needs Node.js 22 or newer. It is built with Vite 6 and uses React 19, React Router 7
-(imported from ``react-router-dom``), Recharts and Tailwind CSS 4; a model with a ``Map``
+(imported from ``react-router-dom``) and Tailwind CSS 4; charts add Recharts, and a ``Map``
 component adds Leaflet.
 
 ``package-lock.json`` is generated with ``package.json``, so ``npm install`` and ``npm ci``
@@ -698,7 +727,7 @@ resolves the lockfile.
 *For contributors:* after changing a dependency in
 ``besser/generators/react/templates/package.json.j2``, run
 ``python .github/scripts/update_react_lockfile.py`` (it needs npm and network access). It
-resolves the app with and without a Map, writes ``package-lock.json.j2`` and fails on a high or
+resolves all packages, writes ``package-lock.json.j2``, from which an app gets the entries it needs, and fails on a high or
 critical ``npm audit`` finding. Run it before a release too: a lockfile keeps its versions until
 it is written again, so new fixes reach generated apps only then.
 

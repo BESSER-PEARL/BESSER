@@ -148,6 +148,8 @@ class WebAppGenerator(GeneratorInterface):
             Docker files need. Defaults to True.
         remove_left_out (bool, optional): Routes and files that the app in the folder has, and these settings leave
             out, stay when it is generated again, and a warning lists them. True takes them out.
+        components (list, optional): Passed to the :class:`~besser.generators.react.ReactGenerator` of ``frontend/``:
+            components to write although no page uses them, for code of your own. ``besser component add`` sets it.
     """
 
     regenerable = True
@@ -165,7 +167,8 @@ class WebAppGenerator(GeneratorInterface):
                  uniform_responses: bool = False, tests: bool = None, list_search: bool = False,
                  accounts: bool = None, docker_name: str = None,
                  http_methods: list = None, extra_routes: "str | list[str]" = None, docker: bool = True,
-                 docs: bool = True, launcher: bool = True, remove_left_out: bool = False):
+                 docs: bool = True, launcher: bool = True, remove_left_out: bool = False,
+                 components: list = None):
         super().__init__(model, output_dir)
         self.extra_routes = check_app_settings(
             "web_app", http_methods=http_methods, uniform_responses=uniform_responses, list_search=list_search,
@@ -181,6 +184,7 @@ class WebAppGenerator(GeneratorInterface):
             raise ValueError(f"docker_name must be lowercase letters, digits, '-' and '_', and start with a letter or a "
                              f"digit, as Docker Compose asks; got {docker_name!r}.")
         self.docker_name = docker_name
+        self.components = components
         self.tests = self._before.switch("tests", tests, at_once=True)
         self.list_search = list_search
         self._sign_in = sign_in.SignIn(accounts, output_dir or "", "web_app", bool(login_components(gui_model)))
@@ -317,7 +321,9 @@ class WebAppGenerator(GeneratorInterface):
                                   read_aloud_audio=self.read_aloud_audio, openai_api_key=self.openai_api_key,
                                   read_aloud_budget=self.read_aloud_budget, list_search=self.list_search,
                                   accounts=self.accounts, chats=self._chats_and_reasons(),
-                                  uniform_responses=self.uniform_responses, route_choice=self._choose_routes())
+                                  uniform_responses=self.uniform_responses, route_choice=self._choose_routes(),
+                                  components=self.components)
+        frontend_gen._earlier = self._earlier_output().inside("frontend")
         frontend_gen.generate()
         self._merge_traced_files(frontend_gen, "frontend")
 

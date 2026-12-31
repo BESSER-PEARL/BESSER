@@ -181,6 +181,10 @@ _RULES = GeneratorOption(
     description="Write the simple OCL constraints of the model as CHECK constraints of the tables",
     default=False, needs="an OCL constraint",
 )
+_COMPONENTS = GeneratorOption(
+    name="components", label="Extra components", type="array",
+    description="Components to write although no page uses them, for code of your own, such as FormBlock",
+)
 _UNIFORM_RESPONSES = GeneratorOption(
     # Off by default: deployed apps and their clients read the historical shapes. ``besser init`` turns it on.
     name="uniform_responses",
@@ -462,7 +466,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
         class_path="besser.generators.web_app:WebAppGenerator",
         models=("domain", "gui"),
         declared=(
-            _UNIFORM_RESPONSES, _LIST_SEARCH, _API_TESTS, _ACCOUNTS,
+            _UNIFORM_RESPONSES, _LIST_SEARCH, _API_TESTS, _ACCOUNTS, _COMPONENTS,
             GeneratorOption(
                 # Unset by default: an app that has records in Docker would start without them. ``besser init`` sets it.
                 name="docker_name", label="Name in Docker", type="string", optional=True,
@@ -728,7 +732,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
         id="react",
         class_path="besser.generators.react:ReactGenerator",
         models=("domain", "gui"),
-        declared=(_UNIFORM_RESPONSES,),
+        declared=(_UNIFORM_RESPONSES, _COMPONENTS),
         category="frontend",
         output_type="zip",
         file_extension=".zip",

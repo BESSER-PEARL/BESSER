@@ -36,7 +36,8 @@ def people(request, tmp_path):
                     {**button, "instance-source": "members", "attributes": {"id": "greet-member"}}],
     })
     domain = process_class_diagram({"title": "Domain", "model": classes})
-    ReactGenerator(model=domain, gui_model=process_gui_diagram(gui, classes, domain), output_dir=str(tmp_path)).generate()
+    ReactGenerator(model=domain, gui_model=process_gui_diagram(gui, classes, domain), output_dir=str(tmp_path),
+                   components=["FormBlock"]).generate()
     return request.param, lambda *path: tmp_path.joinpath("src", *path).read_text(encoding="utf-8")
 
 

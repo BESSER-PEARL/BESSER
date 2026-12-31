@@ -93,7 +93,8 @@ def test_without_accounts_the_app_is_the_one_it_was(generate):
     # What the option adds, and all it changes
     added = [os.path.join("src", "accounts", name) for name in FILES]
     assert sorted(set(_tree(on)) - set(names)) == added
-    assert set(filecmp.cmpfiles(off, on, names, shallow=False)[1]) == {"README.md", os.path.join("src", "index.tsx")}
+    assert set(filecmp.cmpfiles(off, on, names, shallow=False)[1]) == {
+        "README.md", *(os.path.join("src", name) for name in ("index.tsx", "index.css"))}
 
 
 def test_the_app_is_behind_the_gate(generate):

@@ -11,7 +11,8 @@ from tests.generators.regenerable_builders import BUILDERS, library
 
 #: What to try for an option that takes any text or number, by name.
 OTHER_VALUES = {"package_name": "org.acme.shop", "java_version": "17", "spring_boot_version": "3.5.6",
-                "seeds": [0, 1], "backend_type": "fake_backend", "docker_name": "shop"}
+                "seeds": [0, 1], "backend_type": "fake_backend", "docker_name": "shop",
+                "components": ["FormBlock"]}
 
 
 def _other_value(option):

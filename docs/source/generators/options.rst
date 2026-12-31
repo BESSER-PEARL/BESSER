@@ -187,6 +187,10 @@ full-stack web app (FastAPI + React + Docker) (``web_app``)
      - Only people with an account see and change the data. Make the first account before you share the app: the first to register becomes the administrator, then sign-up closes. Everyone signed in sees and changes all records. The API's docs and health check stay public. When it is off, everyone who reaches the app can change its data.
      - on, off
      - off
+   * - ``components``
+     - Components to write although no page uses them, for code of your own, such as FormBlock.
+     - a list
+     - none
    * - ``docker_name``
      - Name of the app's containers and of the volume with its records, instead of the folder's name: apps in folders of the same name then keep their own records. Under a new name the app starts without records.
      - text
@@ -343,6 +347,10 @@ React frontend (``react``)
      - Creating, updating and listing answer in the same JSON shape as reading one record, for every class; otherwise the shape depends on the links of the class.
      - on, off
      - off
+   * - ``components``
+     - Components to write although no page uses them, for code of your own, such as FormBlock.
+     - a list
+     - none
 
 PyTorch neural network (``pytorch``)
 ------------------------------------

@@ -417,6 +417,10 @@ Generated web apps
 * **You can always enter a first record.** Where two classes need each other (a customer at least one order, an order its
   customer), each form waited for the other. One of the two links can now be added later: the form or the message after
   the save says which.
+* **An app holds only the code it uses.** A frontend gets the components, chart types, styles and npm packages that its
+  pages or your own code import, and a menu that every page repeats is one file. ``besser component add FormBlock`` brings
+  another component. An app that you have keeps its files; ``besser component remove-unused`` lists those that nothing
+  uses, and deletes them with ``--yes``. See :ref:`react-components`.
 * **A save is confirmed.** The table says ``Customer "Ada" saved.``, turns to the page of the record and marks its row.
 * **The app says when its API does not answer,** tries again by itself, and keeps what you typed in an open form.
 * **Tables and forms fit a phone.** A table shows each record as a card, forms have one column, and buttons and fields

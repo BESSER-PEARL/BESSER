@@ -60,6 +60,7 @@ from besser.utilities.buml_code_builder import (
     agent_model_to_code,
 )
 from besser.BUML.metamodel.gui.dashboard import login_components
+from besser.generators.react.used_files import component_names
 from besser.generators.web_app.web_app_generator import agent_slug
 from besser.utilities.buml_code_builder.common import safe_var_name
 from besser.utilities.provenance import write_generation_provenance
@@ -411,6 +412,9 @@ async def deploy_webapp_to_github(
         # deploy since the hostname is not yet taken on Render.
         existing_suffix = await _read_existing_service_suffix(github, username, repo_name, _RENDER_BACKEND_NAME_RE)
         service_suffix = existing_suffix or uuid.uuid4().hex[:6]
+
+        if use_existing:
+            web_app_options["components"] = await _components_of_repo(github, username, repo_name)
 
         # Generate web app
         with tempfile.TemporaryDirectory(prefix=f"besser_github_{uuid.uuid4().hex}_") as temp_dir:
@@ -883,6 +887,19 @@ async def _keep_files_of_repo(github, owner: str, repo_name: str, head_sha: Opti
     start_file = os.path.join(workdir, "start.py")
     if "start.py" in tracked and "start.py" not in written and os.path.isfile(start_file):
         os.remove(start_file)
+
+
+async def _components_of_repo(github, owner: str, repo_name: str) -> List[str]:
+    """The frontend components the repo has. They stay in it, so the app is generated with them and with the packages
+    they and the code beside them import, also when no page of the model uses them."""
+    try:
+        head = await github.get_branch_head(owner, repo_name, await github.get_default_branch(owner, repo_name))
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            return []
+        raise
+    tracked = await github.get_tree_entries(owner, repo_name, head) if head else {}
+    return [name for name, path in component_names().items() if f"frontend/{path}" in tracked]
 
 
 async def _read_existing_service_suffix(github, owner: str, repo_name: str, name_re: re.Pattern) -> Optional[str]:

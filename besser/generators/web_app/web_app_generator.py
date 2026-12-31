@@ -6,16 +6,21 @@ from besser.BUML.metamodel.gui import GUIModel, ViewContainer
 from besser.BUML.metamodel.gui.dashboard import AgentComponent, login_components, login_providers
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators.backend import BackendGenerator, sign_in
+from besser.generators.backend.api_contract import ALL_HTTP_METHODS, build_api_contract
 from besser.generators.backend.api_generator import provider_texts, provider_variables
+from besser.generators.backend.route_choice import AppBefore, RouteChoice
 from besser.generators.react import ReactGenerator
 from besser.generators import GeneratorInterface
 from besser.generators.generated_header import without_header
 from besser.generators.generator_interface import require_database_file_name
 from besser.generators.ignore_files import with_missing_lines
 from besser.generators.regeneration import text_on_disk
+from besser.generators.rest_api.rest_api_generator import supported_http_methods
+from besser.generators.settings import check_app_settings
 from besser.generators.agents.baf_generator import start_command
 from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
 from besser.generators.web_app import start_file
+from besser.generators.web_app.page_routes import called_routes, page_needs, refuse_unserved
 from besser.generators.web_app.streamlit_ports import DEFAULT_PORT, assign_ports, configured_port, with_port
 from besser.utilities.app_name import is_default_name, resolve_app_name
 from besser.utilities.buml_code_builder.common import safe_var_name
@@ -132,6 +137,17 @@ class WebAppGenerator(GeneratorInterface):
             records: lowercase letters, digits, ``-`` and ``_``. Without it Compose names them after the folder of
             ``docker-compose.yml``, so two apps in folders of the same name share one volume. ``besser init`` sets it.
             Setting it for an app that has records in Docker starts it on a new, empty volume.
+        http_methods (list, optional): The operations the API offers (see :class:`BackendGenerator`). Defaults to all.
+            Methods that a page needs cannot be left out.
+        extra_routes (str or list, optional): Which routes the API has besides create, read, update, delete and
+            search: ``"auto"`` (those the pages use), ``"none"``, or a list of ``"bulk"``, ``"paginated"`` and
+            ``"links"``. Left out, all of them.
+        docker (bool, optional): Write ``docker-compose.yml`` and the Dockerfiles. Defaults to True.
+        docs (bool, optional): Write ``README.md`` and ``backend/API.md``. Defaults to True.
+        launcher (bool, optional): Write ``start.py``, and end ``main_api.py`` with the lines that start it, which the
+            Docker files need. Defaults to True.
+        remove_left_out (bool, optional): Routes and files that the app in the folder has, and these settings leave
+            out, stay when it is generated again, and a warning lists them. True takes them out.
     """
 
     regenerable = True
@@ -146,14 +162,26 @@ class WebAppGenerator(GeneratorInterface):
                  agent_config_yamls=None, link_agent_database: bool = True, app_name: str = None,
                  built_with_besser: bool = True,
                  read_aloud_audio: bool = False, openai_api_key: str = None, read_aloud_budget=None,
-                 uniform_responses: bool = False, tests: bool = False, list_search: bool = False,
-                 accounts: bool = None, docker_name: str = None):
+                 uniform_responses: bool = False, tests: bool = None, list_search: bool = False,
+                 accounts: bool = None, docker_name: str = None,
+                 http_methods: list = None, extra_routes: "str | list[str]" = None, docker: bool = True,
+                 docs: bool = True, launcher: bool = True, remove_left_out: bool = False):
         super().__init__(model, output_dir)
+        self.extra_routes = check_app_settings(
+            "web_app", http_methods=http_methods, uniform_responses=uniform_responses, list_search=list_search,
+            tests=tests, accounts=accounts, docker=docker, extra_routes=extra_routes, docs=docs, launcher=launcher,
+            docker_name=docker_name, remove_left_out=remove_left_out)
+        self.http_methods = supported_http_methods(http_methods, ALL_HTTP_METHODS)
+        self._before = AppBefore(output_dir or "", "backend/", agreed=remove_left_out)
+        self.docker = self._before.switch("docker", docker, "docker-compose.yml")
+        self.docs = self._before.switch("docs", docs, "README.md")
+        self._main_api_starts = self.docker or self._before.starts_itself(launcher)
+        self.launcher = self._before.switch("launcher", launcher, start_file.START_FILE)
         if docker_name is not None and not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", docker_name):
             raise ValueError(f"docker_name must be lowercase letters, digits, '-' and '_', and start with a letter or a "
                              f"digit, as Docker Compose asks; got {docker_name!r}.")
         self.docker_name = docker_name
-        self.tests = tests
+        self.tests = self._before.switch("tests", tests, at_once=True)
         self.list_search = list_search
         self._sign_in = sign_in.SignIn(accounts, output_dir or "", "web_app", bool(login_components(gui_model)))
         self.accounts = self._sign_in.on
@@ -185,6 +213,7 @@ class WebAppGenerator(GeneratorInterface):
                                      lstrip_blocks=True, extensions=['jinja2.ext.do'])
         self.env.filters['agent_slug'] = agent_slug
         self.env.globals['start_command'] = start_command
+        self._choose_routes()  # refuses settings that a page cannot work with
 
     def _regeneration_refusal(self) -> "str | None":
         from besser.generators.agents.baf_generator import _config_has_personalization_content
@@ -196,6 +225,17 @@ class WebAppGenerator(GeneratorInterface):
 
     def _say_after_run(self, read, dry_run: bool = False) -> None:
         self._sign_in.say(read, dry_run)
+        self._before.say(dry_run)
+
+    def _choose_routes(self) -> "RouteChoice | None":
+        """The routes to generate, with those that the app in the folder keeps; None for all of them."""
+        if set(self.http_methods) == set(ALL_HTTP_METHODS) and self.extra_routes is None:
+            return None
+        routes = build_api_contract(self.model)["routes"]
+        needs = page_needs(self.gui_model, routes)
+        choice = self._before.choose(self.model, routes, self.http_methods, self.extra_routes, called_routes(needs))
+        refuse_unserved(needs, choice, routes)
+        return choice
 
     def _users_files(self, folder: str) -> set[str]:
         return {start_file.START_FILE} if start_file.is_users(folder) else set()
@@ -239,7 +279,8 @@ class WebAppGenerator(GeneratorInterface):
         self._generate_frontend(self.env)  # after the agents: a chat says so when its agent is on Telegram
         self._generate_backend(self.env)
         self._generate_docker_files(self.env)
-        self._generate_start_file(self.env)
+        if self.launcher:
+            self._generate_start_file(self.env)
         self._generate_readme(self.env)
         if (self.output_dir or "") == self._sign_in.folder:  # else into another, such as a scratch folder
             self._say_after_run(lambda rel: text_on_disk(self._sign_in.folder, rel))
@@ -251,11 +292,13 @@ class WebAppGenerator(GeneratorInterface):
         the option ``accounts`` asks for them."""
         with self._placeholders_pruned():
             self._generate_backend(self.env)
-            self._generate_backend_dockerfile(self.env)
-            self._generate_dockerignore(self.env, "backend")
+            if self.docker:
+                self._generate_backend_dockerfile(self.env)
+                self._generate_dockerignore(self.env, "backend")
             frontend_dir = os.path.join(self.output_dir, "frontend") if self.output_dir else "frontend"
             client = ReactGenerator(self.model, None, output_dir=frontend_dir, app_name=self.app_name,
-                                    accounts=self.accounts, uniform_responses=self.uniform_responses)
+                                    accounts=self.accounts, uniform_responses=self.uniform_responses,
+                                    list_search=self.list_search, route_choice=self._choose_routes())
             client.generate_api_client()
             self._merge_traced_files(client, "frontend")
 
@@ -274,7 +317,7 @@ class WebAppGenerator(GeneratorInterface):
                                   read_aloud_audio=self.read_aloud_audio, openai_api_key=self.openai_api_key,
                                   read_aloud_budget=self.read_aloud_budget, list_search=self.list_search,
                                   accounts=self.accounts, chats=self._chats_and_reasons(),
-                                  uniform_responses=self.uniform_responses)
+                                  uniform_responses=self.uniform_responses, route_choice=self._choose_routes())
         frontend_gen.generate()
         self._merge_traced_files(frontend_gen, "frontend")
 
@@ -286,7 +329,9 @@ class WebAppGenerator(GeneratorInterface):
         backend_gen = BackendGenerator(self.model, api_title=api_title,
                                        uniform_responses=self.uniform_responses, tests=self.tests, readme=False,
                                        list_search=self.list_search, accounts=self.accounts,
-                                       sign_in_providers=self.sign_in_providers)
+                                       sign_in_providers=self.sign_in_providers, docs=self.docs,
+                                       launcher=self._main_api_starts, remove_left_out=True)  # kept here, not there
+        backend_gen.route_choice = self._choose_routes()
         backend_gen.output_dir = backend_dir  # not above: what becomes of the sign-in there is said for the whole app
         backend_gen.generate()
         self._merge_traced_files(backend_gen, "backend")
@@ -411,6 +456,8 @@ class WebAppGenerator(GeneratorInterface):
 
     def _generate_readme(self, env):
         """Write the README that tells how to run the generated application."""
+        if not self.docs:
+            return
         readme_path = os.path.join(self.output_dir, "README.md")
         with open(readme_path, "w", encoding="utf-8", newline="\n") as f:
             f.write(env.get_template("README.md.j2").render(
@@ -418,6 +465,9 @@ class WebAppGenerator(GeneratorInterface):
                 agent_models=self.agent_models,
                 agent_ports=self._agent_ports,
                 accounts=self.accounts,
+                docker=self.docker,
+                launcher=self.launcher,
+                start="python main_api.py" if self._main_api_starts else "python -m uvicorn main_api:app --port 8000",
                 **provider_texts(self.sign_in_providers),
                 url="http://localhost:8000",
                 login_page=bool(login_components(self.gui_model)),
@@ -437,6 +487,9 @@ class WebAppGenerator(GeneratorInterface):
         Args:
             env: The Jinja2 environment for template rendering.
         """
+        if not self.docker:
+            self._write_ignore_file('.gitignore', env.get_template('gitignore.j2').render())
+            return
         # Generate docker-compose.yml
         docker_compose_template = env.get_template('docker-compose.yml.j2')
         docker_compose_path = os.path.join(self.output_dir, 'docker-compose.yml')

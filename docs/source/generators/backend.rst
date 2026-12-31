@@ -57,9 +57,9 @@ Options
 - ``model``: the class diagram.
 - ``output_dir``: the folder to write to. Default: ``output_backend`` in the current folder.
 - ``http_methods``: the methods to write routes for: ``GET``, ``POST``, ``PUT`` and ``DELETE``, in upper or lower case. Default:
-  all four. Another value (there are no ``PATCH`` routes) is ignored with a warning in the log, and an error is raised when
-  none is left. A class that is read-only in the model (``is_read_only=True``) has no ``PUT`` and ``DELETE`` routes in any case.
-  Only the routes that read, add and remove the links of a record (``/x/{x_id}/<end>/``) are there with any selection.
+  all four. ``PATCH`` is ignored with a warning in the log, as there are no such routes. A class that is read-only in the model
+  (``is_read_only=True``) has no ``PUT`` and ``DELETE`` routes in any case.
+- ``extra_routes``: the routes besides create, read, update, delete and search. Default: all. See :ref:`backend-lean`.
 - ``nested_creations``: accept a new object on a many-to-many end, not only the id of an existing one. Default: ``False``. It
   has `known limits <#crud-operations>`_.
 - ``uniform_responses``: let create, update and the pages of a list answer in the shape of a single record. Default:
@@ -72,9 +72,49 @@ Options
   See :ref:`backend-providers`.
 - ``port``: the port the application starts on. Default: 8000.
 - ``api_title``, ``api_description`` and ``api_version``: what ``/docs`` and the ``/`` route show. See `The name of the API`_.
-- ``readme``: write a ``README.md``. Default: ``True``.
-- ``docker_image`` and ``docker_config_path``: also write a ``Dockerfile``, or build and publish the image. Default: no
-  Docker files. See `Docker Image Generation`_.
+- ``docs``: write ``README.md`` and ``API.md``. Default: ``True``. ``readme=False`` leaves out only the README.
+- ``launcher``: end ``main_api.py`` with the lines that start it, for ``python main_api.py``. Default: ``True``. Without them,
+  ``uvicorn main_api:app`` starts it.
+- ``docker`` (earlier ``docker_image``) and ``docker_config_path``: also write a ``Dockerfile``, or build and publish the image.
+  Default: no Docker files. See `Docker Image Generation`_.
+- ``remove_left_out``: see :ref:`backend-lean`. Default: ``False``.
+
+.. _backend-lean:
+
+A smaller API
+-------------
+
+A client that you write yourself often needs fewer routes. Leave out what nobody calls:
+
+.. code-block:: python
+
+    BackendGenerator(model=library_model, output_dir="backend", http_methods=["GET", "POST"], extra_routes="none").generate()
+
+``extra_routes`` takes a list of these groups, ``"none"``, or ``"auto"``:
+
+- ``"bulk"``: ``/x/bulk/``, to create or delete several records in one request;
+- ``"paginated"``: ``/x/paginated/``, a page of a list, sorted and filtered;
+- ``"links"``: ``/x/{x_id}/<end>/``, to read, add and remove the links of a record.
+
+In a web app, ``"auto"`` keeps those that its pages use. A backend alone keeps all of them, as nobody can know who calls it. A
+route that is left out answers 404 or 405, and is not in ``api_contract.json``, ``API.md`` or the typed client either.
+Settings that cannot work together are refused before a file is written, and the message says what to change.
+
+**An app that you generate again keeps what it has.** When the settings leave out a route or a file of it, that stays, and a warning
+lists it. Read the list, then generate once more with ``remove_left_out=True`` to take it out. Only ``tests=False`` and
+``docker=False`` of a backend remove their files at once.
+
+**Look before you generate.** ``plan_generator`` writes nothing. It returns the files, routes and packages, each with its reason,
+and what an existing app keeps:
+
+.. code-block:: python
+
+    from besser.generators.runner import plan_generator
+
+    plan = plan_generator("backend", {"domain": library_model}, "backend", {"extra_routes": "none"})
+    for route in plan["routes"]:
+        print(route["method"], route["path"], "-", route["reason"])
+    print(plan["kept"])
 
 What it does not do
 -------------------
@@ -682,7 +722,7 @@ a session of its own (``SessionLocal()``) takes a connection outside the 30.
 
 Docker Image Generation
 -----------------------
-The Backend Generator offers the ``docker_image`` boolean parameter, designed to streamline the creation and uploading of Docker images for the generated backend. When 
+The Backend Generator offers the ``docker`` boolean parameter (earlier ``docker_image``), designed to streamline the creation and uploading of Docker images for the generated backend. When 
 you set this parameter to *True*, you have two options for creating your image:
 
 1. Automated DockerHub Integration
@@ -1292,7 +1332,7 @@ A method whose ``implementation_type`` is ``NEURAL_NETWORK`` and whose ``neural_
 - ``neural_networks/weights/``: where you put the trained weights, ``<network>.pt`` (a ``state_dict``
   saved with ``torch.save(model.state_dict(), ...)``). The folder's ``README.md`` lists the expected files.
 - ``nn_runtime.py``: loads each network once, on first call, and runs it.
-- ``torch`` in ``requirements.txt`` (and in the ``Dockerfile`` when ``docker_image=True``).
+- ``torch`` in ``requirements.txt`` (and in the ``Dockerfile`` when ``docker=True``).
 
 Calling the method runs the network on its parameters, in their declared order, as one input sample; the
 batch dimension is added for you. A method with a single list parameter uses that list as the whole sample

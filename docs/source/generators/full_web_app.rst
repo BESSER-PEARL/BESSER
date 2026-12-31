@@ -61,6 +61,12 @@ Options
   ``Generated app`` when it still has the editor's default name. The editor passes the name of the project. The database file is
   named after the class diagram in any case, so a new name moves no data.
 - ``uniform_responses`` and ``tests``: passed to the :doc:`backend` generator. Default: ``False``.
+- ``http_methods`` and ``extra_routes``: which routes the backend has. Default: all. ``extra_routes="auto"`` keeps those that the
+  pages use. Settings that leave out a route that a page needs are refused. See :ref:`backend-lean`.
+- ``docker``: write ``docker-compose.yml`` and the Dockerfiles. Default: ``True``.
+- ``launcher``: write ``start.py``, and the lines that start ``backend/main_api.py``. Default: ``True``. The Docker files need it.
+- ``docs``: write ``README.md`` and ``backend/API.md``. Default: ``True``.
+- ``remove_left_out``: take out what the app has and the settings leave out. Default: ``False``, see :ref:`backend-lean`.
 - ``docker_name``: the name of the app in Docker, see `The records in Docker`_. Default: none.
 - ``built_with_besser``: show a small "Built with BESSER" link at the foot of the app. Default: ``True``.
 - ``agent_models``, ``agent_configs`` and ``link_agent_database``: agents in the app, see `Multi-agent projects`_. The older

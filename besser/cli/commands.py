@@ -1258,6 +1258,7 @@ def parse_options(spec: GeneratorSpec, assignments: list[str]) -> dict[str, Any]
         name, separator, text = assignment.partition("=")
         if not separator or not name:
             raise GeneratorInputError(f"--option takes name=value, got {assignment!r}")
+        name = next((option.name for option in spec.declared if name == option.former_name), name) if name not in schema else name
         options[name] = _parse_option_value(name, schema[name], text) if name in schema else text
     return options
 

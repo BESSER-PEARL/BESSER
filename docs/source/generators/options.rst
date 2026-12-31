@@ -139,8 +139,24 @@ FastAPI backend (CRUD + ORM + schemas) (``backend``)
      - Only people with an account see and change the data. Make the first account before you share the app: the first to register becomes the administrator, then sign-up closes. Everyone signed in sees and changes all records. The API's docs and health check stay public. When it is off, everyone who reaches the app can change its data.
      - on, off
      - off
-   * - ``docker_image``
+   * - ``docker``
      - Also write a Dockerfile that builds an image of the API.
+     - on, off
+     - off
+   * - ``extra_routes``
+     - Routes besides create, read, update, delete and search: bulk = /x/bulk/, paginated = /x/paginated/, links = /x/{id}/<end>/; none = no such route; auto = every one, as who calls the API is not known.
+     - any of ``auto``, ``none``, ``bulk``, ``paginated``, ``links``
+     - ``bulk``, ``paginated``, ``links``
+   * - ``docs``
+     - Write README.md (how to run it) and API.md (its routes); api_contract.json is always written.
+     - on, off
+     - on
+   * - ``launcher``
+     - End main_api.py with the lines that start it; without them, uvicorn main_api:app does.
+     - on, off
+     - on
+   * - ``remove_left_out``
+     - Generating again keeps the routes and files that the app has and the settings leave out, and a warning lists them. This takes them out.
      - on, off
      - off
 
@@ -175,6 +191,30 @@ full-stack web app (FastAPI + React + Docker) (``web_app``)
      - Name of the app's containers and of the volume with its records, instead of the folder's name: apps in folders of the same name then keep their own records. Under a new name the app starts without records.
      - text
      - none
+   * - ``http_methods``
+     - Which operations the API offers. The pages need those that they use.
+     - any of ``GET``, ``POST``, ``PUT``, ``DELETE``
+     - ``GET``, ``POST``, ``PUT``, ``DELETE``
+   * - ``extra_routes``
+     - Routes besides create, read, update, delete and search: bulk = /x/bulk/, paginated = /x/paginated/, links = /x/{id}/<end>/; none = no such route; auto = those that the pages use.
+     - any of ``auto``, ``none``, ``bulk``, ``paginated``, ``links``
+     - ``bulk``, ``paginated``, ``links``
+   * - ``docker``
+     - Write docker-compose.yml and the Dockerfiles.
+     - on, off
+     - on
+   * - ``docs``
+     - Write README.md (how to run it) and API.md (its routes); api_contract.json is always written.
+     - on, off
+     - on
+   * - ``launcher``
+     - Write start.py and end main_api.py with the lines that start it; the Docker files need them.
+     - on, off
+     - on
+   * - ``remove_left_out``
+     - Generating again keeps the routes and files that the app has and the settings leave out, and a warning lists them. This takes them out.
+     - on, off
+     - off
 
 SQLAlchemy ORM models (``sqlalchemy``)
 --------------------------------------

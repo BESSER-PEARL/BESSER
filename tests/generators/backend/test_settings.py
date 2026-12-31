@@ -53,6 +53,14 @@ def _groups(routes) -> set[str]:
     return {group for group, pattern in named.items() if any(re.search(pattern, route) for route in routes)}
 
 
+def test_an_empty_choice_of_methods_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="http_methods is empty.* name at least one of GET, POST, PUT, DELETE, or leave"):
+        BackendGenerator(_shop(), output_dir=str(tmp_path / "app"), http_methods=[])
+    with pytest.raises(ValueError, match="http_methods is empty"):
+        run_generator("backend", {"domain": _shop()}, str(tmp_path / "app"), {"http_methods": []})
+    assert not (tmp_path / "app").exists()
+
+
 @pytest.mark.parametrize("extra, groups", [
     (None, {"bulk", "paginated", "links"}), ("auto", {"bulk", "paginated", "links"}), (["auto"], {"bulk", "paginated", "links"}),
     ("none", set()), ([], set()), (["bulk"], {"bulk"}), (["paginated", "links"], {"paginated", "links"}),

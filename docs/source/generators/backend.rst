@@ -57,8 +57,9 @@ Options
 - ``model``: the class diagram.
 - ``output_dir``: the folder to write to. Default: ``output_backend`` in the current folder.
 - ``http_methods``: the methods to write routes for: ``GET``, ``POST``, ``PUT`` and ``DELETE``, in upper or lower case. Default:
-  all four. ``PATCH`` is ignored with a warning in the log, as there are no such routes. A class that is read-only in the model
-  (``is_read_only=True``) has no ``PUT`` and ``DELETE`` routes in any case.
+  all four; an empty list is refused. ``PATCH`` is ignored with a warning in the log, as there are no such routes. A class that
+  is read-only in the model (``is_read_only=True``) has no ``PUT`` and ``DELETE`` routes in any case, the bulk one included. Its
+  records are still deleted with a record that has them as parts, and by the routes of a super class.
 - ``extra_routes``: the routes besides create, read, update, delete and search. Default: all. See :ref:`backend-lean`.
 - ``nested_creations``: accept a new object on a many-to-many end, not only the id of an existing one. Default: ``False``. It
   has `known limits <#crud-operations>`_.

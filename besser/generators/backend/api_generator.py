@@ -36,12 +36,12 @@ import ast
 import logging
 import os
 import re
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from jinja2 import Environment
 from besser.utilities.generation_trace import trace_source, traced_environment
 
-from besser.BUML.metamodel.structural import UNLIMITED_MAX_MULTIPLICITY, AssociationClass, DomainModel
+from besser.BUML.metamodel.structural import UNLIMITED_MAX_MULTIPLICITY, AssociationClass, Class, DomainModel
 from besser.BUML.notations.action_language.ActionLanguageASTBuilder import parse_bal
 from besser.generators.default_literals import register_default_literals
 from besser.generators.action_language.RESTGenerator import bal_to_rest
@@ -282,6 +282,24 @@ def get_association_classes(model: DomainModel) -> Dict[str, dict]:
     return assoc_classes
 
 
+def _deleted_classes(classes: List[Class]) -> Set[str]:
+    """The names of the classes whose records a delete route deletes: every class but a read-only one, and with a
+    record of these the subclass it is of and its parts, which can be read-only."""
+    found = {cls.name for cls in classes if not cls.is_read_only}
+    pending = [cls for cls in classes if not cls.is_read_only]
+    while pending:
+        cls = pending.pop()
+        with_it = [subclass for subclass in cls.all_specializations() if not subclass.is_abstract]
+        with_it += [end.type for owner in (cls, *cls.all_parents()) for association in owner.associations
+                    if len(association.ends) == 2 for end in association.ends
+                    if end.opposite_end().is_composite and end.opposite_end().type == owner]
+        for other in with_it:
+            if other.name not in found:
+                found.add(other.name)
+                pending.append(other)
+    return found
+
+
 def cross_router_calls(method_code: str, current_class_name: str, class_names: List[str]) -> List[Tuple[str, str]]:
     """Find function calls in a rendered method body that target another
     class's router module.
@@ -497,8 +515,11 @@ def generate_modular_api(
     called_functions = {function for cls in classes for method in cls.methods
                         for _, function in cross_router_calls(
                             method_route_code(model, cls, method, nn_modules), cls.name, class_names)
-                        } if served is not None and "POST" in http_methods else set()
+                        } if "POST" in http_methods else set()
     env.tests['called_by_methods_code'] = called_functions.__contains__
+
+    deleted_classes = _deleted_classes(classes) | {
+        cls.name for cls in classes if f"bulk_delete_{cls.name.lower()}" in called_functions}
 
     routers_dir = os.path.join(output_dir, "routers")
     os.makedirs(routers_dir, exist_ok=True)
@@ -552,6 +573,7 @@ def generate_modular_api(
                 "http_methods": http_methods,
                 "nested_creations": nested_creations,
                 "uniform_responses": uniform_responses,
+                "deleted_classes": deleted_classes,
                 "list_search": list_search,
                 "fkeys": fkeys,
                 "deferred_fks": deferred_fks,

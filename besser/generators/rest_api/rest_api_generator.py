@@ -25,15 +25,18 @@ BACKEND_HTTP_METHODS = ("GET", "POST", "PUT", "DELETE")
 
 
 def supported_http_methods(requested: Optional[list], allowed: tuple) -> list:
-    """The ``requested`` methods among ``allowed``, in upper case; all of them when none is requested.
+    """The ``requested`` methods among ``allowed``, in upper case; all of them when it is None.
 
     A method that is not allowed is left out with a warning.
 
     Raises:
-        ValueError: When no requested method is allowed, as the API would have no route.
+        ValueError: When no requested method is allowed, or an empty list is given, as the API would have no route.
     """
-    if not requested:
+    if requested is None:
         return list(allowed)
+    if not requested:
+        raise ValueError(f"http_methods is empty, and an API without methods has no routes: name at least one of "
+                         f"{', '.join(allowed)}, or leave http_methods out to have them all")
     methods = [method.upper() for method in requested]
     invalid = [method for method in methods if method not in allowed]
     if len(invalid) == len(methods):

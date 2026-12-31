@@ -949,6 +949,13 @@ Quantum circuits
 Other generators
 ~~~~~~~~~~~~~~~~
 
+**Only what the code uses.** A new agent imports the language model, speech and RAG classes its model has, no longer those of
+every provider. The Python, Pydantic, REST API, Qiskit, PyTorch and Django files have no unused import either; the SQLAlchemy
+file keeps its column types, for columns you add. The requirements of the standalone REST API no longer list SQLAlchemy
+and ``python-multipart``, those of a Django project without containers no PostgreSQL driver, and a Flutter app has the map
+packages only with a map. ``regenerate()`` removes none of this from a project that has it; ``generate()`` over an existing
+folder does. See :doc:`../../generators/regenerating`.
+
 **SQL.** The default value of an attribute is written into the script as a ``DEFAULT`` clause, so a row inserted by plain SQL
 gets it too, and so is an index for each foreign key. A link that closes a circle of tables, such as the required manager of
 an employee, has its foreign key, and PostgreSQL runs a script with an enumeration in several columns. See

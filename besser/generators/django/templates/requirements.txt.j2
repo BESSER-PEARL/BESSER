@@ -1,5 +1,7 @@
 Django==5.2.20
+{% if containerization %}
 psycopg[binary]==3.2.4
+{% endif %}
 django-jazzmin==3.0.5
 gunicorn==27.0.1
 whitenoise==6.12.0

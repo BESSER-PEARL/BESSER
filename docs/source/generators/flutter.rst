@@ -69,7 +69,8 @@ Map Component
 When a :doc:`Map <../buml_language/model_types/gui>` component is present in the GUI model,
 the Flutter Generator adds an interactive map widget to the generated application using the
 `flutter_map <https://pub.dev/packages/flutter_map>`_ package with
-OpenStreetMap tiles (no API key required).
+OpenStreetMap tiles (no API key required). ``pubspec.yaml`` lists ``flutter_map`` and ``latlong2`` only for an app with a
+map.
 
 **Generated output**
 

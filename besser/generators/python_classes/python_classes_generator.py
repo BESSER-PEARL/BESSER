@@ -120,5 +120,5 @@ class PythonGenerator(GeneratorInterface):
         model, _ = with_usable_members(self.model, _is_unusable)
         rendered = template.render(domain=with_association_class_links(model), sort_by_timestamp=sort_by_timestamp,
                                    uses_timedelta="timedelta" in annotated_type_names(self.model))
-        self._write_traced("classes.py", rendered)
+        self._write_python("classes.py", rendered)
         logger.info("Code generated in the location: %s", self.build_generation_path(file_name="classes.py"))

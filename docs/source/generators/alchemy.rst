@@ -61,6 +61,9 @@ Options
 
 ``dbms`` and ``ocl_check_constraints`` can also be given to ``generate()``.
 
+The file imports the column types of SQLAlchemy also when the model has no such attribute, each under its own name and with
+an underscore (``String`` and ``String_``), so that a column you add by hand works at once.
+
 What it does not do
 -------------------
 

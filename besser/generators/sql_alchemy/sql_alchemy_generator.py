@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 from functools import partial
 from besser.generators.default_literals import register_default_literals, server_default
 from besser.generators.structural_utils import is_server_stamped
@@ -36,6 +37,14 @@ logger = logging.getLogger(__name__)
 #: ``DeclarativeBase`` (2.0.29 and 2.1.9). 2.0 refuses ``metadata``, 2.1 warns on ``metadata`` and
 #: ``registry``, and ``_sa_registry`` breaks the mapping on both.
 DECLARATIVE_RESERVED_NAMES = ("metadata", "registry", "_sa_registry")
+
+_ALIASED = ("List", "Optional", "Boolean", "Column", "Date", "DateTime", "Float", "ForeignKey", "Integer", "Interval",
+            "PickleType", "String", "Table", "Text", "Time", "Mapped")
+#: Imported by every generated file, used or not: who edits it uses either spelling (see the template).
+_NAMES_FOR_EDITS = frozenset({
+    *_ALIASED, *(f"{name}_" for name in _ALIASED), "Enum", "mapped_column", "relationship",
+    "dt_date", "dt_datetime", "dt_time", "dt_timedelta",
+})
 
 
 def orm_attribute_names(model: DomainModel) -> dict[str, str]:
@@ -548,5 +557,8 @@ class SQLAlchemyGenerator(GeneratorInterface):
             composite_keys=composite_keys,
             unique_attributes=unique_attributes,
         )
-        self._write_traced("sql_alchemy.py", rendered)
+        # A method of the model is written into the files that take the names of this one with "import *".
+        in_methods = {word for cls in self.model.get_classes() for method in cls.methods
+                      for word in re.findall(r"\w+", method.code or "")}
+        self._write_python("sql_alchemy.py", rendered, keep=_NAMES_FOR_EDITS | in_methods, helpers={"_new_str_id"})
         logger.info("Code generated in the location: %s", self.build_generation_path(file_name="sql_alchemy.py"))

@@ -92,6 +92,11 @@ Instrumenting a generator, step by step
    render (a user's own config file or skill, a JSON dump) goes through ``self._write_file`` (same
    arguments): it is written as it is, with its whole-file sources and no regions.
 
+   A Python file goes through ``self._write_python``, which takes the same arguments and leaves out the imports the file
+   does not use. So a template can import everything it may need. Give ``keep`` the names that other files take from
+   this one, and ``helpers`` the functions at the top of the file that are left out when nothing calls them. ``regenerate()``
+   puts back what an existing folder already has.
+
 4. **Composites merge their parts.** A generator that runs others into its output calls
    ``self._merge_traced_files(child, prefix)`` after each ``child.generate()``; ``prefix`` is the
    folder, relative to its own output directory, the child wrote into (``"backend"``), empty when

@@ -245,6 +245,13 @@ def test_accounts_the_option_did_not_write_are_no_reason_to_refuse(monkeypatch, 
     assert _go_live(monkeypatch, _RepoGitHub(str(tmp_path))).status_code == 200
 
 
+def test_an_accounts_file_left_over_is_no_reason_to_refuse(monkeypatch, tmp_path):
+    _web_app(str(tmp_path))
+    _write(str(tmp_path), "web_app/backend/accounts.py", "TABLE = 'besser_account'\n")
+
+    assert _go_live(monkeypatch, _RepoGitHub(str(tmp_path))).status_code == 200
+
+
 @pytest.mark.parametrize("extra, code", [
     ([], "no_app"),
     ([".github/workflows/ci.yml", "LICENSE", "render.yaml"], "no_app"),
@@ -343,6 +350,7 @@ def test_an_agent_push_keeps_the_live_apps_deploy_files(monkeypatch, tmp_path):
 def test_an_app_with_accounts_is_not_pushed_over_a_live_one(monkeypatch, tmp_path, render_yaml, status):
     """Render publishes each push, and its database starts empty: the next to open the app became its administrator."""
     _write(str(tmp_path / "run"), "web_app/backend/accounts.py", "TABLE = 'besser_account'\n")
+    _write(str(tmp_path / "run"), "web_app/backend/closed.py", "import accounts\naccounts.install(app)\n")
     fake = _PushGitHub(render_yaml)
 
     r = _push_run(monkeypatch, tmp_path, fake)

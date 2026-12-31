@@ -27,12 +27,14 @@ from besser.generators.backend.api_generator import (
 from besser.generators.backend.api_tests import (
     _ApiShape, _json_value, _Planner, _Unbuildable, generate_api_tests,
 )
+from besser.generators.backend import sign_in
 from besser.generators.backend.docker_files import generate_docker_files
 from besser.generators.backend.nn_methods import NN_PACKAGE, TORCH_REQUIREMENT, generate_nn_methods
 from besser.generators.python_names import (
     join_table_names, require_usable_model, with_own_members_in_links, with_required_ends_navigable,
     without_repetitions,
 )
+from besser.generators.regeneration import text_on_disk
 from besser.utilities.template_cache import CachedEnvironment
 
 logger = logging.getLogger(__name__)
@@ -82,8 +84,9 @@ class BackendGenerator(GeneratorInterface):
                                 account (``Authorization: Bearer``), also one added in ``extensions.py``. The first
                                 account is made with ``POST /auth/sign-up`` and is the administrator, who adds the
                                 others; passwords are stored as argon2 hashes, sessions end after 12 hours. The
-                                accounts have their own tables: no class of the model is an account. Defaults to
-                                False: the API answers anyone who reaches it.
+                                accounts have their own tables: no class of the model is an account. With False the
+                                API answers anyone who reaches it. Left out, a backend that is generated over one
+                                with accounts keeps them, and any other has none.
         sign_in_providers (sequence, optional): With ``accounts``, also write ``sign_in_providers.py``: people can
                                 sign in with these OpenID providers (``"google"``, ``"microsoft"``) too, once their
                                 client ids and secrets are in the environment. Defaults to none.
@@ -97,11 +100,13 @@ class BackendGenerator(GeneratorInterface):
     regenerable = True
     # Loaded by main_api.py when present; see the extension point in main_api.py.j2.
     extension_file = "extensions.py"
+    # Where it writes without an ``output_dir``, in the current folder.
+    _DEFAULT_FOLDER = "output_backend"
 
     def __init__(self, model: DomainModel, http_methods: list = None, nested_creations: bool = False, output_dir: str = None, docker_image: bool = False, docker_config_path: str = None, port: int = None,
                  api_title: str = None, api_description: str = None, api_version: str = None,
                  uniform_responses: bool = False, tests: bool = False, readme: bool = True,
-                 list_search: bool = False, accounts: bool = False, sign_in_providers: Sequence[str] = ()):
+                 list_search: bool = False, accounts: bool = None, sign_in_providers: Sequence[str] = ()):
         super().__init__(model, output_dir)
         self.http_methods = supported_http_methods(http_methods, BACKEND_HTTP_METHODS)
         self.nested_creations = nested_creations
@@ -115,9 +120,10 @@ class BackendGenerator(GeneratorInterface):
         self.tests = tests
         self.readme = readme
         self.list_search = list_search
-        self.accounts = accounts
+        self._sign_in = sign_in.SignIn(accounts, output_dir or self._DEFAULT_FOLDER, "backend")
+        self.accounts = self._sign_in.on
         unknown = [provider for provider in sign_in_providers if provider not in PROVIDER_LABELS]
-        if unknown or (sign_in_providers and not accounts):
+        if unknown or (sign_in_providers and not self.accounts):
             raise ValueError(f"sign_in_providers takes {' and '.join(PROVIDER_LABELS)}, not {', '.join(unknown)}"
                              if unknown else "sign_in_providers needs accounts=True")
         self.sign_in_providers = tuple(sign_in_providers)
@@ -154,6 +160,9 @@ class BackendGenerator(GeneratorInterface):
             return "with docker_image and a Docker configuration it builds and pushes an image without your edits."
         return None
 
+    def _say_after_run(self, read, dry_run: bool = False) -> None:
+        self._sign_in.say(read, dry_run)
+
     def generate(self):
         """
         Generates Backend model code based on the provided B-UML model and saves it to the specified output directory.
@@ -184,7 +193,7 @@ class BackendGenerator(GeneratorInterface):
             os.makedirs(backend_folder_path, exist_ok=True)
             logger.info("Backend folder created at %s", backend_folder_path)
         else:
-            backend_folder_path = os.path.join(os.path.abspath(''), "output_backend")
+            backend_folder_path = os.path.join(os.path.abspath(''), self._DEFAULT_FOLDER)
             os.makedirs(backend_folder_path, exist_ok=True)
             logger.info("Backend folder created at %s", backend_folder_path)
 
@@ -249,6 +258,9 @@ class BackendGenerator(GeneratorInterface):
             else:
                 generate_docker_files(backend_folder_path, include_nn=self.has_nn_methods, accounts=self.accounts,
                                       sign_in_providers=bool(self.sign_in_providers))
+
+        if (self.output_dir or self._DEFAULT_FOLDER) == self._sign_in.folder:  # else into another, such as a scratch folder
+            self._say_after_run(lambda rel: text_on_disk(backend_folder_path, rel))
 
     def _account_requirements(self) -> tuple:
         return ((ACCOUNTS_REQUIREMENTS if self.accounts else ())

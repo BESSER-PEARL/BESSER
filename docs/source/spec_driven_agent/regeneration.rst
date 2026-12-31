@@ -43,7 +43,8 @@ Before Phase 2 of a modify run, when all of these hold:
   ``web_app/backend/`` (with ``api_contract.json`` and ``API.md``) and the typed
   client ``web_app/frontend/src/api/generated/``, with the app's name the run
   gave the generator. Whether that backend has accounts is said by the login
-  components of the GUI model; a run without a GUI model keeps the sign-in the app has. When the
+  components of the GUI model, so removing the last one opens the app on purpose (``besser regenerate``
+  keeps the sign-in then); a run without a GUI model keeps the sign-in the app has. When the
   sign-in changed, what that changes in ``web_app/README.md`` and ``web_app/docker-compose.yml``
   is merged into these two files as well; edits stay, and where they are in the way, the
   agent's note says what the file has to say. The note also names ``AccountGate`` in

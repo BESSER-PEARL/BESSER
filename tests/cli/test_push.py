@@ -996,6 +996,20 @@ def test_render_refuses_an_app_with_accounts(github, project, push):
         result = push("ana/shop", "api", *arguments, "--render")
         assert result.status == 2 and "unexpected" not in result.error and not github.repos
         assert "--render: people sign in to this app, and Render's free plan deletes its database" in result.error
+        assert "--option accounts=false" in result.error
+
+
+@pytest.mark.parametrize("again", [("regenerate",), ("generate", "--force"), ("generate", "--keep-edits")], ids=" ".join)
+def test_render_takes_the_app_once_its_advice_was_followed(github, project, push, again):
+    command, *flags = again
+    push("backend", "library.py", "-o", "api", "--option", "accounts=true", command="generate")
+    # Without the option the sign-in stays, and so does the refusal.
+    assert push("backend", "library.py", "-o", "api", *flags, command=command).status == 0
+    assert push("ana/shop", "api", "--create", "--dry-run", "--render").status == 2
+    assert push("backend", "library.py", "-o", "api", *flags, "--option", "accounts=false", command=command).status == 0
+    result = push("ana/shop", "api", "--create", "--render")
+    assert result.status == 0, result.error
+    assert result.json["render_url"] == "https://render.com/deploy?repo=https://github.com/ana/shop"
 
 
 def test_render_refuses_a_folder_name_a_shell_would_read(github, backend, push):

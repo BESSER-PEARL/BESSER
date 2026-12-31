@@ -191,7 +191,7 @@ first.
 **Give the other options the app was made with again**, each as ``--option NAME=VALUE``: without
 ``--option containerization=true`` a Django project loses its Docker files and is set to SQLite. The options that name
 folders and files stay as they are when you leave them out: project, app and package names, the SQL database, the kind of
-JSON Schema and the code style of a neural network. To change one, give it.
+JSON Schema and the code style of a neural network. So does the sign-in of an app. To change one, give it.
 
 Recording it with 9.1.0 instead is refused, with nothing written, when the folder lacks generated files and others differ
 (``NotThisOutputError``). When only the contents differ, nothing tells the old code from your edits: check that the list
@@ -333,24 +333,30 @@ Sign-in for generated apps
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 An app or a FastAPI backend can ask people to sign in. The option is ``accounts``, "People sign in" in the editor's
-*Generate* dialog. It is off by default: without it everyone who reaches the app can read and change everything.
+*Generate* dialog. It is off by default: **when it is off, everyone who reaches the app can read and change its data.**
 
-* **The first person who opens the app becomes its administrator.** Open it yourself before you give the address to
-  anybody. The administrator adds the other accounts, as member or administrator.
-* A web app has a sign-in screen and an account menu: change the password, manage the accounts, sign out. Every route
-  of the API needs a signed-in account.
+* **Make the first account before you share the app.** The first person to register becomes the administrator, then
+  sign-up closes. The administrator adds the other accounts, as member or administrator.
+* **Everyone signed in sees and changes all records.** There are no rights per class or per record.
+* **Some things stay public:** the sign-in itself, the API's docs and its health check. An agent of the app answers
+  anyone who reaches its port, signed in or not.
+* **An app keeps its sign-in** when you generate it again and leave the option out, also after the last login component
+  was removed from its model: ``besser generate``, ``regenerate`` and ``build`` say so in one line. Only
+  ``--option accounts=false`` turns it off. Google and Microsoft go with the component: an account added by e-mail then
+  needs a password from the administrator. A backend without sign-in that finds accounts in its database says at each
+  start, in its log, that its data is open.
+* ``besser generate`` uses the choice for "People sign in" that a project exported from the editor has saved.
+* A web app has a sign-in screen and an account menu: change the password, manage the accounts, sign out.
 * **A page to sign in on.** With a login component on a page of the GUI model, a web app asks people to sign in there, on
   all its pages, without the option. It can offer **Google and Microsoft** beside the user name and the password. The
   administrator adds people by e-mail address: having a Google or Microsoft account alone opens nothing. A button appears
   once the client id and the secret, and for Microsoft also the tenant, are in the environment of the app, whose
-  ``README.md`` says what to register. An app that has accounts already keeps them, also when the Spec-Driven Agent
-  changes it: a later run keeps the API closed, and a login component added later brings its accounts. **One exception:**
-  after the last login component was removed from the GUI model, the next run of the agent makes the backend without
-  accounts. Everyone who reaches the app can then read and change its data, and the result of the run says so. See
+  ``README.md`` says what to register. In an app of the Spec-Driven Agent the component decides alone: added later, it
+  brings the accounts, and after the last one was removed from the GUI model, the next run of the agent makes the backend
+  without accounts. Everyone who reaches the app can then read and change its data, and the result of the run says so. See
   :ref:`gui-login`, :ref:`backend-providers` and :ref:`spec-driven-regeneration`.
 * The app needs two more packages, ``argon2-cffi`` and ``limits``, and with a provider ``pyjwt`` and ``httpx``. They are in its
   ``requirements.txt``.
-* There are no rights per class or per record. An agent of the app answers anyone who reaches its port, signed in or not.
 * Django projects and Flutter apps leave the login component out, with a warning.
 * An app with accounts is refused for Render, whose free plan deletes the database, and the accounts with it.
 

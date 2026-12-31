@@ -108,6 +108,7 @@ from besser.generators.registry import (
 )
 from besser.generators.runner import (
     GeneratorInputError,
+    check_options,
     kept_options,
     preview_generator,
     regenerate_generator,
@@ -1379,6 +1380,12 @@ class _GeneratorInput:
     notes: list[str]
     # The model names a later run passes as --use to read the same models (see ``_rerun_use``).
     use: list[str]
+    # Which saved or given choice for "People sign in" counts: a warning of a run that went through.
+    sign_in: list[str]
+
+
+# The generators whose option ``accounts`` has people sign in.
+_SIGN_IN = ("backend", "web_app")
 
 
 def _rerun_use(chosen: dict[str, LoadedModel], loaded: LoadedModels, use: Sequence[str]) -> list[str]:
@@ -1424,6 +1431,39 @@ def _find_cluster_settings(model: DeploymentModel, folder: Path, root: Path | No
     return errors
 
 
+def _saved_sign_in(spec: GeneratorSpec, loaded: LoadedModels, models: Mapping[str, LoadedModel], options: dict[str, Any],
+                   output_dir: str) -> list[str]:
+    """Add the choice that the editor project ``loaded`` has saved for "People sign in" to ``options``, unless they have
+    one. Returns the line that says which value counts and why; none when nothing was chosen.
+
+    A saved "off" opens no app that asks people to sign in: the generator keeps that. It says itself, after the run, what
+    became of the sign-in of an app that is there, so the line says what the app is generated for, not what it does.
+
+    Raises:
+        GeneratorInputError: The saved value is neither true nor false.
+    """
+    from besser.BUML.metamodel.gui.dashboard import login_components
+    from besser.generators.backend.sign_in import OPEN_TO_ALL, TURN_OFF, SignIn
+
+    given, saved = options.get("accounts"), loaded.saved_options.get(spec.id, {}).get("accounts")
+    if saved is not None:
+        check_options(spec, {"accounts": saved})
+    if "gui" in models and login_components(models["gui"].model):
+        return [] if False not in (given, saved) else [
+            "the app is generated to have people sign in, although accounts is false: a page of the model has a login "
+            "component, which turns it on"]
+    if given is not None:
+        return [] if saved in (None, given) or not given and SignIn(None, output_dir, spec.id).asked else [
+            f"accounts={str(given).lower()} as given, not the one saved in {loaded.path}: the app is generated "
+            + ("to have people sign in" if given else f"without asking people to sign in, and {OPEN_TO_ALL}")]
+    if saved:
+        options["accounts"] = True
+        return [f"the app is generated to have people sign in, as saved in {loaded.path}; the option {TURN_OFF}"]
+    if saved is None or SignIn(None, output_dir, spec.id).asked:
+        return []
+    return [f"people do not sign in, as saved in {loaded.path}, and {OPEN_TO_ALL}; the option accounts=true turns it on"]
+
+
 def _generator_input(
     command: str, spec: GeneratorSpec, model_path: str, option_assignments: list[str], use: Sequence[str],
     data: dict[str, Any], root: Path | None = None,
@@ -1441,6 +1481,7 @@ def _generator_input(
         options = parse_options(spec, option_assignments)
         loaded = load_models(model_path)
         models, notes = _models_for(spec, loaded, use)
+        sign_in = _saved_sign_in(spec, loaded, models, options, data["output_dir"]) if spec.id in _SIGN_IN else []
     except (GeneratorInputError, ModelLoadError) as exc:
         raise _Stopped(failure(command, str(exc), data=data, cause=exc)) from exc
     data["used"] = {kind: model.name for kind, model in models.items()}
@@ -1463,7 +1504,7 @@ def _generator_input(
             raise _Stopped(Result(command=command, exit_code=EXIT_USAGE, errors=errors, warnings=warnings,
                                   notes=notes, data=data))
     return _GeneratorInput({kind: model.model for kind, model in models.items()}, options, warnings, notes,
-                           _rerun_use(models, loaded, use))
+                           _rerun_use(models, loaded, use), sign_in)
 
 
 def _regenerate_command(spec: GeneratorSpec, model_path: str | None, output_dir: str,
@@ -1703,7 +1744,7 @@ def _generate_dry_run(spec: GeneratorSpec, model_path: str, output_dir: str, opt
     """
     warnings, notes = given.warnings, given.notes
     try:
-        with _generator_said(warnings) as said:
+        with _sign_in_said(given), _generator_said(warnings) as said:
             plan, data["recorded"] = _with_record(spec, output_dir, warnings, lambda record: preview_generator(
                 spec.id, given.models, output_dir, given.options, record=record))
     except regeneration.RegenerationError as exc:
@@ -1756,7 +1797,7 @@ def generate(generator_id: str, model_path: str, output_dir: str, option_assignm
     created = _created_by_run(output_dir)
     had_record = Path(output_dir, regeneration.RECORD_FILENAME).exists()
     try:
-        with _alone("generate", output_dir, data), _generator_said(warnings) as said:
+        with _alone("generate", output_dir, data), _sign_in_said(given), _generator_said(warnings) as said:
             written, data["recorded"] = _with_record(spec, output_dir, warnings, lambda record: run_generator(
                 spec.id, given.models, output_dir, given.options, record=record))
             if data["recorded"]:
@@ -1783,6 +1824,25 @@ def generate(generator_id: str, model_path: str, output_dir: str, option_assignm
     lines = [f"{summary}:", *(f"  {path}" for path in files)]
     return Result(command="generate", warnings=warnings, notes=notes, files=files, data=data,
                   text="\n".join(lines), brief=f"{summary}.")
+
+
+@contextlib.contextmanager
+def _sign_in_said(given: _GeneratorInput) -> Iterator[None]:
+    """Add to the warnings of ``given`` which choice for "People sign in" counted and what the generator says became of the
+    sign-in of the app that is there, once the run is through: the command prints it itself."""
+    from besser.generators.backend import sign_in
+
+    said: list[str] = []
+    handler = logging.Handler()
+    handler.emit = lambda record: said.append(record.getMessage())
+    propagate, sign_in.logger.propagate = sign_in.logger.propagate, False
+    sign_in.logger.addHandler(handler)
+    try:
+        yield
+    finally:
+        sign_in.logger.removeHandler(handler)
+        sign_in.logger.propagate = propagate
+    given.warnings.extend([*given.sign_in, *said])
 
 
 @contextlib.contextmanager
@@ -1887,7 +1947,8 @@ def regenerate(generator_id: str, model_path: str, output_dir: str, option_assig
                      "a file can change because the generator did, not only the model")
 
     try:
-        with _alone("regenerate", output_dir, data), stdout_to_stderr(), _without_regeneration_log():
+        with _alone("regenerate", output_dir, data), stdout_to_stderr(), _without_regeneration_log(), \
+                _sign_in_said(given):
             kept = kept_options(spec.id, output_dir, given.options)
             if kept:
                 # The commands that a refusal names have them too.

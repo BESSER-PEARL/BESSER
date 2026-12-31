@@ -188,7 +188,8 @@ Limits
 - **Options go on the generator.** ``regenerate()`` runs ``generate()`` with no arguments, so
   give ``SQLAlchemyGenerator`` its ``dbms`` and ``ocl_check_constraints`` when you create it. Give the options that the
   folder was generated with: in Python, one that you leave out has its default, also one that names folders, such as
-  ``package_name`` of ``SpringBackendGenerator``. ``besser regenerate`` keeps those, see :ref:`cli-regenerate`.
+  ``package_name`` of ``SpringBackendGenerator``. ``besser regenerate`` keeps those, see :ref:`cli-regenerate`. Only
+  ``accounts`` has no default: left out, an app that asks people to sign in goes on doing so, see :ref:`backend-accounts`.
 - **Line endings.** A rewritten file keeps CRLF only if every line used it; a file with mixed
   line endings comes back with LF.
 - **Editor downloads have no record.** The web editor's ZIP does not include one. See below

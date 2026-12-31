@@ -1517,6 +1517,11 @@ string, or a comma-separated list:
    $ besser generate django library.py -o site --option project_name=library_site --option app_name=books
    $ besser generate rest_api library.py -o api --option http_methods=GET,POST
 
+**An editor project has its own choice for "People sign in".** For ``backend`` and ``web_app``, the value saved in the
+exported project (``settings.generatorOptions``) counts when you give no ``--option accounts``, and a warning says which
+value was used. A login component on a page turns sign-in on whatever the option says, and a saved "off" does not open an
+app that asks people to sign in. The project's other saved options are not read: give them with ``--option``.
+
 An unknown generator, an unknown option, a value of the wrong type, or a model
 file without the kind of model the generator reads (``react`` needs a ``gui``
 model next to the ``domain`` model) is exit status 2, and nothing is written.
@@ -1657,6 +1662,10 @@ versions, and a file then changes without the model having changed.
 the same options on every run: a different option changes the output like a
 model change does. A switch that you leave out is off, and the files it added
 (``tests``, ``docker_image``, ``containerization``) are removed.
+
+**Sign-in is the exception:** a ``backend`` or ``web_app`` that asks people to sign in goes on doing so when you leave
+``accounts`` out, with ``regenerate``, ``generate --force``, ``generate --keep-edits`` and ``build``, and a warning says so.
+``--option accounts=false`` turns it off: everybody who reaches the app can then read and change its data.
 
 **Options that name folders and files are kept** when you leave them out, also
 in ``besser.toml``: ``project_name`` and ``app_name`` (``django``), ``app_name``

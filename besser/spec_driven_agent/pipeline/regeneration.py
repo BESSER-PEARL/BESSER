@@ -49,6 +49,7 @@ from besser.BUML.metamodel.gui import GUIModel, Module, Screen
 from besser.BUML.metamodel.gui.dashboard import LoginComponent, login_components, login_providers
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators.backend.api_generator import provider_variables
+from besser.generators.backend.sign_in import providers_in
 from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
 from besser.spec_driven_agent.pipeline.constants import (
     _APPLICATION_OUTPUT_DIRS,
@@ -76,7 +77,7 @@ from besser.spec_driven_agent.state.generator_output import (
     store_generator_output,
 )
 from besser.spec_driven_agent.validation.model_conformance import follows_change
-from besser.spec_driven_agent.validation.sign_in import ACCOUNTS_TABLE, providers_in
+from besser.spec_driven_agent.validation.sign_in import ACCOUNTS_TABLE
 from besser.utilities.provenance import get_besser_version
 from besser.utilities.three_way_merge import (
     MergeUnavailableError, lf, merge_available, merge_trees, same_text, with_endings_of,

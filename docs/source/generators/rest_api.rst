@@ -74,7 +74,8 @@ With ``backend=True``, it renders the modular application layer instead (shared 
 - ``database_update.py``: brings an existing database to a changed model when the application starts
   (:ref:`backend-database-after-a-model-change`).
 - ``bal_stdlib.py``: B-UML Action Language helpers shared by the routers.
-- ``requirements.txt``: dependencies of the generated application.
+- ``requirements.txt``: dependencies of the generated application, with SQLAlchemy and ``python-multipart``. The
+  standalone API uses neither, so its list has FastAPI, uvicorn and Pydantic only.
 
 The ``sql_alchemy.py`` and ``pydantic_classes.py`` modules that ``main_api.py`` imports are **not**
 generated in this mode — they remain the caller's responsibility, as the :doc:`Backend generator

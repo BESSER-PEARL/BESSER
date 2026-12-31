@@ -201,6 +201,8 @@ Limits
 - **Editor downloads have no record.** The web editor's ZIP does not include one. See below
   for keeping edits across downloads with git.
 
+.. _regenerating-editor-downloads:
+
 Keeping edits across editor downloads
 -------------------------------------
 
@@ -215,7 +217,7 @@ empty folder, then:
     git switch -c main
 
 Work on ``main`` as usual. When you download a new version, replace the contents of the
-``generated`` branch with it, so that files of removed classes go away, and merge it:
+``generated`` branch with it, so that files of removed classes go away, and merge it without a commit:
 
 .. code-block:: console
 
@@ -225,9 +227,26 @@ Work on ``main`` as usual. When you download a new version, replace the contents
     git add -A
     git commit -m "Generated code after the model change"
     git switch main
-    git merge generated
+    git merge --no-commit generated
 
-git keeps your edits and marks the conflicts.
+git keeps your edits and marks the conflicts. **Files that the new download no longer has are deleted without a message**, and
+your own code may import one: an app holds only the components that its pages use, and versions before 9.1.0 wrote all of them.
+This names the lines that still import a deleted file, in Git Bash on Windows:
+
+.. code-block:: console
+
+    git diff --cached --name-only --diff-filter=D | sed 's|.*/||; s|\.[^.]*$||' | git grep -nwF -f - | grep -E 'import|from'
+
+When it prints nothing (or ``fatal: no pattern given``: no file was deleted), run ``git commit``. For a line of your own code:
+
+- **A component**, such as ``BarChartComponent``: undo the merge with ``git merge --abort``. In the editor's Generate
+  dialog, add the name to *Extra components* under *More options*, and repeat the steps above with that download. It has the
+  component with its styles and npm packages.
+- **Another file:** bring it back with ``git checkout HEAD -- PATH``, then commit.
+
+The backend too has only what its generated code uses. When your ``extensions.py`` imports a function of ``bal_stdlib.py`` that
+is gone, the backend stops at the start and names it: copy the function into your own file. Add ``python-multipart`` to
+``requirements.txt`` again when your routes read forms or uploads.
 
 Your own generator
 ------------------

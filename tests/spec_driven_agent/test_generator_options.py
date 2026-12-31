@@ -138,15 +138,19 @@ def test_a_request_without_a_choice_gives_the_app_of_the_defaults(tmp_path, gene
 
 
 def test_an_option_the_app_cannot_have_is_reported_and_the_others_stay(tmp_path, caplog):
-    details = []
     with caplog.at_level(logging.WARNING):
         orchestrator, _ = web_run(tmp_path, READ_ONLY, **web_models(block="form"))
-        details.append(orchestrator._inventory)
 
     assert recorded(tmp_path) == {"docker": False} and docker_files(tmp_path) == []
     assert "post" in operations(tmp_path)  # the form writes
-    assert 'http_methods=["GET"]' in details[0] and "cannot do for this app" in details[0]
+    assert 'http_methods=["GET"]' in orchestrator._inventory and "cannot do for this app" in orchestrator._inventory
     assert "cannot do for this app" in caplog.text
+
+
+def test_a_value_no_option_has_is_reported(tmp_path):
+    orchestrator, _ = start(tmp_path, Model(tmp_path, {"http_methods": ["READ"], "docker": False}))
+    assert recorded(tmp_path) == {"docker": False}
+    assert "READ" in orchestrator._inventory and "cannot do for this app" in orchestrator._inventory
 
 
 def test_a_value_the_registry_does_not_know_is_left_out():

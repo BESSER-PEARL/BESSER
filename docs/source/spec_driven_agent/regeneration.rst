@@ -52,6 +52,9 @@ Before Phase 2 of a modify run, when all of these hold:
   (``sign-in notice:``). Its screens follow by the rule below. The other
   generators are not regenerated yet.
 
+The generator runs with the options the app was made with (``generator_options`` in the recipe), so routes and files
+that were left out on purpose stay out. An app whose recipe has none gets the defaults, as before.
+
 A web app also gets the page of each screen the GUI model gained since the
 previous run, whether or not the class model changed: a page the GUI model
 generates, that the app does not have and that the previous run did not deliver
@@ -122,8 +125,8 @@ lines already there, so GitHub folds their diffs in commits and pull requests.
      - Telling edited files from untouched ones when there is no usable base,
        and the :ref:`Agent Trace <spec-driven-agent-trace>` record.
    * - ``.besser_recipe.json``
-     - What the previous run delivered, and which generated files an LLM
-       edited (``llm_modified``).
+     - What the previous run delivered, which generated files an LLM
+       edited (``llm_modified``), and the generator's options (``generator_options``).
      - Not bringing back a file someone deleted, and the run report.
 
 The stored generator output (format 1)::

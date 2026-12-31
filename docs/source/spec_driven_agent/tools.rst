@@ -17,6 +17,8 @@ would immediately fail.
        ``search_in_files``, ``delete_file``
    * - Model
      - ``read_model`` (when the run has a domain model)
+   * - Frontend
+     - ``add_component`` (when the run has a domain model and a GUI model)
    * - Validation / bookkeeping
      - ``validate_app``, ``test_api`` (while the workspace holds a generated
        FastAPI backend), ``task_list``
@@ -49,6 +51,13 @@ prompt switches to the same recap only when, with the whole model, it would
 leave the window too little room for the reply and a few tool results (about
 16,000 characters beside the opening message), a run that would otherwise stop
 within its first calls, and the whole model is past that 10%.
+
+``add_component`` adds a component of BESSER's React library to a web app that ``generate_web_app`` made. Such an app has
+only the components its pages use, so a page the agent writes can need another one, for example ``MapBlock``. The tool
+writes the component, the files it imports and its styles, and declares its npm packages in ``package.json`` and
+``package-lock.json``. It merges them like :doc:`a model change <regeneration>`: edited files keep their edits, and what
+does not merge is in the reply. It does not install the packages. The component is recorded with the app's options, so
+later runs keep it.
 
 File edits and the checklist
 ----------------------------
@@ -428,7 +437,8 @@ instead of writing it from scratch. They are declared with the generators
 themselves, in ``besser/generators/registry.py``, and all run the same way: the
 registry entry's class, called with the model, the tool's options (each
 option's default when the call leaves it out) and the run values the entry
-names, writes into the entry's ``output_dir``. A generator that raises part-way
+names, writes into the entry's ``output_dir``. The options are those the registry declares, except the two that only
+the owner decides: sign-in (``accounts``) and taking out what the settings leave out (``remove_left_out``). A generator that raises part-way
 leaves that folder as it was before the call: files it created are removed and
 files it changed or deleted are restored, so no partial output is left to be
 credited to the model. A generator whose import of a library fails

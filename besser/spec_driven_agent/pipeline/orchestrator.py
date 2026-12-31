@@ -1663,8 +1663,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             except (json.JSONDecodeError, TypeError):
                 return {"status": "failed", "error": "Generator returned invalid response"}
 
-        self._generator_options, refused = {}, []
-        for name, value in self._choose_generator_options(generator_name, instructions).items():
+        self._generator_options = {}
+        chosen, refused = self._choose_generator_options(generator_name, instructions)
+        for name, value in chosen.items():
             refusal = self.executor.options_refusal(generator_name, {**self._generator_options, name: value})
             if refusal is None:
                 self._generator_options[name] = value
@@ -1683,23 +1684,22 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 result["note"] = " ".join(filter(None, (result.get("note"), self._options_refused)))
         return result
 
-    def _choose_generator_options(self, generator_name: str, instructions: str) -> dict:
-        """The options of ``generator_name`` that the request asks for, from one forced call; {} when it names none."""
+    def _choose_generator_options(self, generator_name: str, instructions: str) -> tuple[dict, list[str]]:
+        """The options of ``generator_name`` that the request asks for, from one forced call, and what is wrong with
+        each one it cannot take; {} when the request names none."""
         spec = generator_of(generator_name)
         tool = options_tool(spec) if spec is not None else None
         if tool is None or not self._can_route():
-            return {}
+            return {}, []
         with self._traced_llm_call("generator_options", step="Choosing the options of the app") as call:
             answer = self._chosen_options(tool, options_prompt(spec, user_request(instructions)))
             options, problems = usable_options(spec, answer)
             call.update(outcome="failed" if answer is None else "ok", options=options)
         if answer is None:
             logger.warning("Phase 1: no options were chosen for %s; it runs with its defaults", generator_name)
-        if problems:
-            logger.warning("Phase 1: options of %s left out: %s", generator_name, "; ".join(problems))
         if options:
             logger.info("Phase 1: %s runs with %s", generator_name, options_text(options))
-        return options
+        return options, problems
 
     def _chosen_options(self, tool: dict, prompt: str) -> dict | None:
         """The answer of the forced call of ``tool``, on the cheap planning model first; None without a usable one."""

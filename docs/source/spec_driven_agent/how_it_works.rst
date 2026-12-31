@@ -64,6 +64,16 @@ The three phases
    answer comes back at all (the provider is failing) do keywords pick the
    generator (``planning/generator_keywords.py``).
 
+   .. _spec-driven-options:
+
+   A second small call then chooses the generator's options (:doc:`../generators/options`) that the request asks
+   for: "a read-only API without Docker" gives a backend with ``GET`` routes only and no Docker files. An option the
+   request does not name keeps its default. One the app cannot have, such as read-only for an app with a form, is left
+   out; the progress card and the agent's prompt say so. The options are recorded in the checkpoint and the recipe
+   (``generator_options``). A resume, a later modify run and the repairs keep them, so what was left out does not come
+   back, and the agent is told that it is left out on purpose. Components are not asked for here: the agent adds one with
+   ``add_component`` when a page needs it.
+
    The target is recorded in the trace, the checkpoint and
    ``.besser_recipe.json``, and the routed stack in the checkpoint and the
    recipe (``routed_stack``), so a resume or a later modify run of the same app

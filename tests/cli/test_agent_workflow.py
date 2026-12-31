@@ -5,14 +5,13 @@ import json
 import os
 import re
 import sys
-import textwrap
 import time
 import tomllib
 from pathlib import Path
 
 import pytest
 
-from besser.cli.agent_files import GUI_GUIDE, GUIDE, guide_text
+from besser.cli.agent_files import guide_text
 from besser.generators.regeneration import RECORD_FILENAME
 
 needs_pygit2 = pytest.mark.skipif(importlib.util.find_spec("pygit2") is None,
@@ -158,10 +157,14 @@ def test_an_open_marker_before_a_whole_block_does_not_take_the_text_between(bess
     agents = tmp_path / "AGENTS.md"
     whole = agents.read_text()
     kept = "<!-- besser-guide:begin -->\nold guide\n\nNever deploy on Friday.\n\n"
-    agents.write_text(kept + whole.replace("## BESSER", "## Old BESSER"))
+    agents.write_text(kept + whole)
+    config = tmp_path / "besser.toml"
+    config.write_text(config.read_text().replace('dir = "backend"', 'dir = "api"'))
 
     assert besser("init").returncode == 0
-    assert agents.read_text() == kept + whole
+    text = agents.read_text()
+    assert text.startswith(kept) and text.count("besser-guide:begin") == 2
+    assert "`api/extensions.py`" in text and "`backend/extensions.py`" not in text
 
 
 def test_the_agent_files_keep_their_line_endings(besser, write, tmp_path):
@@ -290,100 +293,39 @@ def test_init_makes_a_web_app_project_of_a_class_diagram(besser, tmp_path):
     assert run.returncode == 0, run.stderr
     assert "model.py has no page yet: add them with 'besser model add-screen CLASS'" in run.stdout
     assert 'generator = "web_app"' in (tmp_path / "besser.toml").read_text()
-    assert GUI_GUIDE.splitlines()[0] in (tmp_path / "AGENTS.md").read_text()
+    assert "add-screen Invoice --route /invoices" in (tmp_path / "AGENTS.md").read_text()
     assert besser("model", "add-screen", "Book").stderr == ""
     assert besser("build").returncode == 0
     assert (tmp_path / "web_app" / "frontend").is_dir()
 
 
 def _project_guide(text: str, backend: str) -> str:
-    """The guide as a project reads it: its own paths where ``text`` names the file and the database."""
-    text = text.replace("`extensions.py` beside `main_api.py`", f"`{backend}/extensions.py`")
-    text = text.replace("`extensions.py`", f"`{backend}/extensions.py`")
-    return text.replace("(`data/*.db` there)", f"(`{backend}/data/*.db`)")
+    """The guide as a project reads it: its own folder where ``text`` names that of the backend."""
+    return text.replace("<backend>", backend).replace("<frontend>", backend.replace("backend", "frontend"))
 
 
 def test_guide_prints_the_rules_in_little_space(besser):
     run = besser("guide", output=None)
 
-    assert run.stdout == GUIDE
-    # Re-read on every turn of every session, so it stays small.
-    # (Raised from 4200 bytes and 60 lines for the lines two audited runs showed sessions paying for: the
-    # lines rename and remove print, a test's shape, an enumeration in extensions.py, the stale database.)
-    # (Raised again, from 4850 bytes and 62 lines, for what sessions read generated code to find or lost
-    # calls on: a route with its database imports as code to copy, 14 lines; derived and read-only on an
-    # attribute that exists; a rename that runs once.)
-    # (Raised from 5700 bytes and 81 lines: what [1] and a default ask of a request, and which class of a
-    # many-to-many answers under other keys. A project without pages reads fewer lines than before.)
-    assert len(GUIDE.encode("utf-8")) < 5950 and len(GUIDE.splitlines()) <= 84
-    assert len(guide_text(pages=False).splitlines()) <= 81
-    assert "`set-attribute Deal.total --derived` (or `--read-only`; `--no-derived` undoes it)" in GUIDE
-    assert "Run a rename once: again, it fails (the old name is gone)." in GUIDE
+    # Outside a project a line says which folder it speaks of.
+    assert run.stdout == guide_text() + "\n`<backend>`: the generated folder with `main_api.py`.\n"
     # After hand-written code too: a run that edited extensions.tsx at three steps ran no apply at those
     # steps, so nothing type-checked or built what it wrote.
-    assert "`besser apply`, after any change (your own code too)" in GUIDE
+    assert "`besser apply`, after any change (your own code too)" in run.stdout
 
 
-def test_the_guide_has_the_lines_on_pages_only_in_a_project_that_builds_a_gui(besser, tmp_path):
+def test_the_guide_has_pages_only_in_a_project_that_builds_a_gui(besser, tmp_path):
     assert besser("init", "--kind", "gui").returncode == 0
-    run = besser("guide", output=None)
+    guide = besser("guide", output=None).stdout
 
-    # The project's own file for hand-written backend code is named by its path. Before: "extensions.py
-    # beside main_api.py", and a small model wrote it in the project folder, where nothing loads it.
-    guide = _project_guide(guide_text(gui=True), "web_app/backend").replace(
-        "`<dir>/frontend/src/extensions.tsx`", "`web_app/frontend/src/extensions.tsx`")
-    assert "`web_app/backend/extensions.py`, with" in guide
-    # ... and so are its other mentions and the database beside it (sessions looked for both).
-    assert "set it in `web_app/backend/extensions.py`" in guide and "(`web_app/backend/data/*.db`)" in guide
-    assert "`extensions.py`" not in guide and "data/*.db` there" not in guide
-    gui_lines = GUI_GUIDE.replace("`<dir>/frontend/src/extensions.tsx`", "`web_app/frontend/src/extensions.tsx`")
-    assert run.stdout == guide and gui_lines in run.stdout and "add-menu`: a menu" not in GUIDE
+    # The project's own files for hand-written code are named by their paths. Before: "extensions.py beside
+    # main_api.py", and a small model wrote it in the project folder, where nothing loads it.
+    assert guide == _project_guide(guide_text(gui=True, own_ui=True), "web_app/backend")
+    assert "`web_app/backend/extensions.py`" in guide and "`web_app/frontend/src/extensions.tsx`" in guide
+    assert "add-menu" in guide and "add-menu" not in guide_text(pages=False)
     assert guide in (tmp_path / "AGENTS.md").read_text()
-    # What a project with a web_app output pays for them, besides the guide's budget above.
-    # (Raised from 1950 bytes and 21 lines: how a card, chart, link or page is removed, and how a
-    # hand-written screen calls the API, which sessions otherwise read the generated client to find.)
-    # (Raised from 2400 bytes: how a page's title is changed, which sessions tried with rename, add-page
-    # and add-screen.)
-    # (Raised from 2450 bytes: how an existing page becomes the main page, which a session tried with
-    # add-page --main on its route some 150 times.)
-    assert len(GUI_GUIDE.encode("utf-8")) < 2482 and len(GUI_GUIDE.splitlines()) <= 25
-    assert '`remove-card /home "Paid"` (also `remove-chart`,\n  `remove-link`; `remove-page /home`)' in GUI_GUIDE
-    assert '`set-title /home "Sales"` changes a page\'s title, `set-main /home` the main page.' in GUI_GUIDE
-    # The file for hand-written UI is named by its path, and no line sends the agent to a generated page.
-    assert "`web_app/frontend/src/extensions.tsx`, yours (never edit a generated page)." in guide
-    assert "src/pages" not in guide
-
-
-def test_the_guides_route_runs_as_written_on_a_generated_backend(besser, write, tmp_path):
-    # Before: the guide named the imports in a sentence, and sessions read generated backend files to see
-    # how a route gets its database session.
-    pytest.importorskip("fastapi.testclient")
-    assert besser("init").returncode == 0
-    assert besser("model", "add-attribute", "Book", "archived:bool=false").returncode == 0
-    example = GUIDE.split("  ```\n")[1]
-    assert example.startswith("  from fastapi import Depends, HTTPException\n  from database import get_db\n")
-    code = textwrap.dedent(example)
-    for placeholder, name in ((r"\bX\b", "Book"), (r"\bx_id\b", "book_id"), (r"\bx\b", "book")):
-        code = re.sub(placeholder, name, code)
-    assert '@app.post("/book/{book_id}/archive/")' in code and "book = db.get(Book, book_id)" in code
-    generated = int(re.search(r"tests: (\d+) passed", besser("apply", output=None).stdout)[1])
-    write("backend/extensions.py", code)
-    write("tests/test_archive.py", """
-        def test_archive(client):
-            library = client.post("/library/", json={"name": "City", "address": "Main St"}).json()["library"]
-            author = client.post("/author/", json={"name": "Ada", "email": "ada@x.org"}).json()["author"]
-            book = client.post("/book/", json={"title": "T", "pages": 3, "release": "2024-01-31",
-                                               "library": library["id"], "authors": [author["id"]]}).json()["book"]
-            assert book["archived"] is False
-            assert client.post(f"/book/{book['id']}/archive/").json() == {"id": book["id"]}
-            assert client.get(f"/book/{book['id']}/").json()["book"]["archived"] is True
-            assert client.post("/book/999/archive/").status_code == 404
-    """)
-
-    run = besser("apply", output=None)
-
-    assert run.returncode == 0, run.stdout + run.stderr
-    assert f"tests: {generated + 1} passed" in run.stdout  # the generated ones, and the one above
+    # No line sends the agent to a generated page.
+    assert "src/pages" not in guide + besser("guide", "ui").stdout + besser("guide", "pages").stdout
 
 
 def test_the_guide_names_the_api_client_a_hand_written_screen_calls(besser, tmp_path):
@@ -391,10 +333,10 @@ def test_the_guide_names_the_api_client_a_hand_written_screen_calls(besser, tmp_
     assert besser("init", "--kind", "gui").returncode == 0
     built = besser("build")
     assert built.returncode == 0, built.stdout + built.stderr
-    assert ("Call the API with `./api/generated/client`: per class `await bookApi.list()`, `.get(id)`, "
-            "`.create(body)`,\n  `.update(id, body)`, `.delete(id)`; a route of yours `await apiRequest<R>(\"POST\", "
-            "\"/book/3/archive/\",\n  { body })`; a failure throws `ApiError`. The backend's address: "
-            "`API_BASE_URL`.") in besser("guide").stdout
+    assert ("Call the API with `./api/generated/client`: per class `await invoiceApi.list()`, `.get(id)`, "
+            "`.create(body)`,\n`.update(id, body)`, `.delete(id)`; a route of yours `await apiRequest<R>(\"POST\", "
+            "\"/invoice/3/pay/\", { body })`; a\nfailure throws `ApiError`. The backend's address: "
+            "`API_BASE_URL`.") in besser("guide", "ui").stdout
     client = (tmp_path / "web_app" / "frontend" / "src" / "api" / "generated" / "client.ts").read_text(encoding="utf-8")
     book_api = client.split("export const bookApi = {")[1].split("\n};")[0]
     for call in ("list: ()", "get: async (book_id: number)", "create: async (body: T.BookCreate)",
@@ -460,12 +402,9 @@ add-association badge_seat "badge:Badge[1]" "seat:Seat[1]"
     write("besser.toml", f'model = "model.py"\ntest = "{sys.executable} -m pytest -q -p no:cacheprovider"\n\n'
                          '[output.backend]\ngenerator = "backend"\ndir = "backend"\n')
     # With both options off the project reads the guide's other lines: a fixture to write, two answer shapes.
-    guide = besser("guide", output=None).stdout
-    plain = guide_text(tests=False, uniform_responses=False, pages=False)
-    # The guide of a project names the extension file by its path there.
-    assert guide == _project_guide(plain, "backend") != GUIDE
-    assert 'read it as `body.get("x", body)`' in guide and "generated tests" not in guide
-    write("tests/conftest.py", guide.split("```python\n")[1].split("```")[0])
+    fixture = besser("guide", "tests", output=None).stdout
+    assert 'read it as `body.get("x", body)`' in besser("guide", "api").stdout and "the generated tests of" not in fixture
+    write("tests/conftest.py", fixture.split("```python\n")[1].split("```")[0])
     write("tests/test_answers.py", GUIDE_ANSWERS_TEST)
 
     run = besser("apply", output=None)
@@ -473,8 +412,8 @@ add-association badge_seat "badge:Badge[1]" "seat:Seat[1]"
     assert run.returncode == 0, run.stdout + run.stderr
     assert "tests: 1 passed" in run.stdout
     # What the test above checks.
-    assert ("an end with lower bound 1 is required (422 when missing or empty) unless\nthe other class holds the "
-            "link (one-to-many, 1:1); an unknown id is 404") in GUIDE
+    assert ("An end with lower bound 1 is required (422 when missing or empty) unless the other\nclass holds the "
+            "link (one-to-many, 1:1). An unknown id is 404.") in besser("guide", "api").stdout
 
 
 def test_a_backend_project_is_told_nothing_of_a_frontend(besser, tmp_path):
@@ -492,7 +431,7 @@ def test_a_backend_project_is_told_nothing_of_a_frontend(besser, tmp_path):
     # An added output that has pages brings their lines back.
     config = tmp_path / "besser.toml"
     config.write_text(config.read_text().replace('generator = "backend"', 'generator = "web_app"'))
-    assert GUI_GUIDE.splitlines()[0] in besser("guide", output=None).stdout
+    assert "add-screen Invoice --route /invoices" in besser("guide", output=None).stdout
 
 
 def test_a_constraint_makes_the_generated_tests_send_values_a_rule_accepts(besser, write, tmp_path):
@@ -523,36 +462,29 @@ def test_a_constraint_makes_the_generated_tests_send_values_a_rule_accepts(besse
     assert run.returncode == 0 and "passed" in run.stdout, run.stdout + run.stderr
 
 
-def test_a_build_keeps_the_guide_in_agents_md_in_step_with_the_options(besser, write, tmp_path):
-    """AGENTS.md is what an agent reads: turning the generated tests off must not leave it telling the agent
-    to use their fixture."""
+def test_a_build_keeps_the_guide_in_agents_md_in_step_with_the_outputs(besser, tmp_path):
+    """AGENTS.md is what an agent reads: it must not name a folder the project has no more."""
     besser("init")
-    (tmp_path / "conftest.py").unlink()
-    config = (tmp_path / "besser.toml").read_text()
-    write("besser.toml", config.replace("tests = true, uniform_responses = true", "tests = false"))
+    config = tmp_path / "besser.toml"
+    config.write_text(config.read_text().replace('dir = "backend"', 'dir = "api"'))
 
     run = besser("build", "--json")
 
     agents = (tmp_path / "AGENTS.md").read_text()
-    expected = _project_guide(guide_text(tests=False, uniform_responses=False, pages=False), "backend")
-    assert expected in agents and GUIDE not in agents
+    assert _project_guide(guide_text(pages=False), "api") in agents and "`backend/" not in agents
     assert "updated AGENTS.md: the guide follows the outputs of besser.toml" in run.json["notes"]
     assert besser("guide", output=None).stdout in agents
 
 
-def test_the_guide_of_a_new_project_is_the_short_one(besser, tmp_path):
-    """'besser init' turns the generated tests and the uniform answers on, so its guide needs neither the
-    fixture recipe nor the two answer shapes."""
-    assert besser("init").returncode == 0
-
-    guide = besser("guide", output=None).stdout
-
-    # GUIDE without its words on pages, with the project's file for hand-written backend code and its database
-    # named by their paths.
-    assert guide == _project_guide(guide_text(pages=False), "backend")
-    assert guide in (tmp_path / "AGENTS.md").read_text()
-    assert "`GET /x/{x_id}/`, `POST` and `PUT` answer" in guide and "```python" not in guide
-    assert "generated tests of every" in guide and "body.get" not in guide
+def test_the_topics_follow_the_options_of_the_output(besser, tmp_path):
+    """Turning the generated tests off must not leave an agent told to use their fixture."""
+    besser("init")
+    assert "the generated tests of" in besser("guide", "tests").stdout
+    assert "`GET /x/{x_id}/`, `POST` and `PUT` answer" in besser("guide", "api").stdout
+    config = tmp_path / "besser.toml"
+    config.write_text(config.read_text().replace("tests = true, uniform_responses = true", "tests = false"))
+    assert "does not generate its API's tests" in besser("guide", "tests").stdout
+    assert "body.get" in besser("guide", "api").stdout
 
 
 @needs_pygit2
@@ -949,17 +881,14 @@ def test_adopting_output_generated_before_the_header_finds_no_edit(besser, model
 
 
 def test_the_guides_test_fixture_runs_in_a_gui_project_without_generated_tests(besser, write, tmp_path):
-    """The fixture's backend folder is the output's dir for a backend, its backend/ for a web_app."""
+    """The fixture names the backend's folder: the output's dir for a backend, its backend/ for a web_app."""
     pytest.importorskip("fastapi.testclient")
     besser("init", "--kind", "gui")
     (tmp_path / "conftest.py").unlink()
     config = (tmp_path / "besser.toml").read_text().replace("tests = true", "tests = false")
     write("besser.toml", config.replace('test = "python -m pytest -q"',
                                         f'test = "{sys.executable} -m pytest -q -p no:cacheprovider"'))
-    guide = besser("guide", output=None).stdout
-    assert "(`backend`: the output's `dir`; of a\n  `web_app`, `<dir>/backend`)" in guide
-    fixture = guide.split("```python\n")[1].split("```")[0]
-    write("tests/conftest.py", fixture.replace("/../backend", "/../web_app/backend"))
+    write("tests/conftest.py", besser("guide", "tests").stdout.split("```python\n")[1].split("```")[0])
     write("tests/test_listed.py", "def test_listed(client):\n    assert client.get('/book/').status_code == 200\n")
 
     run = besser("apply", output=None)

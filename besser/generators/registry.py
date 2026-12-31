@@ -53,6 +53,8 @@ class GeneratorOption:
     former_name: str | None = None
     # What the model must hold for the option to have an effect, in a few words; None = nothing.
     needs: str | None = None
+    # Values of an array that are given by themselves, also without a list: "auto".
+    alone: tuple[str, ...] = ()
     # Offered to the Spec-Driven Agent as a parameter of the generator's tool.
     agent: bool = False
 
@@ -197,6 +199,32 @@ _LIST_SEARCH = GeneratorOption(
         "lowest and highest value of a number (price_from=, price_to=)"
     ),
     default=False,
+)
+#: The groups of routes that ``extra_routes`` names (see ``backend/route_choice.py``).
+EXTRA_ROUTES = ("bulk", "paginated", "links")
+_ROUTE_GROUPS = "bulk = /x/bulk/, paginated = /x/paginated/, links = /x/{id}/<end>/; none = no such route; auto = "
+
+
+def _extra_routes(auto: str) -> GeneratorOption:
+    # No default: left out, every route is written, as before the option existed.
+    return GeneratorOption(
+        name="extra_routes", label="Extra routes", type="array", choices=("auto", "none", *EXTRA_ROUTES),
+        choice_labels=("Automatic", "None", "Several records at once", "Pages of a list", "Links of a record"),
+        alone=("auto", "none"), unset=list(EXTRA_ROUTES),
+        description=f"Routes besides create, read, update, delete and search: {_ROUTE_GROUPS}{auto}",
+    )
+
+
+_DOCS = GeneratorOption(
+    name="docs", label="README and API.md", unset=True,
+    description="Write README.md (how to run it) and API.md (its routes); api_contract.json is always written",
+)
+_REMOVE_LEFT_OUT = GeneratorOption(
+    name="remove_left_out", label="Remove what the settings leave out", default=False,
+    description=(
+        "Generating again keeps the routes and files that the app has and the settings leave out, and a warning lists "
+        "them. This takes them out"
+    ),
 )
 _API_TESTS = GeneratorOption(
     name="tests",
@@ -400,9 +428,16 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
             _API_TESTS,
             _ACCOUNTS,
             GeneratorOption(
-                name="docker_image", label="Docker files", default=False,
+                name="docker", former_name="docker_image", label="Docker files", default=False,
                 description="Also write a Dockerfile that builds an image of the API",
             ),
+            _extra_routes("every one, as who calls the API is not known"),
+            _DOCS,
+            GeneratorOption(
+                name="launcher", label="Start with python main_api.py", unset=True,
+                description="End main_api.py with the lines that start it; without them, uvicorn main_api:app does",
+            ),
+            _REMOVE_LEFT_OUT,
         ),
         category="web_framework",
         output_type="zip",
@@ -436,6 +471,19 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                     "in folders of the same name then keep their own records. Under a new name the app starts without records"
                 ),
             ),
+            replace(_http_methods("Which operations the API offers. The pages need those that they use",
+                                  "GET", "POST", "PUT", "DELETE", also_accepted=("PATCH",)), agent=False),
+            _extra_routes("those that the pages use"),
+            GeneratorOption(
+                name="docker", label="Docker files", unset=True,
+                description="Write docker-compose.yml and the Dockerfiles",
+            ),
+            _DOCS,
+            GeneratorOption(
+                name="launcher", label="Start with start.py", unset=True,
+                description="Write start.py and end main_api.py with the lines that start it; the Docker files need them",
+            ),
+            _REMOVE_LEFT_OUT,
         ),
         category="web_framework",
         output_type="zip",

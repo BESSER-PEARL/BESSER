@@ -24,6 +24,7 @@ from besser.generators.backend.api_generator import (
     clean_method_name, get_pk_names, is_class_level, method_route_code, sent_parameters,
 )
 from besser.generators.backend.nn_methods import collect_nn_modules
+from besser.generators.backend.route_choice import RouteChoice
 from besser.generators.python_names import (
     discriminator_name, python_safe_model, with_own_members_in_links, with_required_ends_navigable,
 )
@@ -172,12 +173,15 @@ class _Relations:
 
 
 class _ContractBuilder:
-    def __init__(self, model: DomainModel, http_methods, list_search: bool = False, uniform_responses: bool = False):
+    def __init__(self, model: DomainModel, http_methods, list_search: bool = False, uniform_responses: bool = False,
+                 choice: Optional[RouteChoice] = None):
+        methods = tuple(http_methods or ALL_HTTP_METHODS)
+        self.choice = choice or RouteChoice(frozenset(methods), methods)
         self.list_search = list_search
         self.uniform_responses = uniform_responses
         model = with_required_ends_navigable(with_own_members_in_links(model))
         self.model = model
-        self.http_methods = set(http_methods or ALL_HTTP_METHODS)
+        self.http_methods = set(self.choice.core_methods)
         self.classes = sorted(model.get_classes(), key=lambda c: c.name)
         self.fkeys = get_foreign_keys(model)
         self.deferred = get_deferred_fk_associations(model)
@@ -410,7 +414,8 @@ class _ContractBuilder:
                      "path_params": list(path_params), "query": list(query), "body": request,
                      "response": response}
             route.update(extra or {})
-            routes.append(route)
+            if self.choice.serves(route):
+                routes.append(route)
 
         if "GET" in self.http_methods:
             detailed = [{"name": "detailed", "type": "bool", "default": False}] if self._detailed_fields(cls, relations) else []
@@ -462,8 +467,7 @@ class _ContractBuilder:
 
     def relationship_routes(self, cls: Class, relations: _Relations) -> List[dict]:
         """The routes under ``/x/{x_id}/<end>/``: the records at a to-many end, and adding and removing
-        a link of a many-to-many end. ``router.py.j2`` writes them whatever ``http_methods`` is, for every
-        class but a read-only one (the caller's check)."""
+        a link of a many-to-many end. Every class has them but a read-only one (the caller's check)."""
         name, lower = cls.name, cls.name.lower()
         base = f"/{lower}/"
         routes = []
@@ -472,7 +476,8 @@ class _ContractBuilder:
             route = {"entity": name, "group": "relation", "op": op, "method": method, "path": path,
                      "path_params": list(path_params), "query": [], "body": request, "response": response}
             route.update(extra or {})
-            routes.append(route)
+            if self.choice.serves(route):
+                routes.append(route)
 
         own_id = self._path_params((f"{lower}_id", name))
         record_path = f"{base}{{{own_id[0]['name']}}}/"
@@ -628,7 +633,8 @@ class _ContractBuilder:
 
 
 def build_api_contract(model: DomainModel, http_methods=None, list_search: bool = False,
-                       uniform_responses: bool = False) -> dict:
+                       uniform_responses: bool = False, choice: Optional[RouteChoice] = None,
+                       accounts: bool = False, sign_in_providers: bool = False) -> dict:
     """The routes ``BackendGenerator`` generates for ``model``, with their parameters and shapes.
 
     Args:
@@ -636,16 +642,67 @@ def build_api_contract(model: DomainModel, http_methods=None, list_search: bool 
         http_methods: The HTTP methods the backend was generated with (default: all four).
         list_search: Whether the backend was generated with ``list_search``.
         uniform_responses: Whether the backend was generated with ``uniform_responses``.
+        choice: The routes it was generated with, when options leave some out; it stands for ``http_methods`` then.
+        accounts: Whether people sign in: the routes under ``/auth/`` are listed too.
+        sign_in_providers: Whether they can with an OpenID provider.
     """
-    return _ContractBuilder(model, http_methods, list_search, uniform_responses).build()
+    contract = _ContractBuilder(model, http_methods, list_search, uniform_responses, choice).build()
+    if accounts:
+        contract["routes"] += _sign_in_routes(sign_in_providers)
+    return contract
 
 
-def relationship_routes(cls: Class, model: DomainModel) -> List[dict]:
+def _sign_in_routes(providers: bool) -> List[dict]:
+    """The routes of ``accounts.py.j2`` and, with ``providers``, of ``sign_in_providers.py.j2``."""
+    account = [("id", "int"), ("username", "str"), ("role", '"administrator" | "member"')]
+    account += [("provider_only", "bool")] if providers else []
+    listed = [*account, ("email", "str | null"), ("email_used", "bool")] if providers else account
+    session = [("access_token", "str"), ("token_type", '"bearer"'), ("expires_at", "str"), ("account", keys_text(account))]
+    credentials, role = [_field("username", "str", required=True), _field("password", "str", required=True)], [
+        _field("role", "str", required=False)]
+    passwords = [_field(name, "str", required=True) for name in ("current_password", "new_password")]
+    new_values = [_field(name, "str", nullable=True, required=False) for name in ("role", "password")]
+    routes = [
+        ("status", "GET", "/status", None, "object", [("sign_up_open", "bool")]),
+        ("signUp", "POST", "/sign-up", credentials, "object", session),
+        ("signIn", "POST", "/sign-in", credentials, "object", session),
+        ("signOut", "POST", "/sign-out", None, "nothing", None),
+        ("account", "GET", "/account", None, "object", account),
+        ("changePassword", "POST", "/password", passwords, "nothing", None),
+        ("listAccounts", "GET", "/accounts", None, "objects", listed),
+        ("addAccount", "POST", "/accounts", credentials + role, "object", account),
+        ("changeAccount", "PUT", "/accounts/{account_id}", new_values, "object", account),
+        ("removeAccount", "DELETE", "/accounts/{account_id}", None, "nothing", None),
+    ]
+    if providers:
+        email = [_field("email", "str", required=True)]
+        exchange = [_field(name, "str", required=True) for name in ("code", "verifier")]
+        routes += [
+            ("addAccountByEmail", "POST", "/accounts/by-email", email + role, "object", listed),
+            ("changeEmail", "PUT", "/accounts/{account_id}/email", email, "object", listed),
+            ("providers", "GET", "/providers", None, "objects", [("id", "str"), ("label", "str"), ("start", "str")]),
+            ("startSignIn", "GET", "/providers/{provider_id}/start", None, "redirect", None),
+            ("signInCallback", "GET", "/providers/{provider_id}/callback", None, "redirect", None),
+            ("exchange", "POST", "/exchange", exchange, "object", session),
+        ]
+    queries = {"startSignIn": ("challenge",), "signInCallback": ("state", "code", "error")}
+    return [
+        {"entity": None, "group": "auth", "op": op, "method": method, "path": f"/auth{path}",
+         "path_params": [{"name": name, "type": "int" if name == "account_id" else "str"}
+                         for name in ("account_id", "provider_id") if f"{{{name}}}" in path],
+         "query": [{"name": name, "type": "str", "default": ""} for name in queries.get(op, ())],
+         "body": {"kind": "fields", "fields": fields} if fields else None,
+         "response": {"kind": kind, **({"keys": [{"name": key, "type": type_} for key, type_ in keys]} if keys else {})}}
+        for op, method, path, fields, kind, keys in routes
+    ]
+
+
+def relationship_routes(cls: Class, model: DomainModel, http_methods=None) -> List[dict]:
     """The relationship routes of ``cls`` alone, as the contract of ``model`` lists them: none for a
     read-only class."""
     if cls.is_read_only:
         return []
-    builder = _ContractBuilder(model, None)
+    builder = _ContractBuilder(model, http_methods)
     return builder.relationship_routes(cls, _Relations(cls, builder.fkeys, builder.assoc_by_association))
 
 
@@ -671,6 +728,8 @@ def response_keys(response: dict, record_ids: List[dict]) -> Optional[List[tuple
     kind, entity = response["kind"], response.get("entity")
     if kind == "wrapped_record":
         return [(response["key"], entity), *((field["name"], f"{field['type']}[]") for field in record_ids)]
+    if kind == "object":
+        return [(key["name"], key["type"]) for key in response["keys"]]
     if kind == "count":
         return [("count", "int")]
     if kind == "page":
@@ -751,7 +810,10 @@ def _response_text(response: dict, entities: dict) -> str:
         return text
     return {"info": '`{"name": str, "version": str, "status": str}`',
             "health": '`{"status": str, "timestamp": str, "database": str}`',
-            "statistics": '`{"<class>_count": int, ..., "total_entities": int}`'}[kind]
+            "statistics": '`{"<class>_count": int, ..., "total_entities": int}`',
+            "nothing": "nothing (204)", "redirect": "a redirect of the browser",
+            "objects": "a JSON array, each "
+                       f"`{keys_text([(key['name'], key['type']) for key in response.get('keys', ())])}`"}[kind]
 
 
 def _body_text(body: Optional[dict], route: dict, contract: dict) -> str:
@@ -762,6 +824,8 @@ def _body_text(body: Optional[dict], route: dict, contract: dict) -> str:
         return f"body `{body['entity']}Create`"
     if kind == "update":
         return f"body `{body['entity']}Update`"
+    if kind == "fields":
+        return f"body {_body_keys(body['fields'], contract['enums'])}"
     if kind == "create_list":
         return f"body `{body['entity']}Create[]` (a JSON array)"
     if kind == "id_list":
@@ -838,8 +902,13 @@ def render_api_markdown(contract: dict, title: str) -> str:
         for route in routes_by_entity.get(name, []):
             lines.append(_route_line(route, contract, entities))
         lines.append("")
-    lines += ["## System", ""]
-    lines += [_route_line(route, contract, entities) for route in routes_by_entity.get(None, [])]
+    for heading, group in (("System", "system"), ("Sign-in", "auth")):
+        listed = [route for route in routes_by_entity.get(None, []) if route["group"] == group]
+        if listed:
+            lines += [*([""] if group == "auth" else []), f"## {heading}", ""]
+            lines += ["Every other route but those of System needs `Authorization: Bearer <access_token>`.", ""] if (
+                group == "auth") else []
+            lines += [_route_line(route, contract, entities) for route in listed]
     return "\n".join(lines) + "\n"
 
 

@@ -29,12 +29,14 @@ from besser.generators.backend.api_tests import (
 )
 from besser.generators.backend import sign_in
 from besser.generators.backend.docker_files import generate_docker_files
+from besser.generators.backend.route_choice import AppBefore, RouteChoice
 from besser.generators.backend.nn_methods import NN_PACKAGE, TORCH_REQUIREMENT, generate_nn_methods
 from besser.generators.python_names import (
     join_table_names, require_usable_model, with_own_members_in_links, with_required_ends_navigable,
     without_repetitions,
 )
 from besser.generators.regeneration import text_on_disk
+from besser.generators.settings import check_app_settings
 from besser.utilities.template_cache import CachedEnvironment
 
 logger = logging.getLogger(__name__)
@@ -56,7 +58,7 @@ class BackendGenerator(GeneratorInterface):
                                 identifiers and links entities based on these IDs. If set to False, the API handles the creation of
                                 new entities based on the data provided in the request. Defaults to True
         output_dir (str, optional): The output directory where the generated code will be saved. Defaults to None.
-        docker_image (bool, optional): Flag to indicate if Docker image generation is required. Defaults to False.
+        docker_image (bool, optional): The earlier name of ``docker``.
         docker_config_path (str, optional): The path to the docker configuration file to auto upload the image. Defaults to None.
         port (int, optional): Port embedded in the generated ``uvicorn.run`` call. Takes precedence over the
                                 docker configuration's ``docker_port``. Defaults to None (docker config, else 8000).
@@ -90,6 +92,16 @@ class BackendGenerator(GeneratorInterface):
         sign_in_providers (sequence, optional): With ``accounts``, also write ``sign_in_providers.py``: people can
                                 sign in with these OpenID providers (``"google"``, ``"microsoft"``) too, once their
                                 client ids and secrets are in the environment. Defaults to none.
+        extra_routes (str or list, optional): Which routes the API has besides create, read, update, delete and
+                                search: ``"none"``, or a list of ``"bulk"``, ``"paginated"`` and ``"links"`` (the routes
+                                under ``/x/{x_id}/<end>/``). Left out, and with ``"auto"``, all of them: who calls a
+                                backend alone is not known.
+        docker (bool, optional): Also write a Dockerfile and what it needs. Defaults to False.
+        docs (bool, optional): Write ``README.md`` and ``API.md``. Defaults to True.
+        launcher (bool, optional): End ``main_api.py`` with the lines that start it (``python main_api.py``).
+                                Defaults to True. Without them, ``uvicorn main_api:app`` starts it.
+        remove_left_out (bool, optional): Routes and files that the app in the folder has, and these settings leave
+                                out, stay when it is generated again, and a warning lists them. True takes them out.
 
     Attributes:
         traced_files (dict[str, FileTrace]): After ``generate()``, what each traced file was rendered from,
@@ -106,18 +118,30 @@ class BackendGenerator(GeneratorInterface):
     def __init__(self, model: DomainModel, http_methods: list = None, nested_creations: bool = False, output_dir: str = None, docker_image: bool = False, docker_config_path: str = None, port: int = None,
                  api_title: str = None, api_description: str = None, api_version: str = None,
                  uniform_responses: bool = False, tests: bool = False, readme: bool = True,
-                 list_search: bool = False, accounts: bool = None, sign_in_providers: Sequence[str] = ()):
+                 list_search: bool = False, accounts: bool = None, sign_in_providers: Sequence[str] = (),
+                 extra_routes: "str | list[str]" = None, docker: bool = False, docs: bool = True, launcher: bool = True,
+                 remove_left_out: bool = False):
         super().__init__(model, output_dir)
+        docker = docker or docker_image
+        self.extra_routes = check_app_settings(
+            "backend", http_methods=http_methods, uniform_responses=uniform_responses, list_search=list_search, tests=tests,
+            accounts=accounts, docker=docker, extra_routes=extra_routes, docs=docs, launcher=launcher,
+            remove_left_out=remove_left_out)
         self.http_methods = supported_http_methods(http_methods, BACKEND_HTTP_METHODS)
+        self._before = AppBefore(output_dir or self._DEFAULT_FOLDER, agreed=remove_left_out)
+        #: The routes to generate, for a caller that has settled them (a web app, for its client too).
+        self.route_choice: "RouteChoice | None" = None
         self.nested_creations = nested_creations
-        self.docker_image = docker_image
+        self.docker_image = self._before.switch("docker", docker)
+        self.docs = self._before.switch("docs", docs)
+        self.launcher = self.docker_image or self._before.starts_itself(launcher)
         self.docker_config_path = docker_config_path
         self.port = port
         self.api_title = api_title
         self.api_description = api_description
         self.api_version = api_version
         self.uniform_responses = uniform_responses
-        self.tests = tests
+        self.tests = self._before.switch("tests", tests)
         self.readme = readme
         self.list_search = list_search
         self._sign_in = sign_in.SignIn(accounts, output_dir or self._DEFAULT_FOLDER, "backend")
@@ -162,6 +186,15 @@ class BackendGenerator(GeneratorInterface):
 
     def _say_after_run(self, read, dry_run: bool = False) -> None:
         self._sign_in.say(read, dry_run)
+        self._before.say(dry_run)
+
+    def _choose_routes(self) -> RouteChoice:
+        """The routes to generate, with those that the app in the folder keeps."""
+        everything = set(self.http_methods) == set(BACKEND_HTTP_METHODS) and self.extra_routes in (None, ["auto"])
+        if everything:
+            return RouteChoice(frozenset(BACKEND_HTTP_METHODS), BACKEND_HTTP_METHODS)
+        return self._before.choose(self.model, build_api_contract(self.model)["routes"], self.http_methods,
+                                   self.extra_routes)
 
     def generate(self):
         """
@@ -205,11 +238,18 @@ class BackendGenerator(GeneratorInterface):
         RESTAPIGenerator(model=self.model, backend=True, output_dir=backend_folder_path).generate_requirements(
             extra=self._account_requirements())
 
+        # The routes as data: what is not in here is not written.
+        choice = self.route_choice or self._choose_routes()
+        http_methods = list(choice.core_methods)
+        served_model = without_repetitions(model)
+        contract = build_api_contract(served_model, None, self.list_search, self.uniform_responses, choice,
+                                      self.accounts, bool(self.sign_in_providers))
+
         # main_api.py (slim app + router includes) + database.py + database_update.py + bal_stdlib.py
         # + routers/<class>.py, one router per resource.
         generate_modular_api(
             model=model,
-            http_methods=self.http_methods,
+            http_methods=http_methods,
             nested_creations=self.nested_creations,
             port=docker_port,
             output_dir=backend_folder_path,
@@ -221,18 +261,19 @@ class BackendGenerator(GeneratorInterface):
             list_search=self.list_search,
             accounts=self.accounts,
             sign_in_providers=self.sign_in_providers,
+            served=frozenset((route["entity"], route["op"], route.get("end")) for route in contract["routes"]
+                             if route["group"] in ("crud", "relation")),
+            launcher=self.launcher,
         )
 
-        # The routes above as data, and as a reference for people and coding agents.
-        served_model = without_repetitions(model)
-        contract = build_api_contract(served_model, self.http_methods, self.list_search, self.uniform_responses)
         # A name is text, not markup: "_draft_" and "C#" stay as they are.
         title = re.sub(r"([\\`*_\[\]<>#])", r"\\\1", " ".join((self.api_title or default_api_title(self.model)).split()))
         self._write_file(API_CONTRACT_FILE, json.dumps(contract, indent=2) + "\n", output_dir=backend_folder_path)
-        self._write_file(API_DOC_FILE, render_api_markdown(contract, title), output_dir=backend_folder_path)
+        if self.docs:
+            self._write_file(API_DOC_FILE, render_api_markdown(contract, title), output_dir=backend_folder_path)
 
-        if self.readme:
-            self._write_readme(served_model, title, docker_port, backend_folder_path)
+        if self.readme and self.docs:
+            self._write_readme(served_model, http_methods, title, docker_port, backend_folder_path)
 
         sql_alchemy.output_dir = backend_folder_path
         sql_alchemy.generate()
@@ -249,8 +290,8 @@ class BackendGenerator(GeneratorInterface):
         self.has_nn_methods = generate_nn_methods(self.model, backend_folder_path)
 
         if self.tests:
-            generate_api_tests(served_model, self.http_methods, backend_folder_path, accounts=self.accounts,
-                               sign_in_providers=bool(self.sign_in_providers))
+            generate_api_tests(served_model, http_methods, backend_folder_path, accounts=self.accounts,
+                               sign_in_providers=bool(self.sign_in_providers), left_out=self._left_out(served_model, contract))
 
         if self.docker_image:
             if self.config:
@@ -262,11 +303,18 @@ class BackendGenerator(GeneratorInterface):
         if (self.output_dir or self._DEFAULT_FOLDER) == self._sign_in.folder:  # else into another, such as a scratch folder
             self._say_after_run(lambda rel: text_on_disk(backend_folder_path, rel))
 
+    @staticmethod
+    def _left_out(model: DomainModel, contract: dict) -> "list[tuple[str, str]]":
+        """The routes that the settings leave out, for the generated tests: 1 for each id."""
+        served = {(route["method"], route["path"]) for route in contract["routes"]}
+        return [(route["method"], re.sub(r"\{[^}]*\}", "1", route["path"]))
+                for route in build_api_contract(model)["routes"] if (route["method"], route["path"]) not in served]
+
     def _account_requirements(self) -> tuple:
         return ((ACCOUNTS_REQUIREMENTS if self.accounts else ())
                 + (PROVIDERS_REQUIREMENTS if self.sign_in_providers else ()))
 
-    def _write_readme(self, served_model: DomainModel, title: str, port: "int | str", backend_folder_path: str) -> None:
+    def _write_readme(self, served_model: DomainModel, http_methods: list, title: str, port: "int | str", backend_folder_path: str) -> None:
         """Write the README that tells how to run the backend and create a first record."""
         name, is_users = find_readme(backend_folder_path)
         if is_users:
@@ -277,7 +325,8 @@ class BackendGenerator(GeneratorInterface):
         self._write_file(name, env.get_template("backend_readme.md.j2").render(
             title=title,
             url=f"http://localhost:{port}",
-            record=self._first_record(served_model),
+            record=self._first_record(served_model, http_methods),
+            start="python main_api.py" if self.launcher else f"python -m uvicorn main_api:app --port {port}",
             tests=self.tests,
             accounts=self.accounts,
             tables=PROVIDERS_TABLES,
@@ -285,12 +334,13 @@ class BackendGenerator(GeneratorInterface):
             marker=README_MARKER,
         ), output_dir=backend_folder_path)
 
-    def _first_record(self, model: DomainModel) -> "dict | None":
+    @staticmethod
+    def _first_record(model: DomainModel, http_methods: list) -> "dict | None":
         """A record the API accepts in an empty database, by the rules its generated tests follow: the first class,
         by name, that needs no other record. None when no class can be created that way."""
-        if "POST" not in self.http_methods:
+        if "POST" not in http_methods:
             return None
-        shape = _ApiShape(model, self.http_methods)
+        shape = _ApiShape(model, http_methods)
         for cls in sorted(model.get_classes(), key=lambda cls: cls.name):
             checked_at_commit = any(owner.name in shape.commit_rules for owner in (cls, *cls.all_parents()))
             if not shape.is_creatable(cls) or shape.required_ends(cls) or checked_at_commit:
@@ -310,7 +360,7 @@ class BackendGenerator(GeneratorInterface):
                 "path": quote(route),
                 "json": json.dumps(values, ensure_ascii=False),
                 "body": body,
-                "can_be_read": "GET" in self.http_methods,
+                "can_be_read": "GET" in http_methods,
             }
         return None
 

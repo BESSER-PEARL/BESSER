@@ -58,7 +58,8 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
                  built_with_besser: bool = True,
                  read_aloud_audio: bool = False, openai_api_key: str = None,
                  read_aloud_budget: ReadAloudBudget = None, list_search: bool = False,
-                 accounts: bool = False, chats: Dict[str, str | None] = None, uniform_responses: bool = False):
+                 accounts: bool = False, chats: Dict[str, str | None] = None, uniform_responses: bool = False,
+                 route_choice=None):
         """
         ``read_aloud_audio``: synthesize the audio of read-aloud texts while generating (the one
         step that calls an external service); off by default. When on and no TTS key is
@@ -67,6 +68,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         ``read_aloud_budget``: the request's audio cap, shared by every app one request generates.
         ``list_search``: whether the backend is generated with it (the types of the API client).
         ``uniform_responses``: whether the backend is generated with it (what the API client reads from an answer).
+        ``route_choice``: the routes the backend is generated with (``backend/route_choice.py``); None for all.
         ``accounts``: people sign in before they see the app (``src/accounts``), for a backend generated with
         ``accounts``, which answers only them. With a ``LoginComponent`` in the GUI model they do so on its page;
         without ``accounts`` that component only says that it needs the backend.
@@ -85,6 +87,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         # A small "Built with BESSER" link at the foot of the app
         self.built_with_besser = built_with_besser
         self.accounts = accounts
+        self.route_choice = route_choice
         self.chats = dict(chats or {})
         templates_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates")
         self.env = traced_environment(
@@ -108,7 +111,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         Generates all chart component files (ChartBlock imports them unconditionally).
         """
 
-        self._api_context = api_client_context(self.model, self.list_search, self.uniform_responses)
+        self._api_context = api_client_context(self.model, self.list_search, self.uniform_responses, self.route_choice)
         context = self._build_generation_context()
         context.update(self._api_context)
         used_component_types = self._get_used_component_types()
@@ -181,7 +184,7 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
         """
         written = []
         with self._placeholders_pruned():
-            context = api_client_context(self.model, self.list_search, self.uniform_responses)
+            context = api_client_context(self.model, self.list_search, self.uniform_responses, self.route_choice)
             for template in API_CLIENT_TEMPLATES:
                 self._write_traced(template[:-3], self.env.get_template(template).render(**context))
                 written.append(template[:-3])

@@ -90,7 +90,7 @@ def test_the_option_adds_one_file_and_its_requirements(library_book_author_model
     BackendGenerator(library_book_author_model, output_dir=str(tmp_path / "on"), tests=True, accounts=True).generate()
     assert _files(tmp_path / "on") - _files(tmp_path / "off") == {"accounts.py", "tests/test_accounts.py"}
     # The routers and the tables of the model are the same files, byte for byte.
-    for name in ("sql_alchemy.py", "pydantic_classes.py", "database.py", "bal_stdlib.py", "api_contract.json",
+    for name in ("sql_alchemy.py", "pydantic_classes.py", "database.py", "bal_stdlib.py",
                  "tests/test_generated_api.py"):
         assert (tmp_path / "on" / name).read_bytes() == (tmp_path / "off" / name).read_bytes(), name
     assert _same_trees(tmp_path / "on" / "routers", tmp_path / "off" / "routers")

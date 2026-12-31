@@ -16,47 +16,14 @@ from __future__ import annotations
 import os
 from typing import Any, Callable, Mapping
 
-from besser.generators import regeneration
+from besser.generators import plan, regeneration
 from besser.generators.generator_interface import GeneratorInterface
 from besser.generators.registry import GeneratorSpec, all_generators, get_generator
+from besser.generators.settings import listed, option_problem, type_name
 
 
 class GeneratorInputError(ValueError):
     """The caller's input cannot be run: an unknown generator, a missing model or a bad option."""
-
-
-def _type_name(value: Any) -> str:
-    return type(value).__name__
-
-
-def _is_integer(value: Any) -> bool:
-    # bool is an int subclass: True must not pass as 1
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
-# JSON Schema type -> (check, how an error names the type)
-_TYPE_CHECKS: dict[str, tuple[Callable[[Any], bool], str]] = {
-    "boolean": (lambda value: isinstance(value, bool), "true or false"),
-    "integer": (_is_integer, "an integer"),
-    "string": (lambda value: isinstance(value, str), "a string"),
-    "array": (lambda value: isinstance(value, (list, tuple)), "a list"),
-}
-
-
-def _option_problem(name: str, schema: Mapping[str, Any], value: Any) -> str | None:
-    """Why ``value`` does not fit the option's schema, or ``None`` when it does."""
-    check, expected = _TYPE_CHECKS[schema["type"]]
-    if not check(value):
-        return f"{name} must be {expected}, got {_type_name(value)}"
-    if schema["type"] == "array":
-        for item in value:
-            problem = _option_problem(f"each value of {name}", schema["items"], item)
-            if problem:
-                return problem
-    allowed = schema.get("enum")
-    if allowed and value not in allowed:
-        return f"{name} must be one of {', '.join(map(str, allowed))}, got {value!r}"
-    return None
 
 
 def check_options(spec: GeneratorSpec, options: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -69,6 +36,11 @@ def check_options(spec: GeneratorSpec, options: Mapping[str, Any] | None) -> dic
     """
     schema = spec.options
     options = dict(options or {})
+    for option in spec.declared:
+        if option.former_name in options and option.former_name not in schema and option.name not in options:
+            options[option.name] = options.pop(option.former_name)
+        if option.name in options:
+            options[option.name] = listed(option, options[option.name])
     problems = []
     unknown = sorted(set(options) - set(schema))
     if unknown:
@@ -76,7 +48,7 @@ def check_options(spec: GeneratorSpec, options: Mapping[str, Any] | None) -> dic
         problems.append(f"unknown option(s) for the '{spec.id}' generator: {', '.join(unknown)} ({available})")
     for name, value in options.items():
         if name in schema and value is not None:
-            problem = _option_problem(name, schema[name], value)
+            problem = option_problem(name, schema[name], value)
             if problem:
                 problems.append(problem)
     if problems:
@@ -139,7 +111,7 @@ def _build_forecaster(spec: GeneratorSpec, models: list, output_dir: str,
     settings = dict(options)
     channel_last = settings.pop("channel_last", False)
     if not isinstance(channel_last, bool):
-        raise GeneratorInputError(f"channel_last must be true or false, got {_type_name(channel_last)}")
+        raise GeneratorInputError(f"channel_last must be true or false, got {type_name(channel_last)}")
     return spec.load_class()(
         *models, ForecastConfig.from_dict(settings), output_dir=output_dir, channel_last=channel_last,
     )
@@ -316,3 +288,23 @@ def preview_generator(
     """
     generator = build_generator(generator_id, models, output_dir, options)
     return regeneration.preview_output(generator, record=record)
+
+
+def plan_generator(
+    generator_id: str,
+    models: Mapping[str, Any],
+    output_dir: str,
+    options: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """What the generator would make with these arguments, those of :func:`build_generator`, and why. Writes nothing.
+
+    Returns:
+        ``files`` (``path``, ``state``: new, changed or unchanged, ``reason``), ``routes`` (``method``, ``path``,
+        ``reason``) and ``packages`` (``name``, ``file``, ``reason``). For the app that is in ``output_dir``: ``kept``,
+        its routes and files that the options leave out and that stay, and ``removed``, those that the option
+        ``remove_left_out`` takes out.
+
+    Raises:
+        GeneratorInputError, RegenerationError: As :func:`preview_generator`.
+    """
+    return plan.plan(build_generator(generator_id, models, output_dir, options))

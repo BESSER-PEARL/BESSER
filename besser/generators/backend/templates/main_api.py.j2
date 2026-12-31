@@ -369,6 +369,7 @@ if _has_unused_accounts():
                    "database has the accounts of people who signed in before. To ask them to sign in again, generate the "
                    "app with the option accounts=true ('People sign in' in the editor): their accounts are still there.")
 {% endif %}
+{% if launcher %}
 
 ############################################
 # Maintaining the server
@@ -376,3 +377,4 @@ if _has_unused_accounts():
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", {% if port %}{{ port }}{%else%}8000{%endif%})))
+{%- endif %}

@@ -54,7 +54,9 @@ def test_the_generated_app_loads_what_the_file_exports(frontend):
 
     page = (frontend / "pages" / "Books.tsx").read_text(encoding="utf-8")
     assert '<PageExtras page="Books" />' in page
-    assert page.index("<MenuExtras ") < page.index("</ul>") < page.index("<PageExtras ") < page.rindex("</div>")
+    assert page.index("<Navigation ") < page.index("<PageExtras ") < page.rindex("</div>")
+    menu = (frontend / "components" / "Navigation.tsx").read_text(encoding="utf-8")
+    assert menu.index("<MenuExtras ") < menu.index("</ul>")
 
     block = (frontend / "components" / "runtime" / "TableBlock.tsx").read_text(encoding="utf-8")
     assert "<TableLinks entity={entity} />" in block and "extraColumns={extraColumns}" in block

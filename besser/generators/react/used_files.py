@@ -48,7 +48,7 @@ def library_templates() -> Dict[str, str]:
 def component_names() -> Dict[str, str]:
     """The components an app can ask for, by name, with the file of each."""
     return {posixpath.basename(rel)[:-4]: rel for rel in library_templates()
-            if rel.startswith(_COMPONENTS) and rel.endswith(".tsx")}
+            if rel.startswith(_COMPONENTS) and rel.endswith(".tsx") and posixpath.basename(rel)[0].isupper()}
 
 
 def _specifiers(text: str) -> Iterator[str]:

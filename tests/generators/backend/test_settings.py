@@ -2,11 +2,13 @@
 import json
 import logging
 import re
+import subprocess
+import sys
 
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, DomainModel, IntegerType, Method, MethodImplementationType, Multiplicity, Property, StringType,
+    BinaryAssociation, Class, DateType, DomainModel, IntegerType, Method, MethodImplementationType, Multiplicity, Property, StringType,
 )
 from besser.generators.backend import BackendGenerator
 from besser.generators.backend.endpoints import class_endpoints
@@ -81,6 +83,37 @@ def test_a_left_out_route_answers_404_or_405(tmp_path, key):
                              ("GET", f"/book/{key_of}/authors/"), ("POST", f"/book/{key_of}/authors/{author['id']}/")]:
             assert client.request(method, path, json=[]).status_code in (404, 405), (method, path)
         assert client.get(f"/book/{key_of}/").status_code == 200
+
+
+OWN_ROUTES = '''
+def setup(app):
+    @app.get("/book/paginated/")
+    def page():
+        return "my page"
+
+    @app.delete("/book/bulk/")
+    def bulk():
+        return "my bulk"
+'''
+
+
+@pytest.mark.parametrize("key", [None, DateType])
+def test_a_route_of_the_user_answers_where_one_is_left_out(tmp_path, key):
+    """A left-out route answered 404 before the route that ``setup`` of extensions.py added at its path."""
+    pytest.importorskip("fastapi.testclient")
+    _generate(tmp_path, _shop(key), tests=True, extra_routes="none")
+    (tmp_path / "extensions.py").write_text(OWN_ROUTES, encoding="utf-8")
+
+    with booted(tmp_path) as (client, samples):
+        main_api = sys.modules["main_api"]
+        assert client.get("/book/paginated/").json() == "my page"
+        assert client.delete("/book/bulk/").json() == "my bulk"
+        assert main_api._shadowed_routes(main_api._flat_routes(), main_api._generated_route_count) == []
+        assert client.get("/book/bulky/").status_code == 422  # still read as an id
+        path = f"/book/{samples.make(client, 'Book')['code' if key else 'id']}/"
+        assert client.get(path).status_code == client.delete(path).status_code == 200
+    run = subprocess.run([sys.executable, "-m", "pytest", "-q", "tests"], cwd=tmp_path, capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout
 
 
 @pytest.mark.parametrize("extra", [None, ["bulk", "paginated", "links"]])  # the web editor sends the defaults

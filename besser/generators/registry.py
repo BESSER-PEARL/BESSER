@@ -57,6 +57,10 @@ class GeneratorOption:
     alone: tuple[str, ...] = ()
     # Offered to the Spec-Driven Agent as a parameter of the generator's tool. False for what only the owner decides.
     agent: bool = True
+    # Offered in the web editor. False for what only matters to an app that is there already: the editor writes a new one.
+    editor: bool = True
+    # Rarely needed: the web editor folds it under the others.
+    more: bool = False
 
     @property
     def effective_default(self) -> Any:
@@ -182,7 +186,7 @@ _RULES = GeneratorOption(
     default=False, needs="an OCL constraint",
 )
 _COMPONENTS = GeneratorOption(
-    name="components", label="Extra components", type="array",
+    name="components", label="Extra components", type="array", more=True,
     description="Components to write although no page uses them, for code of your own, such as FormBlock",
 )
 _UNIFORM_RESPONSES = GeneratorOption(
@@ -214,17 +218,17 @@ def _extra_routes(auto: str) -> GeneratorOption:
     return GeneratorOption(
         name="extra_routes", label="Extra routes", type="array", choices=("auto", "none", *EXTRA_ROUTES),
         choice_labels=("Automatic", "None", "Several records at once", "Pages of a list", "Links of a record"),
-        alone=("auto", "none"), unset=list(EXTRA_ROUTES),
+        alone=("auto", "none"), unset=list(EXTRA_ROUTES), more=True,
         description=f"Routes besides create, read, update, delete and search: {_ROUTE_GROUPS}{auto}",
     )
 
 
 _DOCS = GeneratorOption(
-    name="docs", label="README and API.md", unset=True,
+    name="docs", label="README and API.md", unset=True, more=True,
     description="Write README.md (how to run it) and API.md (its routes); api_contract.json is always written",
 )
 _REMOVE_LEFT_OUT = GeneratorOption(
-    name="remove_left_out", label="Remove what the settings leave out", default=False, agent=False,
+    name="remove_left_out", label="Remove what the settings leave out", default=False, agent=False, editor=False,
     description=(
         "Generating again keeps the routes and files that the app has and the settings leave out, and a warning lists "
         "them. This takes them out"
@@ -438,7 +442,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
             _extra_routes("every one, as who calls the API is not known"),
             _DOCS,
             GeneratorOption(
-                name="launcher", label="Start with python main_api.py", unset=True,
+                name="launcher", label="Start with python main_api.py", unset=True, more=True,
                 description="End main_api.py with the lines that start it; without them, uvicorn main_api:app does",
             ),
             _REMOVE_LEFT_OUT,
@@ -469,7 +473,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
             _UNIFORM_RESPONSES, _LIST_SEARCH, _API_TESTS, _ACCOUNTS, _COMPONENTS,
             GeneratorOption(
                 # Unset by default: an app that has records in Docker would start without them. ``besser init`` sets it.
-                name="docker_name", label="Name in Docker", type="string", optional=True,
+                name="docker_name", label="Name in Docker", type="string", optional=True, more=True,
                 description=(
                     "Name of the app's containers and of the volume with its records, instead of the folder's name: apps "
                     "in folders of the same name then keep their own records. Under a new name the app starts without records"
@@ -484,7 +488,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
             ),
             _DOCS,
             GeneratorOption(
-                name="launcher", label="Start with start.py", unset=True,
+                name="launcher", label="Start with start.py", unset=True, more=True,
                 description="Write start.py and end main_api.py with the lines that start it; the Docker files need them",
             ),
             _REMOVE_LEFT_OUT,

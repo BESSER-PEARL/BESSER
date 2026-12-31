@@ -72,15 +72,6 @@ if '{{ end_name }}' in {{ class.name | lower }}_data.model_fields_set and {{ cla
 {%- endmacro %}
 {% macro link_attr_shown(assoc_class_name) %}{% set shown = {} %}{% for attribute in assoc_classes[assoc_class_name].attributes if (attribute.name | model_name) != attribute.name %}{% do shown.update({attribute.name: attribute.name | model_name}) %}{% endfor %}{% if shown %}{{ shown }}.get(name, name){% else %}name{% endif %}{% endmacro %}
 {% macro link_attr_names(assoc_class_name, include_ids=true) %}({% for attribute in assoc_classes[assoc_class_name].attributes|sort(attribute='name') if include_ids or not attribute.is_id %}'{{ attribute.name }}', {% endfor %}){% endmacro %}
-{#- A path under /x/ that is no route any more would be read as the id of a record: it answers 404 instead. #}
-{% macro left_out(method, name) %}{% if method | upper in http_methods and not class.name in assoc_classes and pk_types.get(class.name, 'int') != 'str' %}
-@router.{{ method }}("/{{ class.name | lower }}/{{ name }}/", include_in_schema=False)
-def no_{{ name }}_{{ class.name | lower }}():
-    """The API is generated without this route (extra_routes); `{{ name }}` is no id either."""
-    raise HTTPException(status_code=404, detail="Not Found")
-
-
-{% endif %}{% endmacro %}
 {#- `values`, a dict of link attributes by model name, keyed by the names the record maps them under (see the orm filter) #}
 {% macro link_record_values(assoc_class_name, values) %}{% set renamed = {} %}{% for attribute in assoc_classes[assoc_class_name].attributes if (attribute.name | orm) != attribute.name %}{% do renamed.update({attribute.name: attribute.name | orm}) %}{% endfor %}{% if renamed %}{{ '{' }}{{ renamed }}.get(name, name): value for name, value in {{ values }}.items(){{ '}' }}{% else %}{{ values }}{% endif %}{% endmacro %}
 {# Rendered once per class. Context: class (the owning class), classes (all classes in
@@ -121,6 +112,15 @@ from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import joinedload
+{# The paths under /x/ that are no route any more and would be read as the id of a record #}
+{% set no_ids = [] %}
+{% if class.name not in assoc_classes and pk_types.get(class.name, 'int') != 'str' %}
+{% if "GET" in http_methods and 'page' is not served %}{% do no_ids.append('paginated') %}{% endif %}
+{% if "DELETE" in http_methods and 'bulkDelete' is not served %}{% do no_ids.append('bulk') %}{% endif %}
+{% endif %}
+{% if no_ids %}
+from starlette.convertors import StringConvertor, register_url_convertor
+{% endif %}
 from pydantic_classes import *
 from sql_alchemy import *
 {% if underscore_classes %}
@@ -157,6 +157,13 @@ from pydantic import field_validator
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+{% if no_ids %}
+# Not generated: {% for name in no_ids %}/{{ class.name | lower }}/{{ name }}/{{ ' and ' if not loop.last }}{% endfor %}. That is no id of a record either:
+# it answers 404, or what a route in extensions.py does
+record_id = StringConvertor()
+record_id.regex = "(?!({{ no_ids | join('|') }})/)[^/]+"
+register_url_convertor("not_{{ no_ids | join('_or_') }}", record_id)
+{% endif %}
 {% if numbers.whole %}
 # The database driver fails on a larger number
 Int64 = Annotated[int, Field(ge=-2**63, lt=2**63)]
@@ -170,6 +177,7 @@ Limit = Annotated[int, Query(ge=1, le=1000)]
 {% set pk = class.name | pk %}
 {% set own_id = class.name | lower ~ '_id' %}
 {% set own_path = path_segment(path_parameters(own_id)[0]) %}
+{% set record_path = path_segment(path_parameters(own_id)[0], ':not_' ~ no_ids | join('_or_') if no_ids else '') %}
 {% set own_argument = path_argument(own_id, path_parameters(own_id)[0], pk_types.get(class.name, 'int')) %}
 {% set kind_argument = ', ' ~ kind_variable ~ (': str = None' if kind_variable == kind else ': str = ' ~ ('Query' | own) ~ '(None, alias="' ~ kind ~ '")') if kind else '' %}
 {%- macro own_record(id) -%}{% if kind %}abstract_record(database, "{{ class.name }}", [{{ class.name | tables_of_records }}], "{{ pk }}", {{ id }}, "{{ kind }}", {{ kind_variable }}){% else %}database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ id }}).first(){% endif %}{%- endmacro -%}
@@ -570,9 +578,7 @@ def get_count_{{ class.name | lower}}(database: Session = Depends(get_db)) -> di
 {% endmacro %}
 {% if 'page' is served %}
 @router.get("/{{ class.name | lower}}/paginated/", response_model=None, tags=["{{ class.name }}"])
-{% else %}
-{{ left_out('get', 'paginated') }}
-{%- endif %}
+{% endif %}
 {% if 'page' is served or ('get_paginated_' ~ class.name | lower) is called_by_methods_code %}
 def get_paginated_{{ class.name | lower}}(
     skip: Skip = 0,
@@ -692,7 +698,7 @@ async def get_{{ class.name | lower}}({{ path_argument(ac_ends[0].name ~ '_id', 
         raise HTTPException(status_code=404, detail="{{ class.name }} not found")
     return db_{{ class.name | lower}}
 {% else %}
-@router.get("/{{ class.name | lower}}/{{ own_path }}/", response_model=None, tags=["{{ class.name }}"])
+@router.get("/{{ class.name | lower}}/{{ record_path }}/", response_model=None, tags=["{{ class.name }}"])
 async def get_{{ class.name | lower}}({{ own_argument }}{{ kind_argument }}, database: Session = Depends(get_db)) -> {{ class.name }}:
     db_{{ class.name | lower}} = {{ own_record(own_id) }}
     if db_{{ class.name | lower}} is None:
@@ -1303,9 +1309,6 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
 {% endif %}
 
 
-{% if "DELETE" in http_methods and 'bulkDelete' is not served %}
-{{ left_out('delete', 'bulk') }}
-{%- endif %}
 {% if "DELETE" in http_methods and ('bulkDelete' is served or ('bulk_delete_' ~ class.name | lower) is called_by_methods_code) %}
 {% if 'bulkDelete' is served %}
 @router.delete("/{{ class.name | lower}}/bulk/", response_model=None, tags=["{{ class.name }}"])
@@ -1394,7 +1397,7 @@ async def update_{{ class.name | lower }}({{ path_argument(ac_ends[0].name ~ '_i
     {% endif %}
     {% endfor %}
 {% else %}
-@router.put("/{{ class.name | lower }}/{{ own_path }}/", response_model=None, {{ update_refusals }}tags=["{{ class.name }}"])
+@router.put("/{{ class.name | lower }}/{{ record_path }}/", response_model=None, {{ update_refusals }}tags=["{{ class.name }}"])
 async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lower }}_data: {{ put_body }}{{ kind_argument }}, database: Session = Depends(get_db)) -> {{ class.name }}:
     db_{{ class.name | lower }} = {{ own_record(own_id) }}
     if db_{{ class.name | lower }} is None:
@@ -1753,7 +1756,7 @@ async def delete_{{ class.name | lower}}({{ path_argument(ac_ends[0].name ~ '_id
     database.commit()
     return deleted_{{ class.name | lower}}
 {% else %}
-@router.delete("/{{ class.name | lower}}/{{ own_path }}/", response_model=None, tags=["{{ class.name }}"])
+@router.delete("/{{ class.name | lower}}/{{ record_path }}/", response_model=None, tags=["{{ class.name }}"])
 async def delete_{{ class.name | lower}}({{ own_argument }}{{ kind_argument }}, database: Session = Depends(get_db)):
     db_{{ class.name | lower}} = {{ own_record(own_id) }}
     if db_{{ class.name | lower}} is None:

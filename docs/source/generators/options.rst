@@ -22,7 +22,8 @@ below apply.
 
 To add an option, give the constructor of the generator an argument and declare it once, as a
 ``GeneratorOption`` in the generator's entry of ``besser/generators/registry.py``. The editor's dialog,
-the HTTP API and the command line then offer and check it. Refresh the tables below with
+the HTTP API and the command line then offer and check it. With ``more=True`` the dialog folds it under the settings that
+most people choose. Refresh the tables below with
 ``python docs/write_generator_options.py``.
 
 .. The rest of this page is written by docs/write_generator_options.py from besser/generators/registry.py.

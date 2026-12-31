@@ -13,9 +13,11 @@ import zipfile
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 
 from besser.generators.registry import GENERATORS
 from besser.utilities.provenance import PROVENANCE_FILENAME
+from besser.utilities.web_modeling_editor.backend.backend import app
 from besser.utilities.web_modeling_editor.backend.config import (
     SUPPORTED_GENERATORS,
     get_filename_for_generator,
@@ -196,9 +198,24 @@ def test_a_project_keeps_its_options_and_an_agent_does_not_get_those_of_the_web_
 
 def test_the_editor_is_offered_every_declared_option():
     offered = {entry["id"]: [option["name"] for option in entry["options"]] for entry in offered_options()}
-    assert offered == {spec.id: [option.name for option in spec.declared] for spec in GENERATORS}
+    # The editor writes a new app each time: there is nothing to take out of it
+    assert offered == {spec.id: [option.name for option in spec.declared if option.name != "remove_left_out"]
+                       for spec in GENERATORS}
     methods = next(o for g in offered_options() if g["id"] == "backend" for o in g["options"])
     assert [choice["value"] for choice in methods["choices"]] == methods["default"] == ["GET", "POST", "PUT", "DELETE"]
+
+
+def test_the_editor_is_told_what_stands_by_itself_and_what_is_rarely_needed():
+    answer = TestClient(app).get("/besser_api/generators").json()["generators"]
+    options = {(entry["id"], option["name"]): option for entry in answer for option in entry["options"]}
+
+    assert {key: option["alone"] for key, option in options.items() if option["alone"]} == {
+        ("backend", "extra_routes"): ["auto", "none"], ("web_app", "extra_routes"): ["auto", "none"]}
+    usual = {"http_methods", "uniform_responses", "list_search", "tests", "accounts", "docker"}
+    rare = {"extra_routes", "docs", "launcher"}
+    for generator, more in (("backend", rare), ("web_app", rare | {"components", "docker_name"})):
+        folded = {name: option["more"] for (id_, name), option in options.items() if id_ == generator}
+        assert folded == {**dict.fromkeys(usual, False), **dict.fromkeys(more, True)}
 
 
 class TestDownloadResponse:

@@ -1665,12 +1665,18 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
         self._generator_options = {}
         chosen, refused = self._choose_generator_options(generator_name, instructions)
-        for name, value in chosen.items():
-            refusal = self.executor.options_refusal(generator_name, {**self._generator_options, name: value})
+        # One can need another (launcher=false needs docker=false), so a refused one is tried again after each that fits.
+        waiting, tried = list(chosen), {}
+        while waiting:
+            name = waiting.pop(0)
+            refusal = self.executor.options_refusal(generator_name, {**self._generator_options, name: chosen[name]})
             if refusal is None:
-                self._generator_options[name] = value
+                self._generator_options[name] = chosen[name]
+                waiting += tried
+                tried = {}
             else:
-                refused.append(f"{options_text({name: value})} ({refusal})")
+                tried[name] = f"{options_text({name: chosen[name]})} ({refusal})"
+        refused += tried.values()
         result = run()
         if result.get("status") != "ok" and self._generator_options:
             refused.append(f"{options_text(self._generator_options)} ({result.get('error')})")

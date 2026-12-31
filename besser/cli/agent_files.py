@@ -40,15 +40,15 @@ GUIDE = """\
 
 `besser` generates each output `dir` of `besser.toml` from the B-UML model in `model.py`.
 
-- `besser info` shows the whole model (`?` optional, `=default`, associations as `role:Class[multiplicity]`), and
-  `besser info --class X` one class with its routes and answers (a large model prints names only). Do not read
-  `model.py`.
+- `besser info model.py` shows the whole model (`?` optional, `=default`, associations as `role:Class[multiplicity]`),
+  and `besser info model.py --class X` one class with its routes and answers (a large model prints names only). Do not
+  read `model.py`.
 - Never open, grep or edit generated code or `.besser_generated.json` (`.ignore` hides them), nor BESSER's docs, sources
   or `--help`: the rest is in the topics below.
 
 Change the model only with `besser model`, never by writing or patching `model.py`. It says what changed, so do not read
 the model again, and it writes only a valid model. Make all changes in one call, in a new project after the lines that
-remove its example (`besser info` names them):
+remove its example (`besser info model.py` names them):
 ```
 besser model batch - <<'EOF'
 set-enum Status OPEN SENT PAID

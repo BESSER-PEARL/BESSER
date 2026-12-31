@@ -91,7 +91,7 @@ rename Product Article --keep-pages
 - `add-link`: the address is used as given. A route of the backend needs all of it.
 - Pages follow the model: attributes added, renamed or removed are columns too. A removed attribute or class takes its
   cards, charts and page along. A renamed class renames the page titled after it and its route, not with `--keep-pages`.
-- `besser info` lists each page's route, table, cards and charts.
+- `besser info model.py` lists each page's route, table, cards and charts.
 """
 
 _UI = """\
@@ -162,8 +162,8 @@ _API = """\
 ## The API of the `backend`
 
 Per class `X` (`x`: its name in lower case): `POST /x/`, `GET /x/`, `GET|PUT|DELETE /x/{x_id}/`, a `Method` as
-`POST /x/{x_id}/methods/<name>/` (body `{"params": {"rate": 0.1}}`), and more: `besser info` lists them, `besser plan`
-says why each is there.
+`POST /x/{x_id}/methods/<name>/` (body `{"params": {"rate": 0.1}}`), and more: `besser info model.py` lists them,
+`besser plan` says why each is there.
 
 Bodies take the attributes (a date `"2024-01-31"`, an enumeration a literal's name) and each end by name
 (`"customer": 3`, `"products": [1, 2]`). An end with lower bound 1 is required (422 when missing or empty) unless the other
@@ -173,12 +173,12 @@ An object is `{attributes, "id", "<end>_id" per to-one end}`. `GET /x/` answers 
 """
 _UNIFORM = """\
 `GET /x/{x_id}/`, `POST` and `PUT` answer `{"x": object}` plus the ids per to-many end: `"<end>_ids"`, or
-`"<other class>_ids"` (lower case) for most many-to-many (`besser info --class X`: the exact keys).
+`"<other class>_ids"` (lower case) for most many-to-many (`besser info model.py --class X`: the exact keys).
 """
 _NOT_UNIFORM = """\
 `GET /x/{x_id}/` answers `{"x": object}` plus the ids per to-many end: `"<end>_ids"`, or `"<other class>_ids"` (lower
-case) for most many-to-many (`besser info --class X`: the exact keys). `POST` and `PUT` answer the same if `X` has a
-to-many end, else the bare object: read it as `body.get("x", body)`.
+case) for most many-to-many (`besser info model.py --class X`: the exact keys). `POST` and `PUT` answer the same if
+`X` has a to-many end, else the bare object: read it as `body.get("x", body)`.
 """
 _API_END = "An association class answers the bare object.\n"
 

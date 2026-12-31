@@ -7,8 +7,8 @@ CODING_AGENT_GUIDE = """\
 `{dir}/` is generated from the agent of `model.py` by `besser`: a chatbot that runs on the BESSER Agentic
 Framework (BAF).
 
-Read `besser info`: the whole agent (intents, LLMs, tools, and each state with what it says and where it goes). Not
-`model.py`, the generated code or `--help`. Every other change, with LLMs, tools and buttons: `besser guide agent`.
+Read `besser info model.py`: the whole agent (intents, LLMs, tools, and each state with what it says and where it goes).
+Not `model.py`, the generated code or `--help`. Every other change, with LLMs, tools and buttons: `besser guide agent`.
 
 A user's message is matched to an intent, the state's transition on that intent leads to the next state, and entering
 a state runs its replies. Change it only with `besser model`, which writes only a valid model, in one call:

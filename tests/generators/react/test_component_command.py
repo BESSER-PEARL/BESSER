@@ -73,11 +73,13 @@ def test_a_component_and_fewer_routes_go_together(project):
     """The command changes nothing about the routes that the settings leave out, or that the app keeps."""
     routes = "web_app/backend/api_contract.json"
     client = "web_app/frontend/src/api/generated/client.ts"
+    toml = (project / "besser.toml").read_text(encoding="utf-8")
+    assert 'extra_routes = "auto"' in toml
+    (project / "besser.toml").write_text(toml.replace(', extra_routes = "auto"', ""), encoding="utf-8")
+    assert commands.build().exit_code == 0  # an app from before that option: every route
     whole = snapshot(project)
     assert b"/book/bulk/" in whole[routes] and b"/book/bulk/" in whole[client]
-    toml = (project / "besser.toml").read_text(encoding="utf-8")
-    (project / "besser.toml").write_text(
-        toml.replace("tests = true", 'tests = true, extra_routes = "none"'), encoding="utf-8")
+    (project / "besser.toml").write_text(toml.replace('"auto"', '"none"'), encoding="utf-8")
     assert commands.build().exit_code == 0
     assert add_component("BarChartComponent").exit_code == 0
     kept = snapshot(project)

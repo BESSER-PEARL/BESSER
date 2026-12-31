@@ -194,17 +194,17 @@ def test_init_sets_up_a_project_that_apply_builds(besser, tmp_path):
     assert applied.returncode == 0
     # The generated API tests run (tests/cli/test_api_tests.py has the rest of that story).
     assert re.fullmatch(r"OK: 1 output, 0 failed: \[backend\] Generated 17 files in shop/backend with the "
-                        r"'backend' generator; tests: 3 passed(, \d+ warnings?)? in [\d.]+s\n", applied.stdout), applied.stdout
+                        r"'backend' generator; tests: 4 passed(, \d+ warnings?)? in [\d.]+s\n", applied.stdout), applied.stdout
     assert (tmp_path / "shop" / "backend" / "main_api.py").is_file()
 
 
-@pytest.mark.parametrize("kind, generator", [("domain", "backend"), ("gui", "web_app")])
-def test_init_turns_on_uniform_responses(besser, tmp_path, kind, generator):
+@pytest.mark.parametrize("kind, generator, extra", [("domain", "backend", "none"), ("gui", "web_app", "auto")])
+def test_init_turns_on_uniform_responses(besser, tmp_path, kind, generator, extra):
     assert besser("init", "--kind", kind).returncode == 0
 
     config = re.sub(r', docker_name = "[a-z0-9-]+"', "", (tmp_path / "besser.toml").read_text())
     assert config.endswith(f'[output.{generator}]\ngenerator = "{generator}"\ndir = "{generator}"\n'
-                           "options = { tests = true, uniform_responses = true }\n")
+                           f'options = {{ tests = true, uniform_responses = true, extra_routes = "{extra}" }}\n')
 
 
 # A class of the starter model without a to-many end answers POST and PUT like GET, in the new project.
@@ -233,7 +233,7 @@ def test_apply_on_a_new_project_builds_a_backend_whose_post_answers_like_get(bes
 
     assert run.returncode == 0, run.stdout + run.stderr
     # The generated test of each class (Library, Book, Author, Deal) and the one written here.
-    assert "tests: 5 passed" in run.stdout
+    assert "tests: 6 passed" in run.stdout
 
 
 def test_init_keeps_a_model_and_a_configuration_that_exist(besser, write, tmp_path):

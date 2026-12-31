@@ -3313,12 +3313,14 @@ def _not_built(path: Path, kind: str, what: str, generator: str) -> list[str]:
     if generator == "web_app" and backend is not None:
         # Not beside it: a web app has the backend in it, and two of them clash in one pytest run.
         then = ""
+        # What 'init' gives a backend alone: a page can need one of the routes that are left out.
+        routes = ', extra_routes = "auto"' if backend.options.get("extra_routes") == "none" else ""
         if os.path.lexists(backend.output_dir):
             then = (f": 'besser apply' then moves {backend.output_dir}/ there, with your code in it"
                     if backend.output_dir in ignored_dirs(Path()) and _is_backend(Path(backend.output_dir)) else
                     f", then move your code out of {backend.output_dir}/ and delete it")
         return [f"no output of {CONFIG_FILENAME} builds {what}; change [output.{backend.name}] to "
-                f"generator = \"{generator}\", dir = \"{folder}\"{then}"]
+                f"generator = \"{generator}\", dir = \"{folder}\"{routes}{then}"]
     options = _init_options(generator, Path(), folder)
     options = f"\n  options = {options}" if options else ""
     return [f"no output of {CONFIG_FILENAME} builds {what}; add:\n  [output.{generator}]\n  "

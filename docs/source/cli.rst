@@ -43,8 +43,8 @@ before ``init``, ``apply`` also runs tests of the API it generated.
    * - ``besser validate [model|dir]...``
      - Runs ``validate()`` on every model in each file or directory;
        ``--ocl`` checks the OCL constraints too.
-   * - ``besser info <model> [--class X]``
-     - Summarises the models of a file and names the generators that read it;
+   * - ``besser info [model] [--class X]``
+     - Summarises the models of a file (default: the one ``besser.toml`` names) and names the generators that read it;
        ``--class`` describes one class in full.
    * - ``besser model <operation> ...``
      - Changes a model of a ``.py`` file in place, of any kind: classes and
@@ -65,6 +65,8 @@ before ``init``, ``apply`` also runs tests of the API it generated.
    * - ``besser build [output]...``
      - Generates every output listed in ``besser.toml``: ``generate`` the first
        time, ``regenerate`` afterwards.
+   * - ``besser plan [output]...``
+     - Shows the files, routes and packages ``build`` would make, and why.
    * - ``besser apply``
      - ``build``, then the ``test`` command of ``besser.toml``: the one command
        to run after a model change.
@@ -384,9 +386,11 @@ neither a ``besser.toml`` nor the agent files, which describe the
    [output.backend]
    generator = "backend"
    dir = "backend"
-   options = { tests = true, uniform_responses = true }
+   options = { tests = true, uniform_responses = true, extra_routes = "none" }
 
-Both options are also on the ``web_app`` output of ``--kind gui``. ``uniform_responses`` makes
+The ``web_app`` output of ``--kind gui`` has them too, with ``extra_routes = "auto"``: the routes for several records at once,
+for a page of a list and for the links of a record are only there when a page uses them, and a backend alone has none
+(see :ref:`backend-lean`). ``uniform_responses`` makes
 ``POST /x/`` and ``PUT /x/{x_id}/`` of the generated API answer what
 ``GET /x/{x_id}/`` answers, for every class; it is off by default, for apps
 generated before it (see :ref:`backend-response-shapes`). A web app also gets a ``docker_name`` made of the name of
@@ -727,6 +731,9 @@ The check is opt-in, since it needs that optional package.
 
 ``besser info``
 ---------------
+
+In a project, ``besser info`` needs no file name: it reads the model that ``besser.toml`` names, and lists the routes that
+its options give the app.
 
 .. code-block:: console
 
@@ -1823,6 +1830,35 @@ The ``backend`` generator (and the backend of ``web_app``) loads
 outside the output directory and imports the generated code. Either way it
 survives every ``build``. A directory generated before the header existed
 adopts (``regenerate --adopt``) without reading the header as an edit.
+
+.. _cli-plan:
+
+``besser plan``
+~~~~~~~~~~~~~~~
+
+Shows what ``besser build`` would make, and why, and writes nothing. It takes the same outputs and ``-c FILE``:
+
+.. code-block:: console
+
+   $ besser plan
+   Dry run: nothing was written.
+   [backend] backend -> backend
+     Left out by the options, and kept until you set remove_left_out = true in them:
+       POST /book/bulk/
+       ...
+     17 files:
+       unchanged  backend/API.md          docs: how to run it, or what its routes are
+       ...
+     40 routes:
+       GET        /book/                  every class: create, read, update, delete and search
+       ...
+     9 packages:
+       fastapi    serves the API
+       ...
+
+What an option leaves out of an app that is there comes first. ``build`` keeps it, with a warning, until you set
+``remove_left_out = true`` in the options of the output; ``plan`` then lists it under "Would be taken out". With ``--json``,
+``outputs`` holds, per output, its ``files``, ``routes``, ``packages``, ``kept`` and ``removed``.
 
 .. _cli-own-generator:
 

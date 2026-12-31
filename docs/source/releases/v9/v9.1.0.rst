@@ -492,7 +492,9 @@ the editor it is "Search and number ranges in lists".
 
 **You choose the routes and files where you call the generator**, for the backend and the web app: ``extra_routes``,
 ``http_methods``, ``tests``, ``docker``, ``docs`` and ``launcher``. ``http_methods`` now also decides which link routes there are.
-Settings that cannot work are refused before a file is written, and ``plan_generator`` lists what a run would make and why.
+Settings that cannot work are refused before a file is written, and ``besser plan`` (in Python ``plan_generator``) lists what a
+run would make and why. They work the same with ``--option``, in ``besser.toml`` and in the editor, and ``besser init`` leaves
+the routes that nobody calls out of a new project.
 An app that you generate again keeps the routes and files it has until you agree to remove them. See :ref:`backend-lean`.
 
 **The API contract lists the sign-in routes** of an app with accounts, in ``api_contract.json`` and ``API.md``.

@@ -104,7 +104,7 @@ Settings that cannot work together are refused before a file is written, and the
 lists it. Read the list, then generate once more with ``remove_left_out=True`` to take it out. Only ``tests=False`` and
 ``docker=False`` of a backend remove their files at once.
 
-**Look before you generate.** ``plan_generator`` writes nothing. It returns the files, routes and packages, each with its reason,
+**Look before you generate.** In a project, :ref:`besser plan <cli-plan>` shows it. In Python, ``plan_generator`` writes nothing. It returns the files, routes and packages, each with its reason,
 and what an existing app keeps:
 
 .. code-block:: python

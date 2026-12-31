@@ -566,12 +566,15 @@ def test_the_other_commands_ask_no_model_though_keys_are_set(project, capsys, mo
         ["generate", "web_app", "gui.py", "-o", "web"], ["regenerate", "python", "model.py", "-o", "py"], ["convert", "model.py", "-o", "model.json"],
         ["model", "add-class", "Shelf", "--file", "model.py"], ["completion", "bash"],
         ["view", "model.py", "-o", "model.mmd"], ["open", "model.py"], ["push", "ana/library", ".", "--dry-run"],
+        ["plan"],
     ]
     # A new command is added here, or to those that may ask one ("spec-driven"); mcp has its own test, and
-    # init, build and apply run what the others run; run starts the generated app, in a process of its own;
+    # init, build, apply and component run what the others run; run starts the generated app, in a process of its own;
     # migrate needs Alembic, and has its own tests.
     assert every - {command[0] for command in commands} == {
-        "spec-driven", "mcp", "init", "build", "apply", "run", "migrate"}
+        "spec-driven", "mcp", "init", "build", "apply", "component", "run", "migrate"}
+    (project / "besser.toml").write_text(
+        'model = "model.py"\n[output.api]\ngenerator = "backend"\ndir = "planned"\n', encoding="utf-8")
     for command in commands:
         assert main(command) == 0, (command, capsys.readouterr().err)
     assert main(["convert", "board.png", "-o", "b.py"]) == 2

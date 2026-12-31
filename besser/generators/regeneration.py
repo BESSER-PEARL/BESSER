@@ -76,6 +76,44 @@ def _first_few(files: list[str]) -> str:
     return ", ".join(files[:_PATHS_NAMED]) + (", ..." if len(files) > _PATHS_NAMED else "")
 
 
+@dataclass(frozen=True)
+class EarlierOutput:
+    """The folder that a run generates into, as it is before the run: a generator that leaves out what nobody uses reads
+    here what is used, or there already."""
+
+    folder: str
+    #: The text files of the last generation, by path relative to the folder with ``/``; empty without a usable record.
+    recorded: dict[str, str] = field(default_factory=dict)
+    #: The owner agreed that generated files which nothing uses, and nobody edited, leave the folder.
+    drop_unused: bool = False
+
+    @classmethod
+    def read(cls, folder: str, drop_unused: bool = False) -> EarlierOutput:
+        try:
+            record = _load_record(folder, recorded_generator(folder))
+        except RegenerationError:  # said by the run itself when it needs the record
+            record = None
+        files = record["files"] if record else {}
+        return cls(folder, {rel: content.decode("utf-8") for rel, content in files.items()}, drop_unused)
+
+    def inside(self, name: str) -> EarlierOutput:
+        """The folder ``name`` in it."""
+        return EarlierOutput(os.path.join(self.folder, name), {
+            rel[len(name) + 1:]: text for rel, text in self.recorded.items() if rel.startswith(f"{name}/")}, self.drop_unused)
+
+    def text(self, rel: str) -> str | None:
+        return text_on_disk(self.folder, rel)
+
+    def has(self, rel: str) -> bool:
+        """Whether the app has the file, or had it until its owner deleted it."""
+        return rel in self.recorded or os.path.lexists(os.path.join(self.folder, *rel.split("/")))
+
+    def is_edited(self, rel: str) -> bool:
+        """Whether the file is there and not as the last generation wrote it."""
+        text = self.text(rel)
+        return text is not None and (rel not in self.recorded or _is_edited(text.encode(), self.recorded[rel].encode()))
+
+
 class RegenerationError(Exception):
     """The folder cannot be regenerated safely. Raised before any generated file is written."""
 
@@ -498,6 +536,7 @@ def generate_in_scratch(generator: GeneratorInterface,
     scratch = tempfile.mkdtemp(prefix=_SCRATCH_PREFIX)
     output_dir = generator.output_dir
     try:
+        generator._earlier = EarlierOutput.read(output_dir, generator.drop_unused)
         generator.output_dir = scratch
         generator.generate()
         files, modes = _read_tree(scratch)
@@ -515,7 +554,7 @@ def generate_in_scratch(generator: GeneratorInterface,
             files = mark_generated(files, generator.extension_file, generator.frontend_extension_file)
         return files, modes
     finally:
-        generator.output_dir = output_dir
+        generator.output_dir, generator._earlier = output_dir, None
         shutil.rmtree(scratch, ignore_errors=True)
 
 

@@ -222,8 +222,8 @@ def test_pages_with_an_accent_or_another_script_open(build_app):
     pages = os.listdir(os.path.join(app.src, "pages"))
     assert len(pages) == 3
     for file_name in pages:
-        page = app.page(file_name.removesuffix(".tsx"))
-        assert page.count('href="/über-uns"') == 2
+        assert app.page(file_name.removesuffix(".tsx")).count('href="/über-uns"') == 1
+    assert app.file("components", "Navigation.tsx").count('href="/über-uns"') == 1
 
 
 

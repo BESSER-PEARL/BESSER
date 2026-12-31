@@ -10,7 +10,7 @@ from besser.BUML.metamodel.structural import Class, DomainModel, Model
 # The trace module is imported where a run uses it: every ``besser`` command imports this module.
 if TYPE_CHECKING:
     from besser.BUML.metamodel.traceability import LLM
-    from besser.generators.regeneration import RegenerationReport
+    from besser.generators.regeneration import EarlierOutput, RegenerationReport
     from besser.utilities.generation_trace import FileTrace, TraceRegion, TraceSource
 
 class UnsafeOutputPathError(ValueError):
@@ -113,6 +113,12 @@ class GeneratorInterface(ABC):
     # generated page. Not generated, and kept by regenerate. None: the generator has no such file.
     frontend_extension_file = None
 
+    # Set on a generator before ``regenerate()``: generated files that nothing uses leave the folder, once its owner
+    # agreed (``besser component remove-unused``).
+    drop_unused = False
+    # The folder a run through a scratch folder is for; see _earlier_output
+    _earlier = None
+
     # What ``AGENTS.md`` of a ``besser`` project tells a coding agent about this generator's output, in
     # place of the guide to BESSER's own backend and web app: where hand-written code goes, what the
     # generated API looks like. Markdown; ``{dir}`` is replaced by the output's folder. None: the
@@ -201,6 +207,13 @@ class GeneratorInterface(ABC):
     def _regeneration_refusal(self) -> "str | None":
         """Why this instance cannot regenerate, as its options stand; ``None`` when it can."""
         return None
+
+    def _earlier_output(self) -> "EarlierOutput":
+        """The folder this run generates into, as it was before: the output folder, also when the run goes through a
+        scratch folder."""
+        from besser.generators.regeneration import EarlierOutput
+
+        return self._earlier or EarlierOutput.read(self.build_generation_dir(), self.drop_unused)
 
     def _keep_generated_values(self, previous: dict[str, bytes], generated: dict[str, bytes]) -> dict[str, bytes]:
         """``generated`` with any value that must stay the same across regenerations taken from ``previous``."""

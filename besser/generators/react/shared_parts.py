@@ -11,7 +11,9 @@ from .current_link import mark_current_links
 
 _NAMES = {"nav": "Navigation", "header": "Header", "footer": "Footer"}
 # Nothing in them loads data, holds what somebody types or belongs to one page
-_PLAIN_TYPES = {"container", "wrapper", "component", "text", "link", "link-button", "image", "menu-button"}
+_PLAIN_TYPES = {"container", "wrapper", "component", "text", "link", "link-button", "image", "menu", "menu-button"}
+OWN_MENU = "own_menu"
+"""Set on a menu that stays on its page: its owner edited the page while the menu was written there."""
 _Node = Dict[str, Any]
 
 
@@ -26,6 +28,11 @@ def link_address(node: _Node) -> Optional[str]:
     return node.get("url") or (node.get("attributes") or {}).get("href")
 
 
+def _name(node: _Node) -> Optional[str]:
+    return _NAMES["nav"] if node.get("type") == "menu" else (
+        _NAMES.get((node.get("tag") or "").lower()) if node.get("type") == "container" else None)
+
+
 class SharedPart:
     """A part of several pages: the component's name and the copy it is written from."""
 
@@ -37,16 +44,18 @@ class SharedPart:
 def _candidates(components: List[_Node]) -> Iterator[_Node]:
     """The outermost menus, headers and footers that show only plain content."""
     for node in components:
-        if (node.get("tag") or "").lower() in _NAMES and node.get("type") == "container" and all(
+        if _name(node) and all(
                 part.get("type") in _PLAIN_TYPES and "data-besser-read-aloud" not in (part.get("attributes") or {})
-                for part in _nodes(node)):
+                and OWN_MENU not in part for part in _nodes(node)):
             yield node
         else:
             yield from _candidates(node.get("children") or [])
 
 
 def _marked_address(node: _Node) -> Optional[str]:
-    return next((link_address(part) for part in _nodes(node) if "aria-current" in (part.get("attributes") or {})), None)
+    return next((address for part in _nodes(node) for address in (
+        link_address(part) if "aria-current" in (part.get("attributes") or {}) else None,
+        *(item["url"] for item in part.get("items") or [] if item.get("current"))) if address), None)
 
 
 def find_shared_parts(
@@ -86,7 +95,7 @@ def find_shared_parts(
     for nodes in copies.values():
         if len(nodes) < 2:
             continue
-        base = name = _NAMES[nodes[0]["tag"].lower()]
+        base = name = _name(nodes[0])
         number = 1
         while name in taken:
             number += 1

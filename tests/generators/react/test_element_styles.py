@@ -102,7 +102,7 @@ def test_a_method_button_with_a_class_of_the_design_has_no_look_of_its_own(build
     app = build_app(CLASSES, {"Home": []})
     source = app.file("components", "MethodButton.tsx")
     assert "className={hasOwnClass ? className : `method-button ${className}`.trim()}" in source
-    assert ".method-button {" in app.file("index.css")
+    assert ".method-button {" in app.with_library().file("index.css")
 
 
 def test_a_column_keeps_the_width_it_was_given(build_app):

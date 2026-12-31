@@ -132,6 +132,8 @@ class WebAppGenerator(GeneratorInterface):
             records: lowercase letters, digits, ``-`` and ``_``. Without it Compose names them after the folder of
             ``docker-compose.yml``, so two apps in folders of the same name share one volume. ``besser init`` sets it.
             Setting it for an app that has records in Docker starts it on a new, empty volume.
+        components (list, optional): Passed to the :class:`~besser.generators.react.ReactGenerator` of ``frontend/``:
+            components to write although no page uses them, for code of your own. ``besser component add`` sets it.
     """
 
     regenerable = True
@@ -147,12 +149,13 @@ class WebAppGenerator(GeneratorInterface):
                  built_with_besser: bool = True,
                  read_aloud_audio: bool = False, openai_api_key: str = None, read_aloud_budget=None,
                  uniform_responses: bool = False, tests: bool = False, list_search: bool = False,
-                 accounts: bool = None, docker_name: str = None):
+                 accounts: bool = None, docker_name: str = None, components=None):
         super().__init__(model, output_dir)
         if docker_name is not None and not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", docker_name):
             raise ValueError(f"docker_name must be lowercase letters, digits, '-' and '_', and start with a letter or a "
                              f"digit, as Docker Compose asks; got {docker_name!r}.")
         self.docker_name = docker_name
+        self.components = components
         self.tests = tests
         self.list_search = list_search
         self._sign_in = sign_in.SignIn(accounts, output_dir or "", "web_app", bool(login_components(gui_model)))
@@ -274,7 +277,8 @@ class WebAppGenerator(GeneratorInterface):
                                   read_aloud_audio=self.read_aloud_audio, openai_api_key=self.openai_api_key,
                                   read_aloud_budget=self.read_aloud_budget, list_search=self.list_search,
                                   accounts=self.accounts, chats=self._chats_and_reasons(),
-                                  uniform_responses=self.uniform_responses)
+                                  uniform_responses=self.uniform_responses, components=self.components)
+        frontend_gen._earlier = self._earlier_output().inside("frontend")
         frontend_gen.generate()
         self._merge_traced_files(frontend_gen, "frontend")
 

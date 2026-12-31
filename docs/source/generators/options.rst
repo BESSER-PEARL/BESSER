@@ -136,7 +136,7 @@ FastAPI backend (CRUD + ORM + schemas) (``backend``)
      - on, off
      - off
    * - ``accounts``
-     - Every route needs a signed-in account, and a web app shows sign-in, the account menu and the accounts. The first person who opens the app becomes its administrator and adds the others, so open it yourself first.
+     - Only people with an account see and change the data. Make the first account before you share the app: the first to register becomes the administrator, then sign-up closes. Everyone signed in sees and changes all records. The API's docs and health check stay public. When it is off, everyone who reaches the app can change its data.
      - on, off
      - off
    * - ``docker_image``
@@ -168,7 +168,7 @@ full-stack web app (FastAPI + React + Docker) (``web_app``)
      - on, off
      - off
    * - ``accounts``
-     - Every route needs a signed-in account, and a web app shows sign-in, the account menu and the accounts. The first person who opens the app becomes its administrator and adds the others, so open it yourself first.
+     - Only people with an account see and change the data. Make the first account before you share the app: the first to register becomes the administrator, then sign-up closes. Everyone signed in sees and changes all records. The API's docs and health check stay public. When it is off, everyone who reaches the app can change its data.
      - on, off
      - off
    * - ``docker_name``

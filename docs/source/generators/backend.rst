@@ -291,15 +291,21 @@ This example showcases the usage of the Backend Generator with our :doc:`../exam
 
 Accounts: people sign in
 ------------------------
-Without this option, the generated API answers anyone who reaches its address. With ``accounts=True`` (off by
-default) only a signed-in account may call it:
+When this option is off, everyone who reaches the API can read and change its data. With ``accounts=True`` (off by
+default) only a signed-in account may. **Make the first account before you share the address:** the first person to
+register becomes the administrator, then sign-up closes. Everyone signed in sees and changes all records.
 
 .. code-block:: python
 
     BackendGenerator(model=library_model, output_dir="backend", accounts=True).generate()
 
-The generator then also writes ``accounts.py``, the same file for every model, and ``main_api.py`` requires a
-signed-in account on every route:
+**It stays on.** Generated again without the option, a backend that asks people to sign in goes on doing so, and the
+generator says so in a warning: it reads that from the record of the last generation (see :doc:`regenerating`), or from
+the ``main_api.py`` that is there. ``accounts=False`` turns it off. A backend without the option that finds accounts in its
+database starts, as you may have turned it off on purpose, and warns in its log that its data is open.
+
+With the option, the generator also writes ``accounts.py``, the same file for every model, and ``main_api.py`` requires a
+signed-in account on every route but the public ones:
 
 - **One mechanism.** ``main_api.py`` calls ``accounts.install(app)``, which puts one layer in front of the whole
   app: a request without a session is refused before any route sees it. The routes of every class, ``/statistics``

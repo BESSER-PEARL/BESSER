@@ -85,18 +85,23 @@ lets a language model write the rest. :doc:`../guides/choose-generator` helps yo
 
 Accounts: people sign in
 ------------------------
-With ``accounts=True`` (off by default; "People sign in" in the web editor) the app is for signed-in people only:
+When this option is off, everyone who reaches the app can read and change its data. With ``accounts=True`` (off by
+default; "People sign in" in the web editor) only signed-in people can. **Make the first account before you share the
+app:** the first person to register becomes the administrator, then sign-up closes. Everyone signed in sees and changes
+all records:
 
 .. code-block:: python
 
     WebAppGenerator(model=domain_model, gui_model=gui_model, output_dir="app", accounts=True).generate()
 
 The backend is generated with its ``accounts`` option (see :ref:`backend-accounts`), and the React app gets
-``src/accounts``: the first time the app is opened it asks for the first account, which is the administrator;
-afterwards it asks people to sign in. A bar above the pages shows who is signed in, with **Change password**,
-**Manage accounts** (administrator only) and **Sign out**. When a session ends, the sign-in screen appears at the
-same address, and after signing in the person is where they were. The screens follow the colours of the app, in light
+``src/accounts``: until there is an account it asks for the first one, afterwards it asks people to sign in. A bar above the pages shows who is signed in, with **Change password**,
+**Manage accounts** (administrator only) and **Sign out**. When a session has ended, the sign-in screen appears with the next request, at
+the same address, and after signing in the person is where they were. The screens follow the colours of the app, in light
 and dark, and work on a phone and with the keyboard.
+
+Generated again without the option, the app keeps its sign-in, also after its last login component was removed;
+``accounts=False`` turns it off. See :ref:`backend-accounts`.
 
 **A page to sign in on.** Put a :ref:`login component <gui-login>` on a page of the GUI model, and the app has accounts
 without the option. Whoever is signed out is led to that page and sees no other; after signing in the person gets to
@@ -111,8 +116,8 @@ its own, with the same buttons. See :ref:`backend-providers`, also for what it d
     $ export GOOGLE_CLIENT_ID=... GOOGLE_CLIENT_SECRET=...
     $ python3 start.py
 
-The app's ``README.md`` says what to check before putting it online. One limit to know: an agent of the app answers
-anyone who reaches its port, signed in or not.
+The app's ``README.md`` says what to check before putting it online. The sign-in itself, the API's docs and its health
+check stay public, and an agent of the app answers anyone who reaches its port, signed in or not.
 
 Running Your App
 ----------------

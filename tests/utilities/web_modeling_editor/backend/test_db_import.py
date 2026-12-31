@@ -3,6 +3,12 @@
 import sqlite3
 from pathlib import Path
 
+from besser.BUML.notations.db_to_buml import db_to_buml
+from besser.utilities.web_modeling_editor.backend.services.converters import process_class_diagram
+from besser.utilities.web_modeling_editor.backend.services.converters.buml_to_json.class_diagram_converter import (
+    class_buml_to_json,
+)
+from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.db_assessment import EDITOR_CARRIES
 from besser.utilities.web_modeling_editor.backend.settings import get_settings
 
 URL = "/besser_api/reverse/db-to-domain-model"
@@ -69,3 +75,24 @@ def test_the_response_carries_the_trace_of_the_recovery(client):
     members = {row["id"] for node in body["model"]["nodes"] for row in node["data"].get("attributes", [])}
     assert "db:column:customer:email" in members
 
+
+def test_the_editor_flow_carries_what_it_is_declared_to_carry():
+    """Every feature of ``EDITOR_CARRIES`` survives the editor's JSON (model -> JSON -> model) unchanged, so the
+    declaration is the result of a run. UNSIGNED, views, triggers and procedures are not in the model, so no flow
+    could carry them."""
+    here = Path(__file__).parents[3] / "BUML" / "notations" / "db_to_buml"
+    carried = set()
+    for name in ("simple_library", "rich_library"):
+        result = db_to_buml((here / f"{name}.sql").read_text(encoding="utf-8"), kind="ddl", dialect="mysql")
+        back = process_class_diagram({"title": name, "model": class_buml_to_json(result.model)})
+
+        def shape(model):
+            return ({(c.name, a.name, a.type.name, a.is_id, a.is_optional) for c in model.get_classes() for a in c.attributes},
+                    {(e.name, tuple(sorted(lit.name for lit in e.literals))) for e in model.get_enumerations()},
+                    {(c.name, c.expression) for c in model.constraints})
+
+        assert shape(result.model) == shape(back)
+        attributes, enums, constraints = shape(back)
+        carried |= {feature for feature, held in (("AUTO_INCREMENT", any(a[3] for a in attributes)), ("ENUM", enums),
+                                                   ("CHECK", constraints)) if held}
+    assert carried == EDITOR_CARRIES

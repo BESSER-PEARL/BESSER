@@ -179,6 +179,21 @@ statuses:
 * ``not reached``: the feature was lost before it, so the part is not charged with it;
 * ``includes others``: the part runs other generators and its own files are not read.
 
+The SQL generator is observed by reading its schema back. The generators that write code are observed by the
+backend (``generator_probes.observe_generators``): each runs on the class model into a scratch folder and its files
+are read **as text**, never imported or run. Three features are looked for, the ones such a generator can carry from
+an imported schema:
+
+* ``AUTO_INCREMENT``: in ``sql_alchemy.py`` a single integer primary key SQLAlchemy numbers itself; in
+  ``pydantic_classes.py`` an ``id`` the caller does not have to supply;
+* ``ENUM``: a column declared with ``Enum(...)``, or a field typed by an ``Enum`` class;
+* ``CHECK``: a ``CheckConstraint`` of that name, or a validator whose docstring names the constraint.
+
+Only items that reached the class model are looked for, and a feature the files do not show is a ``generator``
+finding with the file and line that was read. The REST API, the backend and the web application include other
+generators and write none of those files themselves: they are not run and are not charged with the files they include
+(``includes others``).
+
 The trace
 ---------
 

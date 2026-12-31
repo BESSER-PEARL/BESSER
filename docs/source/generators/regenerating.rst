@@ -235,9 +235,11 @@ This names the lines that still import a deleted file, in Git Bash on Windows:
 
 .. code-block:: console
 
-    git diff --cached --name-only --diff-filter=D | sed 's|.*/||; s|\.[^.]*$||' | git grep -nwF -f - | grep -E 'import|from'
+    git diff --cached --no-renames --name-only --diff-filter=D | sed 's|.*/||; s|\.[^.]*$||' | git grep -nwF -f - | grep -E 'import|from'
 
-When it prints nothing (or ``fatal: no pattern given``: no file was deleted), run ``git commit``. For a line of your own code:
+When it prints nothing (or ``fatal: no pattern given``: no file was deleted), run ``git commit``. It does not find a Python import with the names on lines of their own, as in
+``from routers import (``: when that is in your ``extensions.py``, the backend stops at the start and names the missing module.
+For a line of your own code:
 
 - **A component**, such as ``BarChartComponent``: undo the merge with ``git merge --abort``. In the editor's Generate
   dialog, add the name to *Extra components* under *More options*, and repeat the steps above with that download. It has the

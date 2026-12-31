@@ -50,6 +50,7 @@ from besser.BUML.metamodel.gui.dashboard import LoginComponent, login_components
 from besser.BUML.metamodel.structural import DomainModel
 from besser.generators.backend.api_generator import provider_variables
 from besser.generators.backend.sign_in import providers_in
+from besser.generators.react.used_files import TEMPLATES, component_names, imported_files, library_templates
 from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
 from besser.spec_driven_agent.pipeline.constants import (
     _APPLICATION_OUTPUT_DIRS,
@@ -241,6 +242,7 @@ def regenerate(
     workspace: str, generator: str, domain_model: DomainModel, previous_files: set[str] | None,
     renamed_classes: tuple[tuple[str, str], ...] = (), previous_domain_model: DomainModel | None = None,
     app_name: str | None = None, gui_model: GUIModel | None = None, agent_model=None,
+    options: dict | None = None,
 ) -> tuple[Regeneration | None, str]:
     """Bring ``generator``'s files in ``workspace`` up to ``domain_model``.
 
@@ -253,6 +255,7 @@ def regenerate(
     ``app_name`` is the app's name, as Phase 1 gave it to the generator. ``gui_model`` are the
     screens of a web app, which say whether and how people sign in; without them the app keeps
     the sign-in it has. ``agent_model`` is the project's agent, which the README of a web app speaks of.
+    ``options`` are the generator's options the app was made with.
     Only the generator's paths ``is_regenerated`` names are written (the web app's
     backend and typed client), and, when the sign-in changed, the web app's ``_RUN_FILES``;
     its other files are left alone.
@@ -278,7 +281,7 @@ def regenerate(
         gui_model = screens_before
     checked = False
     if stored is not None and previous_domain_model is not None and stored.besser_version == get_besser_version():
-        expected, error = _generate(generator, previous_domain_model, out_dir, app_name, screens_before)
+        expected, error = _generate(generator, previous_domain_model, out_dir, app_name, screens_before, options)
         if expected is None:
             warnings.append(f"the stored generator output was not checked: generating its model failed ({error})")
         elif _without(expected, stored.pending) != _without(stored.files, stored.pending):
@@ -313,7 +316,7 @@ def regenerate(
                           "so edited files cannot be told apart")
         if previous_files is None:
             logger.warning("No seed recipe: a generated file deleted since the last run may come back")
-    new_files, error = _generate(generator, domain_model, out_dir, app_name, gui_model)
+    new_files, error = _generate(generator, domain_model, out_dir, app_name, gui_model, options)
     if new_files is None:
         return None, error
     run_files = ()
@@ -321,13 +324,14 @@ def regenerate(
         agents = [agent_model] if agent_model is not None and os.path.isdir(
             os.path.join(workspace, out_dir, "agents")) else []
         # Both for the model the app's files were written for, so only the sign-in differs between them.
-        run_files = [_run_files(previous_domain_model or domain_model, screens, app_name, agents)
+        run_files = [_run_files(previous_domain_model or domain_model, screens, app_name, agents, options)
                      for screens in (screens_before, gui_model)]
     upgraded_from, rebuilt = None, None
     if stored is not None:
         if stored.besser_version != get_besser_version():
             upgraded_from = stored.besser_version or "an unknown version"
-            rebuilt, warning = _rebuild_base(generator, previous_domain_model, out_dir, app_name, screens_before)
+            rebuilt, warning = _rebuild_base(generator, previous_domain_model, out_dir, app_name, screens_before,
+                                             options)
             warnings += [warning] if warning else []
         regenerator: _Apply = _Merger(workspace, out_dir, stored.files, rebuilt, renamed_classes)
     else:
@@ -393,7 +397,7 @@ def _follow_sign_in(workspace: str, old: dict[str, bytes], new: dict[str, bytes]
     """Merge what another sign-in changes in the ``_RUN_FILES``, from ``old`` to ``new``, into the app's,
     and add that to ``result``. Returns the files left to the agent."""
     by_hand = []
-    for rel in _RUN_FILES:
+    for rel in old:
         try:
             followed = _Merger(workspace, "web_app", {rel: old[rel]}, None, ()).run("generate_web_app", {rel: new[rel]})
         except MergeUnavailableError:
@@ -407,16 +411,17 @@ def _follow_sign_in(workspace: str, old: dict[str, bytes], new: dict[str, bytes]
 
 
 def _run_files(domain_model: DomainModel, gui_model: GUIModel | None, app_name: str | None,
-               agents: list) -> dict[str, bytes]:
-    """The ``_RUN_FILES`` as the generator writes them for these screens, by workspace path."""
+               agents: list, options: dict | None) -> dict[str, bytes]:
+    """The ``_RUN_FILES`` as the generator writes them for these screens, by workspace path; without those
+    that ``options`` leave out."""
     from besser.generators.web_app import WebAppGenerator
 
     work = tempfile.mkdtemp(prefix="besser_llm_regen_")
     try:
         os.makedirs(os.path.join(work, "web_app"))
         WebAppGenerator(domain_model, gui_model, output_dir=os.path.join(work, "web_app"), app_name=app_name,
-                        agent_models=agents).generate_run_files()
-        return {rel: read_text_bytes(work, rel) for rel in _RUN_FILES}
+                        agent_models=agents, **(options or {})).generate_run_files()
+        return {rel: read_text_bytes(work, rel) for rel in _RUN_FILES if os.path.exists(os.path.join(work, rel))}
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -450,6 +455,7 @@ def _sign_in_note(gui_model: GUIModel | None, by_hand: list[str]) -> str:
 
 
 _WEB_APP_FRONTEND = "web_app/frontend/"
+_PACKAGE_JSON = _WEB_APP_FRONTEND + "package.json"
 # The module a TypeScript line imports, also for its effect (a stylesheet) or on demand:
 # ``./pages/Room`` of ``from "./pages/Room"``, ``import "./pages/Room"`` and ``import("./pages/Room")``.
 _IMPORTED_MODULE = re.compile(r"""\b(?:from|import)\s*\(?\s*["']([^"']+)["']""")
@@ -587,6 +593,90 @@ def _route_new_pages(workspace: str, app_tsx: bytes | None, result: ScreenGenera
     result.routed = True
 
 
+@dataclass
+class AddedComponent:
+    """A component of BESSER's library that was added to a web app's frontend."""
+
+    # The component's own file, by workspace path.
+    path: str
+    # What it wrote and merged; ``to_update`` holds what the agent has to add by hand.
+    changes: Regeneration
+    # The npm packages it needs that the app did not declare, with their versions.
+    packages: dict[str, str]
+    # What the generator now writes for each file the component changes, for ``screen_output``.
+    generated: dict[str, bytes]
+
+
+def add_component(
+    workspace: str, name: str, domain_model: DomainModel, gui_model: GUIModel, app_name: str | None, options: dict,
+) -> tuple[AddedComponent | None, str]:
+    """Add the library component ``name`` to the generated web app: what the generator writes more with it than
+    without it, merged into the files that the app has, and what of it was deleted since.
+
+    Returns None and the reason when it was not added.
+    """
+    library = component_names()
+    if name not in library:
+        return None, f"there is no component {name!r}. There are: {', '.join(library)}"
+    own = [other for other in options.get("components", []) if other != name]
+    outputs = []
+    for components in (own, [*own, name]):
+        output, error = generate_web_app_frontend(domain_model, gui_model, app_name,
+                                                  {**options, "components": components})
+        if output is None:
+            return None, error
+        outputs.append(output)
+    old, new = outputs
+    templates, needed, waiting = library_templates(), set(), {library[name]}
+    while waiting:
+        rel = waiting.pop()
+        needed.add(_WEB_APP_FRONTEND + rel)
+        content = new.get(_WEB_APP_FRONTEND + rel)
+        if content is None:  # an image, which the generator copies as it is
+            with open(os.path.join(TEMPLATES, templates[rel]), "rb") as handle:
+                new[_WEB_APP_FRONTEND + rel] = old[_WEB_APP_FRONTEND + rel] = handle.read()
+        else:
+            waiting |= {path for path in imported_files(rel, _text(content), templates)
+                        if _WEB_APP_FRONTEND + path not in needed}
+    absent = {rel for rel in needed if not os.path.lexists(os.path.join(workspace, rel))}
+    changed = {rel: content for rel, content in new.items() if rel in absent or content != old.get(rel)}
+    base = {rel: old[rel] for rel in changed if rel in old and rel not in absent}
+    try:
+        changes = _Merger(workspace, "web_app", base, None, ()).run("generate_web_app", changed)
+    except MergeUnavailableError as exc:
+        return None, str(exc)
+    packages = {package: version for package, version in _dependencies(_text(new.get(_PACKAGE_JSON))).items()
+                if package not in _dependencies(_text(old.get(_PACKAGE_JSON)))}
+    _declare_packages(workspace, packages, changes)
+    return AddedComponent(_WEB_APP_FRONTEND + library[name], changes, packages, changed), ""
+
+
+def _dependencies(manifest: str) -> dict[str, str]:
+    data = json.loads(manifest or "{}")
+    return {**(data.get("devDependencies") or {}), **(data.get("dependencies") or {})}
+
+
+def _declare_packages(workspace: str, packages: dict[str, str], changes: Regeneration) -> None:
+    """Add ``packages`` to a package.json whose own edits are on the same lines, so that it did not merge."""
+    left = next((update for update in changes.to_update if update.path == _PACKAGE_JSON), None)
+    current = read_text_bytes(workspace, _PACKAGE_JSON)
+    if left is None or current is None:
+        return
+    try:
+        manifest = json.loads(current)
+        declared = _dependencies(_text(current))
+        manifest["dependencies"] = {**(manifest.get("dependencies") or {}),
+                                    **{name: version for name, version in packages.items() if name not in declared}}
+    except (ValueError, AttributeError, TypeError):
+        return  # not a package.json npm can read: the lines to add are listed
+    content = (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    with open_plain_write(os.path.join(workspace, _PACKAGE_JSON), "wb", root=workspace) as handle:
+        handle.write(with_endings_of(current, content))
+    record_merged_files(workspace, [_PACKAGE_JSON], {}, "web_app", get_besser_version())
+    changes.to_update.remove(left)
+    changes.merged.append(_PACKAGE_JSON)
+
+
 # Why ``follow_screens`` did nothing when there was nothing to do.
 SAME_SCREENS = "the generator writes the same screens as for the previous run"
 
@@ -630,13 +720,14 @@ def follow_screens(
 
 
 def generate_web_app_frontend(domain_model: DomainModel, gui_model,
-                              app_name: str | None) -> tuple[dict[str, bytes] | None, str]:
+                              app_name: str | None,
+                              options: dict | None = None) -> tuple[dict[str, bytes] | None, str]:
     """The web app's frontend text files as Phase 1 writes them, by workspace path. No agent is
     passed: a personalized one would call an LLM, and the pages do not depend on it."""
     work = tempfile.mkdtemp(prefix="besser_llm_regen_")
     try:
         reply = json.loads(ToolExecutor(work, domain_model=domain_model, gui_model=gui_model, app_name=app_name)
-                           .execute("generate_web_app", {}))
+                           .execute("generate_web_app", options or {}))
         if reply.get("error"):
             return None, f"the generator failed: {reply['error']}"[:MAX_REASON_CHARS]
         files: dict[str, bytes] = {}
@@ -654,13 +745,13 @@ def generate_web_app_frontend(domain_model: DomainModel, gui_model,
 
 def _rebuild_base(
     generator: str, previous_domain_model: DomainModel | None, out_dir: str, app_name: str | None,
-    gui_model: GUIModel | None,
+    gui_model: GUIModel | None, options: dict | None,
 ) -> tuple[dict[str, bytes] | None, str]:
     """The new generator's output for the model the stored output came from."""
     if previous_domain_model is None:
         return None, ("BESSER was upgraded and the stored output has no model to rebuild the merge base "
                       "with: edited files are merged against the older generator's output")
-    rebuilt, error = _generate(generator, previous_domain_model, out_dir, app_name, gui_model)
+    rebuilt, error = _generate(generator, previous_domain_model, out_dir, app_name, gui_model, options)
     if rebuilt is None:
         return None, f"BESSER was upgraded and rebuilding the merge base failed ({error})"
     return rebuilt, ""
@@ -1139,7 +1230,8 @@ def _file_update(rel: str, current: list[str], generated: list[bool] | None, new
 
 
 def _generate(generator: str, domain_model: DomainModel, out_dir: str, app_name: str | None = None,
-              gui_model: GUIModel | None = None) -> tuple[dict[str, bytes] | None, str]:
+              gui_model: GUIModel | None = None,
+              options: dict | None = None) -> tuple[dict[str, bytes] | None, str]:
     """Run the generator into a scratch folder, exactly as Phase 1 does: each text file's
     bytes by workspace path. Bytes, because the generator mixes CRLF and LF files on Windows.
     A generator regenerated in part writes only that part: of the web app the backend and the typed
@@ -1151,12 +1243,12 @@ def _generate(generator: str, domain_model: DomainModel, out_dir: str, app_name:
 
             try:
                 WebAppGenerator(domain_model, gui_model, output_dir=os.path.join(work, out_dir),
-                                app_name=app_name).generate_model_output()
+                                app_name=app_name, **(options or {})).generate_model_output()
             except Exception as exc:
                 return None, f"the generator failed: {type(exc).__name__}: {exc}"[:MAX_REASON_CHARS]
         else:
             reply = json.loads(ToolExecutor(work, domain_model=domain_model, app_name=app_name)
-                               .execute(generator, {}))
+                               .execute(generator, options or {}))
             if reply.get("error"):
                 return None, f"the generator failed: {reply['error']}"[:MAX_REASON_CHARS]
         files: dict[str, bytes] = {}

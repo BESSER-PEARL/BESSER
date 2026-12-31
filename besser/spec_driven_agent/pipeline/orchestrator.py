@@ -163,6 +163,7 @@ from besser.spec_driven_agent.planning.target import (
     Target,
     answer_text,
     gains_first_ui,
+    json_object_in,
 )
 from besser.spec_driven_agent.planning.stack_metadata import (
     effective_rivals,
@@ -294,6 +295,7 @@ from besser.spec_driven_agent.state.project_files import (
     written_by_earlier_runs,
 )
 from besser.spec_driven_agent.state.recipe_size import bounded_recipe
+from besser.spec_driven_agent.state.trace_model import generator_output_record
 from besser.spec_driven_agent.state.tracing import (
     EVENT_CHECKPOINT,
     EVENT_COMPACTION,
@@ -396,12 +398,21 @@ from besser.spec_driven_agent.pipeline.constants import (  # noqa: F401
 
 
 from besser.spec_driven_agent.pipeline.edit_loop_guards import EditLoopGuardsMixin
+from besser.spec_driven_agent.pipeline.generator_options import (
+    generator_of,
+    options_note,
+    options_prompt,
+    options_text,
+    options_tool,
+    usable_options,
+)
 from besser.spec_driven_agent.pipeline.model_router import SecondModel, StepClient
 from besser.spec_driven_agent.pipeline.modify_run import MODEL_SYNC_ERRORS, ModifyRunMixin, model_sync_record
 from besser.spec_driven_agent.pipeline.phase3_repair import Phase3RepairMixin, clip_finding, counted
 from besser.spec_driven_agent.pipeline.regeneration import (
     Regeneration,
     ScreenGeneration,
+    add_component,
     generate_web_app_frontend,
     screen_output,
 )
@@ -653,6 +664,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # the run trace is built from (state/trace_model.py).
         self.executor.on_generated = self._record_generator_output
         self.executor.api_tester = self._test_api
+        self.executor.component_adder = self._add_component
         self.executor.source_revision = self._workspace_revision
         self._app_validation_cache: tuple[tuple, dict] | None = None
         self._api_scenarios: dict[str, dict] = {}
@@ -796,6 +808,11 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         self._result_room_tokens: int | None = None
         self._result_chars_cap: int | None = None  # this batch's per-result share (``_result_share``)
         self._generator_used: str | None = None
+        # The options the app's generator was started with, and is started with again when its files follow a
+        # model change (``generator_options``). Those of the seed in a modify run.
+        self._generator_options: dict = {}
+        # What the request asked of the generator that it could not do, for the user and the agent.
+        self._options_refused = ""
         # When Phase 1 selected a generator but the generator FAILED,
         # the reason ("<generator>: <error>") is stored here and woven
         # into the gap-analyser fallback + SSE stream, so neither the
@@ -1361,6 +1378,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         )
         self._inventory = checkpoint.inventory
         self._generator_used = checkpoint.generator_used
+        self._take_recorded_options(checkpoint.generator_options, checkpoint.generator_used)
         self.target = Target.from_payload(checkpoint.target)
         if checkpoint.modify is not None:
             self._restore_modify_state(checkpoint.modify)
@@ -1547,7 +1565,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         agent), not from the files just written: a file the agent's presence changes then never
         counts as untouched, so it is never replaced with a version that lacks it."""
         try:
-            generated, reason = generate_web_app_frontend(self.domain_model, self.gui_model, self.executor.app_name)
+            generated, reason = generate_web_app_frontend(self.domain_model, self.gui_model, self.executor.app_name,
+                                                          self._generator_options)
         except Exception as exc:
             generated, reason = None, f"{type(exc).__name__}: {exc}"
         if generated is None:
@@ -1591,20 +1610,17 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             if self.on_progress:
                 self.on_progress(0, generator_name, "generating")
 
-            try:
-                result = json.loads(self.executor.execute(generator_name, {}))
-            except (json.JSONDecodeError, TypeError):
-                result = {"status": "failed", "error": "Generator returned invalid response"}
+            result = self._start_generator(generator_name, instructions)
             if result.get("status") == "ok":
                 self._generator_used = generator_name
                 self.executor.set_scaffold_family(
                     self._scaffold_family(), self._instructions)
                 self.tool_calls_log.append({
                     "turn": 0, "tool": generator_name,
-                    "input": {}, "success": True,
+                    "input": dict(self._generator_options), "success": True,
                 })
-                self._inventory = build_inventory(
-                    self.output_dir, self.domain_model, generator_name,
+                self._inventory = self._options_note() + build_inventory(
+                    self.output_dir, self.domain_model, generator_name, self._generator_options,
                 )
                 logger.info("Phase 1: Generated %d files", len(result.get("files", [])))
                 if result.get("note") and self.on_phase_details:
@@ -1637,6 +1653,134 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             if unbuilt and self.on_phase_details:
                 self.on_phase_details(
                     "generate", f"No BESSER generator builds a {unbuilt}: it is written from scratch")
+
+    def _start_generator(self, generator_name: str, instructions: str) -> dict:
+        """Run the Phase 1 generator with the options that fit the request; its reply. What the request asked for
+        and the generator could not do is in the reply's ``note`` and in ``_options_refused``."""
+        def run() -> dict:
+            try:
+                return json.loads(self.executor.execute(generator_name, self._generator_options))
+            except (json.JSONDecodeError, TypeError):
+                return {"status": "failed", "error": "Generator returned invalid response"}
+
+        self._generator_options, refused = {}, []
+        for name, value in self._choose_generator_options(generator_name, instructions).items():
+            refusal = self.executor.options_refusal(generator_name, {**self._generator_options, name: value})
+            if refusal is None:
+                self._generator_options[name] = value
+            else:
+                refused.append(f"{options_text({name: value})} ({refusal})")
+        result = run()
+        if result.get("status") != "ok" and self._generator_options:
+            refused.append(f"{options_text(self._generator_options)} ({result.get('error')})")
+            self._generator_options = {}
+            result = run()
+        if refused:
+            self._options_refused = ("The request asked for something the generator cannot do for this app, so the app was "
+                                     "generated without it: " + "; ".join(refused))[:1000]
+            logger.warning("Phase 1: %s", self._options_refused)
+            if result.get("status") == "ok":
+                result["note"] = " ".join(filter(None, (result.get("note"), self._options_refused)))
+        return result
+
+    def _choose_generator_options(self, generator_name: str, instructions: str) -> dict:
+        """The options of ``generator_name`` that the request asks for, from one forced call; {} when it names none."""
+        spec = generator_of(generator_name)
+        tool = options_tool(spec) if spec is not None else None
+        if tool is None or not self._can_route():
+            return {}
+        with self._traced_llm_call("generator_options", step="Choosing the options of the app") as call:
+            answer = self._chosen_options(tool, options_prompt(spec, user_request(instructions)))
+            options, problems = usable_options(spec, answer)
+            call.update(outcome="failed" if answer is None else "ok", options=options)
+        if answer is None:
+            logger.warning("Phase 1: no options were chosen for %s; it runs with its defaults", generator_name)
+        if problems:
+            logger.warning("Phase 1: options of %s left out: %s", generator_name, "; ".join(problems))
+        if options:
+            logger.info("Phase 1: %s runs with %s", generator_name, options_text(options))
+        return options
+
+    def _chosen_options(self, tool: dict, prompt: str) -> dict | None:
+        """The answer of the forced call of ``tool``, on the cheap planning model first; None without a usable one."""
+        system = f"You choose the options of a code generator. Call {tool['name']}, with an empty object for none."
+        messages = [{"role": "user", "content": prompt}]
+        if self._client_supports_structured_chat():
+            response = self._forced_chat(system, messages, tool)
+        else:
+            try:
+                response = self.client.chat(system=system, messages=messages, tools=[tool])
+            except Exception as exc:
+                logger.warning("Phase 1 (LLM): %s failed (%s)", tool["name"], exc)
+                response = None
+        def part(block, name: str):
+            return block.get(name) if isinstance(block, dict) else getattr(block, name, None)
+
+        blocks = (response or {}).get("content", [])
+        for block in blocks:
+            if part(block, "type") == "tool_use":
+                return part(block, "input") or {}
+        return json_object_in("".join(text for block in blocks if isinstance(text := part(block, "text"), str)))
+
+    def _forced_chat(self, system: str, messages: list[dict], tool: dict) -> dict | None:
+        """The reply to a call that must use ``tool``: the cheap planning model first, then the primary one. None when
+        the provider failed on both."""
+        planning_model = getattr(self._step_client("routing"), "planning_model", None)
+        for model_override in dict.fromkeys([planning_model, None]):
+            try:
+                return self.client.chat(system=system, messages=messages, tools=[tool], force_tool=tool["name"],
+                                        model_override=model_override)
+            except Exception as exc:
+                logger.warning("Phase 1 (LLM): %s failed on %s (%s)", tool["name"], model_override or "primary", exc)
+        return None
+
+    def _options_note(self) -> str:
+        """What the inventory opens with on the generator's options; "" when the request named none."""
+        notes = [note for note in (options_note(self._generator_options), self._options_refused) if note]
+        return "\n".join(notes) + "\n\n" if notes else ""
+
+    def _take_recorded_options(self, recorded: Any, generator_name: Any) -> None:
+        """The options an earlier run recorded for this app (its recipe can come from any repository)."""
+        spec = generator_of(generator_name)
+        self._generator_options, problems = usable_options(spec, recorded) if spec is not None else ({}, [])
+        if problems:
+            logger.warning("Recorded options of %s not used: %s", generator_name, "; ".join(problems))
+
+    @property
+    def writes_docker(self) -> bool:
+        """Whether BESSER may add Docker files to the app: not when the request ruled them out."""
+        return self._generator_options.get("docker") is not False
+
+    def _add_component(self, name: str) -> dict:
+        """The ``add_component`` tool."""
+        if self._generator_used != "generate_web_app" or self.gui_model is None:
+            return {"error": "The app has no React frontend that BESSER generated: write the component yourself."}
+        started = time.time()
+        added, reason = add_component(self.output_dir, name, self.domain_model, self.gui_model,
+                                      self.executor.app_name, self._generator_options)
+        if added is None:
+            return {"error": reason}
+        changes = added.changes
+        # Kept with the app's options, so that a later run does not take it for one that nothing asked for.
+        self._generator_options = {**self._generator_options, "components": list(dict.fromkeys(
+            [*self._generator_options.get("components", []), name]))}
+        if self._screen_output is not None:
+            self._screen_output = {**self._screen_output, "files": {
+                **self._screen_output["files"], **screen_output(added.generated)}}
+        self.executor.update_generator_files(changes.written, [])
+        if changes.written or changes.merged:
+            self._record_generator_output(generator_output_record(
+                self.output_dir, self.output_dir, changes.written + changes.merged, {}, "generate_web_app", started))
+        result = {"status": "ok", "component": added.path, "files_added": changes.added,
+                  "files_changed": changes.replaced + changes.merged, "packages": added.packages}
+        if not changes.written and not changes.merged:
+            result["note"] = "The app has it already: import it."
+        elif added.packages:
+            result["note"] = "The packages are declared, not installed: run npm install in web_app/frontend to use them here."
+        if left := changes.left_to_agent():
+            result["left_to_you"] = left
+            result["changes_to_apply"] = changes.note()
+        return result
 
     def _select_generator(self, instructions: str = "") -> str | None:
         """
@@ -1960,27 +2104,15 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         if self._client_supports_structured_chat():
             # Both create and modify routing try the cheap planning model first,
             # falling back to the primary model on failure.
-            planning_model = getattr(self._step_client("routing"), "planning_model", None)
-            for model_override in dict.fromkeys([planning_model, None]):
-                try:
-                    response = self.client.chat(
-                        system="You select the best code generator. Call choose_generator with your selection.",
-                        messages=[{"role": "user", "content": prompt}],
-                        tools=[choose_tool], force_tool="choose_generator",
-                        model_override=model_override,
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        "Phase 1 (LLM): the generator selector failed on %s (%s)",
-                        model_override or "primary", exc,
-                    )
-                    continue
-                routing = self._routing_in(response)
-                if routing is not None:
-                    return routing
-                break  # the gateway ignored tool_choice: ask for the same answer as text
-            else:
+            response = self._forced_chat(
+                "You select the best code generator. Call choose_generator with your selection.",
+                [{"role": "user", "content": prompt}], choose_tool)
+            if response is None:
                 return None  # every forced call raised: the provider is failing, not the format
+            routing = self._routing_in(response)
+            if routing is not None:
+                return routing
+            # The gateway ignored tool_choice: ask for the same answer as text.
         # A client without forced tools, or a gateway that ignored them: the same
         # answer as a JSON object in plain text.
         schema = choose_tool["input_schema"]
@@ -3266,7 +3398,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
     # same path inside one turn must not run concurrently: each does
     # read -> transform -> write, so racing them silently drops the earlier
     # edit (last writer wins).
-    _GENERATOR_NAMES = frozenset(tool["name"] for tool in GENERATOR_TOOLS)
+    # With ``add_component``, which writes the generator's files too.
+    _GENERATOR_NAMES = frozenset(tool["name"] for tool in GENERATOR_TOOLS) | {"add_component"}
     _WRITE_TOOLS = frozenset({"modify_file", "replace_file_lines", "write_file", "delete_file"})
     # Tools that read the whole workspace rather than one path. In a batch that
     # writes, each sees exactly the writes the model put before it.
@@ -3705,6 +3838,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                 requirements=self._requirements,
                 architecture=self._architecture,
                 routed_stack=self._unsupported_stack if self._routed else None,
+                generator_options=self._generator_options,
             )
             path = save_checkpoint(self.output_dir, ckpt)
             if path:
@@ -4350,7 +4484,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         with harness_writes(self.output_dir, "frontend_scaffold_repair", EXCLUDED_OUTPUT_NAMES):
             repairs = ensure_frontend_scaffold(self.output_dir, app_name=project_name,
                                                previous_app_name=self._seed_app_name,
-                                               own_readmes=self.own_readmes)
+                                               own_readmes=self.own_readmes, docker=self.writes_docker)
         for repair in repairs:
             logger.info("Auto-fixed: %s", repair)
 
@@ -8013,6 +8147,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             "llm_model": self.client.model,
             **({"simple_llm": self.simple_llm.record()} if self.simple_llm is not None else {}),
             "generator_used": self._generator_used,
+            **({"generator_options": self._generator_options} if self._generator_options else {}),
             "target": self.target.to_dict() if self.target else None,
             "routed_stack": self._unsupported_stack if self._routed else None,
             "turns": self.total_turns,

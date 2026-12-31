@@ -59,7 +59,7 @@ ROUTING = {"target_kind": "backend", "target_description": "REST API",
 
 @dataclass
 class Request:
-    kind: str          # "routing" | "gap" | "phase2" | "other"
+    kind: str          # "routing" | "options" | "gap" | "phase2" | "other"
     kwargs: dict
 
 
@@ -72,6 +72,7 @@ class ScriptedModel:
         self.phase2 = list(phase2)
         self.tasks = tasks
         self.usage = usage or (lambda n: Usage(1_000 + n, 100 + n, 50, 400 + n))
+        self.options: dict = {}  # the generator options the request asks for
         self.served = 0
         self.orchestrator = None  # set by the test, for steps that look up task ids
         self.scripted_usage: list[Usage] = []
@@ -79,6 +80,8 @@ class ScriptedModel:
     def classify(self, tool_names: list[str]) -> str:
         if "choose_generator" in tool_names:
             return "routing"
+        if "choose_options" in tool_names:
+            return "options"
         if "submit_tasks" in tool_names:
             return "gap"
         if "task_list" in tool_names:
@@ -88,6 +91,8 @@ class ScriptedModel:
     def reply(self, kind: str) -> Step | str:
         if kind == "routing":
             step = Step(calls=[("choose_generator", dict(ROUTING))])
+        elif kind == "options":
+            step = Step(calls=[("choose_options", dict(self.options))])
         elif kind == "gap":
             step = Step(calls=[("submit_tasks", {"tasks": [
                 {"task": task, "kind": "change"} for task in self.tasks]})])

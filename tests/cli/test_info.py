@@ -127,13 +127,14 @@ def test_the_docs_say_which_classes_have_other_routes(besser, write):
         """)
     lines = {line.split()[0]: line for line in besser("info", "app.py").stdout.splitlines() if " routes: " in line}
 
-    assert "PUT" not in lines["Log"] and "GET /log/{log_id}/, POST|DELETE /log/bulk/" in lines["Log"]
+    assert "PUT" not in lines["Log"] and "DELETE" not in lines["Log"]
+    assert "GET /log/{log_id}/, POST /log/bulk/, GET" in lines["Log"]
     assert [name for name in ("Day", "Vault", "Total", "Plan") if "/search/" in lines[name]] == []
     # A class whose routes are those of a plain one has no line of its own.
     assert [name for name in ("Safe", "Note") if "/search/" not in lines.get(name, "/search/")] == []
     page = " ".join((Path(__file__).resolve().parents[2] / "docs/source/cli.rst").read_text(encoding="utf-8").split())
     assert "an abstract class has no routes that create" in page
-    assert "a read-only class has none that change or delete one record" in page
+    assert "a read-only class has none that change or delete records" in page
     assert "An attribute to search by is an own or inherited ``str``, ``int``, ``float`` or ``bool`` one; not a " \
            "derived one, a ``str`` one whose name marks a secret (``password``, ``apiToken``) or one with the name of an " \
            "association end the class navigates" in page
@@ -292,7 +293,7 @@ def test_class_routes_follow_association_classes_and_read_only_classes(besser, w
 
     assert ("  backend routes: POST|GET /listing/, GET|PUT|DELETE /listing/{cats_id:int}/{items_id:int}/, "
             "GET /listing/count/, GET /listing/paginated/, GET /listing/search/\n") in listing
-    assert ("  backend routes: POST|GET /prod/, GET /prod/{prod_id}/, POST|DELETE /prod/bulk/, GET /prod/count/, "
+    assert ("  backend routes: POST|GET /prod/, GET /prod/{prod_id}/, POST /prod/bulk/, GET /prod/count/, "
             "GET /prod/paginated/, GET /prod/search/\n") in prod
     assert "/item/search/" not in item and "GET /kitten/search/" in kitten
     assert "  inherited ends: items:Item[*] (stock, from Cat)\n" in kitten

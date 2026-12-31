@@ -51,6 +51,7 @@ from besser.generators.python_names import (
     discriminator_name, free_name, generated_names, is_reserved_word, join_table_names, parameter_variables, python_safe_model,
     register_table_names, router_modules, with_own_members_in_links,
 )
+from besser.generators.regeneration import EarlierOutput
 from besser.generators.sql_alchemy.sql_alchemy_generator import orm_attribute_names
 from besser.generators.structural_utils import (
     create_schema_accepts_end,
@@ -75,6 +76,7 @@ from besser.generators.structural_utils import (
 )
 from besser.generators.template_names import TemplateNames
 from besser.utilities.app_name import resolve_app_name
+from besser.utilities.unused_imports import defined_names, without_unused
 from besser.utilities.utils import sort_by_timestamp
 
 logger = logging.getLogger(__name__)
@@ -282,6 +284,20 @@ def get_association_classes(model: DomainModel) -> Dict[str, dict]:
     return assoc_classes
 
 
+#: The heading of a group of helpers in bal_stdlib.py, when no helper is left under it.
+_EMPTY_GROUP = re.compile(r"^#{44}\n#\n(?:#   [^\n]*\n)+#\n#{44}\n(?:#[^\n]*\n|\n)*(?=#{44}\n#\n|\Z)", re.MULTILINE)
+
+
+def _with_helpers_in_use(stdlib: str, routers: List[str], before: str) -> str:
+    """``stdlib``, the code of bal_stdlib.py, with the helpers that the ``routers`` name, or that ``before``, this file
+    of the app as it was, has. A router with code that can call a helper without naming it keeps all of them."""
+    named = {word for router in routers for word in re.findall(r"\w+", router)}
+    if named & {"eval", "exec", "globals"}:
+        return stdlib
+    lean = without_unused(stdlib, keep=named | (defined_names(before) if before else set()), helpers=defined_names(stdlib))
+    return _EMPTY_GROUP.sub("", lean).rstrip() + "\n"
+
+
 def _deleted_classes(classes: List[Class]) -> Set[str]:
     """The names of the classes whose records a delete route deletes: every class but a read-only one, and with a
     record of these the subclass it is of and its parts, which can be read-only."""
@@ -402,6 +418,7 @@ def generate_modular_api(
     sign_in_providers: Sequence[str] = (),
     served: Optional[frozenset] = None,
     launcher: bool = True,
+    earlier: Optional[EarlierOutput] = None,
 ) -> None:
     """Render ``main_api.py``, ``database.py``, ``database_update.py``, ``bal_stdlib.py`` and one
     ``routers/<class>.py`` per class into ``output_dir``; with ``accounts``, also ``accounts.py``
@@ -425,6 +442,9 @@ def generate_modular_api(
     ``uvicorn main_api:app`` (Docker images, the GitHub deployment service)
     keeps working unmodified; only its *contents* shrink to app setup plus
     ``include_router`` calls.
+
+    ``earlier`` is the folder of the app as it was before: a shared helper that no router calls is left out of
+    ``bal_stdlib.py``, unless the app has it, as code of its own may call it. None: a new app.
     """
     given_model = model
     model, renamed = python_safe_model(with_own_members_in_links(model))
@@ -550,17 +570,13 @@ def generate_modular_api(
             write(PROVIDERS_FILE, _make_env().get_template("sign_in_providers.py.j2").render(
                 providers=sign_in_providers, labels=labels, port=port, variables=PROVIDER_VARIABLES))
 
-    # bal_stdlib.py: BESSER Action Language standard-library helpers, shared
-    # by any router whose class methods use them.
-    bal_stdlib_template = env.get_template("bal_stdlib.py.j2")
     # Whether the ORM deletes records with another one: the links of an association class, the parts of a whole.
+    had = earlier.generated if earlier else lambda rel: None
     deletes_parts = bool(assoc_classes) or any(
         end.is_composite and end.multiplicity.max <= 1 for association in model.associations for end in association.ends)
-    write("bal_stdlib.py", names.resolve(bal_stdlib_template.render(
-        link_routes=bool(assoc_classes), abstract_routes=bool(spread), deletes_parts=deletes_parts,
-        several=any(is_many_valued(attribute) for cls in classes for attribute in cls.attributes))))
 
     # One router module per class.
+    routers = []
     router_template = env.get_template("router.py.j2")
     methods_template = env.get_template("router_methods.py.j2")
     for cls in classes:
@@ -573,7 +589,9 @@ def generate_modular_api(
                 "http_methods": http_methods,
                 "nested_creations": nested_creations,
                 "uniform_responses": uniform_responses,
-                "deleted_classes": deleted_classes,
+                # Without a delete route only an app that has the function keeps it, for code of its own.
+                "deleted_classes": deleted_classes if "DELETE" in http_methods or "_delete_conflict(" in (
+                    had(f"routers/{modules[cls.name]}.py") or "") else (),
                 "list_search": list_search,
                 "fkeys": fkeys,
                 "deferred_fks": deferred_fks,
@@ -583,8 +601,8 @@ def generate_modular_api(
                 "assoc_by_association": assoc_by_association,
             }
         ))
-        write(os.path.join("routers", f"{modules[cls.name]}.py"), router_code,
-              trace_source(cls, f"{router_template.name}#router"))
+        routers.append(write(os.path.join("routers", f"{modules[cls.name]}.py"), router_code,
+                             trace_source(cls, f"{router_template.name}#router")))
 
         # Modeled-method endpoints live in their own module: they are the
         # hand-written half of the generation gap, and keeping them out of
@@ -604,7 +622,12 @@ def generate_modular_api(
                     "assoc_by_association": assoc_by_association,
                 }
             ))
-            write(os.path.join("routers", f"{cls.name.lower()}_methods.py"), methods_code)
+            routers.append(write(os.path.join("routers", f"{cls.name.lower()}_methods.py"), methods_code))
+
+    # bal_stdlib.py: the BESSER Action Language standard library and the other helpers that the routers share.
+    write("bal_stdlib.py", _with_helpers_in_use(
+        names.resolve(env.get_template("bal_stdlib.py.j2").render(deletes_parts=deletes_parts)), routers,
+        had("bal_stdlib.py") or ""))
 
     # main_api.py: slim app setup + router includes (keeps its historical
     # filename so `uvicorn main_api:app` / Docker / deployment tooling that

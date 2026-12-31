@@ -55,7 +55,8 @@ produce are never read or changed.
 
 An import, a helper function or a package that your folder has stays in it, also when the generator no longer needs it:
 your own code may use it. A folder generated for the first time has only what its generated code uses. ``generate()``
-writes that short form over an existing folder too.
+writes that short form over an existing folder too, except that a backend keeps the functions of ``bal_stdlib.py`` and
+``python-multipart``.
 
 Every edit is kept or flagged, never overwritten:
 

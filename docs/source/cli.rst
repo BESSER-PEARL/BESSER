@@ -774,7 +774,7 @@ defined, then the routes the ``backend`` generator writes for a plain class,
 a ``X routes:`` line for each class whose routes differ (an association class
 is addressed by the ids of its two ends and has no bulk routes, an abstract
 class has no routes that create, a read-only class has none that change or
-delete one record, a class without an attribute to search by has no
+delete records, a class without an attribute to search by has no
 ``/search/``, a class with a to-many end, unless it is read-only, has the
 relationship routes under
 ``/x/{x_id}/<end>/``: the records at that end and, for a many-to-many end,

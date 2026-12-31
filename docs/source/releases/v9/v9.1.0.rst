@@ -507,6 +507,8 @@ infinite, a page of more than 1000 records, and more than 1000 items in one bulk
 was 400. A required link that is missing answers 422, an empty list included. A bulk create still answers 400 with the
 errors of its items.
 
+* A new backend has only the helpers it calls in ``bal_stdlib.py``, and no ``python-multipart`` in ``requirements.txt``: its
+  routes read JSON. Add the package if your own routes read forms or uploads. An app that you generate again keeps both.
 * A generated backend has a ``README.md`` that says how to install and start it and create a first record. A README of your
   own is kept.
 * A method that raises ``ValueError`` answers 400 with its message instead of 500.
@@ -523,6 +525,7 @@ errors of its items.
    * In a chart, write a filter on an enumeration as in the model: ``ACTIVE``, not ``active``.
    * The backend needs FastAPI 0.110 or newer.
    * ``BackendGenerator`` refuses an ``http_methods`` value that is no method of an API; it was ignored with a warning.
+     An empty list is refused too; it gave every route.
    * Foreign key columns have an index. The backend adds them to an existing SQLite or PostgreSQL database when it starts.
    * An abstract class without associations that has a text attribute named ``id``: the ``id`` column of its subclasses is
      a text now, as the API expects. It was a number, so recreate or migrate these tables.

@@ -19,23 +19,26 @@ _READS_ANY_NAME = {"eval", "exec", "globals"}
 
 def without_unused(code: str, keep: Collection[str] = (), helpers: Collection[str] = (),
                    parsed: str | None = None) -> str:
-    """``code`` without the names its head imports and does not use, and without the unused functions ``helpers``.
+    """``code`` without the names its head imports and does not use, and without the unused ``helpers``.
 
     ``import *`` and ``from __future__`` stay, and so does everything in code that does not parse.
 
     Args:
         code: The text of a Python file.
         keep: Names that stay, used or not.
-        helpers: Names of functions at the top of the file that go when nothing calls them.
+        helpers: Names of functions and variables of the file that go, with the comment on them, when nothing uses them,
+            or only helpers that go do.
         parsed: ``code`` as Python reads it, when ``code`` has marks in it that take no line of their own.
     """
     try:
         tree = ast.parse(code if parsed is None else parsed)
     except (SyntaxError, ValueError):
         return code
-    unused_helpers = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in helpers
-                      and node.name not in keep and node.name not in _names_used(tree, without=node)]
-    tree.body = [node for node in tree.body if node not in unused_helpers]
+    unused_helpers = []
+    while found := [node for node in tree.body if (name := _defined_name(node)) in helpers
+                    and name not in keep and name not in _names_used(tree, without=node)]:
+        unused_helpers += found
+        tree.body = [node for node in tree.body if node not in found]
     used = _names_used(tree)
     if used & _READS_ANY_NAME:
         return code
@@ -46,7 +49,10 @@ def without_unused(code: str, keep: Collection[str] = (), helpers: Collection[st
         end = node.end_lineno
         while end < len(lines) and not lines[end].strip():
             end += 1
-        edits.append((node.lineno, end, []))
+        start = node.lineno
+        while start > 1 and lines[start - 2].startswith("#"):
+            start -= 1
+        edits.append((start, end, []))
     for node in _head_imports(tree):
         left = [alias for alias in node.names if alias.name == "*" or _bound_name(alias) in used]
         if len(left) < len(node.names):
@@ -54,6 +60,14 @@ def without_unused(code: str, keep: Collection[str] = (), helpers: Collection[st
     for start, end, new in sorted(edits, reverse=True, key=lambda edit: edit[0]):
         lines[start - 1:end] = new
     return "\n".join(lines).lstrip("\n") if edits else code
+
+
+def defined_names(code: str) -> set[str]:
+    """The functions and variables that ``code`` defines at its top level; every word when it does not parse."""
+    try:
+        return {name for node in ast.parse(code).body if (name := _defined_name(node))}
+    except (SyntaxError, ValueError):
+        return set(re.findall(r"\w+", code))
 
 
 def head_names(code: str) -> set[str]:
@@ -107,6 +121,14 @@ def _head_imports(tree: ast.Module) -> Iterator[ast.Import | ast.ImportFrom]:
         elif not isinstance(node, ast.Expr) and not (
                 isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Attribute)):  # sys.path = ...
             return
+
+
+def _defined_name(node: ast.stmt) -> str | None:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return node.name
+    if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+        return node.targets[0].id
+    return None
 
 
 def _bound_name(alias: ast.alias) -> str:

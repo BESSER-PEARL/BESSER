@@ -80,7 +80,7 @@ from besser.spec_driven_agent.validation.frontend_contract import (
 from besser.spec_driven_agent.agent.design_system import design_system_section
 from besser.spec_driven_agent.planning import architecture as _architecture_planning
 from besser.spec_driven_agent.planning import requirements_ledger as _requirements_ledger
-from besser.spec_driven_agent.repair.dependency_pins import pin_requirements_file
+from besser.spec_driven_agent.repair.dependency_pins import declare_form_package, pin_requirements_file
 from besser.spec_driven_agent.repair.scaffold_repair import (
     _DEFAULT_BACKEND_REQUIREMENTS as _DEFAULT_BACKEND_REQUIREMENTS,
     _IMPORT_TO_REQUIREMENT as _IMPORT_TO_REQUIREMENT,
@@ -4619,7 +4619,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     try:
                         # A deterministic repair: the pinned lines are the harness's, not the model's.
                         with harness_writes(self.output_dir, "dependency_pin", EXCLUDED_OUTPUT_NAMES):
-                            notes = pin_requirements_file(fpath, self.output_dir)
+                            notes = (declare_form_package(fpath, self.output_dir)
+                                     + pin_requirements_file(fpath, self.output_dir))
                         for note in notes:
                             logger.info("Auto-fixed: %s: %s", rel, note)
                     except Exception:

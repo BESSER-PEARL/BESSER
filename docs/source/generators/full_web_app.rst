@@ -256,7 +256,7 @@ Generated Output Structure
    │   ├── routers/             # One router module per class (all endpoints)
    │   ├── database.py          # Shared engine/session setup (DATABASE_URL)
    │   ├── database_update.py   # Keeps the records when the model changes
-   │   ├── bal_stdlib.py        # B-UML Action Language helpers
+   │   ├── bal_stdlib.py        # Helpers the routers share
    │   ├── pydantic_classes.py  # Data validation models
    │   ├── sql_alchemy.py       # Database ORM models
    │   ├── api_contract.json    # Every route, its body keys and response shapes

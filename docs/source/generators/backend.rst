@@ -136,10 +136,10 @@ One module for each concern:
    + ``routers/<class>.py``: One router module per class in the model, containing all of that class's CRUD, relationship and method endpoints.
    + ``database.py``: The shared engine/session setup and the ``get_db`` dependency. The database defaults to ``sqlite:///./data/<model>.db`` and can be overridden with the ``DATABASE_URL`` environment variable (shared with ``sql_alchemy.py``, so the ORM and the API always point at the same database).
    + ``database_update.py``: Changes the tables of an existing database to a changed model when the application starts, and keeps the records. See :ref:`backend-database-after-a-model-change`.
-   + ``bal_stdlib.py``: The B-UML Action Language standard-library helpers plus the association-class link helpers, shared by the routers.
+   + ``bal_stdlib.py``: The helpers that the routers share: functions of the B-UML Action Language, for links and for the parameters of methods. A new app has only those it calls; one that is there keeps those it has, as your own code may call them.
    + ``sql_alchemy.py``: Includes SQL Alchemy database models.
    + ``pydantic_classes.py``: Consists of Pydantic validation models.
-   + ``requirements.txt``: The dependencies of the generated application.
+   + ``requirements.txt``: The dependencies of the generated application. If your own routes read forms or uploads (``Form``, ``UploadFile``), add ``python-multipart``, which FastAPI needs for them. An app that lists it keeps it.
    + ``api_contract.json``: Every route of the generated API as data: method, path, path and query parameters, the
      ``<Class>Create`` body keys with their types and enumeration literals, what each route returns (including
      its wrappers, such as ``{"task": ..., "tag_ids": [...]}`` from GET by id), the id type, pagination and the

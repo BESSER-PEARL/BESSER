@@ -95,13 +95,15 @@ all records:
     WebAppGenerator(model=domain_model, gui_model=gui_model, output_dir="app", accounts=True).generate()
 
 The backend is generated with its ``accounts`` option (see :ref:`backend-accounts`), and the React app gets
-``src/accounts``: until there is an account it asks for the first one, afterwards it asks people to sign in. A bar above the pages shows who is signed in, with **Change password**,
-**Manage accounts** (administrator only) and **Sign out**. When a session has ended, the sign-in screen appears with the next request, at
-the same address, and after signing in the person is where they were. The screens follow the colours of the app, in light
-and dark, and work on a phone and with the keyboard.
+``src/accounts``: until there is an account it asks for the first one, afterwards it asks people to sign in. A bar above
+the pages shows who is signed in, with **Change password**, **Manage accounts** (administrator only) and **Sign out**.
+When a session has ended, the sign-in screen appears with the next request, at the same address, and after signing in the
+person is where they were. The screens follow the colours of the app, in light and dark, and work on a phone and with the
+keyboard.
 
 Generated again without the option, the app keeps its sign-in, also after its last login component was removed;
-``accounts=False`` turns it off. See :ref:`backend-accounts`.
+``accounts=False`` turns it off. Google and Microsoft go with the component: people then sign in with a user name and a
+password, and an account added by e-mail needs a password from the administrator. See :ref:`backend-accounts`.
 
 **A page to sign in on.** Put a :ref:`login component <gui-login>` on a page of the GUI model, and the app has accounts
 without the option. Whoever is signed out is led to that page and sees no other; after signing in the person gets to

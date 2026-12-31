@@ -14,6 +14,7 @@ import os
 import re
 
 from besser.generators.backend.api_generator import PROVIDER_LABELS, PROVIDER_VARIABLES, PROVIDERS_FILE
+from besser.generators.backend.sign_in import INSTALLED, providers_in
 from besser.spec_driven_agent.agent.runbook import find_backend
 from besser.spec_driven_agent.validation.docker_context import compose_environments
 from besser.spec_driven_agent.validation.python_source import walk_app_tree
@@ -21,7 +22,6 @@ from besser.utilities.workspace_fs import read_plain_text
 
 # The table that BESSER's accounts are in: an ``accounts.py`` of the app's own does not have it.
 ACCOUNTS_TABLE = "besser_account"
-_INSTALLED = re.compile(r"^[ \t]*(?:accounts\.install\(|from accounts import .*\binstall\b)", re.M)
 # On a line that is no comment.
 _GATE = re.compile(r"^(?![ \t]*(?://|\*|\{?/\*)).*<AccountGate", re.M)
 # The routes ``AccountGate`` asks, whoever wrote them.
@@ -38,11 +38,6 @@ def has_accounts(folder: str) -> bool:
     return ACCOUNTS_TABLE in (read_plain_text(os.path.join(folder, "accounts.py")) or "")
 
 
-def providers_in(source: str) -> list[str]:
-    """The providers people can sign in with, by the text of the backend's ``sign_in_providers.py``."""
-    return [name for name, variables in PROVIDER_VARIABLES.items() if variables[0] in source]
-
-
 def _says(folder: str, suffix: str, pattern: re.Pattern) -> bool:
     return any(pattern.search(read_plain_text(os.path.join(root, name)) or "")
                for root, names in walk_app_tree(folder) for name in names if name.endswith(suffix))
@@ -55,7 +50,7 @@ def collect_sign_in_issues(workspace: str, removed: bool = False) -> list[str]:
         rel = os.path.relpath(root, workspace).replace(os.sep, "/")
         if "accounts.py" in names and has_accounts(root):
             closed = True
-            if not _says(root, ".py", _INSTALLED):
+            if not _says(root, ".py", INSTALLED):
                 issues.append(
                     f"sign-in: {rel}/accounts.py is there, but no file of the backend calls `accounts.install(app)`, so "
                     "the API answers anyone who reaches it. Call it right after the FastAPI app is created in "

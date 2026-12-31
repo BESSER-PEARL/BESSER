@@ -19,8 +19,8 @@ sign-up closes. The administrator adds the others under **Manage accounts**. Eve
 records. Open without an account: the sign-in itself, the API's docs and its health check
 {%- if agent_models %}, and the port of {{ 'each agent' if agent_models | length > 1 else 'the agent' }}{% endif %}.
 {% else %}
-**Everyone who reaches this app can read and change its data.** To let in only people with an account, generate it with
-the option `accounts` ("People sign in" in the web editor).
+**As generated, everyone who reaches this app can read and change its data.** To let in only people with an account,
+generate it with the option `accounts` ("People sign in" in the web editor).
 {% endif %}
 
 ## Start it

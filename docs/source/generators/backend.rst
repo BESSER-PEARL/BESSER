@@ -300,8 +300,10 @@ register becomes the administrator, then sign-up closes. Everyone signed in sees
     BackendGenerator(model=library_model, output_dir="backend", accounts=True).generate()
 
 **It stays on.** Generated again without the option, a backend that asks people to sign in goes on doing so, and the
-generator says so in a warning: it reads that from the record of the last generation (see :doc:`regenerating`), or from
-the ``main_api.py`` that is there. ``accounts=False`` turns it off. A backend without the option that finds accounts in its
+generator says so in a warning. The ``main_api.py`` that is there decides; the record of the last generation (see
+:doc:`regenerating`) counts only when that file is missing. ``accounts=False`` turns it off, and it stays off.
+``sign_in_providers`` is not kept: left out, people no longer sign in with Google or Microsoft, and the warning says so. An
+account added by e-mail then needs a password from the administrator. A backend without the option that finds accounts in its
 database starts, as you may have turned it off on purpose, and warns in its log that its data is open.
 
 With the option, the generator also writes ``accounts.py``, the same file for every model, and ``main_api.py`` requires a

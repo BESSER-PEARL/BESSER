@@ -283,9 +283,9 @@ def regenerate_generator(
 
     The arguments are those of :func:`build_generator`; ``adopt`` and the report are those of
     :meth:`GeneratorInterface.regenerate`. An option left out of ``options`` has its default, also one that decides
-    where files go: :func:`kept_options` are those to add. Only ``accounts`` is kept without that, by every function here:
-    an app that asks people to sign in goes on doing so (:mod:`besser.generators.backend.sign_in`). With ``dry_run``, the report is of the same run on a
-    copy of ``output_dir``, which is left as it is.
+    where files go: :func:`kept_options` are those to add. Only ``accounts`` is kept without that, by every
+    function here: an app that asks people to sign in goes on doing so (:mod:`besser.generators.backend.sign_in`).
+    With ``dry_run``, the report is of the same run on a copy of ``output_dir``, which is left as it is.
 
     Raises:
         GeneratorInputError: As :func:`build_generator`. Nothing was written.

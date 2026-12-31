@@ -693,7 +693,8 @@ def _add_render(package: _Package, repo: str, in_repository: str | None) -> list
             "no_fastapi_app": f"{refused.detail} creates no FastAPI application",
             "accounts": "people sign in to this app, and Render's free plan deletes its database, accounts included, "
                         "each time it sleeps, restarts or is published again: run it on a server of your own, or "
-                        "generate it without the option 'accounts' and without a login component",
+                        "generate it with --option accounts=false, and without a login component on its pages (everybody "
+                        "who has the address can then read and change its data)",
         }.get(refused.reason, str(refused))
         raise _Refused(f"--render: {why}. {_RENDER_SUPPORTS}") from None
     for path in filter(None, (layout.backend_dir, layout.frontend_dir, layout.frontend_out)):

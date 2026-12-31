@@ -192,9 +192,11 @@ class GeneratorInterface(ABC):
         Raises:
             RegenerationError: The folder cannot be regenerated safely; no generated file was changed.
         """
-        from besser.generators.regeneration import regenerate_output
+        from besser.generators.regeneration import regenerate_output, text_on_disk
 
-        return regenerate_output(self, adopt)
+        report = regenerate_output(self, adopt)
+        self._say_after_run(lambda rel: text_on_disk(self.output_dir, rel))
+        return report
 
     def _regeneration_refusal(self) -> "str | None":
         """Why this instance cannot regenerate, as its options stand; ``None`` when it can."""
@@ -230,6 +232,15 @@ class GeneratorInterface(ABC):
         """What an earlier run generated, which edits are told from: ``recorded``, and what the files ``found`` in the
         folder say of it themselves. ``generated`` is the new output."""
         return recorded
+
+    def _say_after_run(self, read: "Callable[[str], str | None]", dry_run: bool = False) -> None:
+        """Log what the user has to know of the output as a run left it, edits and conflicts included, or as it would with
+        ``dry_run``. A run that goes through a scratch folder calls this at its end; ``generate()`` does so itself when it
+        writes into the output folder.
+
+        Args:
+            read: The text of a file of the output, by path relative to it with ``/``; None when there is none.
+        """
 
     @contextlib.contextmanager
     def _placeholders_pruned(self):

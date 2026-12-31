@@ -55,6 +55,8 @@ _VERSION_KEY = "besser_version"
 _YOUR_EDIT = b"<<<<<<< your edit"
 _GENERATED = b">>>>>>> generated from your model"
 _UNRESOLVED = re.compile(rb"^" + re.escape(_YOUR_EDIT) + rb"\r?$", re.MULTILINE)
+_CONFLICT = re.compile(f"^{_YOUR_EDIT.decode()}\r?\n(.*?)^=======\r?\n(.*?)^{_GENERATED.decode()}\r?$\n?",
+                       re.MULTILINE | re.DOTALL)
 _PATHS_NAMED = 3  # in the refusal of a folder without a record
 _GUIDE = "https://besser.readthedocs.io/en/latest/generators/regenerating.html#folders-generated-earlier"
 _NOT_OUTPUT = frozenset({".git", ".venv", "__pycache__", "node_modules"})
@@ -317,6 +319,7 @@ def record_output(generator: GeneratorInterface) -> list[str]:
         _write(folder, rel, content, modes.get(rel, _DEFAULT_MODE))
     write_atomic_plain(os.path.join(folder, RECORD_FILENAME), _first_record(generator, output),
                        root=folder, newline="")
+    generator._say_after_run(lambda rel: text_on_disk(folder, rel))
     return sorted(output)
 
 
@@ -371,6 +374,7 @@ def preview_output(generator: GeneratorInterface, record: bool = False) -> dict[
     if record:
         _require_writable_paths(folder, output)
         planned[RECORD_FILENAME] = _first_record(generator, output).encode("utf-8")
+    generator._say_after_run(lambda rel: output[rel].decode("utf-8", "replace") if rel in output else None, dry_run=True)
     return {rel: _status(folder, rel, content) for rel, content in sorted(planned.items())}
 
 
@@ -392,7 +396,9 @@ def preview_regeneration(generator: GeneratorInterface, adopt: bool = False) -> 
             shutil.copytree(folder, copy, symlinks=True, ignore=shutil.ignore_patterns(*_NOT_OUTPUT))
         generator.output_dir = copy
         try:
-            return regenerate_output(generator, adopt)
+            report = regenerate_output(generator, adopt)
+            generator._say_after_run(lambda rel: text_on_disk(copy, rel), dry_run=True)
+            return report
         except RegenerationError as exc:
             raise exc._naming(copy, folder) from exc
     finally:
@@ -696,6 +702,16 @@ def recorded_file(folder: str, rel: str) -> str | None:
     return None if content is None else content.decode("utf-8")
 
 
+def text_on_disk(folder: str, rel: str) -> str | None:
+    """The file ``rel`` of ``folder`` as it is there; ``None`` when there is no such plain file."""
+    return read_plain_text(os.path.join(folder, *rel.split("/")), root=folder, encoding="utf-8", errors="replace")
+
+
+def sides_of(text: str) -> tuple[str, str]:
+    """``text`` with your lines at each conflict that a regeneration marked in it, and with the generated ones."""
+    return _CONFLICT.sub(lambda conflict: conflict[1], text), _CONFLICT.sub(lambda conflict: conflict[2], text)
+
+
 def placing_options(generator_class: type[GeneratorInterface], folder: str) -> list[dict[str, Any]]:
     """The options that decided where the files in ``folder`` went when ``generator_class`` generated them, one dict for
     each output they can be (:meth:`GeneratorInterface._placing_options`): as the record has the files, or, in a folder
@@ -712,9 +728,7 @@ def placing_options(generator_class: type[GeneratorInterface], folder: str) -> l
     for root, dirs, names in walk_plain(folder):
         dirs[:] = sorted(name for name in dirs if name not in _NOT_OUTPUT)
         paths.extend(os.path.relpath(os.path.join(root, name), folder).replace(os.sep, "/") for name in sorted(names))
-    return generator_class._placing_options(
-        paths, lambda rel: read_plain_text(os.path.join(folder, *rel.split("/")), root=folder, encoding="utf-8",
-                                           errors="replace") or "")
+    return generator_class._placing_options(paths, lambda rel: text_on_disk(folder, rel) or "")
 
 
 def _recorded(folder: str, key: str) -> str | None:

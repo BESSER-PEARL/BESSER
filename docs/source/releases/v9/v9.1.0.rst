@@ -342,7 +342,8 @@ An app or a FastAPI backend can ask people to sign in. The option is ``accounts`
   anyone who reaches its port, signed in or not.
 * **An app keeps its sign-in** when you generate it again and leave the option out, also after the last login component
   was removed from its model: ``besser generate``, ``regenerate`` and ``build`` say so in one line. Only
-  ``--option accounts=false`` turns it off. A backend without sign-in that finds accounts in its database says at each
+  ``--option accounts=false`` turns it off. Google and Microsoft go with the component: an account added by e-mail then
+  needs a password from the administrator. A backend without sign-in that finds accounts in its database says at each
   start, in its log, that its data is open.
 * ``besser generate`` uses the choice for "People sign in" that a project exported from the editor has saved.
 * A web app has a sign-in screen and an account menu: change the password, manage the accounts, sign out.

@@ -18,6 +18,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Optional
 
+from besser.generators.backend.sign_in import INSTALLED
+
 PYTHON_VERSION = "3.12.3"
 # Render's one-click Blueprint deploy; takes ``?repo=<GitHub URL>``.
 RENDER_DEPLOY_URL = "https://render.com/deploy"
@@ -209,7 +211,9 @@ def detect_layout(root: str) -> AppLayout:
         frontend_dir=frontend_dir,
         frontend_out=frontend_out,
         warnings=tuple(warnings),
-        has_accounts="besser_account" in _read(os.path.join(backend, "accounts.py")),
+        # accounts.py alone closes nothing: generating over an app without the option leaves the file there.
+        has_accounts=("besser_account" in _read(os.path.join(backend, "accounts.py"))
+                      and _any_source(backend, (".py",), INSTALLED.search)),
     )
 
 
@@ -221,11 +225,15 @@ def _holds_app_code(root: str) -> bool:
 
 
 def _frontend_reads_api_url(frontend: str) -> bool:
-    for current, dirs, files in os.walk(os.path.join(frontend, "src")):
+    return _any_source(os.path.join(frontend, "src"), (".ts", ".tsx", ".js", ".jsx"), lambda text: "VITE_API_URL" in text)
+
+
+def _any_source(folder: str, suffixes: tuple, says) -> bool:
+    """Whether ``says`` holds for the text of a file under ``folder`` with one of the ``suffixes``."""
+    for current, dirs, files in os.walk(folder):
         dirs[:] = [d for d in dirs if d not in _SKIPPED_DIRS]
-        for name in files:
-            if name.endswith((".ts", ".tsx", ".js", ".jsx")) and "VITE_API_URL" in _read(os.path.join(current, name)):
-                return True
+        if any(name.endswith(suffixes) and says(_read(os.path.join(current, name))) for name in files):
+            return True
     return False
 
 

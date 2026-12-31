@@ -225,7 +225,7 @@ def test_the_backend_follows_when_the_login_component_goes(app):
     assert "answers anyone who reaches it" in run._regeneration.note()
     assert not _text(app, "backend/accounts.py") and not _text(app, "backend/sign_in_providers.py")
     assert not re.search("administrator|GOOGLE", _text(app, "README.md") + _text(app, "docker-compose.yml"), re.I)
-    assert "Everyone who reaches this app can read and change its data" in _text(app, "README.md")
+    assert "As generated, everyone who reaches this app can read and change its data" in _text(app, "README.md")
     assert _blockers(run) == []
 
     # The result of that run says that the data is open, also after a resume; the next run does not say it again.

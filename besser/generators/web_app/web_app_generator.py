@@ -12,6 +12,7 @@ from besser.generators import GeneratorInterface
 from besser.generators.generated_header import without_header
 from besser.generators.generator_interface import require_database_file_name
 from besser.generators.ignore_files import with_missing_lines
+from besser.generators.regeneration import text_on_disk
 from besser.generators.agents.baf_generator import start_command
 from besser.generators.agents.baf_version import BAF_VERSION, PYARROW_REQUIREMENT
 from besser.generators.web_app import start_file
@@ -154,7 +155,8 @@ class WebAppGenerator(GeneratorInterface):
         self.docker_name = docker_name
         self.tests = tests
         self.list_search = list_search
-        self.accounts = bool(login_components(gui_model)) or sign_in.settled(accounts, output_dir or "")
+        self._sign_in = sign_in.SignIn(accounts, output_dir or "", "web_app", bool(login_components(gui_model)))
+        self.accounts = self._sign_in.on
         self.sign_in_providers = login_providers(gui_model)
         self.read_aloud_audio = read_aloud_audio
         self.openai_api_key = openai_api_key
@@ -191,6 +193,9 @@ class WebAppGenerator(GeneratorInterface):
             if _config_has_personalization_content(self.agent_configs.get(getattr(agent, "name", None))):
                 return "a personalized agent calls an LLM, so its output differs from run to run."
         return None
+
+    def _say_after_run(self, read, dry_run: bool = False) -> None:
+        self._sign_in.say(read, dry_run)
 
     def _users_files(self, folder: str) -> set[str]:
         return {start_file.START_FILE} if start_file.is_users(folder) else set()
@@ -236,6 +241,8 @@ class WebAppGenerator(GeneratorInterface):
         self._generate_docker_files(self.env)
         self._generate_start_file(self.env)
         self._generate_readme(self.env)
+        if (self.output_dir or "") == self._sign_in.folder:  # else into another, such as a scratch folder
+            self._say_after_run(lambda rel: text_on_disk(self._sign_in.folder, rel))
 
     def generate_model_output(self):
         """Write only the output that is no screen, as ``generate`` writes it: the backend and the
@@ -276,11 +283,11 @@ class WebAppGenerator(GeneratorInterface):
         backend_dir = os.path.join(self.output_dir, "backend") if self.output_dir else "backend"
         # Without a project name the backend keeps its default title, "<model name> API".
         api_title = f"{self._title()} API" if self.app_name and not is_default_name(self.app_name) else None
-        backend_gen = BackendGenerator(self.model, output_dir=backend_dir, api_title=api_title,
+        backend_gen = BackendGenerator(self.model, api_title=api_title,
                                        uniform_responses=self.uniform_responses, tests=self.tests, readme=False,
-                                       list_search=self.list_search, accounts=True,
+                                       list_search=self.list_search, accounts=self.accounts,
                                        sign_in_providers=self.sign_in_providers)
-        backend_gen.accounts = self.accounts  # settled for the app: with False above, it would be said twice
+        backend_gen.output_dir = backend_dir  # not above: what becomes of the sign-in there is said for the whole app
         backend_gen.generate()
         self._merge_traced_files(backend_gen, "backend")
 

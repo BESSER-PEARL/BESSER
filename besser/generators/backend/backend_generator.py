@@ -34,6 +34,7 @@ from besser.generators.python_names import (
     join_table_names, require_usable_model, with_own_members_in_links, with_required_ends_navigable,
     without_repetitions,
 )
+from besser.generators.regeneration import text_on_disk
 from besser.utilities.template_cache import CachedEnvironment
 
 logger = logging.getLogger(__name__)
@@ -119,7 +120,8 @@ class BackendGenerator(GeneratorInterface):
         self.tests = tests
         self.readme = readme
         self.list_search = list_search
-        self.accounts = sign_in.settled(accounts, output_dir or self._DEFAULT_FOLDER)
+        self._sign_in = sign_in.SignIn(accounts, output_dir or self._DEFAULT_FOLDER, "backend")
+        self.accounts = self._sign_in.on
         unknown = [provider for provider in sign_in_providers if provider not in PROVIDER_LABELS]
         if unknown or (sign_in_providers and not self.accounts):
             raise ValueError(f"sign_in_providers takes {' and '.join(PROVIDER_LABELS)}, not {', '.join(unknown)}"
@@ -157,6 +159,9 @@ class BackendGenerator(GeneratorInterface):
         if self.docker_image and self.config:
             return "with docker_image and a Docker configuration it builds and pushes an image without your edits."
         return None
+
+    def _say_after_run(self, read, dry_run: bool = False) -> None:
+        self._sign_in.say(read, dry_run)
 
     def generate(self):
         """
@@ -253,6 +258,9 @@ class BackendGenerator(GeneratorInterface):
             else:
                 generate_docker_files(backend_folder_path, include_nn=self.has_nn_methods, accounts=self.accounts,
                                       sign_in_providers=bool(self.sign_in_providers))
+
+        if (self.output_dir or self._DEFAULT_FOLDER) == self._sign_in.folder:  # else into another, such as a scratch folder
+            self._say_after_run(lambda rel: text_on_disk(backend_folder_path, rel))
 
     def _account_requirements(self) -> tuple:
         return ((ACCOUNTS_REQUIREMENTS if self.accounts else ())

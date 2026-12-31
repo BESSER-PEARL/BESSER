@@ -108,6 +108,63 @@ def test_a_run_that_is_refused_says_nothing_about_sign_in(besser, model, tmp_pat
     assert run.returncode == 2 and _said(run) == [] and _signs_in(tmp_path / "out")
 
 
+def _open_by_python(write, folder):
+    """Turn the sign-in off as a Python script does: ``generate()`` does not renew the record."""
+    from besser.generators.backend import BackendGenerator
+
+    scope = {}
+    exec(LIBRARY_MODEL_WITH_ISBN, scope)  # the test's own text
+    model = next(value for value in scope.values() if type(value).__name__ == "DomainModel")
+    BackendGenerator(model, output_dir=str(folder), accounts=False).generate()
+
+
+@pytest.mark.parametrize("again", AGAIN, ids=" ".join)
+def test_an_app_opened_in_python_stays_open_and_no_line_says_otherwise(besser, write, tmp_path, again):
+    command, *flags = again
+    write("lib.py", LIBRARY_MODEL_WITH_ISBN)
+    besser("generate", "backend", "lib.py", "-o", "out", "--option", "accounts=true")
+    _open_by_python(write, tmp_path / "out")
+
+    planned = besser(command, "backend", "lib.py", "-o", "out", *flags, "--dry-run")
+    assert "would not ask people to sign in any more" in _said(planned)[0]
+    run = besser(command, "backend", "lib.py", "-o", "out", *flags)
+    assert run.returncode == 0 and not _signs_in(tmp_path / "out")
+    [said] = _said(run)
+    assert "does not ask people to sign in any more" in said and OPEN in said and "accounts=true" in said
+    run = besser(command, "backend", "lib.py", "-o", "out", *flags)
+    assert _said(run) == [] and not _signs_in(tmp_path / "out")
+    run = besser(command, "backend", "lib.py", "-o", "out", *flags, "--option", "accounts=true")
+    assert run.returncode == 0 and _signs_in(tmp_path / "out")
+
+
+def test_build_says_what_the_app_does(besser, write, tmp_path):
+    write("lib.py", LIBRARY_MODEL_WITH_ISBN)
+    write("besser.toml", '[output.api]\nmodel = "lib.py"\ngenerator = "backend"\ndir = "api"\n')
+    besser("generate", "backend", "lib.py", "-o", "api", "--option", "accounts=true")
+    _open_by_python(write, tmp_path / "api")
+    run = besser("build")
+    assert run.returncode == 0 and not _signs_in(tmp_path / "api")
+    assert "does not ask people to sign in any more" in _said(run)[0]
+
+
+def test_a_saved_choice_is_not_said_to_close_an_app_that_an_edit_keeps_open(besser, write, tmp_path):
+    write("saved.json", _export(backend={"accounts": True}))
+    besser("generate", "backend", "saved.json", "-o", "out")
+    main = tmp_path / "out" / "main_api.py"
+    main.write_text(main.read_text(encoding="utf-8").replace(INSTALLED + "\n", ""), encoding="utf-8")
+    chosen, said = _said(besser("regenerate", "backend", "saved.json", "-o", "out"))
+    assert not _signs_in(tmp_path / "out")
+    assert "is generated to have people sign in, as saved in saved.json" in chosen
+    assert "people do not sign in although accounts=true" in said and OPEN in said
+
+
+def test_a_run_that_is_refused_does_not_say_which_choice_it_used(besser, write, tmp_path):
+    write("saved.json", _export(backend={"accounts": True}))
+    besser("generate", "backend", "saved.json", "-o", "out")
+    run = besser("regenerate", "backend", "saved.json", "-o", "out", "--adopt")
+    assert run.returncode == 2 and _said(run) == []
+
+
 # ── An editor project ───────────────────────────────────────────────────────
 
 

@@ -287,15 +287,23 @@ def get_association_classes(model: DomainModel) -> Dict[str, dict]:
 #: The heading of a group of helpers in bal_stdlib.py, when no helper is left under it.
 _EMPTY_GROUP = re.compile(r"^#{44}\n#\n(?:#   [^\n]*\n)+#\n#{44}\n(?:#[^\n]*\n|\n)*(?=#{44}\n#\n|\Z)", re.MULTILINE)
 
+#: The last line of bal_stdlib.py: a helper that a later version of the model needs comes above it, so that it does not
+#: clash with what the user added at the end.
+_LAST_LINE = "# The end of the generated helpers."
+
 
 def _with_helpers_in_use(stdlib: str, routers: List[str], before: str) -> str:
     """``stdlib``, the code of bal_stdlib.py, with the helpers that the ``routers`` name, or that ``before``, this file
-    of the app as it was, has. A router with code that can call a helper without naming it keeps all of them."""
+    of the app as it was, has. A router with code that can call a helper without naming it keeps all of them.
+
+    The file of an app made before 9.1.0 has no ``_LAST_LINE`` and no line break at its end. It stays so: a changed end
+    clashes with what the user added there."""
+    end = f"\n\n\n{_LAST_LINE}\n" if not before or _LAST_LINE in before else ""
     named = {word for router in routers for word in re.findall(r"\w+", router)}
     if named & {"eval", "exec", "globals"}:
-        return stdlib
+        return stdlib.rstrip() + end
     lean = without_unused(stdlib, keep=named | (defined_names(before) if before else set()), helpers=defined_names(stdlib))
-    return _EMPTY_GROUP.sub("", lean).rstrip() + "\n"
+    return _EMPTY_GROUP.sub("", lean).rstrip() + end
 
 
 def _deleted_classes(classes: List[Class]) -> Set[str]:

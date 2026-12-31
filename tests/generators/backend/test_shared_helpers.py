@@ -152,6 +152,26 @@ def test_an_existing_app_keeps_what_its_own_code_uses(tmp_path, monkeypatch, mak
             assert client.post("/size/", data={"text": "four"}).json() == 4
 
 
+@pytest.mark.parametrize("made_by", ["an earlier version", "this version"])
+@pytest.mark.parametrize("change", [_plain, _with_methods], ids=["same model", "more helpers"])
+def test_a_function_at_the_end_of_the_helpers_stays_without_a_conflict(tmp_path, monkeypatch, made_by, change):
+    with monkeypatch.context() as patch:
+        if made_by == "an earlier version":  # it wrote every helper, and no line break at the end
+            patch.setattr(api_generator, "_with_helpers_in_use", lambda stdlib, *_: stdlib)
+        BackendGenerator(_plain(), output_dir=str(tmp_path), tests=True).regenerate()
+    stdlib = tmp_path / "bal_stdlib.py"
+    assert stdlib.read_text(encoding="utf-8").endswith("\n") == (made_by == "this version")
+    with stdlib.open("a", encoding="utf-8") as file:
+        file.write("\n\ndef mine():\n    return 1\n")
+
+    for _ in range(2):
+        assert BackendGenerator(change(), output_dir=str(tmp_path), tests=True).regenerate().conflicted == []
+
+    assert stdlib.read_text(encoding="utf-8").endswith("\n\ndef mine():\n    return 1\n")
+    with booted(tmp_path) as (client, _):
+        assert create(client, "note", text="a")
+
+
 def test_a_package_that_its_owner_added_stays_without_a_conflict(tmp_path):
     BackendGenerator(_plain(), output_dir=str(tmp_path)).regenerate()
     packages = tmp_path / "requirements.txt"

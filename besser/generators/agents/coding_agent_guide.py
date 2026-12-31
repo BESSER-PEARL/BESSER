@@ -58,6 +58,8 @@ remove-transition idle adults
 add-llm gpt-4o-mini --provider openai
 add-state advice
 add-reply advice "You are a friendly librarian." --as llm --save-as advice
+add-rag rules
+add-reply advice "Answer from the rules of the library." --rag rules
 add-transition advice idle --no-match
 add-reasoning-state helper --prompt "Help the user find a book."
 add-transition helper helper --no-match
@@ -78,8 +80,9 @@ rename LibraryAgent MuseumAgent
   when no transition matches. `--as markdown`, `html` or `speech`; `--options`: buttons; `--session-vars` fills `{name}`
   from `session.get("name")`; `--code` runs a function (`session.event.message`, `session.set`, `session.reply`; its
   imports go inside it).
-- With an LLM: `--as llm`, or `chat` (with the conversation so far), `db` (from a database; `--sql QUERY` for a fixed
-  query), `web` (the text is a URL), or `--rag NAME`. `--save-as` keeps the answer. With an LLM the agent recognizes
+- With an LLM: `--as llm`, or `chat` (with the conversation so far), `db` (from a database; with `--sql QUERY`, and no
+  text, a fixed query), `web` (the text is a URL), or `--rag NAME` (from PDF files, after
+  `add-rag`). `--save-as` keeps the answer. With an LLM the agent recognizes
   intents with it; without one it needs PyTorch.
 - A reasoning state plans and calls functions, or an API. Its transition to itself lets it answer more than one message.
   The docstring of a tool, or `--description`, says when to call it.

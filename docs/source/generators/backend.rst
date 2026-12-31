@@ -97,7 +97,9 @@ A client that you write yourself often needs fewer routes. Leave out what nobody
 - ``"links"``: ``/x/{x_id}/<end>/``, to read, add and remove the links of a record.
 
 In a web app, ``"auto"`` keeps those that its pages use. A backend alone keeps all of them, as nobody can know who calls it. A
-route that is left out answers 404 or 405, and is not in ``api_contract.json``, ``API.md`` or the typed client either.
+route that is left out answers 404 or 405, and is not in ``api_contract.json``, ``API.md`` or the typed client either. A route
+of your own can take its place, also one added in ``setup(app)`` of :ref:`extensions.py <backend-extensions>`. Where the ids of
+the class are text, ``paginated`` can be one of them: add the route in ``before_routers(app)`` there.
 Settings that cannot work together are refused before a file is written, and the message says what to change.
 
 **An app that you generate again keeps what it has.** When the settings leave out a route or a file of it, that stays, and a warning
@@ -444,6 +446,8 @@ What it does not do: there are no rights per class or per record, and the policy
 out ends the session in the app, not the one at the provider. Whoever leaves the organisation keeps the account until the
 administrator removes it, and a session lasts up to 12 hours. An account is tied to one person at one provider. The
 agents of an app do not ask who is calling.
+
+.. _backend-extensions:
 
 Extending the Generated Backend
 -------------------------------

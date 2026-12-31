@@ -32,6 +32,7 @@ from besser.cli import (
 )
 from besser.cli.completion import COMPLETION_SHELLS, completion_script
 from besser.cli.config import CONFIG_FILENAME
+from besser.cli.guide_topics import TOPICS
 from besser.cli.importing import IMPORT_FORMATS, PICTURE_SUFFIXES
 from besser.cli.language_model import refuse_key_option
 from besser.cli.agent_edit import PROVIDERS, REPLY_KINDS
@@ -660,13 +661,16 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--kind", choices=list(STARTERS),
                       help=f"the kind of model to start from (default: {DEFAULT_KIND}, or what an existing model.py holds)")
 
-    add_command(
+    guide = add_command(
         "guide", "print the rules for a coding agent",
-        "Print what a coding agent needs to work in a BESSER project, in about 6 KB: what not to read,\n"
-        "the commands that change the model, the one command after a change, and where hand-written\n"
-        "code goes; with the lines on screens when an output of besser.toml in the current folder reads\n"
-        "a GUI model (web_app). 'besser new' and 'besser init' write it to AGENTS.md.",
+        "Print what a coding agent needs to work in a BESSER project, in about 3 KB: what not to read,\n"
+        "how to change the model, the one command after a change, where hand-written code goes, and the\n"
+        "topics; with pages when an output of besser.toml in the current folder reads a GUI model\n"
+        "(web_app). 'besser new' and 'besser init' write it to AGENTS.md. With a TOPIC, print the rest\n"
+        "on it:\n\n"
+        + "".join(f"  {topic:<9} {about}\n" for topic, about in TOPICS.items()),
     )
+    guide.add_argument("topic", nargs="?", choices=list(TOPICS), help="what to read more on")
 
     schema = add_command(
         "schema", "describe the model formats, the JSON output and besser.toml",
@@ -972,7 +976,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Optional[
     if args.command == "init":
         return commands.init(args.folder, kind=args.kind)
     if args.command == "guide":
-        return commands.guide()
+        return commands.guide(args.topic)
     if args.command == "apply":
         return commands.apply(config_path=args.config)
     if args.command == "schema":

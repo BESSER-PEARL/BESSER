@@ -172,7 +172,10 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
         "folder": {"type": "string", "description": "the project folder"},
         "kind": {"type": "string", "description": "the kind of the starter model"},
     },
-    "guide": {"guide": {"type": "string", "description": "the rules for a coding agent, as AGENTS.md has them"}},
+    "guide": {
+        "topic": {"type": "string", "description": "the topic asked for, when there is one"},
+        "guide": {"type": "string", "description": "the rules for a coding agent, as AGENTS.md has them, or the topic"},
+    },
     "schema": {
         "topic": {"type": "string"},
         "topics": {"type": "array", "description": "without a topic: per topic its topic and summary"},

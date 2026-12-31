@@ -410,7 +410,7 @@ def test_the_guide_of_an_agent_project_is_about_the_agent(besser, tmp_path):
     besser("init", "--kind", "agent")
     guide = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
 
-    assert "add-transition idle hours --intent opening_hours" in guide and "`agent/config.yaml`" in guide
+    assert "add-transition idle prices --intent ask_price" in guide and "`agent/config.yaml`" in guide
     assert "add-class" not in guide and "extensions.py" not in guide
 
 

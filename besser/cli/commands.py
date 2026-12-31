@@ -32,6 +32,7 @@ from besser.cli.agent_files import (
     AGENTS_FILENAME,
     GeneratedDir,
     guide_for,
+    guide_topic,
     ignored_dirs,
     read_lf,
     sync_guide,
@@ -1015,10 +1016,14 @@ def init(folder: str = ".", kind: str | None = None) -> Result:
 # ── guide ───────────────────────────────────────────────────────────────────
 
 
-def guide() -> Result:
+def guide(topic: str | None = None) -> Result:
     """The guide a coding agent needs to work in a BESSER project: what 'new' and 'init' write to AGENTS.md
     in the current folder (the lines on the GUI model when an output of its besser.toml reads one). Without a
-    besser.toml, the kind is read off model.py, which is not executed."""
+    besser.toml, the kind is read off model.py, which is not executed. With ``topic``, what the guide leaves out
+    on it (``guide_topics.TOPICS``)."""
+    if topic is not None:
+        text = guide_topic(topic, _generated_dirs(Path(CONFIG_FILENAME)))
+        return Result(command="guide", data={"topic": topic, "guide": text}, text=text.rstrip("\n"), text_is_result=True)
     model = Path("model.py")
     source = model.read_text(encoding="utf-8", errors="replace") if model.is_file() else ""
     # The package too: the root classes of deployment and uml_deployment have the same name.

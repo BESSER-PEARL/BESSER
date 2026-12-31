@@ -529,6 +529,8 @@ the errors of its items, and 422 when an item names a list of links or its class
    * The backend needs FastAPI 0.110 or newer.
    * ``BackendGenerator`` refuses an ``http_methods`` value that is no method of an API; it was ignored with a warning.
      An empty list is refused too; it gave every route.
+   * A read-only class no longer has the route ``DELETE /x/bulk/``: it never deleted a record, and answered 200 only for ids
+     that do not exist.
    * Foreign key columns have an index. The backend adds them to an existing SQLite or PostgreSQL database when it starts.
    * An abstract class without associations that has a text attribute named ``id``: the ``id`` column of its subclasses is
      a text now, as the API expects. It was a number, so recreate or migrate these tables.

@@ -150,7 +150,7 @@ class QiskitGenerator(GeneratorInterface):
             has_measurements=has_measurements,
             uses_time=re.search(r"R[XYZ]Gate\((?:2|np\.pi)\*.*\bt\b", code) is not None
         )
-        self._write_traced("qiskit_circuit.py", rendered, trace_source(self.model, "qiskit_circuit.py.j2#circuit"))
+        self._write_python("qiskit_circuit.py", rendered, trace_source(self.model, "qiskit_circuit.py.j2#circuit"))
 
         print(f"Qiskit code generated at: {file_path}")
 

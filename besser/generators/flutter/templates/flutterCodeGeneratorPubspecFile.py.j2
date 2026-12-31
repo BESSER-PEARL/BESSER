@@ -11,11 +11,13 @@ dependencies:
     sdk: flutter
   sqflite: ^2.3.3
   logger: ^1.0.0
-  multi_select_flutter: ^4.0.0
+{%- if has_list %}
   multiselect: ^0.1.0
-  flutter_tagging: ^3.0.0
+{%- endif %}
+{%- if has_map %}
   flutter_map: ^7.0.2
   latlong2: ^0.9.1
+{%- endif %}
 
 
 dev_dependencies:

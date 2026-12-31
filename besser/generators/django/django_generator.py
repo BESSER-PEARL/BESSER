@@ -386,7 +386,8 @@ class DjangoGenerator(GeneratorInterface):
     def _write_rendered(self, file_path: str, rendered: str, *sources) -> None:
         """Write a render (without its trace markers) and record what it was rendered from."""
         base = self._base_dir()
-        self._write_traced(os.path.relpath(file_path, base), rendered, *sources, output_dir=base)
+        write = self._write_python if file_path.endswith(".py") else self._write_traced
+        write(os.path.relpath(file_path, base), rendered, *sources, output_dir=base)
 
     def _write_page(self, file_path: str, rendered: str, source: DataSourceElement, screen, template: str) -> None:
         """Write the page of a class listed on a screen: it is generated from both."""
@@ -442,6 +443,7 @@ class DjangoGenerator(GeneratorInterface):
 
         Once a record exists this carries over its placeholder, so the merge leaves the file's own line alone.
         """
+        generated = super()._keep_generated_values(previous, generated)
         settings = self._settings_path()
         key = _SECRET_KEY_LINE.search(previous[settings]) if settings in previous else None
         if not key or settings not in generated:
@@ -1224,7 +1226,12 @@ JAZZMIN_SETTINGS = {{
             self.update_settings()
 
             # Step 3: Create requirements.txt and the instructions
-            self.create_file_from_template('requirements.txt.j2', 'requirements.txt')
+            requirements = self.env.get_template('requirements.txt.j2')
+            packages = requirements.render(containerization=self.containerization)
+            self._write_rendered(os.path.join(project_dir, 'requirements.txt'), packages)
+            if not self.containerization:
+                self._packages_left_out(f'{self.project_name}/requirements.txt', packages,
+                                        requirements.render(containerization=True))
             self.create_file_from_template('readme.md.j2', 'README.md')
 
             # Step 4: Generate containerization files if enabled

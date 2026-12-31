@@ -222,6 +222,7 @@ def test_web_app_passes_the_option_to_its_backend(monkeypatch, tmp_path, uniform
     class Recorder:
         traced_files = {}
         ai_files = set()
+        _unused_left_out = {}
 
         def __init__(self, model, **kwargs):
             built.update(kwargs)

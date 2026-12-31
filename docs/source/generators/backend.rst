@@ -139,7 +139,7 @@ One module for each concern:
    + ``bal_stdlib.py``: The helpers that the routers share: functions of the B-UML Action Language, for links and for the parameters of methods. A new app has only those it calls; one that is there keeps those it has, as your own code may call them.
    + ``sql_alchemy.py``: Includes SQL Alchemy database models.
    + ``pydantic_classes.py``: Consists of Pydantic validation models.
-   + ``requirements.txt``: The dependencies of the generated application. If your own routes read forms or uploads (``Form``, ``UploadFile``), add ``python-multipart``, which FastAPI needs for them. An app that lists it keeps it.
+   + ``requirements.txt``: The dependencies of the generated application. If your own routes read forms or uploads (``Form``, ``UploadFile``), add ``python-multipart``, which FastAPI needs for them. An app generated with it keeps it.
    + ``api_contract.json``: Every route of the generated API as data: method, path, path and query parameters, the
      ``<Class>Create`` body keys with their types and enumeration literals, what each route returns (including
      its wrappers, such as ``{"task": ..., "tag_ids": [...]}`` from GET by id), the id type, pagination and the

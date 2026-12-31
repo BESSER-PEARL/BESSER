@@ -268,7 +268,7 @@ def test_baf_generator_hybrid_rag(tmp_path):
     with open(os.path.join(str(tmp_path), f"{agent.name}.py"), "r", encoding="utf-8") as f:
         code = f.read()
 
-    assert "from baf.nlp.rag.rag import RAG, HybridRAG" in code
+    assert "from baf.nlp.rag.rag import HybridRAG\n" in code
     assert "docs_rag = HybridRAG(" in code
     assert "bm25_weight=0.7" in code
 

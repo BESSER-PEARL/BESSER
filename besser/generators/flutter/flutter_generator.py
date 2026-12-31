@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 from besser.BUML.metamodel.gui import *
 from besser.BUML.metamodel.gui.dashboard import Map, login_components
 from besser.BUML.metamodel.structural import *
@@ -9,6 +10,25 @@ from besser.utilities.template_escaping import register_escaping_filters
 
 logger = logging.getLogger(__name__)
 
+
+
+# What the code of main.dart mentions when it uses one of its imports.
+_USES_OF_IMPORTS = {
+    "package:flutter/services.dart": "FilteringTextInputFormatter",
+    "package:multiselect/multiselect.dart": "DropDownMultiSelect(",
+    "package:flutter_map/flutter_map.dart": "FlutterMap(",
+    "package:latlong2/latlong.dart": "LatLng(",
+    "sql_helper.dart": "SQLHelper.",
+}
+
+
+def _without_unused_imports(dart: str) -> str:
+    return re.sub(r"^import '([^']+)';\n",
+                  lambda line: line[0] if _USES_OF_IMPORTS.get(line[1], "") in dart else "", dart, flags=re.MULTILINE)
+
+
+def _components(gui_model: GUIModel) -> list:
+    return [component for module in gui_model.modules for screen in module.screens for component in screen.view_elements]
 
 
 ##############################
@@ -186,7 +206,7 @@ class FlutterMainDartGenerator(GeneratorInterface):
             model=self.model,
             associations=self.model.associations
         )
-        self._write_traced("main.dart", generated_code)
+        self._write_traced("main.dart", _without_unused_imports(generated_code))
         logger.debug("Code generated in the location: " + file_path)
 
 
@@ -238,7 +258,9 @@ class FlutterPubspecGenerator(GeneratorInterface):
         env = register_escaping_filters(traced_environment(templates_path))
         template = env.get_template('flutterCodeGeneratorPubspecFile.py.j2')
         generated_code = template.render(
-            app=self.gui_model
+            app=self.gui_model,
+            has_map=any(isinstance(component, Map) for component in _components(self.gui_model)),
+            has_list=any(isinstance(component, DataList) for component in _components(self.gui_model)),
         )
         self._write_traced("pubspec.yaml", generated_code)
         logger.debug("Code generated in the location: " + file_path)
@@ -292,10 +314,11 @@ class FlutterGenerator(GeneratorInterface):
         sql_helper_generator.generate()
         self._merge_traced_files(sql_helper_generator)
 
-        main_dart_generator = FlutterMainDartGenerator(model=self.model, gui_model=self.gui_model, main_page=self.main_page, module=self.module, output_dir=self.output_dir)
-        main_dart_generator.generate()
-        self._merge_traced_files(main_dart_generator)
-
+        # Before main.dart, which takes the main page out of its module.
         pubspec_generator = FlutterPubspecGenerator(gui_model=self.gui_model, output_dir=self.output_dir)
         pubspec_generator.generate()
         self._merge_traced_files(pubspec_generator)
+
+        main_dart_generator = FlutterMainDartGenerator(model=self.model, gui_model=self.gui_model, main_page=self.main_page, module=self.module, output_dir=self.output_dir)
+        main_dart_generator.generate()
+        self._merge_traced_files(main_dart_generator)

@@ -140,7 +140,8 @@ The container serves plain HTTP. Behind a proxy that adds HTTPS, set ``CSRF_TRUS
 .. versionchanged:: 9.1.0
    The compose file has no passwords of its own, no account is created without ``DJANGO_SUPERUSER_PASSWORD``, and the
    container runs without debug mode. The requirements are Django 5.2, which has long-term support, ``gunicorn`` and
-   ``whitenoise``.
+   ``whitenoise``. The PostgreSQL driver is in the requirements only with the container files; without them the project
+   uses SQLite.
 
 .. _django_required_columns:
 

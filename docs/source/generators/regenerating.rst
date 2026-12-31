@@ -53,6 +53,10 @@ wrote it (``besser_version``): a generator can change between versions, so the `
 command notes when another version regenerates the folder. Files the generator does not
 produce are never read or changed.
 
+An import, a helper function or a package that your folder has stays in it, also when the generator no longer needs it:
+your own code may use it. A folder generated for the first time has only what its generated code uses. ``generate()``
+writes that short form over an existing folder too.
+
 Every edit is kept or flagged, never overwritten:
 
 .. list-table::
@@ -231,7 +235,8 @@ A generator takes part by setting ``regenerable = True``, once its output is
 byte-identical on every run for one model. Add it to
 ``tests/generators/regenerable_builders.py``; ``tests/generators/test_regenerable_generators.py``
 then checks this across hash seeds. If one value has to differ per run, override
-``_keep_generated_values`` to carry it over, as ``DjangoGenerator`` does for ``SECRET_KEY``. If that
+``_keep_generated_values`` to carry it over, as ``DjangoGenerator`` does for ``SECRET_KEY``, and
+call the inherited one too. If that
 value is a secret, also override ``_without_secrets`` to keep it out of the record. If an option decides where files go,
 override ``_placing_options``, so that the command keeps its value when it is left out, as ``SQLGenerator`` does. For a file that people also write
 themselves, override ``_users_files`` and ``_generated_before``, as ``WebAppGenerator`` does for ``start.py``.

@@ -16,6 +16,7 @@ from besser.BUML.metamodel.nn import NN
 from besser.BUML.metamodel.nn.neural_network import GRULayer, LSTMLayer, SimpleRNNLayer
 from besser.generators import GeneratorInterface
 from besser.generators.generator_interface import InvalidIdentifierError
+from besser.utilities.unused_imports import head_names, without_unused
 from besser.utilities.generation_trace import (
     FileTrace, TraceRegion, extract_trace_regions, trace_source, traced_environment,
 )
@@ -704,6 +705,11 @@ class NNCodeGenerator(GeneratorInterface):
         """
         code, regions = extract_trace_regions(rendered)
         cleaned = clean(code)
+        # A TensorFlow script imports some packages only to say at once that they are not installed.
+        if self.template_dir == "pytorch" and without_unused(code) != code:
+            cleaned = clean(without_unused(code))
+            self._unused_left_out[file_name] = (
+                cleaned, lambda previous: clean(without_unused(code, head_names(previous))))
         self._write_file(file_name, cleaned, trace_source(self.model, f"{template or self.template_name}#network"))
         trace = self.traced_files[file_name]
         self.traced_files[file_name] = FileTrace(tuple(remap_regions(regions, code, cleaned)), trace.sources)

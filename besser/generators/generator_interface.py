@@ -2,6 +2,7 @@ import contextlib
 import copy
 import functools
 import os
+import re
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, List, Optional, Sequence, Set
 
@@ -64,6 +65,11 @@ def require_database_file_name(model: DomainModel) -> None:
                                      "folder. Remove that character.")
 
 
+def _package(requirement: str) -> str:
+    """The name in a line of a ``requirements.txt``."""
+    return re.match(r"[\w.-]*", requirement.strip()).group().lower()
+
+
 def _one_run(generate: Callable) -> Callable:
     """``generate`` as one run: ``traced_files``, ``ai_files`` and ``ai_llm`` start empty, so they
     describe this run only, and its trace markers carry a nonce of their own (``trace_run``).
@@ -77,6 +83,7 @@ def _one_run(generate: Callable) -> Callable:
         from besser.utilities.generation_trace import trace_run
 
         self.traced_files.clear()
+        self._unused_left_out.clear()
         self.ai_files = set()
         self.ai_llm = None
         self._in_run = True
@@ -216,8 +223,17 @@ class GeneratorInterface(ABC):
         return self._earlier or EarlierOutput.read(self.build_generation_dir(), self.drop_unused)
 
     def _keep_generated_values(self, previous: dict[str, bytes], generated: dict[str, bytes]) -> dict[str, bytes]:
-        """``generated`` with any value that must stay the same across regenerations taken from ``previous``."""
-        return generated
+        """``generated`` with any value that must stay the same across regenerations taken from ``previous``.
+
+        An import, a helper or a package that this run left out as unused, and ``previous`` has, stays: an edit, or
+        another file of the project, may use it by now. A generator that overrides this calls it too.
+        """
+        kept = dict(generated)
+        for path, (written, with_names_of) in self._unused_left_out.items():
+            if path in previous and path in generated:
+                text = with_names_of(previous[path].decode("utf-8", "replace"))
+                kept[path] = generated[path].replace(written.encode("utf-8"), text.encode("utf-8"))
+        return kept
 
     @classmethod
     def _placing_options(cls, paths: Collection[str], read: Callable[[str], str]) -> list[dict[str, Any]]:
@@ -292,6 +308,12 @@ class GeneratorInterface(ABC):
         return self._traced_files
 
     @property
+    def _unused_left_out(self) -> Dict[str, "tuple[str, Callable[[str], str]]"]:
+        """For each file the last run left something unused out of: its text, and the function that gives the text
+        with what an earlier version of the file has. By path, as ``traced_files``."""
+        return self.__dict__.setdefault("_unused_left_out_files", {})
+
+    @property
     def ai_files(self) -> Set[str]:
         """set[str]: The files, by path relative to the output directory, an LLM wrote or changed in the
         last run (a generator's optional LLM step). Empty for a deterministic run."""
@@ -336,6 +358,37 @@ class GeneratorInterface(ABC):
         code, regions = extract_trace_regions(rendered)
         self._record_file(relative_path, code, regions, sources, output_dir)
         return code
+
+    def _write_python(self, relative_path: str, rendered: str, *sources: Optional["TraceSource"],
+                      output_dir: Optional[str] = None, keep: Collection[str] = (),
+                      helpers: Collection[str] = ()) -> str:
+        """Write the render of a Python file as :meth:`_write_traced` does, without the names that its first lines
+        import and it does not use.
+
+        Args:
+            keep: Names that stay, used or not, because other files take them from this one.
+            helpers: Functions at the top of the file that are left out too when nothing calls them.
+        """
+        from besser.utilities.generation_trace import extract_trace_regions
+        from besser.utilities.unused_imports import head_names, without_unused
+
+        full, _ = extract_trace_regions(rendered)
+        written = self._write_traced(relative_path, without_unused(rendered, keep, helpers, parsed=full), *sources,
+                                     output_dir=output_dir)
+        if written != full:
+            self._unused_left_out[relative_path.replace(os.sep, "/")] = (
+                written, lambda previous: without_unused(full, {*keep, *head_names(previous)}, helpers))
+        return written
+
+    def _packages_left_out(self, relative_path: str, written: str, full: str) -> None:
+        """Remember that ``written``, a ``requirements.txt``, leaves out lines of ``full``: a project whose earlier
+        version has such a package keeps it (:meth:`_keep_generated_values`)."""
+        def with_packages_of(previous: str) -> str:
+            before = {_package(line) for line in previous.splitlines()}
+            return "\n".join(line for line in full.split("\n") if line in lines or _package(line) in before)
+
+        lines = written.split("\n")
+        self._unused_left_out[relative_path.replace(os.sep, "/")] = (written, with_packages_of)
 
     def _write_file(self, relative_path: str, text: str, *sources: Optional["TraceSource"],
                     output_dir: Optional[str] = None) -> str:
@@ -383,6 +436,7 @@ class GeneratorInterface(ABC):
         from besser.utilities.generation_trace import prefixed_traces
 
         ai_files = set(prefixed_traces(dict.fromkeys(child.ai_files), prefix))
+        self._unused_left_out.update(prefixed_traces(child._unused_left_out, prefix))
         self.traced_files.update({path: trace for path, trace in prefixed_traces(child.traced_files, prefix).items()
                                   if path not in ai_files})
         if ai_files:

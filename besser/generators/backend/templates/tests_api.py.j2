@@ -67,3 +67,16 @@ def {{ test.name }}(client):
 {% endfor %}
 {% endif %}
 {% endfor %}
+{% if left_out %}
+
+
+def test_the_routes_that_are_left_out_are_not_served(client):
+    """Those that the settings of the generator (http_methods, extra_routes) leave out."""
+    for method, path in [
+{% for method, path in left_out %}
+        ({{ method | tojson }}, {{ path | tojson }}),
+{% endfor %}
+    ]:
+        status = client.request(method, path).status_code
+        assert status in (404, 405), f"{method} {path}: {status}"
+{% endif %}

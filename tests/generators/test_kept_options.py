@@ -43,7 +43,7 @@ def test_every_option_that_moves_files_is_kept(tmp_path, generator_id):
         try:
             paths = set(preview_generator(generator_id, models, folder, options))
         except GeneratorInputError:
-            assert generator_id == "forecaster"  # its network fits one window and horizon
+            assert generator_id in ("forecaster", "web_app")  # a network fits one window and horizon, pages need methods
             continue
         if usual <= paths:
             continue

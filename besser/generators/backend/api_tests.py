@@ -877,10 +877,10 @@ def class_tests(model: DomainModel, http_methods: list[str]) -> list[_ClassTest]
 
 
 def generate_api_tests(model: DomainModel, http_methods: list[str], output_dir: str, accounts: bool = False,
-                       sign_in_providers: bool = False) -> None:
+                       sign_in_providers: bool = False, left_out: "list[tuple[str, str]]" = ()) -> None:
     """Write ``tests/conftest.py``, ``tests/samples.py`` and ``tests/test_generated_api.py`` into the backend
     folder ``output_dir``. With ``accounts``, the ``client`` fixture is signed in as the first account, and
-    ``tests/test_accounts.py`` checks who is let in."""
+    ``tests/test_accounts.py`` checks who is let in. ``left_out``: the routes that the API is generated without."""
     folder = os.path.join(output_dir, TESTS_FOLDER)
     os.makedirs(folder, exist_ok=True)
     env = _env()
@@ -894,4 +894,5 @@ def generate_api_tests(model: DomainModel, http_methods: list[str], output_dir: 
         with open(os.path.join(folder, "test_accounts.py"), mode="w", encoding="utf-8", newline="\n") as f:
             f.write(env.get_template("tests_accounts.py.j2").render(sign_in_providers=sign_in_providers))
     with open(os.path.join(folder, "test_generated_api.py"), mode="w", encoding="utf-8", newline="\n") as f:
-        f.write(env.get_template("tests_api.py.j2").render(model=model, tests=class_tests(model, http_methods)))
+        f.write(env.get_template("tests_api.py.j2").render(model=model, tests=class_tests(model, http_methods),
+                                                            left_out=left_out))

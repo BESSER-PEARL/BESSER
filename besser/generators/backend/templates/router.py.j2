@@ -72,6 +72,15 @@ if '{{ end_name }}' in {{ class.name | lower }}_data.model_fields_set and {{ cla
 {%- endmacro %}
 {% macro link_attr_shown(assoc_class_name) %}{% set shown = {} %}{% for attribute in assoc_classes[assoc_class_name].attributes if (attribute.name | model_name) != attribute.name %}{% do shown.update({attribute.name: attribute.name | model_name}) %}{% endfor %}{% if shown %}{{ shown }}.get(name, name){% else %}name{% endif %}{% endmacro %}
 {% macro link_attr_names(assoc_class_name, include_ids=true) %}({% for attribute in assoc_classes[assoc_class_name].attributes|sort(attribute='name') if include_ids or not attribute.is_id %}'{{ attribute.name }}', {% endfor %}){% endmacro %}
+{#- A path under /x/ that is no route any more would be read as the id of a record: it answers 404 instead. #}
+{% macro left_out(method, name) %}{% if method | upper in http_methods and not class.name in assoc_classes and pk_types.get(class.name, 'int') != 'str' %}
+@router.{{ method }}("/{{ class.name | lower }}/{{ name }}/", include_in_schema=False)
+def no_{{ name }}_{{ class.name | lower }}():
+    """The API is generated without this route (extra_routes); `{{ name }}` is no id either."""
+    raise HTTPException(status_code=404, detail="Not Found")
+
+
+{% endif %}{% endmacro %}
 {#- `values`, a dict of link attributes by model name, keyed by the names the record maps them under (see the orm filter) #}
 {% macro link_record_values(assoc_class_name, values) %}{% set renamed = {} %}{% for attribute in assoc_classes[assoc_class_name].attributes if (attribute.name | orm) != attribute.name %}{% do renamed.update({attribute.name: attribute.name | orm}) %}{% endfor %}{% if renamed %}{{ '{' }}{{ renamed }}.get(name, name): value for name, value in {{ values }}.items(){{ '}' }}{% else %}{{ values }}{% endif %}{% endmacro %}
 {# Rendered once per class. Context: class (the owning class), classes (all classes in
@@ -559,7 +568,12 @@ def get_count_{{ class.name | lower}}(database: Session = Depends(get_db)) -> di
         {% endif %}
 {% endfor %}
 {% endmacro %}
+{% if 'page' is served %}
 @router.get("/{{ class.name | lower}}/paginated/", response_model=None, tags=["{{ class.name }}"])
+{% else %}
+{{ left_out('get', 'paginated') }}
+{%- endif %}
+{% if 'page' is served or ('get_paginated_' ~ class.name | lower) is called_by_methods_code %}
 def get_paginated_{{ class.name | lower}}(
     skip: Skip = 0,
     limit: Limit = 100,
@@ -643,6 +657,7 @@ def get_paginated_{{ class.name | lower}}(
         "data": {{ class.name | lower}}_list
     }
     {% endif %}
+{% endif %}
 
 
 {#- The search route also has the attributes of the parents: without it the path of a subclass with none of its own
@@ -1115,8 +1130,10 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
 {% endif %}
 
 {% if not is_assoc_class %}
-{% if "POST" in http_methods and not class.is_abstract %}
+{% if "POST" in http_methods and not class.is_abstract and ('bulkCreate' is served or ('bulk_create_' ~ class.name | lower) is called_by_methods_code) %}
+{% if 'bulkCreate' is served %}
 @router.post("/{{ class.name | lower}}/bulk/", response_model=None, tags=["{{ class.name }}"])
+{% endif %}
 async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create], database: Session = Depends(get_db)) -> dict:
     """Create multiple {{ class.name }} entities at once, 1000 at most"""
     if len(items) > 1000:
@@ -1286,8 +1303,13 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
 {% endif %}
 
 
-{% if "DELETE" in http_methods %}
+{% if "DELETE" in http_methods and 'bulkDelete' is not served %}
+{{ left_out('delete', 'bulk') }}
+{%- endif %}
+{% if "DELETE" in http_methods and ('bulkDelete' is served or ('bulk_delete_' ~ class.name | lower) is called_by_methods_code) %}
+{% if 'bulkDelete' is served %}
 @router.delete("/{{ class.name | lower}}/bulk/", response_model=None, tags=["{{ class.name }}"])
+{% endif %}
 async def bulk_delete_{{ class.name | lower}}(ids: list[{{ bounded(pk_types.get(class.name, 'int')) }}]{{ kind_argument }}, database: Session = Depends(get_db)) -> dict:
     """Delete multiple {{ class.name }} entities at once, 1000 at most"""
     if len(ids) > 1000:
@@ -1765,7 +1787,10 @@ async def delete_{{ class.name | lower}}({{ own_argument }}{{ kind_argument }}, 
 {% set related_param = path_parameters(own_id, related_param_name)[1] %}
 {% set related_path = path_segment(related_param) %}
 {% set related_argument = path_argument(related_param_name, related_param, pk_types.get(x[1], 'int')) %}
+{% if ('add', x[3] | model_name) is served or ('add_' ~ x[3] ~ '_to_' ~ class.name | lower) is called_by_methods_code %}
+{% if ('add', x[3] | model_name) is served %}
 @router.post("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/{{ related_path }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+{% endif %}
 async def add_{{x[3]}}_to_{{ class.name | lower}}({{ own_argument }}, {{ related_argument }}, database: Session = Depends(get_db)):
     """Add a {{x[1]}} to this {{ class.name }}'s {{x[3]}} relationship"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
@@ -1791,9 +1816,13 @@ async def add_{{x[3]}}_to_{{ class.name | lower}}({{ own_argument }}, {{ related
     database.commit()
 
     return {"message": "{{x[1]}} added to {{ x[3] | model_name }} successfully"}
+{% endif %}
 
 
+{% if ('remove', x[3] | model_name) is served or ('remove_' ~ x[3] ~ '_from_' ~ class.name | lower) is called_by_methods_code %}
+{% if ('remove', x[3] | model_name) is served %}
 @router.delete("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/{{ related_path }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+{% endif %}
 async def remove_{{x[3]}}_from_{{ class.name | lower}}({{ own_argument }}, {{ related_argument }}, database: Session = Depends(get_db)):
     """Remove a {{x[1]}} from this {{ class.name }}'s {{x[3]}} relationship"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
@@ -1828,9 +1857,13 @@ async def remove_{{x[3]}}_from_{{ class.name | lower}}({{ own_argument }}, {{ re
     database.commit()
 
     return {"message": "{{x[1]}} removed from {{ x[3] | model_name }} successfully"}
+{% endif %}
 
 
+{% if ('list', x[3] | model_name) is served or ('get_' ~ x[3] ~ '_of_' ~ class.name | lower) is called_by_methods_code %}
+{% if ('list', x[3] | model_name) is served %}
 @router.get("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+{% endif %}
 async def get_{{x[3]}}_of_{{ class.name | lower}}({{ own_argument }}, database: Session = Depends(get_db)):
     """Get all {{x[1]}} entities related to this {{ class.name }} through {{x[3]}}"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
@@ -1845,6 +1878,7 @@ async def get_{{x[3]}}_of_{{ class.name | lower}}({{ own_argument }}, database: 
         "{{x[3]}}_count": len({{ mn_var[x[3]] }}_list),
         "{{x[3]}}": {{ mn_var[x[3]] }}_list
     }
+{% endif %}
 
 {% endfor %}
 {% endif %}
@@ -1856,7 +1890,10 @@ async def get_{{x[3]}}_of_{{ class.name | lower}}({{ own_argument }}, database: 
 {% set related_param = path_parameters(own_id, related_param_name)[1] %}
 {% set related_path = path_segment(related_param) %}
 {% set related_argument = path_argument(related_param_name, related_param, pk_types.get(x[1], 'int')) %}
+{% if ('add', x[3] | model_name) is served or ('add_' ~ x[3] ~ '_to_' ~ class.name | lower) is called_by_methods_code %}
+{% if ('add', x[3] | model_name) is served %}
 @router.post("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/{{ related_path }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+{% endif %}
 async def add_{{x[3]}}_to_{{ class.name | lower}}({{ own_argument }}, {{ related_argument }}, link: dict = Body(default=None), database: Session = Depends(get_db)):
     """Add a {{x[1]}} to this {{ class.name }}'s {{x[3]}} relationship.
 
@@ -1902,9 +1939,13 @@ async def add_{{x[3]}}_to_{{ class.name | lower}}({{ own_argument }}, {{ related
     database.commit()
 
     return {"message": "{{x[1]}} added to {{ x[3] | model_name }} successfully"}
+{% endif %}
 
 
+{% if ('remove', x[3] | model_name) is served or ('remove_' ~ x[3] ~ '_from_' ~ class.name | lower) is called_by_methods_code %}
+{% if ('remove', x[3] | model_name) is served %}
 @router.delete("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/{{ related_path }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+{% endif %}
 async def remove_{{x[3]}}_from_{{ class.name | lower}}({{ own_argument }}, {{ related_argument }}, database: Session = Depends(get_db)):
     """Remove a {{x[1]}} from this {{ class.name }}'s {{x[3]}} relationship"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
@@ -1936,9 +1977,13 @@ async def remove_{{x[3]}}_from_{{ class.name | lower}}({{ own_argument }}, {{ re
     database.commit()
 
     return {"message": "{{x[1]}} removed from {{ x[3] | model_name }} successfully"}
+{% endif %}
 
 
+{% if ('list', x[3] | model_name) is served or ('get_' ~ x[3] ~ '_of_' ~ class.name | lower) is called_by_methods_code %}
+{% if ('list', x[3] | model_name) is served %}
 @router.get("/{{ class.name | lower}}/{{ own_path }}/{{ x[3] | model_name }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+{% endif %}
 async def get_{{x[3]}}_of_{{ class.name | lower}}({{ own_argument }}, database: Session = Depends(get_db)):
     """Get all {{x[1]}} entities related to this {{ class.name }} through {{x[3]}}, with their {{x[4]}} links"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
@@ -1955,13 +2000,17 @@ async def get_{{x[3]}}_of_{{ class.name | lower}}({{ own_argument }}, database: 
         "{{x[3]}}": {{x[1]|lower}}_list,
         "{{x[3]}}_links": {{x[3]}}_link_rows
     }
+{% endif %}
 
 {% endfor %}
 {% endif %}
 
 {% if ns.one_to_many %}
 {% for x in ns.one_to_many %}
+{% if ('list', x[2] | model_name) is served or ('get_' ~ x[2] ~ '_of_' ~ class.name | lower) is called_by_methods_code %}
+{% if ('list', x[2] | model_name) is served %}
 @router.get("/{{ class.name | lower}}/{{ own_path }}/{{ x[2] | model_name }}/", response_model=None, tags=["{{ class.name }} Relationships"])
+{% endif %}
 async def get_{{x[2]}}_of_{{ class.name | lower}}({{ own_argument }}, database: Session = Depends(get_db)):
     """Get all {{x[0]}} entities related to this {{ class.name }} through {{x[2]}}"""
     db_{{ class.name | lower}} = database.query({{ class.name }}).filter({{ class.name }}.{{ pk }} == {{ class.name | lower}}_id).first()
@@ -1975,6 +2024,7 @@ async def get_{{x[2]}}_of_{{ class.name | lower}}({{ own_argument }}, database: 
         "{{x[2]}}_count": len({{x[2]}}_list),
         "{{x[2]}}": {{x[2]}}_list
     }
+{% endif %}
 
 {% endfor %}
 {% endif %}

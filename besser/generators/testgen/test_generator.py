@@ -89,7 +89,7 @@ class TestCaseGenerator(GeneratorInterface):
             concrete_subclasses=_concrete_subclasses,
             sort_by_timestamp=sort_by_timestamp,
         )
-        self._write_traced("test_hypothesis.py", generated_code)
+        self._write_python("test_hypothesis.py", generated_code)
 
 
 def buml_type_to_hypothesis_strategy(type_name: str) -> str:

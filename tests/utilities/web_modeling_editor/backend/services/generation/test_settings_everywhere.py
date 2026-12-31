@@ -86,3 +86,14 @@ def test_a_setting_gives_the_same_files_everywhere(tmp_path, project, generator_
 def test_fewer_methods_give_the_same_backend_everywhere(tmp_path, project):
     test_a_setting_gives_the_same_files_everywhere(
         tmp_path, project, "backend", {"http_methods": ["GET"], "extra_routes": ["links"], "tests": True})
+
+
+def test_the_components_named_in_the_editors_request_are_written(tmp_path, project):
+    path = "frontend/src/components/runtime/{}.tsx"
+    written = {}
+    for names in ([], ["FormBlock", "TableBlock"]):
+        folder = tmp_path / str(len(names))
+        _from_the_editor("web_app", project, {"components": names}, folder)
+        written[len(names)] = set(_files(folder))
+    assert path.format("FormBlock") not in written[0]
+    assert {path.format("FormBlock"), path.format("TableBlock")} <= written[2]

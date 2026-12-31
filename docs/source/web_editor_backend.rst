@@ -661,7 +661,7 @@ so the paths below are complete as written:
 Code Generation
 ^^^^^^^^^^^^^^^
 
-- ``GET /generators`` -- Every generator with the options it takes: name, label, one sentence, type, allowed values, default, and what it needs from the model (see :doc:`generators/options`)
+- ``GET /generators`` -- Every generator with the options it takes: name, label, one sentence, type, allowed values (``alone``: those that stand by themselves), default, what it needs from the model, and whether it is rarely needed (``more``) (see :doc:`generators/options`)
 - ``POST /generate-output`` -- Single diagram to code generation. A generator of the class diagram answers 400 when the model is another diagram
 - ``POST /generate-output-from-project`` -- Multi-diagram project generation (e.g., WebApp needs ClassDiagram + GUINoCodeDiagram)
 
@@ -1565,7 +1565,8 @@ Generator Configuration
 
 Each generator can receive configuration options via the ``config`` field in the
 request body. The options of a generator, by the names a request uses, are in
-:doc:`generators/options`; ``GET /generators`` returns the same list. A value the option does not
+:doc:`generators/options`; ``GET /generators`` returns the same list, without
+``remove_left_out``: a request writes a new app, so there is nothing to remove. A value the option does not
 take is refused with 400; a key that is no option of the generator is skipped. ``dialect`` (SQL) and
 ``backend`` (Qiskit) are still accepted for ``sql_dialect`` and ``backend_type``. An option left out
 or empty has its default; an empty ``user_root`` (Supabase) leaves the sign-in rules out.

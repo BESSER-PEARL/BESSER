@@ -123,7 +123,7 @@ from besser.spec_driven_agent.validation.frontend_resolution import _strip_comme
 logger = logging.getLogger(__name__)
 
 # Every tool's input schema by name, built once. Arguments are checked against
-# it before dispatch (see _normalize_arguments), so an omitted or wrong-typed
+# it before dispatch (see normalize_arguments), so an omitted or wrong-typed
 # field is a clear tool error rather than a raw exception from the handler.
 _INPUT_SCHEMAS = {
     tool["name"]: tool["input_schema"] for tool in get_all_tools_including_generators()
@@ -284,7 +284,7 @@ def _requests_text_error(requests) -> str | None:
     return None
 
 
-def _normalize_arguments(
+def normalize_arguments(
     schema: dict, arguments: dict, *, required_override: set[str] | None = None
 ) -> tuple[dict, list[str]]:
     """Arguments checked against the top-level properties of ``schema``.
@@ -1321,6 +1321,8 @@ class ToolExecutor:
         self.app_validator = None  # supplied by the orchestrator; no arbitrary command input
         self.requirement_citer = None  # validate_app citations; supplied by the orchestrator
         self.api_tester = None
+        # Adds a component of BESSER's library to the generated frontend; supplied by the orchestrator.
+        self.component_adder: Callable[[str], dict] | None = None
         # The hash of the current source, supplied by the orchestrator, and the hashes a passing
         # validate_app or test_api ran on: what credits an item closed on the model's word.
         self.source_revision = None
@@ -2338,7 +2340,7 @@ class ToolExecutor:
         if tool_name == "modify_file" and arguments.get("edits") is None:
             # Keep single-edit null-rejection behavior when edits[] is absent.
             required_override = {"path", "old_text", "new_text"}
-        arguments, problems = _normalize_arguments(
+        arguments, problems = normalize_arguments(
             schema, arguments, required_override=required_override,
         )
         if problems:
@@ -2681,13 +2683,7 @@ class ToolExecutor:
                     f"{tool.name} requires {described} but this project does not include one. "
                     "Skip this tool and use write_file / run_command instead."
                 )}
-        model_kind = "domain" if "domain" in tool.requires else next(iter(tool.requires))
-        kwargs = {"model": getattr(self, _GENERATOR_MODELS[model_kind][0]), **self._generator_inputs(tool)}
-        for name, schema in tool.parameters.items():
-            if name in args:
-                kwargs[name] = args[name]
-            elif "default" in schema:
-                kwargs[name] = copy.deepcopy(schema["default"])
+        kwargs = self._generator_arguments(tool, args)
         try:
             generator_class = spec.load_class()
         except ImportError as exc:
@@ -2726,6 +2722,30 @@ class ToolExecutor:
         if tool.name in self._MODIFICATION_GUIDES:
             result["guide"] = self._MODIFICATION_GUIDES[tool.name]
         return result
+
+    def _generator_arguments(self, tool, args: dict) -> dict:
+        """The constructor's arguments: the model, what the generator takes from the run, and the options."""
+        model_kind = "domain" if "domain" in tool.requires else next(iter(tool.requires))
+        kwargs = {"model": getattr(self, _GENERATOR_MODELS[model_kind][0]), **self._generator_inputs(tool)}
+        for name, schema in tool.parameters.items():
+            if name in args:
+                kwargs[name] = args[name]
+            elif "default" in schema:
+                kwargs[name] = copy.deepcopy(schema["default"])
+        return kwargs
+
+    def options_refusal(self, tool_name: str, options: dict) -> str | None:
+        """Why the generator of ``tool_name`` does not take ``options`` for the run's models, or None when it does.
+        Its constructor says so: nothing is generated."""
+        spec = next(spec for spec in GENERATORS if spec.agent_tool is not None and spec.agent_tool.name == tool_name)
+        try:
+            with tempfile.TemporaryDirectory(prefix="besser_llm_regen_") as folder:
+                spec.load_class()(output_dir=folder, **self._generator_arguments(spec.agent_tool, options))
+        except ImportError:
+            return None  # the generator call says which library is missing
+        except Exception as exc:
+            return str(exc)
+        return None
 
     def _generate(self, tool, generator_class, kwargs: dict) -> tuple[str, Any]:
         """Run the generator into its folder; one that raises leaves the folder as it was."""
@@ -4869,6 +4889,11 @@ class ToolExecutor:
                 {"id": t["id"], "label": _task_label(t["text"])} for t in self.open_tasks()]}
         return result
 
+    def _add_component(self, args: dict) -> dict:
+        if self.component_adder is None:
+            return {"error": "This run has no generated frontend to add a component to; write it yourself."}
+        return self.component_adder(str(args.get("name") or "").strip())
+
     def _test_api(self, args: dict) -> dict:
         if self.api_tester is None:
             return {"error": "API workflow verification is unavailable; do not claim workflows were tested."}
@@ -4949,6 +4974,8 @@ class ToolExecutor:
         "delete_file": _delete_file,
         # Model
         "read_model": _read_model,
+        # The generated frontend
+        "add_component": _add_component,
         # Execution
         "run_command": _run_command,
         # Validation

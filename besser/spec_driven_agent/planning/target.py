@@ -125,6 +125,18 @@ EXISTING APP: this request changes an app that already exists (described below).
   model classes below), else a short noun for the feature; '' otherwise."""
 
 
+def json_object_in(text: str) -> dict | None:
+    """The JSON object that ``text`` holds, whatever is around it; ``None`` without one."""
+    start, end = (text or "").find("{"), (text or "").rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        payload = json.loads(text[start:end + 1])
+    except json.JSONDecodeError:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
 def answer_text(value) -> str:
     """A free-text field of a model's answer, or ``""`` when it names nothing: some models
     send an empty value as ``'""'``, ``"-"`` or ``"null"``, and quote a real one."""
@@ -229,11 +241,5 @@ class Routing:
     @classmethod
     def from_text(cls, text: str) -> Routing | None:
         """The answer as a JSON object in prose (a gateway without forced tools), or ``None``."""
-        start, end = (text or "").find("{"), (text or "").rfind("}")
-        if start < 0 or end <= start:
-            return None
-        try:
-            payload = json.loads(text[start:end + 1])
-        except json.JSONDecodeError:
-            return None
-        return cls.from_payload(payload) if isinstance(payload, dict) and payload else None
+        payload = json_object_in(text)
+        return cls.from_payload(payload) if payload else None

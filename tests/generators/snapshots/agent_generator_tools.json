@@ -37,6 +37,11 @@
             ],
             "description": "Database the tables are written for and the file connects to",
             "default": "sqlite"
+          },
+          "ocl_check_constraints": {
+            "type": "boolean",
+            "description": "Write the simple OCL constraints of the model as CHECK constraints of the tables",
+            "default": false
           }
         }
       }
@@ -60,6 +65,46 @@
               ]
             },
             "description": "Which operations the API offers: read, create, update, delete"
+          },
+          "uniform_responses": {
+            "type": "boolean",
+            "description": "Creating, updating and listing answer in the same JSON shape as reading one record, for every class; otherwise the shape depends on the links of the class",
+            "default": false
+          },
+          "list_search": {
+            "type": "boolean",
+            "description": "Lists of the API can also be searched by one text in all text attributes (search=) and filtered by the lowest and highest value of a number (price_from=, price_to=)",
+            "default": false
+          },
+          "tests": {
+            "type": "boolean",
+            "description": "Also write tests that create, read, update and delete a record of each class (pytest, in tests/)"
+          },
+          "docker": {
+            "type": "boolean",
+            "description": "Also write a Dockerfile that builds an image of the API"
+          },
+          "extra_routes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "none",
+                "bulk",
+                "paginated",
+                "links"
+              ]
+            },
+            "description": "Routes besides create, read, update, delete and search: bulk = /x/bulk/, paginated = /x/paginated/, links = /x/{id}/<end>/; none = no such route; auto = every one, as who calls the API is not known"
+          },
+          "docs": {
+            "type": "boolean",
+            "description": "Write README.md (how to run it) and API.md (its routes); api_contract.json is always written"
+          },
+          "launcher": {
+            "type": "boolean",
+            "description": "End main_api.py with the lines that start it; without them, uvicorn main_api:app does"
           }
         }
       }
@@ -79,6 +124,11 @@
             "type": "string",
             "description": "Name of the Django app that holds the models; it must differ from the project name",
             "default": "myapp"
+          },
+          "containerization": {
+            "type": "boolean",
+            "description": "Add the files that run the project in Docker with a PostgreSQL database",
+            "default": false
           }
         }
       }
@@ -96,7 +146,12 @@
       "description": "Generate Java classes from the domain model. Output: .java files zipped.",
       "input_schema": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "package_name": {
+            "type": "string",
+            "description": "Java package of the classes, for example org.acme.library"
+          }
+        }
       }
     },
     {
@@ -104,7 +159,26 @@
       "description": "Generate raw SQL CREATE TABLE statements. Output: tables.sql",
       "input_schema": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "sql_dialect": {
+            "type": "string",
+            "enum": [
+              "sqlite",
+              "postgresql",
+              "mysql",
+              "mssql",
+              "mariadb",
+              "oracle"
+            ],
+            "description": "Database the CREATE TABLE statements are written for",
+            "default": "sqlite"
+          },
+          "ocl_check_constraints": {
+            "type": "boolean",
+            "description": "Write the simple OCL constraints of the model as CHECK constraints of the tables",
+            "default": true
+          }
+        }
       }
     },
     {
@@ -153,7 +227,20 @@
       "description": "Generate a React TypeScript frontend from the domain model + GUI model. REQUIRES a GUI model \u2014 fails without one. Output: full React app directory",
       "input_schema": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "uniform_responses": {
+            "type": "boolean",
+            "description": "Creating, updating and listing answer in the same JSON shape as reading one record, for every class; otherwise the shape depends on the links of the class",
+            "default": false
+          },
+          "components": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Components to write although no page uses them, for code of your own, such as FormBlock"
+          }
+        }
       }
     },
     {
@@ -161,7 +248,73 @@
       "description": "Generate a complete full-stack web app: React frontend + FastAPI backend + Docker deployment. REQUIRES a GUI model. Output: frontend/ + backend/ + docker-compose.yml",
       "input_schema": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "uniform_responses": {
+            "type": "boolean",
+            "description": "Creating, updating and listing answer in the same JSON shape as reading one record, for every class; otherwise the shape depends on the links of the class",
+            "default": false
+          },
+          "list_search": {
+            "type": "boolean",
+            "description": "Lists of the API can also be searched by one text in all text attributes (search=) and filtered by the lowest and highest value of a number (price_from=, price_to=)",
+            "default": false
+          },
+          "tests": {
+            "type": "boolean",
+            "description": "Also write tests that create, read, update and delete a record of each class (pytest, in tests/)"
+          },
+          "components": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Components to write although no page uses them, for code of your own, such as FormBlock"
+          },
+          "docker_name": {
+            "type": "string",
+            "description": "Name of the app's containers and of the volume with its records, instead of the folder's name: apps in folders of the same name then keep their own records. Under a new name the app starts without records"
+          },
+          "http_methods": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "GET",
+                "POST",
+                "PUT",
+                "DELETE",
+                "PATCH"
+              ]
+            },
+            "description": "Which operations the API offers. The pages need those that they use"
+          },
+          "extra_routes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "none",
+                "bulk",
+                "paginated",
+                "links"
+              ]
+            },
+            "description": "Routes besides create, read, update, delete and search: bulk = /x/bulk/, paginated = /x/paginated/, links = /x/{id}/<end>/; none = no such route; auto = those that the pages use"
+          },
+          "docker": {
+            "type": "boolean",
+            "description": "Write docker-compose.yml and the Dockerfiles"
+          },
+          "docs": {
+            "type": "boolean",
+            "description": "Write README.md (how to run it) and API.md (its routes); api_contract.json is always written"
+          },
+          "launcher": {
+            "type": "boolean",
+            "description": "Write start.py and end main_api.py with the lines that start it; the Docker files need them"
+          }
+        }
       }
     },
     {
@@ -185,6 +338,14 @@
           "shots": {
             "type": "integer",
             "description": "Number of shots for the simulation (default: 1024)"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "ibm",
+              "quobly"
+            ],
+            "description": "Who runs the circuit: IBM (Aer, IBM Quantum; default) or Quobly's Pioneer emulator"
           }
         }
       }
@@ -239,6 +400,11 @@
               "sequential"
             ],
             "description": "PyTorch code style (default: subclassing)"
+          },
+          "channel_last": {
+            "type": "boolean",
+            "description": "Permute the input and output of conv layers to the TensorFlow convention",
+            "default": false
           }
         }
       }
@@ -323,6 +489,10 @@
     ],
     "read_model": [
       "domain"
+    ],
+    "add_component": [
+      "domain",
+      "gui"
     ]
   },
   "all_tool_names": [
@@ -353,6 +523,7 @@
     "search_in_files",
     "delete_file",
     "read_model",
+    "add_component",
     "run_command",
     "test_api",
     "validate_app",

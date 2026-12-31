@@ -661,6 +661,9 @@ Spec-Driven Agent
   ``--simple-llm`` on the command line. It does not always save money: with a Claude, OpenAI or Mistral first model a run
   usually costs more, not less, and says so when it starts. Without a second model nothing changes. See
   :ref:`spec-driven-two-models`.
+* **The agent uses the generator's options.** "A read-only API without Docker" gives an app without write routes and Docker
+  files, and later changes and repairs do not bring them back. A web app has only the components its pages use, and the
+  agent adds another one, with its packages, when a new page needs it. See :ref:`how a run works <spec-driven-options>`.
 * **Pushing a run writes its history to the** ``.besser/`` **folder** of the repository: ``README.md`` is the index, and
   ``runs/`` has one file for each of the last 50 runs, with your request and the files that changed. Keep it in the
   repository. Everyone who can read the repository can read it.

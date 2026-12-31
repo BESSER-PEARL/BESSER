@@ -529,10 +529,11 @@ class ModifyRunMixin:
             self._install_backend_requirements()
         self._install_scaffold_frontend_dependencies(require_sandbox=True)
 
-        self._inventory = build_inventory(
+        self._inventory = self._options_note() + build_inventory(
             self.output_dir,
             self.domain_model,
             self._seed_generator_used,
+            self._generator_options,
         )
         # Session memory: open the run knowing what was asked and changed
         # in every previous run on this app (recipe history), instead of
@@ -1322,7 +1323,7 @@ class ModifyRunMixin:
             regeneration, reason = regenerate(
                 self.output_dir, generator, self.domain_model, self._seed_output_files,
                 change.class_renames if change else (), self._previous_domain_model, self.executor.app_name,
-                self.gui_model, self.executor.agent_model)
+                self.gui_model, self.executor.agent_model, self._generator_options)
         except Exception as exc:
             # The run goes on as before: the agent applies the whole model change.
             logger.warning("Regenerating generated files failed", exc_info=True)
@@ -1376,7 +1377,7 @@ class ModifyRunMixin:
         try:
             if delivered is not None:
                 generated, reason = generate_web_app_frontend(self.domain_model, self.gui_model,
-                                                              self.executor.app_name)
+                                                              self.executor.app_name, self._generator_options)
             if generated is not None:
                 # First: an untouched App.tsx then already holds the routes of the new pages.
                 self._follow_screens(generated, delivered, started)
@@ -1567,6 +1568,7 @@ class ModifyRunMixin:
         if not isinstance(recipe, dict):
             return
         self._seed_generator_used = recipe.get("generator_used")
+        self._take_recorded_options(recipe.get("generator_options"), self._seed_generator_used)
         recorded = recipe.get("screen_output")
         if (isinstance(recorded, dict) and isinstance(recorded.get("besser_version"), str)
                 and isinstance(recorded.get("files"), dict)):
@@ -1669,7 +1671,7 @@ class ModifyRunMixin:
             or not same_stack)
         if changed and replaces_scaffold(family, stack):
             logger.info("Modify run: the app is rebuilt in %s; it is no longer %s output", stack, self._seed_generator_used)
-            self._seed_generator_used = None
+            self._seed_generator_used, self._generator_options = None, {}
         elif same_stack and not self._unsupported_stack:
             routing = dataclasses.replace(routing, unsupported_stack="")
         if changed:

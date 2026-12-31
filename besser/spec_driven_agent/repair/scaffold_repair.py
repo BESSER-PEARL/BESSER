@@ -444,20 +444,7 @@ _README_TEMPLATE = """\
 
 A FastAPI backend (`{backend}/`) and a React + Vite frontend (`{frontend}/`).
 
-## Run it
-
-```bash
-docker compose up --build
-```
-
-| | |
-| --- | --- |
-| Web app | http://localhost:3000 |
-| API | http://localhost:8000 |
-| API docs | http://localhost:8000/docs |
-
-## Run it without Docker
-
+{docker_section}
 Use two terminals, each starting in this folder.
 
 The API, on http://localhost:8000:
@@ -476,6 +463,23 @@ npm install
 npm run dev
 ```
 {api_section}"""
+
+_README_DOCKER_SECTION = """\
+## Run it
+
+```bash
+docker compose up --build
+```
+
+| | |
+| --- | --- |
+| Web app | http://localhost:3000 |
+| API | http://localhost:8000 |
+| API docs | http://localhost:8000/docs |
+
+## Run it without Docker
+"""
+_README_NO_DOCKER_SECTION = "## Run it\n"
 
 # For a web app that reads VITE_API_URL.
 _README_API_URL_SECTION = """
@@ -1413,8 +1417,9 @@ def _readme_api_section(frontend_dir: str, frontend_name: str, module: str) -> s
         vite_config=os.path.basename(_existing_vite_config(frontend_dir) or "vite.config.js"))
 
 
-def _two_service_readme(output_dir: str, app_name: str):
-    """README text for the backend + Vite frontend this module deploys with its own compose file, or None."""
+def _two_service_readme(output_dir: str, app_name: str, docker: bool = True):
+    """README text for the backend + Vite frontend this module deploys with its own compose file, or, with
+    ``docker`` off, has left without one; else None."""
     backend_dir = _find_backend_dir(output_dir)
     entry = _backend_entry(backend_dir) if backend_dir else None
     if entry is None:
@@ -1424,7 +1429,7 @@ def _two_service_readme(output_dir: str, app_name: str):
         frontend_name = os.path.basename(frontend_dir)
         if (os.path.dirname(os.path.abspath(frontend_dir)) == os.path.abspath(output_dir)
                 and _read_text(os.path.join(output_dir, "docker-compose.yml"))
-                == _COMPOSE_TEMPLATE.format(backend=backend_name, frontend=frontend_name)):
+                == (_COMPOSE_TEMPLATE.format(backend=backend_name, frontend=frontend_name) if docker else "")):
             entry_file, starts_server = entry
             module = entry_file[:-3]
             return _README_TEMPLATE.format(
@@ -1433,7 +1438,9 @@ def _two_service_readme(output_dir: str, app_name: str):
                 start=(f"python {entry_file}" if starts_server
                        else f"python -m uvicorn {module}:app --port 8000"),
                 dev_address=_dev_server_address(frontend_dir, manifest),
-                api_section=_readme_api_section(frontend_dir, frontend_name, module))
+                docker_section=_README_DOCKER_SECTION if docker else _README_NO_DOCKER_SECTION,
+                # That section speaks of the images.
+                api_section=_readme_api_section(frontend_dir, frontend_name, module) if docker else "")
     return None
 
 
@@ -1541,9 +1548,9 @@ def besser_readmes(output_dir: str) -> set[str]:
     return {_readme_body(text)} if README_MARKER in text else set()
 
 
-def _run_instructions(output_dir: str, app_name: str):
+def _run_instructions(output_dir: str, app_name: str, docker: bool = True):
     """README text for the first shape the output fits, or None."""
-    return (_two_service_readme(output_dir, app_name) or _compose_readme(output_dir, app_name)
+    return (_two_service_readme(output_dir, app_name, docker) or _compose_readme(output_dir, app_name)
             or _backend_readme(output_dir, app_name))
 
 
@@ -1553,7 +1560,7 @@ def writes_run_instructions(output_dir: str) -> bool:
 
 
 def ensure_run_instructions(output_dir: str, app_name: str = "", previous_app_name: str = "",
-                            own_readmes: set[str] | None = None) -> list:
+                            own_readmes: set[str] | None = None, docker: bool = True) -> list:
     """A README at the output root saying how to run what was generated.
 
     Shapes, from the files delivered: the backend + Vite frontend deployed by
@@ -1566,6 +1573,7 @@ def ensure_run_instructions(output_dir: str, app_name: str = "", previous_app_na
     ``own_readmes`` (``besser_readmes`` at the start of a run) makes a README the run's
     agent rewrote the agent's, marker or not: one that carries the marker and whose body
     is not in the set loses the marker and stays. What is written here joins the set.
+    ``docker`` as in ``ensure_frontend_scaffold``.
     """
     path = _root_readme(output_dir)
     existing = _read_text(path) if path is not None else ""
@@ -1580,7 +1588,7 @@ def ensure_run_instructions(output_dir: str, app_name: str = "", previous_app_na
     written_by_besser = (NEUTRAL_APP_NAME, readable_name(previous_app_name)[:_MAX_TITLE_CHARS].rstrip())
     if heading and heading.group(1).strip() not in written_by_besser:
         app_name = heading.group(1).strip()
-    text = _run_instructions(output_dir, app_name)
+    text = _run_instructions(output_dir, app_name, docker)
     if text is None:
         if path is not None:
             try:
@@ -1627,7 +1635,7 @@ def rewritten_build_scripts(output_dir: str) -> dict:
 
 
 def ensure_frontend_scaffold(output_dir: str, app_name: str = "", previous_app_name: str = "",
-                             own_readmes: set[str] | None = None) -> list:
+                             own_readmes: set[str] | None = None, docker: bool = True) -> list:
     """Make an LLM-authored React frontend actually render, deterministically.
 
     Writes the build configuration the frontend checklist never asks for: a
@@ -1644,7 +1652,8 @@ def ensure_frontend_scaffold(output_dir: str, app_name: str = "", previous_app_n
     Idempotent, and never overwrites an existing Vite config, Dockerfile,
     ``.dockerignore``, compose file or README - a project that already has one keeps it.
     ``app_name`` is the project's name, for the README title; ``previous_app_name`` the previous run's;
-    ``own_readmes`` as in ``ensure_run_instructions``.
+    ``own_readmes`` as in ``ensure_run_instructions``. ``docker``: False for an app the user wants without
+    Docker files: none is written.
     Returns one description per repair, for the run log.
     """
     repairs: list = []
@@ -1668,8 +1677,9 @@ def ensure_frontend_scaffold(output_dir: str, app_name: str = "", previous_app_n
         for rel in _rewrite_api_base(frontend_dir):
             repairs.append(f"{label}{rel}: API base reads VITE_API_URL")
 
-        repairs.extend(_ensure_deployment_files(output_dir, frontend_dir, manifest, app_name))
+        if docker:
+            repairs.extend(_ensure_deployment_files(output_dir, frontend_dir, manifest, app_name))
         repairs.extend(_ensure_frontend_server(output_dir, frontend_dir, label))
     repairs.extend(_ensure_dockerignores(output_dir))
-    repairs.extend(ensure_run_instructions(output_dir, app_name, previous_app_name, own_readmes))
+    repairs.extend(ensure_run_instructions(output_dir, app_name, previous_app_name, own_readmes, docker))
     return repairs

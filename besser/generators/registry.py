@@ -55,8 +55,8 @@ class GeneratorOption:
     needs: str | None = None
     # Values of an array that are given by themselves, also without a list: "auto".
     alone: tuple[str, ...] = ()
-    # Offered to the Spec-Driven Agent as a parameter of the generator's tool.
-    agent: bool = False
+    # Offered to the Spec-Driven Agent as a parameter of the generator's tool. False for what only the owner decides.
+    agent: bool = True
 
     @property
     def effective_default(self) -> Any:
@@ -224,7 +224,7 @@ _DOCS = GeneratorOption(
     description="Write README.md (how to run it) and API.md (its routes); api_contract.json is always written",
 )
 _REMOVE_LEFT_OUT = GeneratorOption(
-    name="remove_left_out", label="Remove what the settings leave out", default=False,
+    name="remove_left_out", label="Remove what the settings leave out", default=False, agent=False,
     description=(
         "Generating again keeps the routes and files that the app has and the settings leave out, and a warning lists "
         "them. This takes them out"
@@ -249,7 +249,7 @@ _ACCOUNTS = GeneratorOption(
         "to register becomes the administrator, then sign-up closes. Everyone signed in sees and changes all records. "
         "The API's docs and health check stay public. When it is off, everyone who reaches the app can change its data"
     ),
-    unset=False,
+    unset=False, agent=False,
 )
 
 
@@ -475,8 +475,8 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
                     "in folders of the same name then keep their own records. Under a new name the app starts without records"
                 ),
             ),
-            replace(_http_methods("Which operations the API offers. The pages need those that they use",
-                                  "GET", "POST", "PUT", "DELETE", also_accepted=("PATCH",)), agent=False),
+            _http_methods("Which operations the API offers. The pages need those that they use",
+                          "GET", "POST", "PUT", "DELETE", also_accepted=("PATCH",)),
             _extra_routes("those that the pages use"),
             GeneratorOption(
                 name="docker", label="Docker files", unset=True,

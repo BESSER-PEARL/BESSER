@@ -48,6 +48,7 @@ STATE_MUTATING = {
 EXEMPT_WRITERS = {
     "run_command": "any path: serial key 'shell', a barrier around writes; its writes are the command's, "
                    "not an edit on record",
+    "add_component": "writes the generator's files for a component: runs alone like a generator (_GENERATOR_NAMES)",
 }
 EXEMPT_WRITERS.update({
     tool.name: "replaces whole generated files: runs alone in model order (_GENERATOR_NAMES); "

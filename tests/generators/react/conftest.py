@@ -12,6 +12,7 @@ import pytest
 
 from besser.generators.backend import BackendGenerator
 from besser.generators.react import ReactGenerator
+from besser.generators.react.used_files import component_names, library_templates
 from besser.spec_driven_agent.validation.ui_probe import find_browser
 from besser.utilities.web_modeling_editor.backend.services.converters import (
     process_class_diagram,
@@ -85,8 +86,20 @@ class GeneratedApp:
     def page(self, name):
         return _read(os.path.join(self.src, "pages", f"{name}.tsx"))
 
+    def with_library(self):
+        """The same app with every component of the library."""
+        folder = f"{os.path.dirname(self.src)}-library"
+        if not os.path.exists(folder):
+            ReactGenerator(self.domain, self.gui_model, output_dir=folder, components=list(component_names())).generate()
+        return GeneratedApp(self.gui_model, os.path.join(folder, "src"), self.class_json, self.gui_json, self.domain)
+
     def file(self, *parts):
-        return _read(os.path.join(self.src, *parts))
+        """A file of ``src``. One of the component library that the app did not get, as it would get it: the tests of a
+        component read its source from any app."""
+        path = os.path.join(self.src, *parts)
+        if not os.path.exists(path) and "/".join(("src", *parts)) in library_templates():
+            path = os.path.join(self.with_library().src, *parts)
+        return _read(path)
 
     @contextlib.contextmanager
     def backend(self):

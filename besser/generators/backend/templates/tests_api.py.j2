@@ -7,6 +7,9 @@ POST and PUT answer the object, or {"<class>": object, "<end>_ids": [...]}: both
 A read-only attribute is also sent, with a value other than the one the server holds, and must not be stored.
 """
 
+{% if left_out %}
+import re
+{% endif %}
 from urllib.parse import quote
 
 import pytest
@@ -67,3 +70,22 @@ def {{ test.name }}(client):
 {% endfor %}
 {% endif %}
 {% endfor %}
+{% if left_out %}
+
+
+def test_the_routes_that_are_left_out_are_not_served(client):
+    """Those that the settings of the generator (http_methods, extra_routes) leave out, unless extensions.py has them."""
+    import main_api
+
+    own = {(method, re.sub(r"{[^}]*}", "1", path)) for methods, path in main_api._flat_routes()
+           for method in methods} if main_api.extensions else ()
+    for method, path in [
+{% for method, path in left_out %}
+        ({{ method | tojson }}, {{ path | tojson }}),
+{% endfor %}
+    ]:
+        if (method, path) in own:
+            continue
+        status = client.request(method, path).status_code
+        assert status in (404, 405), f"{method} {path}: {status}"
+{% endif %}

@@ -382,6 +382,8 @@ def generate_modular_api(
     list_search: bool = False,
     accounts: bool = False,
     sign_in_providers: Sequence[str] = (),
+    served: Optional[frozenset] = None,
+    launcher: bool = True,
 ) -> None:
     """Render ``main_api.py``, ``database.py``, ``database_update.py``, ``bal_stdlib.py`` and one
     ``routers/<class>.py`` per class into ``output_dir``; with ``accounts``, also ``accounts.py``
@@ -391,7 +393,9 @@ def generate_modular_api(
     ``GET /x/paginated/?detailed=true`` answer what ``GET /x/{x_id}/`` answers for
     every class that is not an association class; without it they answer the bare
     object unless the class has a to-many end. With ``list_search``, the lists that filter
-    also take ``search`` and the range of a number.
+    also take ``search`` and the range of a number. ``served`` has the extra routes to write (see ``route_choice.py``),
+    each as its class, operation and end (None for one without), or is None for all of them: the function of any other
+    is written only when the code of a method calls it, and as no route.
 
     Every file is written with ``write(relative_path, rendered, *sources)``, which records what it
     was rendered from in the calling generator's ``traced_files``: a router is generated as a whole
@@ -490,6 +494,12 @@ def generate_modular_api(
               for route in re.findall(r"\bexecute_\w+(?=\()", method_route_code(model, cls, method, nn_modules))}
     env.tests['called_by_methods'] = lambda cls, name: f"execute_{cls.name.lower()}_{name}" in called
 
+    called_functions = {function for cls in classes for method in cls.methods
+                        for _, function in cross_router_calls(
+                            method_route_code(model, cls, method, nn_modules), cls.name, class_names)
+                        } if served is not None and "POST" in http_methods else set()
+    env.tests['called_by_methods_code'] = called_functions.__contains__
+
     routers_dir = os.path.join(output_dir, "routers")
     os.makedirs(routers_dir, exist_ok=True)
     with open(os.path.join(routers_dir, "__init__.py"), mode="w", encoding="utf-8") as f:
@@ -533,6 +543,8 @@ def generate_modular_api(
     router_template = env.get_template("router.py.j2")
     methods_template = env.get_template("router_methods.py.j2")
     for cls in classes:
+        env.tests['served'] = lambda op, name=cls.name: served is None or (
+            renamed.get(name, name), *((op, None) if isinstance(op, str) else op)) in served
         router_code = names.resolve(router_template.render(
             **{
                 "class": cls,
@@ -594,6 +606,7 @@ def generate_modular_api(
                                                    for end in association.ends)) if is_password_name(name)}),
         model_names={**{mapped: name for name, mapped in orm_names.items()}, **renamed},
         accounts=accounts,
+        launcher=launcher,
     )
     write("main_api.py", names.resolve(main_api_code))
 

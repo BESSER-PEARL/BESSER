@@ -190,17 +190,17 @@ def test_patch_does_not_need_put(tmp_path):
     assert len(routes) == 4 and all(route.startswith("@app.patch(") for route in routes)
 
 
-@pytest.mark.parametrize("generator, options, expected", [
-    (BackendGenerator, {}, ["GET", "POST"]),
-    (RESTAPIGenerator, {}, ["GET", "POST"]),
-    (RESTAPIGenerator, {"backend": True}, ["GET", "POST"]),
+@pytest.mark.parametrize("generator, options, other", [
+    (BackendGenerator, {}, "PATCH"),  # it refuses one that is no HTTP method of an API: tests/generators/backend
+    (RESTAPIGenerator, {}, "FETCH"),
+    (RESTAPIGenerator, {"backend": True}, "FETCH"),
 ])
-def test_http_methods_in_any_case_and_a_warning_for_the_others(generator, options, expected, caplog):
-    """``BackendGenerator`` dropped ``"post"`` and ``"FETCH"`` in silence."""
+def test_http_methods_in_any_case_and_a_warning_for_the_others(generator, options, other, caplog):
+    """``BackendGenerator`` dropped ``"post"`` and other methods in silence."""
     with caplog.at_level(logging.WARNING):
-        built = generator(_company(), http_methods=["GET", "post", "FETCH"], **options)
-    assert built.http_methods == expected
-    assert "FETCH" in caplog.text
+        built = generator(_company(), http_methods=["GET", "post", other], **options)
+    assert built.http_methods == ["GET", "POST"]
+    assert other in caplog.text
 
 
 @pytest.mark.parametrize("generator, options, methods", [
@@ -209,7 +209,7 @@ def test_http_methods_in_any_case_and_a_warning_for_the_others(generator, option
 ])
 def test_no_supported_http_method_is_an_error(generator, options, methods):
     """The API was generated without a single route."""
-    with pytest.raises(ValueError, match=f"{methods[0]}.*GET, POST, PUT"):
+    with pytest.raises(ValueError, match=f"{methods[0]}.*GET, POST, PUT|GET, POST, PUT.*{methods[0]}"):
         generator(_company(), http_methods=methods, **options)
 
 

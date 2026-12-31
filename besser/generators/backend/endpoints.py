@@ -5,7 +5,7 @@ They follow the conditions of ``templates/router.py.j2`` and ``templates/router_
 class is addressed by the ids of its two ends and has no bulk routes, a read-only class has no update or delete
 routes, an abstract class no route that creates, and ``/search/`` exists only when the class or a parent has an
 attribute it filters on. The relationship routes under ``/x/{x_id}/<end>/`` are those of the API contract (``api_contract.py``).
-The generator's ``http_methods`` leave out the routes of the other methods, except that the relationship routes are always there.
+The generator's ``http_methods`` and ``extra_routes`` (a ``RouteChoice``) leave routes out.
 ``tests/generators/backend/test_endpoints.py`` checks each one against the generated routers.
 """
 
@@ -18,6 +18,7 @@ from besser.generators.backend.api_contract import (
     class_routes, keys_text, method_response, relationship_routes, response_keys,
 )
 from besser.generators.backend.api_generator import clean_method_name, is_class_level
+from besser.generators.backend.route_choice import RouteChoice
 from besser.generators.rest_api.rest_api_generator import BACKEND_HTTP_METHODS
 from besser.generators.structural_utils import (
     get_pk_py_types, is_password_field, is_secret_attribute, is_shadowed_by_association_end, path_parameters,
@@ -55,11 +56,11 @@ def _runs_on_class(method: Method) -> bool:
 
 
 def class_endpoints(cls: Class, model: DomainModel,
-                    http_methods: Collection[str] | None = None) -> list[str]:
+                    http_methods: Collection[str] | None = None, choice: RouteChoice | None = None) -> list[str]:
     """The method and path of each create, read, update, delete, bulk, count, paginated, search,
     relationship and method route the backend generator writes for ``cls`` of ``model`` with ``http_methods``
-    (None: all)."""
-    http_methods = http_methods or BACKEND_HTTP_METHODS
+    (None: all), or those of ``choice``, which stands for them."""
+    http_methods = choice.core_methods if choice else http_methods or BACKEND_HTTP_METHODS
     path = f"/{cls.name.lower()}/"
     item = _item_path(cls, get_pk_py_types(model))
     creates = [] if cls.is_abstract else [f"POST {path}"]
@@ -71,8 +72,12 @@ def class_endpoints(cls: Class, model: DomainModel,
     routes += [f"GET {path}count/", f"GET {path}paginated/"]
     if searchable_attributes(cls):
         routes.append(f"GET {path}search/")
-    routes = [route for route in routes if route.partition(" ")[0] in http_methods]
-    routes += [f"{route['method']} {route['path']}" for route in relationship_routes(cls, model)]
+    if choice:
+        extra = {"bulk": "bulkCreate", "paginated": "page"}
+        routes = [f"{method} {asked}" for method, asked in (route.split(" ", 1) for route in routes) if choice.serves(
+            {"group": "crud", "op": extra.get(asked[len(path):].strip("/")), "method": method, "path": asked})]
+    routes = [route for route in routes if choice or route.partition(" ")[0] in http_methods]
+    routes += [f"{route['method']} {route['path']}" for route in relationship_routes(cls, model, http_methods, choice)]
     for method in sorted(cls.methods, key=lambda method: method.name) if "POST" in http_methods else ():
         target = path if _runs_on_class(method) else item
         routes.append(f"POST {target}methods/{clean_method_name(method.name)}/")
@@ -80,13 +85,13 @@ def class_endpoints(cls: Class, model: DomainModel,
 
 
 def class_answers(cls: Class, model: DomainModel, http_methods: Collection[str] | None = None,
-                  uniform_responses: bool = False) -> list[str]:
+                  uniform_responses: bool = False, choice: RouteChoice | None = None) -> list[str]:
     """What each route of ``cls`` answers, with the keys the API contract has for it (``response_keys``), routes with the
     same answer together: ``POST /book/, PUT /book/{book_id}/: {"book": object, "author_ids": [...]}``.
 
     ``<end>`` stands for each to-many end, except one linked over an association class: its answer has the links too, so it
     is named. A method without code is left out: its route answers 501."""
-    routes, record_ids = class_routes(cls, model, http_methods, uniform_responses)
+    routes, record_ids = class_routes(cls, model, http_methods, uniform_responses, choice)
     records = {type_.name for type_ in model.get_classes()}
 
     def shown(value: str) -> str:
@@ -116,7 +121,7 @@ def class_answers(cls: Class, model: DomainModel, http_methods: Collection[str] 
         else:
             end = None
         add(f"{route['method']} {path}", route["response"], end)
-    for method in cls.methods if "POST" in (http_methods or BACKEND_HTTP_METHODS) else ():
+    for method in cls.methods if "POST" in (choice.core_methods if choice else http_methods or BACKEND_HTTP_METHODS) else ():
         kind = method.implementation_type.name
         if kind == "NEURAL_NETWORK" or (kind in ("CODE", "BAL") and method.code):
             class_level = _runs_on_class(method)

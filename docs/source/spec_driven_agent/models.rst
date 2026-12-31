@@ -496,7 +496,7 @@ A step counts as simple only when a check follows it that catches a wrong answer
    * - ``requirements_rejudge``: checking those again
      - first
      - Its answer is final: it starts a repair or settles a requirement.
-   * - ``routing``: choosing the generator and the kind of app (``routing_target`` when only the kind is open)
+   * - ``routing``: choosing the generator, its options (``generator_options``) and the kind of app (``routing_target`` when only that is open)
      - first
      - The whole app is built on it, and nothing questions it later.
    * - ``requirements_extraction``: reading the requirements in the request

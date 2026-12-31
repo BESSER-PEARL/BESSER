@@ -5,7 +5,6 @@ import shlex
 
 import pytest
 
-from besser.cli.agent_files import GUIDE
 from besser.cli.kind_guide import _KINDS, kind_guide
 
 # 'besser init' of these kinds writes a besser.toml, so an AGENTS.md too.
@@ -52,7 +51,7 @@ def test_a_backend_beside_another_output_keeps_its_guide(besser, tmp_path):
 @pytest.mark.parametrize("kind", _KINDS)
 def test_the_guide_is_short_and_its_changes_run_on_the_starter(kind, besser):
     guide = kind_guide([kind], ["out"])
-    assert len(guide) < 1100 < len(GUIDE) / 4
+    assert len(guide) < 1100
     besser("new", "model.py", "--kind", kind)
     changes = re.findall(r"^- `(.*)`$", guide, re.M)
     assert len(changes) >= 3

@@ -11,6 +11,7 @@ import difflib
 import tempfile
 from typing import NamedTuple
 
+from besser.utilities.unused_imports import with_names_of
 from besser.utilities.workspace_fs import is_text
 
 
@@ -82,7 +83,18 @@ def merge_trees(base: dict[str, bytes], ours: dict[str, bytes], theirs: dict[str
             path = (mine or their or ancestor).path
             conflicts[path] = _with_markers(repo, ancestor, mine, their) if mine and their else None
         merged = TreeMerge({e.path: repo[e.id].data for e in index if e.path not in conflicts}, conflicts)
+        for path in both_changed:
+            if path.endswith(".py") and path in merged.clean and path in base and path in ours:
+                merged.clean[path] = _with_imports_in_use(merged.clean[path], ours[path], base[path])
         repo.free()
+        return merged
+
+
+def _with_imports_in_use(merged: bytes, ours: bytes, base: bytes) -> bytes:
+    """``merged`` with the imports of ``base`` that the other side dropped and our edit uses."""
+    try:
+        return with_names_of(*(content.decode("utf-8") for content in (merged, ours, base))).encode("utf-8")
+    except UnicodeDecodeError:
         return merged
 
 

@@ -53,8 +53,14 @@ class GeneratorOption:
     former_name: str | None = None
     # What the model must hold for the option to have an effect, in a few words; None = nothing.
     needs: str | None = None
-    # Offered to the Spec-Driven Agent as a parameter of the generator's tool.
-    agent: bool = False
+    # Values of an array that are given by themselves, also without a list: "auto".
+    alone: tuple[str, ...] = ()
+    # Offered to the Spec-Driven Agent as a parameter of the generator's tool. False for what only the owner decides.
+    agent: bool = True
+    # Offered in the web editor. False for what only matters to an app that is there already: the editor writes a new one.
+    editor: bool = True
+    # Rarely needed: the web editor folds it under the others.
+    more: bool = False
 
     @property
     def effective_default(self) -> Any:
@@ -179,6 +185,10 @@ _RULES = GeneratorOption(
     description="Write the simple OCL constraints of the model as CHECK constraints of the tables",
     default=False, needs="an OCL constraint",
 )
+_COMPONENTS = GeneratorOption(
+    name="components", label="Extra components", type="array", more=True,
+    description="Components to write although no page uses them, for code of your own, such as FormBlock",
+)
 _UNIFORM_RESPONSES = GeneratorOption(
     # Off by default: deployed apps and their clients read the historical shapes. ``besser init`` turns it on.
     name="uniform_responses",
@@ -198,11 +208,37 @@ _LIST_SEARCH = GeneratorOption(
     ),
     default=False,
 )
+#: The groups of routes that ``extra_routes`` names (see ``backend/route_choice.py``).
+EXTRA_ROUTES = ("bulk", "paginated", "links")
+_ROUTE_GROUPS = "bulk = /x/bulk/, paginated = /x/paginated/, links = /x/{id}/<end>/; none = no such route; auto = "
+
+
+def _extra_routes(auto: str) -> GeneratorOption:
+    # No default: left out, every route is written, as before the option existed.
+    return GeneratorOption(
+        name="extra_routes", label="Extra routes", type="array", choices=("auto", "none", *EXTRA_ROUTES),
+        choice_labels=("Automatic", "None", "Several records at once", "Pages of a list", "Links of a record"),
+        alone=("auto", "none"), unset=list(EXTRA_ROUTES), more=True,
+        description=f"Routes besides create, read, update, delete and search: {_ROUTE_GROUPS}{auto}",
+    )
+
+
+_DOCS = GeneratorOption(
+    name="docs", label="README and API.md", unset=True, more=True,
+    description="Write README.md (how to run it) and API.md (its routes); api_contract.json is always written",
+)
+_REMOVE_LEFT_OUT = GeneratorOption(
+    name="remove_left_out", label="Remove what the settings leave out", default=False, agent=False, editor=False,
+    description=(
+        "Generating again keeps the routes and files that the app has and the settings leave out, and a warning lists "
+        "them. This takes them out"
+    ),
+)
 _API_TESTS = GeneratorOption(
     name="tests",
     label="API tests",
     description="Also write tests that create, read, update and delete a record of each class (pytest, in tests/)",
-    default=False,
+    unset=False,  # left out, an app that was generated with them keeps them
 )
 _DBMS = {
     "choices": ("sqlite", "postgresql", "mysql", "mssql", "mariadb", "oracle"),
@@ -217,7 +253,7 @@ _ACCOUNTS = GeneratorOption(
         "to register becomes the administrator, then sign-up closes. Everyone signed in sees and changes all records. "
         "The API's docs and health check stay public. When it is off, everyone who reaches the app can change its data"
     ),
-    unset=False,
+    unset=False, agent=False,
 )
 
 
@@ -400,9 +436,16 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
             _API_TESTS,
             _ACCOUNTS,
             GeneratorOption(
-                name="docker_image", label="Docker files", default=False,
+                name="docker", former_name="docker_image", label="Docker files", unset=False,
                 description="Also write a Dockerfile that builds an image of the API",
             ),
+            _extra_routes("every one, as who calls the API is not known"),
+            _DOCS,
+            GeneratorOption(
+                name="launcher", label="Start with python main_api.py", unset=True, more=True,
+                description="End main_api.py with the lines that start it; without them, uvicorn main_api:app does",
+            ),
+            _REMOVE_LEFT_OUT,
         ),
         category="web_framework",
         output_type="zip",
@@ -427,15 +470,28 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
         class_path="besser.generators.web_app:WebAppGenerator",
         models=("domain", "gui"),
         declared=(
-            _UNIFORM_RESPONSES, _LIST_SEARCH, _API_TESTS, _ACCOUNTS,
+            _UNIFORM_RESPONSES, _LIST_SEARCH, _API_TESTS, _ACCOUNTS, _COMPONENTS,
             GeneratorOption(
                 # Unset by default: an app that has records in Docker would start without them. ``besser init`` sets it.
-                name="docker_name", label="Name in Docker", type="string", optional=True,
+                name="docker_name", label="Name in Docker", type="string", optional=True, more=True,
                 description=(
                     "Name of the app's containers and of the volume with its records, instead of the folder's name: apps "
                     "in folders of the same name then keep their own records. Under a new name the app starts without records"
                 ),
             ),
+            _http_methods("Which operations the API offers. The pages need those that they use",
+                          "GET", "POST", "PUT", "DELETE", also_accepted=("PATCH",)),
+            _extra_routes("those that the pages use"),
+            GeneratorOption(
+                name="docker", label="Docker files", unset=True,
+                description="Write docker-compose.yml and the Dockerfiles",
+            ),
+            _DOCS,
+            GeneratorOption(
+                name="launcher", label="Start with start.py", unset=True, more=True,
+                description="Write start.py and end main_api.py with the lines that start it; the Docker files need them",
+            ),
+            _REMOVE_LEFT_OUT,
         ),
         category="web_framework",
         output_type="zip",
@@ -680,7 +736,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
         id="react",
         class_path="besser.generators.react:ReactGenerator",
         models=("domain", "gui"),
-        declared=(_UNIFORM_RESPONSES,),
+        declared=(_UNIFORM_RESPONSES, _COMPONENTS),
         category="frontend",
         output_type="zip",
         file_extension=".zip",

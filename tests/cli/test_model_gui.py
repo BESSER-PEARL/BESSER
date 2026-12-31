@@ -72,7 +72,7 @@ def change(besser):
 @pytest.fixture
 def app(besser, tmp_path):
     """Validate model.py, generate the web_app from it (or its frontend, ``react``) into a new folder, and return
-    its pages (name -> text) and its App.tsx."""
+    its pages (name -> text, with the menu they share in its place) and its App.tsx."""
     count = iter(range(100))
 
     def run(generator="web_app"):
@@ -83,6 +83,10 @@ def app(besser, tmp_path):
         assert generated.returncode == 0, generated.stdout + generated.stderr
         pages = {path.stem: path.read_text(encoding="utf-8")
                  for path in (source / "pages").glob("*.tsx")}
+        shared = source / "components" / "Navigation.tsx"
+        if shared.is_file():
+            menu = re.search(r"<nav.*</nav>", shared.read_text(encoding="utf-8"), re.S)[0]
+            pages = {name: re.sub(r"<Navigation\b[^>]*/>", lambda _: menu, page) for name, page in pages.items()}
         return pages, (source / "App.tsx").read_text(encoding="utf-8"), tmp_path / out
     return run
 

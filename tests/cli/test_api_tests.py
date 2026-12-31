@@ -46,11 +46,11 @@ def test_init_generates_the_api_tests_and_apply_runs_them(besser, tmp_path):
 
     config = (tmp_path / "besser.toml").read_text()
     assert 'test = "python -m pytest -q"' in config.splitlines()[1]
-    assert "options = { tests = true, uniform_responses = true }" in config
+    assert 'options = { tests = true, uniform_responses = true, extra_routes = "none" }' in config
     assert init.stdout.startswith("Set up .: wrote model.py, besser.toml, conftest.py, AGENTS.md")
     assert (tmp_path / "conftest.py").read_text().endswith("from backend.tests.conftest import client  # noqa: F401\n")
     # The starter's Library, Book and Author: written by nobody but besser.
-    assert applied.returncode == 0 and _passed(applied) == 3
+    assert applied.returncode == 0 and _passed(applied) == 4
     assert {path.name for path in (tmp_path / "backend" / "tests").glob("*.py")} == {
         "conftest.py", "samples.py", "test_generated_api.py"}
 
@@ -62,7 +62,7 @@ def test_a_test_of_the_project_uses_the_client_fixture_with_no_setup(besser, wri
     plain = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"],
                            cwd=tmp_path, capture_output=True, text=True, timeout=300, check=False)
 
-    assert _passed(applied) == 4
+    assert _passed(applied) == 5
     assert plain.returncode == 0 and "1 passed" in plain.stdout, plain.stdout + plain.stderr
 
 
@@ -73,26 +73,27 @@ def test_the_tests_follow_the_model_through_add_rename_and_remove(besser, tmp_pa
 
     assert besser("model", "add-class", "Shelf", "label:str", "capacity:int").returncode == 0
     added = besser("apply", output=None)
-    assert _passed(added) == 4 and "def test_shelf(client):" in tests.read_text()
+    assert _passed(added) == 5 and "def test_shelf(client):" in tests.read_text()
 
     assert besser("model", "rename", "Shelf", "Rack").returncode == 0
     renamed = besser("apply", output=None)
-    assert _passed(renamed) == 4
+    assert _passed(renamed) == 5
     assert "def test_rack(client):" in tests.read_text() and "shelf" not in tests.read_text()
 
     assert besser("model", "remove", "Rack").returncode == 0
     removed = besser("apply", output=None)
-    assert _passed(removed) == 3 and "rack" not in tests.read_text()
+    assert _passed(removed) == 4 and "rack" not in tests.read_text()
 
 
 def test_init_for_a_gui_project_tests_the_web_app_s_backend(besser, tmp_path):
     besser("init", "--kind", "gui")
     applied = besser("apply", output=None)
 
-    assert "options = { tests = true, uniform_responses = true, docker_name = " in (tmp_path / "besser.toml").read_text()
+    config = (tmp_path / "besser.toml").read_text()
+    assert 'options = { tests = true, uniform_responses = true, extra_routes = "auto", docker_name = ' in config
     assert "from web_app.backend.tests.conftest import client" in (tmp_path / "conftest.py").read_text()
     assert applied.returncode == 0, applied.stdout + applied.stderr
-    assert re.search(r"; tests: 2 passed(, \d+ warnings?)? in [\d.]+s$", applied.stdout.strip()), applied.stdout
+    assert re.search(r"; tests: 3 passed(, \d+ warnings?)? in [\d.]+s$", applied.stdout.strip()), applied.stdout
 
 
 @pytest.mark.parametrize("kind", ["domain", "gui", "project"])
@@ -123,7 +124,7 @@ def test_init_without_the_test_packages_leaves_test_commented_and_says_what_to_i
         init.stdout)
     config = (tmp_path / "besser.toml").read_text()
     assert config.splitlines()[1].startswith('# test = "python -m pytest -q"')
-    assert "options = { tests = true, uniform_responses = true }" in config
+    assert 'options = { tests = true, uniform_responses = true, extra_routes = "none" }' in config
     # The first apply builds and does not fail on a package the user did not choose.
     assert applied.returncode == 0
     assert applied.stdout.rstrip("\n").endswith("; tests: none (set 'test' in besser.toml)")
@@ -138,7 +139,7 @@ def test_the_project_conftest_says_what_to_run_before_the_first_build(besser, wr
     assert before.returncode != 0
     assert ("backend/tests/conftest.py (the client fixture) is written by 'besser apply' from the output "
             "'backend' of besser.toml (option tests = true): run it first") in before.stdout + before.stderr
-    assert _passed(besser("apply", output=None)) == 4
+    assert _passed(besser("apply", output=None)) == 5
 
 
 # A project's own backend/, with a file named like a generated one or not, and its test.
@@ -165,7 +166,7 @@ def test_init_beside_your_own_backend_leaves_it_yours(modules, besser, write, tm
     assert "/generated/backend/*" in (tmp_path / ".ignore").read_text().splitlines()
     assert "`generated/backend/extensions.py`" in (tmp_path / "AGENTS.md").read_text()
     assert plain.returncode == 0 and "1 passed" in plain.stdout, plain.stdout + plain.stderr
-    assert _passed(applied) == 4
+    assert _passed(applied) == 5
     assert {path.stem for path in (tmp_path / "backend").glob("*.*")} == set(modules)
 
 
@@ -189,7 +190,7 @@ def test_an_extensions_file_written_before_the_first_build_is_no_obstacle(besser
     write("tests/test_hello.py", "def test_hello(client):\n    assert client.get('/hello/').json() == 'hi'\n")
 
     assert "dir = \"backend\"" in (tmp_path / "besser.toml").read_text()
-    assert _passed(besser("apply", output=None)) == 4
+    assert _passed(besser("apply", output=None)) == 5
 
 
 def test_init_in_a_project_whose_backend_has_no_tests_writes_no_conftest_and_says_how(besser, write, tmp_path):
@@ -231,8 +232,8 @@ def test_init_keeps_a_conftest_and_says_what_it_lacks(besser, write, tmp_path):
 
 _WEB_APP_ADVICE = (
     'warning: no output of besser.toml builds the pages (web_app: the backend and the React pages); change '
-    '[output.backend] to generator = "web_app", dir = "web_app": \'besser apply\' then moves backend/ there, with your '
-    'code in it\n')
+    '[output.backend] to generator = "web_app", dir = "web_app", extra_routes = "auto": \'besser apply\' then moves '
+    'backend/ there, with your code in it\n')
 # Which backend answers: the web app's, with the user's extensions.py in it.
 _WHOSE_BACKEND_TEST = """\
 import pathlib
@@ -250,7 +251,7 @@ def _backend_project_with_a_screen(besser, write, tmp_path):
     """A new project, built, with the user's code in it, that just got its first screen; the warning it gave."""
     besser("init")
     write("backend/extensions.py", "def setup(app):\n    app.get('/hello/')(lambda: 'hi')\n")
-    assert _passed(besser("apply", output=None)) == 3
+    assert _passed(besser("apply", output=None)) == 4
     router = tmp_path / "backend/routers/book.py"
     router.write_text(router.read_text() + "\n# my edit\n")
     return besser("model", "add-screen", "Book").stderr
@@ -259,7 +260,8 @@ def _backend_project_with_a_screen(besser, write, tmp_path):
 def _use_web_app(tmp_path):
     config = tmp_path / "besser.toml"
     config.write_text(config.read_text().replace('generator = "backend"\ndir = "backend"',
-                                                 'generator = "web_app"\ndir = "web_app"'))
+                                                 'generator = "web_app"\ndir = "web_app"')
+                      .replace('extra_routes = "none"', 'extra_routes = "auto"'))
 
 
 def test_the_change_the_first_screen_advises_makes_the_backend_a_web_app(besser, write, tmp_path):
@@ -277,8 +279,8 @@ def test_the_change_the_first_screen_advises_makes_the_backend_a_web_app(besser,
     assert advice == _WEB_APP_ADVICE
     assert applied.returncode == 0, applied.stdout + applied.stderr
     assert "[backend] moved backend/ to web_app/backend/; Regenerated web_app with the 'web_app'" in applied.stdout
-    # The starter's three classes and the user's test: not each class twice.
-    assert "; tests: 4 passed" in applied.stdout and "; tests: 4 passed" in again.stdout
+    # The starter's three classes, the left-out routes and the user's test: not each class twice.
+    assert "; tests: 5 passed" in applied.stdout and "; tests: 5 passed" in again.stdout
     assert "web_app is up to date" in again.stdout
     assert not (tmp_path / "backend").exists()
     assert (tmp_path / "web_app/backend/routers/book.py").read_text().endswith("\n# my edit\n")
@@ -310,7 +312,7 @@ def test_code_written_before_the_first_build_moves_too(besser, write, tmp_path):
     applied = besser("apply", output=None)
 
     assert advice == _WEB_APP_ADVICE
-    assert applied.returncode == 0 and "; tests: 4 passed" in applied.stdout, applied.stdout + applied.stderr
+    assert applied.returncode == 0 and "; tests: 5 passed" in applied.stdout, applied.stdout + applied.stderr
     assert not (tmp_path / "backend").exists()
 
 
@@ -323,7 +325,7 @@ def test_what_you_added_to_the_conftest_stays_when_the_backend_moves(besser, wri
 
     applied = besser("apply", output=None)
 
-    assert applied.returncode == 0 and "; tests: 4 passed" in applied.stdout, applied.stdout + applied.stderr
+    assert applied.returncode == 0 and "; tests: 5 passed" in applied.stdout, applied.stdout + applied.stderr
 
 
 def test_an_old_backend_that_cannot_move_is_named(besser, write, tmp_path):

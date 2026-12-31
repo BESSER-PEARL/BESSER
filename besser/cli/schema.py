@@ -172,7 +172,10 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
         "folder": {"type": "string", "description": "the project folder"},
         "kind": {"type": "string", "description": "the kind of the starter model"},
     },
-    "guide": {"guide": {"type": "string", "description": "the rules for a coding agent, as AGENTS.md has them"}},
+    "guide": {
+        "topic": {"type": "string", "description": "the topic asked for, when there is one"},
+        "guide": {"type": "string", "description": "the rules for a coding agent, as AGENTS.md has them, or the topic"},
+    },
     "schema": {
         "topic": {"type": "string"},
         "topics": {"type": "array", "description": "without a topic: per topic its topic and summary"},
@@ -264,6 +267,14 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
         "outputs": {"type": "array", "description": "per output built: its name and the object of the generate "
                                                     "or regenerate run that built it"},
     },
+    "plan": {
+        "config": {"type": "string", "description": "the configuration file read"},
+        "outputs": {"type": "array", "description": "per output: name, generator, output_dir, files (path, state, reason; "
+                                                    "state is new, changed, merged, conflicted, unchanged or deleted), "
+                                                    "routes (method, path, reason), packages (name, file, reason), "
+                                                    "kept (what the options leave out and the app has: it stays until "
+                                                    "remove_left_out is true) and removed (what build would take out)"},
+    },
     "apply": {
         "config": {"type": "string", "description": "the configuration file read"},
         "dry_run": {"type": "boolean"},
@@ -300,6 +311,14 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
                                                "the tables of the model"},
         "backup": {"type": ["string", "null"], "description": "the copy of the file as it was before"},
         "sql": {**_STRINGS, "description": "for a database server, with --dry-run: the statements to run yourself"},
+    },
+    "component": {
+        "action": {"enum": ["add", "remove-unused"]},
+        "config": {"type": "string", "description": "the configuration file read"},
+        "output": {"type": "string", "description": "the output of it whose frontend it is"},
+        "component": {"type": "string", "description": "with add: the component"},
+        "unused": {**_STRINGS, "description": "with remove-unused: the files nothing uses, still there"},
+        "deleted": {**_STRINGS, "description": "with remove-unused --yes: those files, deleted"},
     },
     "convert": {
         "input": {"type": "string"}, "inputs": _STRINGS, "output": {"type": "string"},

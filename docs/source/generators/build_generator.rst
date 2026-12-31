@@ -79,7 +79,8 @@ the :doc:`besser generate <../cli>` command) builds it:
   :doc:`besser generate <../cli>` command and the page :doc:`options` are derived from it, so there is
   nothing else to write but a translation of the label and the sentence in the editor
   (``generation.options.fields`` of ``packages/i18n/<language>/webapp.json``; English is shown without
-  one). ``agent=True`` also offers the option to the Spec-Driven Agent's tool. An option that is not
+  one). The Spec-Driven Agent chooses from the options too; ``agent=False`` keeps one that only the owner
+  of the app decides out of its tool. An option that is not
   declared is refused by ``run_generator``, so declare every one a caller may set::
 
       GeneratorSpec(

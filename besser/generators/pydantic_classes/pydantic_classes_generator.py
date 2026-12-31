@@ -221,5 +221,7 @@ class PydanticGenerator(GeneratorInterface):
                                       for cls in sorted_classes for attribute in cls.attributes),
             uses_timedelta="timedelta" in attribute_type_names(self.domain_model),
         )
-        self._write_traced("pydantic_classes.py", names.resolve(rendered))
+        # The files of a backend take every name with "import *", so that one keeps them all.
+        write = self._write_traced if self.backend else self._write_python
+        write("pydantic_classes.py", names.resolve(rendered))
         logger.info("Code generated in the location: %s", self.build_generation_path(file_name="pydantic_classes.py"))

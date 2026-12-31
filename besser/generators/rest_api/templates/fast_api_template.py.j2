@@ -14,6 +14,8 @@
 {% endfor %}
 {% endmacro %}
 import os, json
+from datetime import date, datetime, time, timedelta
+from typing import List
 from fastapi import FastAPI, HTTPException
 {% if "PATCH" in http_methods %}
 from pydantic import ValidationError

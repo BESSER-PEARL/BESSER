@@ -93,6 +93,7 @@ class RESTAPIGenerator(GeneratorInterface):
         output_dir (str, optional): The output directory where the generated code will be saved. Defaults to None.
     """
     regenerable = True
+    _PACKAGES_OF_BACKEND = ("typing-extensions>=4.6.0", "sqlalchemy>=2.0.0", "python-multipart>=0.0.6")
 
     def __init__(self, model: DomainModel, http_methods: list = None, nested_creations: bool = False, backend: bool = False, port: int = None, output_dir: str = None):
         super().__init__(model, output_dir)
@@ -112,17 +113,19 @@ class RESTAPIGenerator(GeneratorInterface):
             "fastapi>=0.110.0",
             "uvicorn>=0.15.0",
             "pydantic>=2.0.0",
-            "typing-extensions>=4.6.0",
-            "sqlalchemy>=2.0.0",
-            "python-multipart>=0.0.6",
+            *self._PACKAGES_OF_BACKEND,
         ]
         if self.backend:
             requirements.append(ALEMBIC_REQUIREMENT)
         requirements.extend(extra)
 
-        file_path = self.build_generation_path(file_name="requirements.txt")
-        with open(file_path, "w") as f:
-            f.write("\n".join(requirements))
+        full = "\n".join(requirements)
+        text = full if self.backend else "\n".join(
+            package for package in requirements if package not in self._PACKAGES_OF_BACKEND)
+        if text != full:
+            self._packages_left_out("requirements.txt", text, full)
+        with open(self.build_generation_path(file_name="requirements.txt"), "w") as f:
+            f.write(text)
 
     def generate(self):
         """
@@ -183,14 +186,12 @@ class RESTAPIGenerator(GeneratorInterface):
             classes = model.classes_sorted_by_inheritance()
             key_types = get_pk_py_types(model)
             template = env.get_template('fast_api_template.py.j2')
-            with open(file_path, mode="w", encoding="utf-8") as f:
-                generated_code = template.render(
-                    classes=classes,
-                    http_methods=self.http_methods,
-                    model=model,
-                    keys={cls.name: (_key_name(cls), key_types.get(cls.name, "int")) for cls in classes},
-                    # With nested creations a related record may be a new one.
-                    related_ends={cls.name: [] if self.nested_creations else _related_ends(cls) for cls in classes},
-                )
-                f.write(generated_code)
+            self._write_python("rest_api.py", template.render(
+                classes=classes,
+                http_methods=self.http_methods,
+                model=model,
+                keys={cls.name: (_key_name(cls), key_types.get(cls.name, "int")) for cls in classes},
+                # With nested creations a related record may be a new one.
+                related_ends={cls.name: [] if self.nested_creations else _related_ends(cls) for cls in classes},
+            ))
             logger.info("Code generated in the location: %s", file_path)

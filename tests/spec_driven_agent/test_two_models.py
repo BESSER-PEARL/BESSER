@@ -26,7 +26,8 @@ FIRST_KEY, SECOND_KEY = "sk-ant-first-0123456789abcdef", "mistral-second-0123456
 REQUEST = "A REST API for a library. GET /health answers ok."
 HEALTH = ('from fastapi import APIRouter\n\nrouter = APIRouter()\n\n\n@router.get("/health")\n'
           'def health(): return {"status": "ok"}\n')
-STEPS = {"choose_generator": "routing", "submit_requirements": "requirements_extraction",
+STEPS = {"choose_generator": "routing", "choose_options": "generator_options",
+         "submit_requirements": "requirements_extraction",
          "submit_architecture": "architecture", "submit_tasks": "gap_analysis",
          "submit_verdicts": "requirements_judge", "derive_model_deltas": "model_deltas"}
 IMPLEMENTED = {"id": 1, "status": "implemented", "note": "",
@@ -53,6 +54,7 @@ class Script(ScriptedModel):
         if answer is None:
             answer = {
                 "routing": lambda: super(Script, self).reply("routing"),
+                "generator_options": lambda: super(Script, self).reply("options"),
                 "requirements_extraction": lambda: Step(calls=[("submit_requirements", {"requirements": [
                     {"text": "GET /health answers ok", "kind": "action", "subject": "app", "met_by": "code"}],
                     "states_nothing": False})]),
@@ -138,12 +140,13 @@ def test_each_step_goes_to_the_model_the_table_names(tmp_path):
     orch.run(REQUEST)
 
     assert set(simple.model.asked) == set(SIMPLE_STEPS) == {"gap_analysis", "requirements_judge"}
-    assert set(first.model.asked) == {"routing", "architecture", "requirements_extraction", "customization"}
+    assert set(first.model.asked) == {"routing", "generator_options", "architecture",
+                                      "requirements_extraction", "customization"}
     # Exactly two models: the first one's provider picks no cheap sibling of its own.
     assert {request.kwargs["model"] for request in first.requests} == {FIRST}
     assert {request.kwargs["model"] for request in simple.requests} == {SECOND}
     assert {(call["purpose"], call["model"]) for call in llm_calls(orch)} == {
-        ("routing", FIRST), ("architecture", FIRST), ("requirements_extraction", FIRST),
+        ("routing", FIRST), ("generator_options", FIRST), ("architecture", FIRST), ("requirements_extraction", FIRST),
         ("gap_analysis", SECOND), ("requirements_judge", SECOND)}
     assert not any("planning_model" in call for call in llm_calls(orch))
     assert recipe_of(orch)["requirements"][0]["status"] == "implemented"
@@ -462,7 +465,8 @@ def test_without_a_second_model_the_requests_are_as_before(tmp_path):
     orch.run(REQUEST)
     sent = [(request.kind, request.kwargs["model"]) for request in first.requests]
     assert [entry for entry in sent if entry[0] != "customization"] == [
-        ("routing", "claude-haiku-5-5"), ("requirements_extraction", "claude-haiku-5-5"),
+        ("routing", "claude-haiku-5-5"), ("generator_options", "claude-haiku-5-5"),
+        ("requirements_extraction", "claude-haiku-5-5"),
         ("gap_analysis", "claude-haiku-5-5"), ("requirements_judge", "claude-haiku-5-5")]
     assert {model for kind, model in sent if kind == "customization"} == {FIRST}
     recipe = recipe_of(orch)

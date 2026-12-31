@@ -651,7 +651,7 @@ class BAFGenerator(GeneratorInterface):
         problems = module_problems(code, self.model)
         if problems:
             raise ValueError("; ".join(problems))
-        self._write_traced(agent_file, rendered, trace_source(self.model, "baf_agent_template.py.j2#agent"))
+        self._write_python(agent_file, rendered, trace_source(self.model, "baf_agent_template.py.j2#agent"))
         return code
 
     def _regeneration_refusal(self) -> Optional[str]:

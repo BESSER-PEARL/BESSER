@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 
 def offered_options() -> list[dict[str, Any]]:
-    """Every generator with its options, as the editor's generate dialog shows them."""
+    """Every generator with the options that the editor's generate dialog shows."""
     return [{
         "id": spec.id,
         "label": spec.summary,
@@ -24,8 +24,8 @@ def offered_options() -> list[dict[str, Any]]:
             "choices": [{"value": value, "label": label}
                         for value, label in zip(option.choices, option.choice_labels or option.choices)],
             "suggestions": list(option.suggestions), "default": option.effective_default, "names": option.names,
-            "optional": option.optional, "needs": option.needs,
-        } for option in spec.declared],
+            "optional": option.optional, "needs": option.needs, "alone": list(option.alone), "more": option.more,
+        } for option in spec.declared if option.editor],
     } for spec in GENERATORS]
 
 

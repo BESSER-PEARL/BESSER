@@ -17,7 +17,7 @@ from .login import NO_BACKEND, holds_login
 from .menu_button import add_menu_buttons
 from .routes import page_route
 from .serialization import readable_name
-from .shared_parts import SharedPart, find_shared_parts, link_address
+from .shared_parts import OWN_MENU, SharedPart, find_shared_parts, link_address
 
 logger = logging.getLogger(__name__)
 
@@ -213,13 +213,15 @@ class PageBuilderMixin:
             if not page.get("record_class"):
                 mark_current_links(page.get("components") or [], page.get("route_path"))
             add_menu_buttons(page.get("components") or [])
+            if f"src/pages/{component_name}.tsx" in self._own_menu_pages:
+                self._keep_menus(page.get("components") or [])
 
         self._shared_parts = find_shared_parts(
             pages,
             style_of=lambda node: self._compute_style(node.get("id") or "", node.get("class_list") or [], selector_style_map),
             stylesheet=self.gui_model.stylesheet or "",
             leads_to_record=self._leads_to_record,
-            taken=used_names | reserved_names,
+            taken=used_names | reserved_names | self._own_component_names,
         )
         for part in dict.fromkeys(self._shared_parts.values()):
             self._write_shared_part(part, selector_style_map)
@@ -272,6 +274,13 @@ class PageBuilderMixin:
 
         return page_infos
 
+    @classmethod
+    def _keep_menus(cls, components: List[Dict[str, Any]]) -> None:
+        for node in components:
+            if node.get("type") == "menu":
+                node[OWN_MENU] = True
+            cls._keep_menus(node.get("children") or [])
+
     def _write_shared_part(self, part: SharedPart, selector_style_map: Dict[str, Dict[str, Any]]) -> None:
         """Write the component of a menu, header or footer that several pages show alike."""
         context = _PageRenderContext()
@@ -294,6 +303,8 @@ class PageBuilderMixin:
 
     def _leads_to_record(self, node: Dict[str, Any]) -> bool:
         """Whether a node opens a record page, which takes the record of the page it stands on."""
+        if any(item.get("url") in self._record_pages for item in node.get("items") or []):
+            return True
         return self._is_link(node) and any(address in self._record_pages for address in (
             self._resolve_target_path(node), link_address(node), self._page_path_map.get(self._node_text(node).strip())))
 
@@ -580,6 +591,9 @@ class PageBuilderMixin:
                 target = item.get("target")
                 rel = item.get("rel")
                 on_click = ""
+                current = ' aria-current="page"' if item.get("current") else ""
+                if context.is_shared_part and self._page_route(url):
+                    current = f' aria-current={{current === {json.dumps(url, ensure_ascii=False)} ? "page" : undefined}}'
                 if address and target != "_blank" and self._page_route(url):
                     context.needs_navigate = True
                     on_click = f" onClick={{{self._router_click(address, context)}}}"
@@ -588,7 +602,7 @@ class PageBuilderMixin:
                     f"{indent_str}    <li {list_item_style}>"
                     "<a"
                     + self._href(url, address)
-                    + (' aria-current="page"' if item.get("current") else "")
+                    + current
                     + on_click
                     + (" " + jsx_attribute("target", target) if target else "")
                     + (" " + jsx_attribute("rel", rel) if rel else "")

@@ -255,7 +255,7 @@ rename an attribute, the rules, methods and tables that use it follow.
      - ``besser spec-driven run``
 
 **It is made for coding agents too.** ``besser init`` writes a short guide to ``AGENTS.md``, so an agent does not have to read
-the documentation or the generated code. ``besser info`` shows the model without its file, ``besser model`` changes it with
+the documentation or the generated code; ``besser guide TOPIC`` prints the rest when a task needs it. ``besser info`` shows the model without its file, ``besser model`` changes it with
 one command, and ``besser apply`` answers in one line when all is well. ``--json`` gives every answer in one documented
 format, for CI jobs too. ``besser mcp`` offers the commands that change, check and generate as tools to an agent that speaks
 MCP. It reads ``.json`` models; for a ``.py`` model, as ``besser init`` writes it, start it with ``--exec-py``.
@@ -417,6 +417,10 @@ Generated web apps
 * **You can always enter a first record.** Where two classes need each other (a customer at least one order, an order its
   customer), each form waited for the other. One of the two links can now be added later: the form or the message after
   the save says which.
+* **An app holds only the code it uses.** A frontend gets the components, chart types, styles and npm packages that its
+  pages or your own code import, and a menu that every page repeats is one file. ``besser component add FormBlock`` brings
+  another component. An app that you have keeps its files; ``besser component remove-unused`` lists those that nothing
+  uses, and deletes them with ``--yes``. See :ref:`react-components`.
 * **A save is confirmed.** The table says ``Customer "Ada" saved.``, turns to the page of the record and marks its row.
 * **The app says when its API does not answer,** tries again by itself, and keeps what you typed in an open form.
 * **Tables and forms fit a phone.** A table shows each record as a card, forms have one column, and buttons and fields
@@ -486,6 +490,16 @@ also as a range (``since_from``, ``since_to``). Without ``sort`` the order is th
 in all text attributes, ``search=anna``, and the lowest and highest value of a number, ``price_from=10&price_to=50``. In
 the editor it is "Search and number ranges in lists".
 
+**You choose the routes and files where you call the generator**, for the backend and the web app: ``extra_routes``,
+``http_methods``, ``tests``, ``docker``, ``docs`` and ``launcher``. ``http_methods`` now also decides which link routes there are.
+Settings that cannot work are refused before a file is written, and ``besser plan`` (in Python ``plan_generator``) lists what a
+run would make and why. They work the same with ``--option``, in ``besser.toml`` and in the editor, and ``besser init`` leaves
+the routes that nobody calls out of a new project.
+An app that you generate again keeps the routes and files it has until you agree to remove them. A route of your own, added in
+``extensions.py``, can take the place of one that is left out. See :ref:`backend-lean`.
+
+**The API contract lists the sign-in routes** of an app with accounts, in ``api_contract.json`` and ``API.md``.
+
 **Requests that the API cannot handle answer 422** and name the field: a whole number of more than 64 bits, a number that is
 infinite, a page of more than 1000 records, and more than 1000 items in one bulk request.
 
@@ -508,6 +522,7 @@ errors of its items.
      standalone REST API answers 404 to an unknown record too.
    * In a chart, write a filter on an enumeration as in the model: ``ACTIVE``, not ``active``.
    * The backend needs FastAPI 0.110 or newer.
+   * ``BackendGenerator`` refuses an ``http_methods`` value that is no method of an API; it was ignored with a warning.
    * Foreign key columns have an index. The backend adds them to an existing SQLite or PostgreSQL database when it starts.
    * An abstract class without associations that has a text attribute named ``id``: the ``id`` column of its subclasses is
      a text now, as the API expects. It was a number, so recreate or migrate these tables.
@@ -647,6 +662,9 @@ Spec-Driven Agent
   ``--simple-llm`` on the command line. It does not always save money: with a Claude, OpenAI or Mistral first model a run
   usually costs more, not less, and says so when it starts. Without a second model nothing changes. See
   :ref:`spec-driven-two-models`.
+* **The agent uses the generator's options.** "A read-only API without Docker" gives an app without write routes and Docker
+  files, and later changes and repairs do not bring them back. A web app has only the components its pages use, and the
+  agent adds another one, with its packages, when a new page needs it. See :ref:`how a run works <spec-driven-options>`.
 * **Pushing a run writes its history to the** ``.besser/`` **folder** of the repository: ``README.md`` is the index, and
   ``runs/`` has one file for each of the last 50 runs, with your request and the files that changed. Keep it in the
   repository. Everyone who can read the repository can read it.
@@ -940,6 +958,14 @@ Quantum circuits
 
 Other generators
 ~~~~~~~~~~~~~~~~
+
+**Only what the code uses.** A new agent imports the language model, speech and RAG classes its model has, no longer those of
+every provider. The Python, Pydantic, REST API, Qiskit, PyTorch, Hypothesis test and Django files have no unused import either.
+Two kinds of file keep some: the SQLAlchemy file its column types, for columns you add, and ``views.py`` and ``tests.py``, which
+Django itself writes for your own code, one each. The requirements of the standalone REST API no longer list SQLAlchemy
+and ``python-multipart``, those of a Django project without containers no PostgreSQL driver, and a Flutter app has the map
+packages only with a map. ``regenerate()`` removes none of this from a project that has it; ``generate()`` over an existing
+folder does. See :doc:`../../generators/regenerating`.
 
 **SQL.** The default value of an attribute is written into the script as a ``DEFAULT`` clause, so a row inserted by plain SQL
 gets it too, and so is an index for each foreign key. A link that closes a circle of tables, such as the required manager of

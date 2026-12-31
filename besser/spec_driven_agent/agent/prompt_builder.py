@@ -1803,7 +1803,7 @@ def links_skip_listeners(output_dir: str, backend: str) -> bool:
     return False
 
 
-def build_inventory(output_dir: str, domain_model, generator_name: str | None) -> str:
+def build_inventory(output_dir: str, domain_model, generator_name: str | None, options: dict | None = None) -> str:
     """
     Describe what the generator produced -- for the LLM's context.
 
@@ -1815,6 +1815,7 @@ def build_inventory(output_dir: str, domain_model, generator_name: str | None) -
             associations) are omitted rather than showing empty values.
         generator_name: Name of the generator that was used, or None for a
             project no generator wrote.
+        options: The generator's options the app was made with.
 
     Returns:
         A human-readable inventory string.
@@ -1866,7 +1867,7 @@ def build_inventory(output_dir: str, domain_model, generator_name: str | None) -
             # Sorted: both are sets of id-hashed elements, so their order changes between runs.
             class_names = sorted(c.name for c in domain_model.get_classes())
             enum_names = sorted(e.name for e in domain_model.get_enumerations())
-            served = generator_name in _CRUD_GENERATORS
+            served = generator_name in _CRUD_GENERATORS and not (options or {}).get("http_methods")
             lines.append(f"\n{'Entities with full CRUD' if served else 'Model classes'}: {', '.join(class_names)}")
             if enum_names:
                 lines.append(f"Enumerations: {', '.join(enum_names)}")
@@ -1882,8 +1883,9 @@ def build_inventory(output_dir: str, domain_model, generator_name: str | None) -
         lines.append("Frontend: React + TypeScript + Vite + Tailwind CSS")
         lines.append("Generated components (src/components/): configure them through the props and options "
                      "listed above (a TableBlock's `options` are TableComponent's TableOptions); edit their "
-                     "source only to fix a defect in it.")
-        lines.append("Docker: docker-compose.yml + Dockerfiles")
+                     "source only to fix a defect in it. add_component adds one that is not listed.")
+        if (options or {}).get("docker") is not False:
+            lines.append("Docker: docker-compose.yml + Dockerfiles")
         # List frontend pages
         pages = []
         for root, dirs, filenames in walk_plain(output_dir):

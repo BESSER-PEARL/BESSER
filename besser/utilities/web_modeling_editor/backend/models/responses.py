@@ -158,6 +158,8 @@ class GeneratorOptionInfo(ResponseModel):
     names: Optional[Literal["class"]]  # "class": the value is the name of a class of the model
     optional: bool  # an empty value switches the option off
     needs: Optional[str]  # what the model must hold for the option to have an effect
+    alone: List[str]  # those of the choices that stand by themselves: with one, no other can be chosen
+    more: bool  # rarely needed: the dialog folds it under the others
 
 
 class GeneratorOptions(ResponseModel):

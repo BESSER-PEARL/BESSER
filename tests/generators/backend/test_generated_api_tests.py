@@ -306,7 +306,7 @@ def test_a_class_without_a_valid_payload_gets_a_skipped_test_that_says_why(tmp_p
 def test_the_tests_use_only_the_generated_http_methods(tmp_path, library_book_author_model):
     counts, output = _run_generated_tests(library_book_author_model, tmp_path, http_methods=["GET", "POST"])
 
-    assert counts == {"passed": 3}, output
+    assert counts == {"passed": 4}, output  # one of them: the other methods answer 405
     text = (tmp_path / "tests" / "test_generated_api.py").read_text(encoding="utf-8")
     assert "client.put(" not in text and "client.delete(" not in text
 

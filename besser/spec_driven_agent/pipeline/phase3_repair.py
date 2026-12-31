@@ -2152,6 +2152,7 @@ class Phase3RepairMixin:
             self._snapshot_calls = len(self.tool_calls_log)
             self._snapshot_task_writes = self.executor.task_writes()
             self._snapshot_check_credits = self.executor.check_credits()
+            self._snapshot_generated = (self._generator_options, self._screen_output)
             self._keep_workflows()
             # The snapshot copied the sealed records: a restore puts their seal back with them.
             keep_snapshot_seal(self.output_dir)
@@ -2229,6 +2230,8 @@ class Phase3RepairMixin:
                 call["rolled_back"] = True
             self.executor.restore_task_writes(self._snapshot_task_writes)
             self.executor.restore_check_credits(self._snapshot_check_credits)
+            # A component added since then is gone with its files.
+            self._generator_options, self._screen_output = self._snapshot_generated
             self._restore_workflows(*self._snapshot_workflows)
         logger.info("Restored from snapshot")
         return True

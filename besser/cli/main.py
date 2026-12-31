@@ -21,6 +21,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from besser.cli import (
     commands,
+    component_command,
     image_import,
     migrate_command,
     open_command,
@@ -31,6 +32,7 @@ from besser.cli import (
 )
 from besser.cli.completion import COMPLETION_SHELLS, completion_script
 from besser.cli.config import CONFIG_FILENAME
+from besser.cli.guide_topics import TOPICS
 from besser.cli.importing import IMPORT_FORMATS, PICTURE_SUFFIXES
 from besser.cli.language_model import refuse_key_option
 from besser.cli.agent_edit import PROVIDERS, REPLY_KINDS
@@ -106,8 +108,9 @@ start a project ('init' writes model.py, besser.toml and the rules for a coding 
   besser convert shop.puml -o model.py         first, when you have a diagram: 'init' keeps this model.py
 
 then, again and again:
-  besser info model.py                         the model and the API's routes, in place of reading files
+  besser info                                  the model and the API's routes, in place of reading files
   besser model add-attribute Book score:int=0  change the model without reading or patching model.py
+  besser plan                                  the files, routes and packages a build makes, and why
   besser apply                                 after each change: validate, build, run the tests
   besser run --check                           start the application, see that it answers, stop it
   besser run --chat                            talk to a generated agent in the terminal
@@ -568,6 +571,7 @@ class _Parser(argparse.ArgumentParser):
 # ``run(args)`` makes its ``Result``. What only running it needs is imported there, not with the module.
 _COMMAND_MODULES: Dict[str, ModuleType] = {
     "run": run_command,
+    "component": component_command,
     "migrate": migrate_command,
     "view": view_command,
     "open": open_command,
@@ -587,7 +591,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     common.add_argument(
         "-q", "--quiet", action="store_true", default=argparse.SUPPRESS,
-        help="print only errors and the output of completion, generators, guide, info, new --list, open, schema, "
+        help="print only errors and the output of completion, generators, guide, info, new --list, open, plan, schema, "
              "view without -o and --version (and, with --strict, the warnings that fail the run)",
     )
     common.add_argument(
@@ -657,13 +661,16 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--kind", choices=list(STARTERS),
                       help=f"the kind of model to start from (default: {DEFAULT_KIND}, or what an existing model.py holds)")
 
-    add_command(
+    guide = add_command(
         "guide", "print the rules for a coding agent",
-        "Print what a coding agent needs to work in a BESSER project, in about 6 KB: what not to read,\n"
-        "the commands that change the model, the one command after a change, and where hand-written\n"
-        "code goes; with the lines on screens when an output of besser.toml in the current folder reads\n"
-        "a GUI model (web_app). 'besser new' and 'besser init' write it to AGENTS.md.",
+        "Print what a coding agent needs to work in a BESSER project, in about 3 KB: what not to read,\n"
+        "how to change the model, the one command after a change, where hand-written code goes, and the\n"
+        "topics; with pages when an output of besser.toml in the current folder reads a GUI model\n"
+        "(web_app). 'besser new' and 'besser init' write it to AGENTS.md. With a TOPIC, print the rest\n"
+        "on it:\n\n"
+        + "".join(f"  {topic:<9} {about}\n" for topic, about in TOPICS.items()),
     )
+    guide.add_argument("topic", nargs="?", choices=list(TOPICS), help="what to read more on")
 
     schema = add_command(
         "schema", "describe the model formats, the JSON output and besser.toml",
@@ -711,7 +718,7 @@ def build_parser() -> argparse.ArgumentParser:
         "Print what a model file holds: its models, the classes, attributes and associations of a\n"
         "domain model, and the generators that can run on the file.\n\n" + _EXECUTES_PYTHON,
     )
-    info.add_argument("model", help=_MODEL_HELP)
+    info.add_argument("model", nargs="?", help=f"{_MODEL_HELP} (default: the model file {CONFIG_FILENAME} names)")
     info.add_argument("--class", dest="class_name", metavar="CLASS",
                       help="describe one class in full: members, inherited attributes, association ends, "
                            "constraints, the backend's routes and code names for it, and its page")
@@ -777,11 +784,19 @@ def build_parser() -> argparse.ArgumentParser:
         "Exit status, that of the worst output: an output that fails does not stop the others.\n\n"
         + _EXECUTES_PYTHON,
     )
-    build.add_argument("output_name", nargs="*", metavar="output",
-                       help="the outputs to build, by the NAME of their [output.NAME] table (default: all)")
-    build.add_argument("-c", "--config", default=CONFIG_FILENAME, metavar="FILE",
-                       help=f"the configuration file (default: {CONFIG_FILENAME} in the current directory)")
     add_dry_run(build)
+
+    plan = add_command(
+        "plan", "show what 'besser build' would make, and why",
+        "List the files, routes and packages that 'besser build' would make, each with its reason, and\n"
+        "write nothing. What the options leave out of an app that is there comes first: it stays until you\n"
+        "set remove_left_out = true in the options of the output.\n\n" + _EXECUTES_PYTHON,
+    )
+    for command, does in ((build, "build"), (plan, "plan")):
+        command.add_argument("output_name", nargs="*", metavar="output",
+                             help=f"the outputs to {does}, by the NAME of their [output.NAME] table (default: all)")
+        command.add_argument("-c", "--config", default=CONFIG_FILENAME, metavar="FILE",
+                             help=f"the configuration file (default: {CONFIG_FILENAME} in the current directory)")
 
     apply = add_command(
         "apply", "build every output, then run the tests",
@@ -961,13 +976,15 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Optional[
     if args.command == "init":
         return commands.init(args.folder, kind=args.kind)
     if args.command == "guide":
-        return commands.guide()
+        return commands.guide(args.topic)
     if args.command == "apply":
         return commands.apply(config_path=args.config)
     if args.command == "schema":
         return commands.schema(args.topic)
     if args.command == "build":
         return commands.build(args.output_name, config_path=args.config, dry_run=args.dry_run)
+    if args.command == "plan":
+        return commands.plan(args.output_name, config_path=args.config)
     if args.command == "validate":
         return commands.validate(args.model, strict=args.strict, exec_py=args.exec_py, ocl=args.ocl)
     if args.command == "info":

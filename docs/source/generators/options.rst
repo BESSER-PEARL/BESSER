@@ -7,15 +7,23 @@ What you can choose for each generator. An option has the same name everywhere:
   kept with the project.
 - **Python**: a keyword argument of the generator class, for example
   ``SQLGenerator(model, sql_dialect="postgresql")``.
-- **Command line**: see :doc:`../cli`.
+- **Command line**: ``--option sql_dialect=postgresql`` for one run, a list with commas:
+  ``--option http_methods=GET,POST``. See :doc:`../cli`.
+- **besser.toml**: ``options = { http_methods = ["GET", "POST"] }`` of an output. ``besser plan`` then shows the files,
+  routes and packages, each with its reason. See :ref:`besser plan <cli-plan>`.
 - **HTTP API**: a key of ``config`` in a generation request, see :doc:`../web_editor_backend`.
 
 An option you leave out keeps its default. A value an option does not take is refused with a message
 that names the option and what it takes. A generator that is not listed has no options.
 
+``besser init`` turns some options of a new ``backend`` or ``web_app`` on and writes them to ``besser.toml``: ``tests``,
+``uniform_responses``, and ``extra_routes``, which leaves out the routes that nobody calls. Without that file the defaults
+below apply.
+
 To add an option, give the constructor of the generator an argument and declare it once, as a
 ``GeneratorOption`` in the generator's entry of ``besser/generators/registry.py``. The editor's dialog,
-the HTTP API and the command line then offer and check it. Refresh the tables below with
+the HTTP API and the command line then offer and check it. With ``more=True`` the dialog folds it under the settings that
+most people choose. Refresh the tables below with
 ``python docs/write_generator_options.py``.
 
 .. The rest of this page is written by docs/write_generator_options.py from besser/generators/registry.py.
@@ -139,8 +147,24 @@ FastAPI backend (CRUD + ORM + schemas) (``backend``)
      - Only people with an account see and change the data. Make the first account before you share the app: the first to register becomes the administrator, then sign-up closes. Everyone signed in sees and changes all records. The API's docs and health check stay public. When it is off, everyone who reaches the app can change its data.
      - on, off
      - off
-   * - ``docker_image``
+   * - ``docker``
      - Also write a Dockerfile that builds an image of the API.
+     - on, off
+     - off
+   * - ``extra_routes``
+     - Routes besides create, read, update, delete and search: bulk = /x/bulk/, paginated = /x/paginated/, links = /x/{id}/<end>/; none = no such route; auto = every one, as who calls the API is not known.
+     - any of ``auto``, ``none``, ``bulk``, ``paginated``, ``links``
+     - ``bulk``, ``paginated``, ``links``
+   * - ``docs``
+     - Write README.md (how to run it) and API.md (its routes); api_contract.json is always written.
+     - on, off
+     - on
+   * - ``launcher``
+     - End main_api.py with the lines that start it; without them, uvicorn main_api:app does.
+     - on, off
+     - on
+   * - ``remove_left_out``
+     - Generating again keeps the routes and files that the app has and the settings leave out, and a warning lists them. This takes them out.
      - on, off
      - off
 
@@ -171,10 +195,38 @@ full-stack web app (FastAPI + React + Docker) (``web_app``)
      - Only people with an account see and change the data. Make the first account before you share the app: the first to register becomes the administrator, then sign-up closes. Everyone signed in sees and changes all records. The API's docs and health check stay public. When it is off, everyone who reaches the app can change its data.
      - on, off
      - off
+   * - ``components``
+     - Components to write although no page uses them, for code of your own, such as FormBlock.
+     - a list
+     - none
    * - ``docker_name``
      - Name of the app's containers and of the volume with its records, instead of the folder's name: apps in folders of the same name then keep their own records. Under a new name the app starts without records.
      - text
      - none
+   * - ``http_methods``
+     - Which operations the API offers. The pages need those that they use.
+     - any of ``GET``, ``POST``, ``PUT``, ``DELETE``
+     - ``GET``, ``POST``, ``PUT``, ``DELETE``
+   * - ``extra_routes``
+     - Routes besides create, read, update, delete and search: bulk = /x/bulk/, paginated = /x/paginated/, links = /x/{id}/<end>/; none = no such route; auto = those that the pages use.
+     - any of ``auto``, ``none``, ``bulk``, ``paginated``, ``links``
+     - ``bulk``, ``paginated``, ``links``
+   * - ``docker``
+     - Write docker-compose.yml and the Dockerfiles.
+     - on, off
+     - on
+   * - ``docs``
+     - Write README.md (how to run it) and API.md (its routes); api_contract.json is always written.
+     - on, off
+     - on
+   * - ``launcher``
+     - Write start.py and end main_api.py with the lines that start it; the Docker files need them.
+     - on, off
+     - on
+   * - ``remove_left_out``
+     - Generating again keeps the routes and files that the app has and the settings leave out, and a warning lists them. This takes them out.
+     - on, off
+     - off
 
 SQLAlchemy ORM models (``sqlalchemy``)
 --------------------------------------
@@ -303,6 +355,10 @@ React frontend (``react``)
      - Creating, updating and listing answer in the same JSON shape as reading one record, for every class; otherwise the shape depends on the links of the class.
      - on, off
      - off
+   * - ``components``
+     - Components to write although no page uses them, for code of your own, such as FormBlock.
+     - a list
+     - none
 
 PyTorch neural network (``pytorch``)
 ------------------------------------

@@ -134,6 +134,8 @@ class Checkpoint:
     # Set once the packaged run's installed and built folders were removed
     # (``mark_dependencies_removed``): a resume must install them again.
     dependencies_removed: bool = False
+    # The generator's options the app was made with (``pipeline/generator_options.py``).
+    generator_options: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -173,6 +175,7 @@ class Checkpoint:
             "routed_stack": self.routed_stack,
             "architecture": self.architecture,
             "dependencies_removed": self.dependencies_removed,
+            "generator_options": self.generator_options,
         }
 
 
@@ -494,6 +497,7 @@ def load_checkpoint(output_dir: str) -> Checkpoint | None:
             routed_stack=data.get("routed_stack") if isinstance(data.get("routed_stack"), str) else None,
             architecture=_planned_architecture(data.get("architecture")),
             dependencies_removed=data.get("dependencies_removed") is True,
+            generator_options=data.get("generator_options") if isinstance(data.get("generator_options"), dict) else {},
         )
     except (KeyError, ValueError, TypeError) as exc:
         logger.warning("Checkpoint at %s has unexpected shape: %s", path, exc)

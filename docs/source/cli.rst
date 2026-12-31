@@ -35,16 +35,16 @@ before ``init``, ``apply`` also runs tests of the API it generated.
    * - ``besser new <file> [--kind KIND]``
      - Writes a starter model to edit, of any model kind (``--list`` names them),
        and, in a project, the agent guide beside it.
-   * - ``besser guide``
-     - Prints the rules a coding agent follows in a BESSER project.
+   * - ``besser guide [topic]``
+     - Prints the rules a coding agent follows in a BESSER project, or the rest on one topic.
    * - ``besser schema [topic]``
      - Describes the formats: the B-UML classes of a model kind, the editor
        project JSON Schema, the ``--json`` output, ``besser.toml``.
    * - ``besser validate [model|dir]...``
      - Runs ``validate()`` on every model in each file or directory;
        ``--ocl`` checks the OCL constraints too.
-   * - ``besser info <model> [--class X]``
-     - Summarises the models of a file and names the generators that read it;
+   * - ``besser info [model] [--class X]``
+     - Summarises the models of a file (default: the one ``besser.toml`` names) and names the generators that read it;
        ``--class`` describes one class in full.
    * - ``besser model <operation> ...``
      - Changes a model of a ``.py`` file in place, of any kind: classes and
@@ -65,6 +65,8 @@ before ``init``, ``apply`` also runs tests of the API it generated.
    * - ``besser build [output]...``
      - Generates every output listed in ``besser.toml``: ``generate`` the first
        time, ``regenerate`` afterwards.
+   * - ``besser plan [output]...``
+     - Shows the files, routes and packages ``build`` would make, and why.
    * - ``besser apply``
      - ``build``, then the ``test`` command of ``besser.toml``: the one command
        to run after a model change.
@@ -78,6 +80,9 @@ before ``init``, ``apply`` also runs tests of the API it generated.
    * - ``besser migrate [output]``
      - Changes the SQLite database of a generated backend to the changed model
        and keeps its rows (``besser[migrate]``): :doc:`cli/migrate`.
+   * - ``besser component add <name>``
+     - Adds a component of the library to a generated frontend, for code of your
+       own; ``remove-unused`` lists the files nothing uses: :ref:`react-components`.
    * - ``besser push <owner/repo>``
      - Puts the project on GitHub, laid out as the web editor does:
        :doc:`cli/push`.
@@ -312,7 +317,7 @@ generated folders of ``besser.toml`` out of searches. Elsewhere it writes the
 model alone and a note says why: the guide sends the agent to ``besser apply``
 and ``besser model``, which read ``besser.toml``. What people wrote in those
 files is kept, and so are their line endings: each block sits between markers and
-is replaced in place, and a file already up to date is not rewritten. A block
+is replaced in place (a guide you edited is not), and a file already up to date is not rewritten. A block
 whose end marker is missing is left as it is, with a warning naming the marker to
 put back. ``--no-agent-files`` writes the model
 alone.
@@ -381,9 +386,11 @@ neither a ``besser.toml`` nor the agent files, which describe the
    [output.backend]
    generator = "backend"
    dir = "backend"
-   options = { tests = true, uniform_responses = true }
+   options = { tests = true, uniform_responses = true, extra_routes = "none" }
 
-Both options are also on the ``web_app`` output of ``--kind gui``. ``uniform_responses`` makes
+The ``web_app`` output of ``--kind gui`` has them too, with ``extra_routes = "auto"``: the routes for several records at once,
+for a page of a list and for the links of a record are only there when a page uses them, and a backend alone has none
+(see :ref:`backend-lean`). ``uniform_responses`` makes
 ``POST /x/`` and ``PUT /x/{x_id}/`` of the generated API answer what
 ``GET /x/{x_id}/`` answers, for every class; it is off by default, for apps
 generated before it (see :ref:`backend-response-shapes`). A web app also gets a ``docker_name`` made of the name of
@@ -408,44 +415,58 @@ is left alone.
 ``besser guide``
 ----------------
 
-Prints the guide ``new`` and ``init`` write to ``AGENTS.md`` in the current
-folder, in about 5.6 KB (81 lines): the :ref:`defaults for coding agents <cli-agents>`, the ``besser model``
-commands, a route of ``extensions.py`` with its database imports as code to copy, that ``besser apply`` runs the
-generated tests and gives the project's own tests a ``client`` fixture, and
-what the ``backend`` generator's API answers, so that an agent needs neither
-the generated code nor this documentation. The guide follows ``besser.toml``:
+.. code-block:: console
 
-* a project without a web application (a neural network, a quantum circuit, a
-  process, a deployment, Python classes, ...) gets a guide of under 1 KB for its
-  kind of model instead: how to read, change, build and run it;
+   $ besser guide          # the guide
+   $ besser guide pages    # the rest on one topic
 
-* it names the project's file for hand-written backend code by its path
-  (``web_app/backend/extensions.py``), when the project has one such file;
+Prints the guide ``new`` and ``init`` write to ``AGENTS.md`` in the current folder: the
+:ref:`defaults for coding agents <cli-agents>`, one ``besser model batch`` to change the model with, ``besser apply``,
+where hand-written code goes, and the list of topics. An agent pays for the guide in every request, so it is about
+2.4 KB, 3 KB with pages. What it leaves out is one command away, ``besser guide TOPIC``:
 
-* a project that generates a backend only gets a guide without a word on pages or a
-  frontend;
+.. list-table::
+   :header-rows: 1
+   :widths: 18 82
 
-* an output that reads a GUI model (``web_app``, ``react``, ``flutter``) adds
-  the lines on pages: ``add-screen``, ``add-menu``,
-  ``add-column``, ``add-link``, ``add-page`` with its cards and charts and
-  the commands that remove them, the
-  tables that follow their class, and, for a ``web_app`` or ``react`` output,
-  that anything else in the UI goes in the frontend's ``src/extensions.tsx``
-  (see :doc:`generators/react`), named by its path when the project has one
-  frontend, never in a generated page, and how code there calls the API
-  (the generated client's ``bookApi`` objects and ``apiRequest``);
-* a ``backend`` or ``web_app`` output without ``tests = true`` gets, in place
-  of the line on the generated tests, a ``tests/conftest.py`` to write with a
-  ``client`` fixture;
-* one without ``uniform_responses = true`` gets the two shapes ``POST`` and
-  ``PUT`` then answer, and how to read either.
+   * - Topic
+     - What it has
+   * - ``model``
+     - Every operation of ``besser model`` on classes, as lines to copy: inheritance, association classes, methods,
+       constraints, changes in place, renames.
+   * - ``pages``
+     - Tables, columns, the menu, cards, charts, links and titles.
+   * - ``ui``
+     - The frontend's ``src/extensions.tsx`` (see :doc:`generators/react`), the generated API client, and
+       ``besser component``.
+   * - ``code``
+     - An ``extensions.py`` with a route, a rule and the imports it needs.
+   * - ``api``
+     - What the ``backend`` generator's API takes and answers.
+   * - ``tests``
+     - The ``client`` fixture; without ``tests = true``, a ``tests/conftest.py`` to write with it.
+   * - ``run``
+     - ``besser run``, and ``besser migrate`` after a rename.
+   * - ``settings``
+     - ``besser plan`` and the options of an output.
+   * - ``agent``
+     - Every change to a conversational agent.
 
-``besser init`` turns both options on, so a new project reads the short guide.
-``besser build`` (and so ``apply``) keeps the guide in ``AGENTS.md`` in step with
-``besser.toml``, as it keeps ``.ignore``; an ``AGENTS.md`` without the guide's block
-is left alone. A build that does not run one of the
+The guide and the topics follow ``besser.toml``:
+
+* they name the project's files for hand-written code by their paths (``web_app/backend/extensions.py``), when the
+  project has one such file;
+* the guide has pages in its example, and lists ``pages`` and ``ui``, only when an output has them;
+* ``tests`` and ``api`` say what holds with the output's ``tests`` and ``uniform_responses`` options;
+* a project without a web application (a neural network, a quantum circuit, a process, a deployment, Python classes,
+  ...) gets a guide of under 1 KB for its kind of model instead, and a conversational agent one of its own.
+
+``besser build`` (and so ``apply``) keeps the guide in ``AGENTS.md`` in step with ``besser.toml``, as it keeps
+``.ignore``; an ``AGENTS.md`` without the guide's block is left alone. A guide you edited is kept: the block holds a
+digest of what BESSER wrote, and when BESSER's guide becomes another one, a warning says how to get it. A block without
+a digest, from an earlier build of the command, is kept the same way. A build that does not run one of the
 :ref:`project's own generators <cli-own-generator>` leaves the guide as it is and warns.
-``--json`` puts it in ``guide``.
+``--json`` puts the text in ``guide``, and the topic in ``topic``.
 
 ``besser schema``
 -----------------
@@ -724,6 +745,9 @@ The check is opt-in, since it needs that optional package.
 
 ``besser info``
 ---------------
+
+In a project, ``besser info`` needs no file name: it reads the model that ``besser.toml`` names, and lists the routes that
+its options give the app.
 
 .. code-block:: console
 
@@ -1661,7 +1685,8 @@ versions, and a file then changes without the model having changed.
 ``regenerate`` takes the same ``--option`` and ``--use`` as ``generate``. Give
 the same options on every run: a different option changes the output like a
 model change does. A switch that you leave out is off, and the files it added
-(``tests``, ``docker_image``, ``containerization``) are removed.
+(``containerization``) are removed. A ``backend`` or ``web_app`` keeps its routes
+and files until you agree: see :ref:`backend-lean`.
 
 **Sign-in is the exception:** a ``backend`` or ``web_app`` that asks people to sign in goes on doing so when you leave
 ``accounts`` out, with ``regenerate``, ``generate --force``, ``generate --keep-edits`` and ``build``, and a warning says so.
@@ -1819,6 +1844,35 @@ The ``backend`` generator (and the backend of ``web_app``) loads
 outside the output directory and imports the generated code. Either way it
 survives every ``build``. A directory generated before the header existed
 adopts (``regenerate --adopt``) without reading the header as an edit.
+
+.. _cli-plan:
+
+``besser plan``
+~~~~~~~~~~~~~~~
+
+Shows what ``besser build`` would make, and why, and writes nothing. It takes the same outputs and ``-c FILE``:
+
+.. code-block:: console
+
+   $ besser plan
+   Dry run: nothing was written.
+   [backend] backend -> backend
+     Left out by the options, and kept until you set remove_left_out = true in them:
+       POST /book/bulk/
+       ...
+     17 files:
+       unchanged  backend/API.md          docs: how to run it, or what its routes are
+       ...
+     40 routes:
+       GET        /book/                  every class: create, read, update, delete and search
+       ...
+     9 packages:
+       fastapi    serves the API
+       ...
+
+What an option leaves out of an app that is there comes first. ``build`` keeps it, with a warning, until you set
+``remove_left_out = true`` in the options of the output; ``plan`` then lists it under "Would be taken out". With ``--json``,
+``outputs`` holds, per output, its ``files``, ``routes``, ``packages``, ``kept`` and ``removed``.
 
 .. _cli-own-generator:
 
@@ -2293,7 +2347,7 @@ Each command adds its own:
    * - ``init``
      - ``folder`` and ``kind``.
    * - ``guide``
-     - ``guide``: the text ``AGENTS.md`` gets.
+     - ``guide``: the text ``AGENTS.md`` gets, or that of ``topic``.
    * - ``convert``
      - ``input`` (the first of ``inputs``), ``inputs``, ``output``,
        ``dry_run`` and ``models`` (per model written its ``name``, ``kind``
@@ -2501,9 +2555,9 @@ and what ``besser guide`` prints:
    the generated folders, nor ``.besser_generated.json``. ``.ignore`` keeps them
    out of ripgrep's searches, and every generated file says in its first line
    that it is generated. What the generated ``backend`` does (its routes, the
-   request bodies, which OCL constraints it enforces) is in the guide.
-2. **No documentation, sources or help.** The guide is the whole of what the
-   agent needs; reading this page or BESSER's code costs more than the guide.
+   request bodies, which OCL constraints it enforces) is in ``besser guide api``.
+2. **No documentation, sources or help.** The guide and its topics are the whole of
+   what the agent needs; reading this page or BESSER's code costs more.
 3. **``besser info model.py`` instead of the model file**: the classes,
    attributes (optional, defaults), enumerations, associations, constraints and
    the API's routes in a few hundred tokens; ``--class X`` gives one class with

@@ -29,9 +29,9 @@ def test_the_documented_check_names_the_imports_of_files_that_the_merge_deletes(
         for name, text in files.items():
             (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
             (tmp_path / name).write_text(text, encoding="utf-8")
-        run("git add -A && git -c user.name=a -c user.email=a@a commit -m files")
+        run("git add -A && git commit -m files")
 
-    run("git init -b generated")
+    run("git init -b generated && git config user.name a && git config user.email a@a")
     write({CHART: "export const Bar = 1;\n", "backend/routers/loan.py": "router = 1\n", "backend/unused.py": "", "kept.py": "a = 1\n"})
     run("git switch -c main")
     write(OWN)

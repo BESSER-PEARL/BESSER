@@ -208,7 +208,9 @@ class ReactGenerator(GuiSerializationMixin, PageBuilderMixin, GeneratorInterface
             wanted |= {rel for rel in offered if not rel.startswith(ACCOUNTS) and earlier.has(rel)}
         for rel, text in (*self._texts.items(), *users.items()):
             wanted |= imported_files(rel, text, offered)
-        charts = charts_to_load(users, list(self._texts.values()), wanted)
+        # Its owner deleted it, and importing it would break the build
+        deleted = {rel for rel in wanted if rel in earlier.recorded and earlier.text(rel) is None}
+        charts = charts_to_load(users, list(self._texts.values()), wanted - deleted)
         context["charts"] = {name: os.path.basename(CHARTS[name]).removesuffix(".tsx") for name in charts}
         while wanted:
             rel = min(wanted)

@@ -140,7 +140,8 @@ def test_an_app_keeps_its_files_and_its_owners_edits(full):
     before = files(folder)
     pie = folder / "src/components/charts/PieChartComponent.tsx"
     pie.write_text(before["src/components/charts/PieChartComponent.tsx"] + "// mine\n", encoding="utf-8")
-    (folder / "src/components/runtime/MapBlock.tsx").unlink()
+    for name in ("runtime/MapBlock", "charts/RadarChartComponent"):
+        (folder / f"src/components/{name}.tsx").unlink()
     edited = files(folder)
 
     report = lean().regenerate()
@@ -148,6 +149,8 @@ def test_an_app_keeps_its_files_and_its_owners_edits(full):
     assert not report.deleted and not report.conflicted
     assert after.keys() == edited.keys(), "a deleted file stays deleted, and nothing else leaves"
     assert after["src/components/charts/PieChartComponent.tsx"].endswith("// mine\n")
+    assert "PieChart" in after["src/components/runtime/ChartBlock.tsx"]
+    assert "RadarChart" not in after["src/components/runtime/ChartBlock.tsx"], "it would import a file that is gone"
     assert json.loads(after["package.json"]) == json.loads(before["package.json"])
 
     again = lean().regenerate()

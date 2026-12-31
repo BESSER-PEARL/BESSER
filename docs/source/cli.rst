@@ -78,6 +78,9 @@ before ``init``, ``apply`` also runs tests of the API it generated.
    * - ``besser migrate [output]``
      - Changes the SQLite database of a generated backend to the changed model
        and keeps its rows (``besser[migrate]``): :doc:`cli/migrate`.
+   * - ``besser component add <name>``
+     - Adds a component of the library to a generated frontend, for code of your
+       own; ``remove-unused`` lists the files nothing uses: :ref:`react-components`.
    * - ``besser push <owner/repo>``
      - Puts the project on GitHub, laid out as the web editor does:
        :doc:`cli/push`.

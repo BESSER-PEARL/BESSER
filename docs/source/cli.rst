@@ -1866,7 +1866,7 @@ Shows what ``besser build`` would make, and why, and writes nothing. It takes th
      40 routes:
        GET        /book/                  every class: create, read, update, delete and search
        ...
-     9 packages:
+     6 packages:
        fastapi    serves the API
        ...
 

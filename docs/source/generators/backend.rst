@@ -985,7 +985,8 @@ How the model shapes these endpoints:
   there is still required: the first record without it is refused with ``409`` until
   :doc:`besser migrate <../cli/migrate>` has changed the table.
 * An id in a request body that names no record is answered ``404``, at every kind of association end, as is one in
-  the path. ``POST /{entity}/bulk/`` answers ``400`` instead, with the errors, and creates nothing.
+  the path. ``POST /{entity}/bulk/`` answers ``400`` instead, with the errors, and creates nothing; a record
+  that names a list of links is refused with ``422``.
   The OpenAPI document declares the ``404`` and ``422`` of the create and update routes; the ``detail`` of a ``422``
   is a text for a missing link or a broken rule, and a list for a value of the wrong type.
 * A ``DELETE`` that would leave another record without a link it requires is

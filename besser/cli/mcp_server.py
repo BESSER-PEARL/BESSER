@@ -333,7 +333,7 @@ def _generators(tools: Tools, args: dict[str, Any]) -> Result:
 def _generate(tools: Tools, args: dict[str, Any]) -> Result:
     return commands.generate(
         args["generator"], str(tools.model_path(args["model"])), str(tools.output_path(args["output_dir"], "output_dir")),
-        commands.option_assignments(args.get("options")), args.get("use", []), args.get("force", False),
+        args.get("options") or [], args.get("use", []), args.get("force", False),
         dry_run=args.get("dry_run", False), root=tools.root,
     )
 
@@ -341,7 +341,7 @@ def _generate(tools: Tools, args: dict[str, Any]) -> Result:
 def _regenerate(tools: Tools, args: dict[str, Any]) -> Result:
     return commands.regenerate(
         args["generator"], str(tools.model_path(args["model"])), str(tools.output_path(args["output_dir"], "output_dir")),
-        commands.option_assignments(args.get("options")), args.get("use", []), args.get("adopt", False),
+        args.get("options") or [], args.get("use", []), args.get("adopt", False),
         dry_run=args.get("dry_run", False),
     )
 

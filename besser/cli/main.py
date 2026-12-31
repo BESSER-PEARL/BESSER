@@ -107,8 +107,9 @@ start a project ('init' writes model.py, besser.toml and the rules for a coding 
   besser convert shop.puml -o model.py         first, when you have a diagram: 'init' keeps this model.py
 
 then, again and again:
-  besser info model.py                         the model and the API's routes, in place of reading files
+  besser info                                  the model and the API's routes, in place of reading files
   besser model add-attribute Book score:int=0  change the model without reading or patching model.py
+  besser plan                                  the files, routes and packages a build makes, and why
   besser apply                                 after each change: validate, build, run the tests
   besser run --check                           start the application, see that it answers, stop it
   besser run --chat                            talk to a generated agent in the terminal
@@ -589,7 +590,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     common.add_argument(
         "-q", "--quiet", action="store_true", default=argparse.SUPPRESS,
-        help="print only errors and the output of completion, generators, guide, info, new --list, open, schema, "
+        help="print only errors and the output of completion, generators, guide, info, new --list, open, plan, schema, "
              "view without -o and --version (and, with --strict, the warnings that fail the run)",
     )
     common.add_argument(
@@ -713,7 +714,7 @@ def build_parser() -> argparse.ArgumentParser:
         "Print what a model file holds: its models, the classes, attributes and associations of a\n"
         "domain model, and the generators that can run on the file.\n\n" + _EXECUTES_PYTHON,
     )
-    info.add_argument("model", help=_MODEL_HELP)
+    info.add_argument("model", nargs="?", help=f"{_MODEL_HELP} (default: the model file {CONFIG_FILENAME} names)")
     info.add_argument("--class", dest="class_name", metavar="CLASS",
                       help="describe one class in full: members, inherited attributes, association ends, "
                            "constraints, the backend's routes and code names for it, and its page")
@@ -779,11 +780,19 @@ def build_parser() -> argparse.ArgumentParser:
         "Exit status, that of the worst output: an output that fails does not stop the others.\n\n"
         + _EXECUTES_PYTHON,
     )
-    build.add_argument("output_name", nargs="*", metavar="output",
-                       help="the outputs to build, by the NAME of their [output.NAME] table (default: all)")
-    build.add_argument("-c", "--config", default=CONFIG_FILENAME, metavar="FILE",
-                       help=f"the configuration file (default: {CONFIG_FILENAME} in the current directory)")
     add_dry_run(build)
+
+    plan = add_command(
+        "plan", "show what 'besser build' would make, and why",
+        "List the files, routes and packages that 'besser build' would make, each with its reason, and\n"
+        "write nothing. What the options leave out of an app that is there comes first: it stays until you\n"
+        "set remove_left_out = true in the options of the output.\n\n" + _EXECUTES_PYTHON,
+    )
+    for command, does in ((build, "build"), (plan, "plan")):
+        command.add_argument("output_name", nargs="*", metavar="output",
+                             help=f"the outputs to {does}, by the NAME of their [output.NAME] table (default: all)")
+        command.add_argument("-c", "--config", default=CONFIG_FILENAME, metavar="FILE",
+                             help=f"the configuration file (default: {CONFIG_FILENAME} in the current directory)")
 
     apply = add_command(
         "apply", "build every output, then run the tests",
@@ -970,6 +979,8 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Optional[
         return commands.schema(args.topic)
     if args.command == "build":
         return commands.build(args.output_name, config_path=args.config, dry_run=args.dry_run)
+    if args.command == "plan":
+        return commands.plan(args.output_name, config_path=args.config)
     if args.command == "validate":
         return commands.validate(args.model, strict=args.strict, exec_py=args.exec_py, ocl=args.ocl)
     if args.command == "info":

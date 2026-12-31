@@ -264,6 +264,14 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
         "outputs": {"type": "array", "description": "per output built: its name and the object of the generate "
                                                     "or regenerate run that built it"},
     },
+    "plan": {
+        "config": {"type": "string", "description": "the configuration file read"},
+        "outputs": {"type": "array", "description": "per output: name, generator, output_dir, files (path, state, reason; "
+                                                    "state is new, changed, merged, conflicted, unchanged or deleted), "
+                                                    "routes (method, path, reason), packages (name, file, reason), "
+                                                    "kept (what the options leave out and the app has: it stays until "
+                                                    "remove_left_out is true) and removed (what build would take out)"},
+    },
     "apply": {
         "config": {"type": "string", "description": "the configuration file read"},
         "dry_run": {"type": "boolean"},

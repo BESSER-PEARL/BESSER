@@ -49,8 +49,8 @@ def _reason(path: str) -> str:
     return next((reason for pattern, reason in _FILE_REASONS if pattern.match(path)), "always: made from the model")
 
 
-def _package_reason(name: str) -> str:
-    return _PACKAGE_REASONS.get(name, "builds the React app")
+def _package_reason(name: str, path: str) -> str:
+    return _PACKAGE_REASONS.get(name, "builds the React app" if path.endswith("package.json") else "the code uses it")
 
 
 def _packages(path: str, content: str) -> list[dict[str, str]]:
@@ -59,7 +59,7 @@ def _packages(path: str, content: str) -> list[dict[str, str]]:
     else:
         manifest = json.loads(content)
         names = [*manifest.get("dependencies", {}), *manifest.get("devDependencies", {})]
-    return [{"name": name, "file": path, "reason": _package_reason(name)} for name in names]
+    return [{"name": name, "file": path, "reason": _package_reason(name, path)} for name in names]
 
 
 def _route_reason(route: Mapping[str, Any], extra_routes: list[str] | None, kept: list[str]) -> str:

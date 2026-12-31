@@ -69,6 +69,29 @@ def test_the_unused_files_are_listed_and_leave_with_yes_only(project):
     assert snapshot(project) == clean
 
 
+def test_a_component_and_fewer_routes_go_together(project):
+    """The command changes nothing about the routes that the settings leave out, or that the app keeps."""
+    routes = "web_app/backend/api_contract.json"
+    client = "web_app/frontend/src/api/generated/client.ts"
+    whole = snapshot(project)
+    assert b"/book/bulk/" in whole[routes] and b"/book/bulk/" in whole[client]
+    toml = (project / "besser.toml").read_text(encoding="utf-8")
+    (project / "besser.toml").write_text(
+        toml.replace("tests = true", 'tests = true, extra_routes = "none"'), encoding="utf-8")
+    assert commands.build().exit_code == 0
+    assert add_component("BarChartComponent").exit_code == 0
+    kept = snapshot(project)
+    assert CHART in kept and (kept[routes], kept[client]) == (whole[routes], whole[client])
+
+    (project / "besser.toml").write_text(
+        (project / "besser.toml").read_text(encoding="utf-8").replace("tests = true", "tests = true, remove_left_out = true"),
+        encoding="utf-8")
+    assert commands.build().exit_code == 0
+    fewer = snapshot(project)
+    assert CHART in fewer and b"/book/bulk/" not in fewer[routes] and b"/book/bulk/" not in fewer[client]
+    assert remove_unused().data["unused"] == []
+
+
 def test_other_changes_waiting_for_a_build_are_not_taken_along(project):
     toml = (project / "besser.toml").read_text(encoding="utf-8")
     assert "tests = true" in toml

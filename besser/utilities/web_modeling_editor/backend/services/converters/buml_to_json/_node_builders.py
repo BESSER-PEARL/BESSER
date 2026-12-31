@@ -293,6 +293,8 @@ def node_from_layout(obj, node_id: str, node_type: str, data: dict, parent_id, d
     for style_key in ("fillColor", "strokeColor", "textColor", "highlight"):
         if style_key in layout:
             data[style_key] = layout[style_key]
+    if layout.get("shown_tags"):
+        data["shownTags"] = list(layout["shown_tags"])
     width, height = default_size
     bounds = layout.get("bounds") or {"x": 0, "y": 0, "width": width, "height": height}
     return make_node(

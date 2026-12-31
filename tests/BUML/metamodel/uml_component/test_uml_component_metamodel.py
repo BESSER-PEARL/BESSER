@@ -352,3 +352,13 @@ def test_validate_collects_a_subsystem_cycle_wired_through_private_slots():
     result = model.validate(raise_exception=False)
     assert not result["success"]
     assert any("nested inside itself" in error for error in result["errors"])
+
+
+def test_tags_hold_a_string_or_a_list_of_strings_and_nothing_else(minimal_component_model):
+    component = next(iter(minimal_component_model.components))
+    component.tags = {"source": "sql_file", "entities": ["a", "b"]}
+    assert component.tags == {"source": "sql_file", "entities": ["a", "b"]}
+    assert Component("plain").tags == {}
+    for bad in ({"k": 1}, {"k": ["a", 2]}, {1: "v"}, ["k"]):
+        with pytest.raises((TypeError, ValueError)):
+            component.tags = bad

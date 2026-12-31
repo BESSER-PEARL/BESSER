@@ -1314,7 +1314,7 @@ converters `json_to_buml/component_diagram_processor.py` and
 |-----------|----------------|-----------------------------------------------|
 | `Component` | `component` | `stereotype: string`, `isComponentHeaderShown: boolean` (v3 `displayStereotype`), `realizes: string[]`, `processModelRefs: string[]`, `agentModelRef?: string` |
 | `Subsystem` | `componentSubsystem` | `stereotype: string`, `isComponentSubsystemHeaderShown: boolean` (v3 `displayStereotype`) |
-| `ComponentInterface` | `componentInterface` | — |
+| `ComponentInterface` | `componentInterface` | `tags?: { [name: string]: string \| string[] }` |
 
 - `stereotype` is the editor's free stereotype string, verbatim (v3
   `stereotype`; an empty string when absent). The backend tokenises it
@@ -1325,6 +1325,15 @@ converters `json_to_buml/component_diagram_processor.py` and
   `locality`; every other token (including the editor defaults `component` /
   `subsystem`) is kept and re-emitted. The backend always emits
   `stereotype` on `component` / `componentSubsystem` (empty when none).
+- `tags` (all three node types, omitted when empty) are the element's tagged values: a name mapped to a string or a
+  list of strings (`Component.tags`, `Interface.tags`). The backend writes them for the reverse-engineering views
+  (`source`, `dialect`, `vendor_features`, `entities`, `generator`; on the pipeline view `status`, `reason`, `not_reached`, `uses`,
+  `requires`, `lost_features`, `transformed_features`, `skipped_constructs`); an editor that does not show them must
+  keep them when it saves the diagram. A tag is always one value: a long one is drawn over several lines, wrapped by
+  the editor at the width of the node (`wrapTaggedValue`), and the backend sizes the node's `height` with the same
+  rule (`wrap_fact`).
+- `shownTags` (`component` / `componentSubsystem`, omitted when empty) lists the names of the tags the node draws in its
+  tagged-value compartment, in order; the other tags stay in `tags` and are not drawn.
 - Cross-diagram references, all opaque ids resolved at project level:
   `realizes` -> class node ids of a ClassDiagram, `processModelRefs` -> BPMN
   project-diagram ids, `agentModelRef` -> the AgentDiagram project-diagram id.

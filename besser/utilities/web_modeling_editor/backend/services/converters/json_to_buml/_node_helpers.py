@@ -128,6 +128,8 @@ def node_layout(node: dict, nodes_by_id: dict) -> dict:
     for style_key in ("fillColor", "strokeColor", "textColor", "highlight"):
         if style_key in data:
             layout[style_key] = data[style_key]
+    if data.get("shownTags"):
+        layout["shown_tags"] = list(data["shownTags"])
     return layout
 
 

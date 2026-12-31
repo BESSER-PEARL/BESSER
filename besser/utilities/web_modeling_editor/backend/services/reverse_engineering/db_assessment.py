@@ -6,22 +6,15 @@ The SQL generator's output is read back as a schema, the code generators' files 
 """
 
 import logging
-import tempfile
-import uuid
-from pathlib import Path
 
-from besser.BUML.metamodel.structural import DomainModel
 from besser.BUML.notations.db_to_buml import RecoveryResult
 from besser.BUML.notations.db_to_buml.attribution import attribute
-from besser.BUML.notations.db_to_buml.extractors.ddl import read_ddl
 from besser.BUML.notations.db_to_buml.features import Assessment, EditorEvidence, assess
-from besser.BUML.notations.db_to_buml.snapshot import SchemaSnapshot
-from besser.generators.sql import SQLGenerator
-from besser.utilities.web_modeling_editor.backend.constants.constants import TEMP_DIR_PREFIX
 from besser.utilities.web_modeling_editor.backend.services.exceptions import ConversionError
+from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.db_reverse import regenerated_schema
 from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.generator_probes import observe_generators
 
-__all__ = ["EDITOR_CARRIES", "EDITOR_EVIDENCE", "SQL_PATH", "assess_import", "regenerated_schema"]
+__all__ = ["EDITOR_CARRIES", "EDITOR_EVIDENCE", "SQL_PATH", "assess_import"]
 
 logger = logging.getLogger(__name__)
 
@@ -37,14 +30,6 @@ EDITOR_CARRIES = frozenset({"AUTO_INCREMENT", "ENUM", "CHECK"})
 EDITOR_EVIDENCE = EditorEvidence(
     EDITOR_CARRIES, "test_db_import.py::test_the_editor_flow_carries_what_it_is_declared_to_carry: "
                     "class_buml_to_json then process_class_diagram kept id, enum and OCL constraint")
-
-
-def regenerated_schema(model: DomainModel) -> SchemaSnapshot:
-    """The SQLite schema the SQL generator writes for ``model``, read back (the target of the round trip)."""
-    with tempfile.TemporaryDirectory(prefix=f"{TEMP_DIR_PREFIX}{uuid.uuid4().hex}_") as scratch:
-        SQLGenerator(model, scratch, sql_dialect="sqlite").generate()
-        text = next(Path(scratch).glob("*.sql")).read_text(encoding="utf-8")
-    return read_ddl(text, dialect="sqlite", name="generated.sql")
 
 
 def assess_import(result: RecoveryResult) -> Assessment:

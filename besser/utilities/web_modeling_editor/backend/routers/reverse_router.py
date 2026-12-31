@@ -7,7 +7,8 @@ from fastapi import APIRouter
 
 from besser.utilities.web_modeling_editor.backend.constants.constants import API_VERSION
 from besser.utilities.web_modeling_editor.backend.models.db_import import (
-    DbImportRequest, DbImportResponse, DbRecoveryResyncRequest, DbResyncRequest, DbResyncResponse,
+    ApplicationViewRequest, ApplicationViewResponse, DbImportRequest, DbImportResponse, DbRecoveryResyncRequest,
+    DbResyncRequest, DbResyncResponse,
 )
 from besser.utilities.web_modeling_editor.backend.routers.error_handler import handle_endpoint_errors
 from besser.utilities.web_modeling_editor.backend.services.converters import class_buml_to_json
@@ -16,6 +17,9 @@ from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.d
 )
 from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.db_reverse import (
     import_outputs, recover,
+)
+from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.db_views import (
+    application_diagram, import_views,
 )
 
 router = APIRouter(prefix="/besser_api/reverse", tags=["reverse engineering"])
@@ -28,7 +32,9 @@ async def db_to_domain_model_endpoint(request: DbImportRequest):
     Recovers a class diagram from the schema of a live database (``kind=live``, only when the server
     allows it) or of a ``.sql`` dump (``kind=ddl``). Each thing the model cannot hold (a length, an
     index, a check, a view, ...) is a ``warnings`` entry: what is not listed is identical to the source.
-    ``trace`` links each database item to the model element recovered from it.
+    ``trace`` links each database item to the model element recovered from it. ``pipelineDiagram`` (View A) shows
+    what each part of the pipeline carries of this schema, proved by a round trip, and ``componentDiagram``
+    (View B) the database as imported.
     """
     result = await asyncio.to_thread(recover, request)
     domain_model, warnings, trace = import_outputs(result)
@@ -42,6 +48,7 @@ async def db_to_domain_model_endpoint(request: DbImportRequest):
         "version": API_VERSION,
         "warnings": warnings,
         "trace": trace,
+        **import_views(result, request),
     }
 
 
@@ -54,10 +61,10 @@ async def db_resync_endpoint(request: DbResyncRequest):
     ``conflicts`` lists elements both sides changed differently (the user's version is kept). When nothing changed
     in the source, ``ours`` is returned as is.
     """
-    merged, warnings, trace, changes, conflicts, unchanged, origins, migration, recovery = await asyncio.to_thread(
-        resync_class_diagram, request)
+    merged, warnings, trace, changes, conflicts, unchanged, origins, migration, recovery, components = (
+        await asyncio.to_thread(resync_class_diagram, request))
     return _resync_response(request.modelName, merged, warnings, trace, changes, conflicts, unchanged, origins,
-                            migration, recovery)
+                            migration, recovery, components)
 
 
 @router.post("/resync-recovery", response_model=DbResyncResponse)
@@ -76,8 +83,9 @@ async def db_resync_recovery_endpoint(request: DbRecoveryResyncRequest):
                             migration, theirs)
 
 
-def _resync_response(title, merged, warnings, trace, changes, conflicts, unchanged, origins, migration, recovery):
-    """The body both re-sync endpoints answer with."""
+def _resync_response(title, merged, warnings, trace, changes, conflicts, unchanged, origins, migration, recovery,
+                     components=None):
+    """The body both re-sync endpoints answer with; ``components`` are the two views of a source that was read."""
     names = {c["elementId"]: c["name"] for c in changes}
     diagram_type = "ClassDiagram"
     return {
@@ -94,4 +102,17 @@ def _resync_response(title, merged, warnings, trace, changes, conflicts, unchang
         "origins": origins,
         "migration": migration.script(),
         "recovery": {**recovery, "type": diagram_type},
+        **(components or {}),
     }
+
+
+@router.post("/application-view", response_model=ApplicationViewResponse)
+@handle_endpoint_errors("db_application_view_endpoint")
+async def db_application_view_endpoint(request: ApplicationViewRequest):
+    """
+    View B (the application) after generation: the frontend and backend parts each generator that ran added, the
+    database with its ``schema`` and ``engine`` interfaces, and a ``trace`` dependency from each part to the class
+    model. When the import's pipeline diagram is sent, ``comparison`` lists the planned outputs that did not run
+    and the generators that ran without being planned.
+    """
+    return await asyncio.to_thread(application_diagram, request)

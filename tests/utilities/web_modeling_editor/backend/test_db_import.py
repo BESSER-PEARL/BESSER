@@ -76,6 +76,68 @@ def test_the_response_carries_the_trace_of_the_recovery(client):
     assert "db:column:customer:email" in members
 
 
+def _names(diagram):
+    return {n["data"]["name"] for n in diagram["nodes"]}
+
+
+def test_a_dump_also_gives_the_pipeline_and_the_database_of_the_application(client):
+    body = client.post(URL, json={"kind": "ddl", "source": SHOP, "modelName": "shop"}).json()
+    application, pipeline = body["componentDiagram"], body["pipelineDiagram"]
+    assert application["type"] == pipeline["type"] == "ComponentDiagram"
+    assert _names(application) == {"shop (7 tables)", "Views (1)", "schema", "engine"}  # no generator ran: the database alone
+    nodes = {n["id"]: n for n in application["nodes"]}
+    assert nodes["db:component:database"]["data"]["stereotype"] == "imported mysql"  # the editor joins the tokens of a header
+    assert nodes["db:component:database"]["data"]["shownTags"][:2] == ["source", "dialect"]
+    assert "AUTO_INCREMENT" in nodes["db:component:database"]["data"]["tags"]["vendor_features"]
+    names = _names(pipeline)
+    assert "Importer" in names and "SQLGenerator" in names and "Class model (6 entities, 6 associations)" in names
+    assert not {"SQL schema", "Backend application"} & names  # nothing is used, so nothing is planned
+    again = client.post(URL, json={"kind": "ddl", "source": SHOP, "modelName": "shop"}).json()
+    assert sorted(nodes) == sorted(n["id"] for n in again["componentDiagram"]["nodes"])
+
+
+def test_view_a_names_every_part_with_the_status_the_import_gives_it(client):
+    body = client.post(URL, json={"kind": "ddl", "source": SHOP, "modelName": "shop"}).json()
+    nodes = {n["data"]["name"]: n["data"] for n in body["pipelineDiagram"]["nodes"]}
+    # UNSIGNED and VIEW were lost before the editor flow: it is judged on what reached it, and lists the rest
+    assert nodes["Editor import flow"]["stereotype"] == "used compatible"
+    assert "UNSIGNED" in nodes["Editor import flow"]["tags"]["not_reached"]
+    assert "evidence" not in nodes["Editor import flow"]["tags"]
+    # a generator that includes others is judged on its own files, and says which generators it uses
+    assert nodes["BackendGenerator"]["tags"]["uses"] == ["SQLAlchemyGenerator", "PydanticGenerator", "RESTAPIGenerator"]
+    assert nodes["WebAppGenerator"]["tags"]["uses"] == ["BackendGenerator"]
+    assert nodes["PydanticGenerator"]["stereotype"] == "requires update"  # the one that writes the file owns the loss
+    assert nodes["BackendGenerator"]["stereotype"] == nodes["WebAppGenerator"]["stereotype"] == "includes others"
+    assert "include other generators" in nodes["SQL-path generators (6)"]["tags"]["reason"]  # not counted as gaps
+    assert "untested" not in nodes["SQL-path generators (6)"]["tags"]["reason"]
+    assert "not proven" not in nodes["BackendGenerator"]["tags"]["reason"]  # a composite proves no feature itself
+    assert nodes["Importer"]["stereotype"] == "used compatible" and nodes["Importer"]["tags"]["reason"]  # it holds defaults
+    assert nodes["SQLGenerator"]["stereotype"] == "requires update" and "ENUM" in nodes["SQLGenerator"]["tags"]["reason"]
+    assert nodes["Editor import flow"]["tags"]["route"] == "POST /besser_api/reverse/db-to-domain-model"
+    assert nodes["Traceability"]["stereotype"].startswith("used ")
+
+
+def test_the_generators_the_user_means_to_run_get_a_planned_output(client):
+    body = client.post(URL, json={"kind": "ddl", "source": SHOP, "generators": ["sql", "backend"]}).json()
+    planned = {n["data"]["name"] for n in body["pipelineDiagram"]["nodes"] if n["data"].get("stereotype") == "planned"}
+    assert planned == {"SQL schema", "Backend application"}
+
+
+def test_an_unknown_generator_is_a_400(client):
+    response = client.post(URL, json={"kind": "ddl", "source": SHOP, "generators": ["nope"]})
+    assert response.status_code == 400 and "nope" in response.text
+
+
+def test_the_expanded_detail_splits_the_database_by_foreign_key_cluster(client):
+    spokes = [f"CREATE TABLE a{i} (id INT PRIMARY KEY, hub INT, FOREIGN KEY (hub) REFERENCES hub_a(id));"
+              for i in range(3)]
+    tables = ";\n".join(["CREATE TABLE hub_a (id INT PRIMARY KEY);", "CREATE TABLE hub_b (id INT PRIMARY KEY);", *spokes])
+    body = client.post(URL, json={"kind": "ddl", "source": tables, "componentDetail": "expanded"}).json()
+    assert {"hub_a cluster (4 tables)", "hub_b cluster (1 table)"} <= _names(body["componentDiagram"])
+    assert not any("cluster" in name for name in _names(
+        client.post(URL, json={"kind": "ddl", "source": tables}).json()["componentDiagram"]))
+
+
 def test_the_editor_flow_carries_what_it_is_declared_to_carry():
     """Every feature of ``EDITOR_CARRIES`` survives the editor's JSON (model -> JSON -> model) unchanged, so the
     declaration is the result of a run. UNSIGNED, views, triggers and procedures are not in the model, so no flow

@@ -175,3 +175,14 @@ def test_a_recovery_that_changed_nothing_returns_the_users_diagram_and_keeps_the
     assert body["unchanged"] and body["changes"] == []
     assert _find(body["model"], "db:table:tag")["name"] == "label_set"
     assert body["trace"]["operations"], "the trace of the read comes back, to be recorded"
+
+
+
+def test_a_resync_returns_both_component_diagrams_of_the_source_as_it_is_now(client):
+    base = _import(client)
+    body = _resync(client, base, copy.deepcopy(base), SHOP + COUPON_TABLE)
+    application = {n["data"]["name"] for n in body["componentDiagram"]["nodes"]}
+    assert application == {"shop (8 tables)", "Views (1)", "schema", "engine"}
+    pipeline = {n["data"]["name"] for n in body["pipelineDiagram"]["nodes"]}
+    assert {"Importer", "Class model (7 entities, 6 associations)"} <= pipeline
+    assert body["componentDiagram"]["type"] == body["pipelineDiagram"]["type"] == "ComponentDiagram"

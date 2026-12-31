@@ -22,6 +22,7 @@ from besser.utilities.web_modeling_editor.backend.services.deployment.model_merg
 from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.db_reverse import (
     import_outputs, recover, regenerated_schema,
 )
+from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.db_views import import_views
 
 logger = logging.getLogger(__name__)
 
@@ -179,10 +180,12 @@ def merge_recovery(base_diagram: dict, ours_diagram: dict, theirs_diagram: dict,
 
 def resync_class_diagram(request: DbResyncRequest):
     """Merged diagram, deviations of the new read, its trace, the source's changes, conflicts, unchanged flag, origins,
-    migration and the new recovery (the next base)."""
+    migration, the new recovery (the next base) and the two component diagrams of the source (``pipelineDiagram``,
+    ``componentDiagram``)."""
     result = recover(request)
     theirs_model, warnings, trace = import_outputs(result)
+    components = import_views(result, request)
     theirs_diagram = {**class_buml_to_json(theirs_model), "type": "ClassDiagram"}
     merged, changes, conflicts, unchanged, origins, migration = merge_recovery(
         request.base, request.ours, theirs_diagram, theirs_model.name)
-    return merged, warnings, trace, changes, conflicts, unchanged, origins, migration, theirs_diagram
+    return merged, warnings, trace, changes, conflicts, unchanged, origins, migration, theirs_diagram, components

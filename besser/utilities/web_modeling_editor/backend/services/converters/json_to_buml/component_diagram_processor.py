@@ -150,6 +150,13 @@ def _build_component_node(node_id: str, node_type: str, data: dict) -> Optional[
 
     Returns ``None`` when the node type is unknown (logs a warning).
     """
+    element = _build_untagged_component_node(node_id, node_type, data)
+    if element is not None and isinstance(data.get("tags"), dict):
+        element.tags = data["tags"]
+    return element
+
+
+def _build_untagged_component_node(node_id: str, node_type: str, data: dict) -> Optional[ComponentElement]:
     name = data.get("name") or ""
     stereotype = data.get("stereotype") or ""
 

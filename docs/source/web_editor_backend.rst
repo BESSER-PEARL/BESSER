@@ -925,10 +925,14 @@ Conversion
   field the response is unchanged
 - ``POST /reverse/db-to-domain-model`` -- The schema of a database or of a ``.sql`` dump to domain model JSON, the response of
   ``/csv-to-domain-model`` plus ``trace``: the trace file (one ``ModelExtraction``, a link from each database item to the element
-  recovered from it) for the editor to merge into the project trace. The body is
+  recovered from it) for the editor to merge into the project trace, ``pipelineDiagram`` (View A: every part of the
+  pipeline with its status and reason, from the round trip of the import) and ``componentDiagram`` (View B: the
+  application, here the imported database alone), two component diagrams that are never merged. The body is
   ``{"kind": "ddl", "source": "<the SQL text>", "dialect": "mysql"}`` or
   ``{"kind": "live", "source": "mysql+pymysql://user:password@host:3306/database"}`` (``dialect``, ``name`` and
-  ``modelName`` are optional). Each thing the model cannot hold is a ``warnings`` entry
+  ``modelName`` are optional). Also in the body: ``generators`` (the registry ids the user means to run; each gets a
+  «planned» output in View A, an unknown id is a 400), ``componentDetail`` (``overview``, the default, or ``expanded``)
+  and ``clusterSplit`` (the size above which a part splits by foreign-key cluster, default 8). Each thing the model cannot hold is a ``warnings`` entry
   (``code``, ``message``, ``object``, ``line``, ``elementId``, ``limit``: ``model``, ``generator`` or null). A live import needs
   ``BESSER_DB_IMPORT_ALLOW_LIVE`` and a server URL: a file path, a ``sqlite:`` URL and ``env:NAME`` are refused. 400 for invalid
   input or a failed connection (the URL is never echoed). See :doc:`buml_language/model_building/db_to_buml`.
@@ -940,11 +944,23 @@ Conversion
   or ``manual`` (added or edited since), and ``migration`` is the SQLite script (``ADD COLUMN``, ``DROP COLUMN``, ``CREATE TABLE``,
   ``DROP TABLE``; a comment for each change that needs a table rebuild) from the schema generated for ``base`` to the one generated
   for the merged diagram. ``recovery`` is the source as just read, which the editor keeps as the next ``base`` (never the merged
-  diagram). ``warnings`` and ``trace`` are those of the new read. Live access is governed as for the import.
+  diagram). ``warnings`` and ``trace`` are those of the new read, and ``pipelineDiagram`` and ``componentDiagram`` are the
+  two component diagrams of the source as it is now (the editor merges them by id: the user's edits and own elements stay).
+  Live access is governed as for the import.
 - ``POST /reverse/resync-recovery`` -- The merge of ``/reverse/resync`` for a source that was read already, so it needs no source
   text: ``base`` and ``ours`` as there, and ``theirs`` (the ``model`` of the recovery) with that read's ``warnings`` and ``trace``.
   The editor sends the proposed diagram that ``/spec-driven/import-github-run`` returned for a repository's ``.sql`` file. The
-  answer is the one of ``/reverse/resync``.
+  answer is the one of ``/reverse/resync``, without the component diagrams (there is no source snapshot to build them from).
+- ``POST /reverse/application-view`` -- View B after generation: the application the generators produced, built from the class
+  diagram (``diagram``) and what ran. Body: ``diagram``, ``title``, ``dialect``, ``vendorFeatures`` (of the imported database),
+  ``lostFeatures`` and ``transformedFeatures`` (what the pipeline dropped or changed, as the import's database box lists them),
+  ``views``, ``triggers`` and ``procedures`` (how many the source held and the importer skipped; a class model cannot say them,
+  so the editor reads them from the database box), ``source`` (``sql_file`` or ``live_db``), ``generated`` (registry ids of the generators that ran, oldest first; the view draws the latest one that writes parts, and each part carries
+  its class as the ``generated_by`` tag), ``external`` (names of components the user declares, never generated), ``pipelineDiagram`` (View A
+  as the import returned it), ``componentDetail`` and ``clusterSplit``. The editor sends it after each generation, with every
+  generator that has run on the project. The response is ``componentDiagram`` and, when ``pipelineDiagram`` is given,
+  ``comparison``: ``planned``, ``actual`` (every generator that ran), ``missing`` (planned, not generated), ``extra`` (generated, not planned) and ``ok``.
+  400 for an unknown generator id or a diagram that cannot be read.
 - ``POST /get-json-model-from-image`` -- Image to ClassDiagram JSON (requires OpenAI API key);
   what could not be read of the model's answer is in ``warnings`` (``image-import``); with an ``existing_model`` it is a 400
   instead, so that nothing of that diagram is lost

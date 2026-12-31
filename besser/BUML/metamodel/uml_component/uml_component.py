@@ -33,7 +33,7 @@ docstring. Everything else in this module is vanilla UML 2.5.
 
 from collections import defaultdict
 from enum import Enum
-from typing import List, Optional
+from typing import Dict, List, Optional, Union
 
 from besser.BUML.metamodel._checks import checked_set, checked_str_list
 from besser.BUML.metamodel.structural import Model, NamedElement
@@ -92,6 +92,8 @@ class ComponentElement(NamedElement):
         name (str): The element label (free text; may be empty).
         stereotypes (List[str]): Free-form stereotype passthrough.
         layout (dict): Opaque DI passthrough, or None.
+        tags (Dict[str, Union[str, List[str]]]): UML tagged values: a name and a string or a list of strings
+            (``{"dialect": "mysql", "entities": ["author", "book"]}``). Empty by default; set it by assignment.
     """
 
     def __init__(self, name: str = "", stereotypes: List[str] = None,
@@ -99,6 +101,7 @@ class ComponentElement(NamedElement):
         super().__init__(name=name, metadata=metadata, timestamp=timestamp)
         self.stereotypes = stereotypes if stereotypes is not None else []
         self.layout = layout
+        self.tags = {}
 
     @NamedElement.name.setter
     def name(self, name: str):
@@ -130,6 +133,28 @@ class ComponentElement(NamedElement):
             TypeError: if not a list of str.
         """
         self.__stereotypes = checked_str_list(stereotypes, "stereotypes")
+
+    @property
+    def tags(self) -> Dict[str, Union[str, List[str]]]:
+        """dict: Get the tagged values (a copy: assign to change them)."""
+        return {name: list(value) if isinstance(value, list) else value for name, value in self.__tags.items()}
+
+    @tags.setter
+    def tags(self, tags: Optional[Dict[str, Union[str, List[str]]]]):
+        """dict: Set the tagged values; ``None`` clears them.
+
+        Raises:
+            TypeError: if tags is not a dict of str to a str or a list of str.
+        """
+        if tags is None:
+            tags = {}
+        if not isinstance(tags, dict):
+            raise TypeError(f"tags must be a dict or None, got {type(tags).__name__}")
+        for name, value in tags.items():
+            if not isinstance(name, str) or not (isinstance(value, str)
+                                                 or (isinstance(value, list) and all(isinstance(v, str) for v in value))):
+                raise TypeError(f"tag {name!r} must map a str to a str or a list of str")
+        self.__tags = {name: list(value) if isinstance(value, list) else value for name, value in tags.items()}
 
     @property
     def layout(self) -> Optional[dict]:

@@ -34,6 +34,9 @@ Base metamodel
   components.
 * ``Interface`` — a provided / required interface, referenced by interface
   relationships.
+* Every element (``Component``, ``Interface``) has ``tags``: tagged values, a name mapped to a string or a list
+  of strings (``{"vendor_features": ["AUTO_INCREMENT"]}``). They carry facts a box has no field for, such as the
+  entities a part serves; the editor JSON and ``component_model_to_code`` keep them.
 * Relationships: ``InterfaceProvided`` and ``InterfaceRequired`` (Component
   to Interface), and ``ComponentDependency`` (a plain dependency between two
   Components).

@@ -159,6 +159,8 @@ def _emit_component(component: Component, var_name: str, dispenser: NameDispense
             f"'{_escape_python_string(component.agent_model_ref)}'"
         )
 
+    if component.tags:
+        lines.append(f"{var_name}.tags = {component.tags!r}")
     layout_line = emit_layout_line(var_name, component.layout)
     if layout_line is not None:
         lines.append(layout_line)
@@ -173,6 +175,8 @@ def _emit_interface(interface: Interface, var_name: str) -> list:
     if interface.stereotypes:
         args.append(f"stereotypes={_emit_str_list(interface.stereotypes)}")
     lines.append(f"{var_name} = Interface({', '.join(args)})")
+    if interface.tags:
+        lines.append(f"{var_name}.tags = {interface.tags!r}")
     layout_line = emit_layout_line(var_name, interface.layout)
     if layout_line is not None:
         lines.append(layout_line)

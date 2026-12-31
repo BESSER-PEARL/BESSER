@@ -1028,3 +1028,23 @@ class TestLLMDBRAGRoundTrip:
         assert "tool" not in llm_tokens
         assert "tool" not in db_tokens
         assert "tool" not in rag_tokens
+
+
+def test_tagged_values_survive_the_editor_json_and_the_python_code_of_the_model():
+    database = Subsystem("db", children=set())
+    interface = Interface("schema")
+    database.tags = {"source": "sql_file", "tables": ["a", "b"]}
+    interface.tags = {"entities": ["a"]}
+    model = ComponentModel("tagged", components={database, Component("plain")}, interfaces={interface},
+                           relationships={InterfaceProvided(database, interface, name="provides")})
+
+    def tags_by_name(rebuilt):
+        return {e.name: e.tags for e in [*rebuilt.components, *rebuilt.interfaces]}
+
+    expected = {"db": database.tags, "plain": {}, "schema": interface.tags}
+    assert tags_by_name(model) == expected
+    payload = component_object_to_json(model)
+    assert tags_by_name(process_component_diagram({"title": "t", "model": payload})) == expected
+    namespace: dict = {}
+    exec(component_model_to_code(model), namespace)
+    assert tags_by_name(namespace["component_model"]) == expected

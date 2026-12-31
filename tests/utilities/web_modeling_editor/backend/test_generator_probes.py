@@ -9,8 +9,9 @@ from besser.BUML.notations.db_to_buml.features import (
 )
 from besser.utilities.web_modeling_editor.backend.services.reverse_engineering import generator_probes as probes
 from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.db_assessment import (
-    SQL_PATH, assess_import, regenerated_schema,
+    SQL_PATH, assess_import,
 )
+from besser.utilities.web_modeling_editor.backend.services.reverse_engineering.db_reverse import regenerated_schema
 
 RICH = Path(__file__).parents[3] / "BUML" / "notations" / "db_to_buml" / "rich_library.sql"
 

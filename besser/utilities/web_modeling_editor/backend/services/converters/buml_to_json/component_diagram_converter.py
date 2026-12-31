@@ -132,6 +132,13 @@ def component_object_to_json(model: ComponentModel) -> dict:
     }
 
 
+def _with_tags(data: dict, element) -> dict:
+    """``data`` plus the element's tagged values under ``tags`` (omitted when it has none)."""
+    if element.tags:
+        data["tags"] = element.tags
+    return data
+
+
 def _component_node(component: Component, id_for) -> dict:
     """Emit a ``component`` / ``componentSubsystem`` node."""
     header = bool((component.layout or {}).get("displayStereotype", True))
@@ -142,6 +149,7 @@ def _component_node(component: Component, id_for) -> dict:
             "stereotype": format_component_stereotype(component),
             "isComponentSubsystemHeaderShown": header,
         }
+        _with_tags(data, component)
         return node_from_layout(component, id_for(component), "componentSubsystem", data, parent_id,
                                 _DEFAULT_SIZE["componentSubsystem"])
     # Skill/Tool/LLM/Database/RAG get the subtype-promotion token in front.
@@ -160,6 +168,7 @@ def _component_node(component: Component, id_for) -> dict:
     }
     if component.agent_model_ref is not None:
         data["agentModelRef"] = component.agent_model_ref
+    _with_tags(data, component)
     return node_from_layout(component, id_for(component), "component", data, parent_id,
                             _DEFAULT_SIZE["component"])
 
@@ -169,7 +178,7 @@ def _interface_node(interface: Interface, id_for, emitted_ids: set) -> dict:
     layout = interface.layout or {}
     parent_id = layout.get("parentId", layout.get("owner"))
     return node_from_layout(
-        interface, id_for(interface), "componentInterface", {"name": interface.name},
+        interface, id_for(interface), "componentInterface", _with_tags({"name": interface.name}, interface),
         parent_id if parent_id in emitted_ids else None, _DEFAULT_SIZE["componentInterface"],
     )
 

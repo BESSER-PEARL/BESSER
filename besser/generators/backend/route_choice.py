@@ -92,14 +92,19 @@ class AppBefore:
     def __init__(self, folder: str, inside: str = "", agreed: bool = False):
         self.folder, self._inside, self._agreed = folder, inside, agreed
         self._files: list[str] = []
+        self._turned_off: list[str] = []
         self._routes: list[str] = []
 
-    def switch(self, option: str, value: bool, file: Optional[str] = None) -> bool:
+    def switch(self, option: str, value: Optional[bool], file: Optional[str] = None, at_once: bool = False) -> bool:
         """``value``, or True when the app keeps what the option writes. Only the record tells that it was on: a file
-        of that name without one can be the user's."""
+        of that name without one can be the user's. ``at_once``: None stands for an option that was left out, and one
+        given as False is off, as it was before there was ``remove_left_out``."""
         file = file or self._inside + _FILE_OF[option]
         if value or regeneration.recorded_file(self.folder, file) is None:
-            return value
+            return bool(value)
+        if at_once and value is False:
+            self._turned_off.append(f"{file} ({option})")
+            return False
         return self._stays(f"{file} ({option})")
 
     def starts_itself(self, value: bool) -> bool:
@@ -137,8 +142,8 @@ class AppBefore:
 
     @property
     def removed(self) -> list[str]:
-        """What the user agreed to take out."""
-        return [*self._routes, *self._files] if self._agreed else []
+        """What the user agreed to take out, or turned off by name."""
+        return [*self._turned_off, *(self._routes + self._files if self._agreed else ())]
 
     def say(self, dry_run: bool) -> None:
         """One warning on what stays, if anything does."""

@@ -230,7 +230,7 @@ _API_TESTS = GeneratorOption(
     name="tests",
     label="API tests",
     description="Also write tests that create, read, update and delete a record of each class (pytest, in tests/)",
-    default=False,
+    unset=False,  # left out, an app that was generated with them keeps them
 )
 _DBMS = {
     "choices": ("sqlite", "postgresql", "mysql", "mssql", "mariadb", "oracle"),
@@ -428,7 +428,7 @@ GENERATORS: tuple[GeneratorSpec, ...] = (
             _API_TESTS,
             _ACCOUNTS,
             GeneratorOption(
-                name="docker", former_name="docker_image", label="Docker files", default=False,
+                name="docker", former_name="docker_image", label="Docker files", unset=False,
                 description="Also write a Dockerfile that builds an image of the API",
             ),
             _extra_routes("every one, as who calls the API is not known"),

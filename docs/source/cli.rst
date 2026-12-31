@@ -1661,7 +1661,8 @@ versions, and a file then changes without the model having changed.
 ``regenerate`` takes the same ``--option`` and ``--use`` as ``generate``. Give
 the same options on every run: a different option changes the output like a
 model change does. A switch that you leave out is off, and the files it added
-(``tests``, ``docker_image``, ``containerization``) are removed.
+(``containerization``) are removed. A ``backend`` or ``web_app`` keeps its routes
+and files until you agree: see :ref:`backend-lean`.
 
 **Sign-in is the exception:** a ``backend`` or ``web_app`` that asks people to sign in goes on doing so when you leave
 ``accounts`` out, with ``regenerate``, ``generate --force``, ``generate --keep-edits`` and ``build``, and a warning says so.

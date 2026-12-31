@@ -96,7 +96,8 @@ class BackendGenerator(GeneratorInterface):
                                 search: ``"none"``, or a list of ``"bulk"``, ``"paginated"`` and ``"links"`` (the routes
                                 under ``/x/{x_id}/<end>/``). Left out, and with ``"auto"``, all of them: who calls a
                                 backend alone is not known.
-        docker (bool, optional): Also write a Dockerfile and what it needs. Defaults to False.
+        docker (bool, optional): Also write a Dockerfile and what it needs. Left out, a backend that
+                                was generated with it keeps it, as with ``tests``, and any other has none.
         docs (bool, optional): Write ``README.md`` and ``API.md``. Defaults to True.
         launcher (bool, optional): End ``main_api.py`` with the lines that start it (``python main_api.py``).
                                 Defaults to True. Without them, ``uvicorn main_api:app`` starts it.
@@ -117,12 +118,12 @@ class BackendGenerator(GeneratorInterface):
 
     def __init__(self, model: DomainModel, http_methods: list = None, nested_creations: bool = False, output_dir: str = None, docker_image: bool = False, docker_config_path: str = None, port: int = None,
                  api_title: str = None, api_description: str = None, api_version: str = None,
-                 uniform_responses: bool = False, tests: bool = False, readme: bool = True,
+                 uniform_responses: bool = False, tests: bool = None, readme: bool = True,
                  list_search: bool = False, accounts: bool = None, sign_in_providers: Sequence[str] = (),
-                 extra_routes: "str | list[str]" = None, docker: bool = False, docs: bool = True, launcher: bool = True,
+                 extra_routes: "str | list[str]" = None, docker: bool = None, docs: bool = True, launcher: bool = True,
                  remove_left_out: bool = False):
         super().__init__(model, output_dir)
-        docker = docker or docker_image
+        docker = docker_image or None if docker is None else docker
         self.extra_routes = check_app_settings(
             "backend", http_methods=http_methods, uniform_responses=uniform_responses, list_search=list_search, tests=tests,
             accounts=accounts, docker=docker, extra_routes=extra_routes, docs=docs, launcher=launcher,
@@ -132,7 +133,7 @@ class BackendGenerator(GeneratorInterface):
         #: The routes to generate, for a caller that has settled them (a web app, for its client too).
         self.route_choice: "RouteChoice | None" = None
         self.nested_creations = nested_creations
-        self.docker_image = self._before.switch("docker", docker)
+        self.docker_image = self._before.switch("docker", docker, at_once=True)
         self.docs = self._before.switch("docs", docs)
         self.launcher = self.docker_image or self._before.starts_itself(launcher)
         self.docker_config_path = docker_config_path
@@ -141,7 +142,7 @@ class BackendGenerator(GeneratorInterface):
         self.api_description = api_description
         self.api_version = api_version
         self.uniform_responses = uniform_responses
-        self.tests = self._before.switch("tests", tests)
+        self.tests = self._before.switch("tests", tests, at_once=True)
         self.readme = readme
         self.list_search = list_search
         self._sign_in = sign_in.SignIn(accounts, output_dir or self._DEFAULT_FOLDER, "backend")

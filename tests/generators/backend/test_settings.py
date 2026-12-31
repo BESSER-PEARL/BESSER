@@ -83,9 +83,10 @@ def test_a_left_out_route_answers_404_or_405(tmp_path, key):
         assert client.get(f"/book/{key_of}/").status_code == 200
 
 
-def test_get_only_writes_no_other_link_route(tmp_path):
+@pytest.mark.parametrize("extra", [None, ["bulk", "paginated", "links"]])  # the web editor sends the defaults
+def test_get_only_writes_no_other_link_route(tmp_path, extra):
     pytest.importorskip("fastapi.testclient")
-    _generate(tmp_path, tests=True, http_methods=["GET"])
+    _generate(tmp_path, tests=True, http_methods=["GET"], extra_routes=extra)
 
     assert {route.split()[0] for route in _contract(tmp_path)} == {"GET"}
     assert _served(tmp_path) == _contract(tmp_path)
@@ -212,7 +213,7 @@ def test_the_earlier_name_of_docker_still_works(tmp_path, name):
     assert (_generate(tmp_path / "call", **{name: True}) / "Dockerfile").exists()
 
 
-LEAN = {"extra_routes": ["none"], "http_methods": ["GET"], "tests": False, "docs": False}
+LEAN = {"extra_routes": ["none"], "http_methods": ["GET"], "docs": False}
 
 
 @pytest.mark.parametrize("older", [False, True])
@@ -239,6 +240,19 @@ def test_an_app_keeps_its_routes_and_files_until_its_owner_agrees(tmp_path, capl
     regenerate_generator("backend", models, str(tmp_path), agreed)
     assert {route.split()[0] for route in _contract(tmp_path)} == {"GET"} and not _groups(_contract(tmp_path))
     assert not (tmp_path / "tests" / "test_generated_api.py").exists() and not (tmp_path / "API.md").exists()
+
+
+@pytest.mark.parametrize("option, file", [("tests", "tests/samples.py"), ("docker", "Dockerfile"),
+                                          ("docker_image", "Dockerfile")])
+def test_the_tests_and_docker_files_go_when_they_are_turned_off_by_name(tmp_path, option, file):
+    """As before there was remove_left_out: ``tests = false`` in besser.toml."""
+    models = {"domain": _shop()}
+    regenerate_generator("backend", models, str(tmp_path), {option: True})
+    regenerate_generator("backend", models, str(tmp_path), {})
+    assert (tmp_path / file).exists()
+    assert len(plan_generator("backend", models, str(tmp_path), {option: False})["removed"]) == 1
+    regenerate_generator("backend", models, str(tmp_path), {option: False})
+    assert not (tmp_path / file).exists()
 
 
 def test_a_dockerfile_of_the_user_is_not_taken_for_a_setting(tmp_path):

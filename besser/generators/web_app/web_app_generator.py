@@ -162,7 +162,7 @@ class WebAppGenerator(GeneratorInterface):
                  agent_config_yamls=None, link_agent_database: bool = True, app_name: str = None,
                  built_with_besser: bool = True,
                  read_aloud_audio: bool = False, openai_api_key: str = None, read_aloud_budget=None,
-                 uniform_responses: bool = False, tests: bool = False, list_search: bool = False,
+                 uniform_responses: bool = False, tests: bool = None, list_search: bool = False,
                  accounts: bool = None, docker_name: str = None,
                  http_methods: list = None, extra_routes: "str | list[str]" = None, docker: bool = True,
                  docs: bool = True, launcher: bool = True, remove_left_out: bool = False):
@@ -181,7 +181,7 @@ class WebAppGenerator(GeneratorInterface):
             raise ValueError(f"docker_name must be lowercase letters, digits, '-' and '_', and start with a letter or a "
                              f"digit, as Docker Compose asks; got {docker_name!r}.")
         self.docker_name = docker_name
-        self.tests = self._before.switch("tests", tests)
+        self.tests = self._before.switch("tests", tests, at_once=True)
         self.list_search = list_search
         self._sign_in = sign_in.SignIn(accounts, output_dir or "", "web_app", bool(login_components(gui_model)))
         self.accounts = self._sign_in.on

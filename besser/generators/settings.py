@@ -112,7 +112,8 @@ def check_app_settings(generator_id: str, **values: Any) -> list[str] | None:
             raise ValueError(f"extra_routes={alone[0]} stands by itself: give either {alone[0]} or a list of "
                              f"{', '.join(EXTRA_ROUTES)}")
         needs = {"bulk": ("POST", "DELETE"), "paginated": ("GET",), "links": ("GET", "POST", "DELETE")}
-        for group in extra:
+        # All three mean the same as leaving the option out (the web editor sends them): those that the methods allow
+        for group in extra if set(extra) != set(EXTRA_ROUTES) else ():
             if group in needs and not set(needs[group]) & set(methods):
                 raise ValueError(f"extra_routes={group} has only routes of the methods {', '.join(needs[group])}: add one "
                                  f"of them to http_methods, or leave {group} out of extra_routes")

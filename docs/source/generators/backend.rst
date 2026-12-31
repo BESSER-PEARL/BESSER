@@ -79,6 +79,14 @@ Options
   Default: no Docker files. See `Docker Image Generation`_.
 - ``remove_left_out``: see :ref:`backend-lean`. Default: ``False``.
 
+What it does not do
+-------------------
+
+- **Ask who is calling**, unless you turn ``accounts`` on (:ref:`backend-accounts`). Without it everyone who reaches the
+  API can read and change everything. For other rules add authentication in ``extensions.py``
+  (`Extending the Generated Backend`_), or ask the :doc:`Spec-Driven Agent <../spec_driven_agent/index>`.
+- **Create screens.** The :doc:`full_web_app` generator adds a frontend to this backend.
+
 .. _backend-lean:
 
 A smaller API
@@ -117,14 +125,6 @@ and what an existing app keeps:
     for route in plan["routes"]:
         print(route["method"], route["path"], "-", route["reason"])
     print(plan["kept"])
-
-What it does not do
--------------------
-
-- **Ask who is calling**, unless you turn ``accounts`` on (:ref:`backend-accounts`). Without it everyone who reaches the
-  API can read and change everything. For other rules add authentication in ``extensions.py``
-  (`Extending the Generated Backend`_), or ask the :doc:`Spec-Driven Agent <../spec_driven_agent/index>`.
-- **Create screens.** The :doc:`full_web_app` generator adds a frontend to this backend.
 
 The files
 ---------

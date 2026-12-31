@@ -839,7 +839,10 @@ def test_an_optional_attribute_is_not_made_unique(project, change, refused, comm
     assert ".allInstances()->isUnique(" in said
 
 
-def test_a_generated_backend_refuses_a_duplicate_with_a_message(project, change, besser, write):
+def test_a_generated_backend_refuses_a_duplicate_with_a_message(project, change, besser, write, tmp_path):
+    config = (tmp_path / "besser.toml").read_text(encoding="utf-8")
+    assert 'extra_routes = "none"' in config
+    write("besser.toml", config.replace('"none"', '["bulk"]'))  # a bulk create refuses it too
     change("set-attribute", "Author.email", "--unique")
     change("add-class", "Room", "building:str", "number:int", "--unique", "building", "number")
     change("add-attribute", "Library", "code:str?")

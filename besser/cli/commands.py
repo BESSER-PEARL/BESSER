@@ -17,7 +17,7 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Sequence, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Collection, Iterable, Iterator, Mapping, Sequence, TypeVar
 
 from besser.BUML.metamodel.bpmn import BPMNModel
 from besser.BUML.metamodel.deployment import DeploymentModel, Provider, PublicCluster
@@ -108,15 +108,21 @@ from besser.generators.registry import (
 )
 from besser.generators.runner import (
     GeneratorInputError,
+    build_generator,
     check_options,
     kept_options,
+    plan_generator,
     preview_generator,
     regenerate_generator,
     run_generator,
 )
+from besser.generators.settings import option_problem
 from besser.utilities import sort_by_timestamp
 from besser.utilities.provenance import get_besser_version
 from besser.utilities.three_way_merge import merge_available, with_endings_of
+
+if TYPE_CHECKING:  # imports the backend generator
+    from besser.generators.backend.route_choice import RouteChoice
 
 # Model kinds the editor has no diagram for, so ``convert`` cannot write them to JSON.
 _KINDS_WITHOUT_DIAGRAM = frozenset({"deployment", "feature"})
@@ -335,13 +341,12 @@ def _load_error_text(path: str, message: str) -> str:
     return f"{path}: does not load: {message.removeprefix(f'{ShownPath(path)}: ').removeprefix(f'{path}: ')}"
 
 
-def _project_models() -> list[str]:
-    """The model files ``besser.toml`` names, that of a single output included.
+def _project_models(name_one: str = "name a model file, or a directory of them") -> list[str]:
+    """The model files ``besser.toml`` names, that of a single output included; ``name_one``: what to do without one.
 
     Raises:
         ConfigError: There is no such file, it has a mistake (then a model may be missing here) or it names none.
     """
-    name_one = "name a model file, or a directory of them"
     if not Path(CONFIG_FILENAME).exists():
         raise ConfigError(f"{name_one}: there is no {CONFIG_FILENAME} here to take it from")
     default = load_default_model(CONFIG_FILENAME)
@@ -496,11 +501,28 @@ def _starter_hint(model_path: str, loaded: LoadedModels) -> str | None:
             f"(their {along} go with them){named}.")
 
 
-def info(model_path: str, class_name: str | None = None, everything: bool = False) -> Result:
+def _project_model() -> str:
+    """The model file of the project: the top-level ``model`` of ``besser.toml``, else the one its outputs name.
+
+    Raises:
+        ConfigError: As ``_project_models``, or the outputs name several.
+    """
+    models = _project_models("name a model file")
+    if len(models) > 1 and not load_default_model(CONFIG_FILENAME):
+        raise ConfigError(f"name a model file: {CONFIG_FILENAME} names {', '.join(models)}")
+    return models[0]
+
+
+def info(model_path: str | None, class_name: str | None = None, everything: bool = False) -> Result:
     """Summarise the models of the file and name the generators that can run on it; or, with
     ``class_name``, describe that class of its domain models. A file with a large domain model (more
-    than ``OVERVIEW_OVER`` classes) gets an overview, the names only, unless ``everything``."""
+    than ``OVERVIEW_OVER`` classes) gets an overview, the names only, unless ``everything``.
+    Without ``model_path``, the file is the project's."""
     data: dict[str, Any] = {"model": model_path}
+    try:
+        model_path = data["model"] = model_path or _project_model()
+    except ConfigError as exc:
+        return failure("info", str(exc), data=data, cause=exc)
     try:
         loaded = load_models(model_path)
     except ModelLoadError as exc:
@@ -524,9 +546,9 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
                                       for model in loaded.of_kind("domain"))
     for model in loaded.models:
         is_current = id(model) in current
-        http_methods = _backend_methods(outputs, loaded, model)
+        choice = _backend_routes(outputs, loaded, model)
         try:
-            entry = describe_model(model, current=is_current, everything=everything, http_methods=http_methods)
+            entry = describe_model(model, current=is_current, everything=everything, choice=choice)
             if not backend and "backend_endpoints" in entry:
                 entry["backend_endpoints"] = {}  # not this project's routes: --class X has its generator's
         except Exception as exc:  # a model too broken to walk: say so and keep its name and kind
@@ -534,7 +556,7 @@ def info(model_path: str, class_name: str | None = None, everything: bool = Fals
                      "current": is_current, "counts": {}}
             warnings.append(f"{model.name}: cannot be summarised: {type(exc).__name__}: {exc}")
         models.append(entry)
-        lines.extend(summary_lines(entry, overview, full=everything, http_methods=http_methods))
+        lines.extend(summary_lines(entry, overview, full=everything, choice=choice))
     if overview:
         lines.append(f"A large model: names only. 'besser info {loaded.path} --class X' shows a class in full"
                      f"{' with its page' if loaded.of_kind('gui') else ''}; --all shows everything.")
@@ -598,7 +620,7 @@ def _class_info(loaded: LoadedModels, class_name: str, data: dict[str, Any], own
         backends = _backends_of(outputs, loaded, model)
         uniform = bool(backends) and all(output.options.get("uniform_responses") is True for output in backends)
         entries.append({"model": model.name, **describe_class(model.model, cls, backend, described,
-                                                              _backend_methods(outputs, loaded, model), uniform)})
+                                                              _backend_routes(outputs, loaded, model), uniform)})
     for entry in entries:  # and where the class shows: the screens with a table of it
         entry["pages"] = [page for gui in loaded.of_kind("gui") for page in class_pages(gui.model, entry["name"])]
     lines = []
@@ -764,10 +786,11 @@ def new(path: str | None, kind: str = DEFAULT_KIND, force: bool = False, list_ki
 # The output 'besser init' configures for a domain model: an API a coding agent can test.
 _INIT_GENERATOR = {DEFAULT_KIND: "backend"}
 _INIT_MODEL = "model.py"
-# The options of a new project's output, both off by default for older apps: the API's tests are generated
-# (a 'client' fixture, a CRUD test per class), and POST and PUT answer what GET does.
-_INIT_OPTIONS = {"backend": "{ tests = true, uniform_responses = true }",
-                 "web_app": "{ tests = true, uniform_responses = true }"}
+# The options of a new project's output, off by default for older apps: the API's tests are generated (a 'client'
+# fixture, a CRUD test per class), POST and PUT answer what GET does, and of the extra routes there are none, or those
+# that the pages use.
+_INIT_OPTIONS = {"backend": '{ tests = true, uniform_responses = true, extra_routes = "none" }',
+                 "web_app": '{ tests = true, uniform_responses = true, extra_routes = "auto" }'}
 _INIT_CONFTEST = "conftest.py"
 
 
@@ -1112,17 +1135,30 @@ def _backends_of(outputs: Sequence[OutputConfig], loaded: LoadedModels, model: L
     return found
 
 
-def _backend_methods(outputs: Sequence[OutputConfig], loaded: LoadedModels, model: LoadedModel) -> set[str] | None:
-    """The ``http_methods`` of the backends that ``outputs`` generate from ``model`` of the file ``loaded``; None, for
-    all methods, when one of them has no such option set or there is no backend."""
-    methods: set[str] = set()
+def _backend_routes(outputs: Sequence[OutputConfig], loaded: LoadedModels, model: LoadedModel) -> RouteChoice | None:
+    """The routes of the backends that ``outputs`` generate from ``model`` of the file ``loaded``, with those that an app
+    keeps; None, for all routes, when one of them has all or there is no backend."""
+    choices: list[RouteChoice] = []
     for output in _backends_of(outputs, loaded, model):
-        given = output.options.get("http_methods") if output.generator == "backend" else None
-        if not given:
+        if not {"http_methods", "extra_routes"} & set(output.options):
             return None
-        given = option_assignments({"http_methods": given})
-        methods.update(parse_options(get_generator("backend"), given)["http_methods"])
-    return methods or None
+        try:
+            spec = get_generator(output.generator)
+            models = {kind: found.model for kind, found in _models_for(spec, loaded, output.use)[0].items()}
+            choice = build_generator(spec.id, models, output.output_dir, parse_options(spec, output.options))._choose_routes()
+        except Exception:  # settings that build refuses, or a model too broken for it: validate and build say so
+            return None
+        if choice is None:
+            return None
+        choices.append(choice)
+    if len(choices) < 2:
+        return choices[0] if choices else None
+    from besser.generators.backend.route_choice import RouteChoice
+
+    return RouteChoice(
+        frozenset().union(*(choice.methods for choice in choices)),
+        tuple(dict.fromkeys(itertools.chain(*(choice.core_methods for choice in choices)))),
+        frozenset().union(*(choice.groups for choice in choices)), frozenset().union(*(choice.also for choice in choices)))
 
 
 def _own_generators(hook: str, model_path: Path) -> list[_OwnGenerator]:
@@ -1227,6 +1263,10 @@ def generators() -> Result:
 # ── generate and regenerate ─────────────────────────────────────────────────
 
 
+# A generator's options as a command gets them: ``name=value`` arguments, or typed values by name.
+Options = Mapping[str, Any] | Sequence[str]
+
+
 def _parse_option_value(name: str, option: Mapping[str, Any], text: str) -> Any:
     """``text`` as the option's type; a comma-separated list for an array."""
     if option["type"] == "boolean":
@@ -1243,23 +1283,37 @@ def _parse_option_value(name: str, option: Mapping[str, Any], text: str) -> Any:
     return text
 
 
-def parse_options(spec: GeneratorSpec, assignments: list[str]) -> dict[str, Any]:
-    """``--option name=value`` arguments as the generator's options.
+def _typed(name: str, option: Mapping[str, Any], value: Any) -> Any:
+    """``value`` of a configuration file or a tool call: as it is when it fits the option, else read as the command line
+    reads its text (``java_version = 21``, ``http_methods = "GET, POST"``)."""
+    if option_problem(name, option, value) is None:
+        return list(value) if option["type"] == "array" else value
+    return _parse_option_value(name, option, _option_text(value))
 
-    A value is read as the type the option's schema gives it. An unknown name
-    keeps its text: ``run_generator`` refuses it, naming the options there are.
+
+def parse_options(spec: GeneratorSpec, given: Options) -> dict[str, Any]:
+    """The generator's options from ``--option name=value`` arguments, or from typed values by name.
+
+    A text is read as the type the option's schema gives it. An unknown name
+    keeps its value: ``run_generator`` refuses it, naming the options there are.
 
     Raises:
         GeneratorInputError: An argument is not ``name=value`` or a value does not parse.
     """
     schema = spec.options
+    if isinstance(given, Mapping):
+        values, read = list(given.items()), _typed
+    else:
+        values, read = [], _parse_option_value
+        for assignment in given:
+            name, separator, text = assignment.partition("=")
+            if not separator or not name:
+                raise GeneratorInputError(f"--option takes name=value, got {assignment!r}")
+            values.append((name, text))
     options: dict[str, Any] = {}
-    for assignment in assignments:
-        name, separator, text = assignment.partition("=")
-        if not separator or not name:
-            raise GeneratorInputError(f"--option takes name=value, got {assignment!r}")
+    for name, value in values:
         name = next((option.name for option in spec.declared if name == option.former_name), name) if name not in schema else name
-        options[name] = _parse_option_value(name, schema[name], text) if name in schema else text
+        options[name] = read(name, schema[name], value) if name in schema else value
     return options
 
 
@@ -1466,7 +1520,7 @@ def _saved_sign_in(spec: GeneratorSpec, loaded: LoadedModels, models: Mapping[st
 
 
 def _generator_input(
-    command: str, spec: GeneratorSpec, model_path: str, option_assignments: list[str], use: Sequence[str],
+    command: str, spec: GeneratorSpec, model_path: str, options: Options, use: Sequence[str],
     data: dict[str, Any], root: Path | None = None,
 ) -> _GeneratorInput:
     """The models the generator reads and its options, refused when the models have errors.
@@ -1479,7 +1533,7 @@ def _generator_input(
             does not exist or is outside ``root``.
     """
     try:
-        options = parse_options(spec, option_assignments)
+        options = parse_options(spec, options)
         loaded = load_models(model_path)
         models, notes = _models_for(spec, loaded, use)
         sign_in = _saved_sign_in(spec, loaded, models, options, data["output_dir"]) if spec.id in _SIGN_IN else []
@@ -1509,12 +1563,12 @@ def _generator_input(
 
 
 def _regenerate_command(spec: GeneratorSpec, model_path: str | None, output_dir: str,
-                        option_assignments: Sequence[str], use: Sequence[str], adopt: bool = False) -> str:
+                        options: Options, use: Sequence[str], adopt: bool = False) -> str:
     """The ``besser regenerate`` command line for this output, quoted for the shell and for the message.
 
     ``model_path`` ``None`` is a placeholder for the model to give.
     """
-    tail = ["-o", output_dir, *(word for assignment in option_assignments for word in ("--option", assignment)),
+    tail = ["-o", output_dir, *(word for assignment in option_assignments(options) for word in ("--option", assignment)),
             *(word for name in use for word in ("--use", name))]
     if adopt:
         tail.append("--adopt")
@@ -1574,7 +1628,7 @@ def _holds_a_file(folder: Path) -> bool:
     return any(path.is_file() for path in folder.rglob("*"))
 
 
-def _require_no_output(spec: GeneratorSpec, model_path: str, output_dir: str, option_assignments: list[str],
+def _require_no_output(spec: GeneratorSpec, model_path: str, output_dir: str, options: Options,
                        use: Sequence[str], data: dict[str, Any]) -> None:
     """``generate`` overwrites: refuse a folder that holds something, unless ``--force`` says to.
 
@@ -1585,7 +1639,7 @@ def _require_no_output(spec: GeneratorSpec, model_path: str, output_dir: str, op
     """
     folder = Path(output_dir)
     if (folder / regeneration.RECORD_FILENAME).exists():
-        command = _regenerate_command(spec, model_path, output_dir, option_assignments, use)
+        command = _regenerate_command(spec, model_path, output_dir, options, use)
         message = (
             f"{output_dir} holds generated code and the record of it ({regeneration.RECORD_FILENAME}): "
             f"{command} brings it up to the model and keeps hand edits{_needs_regen_extra()}; --force overwrites them"
@@ -1595,7 +1649,7 @@ def _require_no_output(spec: GeneratorSpec, model_path: str, output_dir: str, op
         if not spec.supports_regenerate:
             message += f" (the '{spec.id}' generator does not support 'besser regenerate', which keeps hand edits)"
         elif _holds_a_file(folder):
-            adopt = _regenerate_command(spec, model_path, output_dir, option_assignments, use, adopt=True)
+            adopt = _regenerate_command(spec, model_path, output_dir, options, use, adopt=True)
             message += (f", or keep hand edits with 'besser regenerate' (a folder generated without a record needs "
                         f"{adopt} first; see 'besser regenerate --help')")
         else:
@@ -1618,11 +1672,11 @@ def _with_record(spec: GeneratorSpec, output_dir: str, warnings: list[str],
     return run(False), False
 
 
-def _record_note(spec: GeneratorSpec, model_path: str, output_dir: str, option_assignments: list[str],
+def _record_note(spec: GeneratorSpec, model_path: str, output_dir: str, options: Options,
                  given: _GeneratorInput, dry_run: bool) -> str:
     """The note that ``generate`` records its output, naming the ``regenerate`` command that merges into it."""
     record = Path(output_dir, regeneration.RECORD_FILENAME).as_posix()
-    command = _regenerate_command(spec, model_path, output_dir, option_assignments, given.use)
+    command = _regenerate_command(spec, model_path, output_dir, options, given.use)
     if dry_run:
         return (f"would record the output in {record}: {command} would then bring it up to a changed model "
                 f"and keep your edits{_needs_regen_extra()}")
@@ -1737,7 +1791,7 @@ def _remove_empty_output(created: Path | None, output_dir: str, recorded: bool, 
         shutil.rmtree(created, ignore_errors=True)
 
 
-def _generate_dry_run(spec: GeneratorSpec, model_path: str, output_dir: str, option_assignments: list[str],
+def _generate_dry_run(spec: GeneratorSpec, model_path: str, output_dir: str, options: Options,
                       given: _GeneratorInput, data: dict[str, Any]) -> Result:
     """What ``generate`` would write, by file: new, changed or unchanged. Nothing is written.
 
@@ -1745,7 +1799,7 @@ def _generate_dry_run(spec: GeneratorSpec, model_path: str, output_dir: str, opt
     """
     warnings, notes = given.warnings, given.notes
     try:
-        with _sign_in_said(given), _generator_said(warnings) as said:
+        with _choices_said(given), _generator_said(warnings) as said:
             plan, data["recorded"] = _with_record(spec, output_dir, warnings, lambda record: preview_generator(
                 spec.id, given.models, output_dir, given.options, record=record))
     except regeneration.RegenerationError as exc:
@@ -1761,7 +1815,7 @@ def _generate_dry_run(spec: GeneratorSpec, model_path: str, output_dir: str, opt
         return Result(command="generate", exit_code=EXIT_FAILED, warnings=warnings, notes=notes, data=data,
                       errors=[_wrote_nothing(spec, said, dry_run=True)])
     if data["recorded"]:
-        notes.append(_record_note(spec, model_path, output_dir, option_assignments, given, dry_run=True))
+        notes.append(_record_note(spec, model_path, output_dir, options, given, dry_run=True))
     data["would_write"] = {Path(output_dir, rel).as_posix(): status for rel, status in plan.items()}
     if not spec.supports_regenerate and regeneration.CHANGED in plan.values():
         notes.append(f"the '{spec.id}' generator's output differs from run to run for one model, "
@@ -1775,7 +1829,7 @@ def _generate_dry_run(spec: GeneratorSpec, model_path: str, output_dir: str, opt
     return Result(command="generate", warnings=warnings, notes=notes, data=data, text="\n".join(lines))
 
 
-def generate(generator_id: str, model_path: str, output_dir: str, option_assignments: list[str],
+def generate(generator_id: str, model_path: str, output_dir: str, options: Options,
              use: Sequence[str] = (), force: bool = False, dry_run: bool = False, root: Path | None = None) -> Result:
     """Validate the models the generator reads, then run it into ``output_dir``, recording its output when
     it supports ``regenerate``; with ``dry_run``, say what it would write instead. ``root``: a file the model
@@ -1787,18 +1841,18 @@ def generate(generator_id: str, model_path: str, output_dir: str, option_assignm
         # A dry run says what the run would do, and that includes these refusals.
         _require_output_dir("generate", output_dir, data)
         if not force:
-            _require_no_output(spec, model_path, output_dir, option_assignments, use, data)
-        given = _generator_input("generate", spec, model_path, option_assignments, use, data, root)
+            _require_no_output(spec, model_path, output_dir, options, use, data)
+        given = _generator_input("generate", spec, model_path, options, use, data, root)
     except _Stopped as stopped:
         return stopped.result
     if dry_run:
-        return _generate_dry_run(spec, model_path, output_dir, option_assignments, given, data)
+        return _generate_dry_run(spec, model_path, output_dir, options, given, data)
 
     warnings, notes = given.warnings, given.notes
     created = _created_by_run(output_dir)
     had_record = Path(output_dir, regeneration.RECORD_FILENAME).exists()
     try:
-        with _alone("generate", output_dir, data), _sign_in_said(given), _generator_said(warnings) as said:
+        with _alone("generate", output_dir, data), _choices_said(given), _generator_said(warnings) as said:
             written, data["recorded"] = _with_record(spec, output_dir, warnings, lambda record: run_generator(
                 spec.id, given.models, output_dir, given.options, record=record))
             if data["recorded"]:
@@ -1819,7 +1873,7 @@ def generate(generator_id: str, model_path: str, output_dir: str, option_assignm
         return Result(command="generate", exit_code=EXIT_FAILED, warnings=warnings, notes=notes, data=data,
                       errors=[_wrote_nothing(spec, said, dry_run=False)])
     if data["recorded"]:
-        notes.append(_record_note(spec, model_path, output_dir, option_assignments, given, dry_run=False))
+        notes.append(_record_note(spec, model_path, output_dir, options, given, dry_run=False))
     files = [Path(output_dir, path).as_posix() for path in written]
     summary = f"Generated {plural(len(files), 'file')} in {output_dir} with the '{spec.id}' generator"
     lines = [f"{summary}:", *(f"  {path}" for path in files)]
@@ -1828,22 +1882,27 @@ def generate(generator_id: str, model_path: str, output_dir: str, option_assignm
 
 
 @contextlib.contextmanager
-def _sign_in_said(given: _GeneratorInput) -> Iterator[None]:
-    """Add to the warnings of ``given`` which choice for "People sign in" counted and what the generator says became of the
-    sign-in of the app that is there, once the run is through: the command prints it itself."""
-    from besser.generators.backend import sign_in
+def _choices_said(given: _GeneratorInput) -> Iterator[None]:
+    """Add to the warnings of ``given`` which choice for "People sign in" counted, and what the generator says became of the
+    sign-in of the app that is there and of what the settings leave out of it, once the run is through: the command
+    prints it itself."""
+    from besser.generators.backend import route_choice, sign_in
 
+    loggers = (sign_in.logger, route_choice.logger)
     said: list[str] = []
     handler = logging.Handler()
     handler.emit = lambda record: said.append(record.getMessage())
-    propagate, sign_in.logger.propagate = sign_in.logger.propagate, False
-    sign_in.logger.addHandler(handler)
+    propagated = [logger.propagate for logger in loggers]
+    for logger in loggers:
+        logger.propagate = False
+        logger.addHandler(handler)
     try:
         yield
     finally:
-        sign_in.logger.removeHandler(handler)
-        sign_in.logger.propagate = propagate
-    given.warnings.extend([*given.sign_in, *said])
+        for logger, propagate in zip(loggers, propagated):
+            logger.removeHandler(handler)
+            logger.propagate = propagate
+    given.warnings.extend([*given.sign_in, *dict.fromkeys(said)])
 
 
 @contextlib.contextmanager
@@ -1894,11 +1953,11 @@ _CONFLICT_MARKERS = "('<<<<<<< your edit' ... '>>>>>>> generated from your model
 
 
 def _regeneration_refusal(exc: regeneration.RegenerationError, spec: GeneratorSpec, output_dir: str,
-                          option_assignments: list[str], given: _GeneratorInput, rerun: str) -> str:
+                          options: Options, given: _GeneratorInput, rerun: str) -> str:
     """What the command says of a folder ``regenerate()`` refuses: in its own words, with the next step."""
     if isinstance(exc, regeneration.UnrecordedOutputError):
         # 'besser generate' records its output: such a folder was generated by an older BESSER, or otherwise.
-        adopt = _regenerate_command(spec, None, output_dir, option_assignments, given.use, adopt=True)
+        adopt = _regenerate_command(spec, None, output_dir, options, given.use, adopt=True)
         return (f"{output_dir} holds generated files ({exc.named_files()}) but no {regeneration.RECORD_FILENAME}, "
                 "so your edits cannot be told from generated code. Record it once with the model those files came "
                 f"from, and the version of BESSER that generated them: {adopt}, then regenerate with the changed model.")
@@ -1917,7 +1976,7 @@ def _regeneration_refusal(exc: regeneration.RegenerationError, spec: GeneratorSp
     return str(exc)
 
 
-def regenerate(generator_id: str, model_path: str, output_dir: str, option_assignments: list[str],
+def regenerate(generator_id: str, model_path: str, output_dir: str, options: Options,
                use: Sequence[str] = (), adopt: bool = False, dry_run: bool = False,
                rerun: str = "regenerate") -> Result:
     """Bring ``output_dir`` up to the model with the generator, keeping the edits made in it.
@@ -1938,7 +1997,7 @@ def regenerate(generator_id: str, model_path: str, output_dir: str, option_assig
                 data=data,
             ))
         _require_output_dir("regenerate", output_dir, data)
-        given = _generator_input("regenerate", spec, model_path, option_assignments, use, data)
+        given = _generator_input("regenerate", spec, model_path, options, use, data)
     except _Stopped as stopped:
         return stopped.result
     warnings, notes = given.warnings, given.notes
@@ -1949,12 +2008,12 @@ def regenerate(generator_id: str, model_path: str, output_dir: str, option_assig
 
     try:
         with _alone("regenerate", output_dir, data), stdout_to_stderr(), _without_regeneration_log(), \
-                _sign_in_said(given):
+                _choices_said(given):
             kept = kept_options(spec.id, output_dir, given.options)
             if kept:
                 # The commands that a refusal names have them too.
-                option_assignments = [*option_assignments, *(f"{name}={value}" for name, value in kept.items())]
-                notes.append(f"{output_dir} was generated with {', '.join(option_assignments[-len(kept):])}: kept, as "
+                options = [*option_assignments(options), *option_assignments(kept)]
+                notes.append(f"{output_dir} was generated with {', '.join(options[-len(kept):])}: kept, as "
                              "you gave no other value")
             report = regenerate_generator(spec.id, given.models, output_dir, {**given.options, **kept}, adopt=adopt,
                                           dry_run=dry_run)
@@ -1963,7 +2022,7 @@ def regenerate(generator_id: str, model_path: str, output_dir: str, option_assig
     except _Stopped as stopped:
         return stopped.result
     except regeneration.RegenerationError as exc:
-        message = _regeneration_refusal(exc, spec, output_dir, option_assignments, given, rerun)
+        message = _regeneration_refusal(exc, spec, output_dir, options, given, rerun)
         return Result(command="regenerate", exit_code=EXIT_USAGE, errors=[message], warnings=warnings, notes=notes,
                       data=data, traceback=format_traceback(exc))
     except Exception as exc:
@@ -2490,28 +2549,29 @@ def _convert_status(target: Path, content: bytes) -> str:
 # ── build ───────────────────────────────────────────────────────────────────
 
 
-def option_assignments(options: Mapping[str, Any] | Sequence[str] | None) -> list[str]:
-    """Typed options ({name: value}, as a configuration file or a tool call gives them) as the
-    ``name=value`` arguments ``parse_options`` reads; a list of such arguments is returned as it is."""
+def option_assignments(options: Options | None) -> list[str]:
+    """Typed options ({name: value}, as a configuration file or a tool call gives them) as the ``name=value``
+    arguments of a command line, for a message; a list of such arguments is returned as it is."""
     if options is None:
         return []
     if not isinstance(options, Mapping):
         return list(options)
 
-    def text(value: Any) -> str:
-        if isinstance(value, bool):
-            return "true" if value else "false"
-        if isinstance(value, list):
-            return ",".join(text(item) for item in value)
-        return str(value)
+    return [f"{name}={_option_text(value)}" for name, value in options.items()]
 
-    return [f"{name}={text(value)}" for name, value in options.items()]
+
+def _option_text(value: Any) -> str:
+    """``value`` as the command line writes it."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list):
+        return ",".join(_option_text(item) for item in value)
+    return str(value)
 
 
 def _build_output(output: OutputConfig, dry_run: bool, rerun: str) -> Result:
     """Generate one output of the configuration: into an empty directory, or over it when the
     output says ``overwrite``; otherwise bring the directory up to the model, keeping the edits made in it."""
-    assignments = option_assignments(output.options)
     folder = Path(output.output_dir)
     empty = not os.path.lexists(folder) or (folder.is_dir() and not any(folder.iterdir()))
     try:
@@ -2526,7 +2586,7 @@ def _build_output(output: OutputConfig, dry_run: bool, rerun: str) -> Result:
                 raise
             regenerable = None  # a project's own whose class does not import: generate reports it
     if empty or output.overwrite or not regenerable:
-        result = generate(output.generator, output.model, output.output_dir, assignments, output.use,
+        result = generate(output.generator, output.model, output.output_dir, output.options, output.use,
                           force=output.overwrite, dry_run=dry_run)
         if result.exit_code == EXIT_USAGE and not empty and not output.overwrite and regenerable is False \
                 and spec is not None:
@@ -2534,13 +2594,13 @@ def _build_output(output: OutputConfig, dry_run: bool, rerun: str) -> Result:
         return result
     foreign = _foreign_file(folder, spec.load_class())
     if foreign is not None:
-        adopt = _regenerate_command(spec, None, output.output_dir, assignments, output.use, adopt=True)
+        adopt = _regenerate_command(spec, None, output.output_dir, output.options, output.use, adopt=True)
         return failure("regenerate", f"{output.output_dir} holds files ({foreign.as_posix()}, ...) and no "
                        f"{regeneration.RECORD_FILENAME}: if they are yours, give [output.{output.name}] another dir; "
                        f"if BESSER generated them, record them once with the model they came from: {adopt}",
                        data={"generator": output.generator, "model": output.model, "output_dir": output.output_dir,
                              "dry_run": dry_run})
-    return regenerate(output.generator, output.model, output.output_dir, assignments, output.use, dry_run=dry_run,
+    return regenerate(output.generator, output.model, output.output_dir, output.options, output.use, dry_run=dry_run,
                       rerun=rerun)
 
 
@@ -2708,6 +2768,94 @@ def _build(names: Sequence[str], config_path: str, dry_run: bool, rerun: str, da
     # A dry run is read for its list of files.
     result.brief = "" if dry_run else f"{verdict}: {' '.join(briefs)}"
     result.traceback = traceback
+    return result
+
+
+# ── plan ────────────────────────────────────────────────────────────────────
+
+
+def _planned(output: OutputConfig, entry: Mapping[str, Any]) -> dict[str, Any]:
+    """What the build of ``output`` would make, and why (``plan_generator``), given ``entry``, its dry run. A file is
+    listed with what the build does to it, by its path as ``dir`` gives it; one that the user deleted is left out.
+
+    Raises:
+        _Stopped, GeneratorInputError, regeneration.RegenerationError: As the dry run, which went through.
+    """
+    spec = get_generator(output.generator)
+    given = _generator_input("plan", spec, output.model, output.options, output.use, {"output_dir": output.output_dir})
+    regenerated = entry["command"] == "regenerate"
+    options = {**given.options, **(kept_options(spec.id, output.output_dir, given.options) if regenerated else {})}
+    disabled = logging.root.manager.disable
+    logging.disable(logging.CRITICAL)  # the dry run said it
+    try:
+        with stdout_to_stderr():
+            planned = plan_generator(spec.id, given.models, output.output_dir, options)
+    finally:
+        logging.disable(disabled)
+
+    would = dict(entry["would_write"])
+    files = []
+    for file in planned["files"]:
+        path = Path(output.output_dir, file["path"])
+        state = would.pop(path.as_posix(), None)
+        if state is None and not path.is_file():
+            continue
+        files.append({"path": path.as_posix(), "reason": file["reason"], "state":
+                      regeneration.UNCHANGED if state is None else file["state"] if state == "written" else state})
+    gone = [{"path": path, "reason": "the model and the settings no longer have it", "state": state}
+            for path, state in would.items()]
+    for package in planned["packages"]:
+        package["file"] = Path(output.output_dir, package["file"]).as_posix()
+    return {"name": output.name, "generator": output.generator, "output_dir": output.output_dir, **planned,
+            "files": gone + files}
+
+
+def _plan_lines(planned: Mapping[str, Any]) -> list[str]:
+    """The text of one ``_planned``: first what goes, or stays although the settings leave it out."""
+    lines = [f"[{planned['name']}] {planned['generator']} -> {planned['output_dir']}"]
+    for key, said in (("removed", "Would be taken out"),
+                      ("kept", "Left out by the options, and kept until you set remove_left_out = true in them")):
+        if planned[key]:
+            lines.extend([f"  {said}:", *(f"    {what}" for what in planned[key])])
+    tables = {
+        "file": [(file["state"], file["path"], file["reason"]) for file in planned["files"]],
+        "route": [(route["method"], route["path"], route["reason"]) for route in planned["routes"]],
+        "package": [(package["name"], package["reason"]) for package in planned["packages"]],
+    }
+    for noun, rows in tables.items():
+        if rows:
+            widths = [max(map(len, column)) for column in zip(*rows)]
+            lines.append(f"  {plural(len(rows), noun)}:")
+            lines.extend("    " + "  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip()
+                         for row in rows)
+    return lines
+
+
+def plan(names: Sequence[str] = (), config_path: str = CONFIG_FILENAME) -> Result:
+    """The files, routes and packages that ``build`` with these arguments would make, each with its reason. Writes
+    nothing. What ``build`` would refuse or warn of is reported as ``build`` does."""
+    result = build(names, config_path, dry_run=True)
+    entries = {entry["name"]: entry for entry in result.data["outputs"]}
+    planned: list[dict[str, Any]] = []
+    for output in _outputs(config_path):
+        entry = entries.get(output.name, {})
+        # An output with conflicts is planned too: its other files would be written.
+        if entry.get("would_write") is None or entry["exit_code"] != EXIT_OK and not entry.get("conflicted"):
+            continue
+        try:
+            planned.append(_planned(output, entry))
+        except _Stopped as stopped:
+            result.errors.extend(f"{output.name}: {error}" for error in stopped.result.errors)
+            result.exit_code = max(result.exit_code, stopped.result.exit_code)
+        except Exception as exc:
+            failed = _generator_failure("plan", get_generator(output.generator), exc, [], {}, [])
+            result.errors.extend(f"{output.name}: {error}" for error in failed.errors)
+            result.exit_code, result.traceback = max(result.exit_code, failed.exit_code), failed.traceback
+    if any(output["kept"] for output in planned):  # its list is in the text
+        result.shown_in_text = frozenset(warning for warning in result.warnings if "remove_left_out=true" in warning)
+    result.command, result.data, result.brief = "plan", {"config": config_path, "outputs": planned}, ""
+    result.text = "\n".join([_DRY_RUN, *itertools.chain(*map(_plan_lines, planned))]) if planned else ""
+    result.text_is_result = True
     return result
 
 
@@ -3165,12 +3313,14 @@ def _not_built(path: Path, kind: str, what: str, generator: str) -> list[str]:
     if generator == "web_app" and backend is not None:
         # Not beside it: a web app has the backend in it, and two of them clash in one pytest run.
         then = ""
+        # What 'init' gives a backend alone: a page can need one of the routes that are left out.
+        routes = ', extra_routes = "auto"' if backend.options.get("extra_routes") == "none" else ""
         if os.path.lexists(backend.output_dir):
             then = (f": 'besser apply' then moves {backend.output_dir}/ there, with your code in it"
                     if backend.output_dir in ignored_dirs(Path()) and _is_backend(Path(backend.output_dir)) else
                     f", then move your code out of {backend.output_dir}/ and delete it")
         return [f"no output of {CONFIG_FILENAME} builds {what}; change [output.{backend.name}] to "
-                f"generator = \"{generator}\", dir = \"{folder}\"{then}"]
+                f"generator = \"{generator}\", dir = \"{folder}\"{routes}{then}"]
     options = _init_options(generator, Path(), folder)
     options = f"\n  options = {options}" if options else ""
     return [f"no output of {CONFIG_FILENAME} builds {what}; add:\n  [output.{generator}]\n  "

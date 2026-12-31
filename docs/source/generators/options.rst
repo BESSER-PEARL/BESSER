@@ -7,11 +7,18 @@ What you can choose for each generator. An option has the same name everywhere:
   kept with the project.
 - **Python**: a keyword argument of the generator class, for example
   ``SQLGenerator(model, sql_dialect="postgresql")``.
-- **Command line**: see :doc:`../cli`.
+- **Command line**: ``--option sql_dialect=postgresql`` for one run, a list with commas:
+  ``--option http_methods=GET,POST``. See :doc:`../cli`.
+- **besser.toml**: ``options = { http_methods = ["GET", "POST"] }`` of an output. ``besser plan`` then shows the files,
+  routes and packages, each with its reason. See :ref:`besser plan <cli-plan>`.
 - **HTTP API**: a key of ``config`` in a generation request, see :doc:`../web_editor_backend`.
 
 An option you leave out keeps its default. A value an option does not take is refused with a message
 that names the option and what it takes. A generator that is not listed has no options.
+
+``besser init`` turns some options of a new ``backend`` or ``web_app`` on and writes them to ``besser.toml``: ``tests``,
+``uniform_responses``, and ``extra_routes``, which leaves out the routes that nobody calls. Without that file the defaults
+below apply.
 
 To add an option, give the constructor of the generator an argument and declare it once, as a
 ``GeneratorOption`` in the generator's entry of ``besser/generators/registry.py``. The editor's dialog,

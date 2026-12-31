@@ -111,7 +111,7 @@ def remove_unused(config_path: str = CONFIG_FILENAME, output: str | None = None,
     try:
         target = _frontend_output(config_path, output)
         data["output"] = target.name
-        spec, assignments = get_generator(target.generator), commands.option_assignments(target.options)
+        spec, assignments = get_generator(target.generator), target.options
         given = commands._generator_input("component", spec, target.model, assignments, target.use,
                                           {**data, "output_dir": target.output_dir})
         with commands._alone("component", target.output_dir, data), stdout_to_stderr(), \

@@ -697,20 +697,21 @@ def _sign_in_routes(providers: bool) -> List[dict]:
     ]
 
 
-def relationship_routes(cls: Class, model: DomainModel, http_methods=None) -> List[dict]:
+def relationship_routes(cls: Class, model: DomainModel, http_methods=None,
+                        choice: Optional[RouteChoice] = None) -> List[dict]:
     """The relationship routes of ``cls`` alone, as the contract of ``model`` lists them: none for a
     read-only class."""
     if cls.is_read_only:
         return []
-    builder = _ContractBuilder(model, http_methods)
+    builder = _ContractBuilder(model, http_methods, choice=choice)
     return builder.relationship_routes(cls, _Relations(cls, builder.fkeys, builder.assoc_by_association))
 
 
 def class_routes(cls: Class, model: DomainModel, http_methods=None,
-                 uniform_responses: bool = False) -> tuple[List[dict], List[dict]]:
+                 uniform_responses: bool = False, choice: Optional[RouteChoice] = None) -> tuple[List[dict], List[dict]]:
     """The routes of ``cls`` alone as the contract of ``model`` has them, without those of its methods, and the
     ``<end>_ids`` lists beside a wrapped record (``record_ids`` of the contract's entity)."""
-    builder = _ContractBuilder(model, http_methods, uniform_responses=uniform_responses)
+    builder = _ContractBuilder(model, http_methods, uniform_responses=uniform_responses, choice=choice)
     relations = _Relations(cls, builder.fkeys, builder.assoc_by_association)
     return builder.routes(cls, relations), builder.entity(cls, relations)["record_ids"]
 

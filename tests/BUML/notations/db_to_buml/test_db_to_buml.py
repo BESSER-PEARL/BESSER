@@ -17,6 +17,7 @@ from besser.BUML.notations.db_to_buml import (
     ColumnInfo, ForeignKeyInfo, DeviationKind, DeviationLimit, Rule, SchemaSnapshot, SourceRef, TableInfo, UniqueInfo, db_to_buml,
     element_id, map_column_type, public_uri, read_live, snapshot_to_buml,
 )
+from besser.BUML.notations.db_to_buml.fidelity import check_fidelity, unexplained
 from besser.utilities.buml_code_builder.trace_model_builder import trace_model_to_code
 from besser.utilities.web_modeling_editor.backend.services.converters import (
     parse_trace_code, process_trace, trace_buml_to_json,
@@ -712,6 +713,73 @@ def test_two_runs_over_the_same_database_give_the_same_trace_apart_from_ids_and_
     assert _canonical(first) == _canonical(second)
     assert [(l.kind, l.source, l.element_id) for l in first.deviations] == [
         (l.kind, l.source, l.element_id) for l in second.deviations]
+
+
+# --- fidelity: every difference is a deviation ------------------------------------------------------------------
+
+def _regenerated(result, tmp_path):
+    """The schema the SQL generator writes for the recovered model, read back."""
+    SQLGenerator(result.model, str(tmp_path / "fidelity"), sql_dialect="sqlite").generate()
+    ddl = next((tmp_path / "fidelity").glob("*.sql")).read_text(encoding="utf-8")
+    return read_live(_sqlite_file(tmp_path / "fidelity.db", ddl))
+
+
+FIDELITY_SCHEMA = RENAMING_SCHEMA + """
+    CREATE TABLE note (id INTEGER PRIMARY KEY, body VARCHAR(40) NOT NULL DEFAULT 'x', ord_id INTEGER, code TEXT, weight DECIMAL(8, 2),
+                       FOREIGN KEY (ord_id) REFERENCES ord (id) ON DELETE CASCADE, CHECK (length(body) > 0));
+    CREATE UNIQUE INDEX ux_note_body ON note (body);
+    CREATE UNIQUE INDEX ux_note_code ON note (code);
+    CREATE INDEX ix_note_ord ON note (ord_id);
+    CREATE INDEX ix_note_weight ON note (weight);
+    CREATE VIEW note_view AS SELECT id FROM note;
+"""
+
+
+def test_every_difference_from_the_regenerated_schema_is_a_deviation(tmp_path):
+    result = db_to_buml(str(_sqlite_file(tmp_path / "f.db", FIDELITY_SCHEMA)))
+    differences = check_fidelity(result.snapshot, _regenerated(result, tmp_path), result.deviations)
+    assert differences, "the schema was chosen to differ"
+    assert unexplained(differences) == []
+
+
+def test_the_index_the_generator_adds_on_a_foreign_key_is_cosmetic(tmp_path):
+    """The SQL script indexes every foreign key; an index the source lacked is an addition, not a loss."""
+    result = db_to_buml(str(_sqlite_file(
+        tmp_path / "k.db", "CREATE TABLE a (id INTEGER PRIMARY KEY);"
+        "CREATE TABLE b (id INTEGER PRIMARY KEY, a_id INTEGER REFERENCES a (id));")))
+    extra = [d for d in check_fidelity(result.snapshot, _regenerated(result, tmp_path), result.deviations)
+             if d.kind == "index_extra"]
+    assert extra and all(d.cosmetic for d in extra)
+
+
+# The model holds a column's length and its server default, so no deviation of those kinds is left to drop here.
+@pytest.mark.parametrize("dropped", [DeviationKind.FK_ACTION, DeviationKind.INDEX, DeviationKind.CHECK,
+                                     DeviationKind.UNIQUE, DeviationKind.VIEW, DeviationKind.GENERATED_NAME])
+def test_a_difference_with_no_deviation_is_found(tmp_path, dropped):
+    """The check is not vacuous: without the deviation of that kind, the difference it explains is reported."""
+    result = db_to_buml(str(_sqlite_file(tmp_path / "f.db", FIDELITY_SCHEMA)))
+    kept = [deviation for deviation in result.deviations if deviation.kind != dropped]
+    assert len(kept) < len(result.deviations), f"the schema has no {dropped} deviation"
+    assert unexplained(check_fidelity(result.snapshot, _regenerated(result, tmp_path), kept))
+
+
+def test_no_difference_when_a_schema_is_compared_with_itself(shop_path):
+    snapshot = read_live(shop_path)
+    assert check_fidelity(snapshot, snapshot, []) == []
+
+
+@pytest.mark.skipif(not MYSQL_URL, reason="set BESSER_TEST_MYSQL_URL to a MySQL holding shop_mysql.sql")
+def test_every_difference_for_a_mysql_database_is_a_deviation(tmp_path):
+    result = db_to_buml(MYSQL_URL)
+    differences = check_fidelity(result.snapshot, _regenerated(result, tmp_path), result.deviations)
+    assert len(differences) > 40 and unexplained(differences) == []
+
+
+def test_a_held_check_is_regenerated_and_is_no_difference(tmp_path):
+    result = db_to_buml(str(_sqlite_file(
+        tmp_path / "c.db", "CREATE TABLE t (id INTEGER PRIMARY KEY, age INTEGER, CHECK (age > 0));")))
+    differences = check_fidelity(result.snapshot, _regenerated(result, tmp_path), result.deviations)
+    assert [d for d in differences if d.kind.startswith("check")] == []
 
 
 def test_an_index_on_a_foreign_key_column_is_read_unless_mysql_added_it(tmp_path):

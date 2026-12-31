@@ -257,3 +257,42 @@ def test_a_unique_with_a_foreign_key_column_says_so():
         "FOREIGN KEY (p_id) REFERENCES p (id));", kind="ddl", model_name="m")
     unique = [d for d in result.deviations if d.kind == DeviationKind.UNIQUE]
     assert len(unique) == 1 and "p_id is a foreign key column" in unique[0].detail
+
+
+def test_a_nullable_column_that_becomes_mandatory_is_not_explained_by_an_unrelated_deviation():
+    """The table has a renamed foreign key (a deviation of its own); that must not explain a changed nullability."""
+    from besser.BUML.notations.db_to_buml.fidelity import check_fidelity, unexplained
+    source = ("CREATE TABLE p (id INT PRIMARY KEY);"
+              "CREATE TABLE c (id INT PRIMARY KEY, email TEXT UNIQUE, parent INT, "
+              "FOREIGN KEY (parent) REFERENCES p (id));")
+    regenerated = ("CREATE TABLE p (id INTEGER NOT NULL PRIMARY KEY);"
+                   "CREATE TABLE c (id INTEGER NOT NULL PRIMARY KEY, email TEXT NOT NULL UNIQUE, "
+                   "parent_id INTEGER, FOREIGN KEY (parent_id) REFERENCES p (id));")
+    result = db_to_buml(source, kind="ddl", model_name="m")
+    found = unexplained(check_fidelity(result.snapshot, read_ddl(regenerated, "sqlite"), result.deviations))
+    assert [(d.kind, d.object) for d in found] == [("nullable_changed", "c.email")]
+
+
+def test_a_check_read_back_with_other_quotes_and_parentheses_is_the_same_check():
+    from besser.BUML.notations.db_to_buml.fidelity import check_fidelity
+    source = read_ddl("CREATE TABLE t (id INT PRIMARY KEY, total INT, CONSTRAINT chk CHECK ((`total` >= 0)));", "mysql")
+    regenerated = read_ddl("CREATE TABLE t (id INTEGER PRIMARY KEY, total INT, CHECK (total >= 0));", "sqlite")
+    assert [d for d in check_fidelity(source, regenerated, []) if d.kind.startswith("check") and not d.cosmetic] == []
+
+
+def test_a_different_check_is_still_a_difference():
+    from besser.BUML.notations.db_to_buml.fidelity import check_fidelity
+    source = read_ddl("CREATE TABLE t (id INT PRIMARY KEY, total INT, CHECK (total >= 0));", "mysql")
+    regenerated = read_ddl("CREATE TABLE t (id INTEGER PRIMARY KEY, total INT, CHECK (total > 0));", "sqlite")
+    assert {d.kind for d in check_fidelity(source, regenerated, [])} >= {"check_missing", "check_extra"}
+
+
+def test_the_own_key_a_table_with_a_shared_primary_key_gets_is_cosmetic():
+    """A primary key that is also a foreign key is held as an association end; the generated table has its own id."""
+    from besser.BUML.notations.db_to_buml.fidelity import check_fidelity, unexplained
+    source = read_ddl("CREATE TABLE a (id INT PRIMARY KEY);"
+                      "CREATE TABLE b (a_id INT PRIMARY KEY, FOREIGN KEY (a_id) REFERENCES a (id));", "mysql")
+    regenerated = read_ddl("CREATE TABLE a (id INTEGER PRIMARY KEY);"
+                           "CREATE TABLE b (id INTEGER PRIMARY KEY, a_id INTEGER NOT NULL UNIQUE, "
+                           "FOREIGN KEY (a_id) REFERENCES a (id));", "sqlite")
+    assert unexplained(check_fidelity(source, regenerated, [])) == []

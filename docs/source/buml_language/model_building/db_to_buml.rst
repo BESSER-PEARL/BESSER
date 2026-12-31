@@ -92,8 +92,8 @@ Mapping rules
 * A column of an enumerated type is typed by an enumeration: one per named database type,
   else one per column. A default naming one of its values becomes the attribute's default (the literal's name).
 * A foreign key becomes a binary association, and its columns are not attributes, a primary key
-  column that is also a foreign key included (a ``key_is_foreign`` feature not covered yet: a generated table gets
-  its own ``id`` primary key and the key is an ordinary column). The end on the referencing class is ``0..1`` when the key
+  column that is also a foreign key included (a generated table gets its own ``id`` primary key, and the
+  key column stays unique: the round-trip check counts that as the same schema). The end on the referencing class is ``0..1`` when the key
   columns are nullable, else ``1..1``. The end on the referenced class is ``0..1`` when the key
   columns are unique or are the primary key (one-to-one), else ``0..*``.
 * A link table (exactly two foreign keys and no other column) becomes a many-to-many
@@ -135,6 +135,49 @@ database migrated from the source to the generated schema would rename these col
 Each item also has a ``limit``: ``model`` when B-UML cannot hold the item (a composite key, a nullable unique column, an index, an
 ``ON DELETE`` action, a view), ``generator`` when the model can hold it or could, but the SQL generator does not write it (the check is made with that generator; other generators were not compared)
 (a comment, a generated name), and ``None`` when the cause is not decided (a unique constraint).
+
+Checking the round trip
+-----------------------
+
+Nothing missing from the list of features not covered yet differs. ``fidelity.check_fidelity(source, regenerated,
+deviations)`` compares the source snapshot with a snapshot read back from the schema a generator wrote for the
+recovered model, and pairs each difference (a column, a type, a default, a key, a constraint, a view) with the
+``Deviation`` that explains it. ``unexplained(...)`` returns those with none: each is a defect of the mapping, or a
+generator behaviour it does not record. The check imports no generator, so the caller regenerates (the SQL generator,
+SQLite) and reads the result back. A SQLite file's foreign key actions (``ON DELETE``) are read only from table-level
+``FOREIGN KEY`` clauses, which is what SQLAlchemy reflects.
+
+Some differences are *cosmetic*: the two sides mean the same, so no feature is owed and nothing is counted as lost.
+They are a type spelled twice (``INT``, ``INTEGER``), a constraint the generator names itself, a server default
+written back as another literal of the same value (``0.00`` and ``0.0``), a check that is the same condition with other
+quotes or parentheses, the index the SQL script adds on each foreign key, the ``id`` key a table with a shared primary
+key gets, and SQLite numbering an ``INTEGER`` primary key itself.
+
+Who owns what is lost
+~~~~~~~~~~~~~~~~~~~~~
+
+``attribution.attribute(snapshot, model, deviations, regenerated)`` turns the same comparison into ``Finding``
+objects. A finding holds the value in the source, in the class model and in the regenerated schema, and one owner:
+
+* ``importer``: the model lacks it though the metamodel could hold it;
+* ``metamodel``: the model has no place to store it;
+* ``generator``: the model has it, but the generated output does not;
+* ``cosmetic``: equal in meaning, listed apart and not counted as a feature not covered yet.
+
+The owner follows from three facts (the model holds it, the metamodel could hold it, it is cosmetic), so
+``classify(...)`` is the one rule and every finding states its reason. A feature the model holds and the regenerated
+schema shows again (a column length, a server default, a check the importer turned into an OCL constraint) is no
+finding.
+
+``features.py`` lists the SQL features a schema can use (``AUTO_INCREMENT``, ``ENUM``, ``UNSIGNED``, ``CHECK``, ``VIEW``,
+``TRIGGER``, ``PROCEDURE``, ...) and assesses each part of the round trip against them. A part has one of these
+statuses:
+
+* ``requires update``: the part owns a finding;
+* ``untested``: a feature reached it and its own output was not read for it, or nothing of the source reached it;
+* ``compatible``: every item that reached it was read and survived;
+* ``not reached``: the feature was lost before it, so the part is not charged with it;
+* ``includes others``: the part runs other generators and its own files are not read.
 
 The trace
 ---------

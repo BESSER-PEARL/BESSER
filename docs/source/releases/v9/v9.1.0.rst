@@ -118,8 +118,9 @@ step cannot wait, and if you edited an app that you want to generate again, do :
    * An association with three or more ends gives a validation warning, because every generator leaves it out.
    * An abstract class cannot be created in the generated Python classes, in a standalone Pydantic file and in Java.
    * The FastAPI backend refuses more links than an end allows (``0..2``), from whichever side they are made. A record that
-     has more already can still be changed, as long as it gets no further link. A standalone Pydantic file refuses a list
-     that is too long. Constructors of the Python classes take the
+     has more already can still be changed, as long as it gets no further link. A standalone Pydantic file, and with it the
+     standalone REST API, refuses a list of links that is too long or too short: an empty ``items`` where at least one is
+     required was accepted before. Constructors of the Python classes take the
      mandatory values first, so check calls that pass values by position.
    * A SQL script checks the values of an enumeration in SQLite and SQL Server too, and deletes the parts of a
      composition with their whole, except in SQL Server.
@@ -419,8 +420,10 @@ Generated web apps
   the save says which.
 * **An app holds only the code it uses.** A frontend gets the components, chart types, styles and npm packages that its
   pages or your own code import, and a menu that every page repeats is one file. ``besser component add FormBlock`` brings
-  another component. An app that you have keeps its files; ``besser component remove-unused`` lists those that nothing
-  uses, and deletes them with ``--yes``. See :ref:`react-components`.
+  another component. ``besser build``, ``besser regenerate`` and ``generate()`` leave the components an app has in its folder;
+  ``besser component remove-unused`` lists those that nothing uses, and deletes them with ``--yes``. See
+  :ref:`react-components`. **If you merge editor downloads with git, the merge deletes them**, also one that your own code
+  imports: follow :ref:`the new steps <regenerating-editor-downloads>`, which find it before you commit.
 * **A save is confirmed.** The table says ``Customer "Ada" saved.``, turns to the page of the record and marks its row.
 * **The app says when its API does not answer,** tries again by itself, and keeps what you typed in an open form.
 * **Tables and forms fit a phone.** A table shows each record as a card, forms have one column, and buttons and fields
@@ -504,9 +507,11 @@ An app that you generate again keeps the routes and files it has until you agree
 infinite, a page of more than 1000 records, and more than 1000 items in one bulk request.
 
 **The id of a record that does not exist answers 404** in a request body too, for every kind of association; for some it
-was 400. A required link that is missing answers 422, an empty list included. A bulk create still answers 400 with the
-errors of its items.
+was 400. A required link that is missing answers 422, an empty list included. A bulk create answers as before: 400 with
+the errors of its items, and 422 when an item names a list of links or its class requires one.
 
+* A new backend has only the helpers it calls in ``bal_stdlib.py``, and no ``python-multipart`` in ``requirements.txt``: its
+  routes read JSON. Add the package if your own routes read forms or uploads. An app that you generate again in its folder keeps both.
 * A generated backend has a ``README.md`` that says how to install and start it and create a first record. A README of your
   own is kept.
 * A method that raises ``ValueError`` answers 400 with its message instead of 500.
@@ -523,6 +528,9 @@ errors of its items.
    * In a chart, write a filter on an enumeration as in the model: ``ACTIVE``, not ``active``.
    * The backend needs FastAPI 0.110 or newer.
    * ``BackendGenerator`` refuses an ``http_methods`` value that is no method of an API; it was ignored with a warning.
+     An empty list is refused too; it gave every route.
+   * A read-only class no longer has the route ``DELETE /x/bulk/``: it never deleted a record, and answered 200 only for ids
+     that do not exist.
    * Foreign key columns have an index. The backend adds them to an existing SQLite or PostgreSQL database when it starts.
    * An abstract class without associations that has a text attribute named ``id``: the ``id`` column of its subclasses is
      a text now, as the API expects. It was a number, so recreate or migrate these tables.

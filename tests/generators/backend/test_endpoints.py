@@ -64,7 +64,7 @@ def test_routes_follow_association_classes_read_only_classes_and_searchable_attr
         "GET /listing/count/", "GET /listing/paginated/", "GET /listing/search/",
     ]
     assert class_endpoints(classes["Prod"], model) == [
-        "POST /prod/", "GET /prod/", "GET /prod/{prod_id}/", "POST /prod/bulk/", "DELETE /prod/bulk/",
+        "POST /prod/", "GET /prod/", "GET /prod/{prod_id}/", "POST /prod/bulk/",
         "GET /prod/count/", "GET /prod/paginated/", "GET /prod/search/",
     ]
     assert "GET /empty/search/" not in class_endpoints(classes["Empty"], model)

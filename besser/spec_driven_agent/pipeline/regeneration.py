@@ -281,7 +281,8 @@ def regenerate(
         gui_model = screens_before
     checked = False
     if stored is not None and previous_domain_model is not None and stored.besser_version == get_besser_version():
-        expected, error = _generate(generator, previous_domain_model, out_dir, app_name, screens_before, options)
+        expected, error = _generate(generator, previous_domain_model, out_dir, app_name, screens_before, options,
+                                    _shared_files(workspace, generator, out_dir, stored))
         if expected is None:
             warnings.append(f"the stored generator output was not checked: generating its model failed ({error})")
         elif _without(expected, stored.pending) != _without(stored.files, stored.pending):
@@ -316,7 +317,8 @@ def regenerate(
                           "so edited files cannot be told apart")
         if previous_files is None:
             logger.warning("No seed recipe: a generated file deleted since the last run may come back")
-    new_files, error = _generate(generator, domain_model, out_dir, app_name, gui_model, options)
+    had = _shared_files(workspace, generator, out_dir, stored)
+    new_files, error = _generate(generator, domain_model, out_dir, app_name, gui_model, options, had)
     if new_files is None:
         return None, error
     run_files = ()
@@ -331,7 +333,7 @@ def regenerate(
         if stored.besser_version != get_besser_version():
             upgraded_from = stored.besser_version or "an unknown version"
             rebuilt, warning = _rebuild_base(generator, previous_domain_model, out_dir, app_name, screens_before,
-                                             options)
+                                             options, had)
             warnings += [warning] if warning else []
         regenerator: _Apply = _Merger(workspace, out_dir, stored.files, rebuilt, renamed_classes)
     else:
@@ -745,13 +747,13 @@ def generate_web_app_frontend(domain_model: DomainModel, gui_model,
 
 def _rebuild_base(
     generator: str, previous_domain_model: DomainModel | None, out_dir: str, app_name: str | None,
-    gui_model: GUIModel | None, options: dict | None,
+    gui_model: GUIModel | None, options: dict | None, had: dict[str, bytes],
 ) -> tuple[dict[str, bytes] | None, str]:
     """The new generator's output for the model the stored output came from."""
     if previous_domain_model is None:
         return None, ("BESSER was upgraded and the stored output has no model to rebuild the merge base "
                       "with: edited files are merged against the older generator's output")
-    rebuilt, error = _generate(generator, previous_domain_model, out_dir, app_name, gui_model, options)
+    rebuilt, error = _generate(generator, previous_domain_model, out_dir, app_name, gui_model, options, had)
     if rebuilt is None:
         return None, f"BESSER was upgraded and rebuilding the merge base failed ({error})"
     return rebuilt, ""
@@ -1229,15 +1231,30 @@ def _file_update(rel: str, current: list[str], generated: list[bool] | None, new
     return update
 
 
+def _shared_files(workspace: str, generator: str, out_dir: str, stored) -> dict[str, bytes]:
+    """The files of a backend whose helpers and packages other code of the app may use, by workspace path: as the
+    generator wrote them, or without its stored output as they are now."""
+    inside = {"generate_fastapi_backend": "", "generate_web_app": "backend/"}.get(generator)
+    paths = [] if inside is None else [f"{out_dir}/{inside}{name}" for name in ("bal_stdlib.py", "requirements.txt")]
+    found = {rel: stored.files.get(rel) if stored is not None else read_text_bytes(workspace, rel) for rel in paths}
+    return {rel: content for rel, content in found.items() if content is not None}
+
+
 def _generate(generator: str, domain_model: DomainModel, out_dir: str, app_name: str | None = None,
-              gui_model: GUIModel | None = None,
-              options: dict | None = None) -> tuple[dict[str, bytes] | None, str]:
+              gui_model: GUIModel | None = None, options: dict | None = None,
+              had: dict[str, bytes] | None = None) -> tuple[dict[str, bytes] | None, str]:
     """Run the generator into a scratch folder, exactly as Phase 1 does: each text file's
     bytes by workspace path. Bytes, because the generator mixes CRLF and LF files on Windows.
     A generator regenerated in part writes only that part: of the web app the backend and the typed
-    client, which need the domain model and, of the screens, whether and how people sign in."""
+    client, which need the domain model and, of the screens, whether and how people sign in.
+    ``had`` are files of the app (:func:`_shared_files`), which the generator finds in the folder: it leaves out no
+    helper or package that they have, as code beside the generated one may use it."""
     work = tempfile.mkdtemp(prefix="besser_llm_regen_")
     try:
+        for rel, content in (had or {}).items():
+            os.makedirs(os.path.dirname(os.path.join(work, rel)), exist_ok=True)
+            with open(os.path.join(work, rel), "wb") as handle:
+                handle.write(content)
         if generator == "generate_web_app":
             from besser.generators.web_app import WebAppGenerator
 

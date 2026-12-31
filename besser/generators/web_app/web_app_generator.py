@@ -339,6 +339,7 @@ class WebAppGenerator(GeneratorInterface):
                                        launcher=self._main_api_starts, remove_left_out=True)  # kept here, not there
         backend_gen.route_choice = self._choose_routes()
         backend_gen.output_dir = backend_dir  # not above: what becomes of the sign-in there is said for the whole app
+        backend_gen._earlier = self._earlier.inside("backend") if self._earlier else None
         backend_gen.generate()
         self._merge_traced_files(backend_gen, "backend")
 

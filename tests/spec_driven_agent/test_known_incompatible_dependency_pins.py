@@ -7,6 +7,8 @@ cannot be longer than 72 bytes". The harness pinned bcrypt==4.0.1 only inside
 Phase 3, which the cost cap skipped, so the delivered requirements.txt stayed
 unpinned and the app could not register users.
 """
+import pytest
+
 from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.repair.dependency_pins import pin_known_incompatible
@@ -107,7 +109,7 @@ def test_a_write_of_unrelated_requirements_is_left_alone(tmp_path):
 # --------------------------------------------------------------------------- #
 def _phase3(model, tmp_path, monkeypatch, requirements):
     backend = tmp_path / "backend"
-    backend.mkdir()
+    backend.mkdir(exist_ok=True)
     (backend / "requirements.txt").write_text(requirements, encoding="utf-8")
 
     class _Client:
@@ -147,3 +149,22 @@ def test_phase3_leaves_a_passlib_mention_in_a_comment_alone(
         simple_library_book_model, tmp_path, monkeypatch):
     requirements = "fastapi==0.110.0\n# passlib: not needed yet\n"
     assert _phase3(simple_library_book_model, tmp_path, monkeypatch, requirements) == requirements
+
+
+# --------------------------------------------------------------------------- #
+# The package for forms: a generated backend does not list it
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("imports, requirements, added", [
+    ("from fastapi import APIRouter, UploadFile\n", "fastapi>=0.110.0\n", True),
+    ("from fastapi import (\n    APIRouter,\n    Form,\n)\n", "fastapi>=0.110.0", True),
+    ("from fastapi.security import OAuth2PasswordRequestForm\n", "fastapi>=0.110.0\n", True),
+    ("from fastapi import APIRouter\nfrom mine import Form\n", "fastapi>=0.110.0\n", False),
+    ("from fastapi import Form\n", "fastapi>=0.110.0\npython_multipart==0.0.9\n", False),
+    ("from fastapi import Form\n", "fastapi[standard]>=0.110.0\n", False),
+    ("from fastapi import Form\n", "flask\n", False),
+])
+def test_phase3_adds_the_package_that_a_form_needs(simple_library_book_model, tmp_path, monkeypatch, imports, requirements, added):
+    (tmp_path / "backend" / "routers").mkdir(parents=True)
+    (tmp_path / "backend" / "routers" / "upload.py").write_text(imports, encoding="utf-8")
+    content = _phase3(simple_library_book_model, tmp_path, monkeypatch, requirements)
+    assert content == (requirements.rstrip("\n") + "\npython-multipart>=0.0.6\n" if added else requirements)

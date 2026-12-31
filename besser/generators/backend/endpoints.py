@@ -68,7 +68,8 @@ def class_endpoints(cls: Class, model: DomainModel,
     if not cls.is_read_only:
         routes += [f"PUT {item}", f"DELETE {item}"]
     if not isinstance(cls, AssociationClass):
-        routes += [*(f"{create}bulk/" for create in creates), f"DELETE {path}bulk/"]
+        routes += [f"{create}bulk/" for create in creates]
+        routes += [] if cls.is_read_only else [f"DELETE {path}bulk/"]
     routes += [f"GET {path}count/", f"GET {path}paginated/"]
     if searchable_attributes(cls):
         routes.append(f"GET {path}search/")

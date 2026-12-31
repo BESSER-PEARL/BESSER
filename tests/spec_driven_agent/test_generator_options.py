@@ -147,6 +147,24 @@ def test_an_option_the_app_cannot_have_is_reported_and_the_others_stay(tmp_path,
     assert "cannot do for this app" in caplog.text
 
 
+@pytest.mark.parametrize("generator", ["generate_fastapi_backend", "generate_web_app"])
+@pytest.mark.parametrize("order", [("launcher", "docker"), ("docker", "launcher")])
+def test_an_option_that_needs_another_one_can_come_first(tmp_path, generator, order):
+    models = web_models() if generator == "generate_web_app" else {"domain_model": shelf_model()}
+    options = {name: False for name in order}
+    orchestrator, _ = start(tmp_path, Model(tmp_path, options, generator=generator), **models)
+
+    assert recorded(tmp_path) == options and orchestrator._options_refused == ""
+    assert docker_files(tmp_path) == [] and "start.py" not in files(tmp_path)
+
+
+def test_an_option_whose_other_one_is_refused_is_reported_once(tmp_path):
+    orchestrator, _ = start(tmp_path, Model(tmp_path, {"launcher": False, "docker": True}, generator="generate_web_app"),
+                            **web_models())
+    assert recorded(tmp_path) == {"docker": True}
+    assert orchestrator._options_refused.count("launcher=false") == 1
+
+
 def test_a_value_no_option_has_is_reported(tmp_path):
     orchestrator, _ = start(tmp_path, Model(tmp_path, {"http_methods": ["READ"], "docker": False}))
     assert recorded(tmp_path) == {"docker": False}

@@ -104,7 +104,8 @@ in ``besser.toml``, so that it stays. Run ``npm install`` afterwards when it bro
 nothing, and a wrong name lists the components. In Python, ``add_component("FormBlock")`` of ``besser.cli.component_command``
 does the same, and ``ReactGenerator`` and ``WebAppGenerator`` take ``components=["FormBlock"]``.
 
-An app that you have keeps its files, also those that nothing uses. To see them, and then to delete them:
+An app that you generate again in its folder keeps its files, also those that nothing uses (editor downloads merged with
+git do not, see :ref:`regenerating-editor-downloads`). To see them, and then to delete them:
 
 .. code-block:: console
 

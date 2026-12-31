@@ -35,7 +35,7 @@ from besser.generators.python_names import (
     join_table_names, require_usable_model, with_own_members_in_links, with_required_ends_navigable,
     without_repetitions,
 )
-from besser.generators.regeneration import text_on_disk
+from besser.generators.regeneration import EarlierOutput, text_on_disk
 from besser.generators.settings import check_app_settings
 from besser.utilities.template_cache import CachedEnvironment
 
@@ -236,8 +236,9 @@ class BackendGenerator(GeneratorInterface):
 
         # requirements.txt is shared boilerplate with the standalone REST API
         # generator; reuse it instead of duplicating the dependency list here.
+        earlier = self._earlier or EarlierOutput(backend_folder_path)
         RESTAPIGenerator(model=self.model, backend=True, output_dir=backend_folder_path).generate_requirements(
-            extra=self._account_requirements())
+            extra=self._account_requirements(), earlier=earlier)
 
         # The routes as data: what is not in here is not written.
         choice = self.route_choice or self._choose_routes()
@@ -265,6 +266,7 @@ class BackendGenerator(GeneratorInterface):
             served=frozenset((route["entity"], route["op"], route.get("end")) for route in contract["routes"]
                              if route["group"] in ("crud", "relation")),
             launcher=self.launcher,
+            earlier=earlier,
         )
 
         # A name is text, not markup: "_draft_" and "C#" stay as they are.

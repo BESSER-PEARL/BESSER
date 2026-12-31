@@ -104,6 +104,10 @@ class EarlierOutput:
     def text(self, rel: str) -> str | None:
         return text_on_disk(self.folder, rel)
 
+    def generated(self, rel: str) -> str | None:
+        """The file as the last generation wrote it, without what its owner added; without a record, as it is."""
+        return self.recorded.get(rel, self.text(rel))
+
     def has(self, rel: str) -> bool:
         """Whether the app has the file, or had it until its owner deleted it."""
         return rel in self.recorded or os.path.lexists(os.path.join(self.folder, *rel.split("/")))

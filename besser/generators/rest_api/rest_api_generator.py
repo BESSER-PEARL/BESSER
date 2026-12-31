@@ -9,6 +9,7 @@ from besser.BUML.notations.action_language.ActionLanguageASTBuilder import parse
 from besser.generators import GeneratorInterface
 from besser.generators.association_classes import with_association_class_links
 from besser.generators.python_names import python_safe_model
+from besser.generators.regeneration import EarlierOutput
 from besser.generators.structural_utils import get_pk_py_types, normalize_method_code
 from besser.generators.action_language.RESTGenerator import bal_to_rest
 from besser.generators.pydantic_classes import PydanticGenerator
@@ -25,15 +26,18 @@ BACKEND_HTTP_METHODS = ("GET", "POST", "PUT", "DELETE")
 
 
 def supported_http_methods(requested: Optional[list], allowed: tuple) -> list:
-    """The ``requested`` methods among ``allowed``, in upper case; all of them when none is requested.
+    """The ``requested`` methods among ``allowed``, in upper case; all of them when it is None.
 
     A method that is not allowed is left out with a warning.
 
     Raises:
-        ValueError: When no requested method is allowed, as the API would have no route.
+        ValueError: When no requested method is allowed, or an empty list is given, as the API would have no route.
     """
-    if not requested:
+    if requested is None:
         return list(allowed)
+    if not requested:
+        raise ValueError(f"http_methods is empty, and an API without methods has no routes: name at least one of "
+                         f"{', '.join(allowed)}, or leave http_methods out to have them all")
     methods = [method.upper() for method in requested]
     invalid = [method for method in methods if method not in allowed]
     if len(invalid) == len(methods):
@@ -93,7 +97,9 @@ class RESTAPIGenerator(GeneratorInterface):
         output_dir (str, optional): The output directory where the generated code will be saved. Defaults to None.
     """
     regenerable = True
-    _PACKAGES_OF_BACKEND = ("typing-extensions>=4.6.0", "sqlalchemy>=2.0.0", "python-multipart>=0.0.6")
+    # The forms and uploads of FastAPI need it: no generated route has any, code of the user can.
+    _FORMS = "python-multipart>=0.0.6"
+    _PACKAGES_OF_BACKEND = ("typing-extensions>=4.6.0", "sqlalchemy>=2.0.0", _FORMS)
 
     def __init__(self, model: DomainModel, http_methods: list = None, nested_creations: bool = False, backend: bool = False, port: int = None, output_dir: str = None):
         super().__init__(model, output_dir)
@@ -102,12 +108,14 @@ class RESTAPIGenerator(GeneratorInterface):
         self.nested_creations = nested_creations
         self.port = port
 
-    def generate_requirements(self, extra: tuple = ()):
+    def generate_requirements(self, extra: tuple = (), earlier: "EarlierOutput | None" = None):
         """
         Generates requirements.txt file with necessary dependencies
 
         Args:
             extra (tuple, optional): Requirements added after the usual ones.
+            earlier (EarlierOutput, optional): The app as it was before, if it is a full backend: it keeps the package
+                for forms when it was generated with it.
         """
         requirements = [
             "fastapi>=0.110.0",
@@ -119,6 +127,8 @@ class RESTAPIGenerator(GeneratorInterface):
             requirements.append(ALEMBIC_REQUIREMENT)
         requirements.extend(extra)
 
+        if self.backend and "python-multipart" not in ((earlier and earlier.generated("requirements.txt")) or "").lower():
+            requirements.remove(self._FORMS)
         full = "\n".join(requirements)
         text = full if self.backend else "\n".join(
             package for package in requirements if package not in self._PACKAGES_OF_BACKEND)
@@ -138,7 +148,8 @@ class RESTAPIGenerator(GeneratorInterface):
             the Pydantic classes
         """
         # Generate requirements.txt first
-        self.generate_requirements()
+        earlier = (self._earlier or EarlierOutput(self.build_generation_dir())) if self.backend else None
+        self.generate_requirements(earlier=earlier)
 
         # Custom Jinja filter to extract clean method name (remove parameters if included)
         def clean_method_name(name):
@@ -165,6 +176,7 @@ class RESTAPIGenerator(GeneratorInterface):
                 port=self.port,
                 output_dir=api_output_dir,
                 write=functools.partial(self._write_traced, output_dir=api_output_dir),
+                earlier=earlier,
             )
 
         else:

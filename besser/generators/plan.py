@@ -22,7 +22,7 @@ _FILE_REASONS = tuple((re.compile(pattern), reason) for pattern, reason in (
     (r"(.*/)?routers/", "always: the routes of each class"),
     (r"(.*/)?(sql_alchemy|database|database_update)\.py$", "always: the tables of the model and the database"),
     (r"(.*/)?pydantic_classes\.py$", "always: checks what the API is sent"),
-    (r"(.*/)?bal_stdlib\.py$", "always: what the routers and the methods of the model share"),
+    (r"(.*/)?bal_stdlib\.py$", "always: the helpers that the routers share"),
     (r"(.*/)?nn_", "the model: a method runs a neural network"),
     (r"agents/", "the model: an agent of the app"),
     (r"frontend/src/pages/", "the GUI model: a page"),

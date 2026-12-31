@@ -80,7 +80,7 @@ from besser.spec_driven_agent.validation.frontend_contract import (
 from besser.spec_driven_agent.agent.design_system import design_system_section
 from besser.spec_driven_agent.planning import architecture as _architecture_planning
 from besser.spec_driven_agent.planning import requirements_ledger as _requirements_ledger
-from besser.spec_driven_agent.repair.dependency_pins import pin_requirements_file
+from besser.spec_driven_agent.repair.dependency_pins import declare_form_package, pin_requirements_file
 from besser.spec_driven_agent.repair.scaffold_repair import (
     _DEFAULT_BACKEND_REQUIREMENTS as _DEFAULT_BACKEND_REQUIREMENTS,
     _IMPORT_TO_REQUIREMENT as _IMPORT_TO_REQUIREMENT,
@@ -1665,12 +1665,18 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
 
         self._generator_options = {}
         chosen, refused = self._choose_generator_options(generator_name, instructions)
-        for name, value in chosen.items():
-            refusal = self.executor.options_refusal(generator_name, {**self._generator_options, name: value})
+        # One can need another (launcher=false needs docker=false), so a refused one is tried again after each that fits.
+        waiting, tried = list(chosen), {}
+        while waiting:
+            name = waiting.pop(0)
+            refusal = self.executor.options_refusal(generator_name, {**self._generator_options, name: chosen[name]})
             if refusal is None:
-                self._generator_options[name] = value
+                self._generator_options[name] = chosen[name]
+                waiting += tried
+                tried = {}
             else:
-                refused.append(f"{options_text({name: value})} ({refusal})")
+                tried[name] = f"{options_text({name: chosen[name]})} ({refusal})"
+        refused += tried.values()
         result = run()
         if result.get("status") != "ok" and self._generator_options:
             refused.append(f"{options_text(self._generator_options)} ({result.get('error')})")
@@ -4613,7 +4619,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     try:
                         # A deterministic repair: the pinned lines are the harness's, not the model's.
                         with harness_writes(self.output_dir, "dependency_pin", EXCLUDED_OUTPUT_NAMES):
-                            notes = pin_requirements_file(fpath, self.output_dir)
+                            notes = (declare_form_package(fpath, self.output_dir)
+                                     + pin_requirements_file(fpath, self.output_dir))
                         for note in notes:
                             logger.info("Auto-fixed: %s: %s", rel, note)
                     except Exception:

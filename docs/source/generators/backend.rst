@@ -57,8 +57,9 @@ Options
 - ``model``: the class diagram.
 - ``output_dir``: the folder to write to. Default: ``output_backend`` in the current folder.
 - ``http_methods``: the methods to write routes for: ``GET``, ``POST``, ``PUT`` and ``DELETE``, in upper or lower case. Default:
-  all four. ``PATCH`` is ignored with a warning in the log, as there are no such routes. A class that is read-only in the model
-  (``is_read_only=True``) has no ``PUT`` and ``DELETE`` routes in any case.
+  all four; an empty list is refused. ``PATCH`` is ignored with a warning in the log, as there are no such routes. A class that
+  is read-only in the model (``is_read_only=True``) has no ``PUT`` and ``DELETE`` routes in any case, the bulk one included. Its
+  records are still deleted with a record that has them as parts, and by the routes of a super class.
 - ``extra_routes``: the routes besides create, read, update, delete and search. Default: all. See :ref:`backend-lean`.
 - ``nested_creations``: accept a new object on a many-to-many end, not only the id of an existing one. Default: ``False``. It
   has `known limits <#crud-operations>`_.
@@ -135,10 +136,10 @@ One module for each concern:
    + ``routers/<class>.py``: One router module per class in the model, containing all of that class's CRUD, relationship and method endpoints.
    + ``database.py``: The shared engine/session setup and the ``get_db`` dependency. The database defaults to ``sqlite:///./data/<model>.db`` and can be overridden with the ``DATABASE_URL`` environment variable (shared with ``sql_alchemy.py``, so the ORM and the API always point at the same database).
    + ``database_update.py``: Changes the tables of an existing database to a changed model when the application starts, and keeps the records. See :ref:`backend-database-after-a-model-change`.
-   + ``bal_stdlib.py``: The B-UML Action Language standard-library helpers plus the association-class link helpers, shared by the routers.
+   + ``bal_stdlib.py``: The helpers that the routers share: functions of the B-UML Action Language, for links and for the parameters of methods. A new app has only those it calls; one that is there keeps those it has, as your own code may call them.
    + ``sql_alchemy.py``: Includes SQL Alchemy database models.
    + ``pydantic_classes.py``: Consists of Pydantic validation models.
-   + ``requirements.txt``: The dependencies of the generated application.
+   + ``requirements.txt``: The dependencies of the generated application. If your own routes read forms or uploads (``Form``, ``UploadFile``), add ``python-multipart``, which FastAPI needs for them. An app generated with it keeps it.
    + ``api_contract.json``: Every route of the generated API as data: method, path, path and query parameters, the
      ``<Class>Create`` body keys with their types and enumeration literals, what each route returns (including
      its wrappers, such as ``{"task": ..., "tag_ids": [...]}`` from GET by id), the id type, pagination and the
@@ -984,7 +985,8 @@ How the model shapes these endpoints:
   there is still required: the first record without it is refused with ``409`` until
   :doc:`besser migrate <../cli/migrate>` has changed the table.
 * An id in a request body that names no record is answered ``404``, at every kind of association end, as is one in
-  the path. ``POST /{entity}/bulk/`` answers ``400`` instead, with the errors, and creates nothing.
+  the path. ``POST /{entity}/bulk/`` answers ``400`` instead, with the errors, and creates nothing; a record
+  that names a list of links is refused with ``422``.
   The OpenAPI document declares the ``404`` and ``422`` of the create and update routes; the ``detail`` of a ``422``
   is a text for a missing link or a broken rule, and a list for a value of the wrong type.
 * A ``DELETE`` that would leave another record without a link it requires is

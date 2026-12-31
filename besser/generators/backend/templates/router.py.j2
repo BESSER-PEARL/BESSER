@@ -116,7 +116,7 @@ from sqlalchemy.orm import joinedload
 {% set no_ids = [] %}
 {% if class.name not in assoc_classes and pk_types.get(class.name, 'int') != 'str' %}
 {% if "GET" in http_methods and 'page' is not served %}{% do no_ids.append('paginated') %}{% endif %}
-{% if "DELETE" in http_methods and 'bulkDelete' is not served %}{% do no_ids.append('bulk') %}{% endif %}
+{% if "DELETE" in http_methods and not class.is_read_only and 'bulkDelete' is not served %}{% do no_ids.append('bulk') %}{% endif %}
 {% endif %}
 {% if no_ids %}
 from starlette.convertors import StringConvertor, register_url_convertor
@@ -1309,8 +1309,9 @@ async def bulk_create_{{ class.name | lower}}(items: list[{{ class.name }}Create
 {% endif %}
 
 
-{% if "DELETE" in http_methods and ('bulkDelete' is served or ('bulk_delete_' ~ class.name | lower) is called_by_methods_code) %}
-{% if 'bulkDelete' is served %}
+{% set serves_bulk_delete = not class.is_read_only and 'bulkDelete' is served %}
+{% if "DELETE" in http_methods and (serves_bulk_delete or ('bulk_delete_' ~ class.name | lower) is called_by_methods_code) %}
+{% if serves_bulk_delete %}
 @router.delete("/{{ class.name | lower}}/bulk/", response_model=None, tags=["{{ class.name }}"])
 {% endif %}
 async def bulk_delete_{{ class.name | lower}}(ids: list[{{ bounded(pk_types.get(class.name, 'int')) }}]{{ kind_argument }}, database: Session = Depends(get_db)) -> dict:
@@ -1664,9 +1665,11 @@ async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lo
     return db_{{ class.name | lower }}
     {% endif %}
 {% endif %}
+{% endif %}
 
 
-{% if not is_assoc_class %}
+{# A read-only class has no delete route: its records are deleted with a record of a super class, or with their whole #}
+{% if not is_assoc_class and class.name in deleted_classes %}
 def {{ class.name | lower}}_delete_conflict(database, db_{{ class.name | lower}}, deleting, wholes=()):
     """Why this {{ class.name }} cannot be deleted (None when it can): a related record
     would be left without a link it requires. Covers the parts deleted with it;
@@ -1723,6 +1726,7 @@ def {{ class.name | lower}}_delete_conflict(database, db_{{ class.name | lower}}
 {% endif %}
 
 
+{% if class.is_read_only == False %}
 {% if "DELETE" in http_methods %}
 {% if is_assoc_class %}
 {% set ac_ends = assoc_classes[class.name].ends %}

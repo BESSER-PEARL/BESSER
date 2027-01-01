@@ -10,7 +10,7 @@ from besser.BUML.metamodel.structural import (
     Multiplicity, Property, StringType,
 )
 from besser.generators.backend import BackendGenerator
-from besser.generators.backend.api_generator import functions_not_run
+from besser.generators.backend.api_generator import functions_not_run, rules_without_class
 
 EXTENSIONS = textwrap.dedent("""
     from fastapi import HTTPException
@@ -316,3 +316,49 @@ def test_an_app_that_is_older_than_its_first_function_is_found(tmp_path):
     assert functions_not_run(str(tmp_path))
     BackendGenerator(_model(), output_dir=str(tmp_path)).generate()
     assert not functions_not_run(str(tmp_path))
+
+
+def test_a_function_for_a_class_that_the_model_does_not_have_is_found(tmp_path, caplog):
+    """Before: nobody said that ``check_Bill`` never runs, after a rename of Bill for example."""
+    generator = BackendGenerator(_model(), output_dir=str(tmp_path))
+    generator.generate()
+    (tmp_path / "extensions.py").write_text(textwrap.dedent("""
+        from sqlalchemy import event
+        from sql_alchemy import Line
+        from rules import before_delete_Receipt
+
+
+        def check_Invoice(invoice, db):
+            check_Amount(invoice, db)
+
+
+        def check_Bill(bill, db):
+            pass
+
+
+        def after_change_bill(bill, db):
+            pass
+
+
+        def check_Amount(invoice, db):  # called above
+            pass
+
+
+        def check_password(password, hashed):
+            pass
+
+
+        def check_Code(code):
+            pass
+
+
+        @event.listens_for(Line, "before_insert")
+        def check_Old(mapper, connection, line):
+            pass
+    """), encoding="utf-8")
+
+    assert [name for _, name in rules_without_class(str(tmp_path))] == [
+        "before_delete_Receipt", "check_Bill", "after_change_bill"]
+    with caplog.at_level(logging.WARNING):
+        generator.generate()
+    assert "extensions.py: check_Bill is not run, as the model has no class Bill" in caplog.text

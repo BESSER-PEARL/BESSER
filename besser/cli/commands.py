@@ -89,6 +89,7 @@ from besser.cli.ocl_check import OclOutcome, OclUnavailable, check_ocl, load_che
 from besser.cli.element_edit import ELEMENT_KINDS, lost_elements, lost_values
 from besser.cli.operations import ADDS_MODEL, EDITORS, OPERATIONS, kinds_of, model_kind_of, run_operation
 from besser.cli.processes import ANSI, run_bounded, shell_quoted
+from besser.cli.run_command import NPM_INSTALL, has_new_packages
 from besser.cli.starters import DEFAULT_KIND, EMPTY, STARTERS, starter_source
 from besser.cli.summary import (
     OVERVIEW_OVER,
@@ -3096,16 +3097,19 @@ def _frontend_error_lines(name: str, output: list[str]) -> list[str]:
     return [*lines[:_FRONTEND_ERROR_LINES], f"... {more} more lines"] if more > 0 else lines
 
 
-def _check_frontends(config_path: str, timeout: float, notes: list[str]) -> list[dict[str, Any]]:
-    """Type-check and build the frontend of every output that has one, up to the first check that fails:
-    one record per check run (dir, check, exit_code: None when it timed out, output). A frontend whose
+def _check_frontends(config_path: str, timeout: float, notes: list[str], check: bool) -> list[dict[str, Any]]:
+    """Install the packages that a build added to a frontend with installed ones, which its page may be open and
+    need, then with ``check`` type-check and build it: every output that has one, up to the first step that fails.
+    One record per step run (dir, check, exit_code: None when it timed out, output). A frontend whose
     packages are not installed is not checked, and a note in ``notes`` says so."""
     records: list[dict[str, Any]] = []
     for frontend in _frontends(config_path):
         where = frontend.as_posix()
         with tempfile.TemporaryDirectory(prefix="besser-frontend-") as build_dir:
-            checks = _frontend_checks(frontend, build_dir)
-            if not checks:
+            checks = _frontend_checks(frontend, build_dir) if check else []
+            if has_new_packages(frontend):
+                checks.insert(0, ("install", [shutil.which("npm") or "npm", *NPM_INSTALL]))
+            if check and not checks:
                 notes.append(f"frontend not checked: no packages in {where} (run 'npm install' there)")
                 continue
             for name, argv in checks:
@@ -3119,6 +3123,12 @@ def _check_frontends(config_path: str, timeout: float, notes: list[str]) -> list
                                 "output": _frontend_error_lines(name, output) if returncode != 0 else []})
                 if returncode != 0:
                     return records
+                if name == "install":
+                    # A dev server that runs read the new pages before their packages: this restarts it, and the
+                    # pages that are open load again.
+                    for config in (frontend / file for file in _VITE_CONFIGS):
+                        if config.is_file():
+                            config.touch()
     return records
 
 
@@ -3142,20 +3152,23 @@ def apply(config_path: str = CONFIG_FILENAME) -> Result:
     except ConfigError as exc:  # build read the same file: only a change in between gets here
         return _tests_not_run(result, built, str(exc), EXIT_USAGE, exc)
     command, config_name = test.command, Path(config_path).name
-    if test.frontend_check:
-        noted = len(result.notes)
-        checks = _check_frontends(config_path, test.timeout, result.notes)
-        result.data["frontend"] = checks or None
-        if checks and checks[-1]["exit_code"] != 0:
-            return _frontend_failed(result, built, checks[-1], test.timeout, config_name)
-        unchecked = result.notes[noted:]
-        if unchecked:
-            # In the one line too: the notes are not printed without -v, and an unchecked page is the
-            # case this check exists for.
-            said = "; ".join(unchecked)
-            built = dataclasses.replace(built, text=f"{built.text}\n{said}", brief=f"{built.brief}; {said}")
-        elif checks:
-            built = dataclasses.replace(built, text=f"{built.text}\nfrontend: ok", brief=f"{built.brief}; frontend: ok")
+    noted = len(result.notes)
+    checks = _check_frontends(config_path, test.timeout, result.notes, test.frontend_check)
+    result.data["frontend"] = checks or None
+    if checks and checks[-1]["exit_code"] != 0:
+        return _frontend_failed(result, built, checks[-1], test.timeout, config_name)
+    unchecked = result.notes[noted:]
+    if unchecked:
+        # In the one line too: the notes are not printed without -v, and an unchecked page is the
+        # case this check exists for.
+        said = "; ".join(unchecked)
+        built = dataclasses.replace(built, text=f"{built.text}\n{said}", brief=f"{built.brief}; {said}")
+    elif checks and test.frontend_check:
+        built = dataclasses.replace(built, text=f"{built.text}\nfrontend: ok", brief=f"{built.brief}; frontend: ok")
+    lost = _rules_without_class(config_path)
+    if lost:
+        return _tests_not_run(result, built, f"no class of the model runs these functions: {', '.join(lost)}; name "
+                              "each after the class it is for, or delete it", EXIT_FAILED)
     if command is None:
         result.notes.append(f"no tests run: {config_path} has no 'test' command")
         return _with_tests(result, built, f"none (set 'test' in {config_name})")
@@ -3183,7 +3196,7 @@ def apply(config_path: str = CONFIG_FILENAME) -> Result:
         result.exit_code = EXIT_FAILED
         error = f"the tests failed (exit status {returncode}): {command}"
         result.errors.append(error)
-        result.text = "\n".join([*_failing_lines(output),
+        result.text = "\n".join([*_failing_lines(output), *_packages_missing(config_path, output),
                                  f"FAILED: tests (exit status {returncode}); build {built.brief}"])
         # The FAILED line says it: the error, for --json, is not printed a second time on standard error.
         result.shown_in_text = frozenset({error})
@@ -3208,11 +3221,44 @@ def _frontend_failed(result: Result, built: Result, check: dict[str, Any], timeo
     return result
 
 
-def _tests_not_run(result: Result, built: Result, error: str, exit_code: int, cause: BaseException) -> Result:
+def _packages_missing(config_path: str, output: list[str]) -> list[str]:
+    """What to install when the tests do not find a module, and a ``requirements.txt`` of the outputs has packages that
+    the Python running besser, and so the tests, lacks."""
+    if not any("No module named" in line for line in output):
+        return []
+    import importlib.metadata  # slow to load, and every command would
+
+    said = []
+    for file in (Path(output.output_dir, folder, "requirements.txt") for output in load_config(config_path)
+                 for folder in ("", "backend")):
+        missing = []
+        for line in file.read_text(encoding="utf-8").splitlines() if file.is_file() else ():
+            if name := re.match(r"[\w.-]+", line):
+                try:
+                    importlib.metadata.version(name[0])
+                except importlib.metadata.PackageNotFoundError:
+                    missing.append(name[0])
+        if missing:
+            said.append(f"the tests need {', '.join(missing)}: {shell_quoted(sys.executable)} -m pip install -r "
+                        f"{shell_quoted(file.as_posix())}")
+    return said
+
+
+def _rules_without_class(config_path: str) -> list[str]:
+    """The functions in the extensions.py of each output that are written as rules of a class the model does not have."""
+    from besser.generators.backend.api_generator import rules_without_class
+
+    return [f"{name} ({(folder / 'extensions.py').as_posix()}:{line})" for output in load_config(config_path)
+            for folder in (Path(output.output_dir), Path(output.output_dir, "backend"))
+            for line, name in rules_without_class(str(folder))]
+
+
+def _tests_not_run(result: Result, built: Result, error: str, exit_code: int,
+                   cause: BaseException | None = None) -> Result:
     """``result`` failed with ``error`` before the tests ran: the build's files, notes and report are kept."""
     result.exit_code = exit_code
     result.errors.append(error)
-    result.traceback = format_traceback(cause)
+    result.traceback = format_traceback(cause) if cause else ""
     result.text = f"{built.text}\nFAILED: tests not run"
     result.brief = f"FAILED: tests not run; build {built.brief}"
     return result
@@ -3285,13 +3331,48 @@ def _owner_pattern(path: str, model: DomainModel | None) -> re.Pattern[str]:
         names |= {end.type.name for a in model.associations if a.name == owner for end in a.ends}
     spelled = {form for name in names for word in (name, _plural(name))
                for form in (word, _snake(word), word.lower(), _snake(word).upper())}
-    return re.compile(rf"(?:(?<![A-Za-z])|(?<=[a-z])(?=[A-Z]))(?:{'|'.join(map(re.escape, sorted(spelled)))})(?![a-z])")
+    return _part_of_a_word(spelled)
+
+
+def _part_of_a_word(names: Iterable[str]) -> re.Pattern[str]:
+    return re.compile(rf"(?:(?<![A-Za-z])|(?<=[a-z])(?=[A-Z]))(?:{_any_of(names)})(?![a-z])")
+
+
+def _any_of(words: Iterable[str]) -> str:
+    return "|".join(map(re.escape, sorted(words)))
+
+
+# What a generated file defines for other files: 'def create_invoice', 'export const invoiceApi', 'invoice_tag = Table('.
+_DEFINED = re.compile(r"^(?:export )?(?:async )?(?:(?:def|class|function|const|type|interface) (\w+)|(\w+) = )", re.M)
+
+
+def _tied_pattern(path: str, model: DomainModel | None, generated: Iterable[str]) -> re.Pattern[str]:
+    """What in code goes with the name of the element ``path``: the name, the names that the ``generated`` files define
+    with it (``create_invoice``, ``invoiceApi``), and those that are made from it. For a class these are words that
+    begin or go on with it (``InvoiceCreate``, ``check_Invoice``), its page, its route, its key in an answer
+    (``"invoice"``), its router and its table; for a member its keys in the API (``customer_id``, ``due_from``)."""
+    name = path.rsplit(".", 1)[-1]
+    spelled = {name, name.lower(), _snake(name)}
+    part = _part_of_a_word(spelled)
+    defined = {word for text in generated for match in _DEFINED.finditer(text) if part.search(word := match[1] or match[2])}
+    ways = [rf"\b(?:{_any_of(defined - spelled | {name})})\b"]
+    if "." in path:
+        ways.append(rf"\b{re.escape(name)}_(?:ids?|from|to)\b")
+    else:
+        ways.append(rf"(?<![A-Za-z]){re.escape(name)}(?![a-z])")
+        others = {model.name, *(e.name for e in (*model.get_enumerations(), *model.associations))} if model else ()
+        if name not in others:
+            word = f"(?:{_any_of(spelled - {name} or spelled)})"
+            ways += [rf"(?<![A-Za-z]){re.escape(_plural(name))}(?![a-z])", rf"/{word}(?![\w-])", rf"(?P<quote>[\"'`]){word}(?P=quote)",
+                     rf"\brouters\b.*\b{word}\b", rf"\b(?i:from|join|into|update)\s+{word}\b"]
+    return re.compile("|".join(ways))
 
 
 def _left_behind(model_path: Path, operations: Sequence[Operation], model: DomainModel | None = None) -> list[str]:
     """One warning per rename or removal whose old name hand-written code still uses: the files and lines,
-    so that nobody has to search for them. ``model``: the domain model before them. Generated files (those a ``.besser_generated.json`` records)
-    and model files, this one or another, are not hand-written code."""
+    so that nobody has to search for them. ``model``: the domain model before them. What a ``.besser_generated.json``
+    records as generated, and model files, this one or another, are not hand-written code; a line that somebody
+    wrote into a generated file is."""
     names = []
     for operation in operations:
         if operation.name in ("rename", "remove"):
@@ -3300,32 +3381,33 @@ def _left_behind(model_path: Path, operations: Sequence[Operation], model: Domai
     if not names:
         return []
     root = model_path.resolve().parent
-    generated: set[Path] = set()
+    generated: dict[Path, str] = {}
     files: list[Path] = []
     for folder, folders, entries in os.walk(root):
         folders[:] = [name for name in folders if name not in _SKIPPED_FOLDERS]
         if regeneration.RECORD_FILENAME in entries:
             with contextlib.suppress(OSError, ValueError):
                 record = json.loads(Path(folder, regeneration.RECORD_FILENAME).read_text(encoding="utf-8"))
-                generated.update(Path(folder, rel).resolve() for rel in record.get("files", {}))
+                generated.update((Path(folder, rel).resolve(), text) for rel, text in record.get("files", {}).items()
+                                 if rel.endswith(_CODE_SUFFIXES))
         files += [Path(folder, name) for name in entries if name.endswith(_CODE_SUFFIXES)]
     warnings = []
     for path, name, is_type in names:
-        # A class also by its backend route (/contact/); any element by its name as a word.
-        pattern = re.compile(rf"\b{re.escape(name)}\b" + (rf"|/{re.escape(name.lower())}/" if is_type else ""))
+        pattern = _tied_pattern(path, model, generated.values())
         owner = None if is_type else _owner_pattern(path, model)
         found = []
         uncertain: list[tuple[str, str]] = []  # (file, line), of a member's word on a line that does not name its class
         for file in sorted(files):
-            if file.resolve() in generated or file.resolve() == model_path.resolve():
+            if file.resolve() == model_path.resolve():
                 continue
+            written = set(generated.get(file.resolve(), "").splitlines())
             with contextlib.suppress(OSError, UnicodeDecodeError):
                 text = file.read_text(encoding="utf-8")
                 if _is_other_model(text, model_path.stem):
                     continue
                 where = file.relative_to(root).as_posix()
                 for number, line in enumerate(text.splitlines(), 1):
-                    if pattern.search(line):
+                    if line not in written and pattern.search(line):
                         shown = f"{where}:{number}: {_cut(line.strip())}"
                         if owner is None or owner.search(line):
                             found.append(shown)

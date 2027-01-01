@@ -61,7 +61,8 @@ Options
 
 ``--install``
    Installs the packages a Python application needs in a ``.venv`` inside its output folder, which later runs
-   use. Node, Java and Docker outputs install their own, so it does nothing there. ``besser regenerate`` and
+   use, and which gets new packages when a later build changes ``requirements.txt``. Node, Java and Docker outputs install
+   their own, so it does nothing there. ``besser regenerate`` and
    version control leave that folder alone. Without a ``.venv``, the application runs with the Python that runs
    ``besser``, and a missing package is reported with the commands that install it:
 

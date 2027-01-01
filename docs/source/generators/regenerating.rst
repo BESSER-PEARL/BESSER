@@ -30,7 +30,8 @@ From a terminal, :ref:`besser regenerate <cli-regenerate>` does the same for a m
 
     besser regenerate java library.py -o app
 
-``regenerate()`` needs pygit2 only when a file you edited also changes in the new output;
+``regenerate()`` needs pygit2 only when a file you edited also changes in the new output (a ``package-lock.json`` that
+``npm install`` wrote again, with the same packages, is not edited);
 otherwise it writes the new output without it. To generate and start the record without pygit2,
 call ``record_output`` instead of
 ``generate()``; ``besser generate`` does this for every generator that supports

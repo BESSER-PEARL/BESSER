@@ -1307,9 +1307,11 @@ no validation error the old text did not have; one line says what changed.
 An operation typed as a command (``besser add-menu``) is run as
 ``besser model add-menu``: no command has the name of an operation.
 After a ``rename`` or a ``remove``, a warning prints each hand-written line
-that still uses the old name, with its file and line number (code files outside
-the generated ones, such as ``extensions.py`` and your tests, not other model
+that still uses the old name, with its file and line number (your own code files, such as ``extensions.py``
+and your tests, and lines you wrote into a generated file, not other model
 files; at most 20 lines), so that nobody has to search for them or print them.
+Names that are made from it count: ``InvoiceCreate``, ``check_Invoice``, ``/invoice/``, ``create_invoice`` and
+``invoiceApi`` of a class, ``customer_id`` of an association end.
 For a member (``Agent.id``) these are the lines that name its class too; when
 more than five others have the word, their number and files are given instead.
 When a build changes the tables of a backend and an SQLite file of the app is
@@ -2105,8 +2107,15 @@ It prints the first 12 error lines, then the ``FAILED`` line, exits with
 status 1 and runs no test. Each check has ``test_timeout`` seconds. A frontend
 whose packages are not installed (no ``node_modules``) is not checked and the
 result line says so (``frontend not checked: no packages in ...``): run
-``npm install`` there once. ``frontend_check = false`` in
-``besser.toml`` turns the check off.
+``npm install`` there once. From then on ``apply`` installs what a build adds to
+``package.json``, such as Recharts with the first chart, and a dev server that
+runs starts again with it. ``frontend_check = false`` in
+``besser.toml`` turns the check off, not that installation.
+
+A function of ``extensions.py`` that is written as a rule of a class the model does not have,
+such as ``check_Invoice`` after ``rename Invoice Bill``, would never run: ``apply`` names it, exits with
+status 1 and runs no test. When the tests do not find a Python package that the app needs by now, the
+report has the command that installs it.
 
 ``-c FILE`` reads another configuration file. ``--json`` is the object of
 ``build`` with ``command`` ``apply``, ``frontend`` (the checks run, up to the

@@ -654,6 +654,8 @@ create, change and delete one record or many, and by your own routes. ``Invoice`
 - A name that nearly fits (``check_invoices``), or a function that does not take the record and the session, is not run.
   Both the generation and the start of the app log a warning that says so. A listener that you give to SQLAlchemy
   (``listens_for``, ``listen``) is left to SQLAlchemy, whatever its name.
+- A function for a class that the model does not have, as after a rename, is not run either: the generation logs a
+  warning, and ``besser apply`` fails and names it.
 - A record written with an SQL statement of your own (``db.query(Invoice).update(...)``) runs no function, and neither does
   SQL written as text.
 

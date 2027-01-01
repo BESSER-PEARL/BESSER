@@ -1079,6 +1079,21 @@ def test_install_replaces_an_environment_whose_python_is_gone(project, capsys, m
     assert "besser run" not in result["errors"][0]
 
 
+def test_an_environment_gets_the_packages_that_a_later_build_added(project, capsys, monkeypatch):
+    """Before: an app with its own .venv did not start any more once it had sign-in."""
+    monkeypatch.setenv("PIP_NO_INDEX", "1")
+    requirements = project / "api" / "requirements.txt"
+    write(requirements, "")
+    assert run_json(capsys, "api", "--install", "--check", "--port", str(free_port()))["exit_code"] == 0
+    installs = []
+    monkeypatch.setattr(run_command._Run, "install", lambda self: installs.append(1))
+    run_json(capsys, "api", "--check", "--port", str(free_port()))
+    assert installs == []
+    os.utime(requirements, (time.time() + 60, time.time() + 60))
+    run_json(capsys, "api", "--check", "--port", str(free_port()))
+    assert installs == [1]
+
+
 def _write_wheel(path: Path, name: str, source: str) -> None:
     info = f"{name}-1.0.dist-info"
     files = {f"{name}.py": source, f"{info}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n",

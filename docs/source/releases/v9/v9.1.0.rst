@@ -277,6 +277,8 @@ Good to know:
 * A ``.py`` model is Python code, and the command executes it: use it only on projects you trust.
 * Commit ``.besser_generated.json`` with the generated code: ``besser apply`` and ``besser regenerate`` need it to keep your
   edits. Install ``besser[regen]`` too, or they stop when you and the model changed the same file.
+* After ``npm install``, ``besser apply`` installs the npm packages that a model change adds, such as Recharts for the first
+  chart.
 * ``besser run`` starts a web app with Docker. Without Docker, use ``python3 start.py`` in the folder of the app.
 * ``besser migrate`` changes an SQLite database and asks before it drops a value. For another database, ``--dry-run`` prints
   the SQL to run yourself. The database of a web app in Docker is
@@ -525,7 +527,8 @@ computes and stores it on every change, also of linked records. See
 follows it when the app starts after you generate it again; before, the rule was checked or left as a TODO.
 
 **Rules in Python need no listener.** ``check_Invoice``, ``before_delete_Invoice`` and ``after_change_Invoice`` in
-``extensions.py`` run by their name. See :ref:`backend-record-functions`.
+``extensions.py`` run by their name. See :ref:`backend-record-functions`. ``besser model rename`` names them, and
+``besser apply`` fails while one is for a class that the model does not have.
 
 **The API contract lists the sign-in routes** of an app with accounts, in ``api_contract.json`` and ``API.md``.
 

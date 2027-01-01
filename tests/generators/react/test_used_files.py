@@ -9,7 +9,8 @@ import pytest
 
 from besser.generators.react import ReactGenerator, page_builder
 from besser.generators.react.used_files import TEMPLATES, component_names, imported_files, library_templates
-from besser.generators.regeneration import preview_regeneration, record_output
+from besser.generators.regeneration import MergeNeedsPygit2Error, preview_regeneration, record_output
+from besser.utilities import three_way_merge
 
 CLASSES = {"Book": [("title", "str"), ("pages", "int")]}
 TABLE = {"type": "table", "attributes": {"id": "books", "data-source": "cls-Book", "action-buttons": "true"}}
@@ -203,3 +204,48 @@ def test_a_component_that_does_not_exist_is_refused(build_app):
     app = build_app(CLASSES, {"Books": []})
     with pytest.raises(ValueError, match="there is no Nope.*FormBlock"):
         ReactGenerator(app.domain, app.gui_model, components=["Nope"])
+
+
+def npm_installed(lock, **fields):
+    """The lock file as an installation leaves it: npm ends it with a line ending, and some versions add fields."""
+    for entry in lock["packages"].values():
+        entry.update(fields)
+    return json.dumps(lock, indent=2) + "\n"
+
+
+@pytest.mark.parametrize("component, package", [("BarChartComponent", "recharts"), ("MapBlock", "leaflet")])
+def test_the_first_use_of_a_package_in_an_installed_app_needs_no_merge(build_app, tmp_path, monkeypatch, component, package):
+    """Before: the lock file that ``npm install`` had written again counted as an edit, and was refused without pygit2."""
+    monkeypatch.setattr(three_way_merge, "_load_pygit2", lambda: None)
+    app = build_app(CLASSES, {"Books": [TABLE]})
+    out = str(tmp_path / "recorded")
+    record_output(ReactGenerator(app.domain, app.gui_model, output_dir=out))
+    lock = tmp_path / "recorded" / "package-lock.json"
+    installed = npm_installed(json.loads(lock.read_text(encoding="utf-8")), peer=True)
+    lock.write_text(installed, encoding="utf-8")
+
+    unchanged = ReactGenerator(app.domain, app.gui_model, output_dir=out).regenerate()
+    assert not unchanged.written and not unchanged.merged and lock.read_text(encoding="utf-8") == installed
+
+    report = ReactGenerator(app.domain, app.gui_model, output_dir=out, components=[component]).regenerate()
+    assert {"package.json", "package-lock.json"} <= set(report.written) and not report.merged
+    assert f"node_modules/{package}" in json.loads(lock.read_text(encoding="utf-8"))["packages"]
+
+
+@pytest.mark.parametrize("edit", [
+    lambda lock: lock["packages"][""]["dependencies"].update({"is-odd": "^3.0.1"}),
+    lambda lock: lock["packages"]["node_modules/axios"].update(version="1.99.0", integrity="sha512-other"),
+], ids=["a package added", "a version changed"])
+def test_a_lock_file_that_its_owner_changed_is_never_overwritten(build_app, tmp_path, monkeypatch, edit):
+    monkeypatch.setattr(three_way_merge, "_load_pygit2", lambda: None)
+    app = build_app(CLASSES, {"Books": [TABLE]})
+    out = str(tmp_path / "recorded")
+    record_output(ReactGenerator(app.domain, app.gui_model, output_dir=out))
+    lock = tmp_path / "recorded" / "package-lock.json"
+    changed = json.loads(lock.read_text(encoding="utf-8"))
+    edit(changed)
+    lock.write_text(npm_installed(changed), encoding="utf-8")
+
+    with pytest.raises(MergeNeedsPygit2Error, match="package-lock.json"):
+        ReactGenerator(app.domain, app.gui_model, output_dir=out, components=["BarChartComponent"]).regenerate()
+    assert lock.read_text(encoding="utf-8") == npm_installed(changed)

@@ -38,7 +38,7 @@ import inspect
 import logging
 import os
 import re
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Collection, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from jinja2 import Environment
 from besser.utilities.generation_trace import trace_source, traced_environment
@@ -240,7 +240,50 @@ def _has_record_functions(source: Optional[str], class_names: List[str]) -> bool
             elif near and not node.decorator_list and given - len(node.args.defaults) <= 2 <= given:
                 logger.warning("extensions.py: %s is not run by its name. Is it meant to be %s?", node.name, near)
                 found = True
+    for _, name in _rules_without_class(source, class_names):
+        if nearest_function(name, class_names) is None:
+            logger.warning("extensions.py: %s is not run, as the model has no class %s", name,
+                           _RULE_NAME.fullmatch(name)[1])
     return found
+
+
+_RULE_NAME = re.compile(r"(?:check|before_delete|after_change)_(\w+)")
+
+
+def _rules_without_class(source: str, class_names: Collection[str]) -> List[Tuple[int, str]]:
+    """The line and name of each function of ``source``, an extensions.py, that is written as one the app runs by its
+    name, for a class that the model does not have: nothing else in the file uses it, and it takes a record and ``db``.
+    ``check_password(password, hashed)`` is a helper."""
+    try:
+        tree = ast.parse(source or "")
+    except SyntaxError:  # the app says it
+        return []
+    used = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)} | listener_names(source)
+    found = []
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom):
+            named = [(alias.asname or alias.name, "") for alias in node.names]
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.decorator_list:
+            given = node.args.posonlyargs + node.args.args
+            named = [(node.name, given[1].arg)] if len(given) - len(node.args.defaults) <= 2 <= len(given) else []
+        else:
+            continue
+        for name, second in named:
+            rule = _RULE_NAME.fullmatch(name)
+            if rule and rule[1] not in class_names and name not in used and (rule[1][0].isupper() or second == "db"):
+                found.append((node.lineno, name))
+    return found
+
+
+def _class_names(models: str) -> List[str]:
+    """The classes of a generated sql_alchemy.py."""
+    return re.findall(r"^class (\w+)\((?!.*enum\.Enum)", models, re.MULTILINE)
+
+
+def rules_without_class(folder: str) -> List[Tuple[int, str]]:
+    """See ``_rules_without_class``, for the app in ``folder``; empty when it holds no backend."""
+    source, models = (text_on_disk(folder, name) for name in ("extensions.py", "sql_alchemy.py"))
+    return _rules_without_class(source, _class_names(models)) if source and models else []
 
 
 def functions_not_run(folder: str) -> bool:
@@ -249,7 +292,7 @@ def functions_not_run(folder: str) -> bool:
     source, models, database = (text_on_disk(folder, name) for name in ("extensions.py", "sql_alchemy.py", "database.py"))
     if not (source and models and database) or "\nFUNCTIONS = {" in database:
         return False
-    return _has_record_functions(source, re.findall(r"^class (\w+)\((?!.*enum\.Enum)", models, re.MULTILINE))
+    return _has_record_functions(source, _class_names(models))
 
 
 def _link_limits(model: DomainModel, renamed: Dict[str, str], assoc_by_association: Dict[str, str]) -> List[dict]:

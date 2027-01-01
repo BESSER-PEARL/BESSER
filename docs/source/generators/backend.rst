@@ -379,7 +379,8 @@ signed-in account on every route but the public ones:
   removed. A header was chosen over a cookie because the generated React app and the API run on different origins:
   CORS stays as it is, and a browser never sends the header by itself.
 - **Passwords** are stored as argon2 hashes (`argon2-cffi <https://argon2-cffi.readthedocs.io>`_) and have 8 to 128
-  characters. One that is easy to guess is refused: a common password, a row of keys, digits alone, or the user name. An
+  characters. One that is easy to guess is refused: a common password, a row of keys, fewer than 12 characters without
+  a letter, or the user name (of an e-mail address what is before the ``@``) with fewer than 4 other characters. An
   unknown user name and a wrong password get the same answer.
 - **Sign-in attempts are limited** in 15 minutes to 5 for a user name from one address, 50 for a user name from all
   addresses (a right password starts both counts again) and 60 per address, then the answer is 429. A

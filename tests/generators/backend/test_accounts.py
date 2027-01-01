@@ -571,6 +571,7 @@ def test_an_administrator_who_has_not_chosen_a_password_does_not_count_as_one(ru
 @pytest.mark.parametrize("password, refused", [
     ("password", True), ("P@ssw0rd2026!", True), ("12345678", True), ("qwerty123", True), ("aaaaaaaaaa", True),
     ("abcdefghij", True), ("ada.lovelace1", True), ("passwordpassword", True),
+    ("ada.lovelace123", True), ("ada.lovelace1234", False), ("48291057382", True), ("482910573829", False),
     ("four green boats", False), ("Tr0ub4dor&3", False), ("x7!kPq29", False), ("sommerregen im mai", False)])
 def test_a_password_that_is_easy_to_guess_is_refused(password, refused, library_book_author_model, tmp_path):
     pytest.importorskip("argon2")

@@ -110,8 +110,9 @@ The backend is generated with its ``accounts`` option (see :ref:`backend-account
    People on other computers can use the link only when they can open the address at which you opened the app.
 
 A bar above the pages shows who is signed in, with **Change password**, **Manage accounts** (administrator only) and
-**Sign out**. When a session ends, after 12 hours, a dialog says so and asks the person to sign in again. What was typed on
-the page stays. The screens follow the colours of the app, in light and dark, and work on a phone and with the keyboard.
+**Sign out**. When a session ends, after 12 hours, a screen over the app says so and asks the person to sign in again. What
+was typed on the page is still there after signing in again with the password. With Google or Microsoft the person gets back
+to the same page, without what was typed: the browser leaves the page to sign in there. The screens follow the colours of the app, in light and dark, and work on a phone and with the keyboard.
 
 Generated again without the option, the app keeps its sign-in, also after its last login component was removed;
 ``accounts=False`` turns it off. Google and Microsoft go with the component: people then sign in with a user name and a

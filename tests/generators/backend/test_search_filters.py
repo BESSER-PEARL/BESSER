@@ -129,9 +129,9 @@ def test_a_stored_secret_is_not_a_search_filter_and_is_otherwise_unchanged(run_g
 
     columns = ["apiToken", "email", "id", "tokensUsed"]
     assert result["statuses"] == [200, 200, 200]
-    assert result["created"] == {"account": columns, "sessions_ids": []}
-    assert result["updated"] == {"account": columns, "sessions_ids": [1]}
-    assert result["one"] == {"account": columns, "sessions_ids": [1]}
+    assert result["created"] == {"account": columns, "sessions": [], "sessions_ids": []}
+    assert result["updated"] == {"account": columns, "sessions": [1], "sessions_ids": [1]}
+    assert result["one"] == {"account": columns, "sessions": [1], "sessions_ids": [1]}
     assert result["listed"] == columns
     assert result["related"] == columns
     # The update clears an optional value it is sent, and keeps the stored password.

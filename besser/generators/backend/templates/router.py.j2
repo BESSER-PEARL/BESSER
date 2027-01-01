@@ -336,6 +336,16 @@ Limit = Annotated[int, Query(ge=1, le=1000)]
     {% do mn_name.update({x[3]: x[3] if x[1] == class.name or mn_targets.count(x[1]) > 1 else x[1] | lower}) %}
     {% do mn_var.update({x[3]: 'related_' ~ mn_name[x[3]]}) %}
 {% endfor %}
+{# The answers have the ids of a link to many twice: as above, and under the name that the link is sent with, unless
+   the answer has another value under it. Each is (name, variable with the ids). #}
+{% set sent_names = [] %}
+{% set answer_keys = [class.name | lower] %}
+{% for name in mn_name.values() %}{% do answer_keys.append(name ~ '_ids') %}{% endfor %}
+{% for x in ns.assoc_links %}{% do answer_keys.append(x[3] ~ '_ids') %}{% endfor %}
+{% for x in ns.one_to_many %}{% do answer_keys.append(x[2] ~ '_ids') %}{% endfor %}
+{% for x in ns.end_name_multiple if x[3] not in answer_keys %}{% do sent_names.append((x[3], mn_var[x[3]])) %}{% endfor %}
+{% for x in ns.assoc_links if x[6] > 1 and x[3] not in answer_keys %}{% do sent_names.append((x[3], x[3])) %}{% endfor %}
+{% for x in ns.one_to_many if x[2] not in answer_keys %}{% do sent_names.append((x[2], x[2])) %}{% endfor %}
 
 {# What the OpenAPI document says of a create or update besides FastAPI's own validation (see REFUSALS). A class without
    a link to write has one refusal of its own: the record to update that is not there. #}
@@ -641,6 +651,9 @@ def get_paginated_{{ class.name | lower}}(
     for db_{{ class.name | lower}} in {{ class.name | lower}}_list:
         item_data = {
             "{{class.name | lower}}": db_{{ class.name | lower}},
+            {% for name, variable in sent_names %}
+            "{{ name }}": {{ variable }}_ids.get(db_{{ class.name | lower}}.{{ link_keys[name] }}, []),
+            {% endfor %}
             {% for x in ns.end_name_multiple %}
             "{{ mn_name[x[3]] }}_ids": {{ mn_var[x[3]] }}_ids.get(db_{{ class.name | lower}}.{{ link_keys[x[3]] }}, []),
             {% endfor %}
@@ -728,6 +741,9 @@ async def get_{{ class.name | lower}}({{ own_argument }}{{ kind_argument }}, dat
     {% endif %}
     response_data = {
         "{{class.name | lower}}": db_{{ class.name | lower}},
+        {% for name, variable in sent_names %}
+        "{{ name }}": [x[0] for x in {{ variable }}_ids],
+        {% endfor %}
         {% for x in ns.end_name_multiple %}
         "{{ mn_name[x[3]] }}_ids": [x[0] for x in {{ mn_var[x[3]] }}_ids],
         {% endfor %}
@@ -1117,6 +1133,9 @@ async def create_{{ class.name | lower}}({{ class.name | lower}}_data: {{ class.
     {% endfor %}
     response_data = {
         "{{class.name | lower}}": db_{{ class.name | lower}},
+        {% for name, variable in sent_names %}
+        "{{ name }}": [x[0] for x in {{ variable }}_ids],
+        {% endfor %}
         {% for x in ns.end_name_multiple %}
         "{{ mn_name[x[3]] }}_ids": [x[0] for x in {{ mn_var[x[3]] }}_ids],
         {% endfor %}
@@ -1654,6 +1673,9 @@ async def update_{{ class.name | lower }}({{ own_argument }}, {{ class.name | lo
     {% endfor %}
     response_data = {
         "{{class.name | lower}}": db_{{ class.name | lower}},
+        {% for name, variable in sent_names %}
+        "{{ name }}": [x[0] for x in {{ variable }}_ids],
+        {% endfor %}
         {% for x in ns.end_name_multiple %}
         "{{ mn_name[x[3]] }}_ids": [x[0] for x in {{ mn_var[x[3]] }}_ids],
         {% endfor %}

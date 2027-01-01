@@ -197,6 +197,8 @@ def check_Invoice(invoice, db):  # run by its name
   for its subclasses: `check_X(x, db)` before a new or changed one is stored, `before_delete_X` (409 keeps it),
   `after_change_X` after a create, change or delete: what it sets is stored too. None commits. They run once
   `besser apply` has built the backend with the first of them.
+- A rule on a change: `check_X(x, db, before)`. `before` has the attributes and to-one ends of `x` as they were before
+  the request (`before.status`, `before.customer`), no to-many ends, and is `None` for a new `x`.
 - The value of a `--derived` attribute is a rule too: `besser model add-constraint Invoice "self.tax = self.total * 0.2"`
   computes it on every change, also of linked objects (`self.lines.amount->sum()`) and for old records. What OCL cannot
   say, `after_change_Invoice` sets.
@@ -218,13 +220,13 @@ class holds the link (one-to-many, 1:1). An unknown id is 404.
 An object is `{attributes, "id", "<end>_id" per to-one end}`. `GET /x/` answers a list of them.
 """
 _UNIFORM = """\
-`GET /x/{x_id}/`, `POST` and `PUT` answer `{"x": object}` plus the ids per to-many end: `"<end>_ids"`, or
-`"<other class>_ids"` (lower case) for most many-to-many (`besser info model.py --class X`: the exact keys).
+`GET /x/{x_id}/`, `POST` and `PUT` answer `{"x": object}` plus the ids per to-many end, under the end's
+name as in the body (`"products": [1, 2]`) and as `"<end>_ids"` or `"<other class>_ids"`.
 """
 _NOT_UNIFORM = """\
-`GET /x/{x_id}/` answers `{"x": object}` plus the ids per to-many end: `"<end>_ids"`, or `"<other class>_ids"` (lower
-case) for most many-to-many (`besser info model.py --class X`: the exact keys). `POST` and `PUT` answer the same if
-`X` has a to-many end, else the bare object: read it as `body.get("x", body)`.
+`GET /x/{x_id}/` answers `{"x": object}` plus the ids per to-many end, under the end's name as in the body
+(`"products": [1, 2]`) and as `"<end>_ids"` or `"<other class>_ids"`. `POST` and `PUT` answer the same if `X` has a
+to-many end, else the bare object: read it as `body.get("x", body)`.
 """
 _API_END = "An association class answers the bare object.\n"
 

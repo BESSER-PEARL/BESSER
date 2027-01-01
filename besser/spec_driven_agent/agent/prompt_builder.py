@@ -1530,6 +1530,8 @@ def create_response_keys(domain_model) -> dict[str, list[str]]:
     for an N:M end, ``<other end>_ids`` for a 1:N end or an association-class link,
     in that order. An N:M end is keyed by its own name instead when the class links
     to itself (both ends are listed) or has several N:M links to the same class.
+    Before them come the same lists under the plain name of each end to many, unless
+    another value has that key.
     An association class itself returns the bare record.
     """
     from besser.BUML.metamodel.structural import AssociationClass
@@ -1538,7 +1540,7 @@ def create_response_keys(domain_model) -> dict[str, list[str]]:
                       if isinstance(cls, AssociationClass)}
     keys: dict[str, list[str]] = {}
     for cls in domain_model.get_classes():
-        many_to_many, linked, one_to_many = [], [], []
+        many_to_many, linked, linked_to_many, one_to_many = [], [], [], []
         if not isinstance(cls, AssociationClass):
             for owner in [cls, *sorted(cls.all_parents(), key=lambda parent: parent.name)]:
                 for association in sorted(owner.associations, key=lambda association: association.name):
@@ -1555,19 +1557,23 @@ def create_response_keys(domain_model) -> dict[str, list[str]]:
                         continue
                     if association.name in by_association:
                         linked.append(f"{other.name}_ids")
+                        if other.multiplicity.max > 1:
+                            linked_to_many.append(other.name)
                     elif own.multiplicity.max > 1 and other.multiplicity.max > 1:
                         many_to_many.append(other)
                         if is_self and own.is_navigable:
                             many_to_many.append(own)
                     elif own.multiplicity.max == 1 and other.multiplicity.max > 1:
-                        one_to_many.append(f"{other.name}_ids")
+                        one_to_many.append(other.name)
         targets = [end.type.name for end in many_to_many]
+        sent = [*(end.name for end in many_to_many), *linked_to_many, *one_to_many]
         many_to_many = [
             f"{end.name}_ids" if end.type.name == cls.name or targets.count(end.type.name) > 1
             else f"{end.type.name.lower()}_ids"
             for end in many_to_many]
-        id_lists = list(dict.fromkeys(many_to_many + linked + one_to_many))
-        keys[cls.name] = [cls.name.lower(), *id_lists] if id_lists else []
+        id_lists = list(dict.fromkeys(many_to_many + linked + [f"{name}_ids" for name in one_to_many]))
+        sent = [name for name in sent if name not in (cls.name.lower(), *id_lists)]
+        keys[cls.name] = [cls.name.lower(), *sent, *id_lists] if id_lists else []
     return keys
 
 
@@ -1595,7 +1601,7 @@ def _response_shape_note(domain_model) -> str:
     example = (f" (GET /{bare[0].lower()}/1/ -> {{\"{bare[0].lower()}\": {{...}}}})" if bare else "")
     return (f"Response shapes (generated routers): {create} GET /<entity>/{{id}}/ wraps EVERY entity except an "
             "association class under its lowercased name, also one whose POST is bare"
-            f"{example}, with the same _ids lists. List rows are flat, with an `<end>_id` column per to-one "
+            f"{example}, with the same lists of ids. List rows are flat, with an `<end>_id` column per to-one "
             "end; ?detailed=true nests related objects.")
 
 

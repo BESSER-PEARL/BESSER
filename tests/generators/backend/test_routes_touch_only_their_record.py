@@ -173,7 +173,7 @@ for cls in ("employee", "manager", "director"):
         answer = client.get(listing % cls).json()
         for item in answer if isinstance(answer, list) else answer["data"]:
             name = (item.get(cls) or item)["name"]
-            tasks = [task["id"] for task in item["tasks"]] if "tasks" in item else item["tasks_ids"]
+            tasks = [task["id"] for task in item["tasks"]] if "tasks_ids" not in item else item["tasks_ids"]
             if tasks != {"mine": [1], "other": [2]}.get(name, []):
                 wrong.append([listing % cls, name, tasks])
 print(json.dumps({"wrong": wrong, "called": called}))

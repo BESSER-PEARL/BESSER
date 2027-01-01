@@ -364,7 +364,7 @@ class _ContractBuilder:
             "read": self.read_fields(cls),
             "write": self.write_fields(cls),
             "detailed": self._detailed_fields(cls, relations),
-            "record_ids": [] if is_link else self._record_ids(relations),
+            "record_ids": [] if is_link else self._record_ids(cls, relations),
         }
 
     def _detailed_fields(self, cls: Class, relations: _Relations) -> List[dict]:
@@ -386,12 +386,16 @@ class _ContractBuilder:
             unique[field["name"]] = field
         return list(unique.values())
 
-    def _record_ids(self, relations: _Relations) -> List[dict]:
-        """The ``<end>_ids`` lists that GET by id (and wrapped writes) send next to the record."""
+    def _record_ids(self, cls: Class, relations: _Relations) -> List[dict]:
+        """The lists of ids that GET by id (and wrapped writes) send next to the record: each as ``<end>_ids``, and under
+        the name that the end is sent with, unless the answer has another value under it."""
         ids = [_field(f"{relations.many_name[x[3]]}_ids", self.pk_type(x[1]), many=True) for x in relations.many]
         ids += [_field(f"{x[3]}_ids", self.pk_type(x[1]), many=True) for x in relations.links]
         ids += [_field(f"{x[2]}_ids", self.pk_type(x[0]), many=True) for x in relations.one_to_many]
-        return ids
+        ends = [(x[3], x[1]) for x in relations.many] + [(x[3], x[1]) for x in relations.links if x[6] > 1]
+        ends += [(x[2], x[0]) for x in relations.one_to_many]
+        taken = {cls.name.lower(), *(field["name"] for field in ids)}
+        return [_field(name, self.pk_type(target), many=True) for name, target in ends if name not in taken] + ids
 
     def routes(self, cls: Class, relations: _Relations) -> List[dict]:
         name, lower = cls.name, cls.name.lower()

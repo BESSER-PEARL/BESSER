@@ -153,7 +153,7 @@ def test_a_loan_of_one_book_and_one_member_with_its_page(starter, change, app):
         "add-association loan_member loans:Loan[*] member:Member[1]\n"))
     assert "added screen Loans" in line and "added screen Members" in line
     pages, routes, _ = app()
-    assert _columns(pages["Loans"]) == ["Due"]
+    assert _columns(pages["Loans"]) == ["Due", "Book", "Member"]
     assert '"entity": "Book"' in pages["Loans"] and '"entity": "Member"' in pages["Loans"]  # the form picks them
     assert 'navigate("/loans")' in pages["Authors"] and '<Route path="/members"' in routes
 
@@ -164,9 +164,9 @@ def test_batch_adds_a_class_its_association_and_its_screen(starter, change, app)
         "add-association book_reviews reviews:Review[*] book:Book[1]\n"
         "add-screen Review --title 'Book reviews'\n"))
     assert line.endswith("added screen BookReviews titled 'Book reviews' at /bookreviews "
-                         "(table of Review: stars; button on Authors)")
+                         "(table of Review: stars; button on Authors); added column Book (book.title) to table review_table")
     pages, _, _ = app()
-    assert _columns(pages["BookReviews"]) == ["Stars"]
+    assert _columns(pages["BookReviews"]) == ["Stars", "Book"]
 
 
 def test_a_button_to_a_page_looks_like_one(starter, change, app):
@@ -303,10 +303,10 @@ def test_the_first_page_adds_the_gui_model(besser, change, app, tmp_path):
     first = besser("model", "add-screen", "Book")
     assert first.stdout.startswith("model.py: added GUI model library_gui; added screen Books at /books (table of Book: ")
     assert "no output of besser.toml builds the pages" in first.stderr and 'generator = "web_app"' in first.stderr
-    assert change("add-page", "Overview", "--route", "/home", "--main").startswith("model.py: added page Overview")
+    assert "; added page Overview" in change("add-page", "Overview", "--route", "/home", "--main")
     assert besser("validate", "model.py").returncode == 0
     pages, _, _ = app()
-    assert _columns(pages["Books"]) == ["Title", "Pages", "Release"] and "Overview" in pages
+    assert _columns(pages["Books"]) == ["Title", "Pages", "Release", "Library"] and "Overview" in pages
 
 
 @pytest.mark.parametrize("arguments, page", [
@@ -399,7 +399,8 @@ def test_use_names_the_gui_model_a_screen_goes_in(starter, besser, change, app):
     assert refused.returncode == 2 and "name one with --use (library_gui, admin_gui)" in refused.stderr
     # What the message says to do: before, "model.py has no domain model named admin_gui".
     line = change("--use", "admin_gui", "add-screen", "Book", "--title", "Catalog")
-    assert line == "model.py: added screen Catalog at /catalog (table of Book: title, pages; button on Start)"
+    assert line == ("model.py: added menu menu to Start; "
+                    "added screen Catalog at /catalog (table of Book: title, pages; in menu menu)")
     assert besser("validate", "model.py").returncode == 0
 
 
@@ -521,7 +522,7 @@ def test_a_menu_added_before_the_pages_is_on_each_of_them(starter, change, app):
 
 def test_a_column_shows_an_attribute_of_the_related_object(starter, change, besser, app):
     change("add-class", "Publisher", "name:str", "city:str", "--screen")
-    change("add-association", "book_publisher", "books:Book[*]", "publisher:Publisher[0..1]")
+    change("add-association", "book_publisher", "books:Book[*]", "publisher:Publisher[0..1]", "--no-related")
     assert change("add-column", "Book", "publisher.name") == (
         "model.py: added column Publisher (publisher.name) to table book_table")
     assert change("add-column", "Book", "publisher.city", "--label", "Published in") == (
@@ -533,7 +534,6 @@ def test_a_column_shows_an_attribute_of_the_related_object(starter, change, bess
     assert "Book table book_table (title, pages, publisher.name, publisher.city)" in info
 
     for arguments, said in [
-        (("Book", "publisher.name"), "no table of Book to add the column to: publisher.name is a column already"),
         (("Book", "authors.name"), "Book.authors is [1..*]: a column shows one object"),
         (("Book", "publisher.country"), "Publisher has no attribute 'country' (its attributes: city, name)"),
         (("Book", "nothing"), "'nothing' is not end.attribute of Book"),
@@ -544,6 +544,88 @@ def test_a_column_shows_an_attribute_of_the_related_object(starter, change, bess
     assert "its column from table book_table" in change("remove", "Publisher.city")
     pages, _, _ = app()
     assert _columns(pages["Books"]) == ["Title", "Pages", "Publisher"]
+
+
+CONTACTS = """\
+remove Book
+remove Author
+add-class Company website:str name:str --screen
+add-class Contact email:str phone:str --screen
+add-association employment "contacts:Contact[*]" "employer:Company[0..1]"
+add-class Deal amount:float
+add-association deal_contact "deals:Deal[*]" "primaryContact:Contact[1]"
+add-screen Deal
+"""
+
+
+def test_the_linked_record_and_the_menu_come_without_being_asked_for(starter, change, app):
+    """Before: each needed a command of its own, and a model made without them had to be repaired."""
+    line = change("batch", stdin=CONTACTS)
+    assert "added column Employer (employer.name) to table contact_table" in line  # a page that is there
+    assert line.endswith("added column Primary contact (primaryContact.email) to table deal_table")  # a new one
+    pages, _, _ = app()
+    assert _columns(pages["Contacts"]) == ["Email", "Phone", "Employer"]
+    assert _columns(pages["Deals"]) == ["Amount", "Primary contact"]
+    assert all([link for link, _ in _links(page)] == ["/companies", "/contacts", "/deals"] for page in pages.values())
+    assert "(no change)" in change("add-menu") and "(no change)" in change("add-column", "Contact", "employer.name")
+
+
+def test_a_switch_leaves_the_linked_record_or_the_menu_out(starter, change, app):
+    line = change("batch", stdin=CONTACTS.replace('[0..1]"', '[0..1]" --no-related').replace(
+        "phone:str --screen", "phone:str --no-menu").replace("add-screen Deal", "add-screen Deal --no-related"))
+    assert "added column" not in line and "added menu" not in line and "button on Companies" in line
+    pages, _, _ = app()
+    assert _columns(pages["Contacts"]) == ["Email", "Phone"] and _columns(pages["Deals"]) == ["Amount"]
+    assert not any(_links(page) for page in pages.values())
+
+
+def test_the_second_page_brings_no_second_navigation(starter, change, app):
+    """A page that links itself has a navigation; one with a button to another page has a second page already."""
+    assert "button on Authors" in change("add-page", "Overview")
+    change("batch", stdin="remove-page Overview\nremove-page Books\nadd-link Authors Home /Authors\n")
+    assert "button on Authors" in change("add-page", "Overview")
+
+
+def test_a_hand_written_first_page_gets_the_menu(write, change, app):
+    write("model.py", HAND_WRITTEN)
+    change("remove-page", "Home")
+    assert change("add-page", "Overview").endswith("added page Overview at /overview (in menu menu)")
+    pages, _, _ = app()
+    assert all(len(_links(page)) == 2 for page in pages.values())
+
+
+def test_an_association_below_the_table_is_added_and_its_missing_column_said(write, besser, app):
+    """The hand-written file defines its domain model after its tables."""
+    write("model.py", HAND_WRITTEN)
+    assert besser("model", "add-class", "Region", "name:str").returncode == 0
+    added = besser("model", "add-association", "living", "customers:Customer[*]", "region:Region[1]", output=None)
+    assert added.returncode == 0 and "added association living" in added.stdout
+    assert "the table of Customer does not show region: " in added.stderr
+    app()
+
+
+def test_the_column_of_a_linked_record_is_relabelled_and_joined_by_another(starter, change, app):
+    change("batch", stdin=CONTACTS)
+    assert change("add-column", "Contact", "employer.website") == (
+        "model.py: added column Employer website (employer.website) to table contact_table")
+    assert change("add-column", "Contact", "employer.name", "--label", "Company") == (
+        "model.py: column employer.name of table contact_table is labelled Company now")
+    assert change("rename", "Deal.primaryContact", "person").endswith(
+        "; column Primary contact -> Person in table deal_table")
+    pages, _, _ = app()
+    assert _columns(pages["Contacts"]) == ["Email", "Phone", "Company", "Employer website"]
+    assert _columns(pages["Deals"]) == ["Amount", "Person"]
+
+
+def test_an_end_to_the_class_itself_and_an_inherited_one_are_columns(starter, change, app):
+    change("batch", stdin="add-class Person name:str --screen\n"
+                          "add-class Doctor ward:int --parent Person --screen\n"
+                          "add-association mentoring mentor:Person[0..1] mentees:Person[*]\n"
+                          "add-class Nurse shift:int --parent Person --screen\n")
+    pages, _, _ = app()
+    assert _columns(pages["People"]) == ["Name", "Mentor"]
+    assert _columns(pages["Doctors"]) == ["Name", "Ward", "Mentor"]
+    assert _columns(pages["Nurses"]) == ["Name", "Shift", "Mentor"]
 
 
 def test_a_page_with_cards_and_a_chart(starter, change, besser, app):
@@ -1563,7 +1645,7 @@ def test_a_page_gets_no_button_on_the_main_page_when_told_so(starter, change, be
 INVOICES = """\
 add-class Invoice number:str total:float=0 paid:bool=false --screen
 add-class Customer name:str level:int=1
-add-association billed "invoices:Invoice[*]" "customer:Customer[1]"
+add-association billed "invoices:Invoice[*]" "customer:Customer[1]" --no-related
 add-page Overview
 add-card Overview Total sum:Invoice.total
 add-card Overview Paid count:Invoice --where "paid == true"

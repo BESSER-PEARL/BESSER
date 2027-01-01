@@ -255,9 +255,14 @@ rename an attribute, the rules, methods and tables that use it follow.
    * - Let a language model build the rest, with your own key
      - ``besser spec-driven run``
 
+**What every app needs comes by itself.** A table shows the record an association leads to, the second page brings a menu,
+and a metric card with only a ``title`` shows it. ``--no-related`` and ``--no-menu`` leave the first two out. ``besser
+init --empty`` starts without an example, and ``besser validate`` warns about a page that would look broken.
+
 **It is made for coding agents too.** ``besser init`` writes a short guide to ``AGENTS.md``, so an agent does not have to read
 the documentation or the generated code; ``besser guide TOPIC`` prints the rest when a task needs it. ``besser info`` shows the model without its file, ``besser model`` changes it with
-one command, and ``besser apply`` answers in one line when all is well. ``--json`` gives every answer in one documented
+one command, and ``besser apply`` answers in one line when all is well. A wrong command, a missing argument or a rule that
+writes an enumeration or ``null`` in another way is answered with the right form. ``--json`` gives every answer in one documented
 format, for CI jobs too. ``besser mcp`` offers the commands that change, check and generate as tools to an agent that speaks
 MCP. It reads ``.json`` models; for a ``.py`` model, as ``besser init`` writes it, start it with ``--exec-py``.
 

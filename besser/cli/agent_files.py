@@ -11,7 +11,9 @@ block in step with the outputs of ``besser.toml``; ``besser guide`` prints the g
 from __future__ import annotations
 
 import hashlib
+import os
 import re
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
@@ -19,6 +21,7 @@ from typing import Sequence
 from besser.cli.files import write_file
 from besser.cli.guide_topics import TOPICS, topic_text
 from besser.cli.kind_guide import kind_guide
+from besser.utilities.provenance import get_besser_version
 from besser.utilities.three_way_merge import lf, same_text, with_endings_of
 
 AGENTS_FILENAME = "AGENTS.md"
@@ -40,15 +43,12 @@ GUIDE = """\
 
 `besser` generates each output `dir` of `besser.toml` from the B-UML model in `model.py`.
 
-- `besser info model.py` shows the whole model (`?` optional, `=default`, associations as `role:Class[multiplicity]`),
-  and `besser info model.py --class X` one class with its routes and answers (a large model prints names only). Do not
-  read `model.py`.
-- Never open, grep or edit generated code or `.besser_generated.json` (`.ignore` hides them), nor BESSER's docs, sources
-  or `--help`: the rest is in the topics below.
+Never open, grep or edit `model.py`, generated code or `.besser_generated.json` (`.ignore` hides them), nor BESSER's
+docs, sources or `--help`.
 
-Change the model only with `besser model`, never by writing or patching `model.py`. It says what changed, so do not read
-the model again, and it writes only a valid model. Make all changes in one call, in a new project after the lines that
-remove its example (`besser info model.py` names them):
+- See the model: `besser info`; one class with its routes and answers: `besser info --class X`.
+- Change it only with `besser model`, which writes only a valid model and says what changed. Make all changes in one
+  call, in a new project after the lines that remove its example (`besser info` names them):
 ```
 besser model batch - <<'EOF'
 set-enum Status OPEN SENT PAID
@@ -57,39 +57,36 @@ add-class Invoice number:str total:float=0 "due:date?" status:Status=OPEN
 add-association customer_invoices "customer:Customer[1]" "invoices:Invoice[*]"
 EOF
 ```
-Types: `str int float bool date datetime time` or an enumeration. `[1]`: an invoice requires a customer, `[0..1]`: it can
-have none. One change: `besser model add-attribute Customer "phone:str?"`, `rename Customer.phone mobile`,
-`remove Customer.mobile`.
+  Types: `str int float bool date datetime time` or an enumeration; `?`: optional. `[1]`: an invoice requires a
+  customer, `[0..1]`: it can have none.
+- One change: `besser model add-attribute Customer "phone:str?"`,
+  `set-attribute Invoice.due ":date"`, `rename Customer.phone mobile`, `remove Customer.mobile`.
+- A rule: `besser model add-constraint Invoice "self.status = Status::PAID implies self.due <> null"`.
+  `"self.tax = self.total * 0.2"` computes `tax`, added `--derived`.
+- Then `besser apply`, after any change (your own code too): it builds, keeps your edits and runs the tests. Its one
+  line `OK` is the check; else it prints what failed. Never `--force` or `overwrite = true`.
+- To see that it starts: `besser run --check`. Start no server by hand.
+- Your own code: `<backend>/extensions.py` (routes, `def check_Invoice(invoice, db)`), tests in `tests/`, never a generated file.
 
-Then `besser apply`, after any change (your own code too): it validates, builds every output keeping your edits and runs
-`test` of `besser.toml`. One line is success; else it prints only what failed. Never `--force` or `overwrite = true`: they discard
-edits.
-
-Your own code never goes in a generated file; a build never overwrites it:
-- Rules and computed values go in the model: `add-attribute Invoice "tax:float?" --derived`, then
-  `add-constraint Invoice "self.tax = self.total * 0.2"`.
-- Backend routes, middleware and other rules (`def check_Invoice(invoice, db)`): `<backend>/extensions.py`.
-- Other code: outside the generated folders. Tests: in `tests/`; check behaviour with them, not by reading the output.
-
-Before the first work of its kind, read its topic with `besser guide TOPIC`:
+Before the first work of its kind, read its topic: `besser guide TOPIC`, or several, `besser guide code tests`:
 """
 
 # What a project with an output that reads a GUI model (``web_app``) reads too, after the classes of the example ...
 _PAGES_EXAMPLE = """\
 add-screen Customer --route /customers
-add-screen Invoice --route /invoices
-add-column Invoice customer.name
+add-screen Invoice --route /invoices --rows 10
 add-page Overview --route /overview --main
 add-card /overview "Total" sum:Invoice.total
 add-chart /overview "By status" count:Invoice --by status
-add-menu
 """
 _PAGES_NOTE = """\
-A table shows the class's own attributes, `add-column` one of a related object; `add-menu` links all pages. Pass the
-addresses and titles you were asked for: `--route`, `--title`.
+  A table shows the class's attributes and the record a to-one end leads to (`add-column Invoice customer.email`: more
+  of it); the second page brings a menu. Pass the addresses and titles you were asked for: `--route`, `--title`. Also:
+  `order-columns Invoice number total`, `add-card /overview "Paid" sum:Invoice.total --where "status == PAID"`,
+  `add-link /invoices "Export" URL`.
 """
 # ... and where an output's frontend loads such a file (not flutter).
-_OWN_UI = "- UI that the page commands cannot make: `<frontend>/src/extensions.tsx`.\n"
+_OWN_UI = "\n  `<frontend>/src/extensions.tsx` (other UI), "
 
 
 def guide_text(gui: bool = False, pages: bool = True, own_ui: bool = False) -> str:
@@ -100,7 +97,7 @@ def guide_text(gui: bool = False, pages: bool = True, own_ui: bool = False) -> s
     if gui:
         text = text.replace("EOF\n```\n", f"{_PAGES_EXAMPLE}EOF\n```\n{_PAGES_NOTE}")
     if own_ui:
-        text = text.replace("- Other code: ", f"{_OWN_UI}- Other code: ")
+        text = text.replace(" tests in `tests/`", f"{_OWN_UI}tests in `tests/`")
     left_out = {"agent"} | (set() if gui or pages else {"pages"}) | (set() if own_ui else {"ui"})
     return text + "".join(f"- `{topic}`: {about}\n" for topic, about in TOPICS.items() if topic not in left_out)
 
@@ -301,6 +298,28 @@ def _update_guide(agents: Path, generated: Sequence[GeneratedDir], changed: list
         return
     block = f"{_GUIDE_BEGIN}\n<!-- besser-guide:{digest} -->\n{guide}{_GUIDE_END}"
     _update_block(agents, _GUIDE_BEGIN, _GUIDE_END, block, changed, warnings)
+
+
+# The warning of ``_update_guide``, with the file it is about.
+_KEPT_GUIDE = re.compile(r"the guide in (.+) was kept, as it ")
+
+
+def not_said_before(warnings: Sequence[str]) -> list[str]:
+    """``warnings`` without the one on a guide that was kept when a build or ``apply`` printed it before: it was in
+    every output of a session. Said again once the file or BESSER changes. What was said is an empty file in the
+    temporary folder, as a lock is, so nothing is written in the project."""
+    return [warning for warning in warnings if not (kept := _KEPT_GUIDE.match(warning)) or _first_time(Path(kept[1]))]
+
+
+def _first_time(agents: Path) -> bool:
+    key = "\0".join((os.path.expanduser("~"), os.path.realpath(agents), get_besser_version(), _digest(read_lf(agents))))
+    try:
+        with open(Path(tempfile.gettempdir(), f"besser_guide_{_digest(key)}"), "x", encoding="utf-8"):
+            return True
+    except FileExistsError:
+        return False
+    except OSError:  # no place to remember it
+        return True
 
 
 def write_agent_files(folder: Path, generated: Sequence[GeneratedDir], warnings: list[str]) -> list[str]:

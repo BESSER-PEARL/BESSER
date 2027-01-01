@@ -151,8 +151,8 @@ the output is **terse**: a command that writes or checks files prints a
 one-line summary instead of its report, then its warnings and errors, and no
 notes; what a model file or a generator prints is dropped. A failure keeps its
 report (``validate`` lists every error with its file and line), and the output
-of ``info``, ``generators``, ``schema`` and ``guide`` is printed whole, since it
-is what was asked for. ``BESSER_OUTPUT=full`` prints the whole report anyway,
+of ``info``, ``plan``, ``generators``, ``schema`` and ``guide`` is printed too, since it
+is what was asked for; ``info`` and ``plan`` say what several of their lines share once (``-v`` prints every line). ``BESSER_OUTPUT=full`` prints the whole report anyway,
 ``BESSER_OUTPUT=terse`` the summary on a terminal too; ``--json`` is always
 complete.
 
@@ -412,6 +412,14 @@ hand-written ``extensions.py`` is not ignored. ``besser build`` keeps the block
 in step with the outputs of ``besser.toml``; an ``.ignore`` without the block
 is left alone.
 
+The example in ``model.py`` is there to learn from. ``--empty`` leaves it out, for the ``domain`` and ``gui`` kinds:
+
+.. code-block:: console
+
+   $ besser init shop --kind gui --empty
+
+``model.py`` then has no class and no page, and ``besser model`` fills it. It builds as it is.
+
 ``besser guide``
 ----------------
 
@@ -419,6 +427,7 @@ is left alone.
 
    $ besser guide          # the guide
    $ besser guide pages    # the rest on one topic
+   $ besser guide code tests    # on several
 
 Prints the guide ``new`` and ``init`` write to ``AGENTS.md`` in the current folder: the
 :ref:`defaults for coding agents <cli-agents>`, one ``besser model batch`` to change the model with, ``besser apply``,
@@ -464,7 +473,8 @@ The guide and the topics follow ``besser.toml``:
 ``besser build`` (and so ``apply``) keeps the guide in ``AGENTS.md`` in step with ``besser.toml``, as it keeps
 ``.ignore``; an ``AGENTS.md`` without the guide's block is left alone. A guide you edited is kept: the block holds a
 digest of what BESSER wrote, and when BESSER's guide becomes another one, a warning says how to get it. A block without
-a digest, from an earlier build of the command, is kept the same way. A build that does not run one of the
+a digest, from an earlier build of the command, is kept the same way. ``build`` and ``apply`` print that warning once
+(until the file or BESSER changes; ``-v`` and ``--json`` always have it, and so does ``init``). A build that does not run one of the
 :ref:`project's own generators <cli-own-generator>` leaves the guide as it is and warns.
 ``--json`` puts the text in ``guide``, and the topic in ``topic``.
 
@@ -557,6 +567,10 @@ here: ``besser build`` finds others, for example a misspelled generator or an un
 Warnings do not fail the command. Pass ``--strict`` to exit with status 1 on
 warnings too.
 
+A GUI model also gets a warning for what generates and then looks broken, here and from ``besser apply``: a metric card
+that shows the placeholder ``Metric Title``, a table without columns, and a ``route_path`` the browser does not find
+(without a ``/`` in front, or with ``?``, ``#``, ``*``, ``\`` or ``%20`` in it; upper and lower case are the same to it).
+
 A file that cannot be loaded (it is missing, raises while it runs, or holds no
 model) is reported with exit status 2, with the line of the file that raised:
 
@@ -564,6 +578,9 @@ model) is reported with exit status 2, with the line of the file that raised:
 
    $ besser validate crash.py
    error: crash.py: line 2: ZeroDivisionError: division by zero
+
+When the file is a B-UML script, the same line says how to go on: repair that line, or start with
+``besser init --empty``, and let ``besser model`` make the changes.
 
 In a run of several files it is listed in its place among them
 (``crash.py: does not load: line 2: ZeroDivisionError: division by zero``), and
@@ -788,7 +805,8 @@ An attribute to search by is an own or inherited ``str``, ``int``, ``float`` or
 ``apiToken``) or one with the name of an association end the class navigates.
 Attributes and ends are written as :ref:`besser model
 <cli-model>` takes them. The last line names the generators whose models the
-file holds; :ref:`terse output <cli-terse>` leaves it out. It is the model in
+file holds; :ref:`terse output <cli-terse>` leaves it out, and writes the line of a class by its difference:
+``Library routes: as X, with GET /library/{library_id}/books/``. It is the model in
 a few hundred tokens: a coding agent reads it instead of the model file or the
 generated code.
 
@@ -937,11 +955,13 @@ name one of each).
      - Makes an existing class specialize another (a generalization). Its
        tables that would get a new attribute's column get one per attribute it
        now inherits, after their columns.
-   * - ``add-association NAME END END [--composite]``
+   * - ``add-association NAME END END [--composite] [--no-related]``
      - A binary association; each end is ``role:Class[multiplicity]`` with
        ``[1]``, ``[0..1]``, ``[*]``, ``[1..*]`` or ``[n..m]``. ``--composite``
        makes the first end the whole. When the file has objects that now
        lack a required link, a warning names them; ``connect`` adds the link.
+       The tables of a class get a column for an end that leads to one object (see ``add-screen``),
+       unless ``--no-related`` is given.
    * - ``add-association-class NAME END END [ATTRIBUTE...]``
      - A class that is an association: one object per linked pair, with
        attributes of its own, such as the grade of an enrollment
@@ -973,7 +993,7 @@ name one of each).
        leaves the rule to ``extensions.py``. A rule that reads an attribute
        the server sets (``--derived``, ``--read-only``) is one of those: the
        request bodies do not carry it.
-   * - ``add-screen CLASS [--title TITLE] [--route /PATH] [--rows N] [--no-button]``
+   * - ``add-screen CLASS [--title TITLE] [--route /PATH] [--rows N] [--no-button] [--no-menu] [--no-related]``
      - A screen of the file's GUI model (``--use`` names one when there are
        several) that shows a table of the class: a column per attribute,
        inherited ones first, labelled after it in words (``workEmail``: "Work
@@ -985,9 +1005,14 @@ name one of each).
        goes in the first module. Its address is ``--route`` (default: the
        name in lower case, ``/publishers``). ``--rows`` sets the rows the table
        shows a page (5 without it); given alone for a class that has its
-       screen, it changes the rows of that table. It joins the menu ``add-menu``
-       made and shows it; without a menu, a button on the main page opens it, unless ``--no-button``
-       is given (for an application with a navigation of its own).
+       screen, it changes the rows of that table. The second page of an application brings the menu of
+       ``add-menu``, unless ``--no-menu`` is given, and later pages join it. In an application with more pages
+       and no menu, a button on the main page opens the new one. ``--no-button`` adds neither a menu nor a button
+       (for an application with a navigation of its own).
+       Each association end that leads to one object (``[1]`` or ``[0..1]``) is a column too, unless
+       ``--no-related`` is given: it shows the object as the heading of its own page does, by its name or title, else
+       its declared key, its email or its first text. The answer names the attribute
+       (``added column Customer (customer.name)``).
        The line names the title when it is not the screen's name
        (``added screen DealLines titled 'Deal lines'``).
        The first page of a file without a GUI model adds the model too, and a
@@ -997,7 +1022,7 @@ name one of each).
        would have the same page file but for case (the React generator names
        it after the title, ``OrderLines`` -> ``Orderlines.tsx``, ``Order_lines``
        -> ``OrderLines.tsx``: one file on macOS or Windows).
-   * - ``add-page TITLE [--route /PATH] [--main]``
+   * - ``add-page TITLE [--route /PATH] [--main] [--no-menu]``
      - A screen with a heading only, for cards and charts; named, addressed
        and linked as ``add-screen`` does. ``--main`` makes it the main page,
        the one the application opens on (without a menu, it gets a button to
@@ -1013,8 +1038,9 @@ name one of each).
    * - ``add-column CLASS END.ATTRIBUTE [--label LABEL]``
      - A column, in the tables of the class, that shows an attribute of the
        object an association end leads to (``account.name``); labelled after
-       the end without ``--label``. The end must lead to one object (``[1]``
-       or ``[0..1]``). The column goes with the attribute or the association
+       the end without ``--label``, and after both for a second attribute of the same object
+       (``Account city``). For a column that is there, ``--label`` changes its label. The end must lead to one
+       object (``[1]`` or ``[0..1]``). The column goes with the attribute or the association
        when they are removed. With an attribute of the class itself
        (``add-column Invoice total``) it adds that column where a table lacks
        it, and says "no change" where ``add-attribute`` added it already.
@@ -1872,7 +1898,9 @@ Shows what ``besser build`` would make, and why, and writes nothing. It takes th
        ...
 
 What an option leaves out of an app that is there comes first. ``build`` keeps it, with a warning, until you set
-``remove_left_out = true`` in the options of the output; ``plan`` then lists it under "Would be taken out". With ``--json``,
+``remove_left_out = true`` in the options of the output; ``plan`` then lists it under "Would be taken out".
+:ref:`Terse output <cli-terse>` gives each reason once, with what it is the reason of, and counts the unchanged files;
+``-v`` prints the table above. With ``--json``,
 ``outputs`` holds, per output, its ``files``, ``routes``, ``packages``, ``kept`` and ``removed``.
 
 .. _cli-own-generator:

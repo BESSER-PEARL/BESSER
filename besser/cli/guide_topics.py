@@ -82,10 +82,10 @@ remove-page /sales
 rename Product Article --keep-pages
 ```
 - `add-screen`: a page with a table of the class, to add, edit and delete, at `/invoices` without `--route`. `--rows` (5 without it) alone changes a page that exists. `add-class` with `--screen` takes the same options.
-- `add-menu`: a menu linking every page, on every page; new pages join it. Without one they get a button on the main
-  page.
-- A table shows the class's own attributes, and its parents'; `add-column` adds one of the object that a to-one end
-  leads to. `order-columns`: these columns first.
+- The second page brings a menu that links every page (`--no-menu`: a button on the main page opens it); new pages join
+  it. `add-menu` adds it to pages without one.
+- A table shows the class's attributes, its parents', and the record each to-one end leads to (`--no-related`: not).
+  `add-column` adds another attribute of that record. `order-columns`: these columns first.
 - Cards and charts: `count:Invoice`, or `sum avg min max median` of an attribute, and `--where`. `--kind bar`, `line` or
   `pie`. To change one, remove it and add it again.
 - `add-link`: the address is used as given. A route of the backend needs all of it.
@@ -241,7 +241,7 @@ TOPICS = {
              "in place, renames",
     "pages": "tables, columns, menu, cards, charts, links, titles",
     "ui": "hand-written pages, columns and buttons, the API client, more components",
-    "code": "a route, a rule and a computed value to copy",
+    "code": "a route and a rule to copy",
     "api": "request bodies and answers",
     "tests": "the `client` fixture",
     "run": "start it (`besser run`), keep the rows after a rename (`besser migrate`)",

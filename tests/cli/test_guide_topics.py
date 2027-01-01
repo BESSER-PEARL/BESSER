@@ -2,6 +2,7 @@
 
 import re
 import shlex
+import tempfile
 
 import pytest
 
@@ -143,7 +144,48 @@ def test_the_guide_lists_the_topics_of_the_project(kind, without, besser):
 
 def test_a_topic_that_does_not_exist_is_refused_with_the_list(besser):
     run = besser("guide", "classes")
-    assert run.returncode == 2 and "choose from" in run.stderr and "model" in run.stderr
+    assert run.returncode == 2 and "did you mean 'besser guide model'?" in run.stderr
+    assert all(topic in run.stderr for topic in TOPICS) and len(run.stderr) < 400
+    assert "did you mean 'besser guide pages'?" in besser("guide", "menu").stderr
+    assert "did you mean" not in besser("guide", "zzz").stderr
+
+
+def test_several_topics_are_read_in_one_call(besser):
+    """Before: a call for each, and "unrecognized arguments" for two."""
+    assert besser("init").returncode == 0
+    both = besser("guide", "code", "tests", "code")
+    assert both.stdout == besser("guide", "code").stdout + "\n" + besser("guide", "tests").stdout
+    assert besser("guide", "code", "tests", "--json").json["topic"] == "code tests"
+
+
+# The bytes of AGENTS.md in a new project of 9.1.0 as it was before the command forms were in it.
+@pytest.mark.parametrize("kind, before", [("domain", 2469), ("gui", 3145), ("nn", 908)])
+def test_the_guide_has_the_frequent_forms_in_no_more_text(kind, before, besser, tmp_path):
+    assert besser("init", "--kind", kind).returncode == 0
+    guide = (tmp_path / "AGENTS.md").read_text()
+    assert len(guide.encode()) <= before
+    assert "`OK`" in guide and "is the check" in guide
+    if kind == "nn":
+        return
+    assert "`besser run --check`. Start no server by hand." in guide
+    forms = ["besser info --class X", "add-attribute", "set-attribute", "rename", "remove", "add-constraint",
+             "besser guide TOPIC"]
+    for form in forms + (["--rows", "--where", "order-columns", "add-link"] if kind == "gui" else []):
+        assert form in guide, form
+
+
+def test_the_one_line_forms_of_the_guide_run_as_written(besser):
+    assert besser("init", "--kind", "gui").returncode == 0
+    guide = besser("guide").stdout
+    for line in _operations(guide):
+        assert besser("model", *shlex.split(line)).returncode == 0
+    single = [form.replace("URL", "http://localhost:8000/").removeprefix("besser model ")
+              for form in re.findall(r"`([^`]+)`", guide.split("EOF\n```\n")[1].split("- Then")[0])]
+    single = [form for form in single if re.match(r"(add|set|order|rename|remove)[- ]", form)]
+    assert len(single) >= 8
+    for form in single:
+        run = besser("model", *shlex.split(form))
+        assert run.returncode == 0, f"{form}\n{run.stderr}"
 
 
 # The bytes of AGENTS.md in a new project before the topics, each request of an agent paying for all of them.
@@ -206,3 +248,25 @@ def test_a_guide_from_before_the_digest_is_kept_with_a_warning(besser, tmp_path)
 
     assert agents.read_text() == old
     assert [said for said in run["warnings"] if "AGENTS.md was kept, as it may hold your edits" in said]
+
+
+def test_the_warning_on_a_kept_guide_is_printed_once(besser, tmp_path, monkeypatch):
+    """Before: in the output of every build and apply of a session."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "temp"))
+    (tmp_path / "temp").mkdir()
+    assert besser("init").returncode == 0
+    agents = tmp_path / "AGENTS.md"
+    agents.write_text(agents.read_text().replace("Never open", "NEVER open"))
+    _off(tmp_path)
+    edited, said = agents.read_bytes(), "AGENTS.md was kept, as it was edited"
+
+    assert said in besser("build", output=None).stderr
+    assert said not in besser("build", output=None).stderr and said not in besser("build").stderr
+    assert said in besser("build", "-v").stderr and said in str(besser("build", "--json").json["warnings"])
+    assert said in besser("init").stderr  # the command that the warning names
+    assert agents.read_bytes() == edited
+
+    agents.write_text(agents.read_text() + "\nOurs.\n")
+    assert said in besser("build").stderr  # another file: said again, once
+    assert said not in besser("build").stderr
+

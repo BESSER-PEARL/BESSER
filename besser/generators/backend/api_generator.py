@@ -91,7 +91,7 @@ DEFAULT_API_VERSION = "1.0.0"
 #: Written with the option ``accounts``: sign-in, sessions and the two roles.
 ACCOUNTS_FILE = "accounts.py"
 #: Its tables, beside those of the model, and what it needs installed.
-ACCOUNTS_TABLES = ("besser_account", "besser_session")
+ACCOUNTS_TABLES = ("besser_account", "besser_session", "besser_invitation")
 ACCOUNTS_REQUIREMENTS = ("argon2-cffi>=23.1.0", "limits>=3.13")
 #: Written beside it when people can also sign in with a provider: the OpenID sign-in.
 PROVIDERS_FILE = "sign_in_providers.py"

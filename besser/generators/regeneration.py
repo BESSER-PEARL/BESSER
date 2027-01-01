@@ -308,6 +308,9 @@ def regenerate_output(generator: GeneratorInterface, adopt: bool = False) -> Reg
                 joined[rel] = with_endings_of(current[rel], both)
             # From now on the lines of the user are edits of the generated file
             base[rel], current[rel] = new[rel], joined.get(rel, current[rel])
+        # A file that only a later ``generate()`` wrote, which neither records nor adds a header, is no file of the user's.
+        base.update({rel: new[rel] for rel in (new.keys() & current.keys()) - base.keys()
+                     if same_text(current[rel], without_header(new[rel]))})
         report.kept_removed_from_model.extend(_follow_case_renames(folder, base, current, new))
         # ``generate()`` writes no header, but the record has it: that is no edit, and must not clash with the first lines.
         bare = {rel for rel in current.keys() & base.keys() if without_header(base[rel]) != base[rel]

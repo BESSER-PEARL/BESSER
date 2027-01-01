@@ -226,7 +226,7 @@ def test_a_repo_without_a_deployable_app_says_why(monkeypatch, tmp_path):
 
 
 def test_an_app_whose_people_sign_in_does_not_go_live(monkeypatch, tmp_path):
-    """Render's free plan loses the accounts, and the next visitor would become the administrator."""
+    """Render's free plan loses the accounts each time the app restarts."""
     model = DomainModel(name="Library", types={Class(name="Book", attributes={Property(name="title", type=StringType)})})
     BackendGenerator(model=model, output_dir=str(tmp_path / "backend"), accounts=True).generate()
     fake = _RepoGitHub(str(tmp_path))
@@ -234,7 +234,7 @@ def test_an_app_whose_people_sign_in_does_not_go_live(monkeypatch, tmp_path):
     r = _go_live(monkeypatch, fake)
 
     assert r.status_code == 422 and r.json()["detail"]["code"] == "accounts"
-    assert "would become its administrator" in r.json()["detail"]["message"]
+    assert "everybody would lose their account" in r.json()["detail"]["message"]
     assert fake.commit is None
 
 

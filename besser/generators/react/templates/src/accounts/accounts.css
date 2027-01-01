@@ -23,6 +23,13 @@
   min-height: var(--bsr-tap, 40px);
 }
 
+:is(.accounts-screen, .accounts-dialog, .accounts-panel) .bsr-submit:disabled {
+  opacity: 0.85; /* "Please wait..." is there to be read */
+}
+.accounts-dialog h2:focus {
+  outline: none; /* the focus is there only for what reads the page aloud, and for the next Tab */
+}
+
 /* The screens instead of the app */
 .accounts-screen {
   display: grid;
@@ -99,6 +106,40 @@
 }
 .accounts-button:hover:not(:disabled), .accounts-name:hover, .accounts-menu button:is(:hover, :focus) {
   background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+/* A password with the button that shows it, and a link with the one that copies it */
+.accounts-password {
+  display: flex;
+  gap: 8px;
+}
+.accounts-password .bsr-control {
+  flex: 1;
+  min-width: 0;
+}
+.accounts-password button {
+  flex: none;
+}
+:is(.accounts-card, .accounts-panel) .accounts-password button {
+  width: auto;
+}
+
+/* Over the app when the session has ended. What the app shows is for whoever was signed in: out of sight, also where
+   the design or a chart says otherwise. */
+.accounts-ended :not(.accounts-again, .accounts-again *) {
+  visibility: hidden !important;
+}
+.accounts-again {
+  width: 100vw;
+  max-width: none;
+  height: 100vh;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: var(--ds-background, var(--bsr-page, #f8fafc));
+  overflow-y: auto;
+  visibility: visible;
 }
 
 /* The bar above the app, also over what the design pins to the top of the window; below the notice of a silent API. */
@@ -216,6 +257,20 @@
 .accounts-who {
   flex: 1 0 100%;
   font-weight: 500;
+}
+.accounts-list .accounts-line {
+  flex: 1 0 100%;
+  margin: 0;
+}
+.accounts-link {
+  flex: 1 0 100%;
+  margin-top: 8px;
+}
+.accounts-link > p:first-child {
+  margin: 0 0 8px;
+}
+.accounts-set-up {
+  margin-top: 24px;
 }
 .accounts-list select {
   width: auto;

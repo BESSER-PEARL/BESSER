@@ -2,7 +2,7 @@ import React, { useContext, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, useHref, useLocation } from "react-router-dom";
 import { NEXT_PAGE, SignedInAccount, useAnswer } from "./AccountGate";
-import { AccountForm, Field, NOT_REPEATED, NewPasswordField, Problem, RepeatField, UserNameField, isRepeated, useRequest } from "./AccountForm";
+import { AccountForm, Field, FirstAccount, Problem, UserNameField, useRequest } from "./AccountForm";
 import { accountsApi } from "./accountsApi";
 import { OfferedProvider, forgetProblem, offeredProviders, signInWith, useReturn } from "./providers";
 import { wasRefused } from "./session";
@@ -36,29 +36,6 @@ const MARKS: Record<string, React.ReactNode> = {
       <path fill="#FFB900" d="M11 11h9v9h-9z" />
     </svg>
   ),
-};
-
-const FirstAccount: React.FC<{ onRefused: () => void }> = ({ onRefused }) => {
-  const { busy, problem, setProblem, run } = useRequest();
-  const signUp = async (values: Record<string, string>) => {
-    if (!isRepeated(values)) {
-      setProblem(NOT_REPEATED);
-      return;
-    }
-    // Where it is refused, somebody else may have made the first account: ask again whether it is still to be made
-    if (!(await run(() => accountsApi.signUp(values.username, values.password)))) onRefused();
-  };
-  return (
-    <>
-      <h2>Create the first account</h2>
-      <p>This account is the administrator: it can add the accounts of other people.</p>
-      <AccountForm submitLabel="Create account" busy={busy} problem={problem} onSubmit={signUp}>
-        <UserNameField isNew />
-        <NewPasswordField />
-        <RepeatField />
-      </AccountForm>
-    </>
-  );
 };
 
 const PasswordForm: React.FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
@@ -101,7 +78,7 @@ const SignIn: React.FC<{ title?: string; offered: OfferedProvider[]; password: b
           )}
         </div>
       )}
-      {withPassword && <PasswordForm autoFocus={opened} />}
+      {withPassword && <PasswordForm autoFocus={opened || wasRefused()} />}
     </>
   );
 };
@@ -111,7 +88,7 @@ const SignedOut: React.FC<Omit<SignInPanelProps, "id" | "className">> = ({ title
     const [signUpOpen, offered] = await Promise.all([accountsApi.isSignUpOpen(), providers.length ? offeredProviders() : []]);
     return { signUpOpen, offered };
   }, "");
-  if (answer?.signUpOpen) return <FirstAccount onRefused={retry} />;
+  if (answer?.signUpOpen) return <><h2>Create the first account</h2><FirstAccount onRefused={retry} /></>;
   if (answer) {
     const offered = providers.flatMap((id) => answer.offered.filter((provider) => provider.id === id));
     return <SignIn title={title} offered={offered} password={password} />;

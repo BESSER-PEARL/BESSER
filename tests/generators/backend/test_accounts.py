@@ -133,30 +133,37 @@ def test_the_readme_tells_how_the_first_account_is_made(library_book_author_mode
 # ── on: the generated app ───────────────────────────────────────────────────
 
 
-def test_the_readme_gives_an_administrator_who_forgot_the_password_a_new_one(library_book_author_model, tmp_path):
-    """The only administrator cannot ask another one: the command of the README is run as it is written."""
+def test_an_administrator_who_forgot_the_password_makes_a_link_with_the_command_of_the_readme(
+        library_book_author_model, tmp_path):
+    """The only administrator cannot ask another one."""
     pytest.importorskip("argon2")
     pytest.importorskip("limits")
     BackendGenerator(library_book_author_model, output_dir=str(tmp_path), accounts=True).generate()
-    command = re.search(r'^python -c "(.*)"$', (tmp_path / "README.md").read_text(encoding="utf-8"), re.M).group(1)
+    assert "\npython accounts.py <name>\n" in (tmp_path / "README.md").read_text(encoding="utf-8")
     web_app = os.path.join(os.path.dirname(web_app_package.__file__), "templates", "README.md.j2")
     with open(web_app, encoding="utf-8") as readme:
-        assert f'.venv/bin/python -c "{command}"' in readme.read()
+        assert "\n.venv/bin/python accounts.py <name>\n" in readme.read()
 
-    def run(code: str, typed: str = "") -> str:
-        # In a session of its own there is no terminal, so getpass reads the password from the input.
-        done = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, input=typed, capture_output=True, text=True,
-                              timeout=120, start_new_session=True)
-        assert done.returncode == 0, done.stderr
-        return done.stdout
+    def run(*arguments, code=0):
+        done = subprocess.run([sys.executable, *arguments], cwd=tmp_path, capture_output=True, text=True, timeout=120)
+        assert done.returncode == code, done.stderr
+        return done.stdout + done.stderr
 
-    client = "from fastapi.testclient import TestClient; import main_api; client = TestClient(main_api.app); "
-    sign_in = client + "print([client.post('/auth/sign-in', json={'username': 'ada', 'password': word}).status_code " \
-                       "for word in ('first-password', 'second-password')])"
-    run(client + "client.post('/auth/sign-up', json={'username': 'ada', 'password': 'first-password'})")
-    assert "[200, 401]" in run(sign_in)
-    run(command, "Ada\nsecond-password\n")
-    assert "[401, 200]" in run(sign_in)
+    client = ("import accounts; from fastapi.testclient import TestClient; import main_api; "
+              "client = TestClient(main_api.app); ")
+    run("-c", client + "client.post('/auth/sign-up', json={'username': 'ada', 'password': 'first-password', "
+                       "'setup_code': accounts.SETUP_CODE}).raise_for_status()")
+    assert "There is no account bob. The administrators are: ada." in run("accounts.py", "bob", code=1)
+    assert "python accounts.py NAME" in run("accounts.py", code=1)
+    said = run("accounts.py", "Ada")
+    token = re.search(r"http://localhost:3000/#invite=([\w-]+)$", said, re.M)[1]
+    answers = run("-c", client + f"""
+words = ('first-password', 'second-password')
+sign_in = lambda: [client.post('/auth/sign-in', json={{'username': 'ada', 'password': word}}).status_code for word in words]
+before = sign_in()
+client.post('/auth/invitation/accept', json={{'token': '{token}', 'password': words[1]}}).raise_for_status()
+print(before, sign_in())""")
+    assert "[200, 401] [401, 200]" in answers
 
 
 def test_its_own_tests_pass_also_for_classes_named_like_accounts(tmp_path):
@@ -172,8 +179,10 @@ def test_its_own_tests_pass_on_the_shared_models(fixture, request, tmp_path):
 
 
 _WALK = """
+    import accounts
     anonymous = TestClient(main_api.app, raise_server_exceptions=False)
-    opened = client.post("/auth/sign-up", json={"username": "Ada", "password": "a-long-password"})
+    opened = client.post("/auth/sign-up", json={"username": "Ada", "password": "a-long-password",
+                                                "setup_code": accounts.SETUP_CODE})
     client.headers["Authorization"] = "Bearer " + opened.json()["access_token"]
     paths = client.get("/openapi.json").json()["paths"]
     def call(who, method, path, **options):
@@ -198,7 +207,8 @@ def test_every_route_but_the_named_ones_refuses_a_request_without_a_session(run_
                       "marked": marked, "count": len(routes),
                       "scheme": client.get("/openapi.json").json()["components"]["securitySchemes"]}))
     """, accounts=True)
-    named = ["GET /", "GET /auth/status", "GET /health", "POST /auth/sign-in", "POST /auth/sign-up"]
+    named = ["GET /", "GET /auth/status", "GET /health", "POST /auth/invitation", "POST /auth/invitation/accept",
+             "POST /auth/sign-in", "POST /auth/sign-up"]
     assert result["count"] > 60
     assert result["open"] == named
     assert result["open_to_forged"] == named
@@ -224,7 +234,7 @@ def test_a_signed_in_account_uses_the_model_s_own_user_account_and_session(run_g
     assert result["users"] == 1
     # The account that signs in is not the model's User: 'Ada' is stored once, in lower case, as the administrator.
     assert result["me"] == {"id": 1, "username": "ada", "role": "administrator"}
-    assert result["accounts"] == [result["me"]]
+    assert result["accounts"] == [{**result["me"], "waiting": False}]
     assert result["model_token_opens"] == 401
 
 
@@ -442,7 +452,7 @@ def test_no_secret_and_no_password_is_in_the_files_or_the_database(run_generated
     rows = []
     for name in glob.glob("data/*.db"):
         db = sqlite3.connect(name)
-        rows += [str(row) for table in ("besser_account", "besser_session") for row in db.execute(f"select * from {table}")]
+        rows += [str(row) for table in ("besser_account", "besser_session", "besser_invitation") for row in db.execute(f"select * from {table}")]
     print(json.dumps({"rows": rows, "token": token}))
     """, accounts=True)
     stored = "\n".join(result["rows"])
@@ -472,3 +482,116 @@ def test_regenerating_keeps_the_accounts_and_what_was_changed_in_them(library_bo
     assert "SESSION_LIFETIME = timedelta(hours=2)" in accounts.read_text(encoding="utf-8")
     main_api = (tmp_path / "main_api.py").read_text(encoding="utf-8")
     assert "accounts.install(app)" in main_api and "shelf_router" in main_api
+
+
+# ── the first account, invitations and attempts ─────────────────────────────
+
+
+def test_only_who_has_the_setup_code_makes_the_first_account(run_generated_backend):
+    pytest.importorskip("argon2")
+    pytest.importorskip("limits")
+    result = run_generated_backend(_named_like_accounts(), """
+    import accounts
+    ada = {"username": "ada", "password": "a-long-password"}
+    without = client.post("/auth/sign-up", json=ada)
+    wrong = client.post("/auth/sign-up", json={**ada, "setup_code": "ABCD-EFGH"})
+    status = client.get("/auth/status").json()
+    typed = client.post("/auth/sign-up", json={**ada, "setup_code": " " + accounts.SETUP_CODE.lower().replace("-", " ")})
+    print(json.dumps({"without": [without.status_code, without.json()["detail"]], "wrong": wrong.status_code,
+                      "status": status, "typed": typed.status_code, "kept": typed.headers.get("cache-control"),
+                      "said": [line for line in log.lines if accounts.SETUP_CODE in line]}))
+    """, accounts=True)
+    assert result["without"][0] == result["wrong"] == 403 and "log" in result["without"][1]
+    assert result["status"] == {"sign_up_open": True}
+    assert result["typed"] == 201 and result["kept"] == "no-store"
+
+
+def test_the_setup_code_can_be_given_and_is_in_the_log_until_there_is_an_account(library_book_author_model, tmp_path):
+    pytest.importorskip("argon2")
+    pytest.importorskip("limits")
+    BackendGenerator(library_book_author_model, output_dir=str(tmp_path), accounts=True).generate()
+
+    def started(code=None):
+        env = {**os.environ, **({"SETUP_CODE": code} if code is not None else {})}
+        done = subprocess.run([sys.executable, "-c", "import main_api, accounts; print(accounts.SETUP_CODE)"],
+                              cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip(), done.stderr
+
+    code, log = started()
+    assert f"use the setup code {code}" in log and started()[0] != code
+    assert started("my own code")[0] == "my own code"
+    code, log = started("--")  # as good as none: it would let in anybody
+    assert code != "--" and "SETUP_CODE has fewer than 8" in log
+    subprocess.run([sys.executable, "-c", "import accounts as a; from fastapi.testclient import TestClient; import main_api; "
+                    "TestClient(main_api.app).post('/auth/sign-up', json={'username': 'ada', 'password': 'a-long-password', "
+                    "'setup_code': a.SETUP_CODE}).raise_for_status()"], cwd=tmp_path, check=True, timeout=120)
+    assert "setup code" not in started()[1]
+
+
+def test_an_invitation_opens_its_account_once_and_ends(run_generated_backend):
+    pytest.importorskip("argon2")
+    pytest.importorskip("limits")
+    result = run_generated_backend(_named_like_accounts(), _WALK + """
+    accept = lambda token, password="four green boats": anonymous.post(
+        "/auth/invitation/accept", json={"token": token, "password": password}).status_code
+    sign_in = lambda password: anonymous.post("/auth/sign-in", json={"username": "bob", "password": password}).status_code
+    waiting = lambda: [account["waiting"] for account in client.get("/auth/accounts").json()]
+    bob = client.post("/auth/accounts", json={"username": "Bob"}).json()
+    steps = {"first": [waiting(), sign_in("!"), accept(bob["invitation"], "password1"), accept(bob["invitation"]), waiting(),
+                       accept(bob["invitation"]), sign_in("four green boats")]}
+    old, new = (client.post("/auth/accounts/2/invitation").json()["invitation"] for _ in range(2))
+    steps["again"] = [accept(old), sign_in("four green boats"), accept(new, "five green boats"), sign_in("four green boats"),
+                      sign_in("five green boats")]
+    late = client.post("/auth/accounts/2/invitation").json()["invitation"]
+    with accounts._Sessions() as db:
+        db.query(accounts._InvitationRow).one().expires_at = accounts._now()
+        db.commit()
+    steps["late"] = [accept(late), anonymous.post("/auth/invitation", json={"token": late}).status_code]
+    removed = client.post("/auth/accounts/2/invitation").json()["invitation"]
+    steps["removed"] = [client.delete("/auth/accounts/2").status_code, accept(removed)]
+    steps["not for members"] = anonymous.post("/auth/accounts/1/invitation").status_code
+    print(json.dumps(steps))
+    """, accounts=True)
+    assert result == {"first": [[False, True], 401, 422, 200, [False, False], 400, 200], "again": [400, 200, 200, 401, 200],
+                      "late": [400, 400], "removed": [204, 400], "not for members": 401}
+
+
+def test_an_administrator_who_has_not_chosen_a_password_does_not_count_as_one(run_generated_backend):
+    pytest.importorskip("argon2")
+    pytest.importorskip("limits")
+    result = run_generated_backend(_named_like_accounts(), _WALK + """
+    client.post("/auth/accounts", json={"username": "bob", "role": "administrator"})
+    print(json.dumps([client.put("/auth/accounts/1", json={"role": "member"}).status_code,
+                      client.delete("/auth/accounts/1").status_code]))
+    """, accounts=True)
+    assert result == [409, 409]
+
+
+@pytest.mark.parametrize("password, refused", [
+    ("password", True), ("P@ssw0rd2026!", True), ("12345678", True), ("qwerty123", True), ("aaaaaaaaaa", True),
+    ("abcdefghij", True), ("ada.lovelace1", True), ("passwordpassword", True),
+    ("ada.lovelace123", True), ("ada.lovelace1234", False), ("48291057382", True), ("482910573829", False),
+    ("four green boats", False), ("Tr0ub4dor&3", False), ("x7!kPq29", False), ("sommerregen im mai", False)])
+def test_a_password_that_is_easy_to_guess_is_refused(password, refused, library_book_author_model, tmp_path):
+    pytest.importorskip("argon2")
+    pytest.importorskip("limits")
+    BackendGenerator(library_book_author_model, output_dir=str(tmp_path), accounts=True).generate()
+    done = subprocess.run([sys.executable, "-c", "import sys, accounts; accounts._check_password(*sys.argv[1:])", password,
+                           "ada.lovelace@example.org"], cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    assert (done.returncode != 0) == refused, done.stderr
+    assert ("easy to guess" in done.stderr) == refused
+
+
+def test_wrong_passwords_from_one_address_keep_nobody_out_at_another(run_generated_backend):
+    pytest.importorskip("argon2")
+    pytest.importorskip("limits")
+    result = run_generated_backend(_named_like_accounts(), _WALK + """
+    def at(address, password):
+        who = TestClient(main_api.app, client=(address, 5000))
+        return who.post("/auth/sign-in", json={"username": "ada", "password": password}).status_code
+    stranger = [at("203.0.113.9", "a-guess") for _ in range(6)]
+    network = [at(f"2001:db8::{number}", "a-guess") for number in range(6)]
+    print(json.dumps([stranger, network, at("198.51.100.7", "a-long-password"), at("203.0.113.9", "a-long-password")]))
+    """, accounts=True)
+    assert result == [[401] * 5 + [429], [401] * 5 + [429], 200, 429]

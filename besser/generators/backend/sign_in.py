@@ -82,7 +82,8 @@ class SignIn:
         closed = before is not None and before.closed is not False
         #: Whether the app asked people to sign in: as it is, or when its generation was last recorded.
         self.asked = closed or was is not None and was.closed is not False
-        self._providers = before.providers if closed else []
+        #: The providers people signed in with: a backend that is generated without naming any keeps them.
+        self.providers = before.providers if closed else []
         #: Whether the app to generate does.
         self.on = login_component or bool(accounts) or (accounts is None and closed)
 
@@ -109,7 +110,7 @@ class SignIn:
         if not self.on:
             return (f"people still sign in although accounts=false: {main} has the line accounts.install(app), which counts "
                     "as your edit and is kept. Take the line out, or generate over the app without keeping edits")
-        lost = " or ".join(PROVIDER_LABELS[name] for name in self._providers if name not in app.providers)
+        lost = " or ".join(PROVIDER_LABELS[name] for name in self.providers if name not in app.providers)
         if lost:
             said = (f"people {would}still sign in, but no longer with {lost}: an account added by e-mail needs a password "
                     "from the administrator")

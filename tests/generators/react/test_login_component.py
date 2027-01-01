@@ -187,7 +187,7 @@ def test_without_the_component_no_file_knows_of_providers(generate):
 def test_the_metamodel_and_the_page_have_the_same_providers(generate):
     src = generate({"Home": [login()]})
     panel = (src / "accounts" / "SignInPanel.tsx").read_text(encoding="utf-8")
-    marks = panel[panel.index("const MARKS"):panel.index("const FirstAccount")]
+    marks = panel[panel.index("const MARKS"):panel.index("const PasswordForm")]
     assert re.findall(r"^  (\w+): \(", marks, re.M) == LoginComponent("x", ["google", "microsoft"]).providers
 
 
@@ -201,7 +201,7 @@ const apiRequest = async (...asked: any[]): Promise<any> => { sent.push(asked); 
 const setSession = (...session: any[]) => log.push(session);
 (globalThis as any).window = {
   btoa, crypto: globalThis.crypto,
-  location: { hash: HASH, pathname: "/", search: "", assign: (url: string) => log.push(url) },
+  location: { hash: HASH, origin: "http://app", pathname: "/", search: "", assign: (url: string) => log.push(url) },
   history: { replaceState: (_: any, __: any, url: string) => log.push("at " + url) },
   sessionStorage: {
     getItem: (key: string) => kept[key] ?? null,
@@ -266,7 +266,7 @@ def test_an_ordinary_address_is_left_alone(returned):
 
 
 def test_leaving_for_the_provider_keeps_the_secret_here(returned):
-    script = 'await signInWith({ id: "google", label: "Google", start: "http://api/start" }, "/customers");'
+    script = 'await signInWith({ id: "google", label: "Google", start: "http://api/start", app_url: "http://app/shop" }, "/customers");'
     (address,), _, _, kept = returned(kept={}, script=script)
     kept = json.loads(kept["besser.sign-in"])
     import base64
@@ -277,6 +277,10 @@ def test_leaving_for_the_provider_keeps_the_secret_here(returned):
 
     log, _, state, _ = returned(kept={}, script=script, before="(window as any).crypto = {};")
     assert log == [] and "https" in state["problem"]
+
+    # Opened at another address than the one the person comes back to: nothing to start that cannot end
+    log, _, state, _ = returned(kept={}, script=script.replace("http://app/", "http://localhost:3000/"))
+    assert log == [] and "works only at http://localhost:3000/shop" in state["problem"]
 
 
 def test_every_reason_of_the_backend_has_words(generate):

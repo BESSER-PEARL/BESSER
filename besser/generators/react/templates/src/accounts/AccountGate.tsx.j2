@@ -1,30 +1,30 @@
 {% if has_login %}
-import React, { createContext, useContext, useEffect, useState, useSyncExternalStore } from "react";
+import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 {% if login_pages %}
 import { Navigate, matchRoutes, useLocation } from "react-router-dom";
 {% endif %}
 {% else %}
-import React, { useEffect, useState, useSyncExternalStore } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 {% endif %}
 import { askApi, useApiSilent } from "../components/runtime/apiStatus";
 import { errorText } from "../components/runtime/errorText";
 import { AccountBar } from "./AccountBar";
 {% if login_pages %}
+{% endif %}
+{% if has_login %}
 import { Problem } from "./AccountForm";
 import { Account, accountsApi } from "./accountsApi";
-import { useReturn } from "./providers";
-import { getToken, subscribe } from "./session";
-{% elif login_providers %}
-import { Problem } from "./AccountForm";
-import { Account, accountsApi } from "./accountsApi";
+import { InvitationScreen } from "./InvitationScreen";
+import { getInvitation, subscribeInvitation } from "./links";
 import { useReturn } from "./providers";
 import { SignInPanel } from "./SignInPanel";
-import { getToken, subscribe } from "./session";
 {% else %}
-import { AccountForm, Field, NOT_REPEATED, NewPasswordField, Problem, RepeatField, UserNameField, isRepeated, useRequest } from "./AccountForm";
-import { [[ "Account, " if has_login ]]accountsApi } from "./accountsApi";
-import { getToken, subscribe, wasRefused } from "./session";
+import { AccountForm, Field, FirstAccount, Problem, UserNameField, useRequest } from "./AccountForm";
+import { Account, accountsApi } from "./accountsApi";
+import { InvitationScreen } from "./InvitationScreen";
+import { getInvitation, subscribeInvitation } from "./links";
 {% endif %}
+import { getToken, subscribe, timeLeft, wasRefused } from "./session";
 import "./accounts.css";
 {% if login_pages %}
 
@@ -44,10 +44,13 @@ export const SignedInOnly: React.FC<{ children: React.ReactNode }> = ({ children
   useContext(SignedInAccount) ? <>{children}</> : null;
 {% endif %}
 
-/** What `ask` answers for `subject`. It is asked again by `retry`, and when an API that was silent answers again. */
-[[ "export " if has_login ]]const useAnswer = <T,>(ask: () => Promise<T>, subject: string) => {
+/**
+ * What `ask` answers for `subject`. It is asked again by `retry`, and when an API that was silent answers again. Until
+ * then the last answer stays; `of` says for which subject that was.
+ */
+export const useAnswer = <T,>(ask: () => Promise<T>, subject: string) => {
   const silent = useApiSilent();
-  const [answer, setAnswer] = useState<T>();
+  const [answered, setAnswered] = useState<{ answer: T; of: string }>();
   const [problem, setProblem] = useState("");
   const [attempt, setAttempt] = useState(0);
 
@@ -56,7 +59,7 @@ export const SignedInOnly: React.FC<{ children: React.ReactNode }> = ({ children
     let current = true;
     setProblem("");
     ask().then(
-      (value) => { if (current) setAnswer(value); },
+      (value) => { if (current) setAnswered({ answer: value, of: subject }); },
       async (err) => {
         if (!err?.status) await askApi(); // a silent API is the notice's to tell (ApiNotice)
         if (current) setProblem(errorText(err));
@@ -67,11 +70,11 @@ export const SignedInOnly: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [silent, attempt, subject]);
 
-  return { answer, problem, silent, retry: () => setAttempt((count) => count + 1) };
+  return { ...answered, problem, silent, retry: () => setAttempt((count) => count + 1) };
 };
 
 /** A screen instead of the app. */
-const Screen: React.FC<{ title?: string; children: React.ReactNode }> = ({ title, children }) => (
+export const Screen: React.FC<{ title?: string; children: React.ReactNode }> = ({ title, children }) => (
   <main className="bsr-runtime accounts-screen">
     <div className="accounts-card">
       <p className="accounts-app">{document.title}</p>
@@ -93,8 +96,8 @@ const Waiting: React.FC<{ problem: string; silent: boolean; retry: () => void }>
   </Screen>
 );
 
-{% if login_providers and not login_pages %}
-/** The screen to sign in on, for an app whose own place for it is only on the page of one record. */
+{% if has_login %}
+/** The screen to sign in on, for an app that has no page for it or shows another one. */
 const SignedOut: React.FC = () => useReturn().busy ? (
   <Screen><p role="status" className="accounts-loading">Signing in...</p></Screen>
 ) : (
@@ -103,30 +106,17 @@ const SignedOut: React.FC = () => useReturn().busy ? (
   </main>
 );
 
-{% elif not login_pages %}
+{% else %}
 const SignedOut: React.FC = () => {
   const { answer: signUpOpen, retry, ...waiting } = useAnswer(accountsApi.isSignUpOpen, "");
-  const { busy, problem, setProblem, run } = useRequest();
+  const { busy, problem, run } = useRequest();
   if (signUpOpen === undefined) return <Waiting {...waiting} retry={retry} />;
 
   const signIn = (values: Record<string, string>) => run(() => accountsApi.signIn(values.username, values.password));
-  const signUp = async (values: Record<string, string>) => {
-    if (!isRepeated(values)) {
-      setProblem(NOT_REPEATED);
-      return;
-    }
-    // Where it is refused, somebody else may have made the first account: ask again whether it is still to be made
-    if (!(await run(() => accountsApi.signUp(values.username, values.password)))) retry();
-  };
 
   return signUpOpen ? (
     <Screen key="first" title="Create the first account">
-      <p>This account is the administrator: it can add the accounts of other people.</p>
-      <AccountForm submitLabel="Create account" busy={busy} problem={problem} onSubmit={signUp}>
-        <UserNameField isNew autoFocus />
-        <NewPasswordField />
-        <RepeatField />
-      </AccountForm>
+      <FirstAccount autoFocus onRefused={retry} />
     </Screen>
   ) : (
     <Screen key="sign-in" title="Sign in">
@@ -140,23 +130,98 @@ const SignedOut: React.FC = () => {
 };
 
 {% endif %}
-const SignedIn: React.FC<{ token: string; children: React.ReactNode }> = ({ token, children }) => {
-  // With another token (a new password, another tab) the account is asked again while the app stays as it is
-  const { answer: account, retry, ...waiting } = useAnswer(accountsApi.own, token);
-  if (!account) return <Waiting {...waiting} retry={retry} />;
+/** Over the app when its session has ended, until somebody signs in. The app stays in the page, out of sight
+    (accounts.css): what was typed on it is still there when the same person signs in again with a password. */
+const SignInAgain: React.FC = () => {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const element = dialog.current!;
+    const open = () => { if (!element.open) element.showModal(); };
+    // No key is for the app below, whose open form listens on the window too; Escape is not for this dialog either
+    const keepKeys = (event: KeyboardEvent) => {
+      event.stopPropagation();
+      if (event.key === "Escape") event.preventDefault();
+    };
+    open();
+    document.body.classList.add("accounts-ended");
+    window.addEventListener("keydown", keepKeys, true);
+    // A browser can close a dialog whatever the page says, as with the back gesture of a phone
+    element.addEventListener("close", open);
+    return () => {
+      element.removeEventListener("close", open);
+      window.removeEventListener("keydown", keepKeys, true);
+      document.body.classList.remove("accounts-ended"); // first: only what is in sight can get the focus back
+      element.close();
+    };
+  }, []);
   return (
-{% if has_login %}
-    <SignedInAccount.Provider value={account}>
-      <AccountBar account={account} onChanged={retry} />
-      {children}
-    </SignedInAccount.Provider>
-{% else %}
-    <>
-      <AccountBar account={account} onChanged={retry} />
-      {children}
-    </>
-{% endif %}
+    <dialog ref={dialog} role="dialog" aria-modal="true" aria-label="Sign in" className="accounts-again">
+      <SignedOut />
+    </dialog>
   );
+};
+
+/** Asks `check` when the session should have ended, and when the person comes back to this window: the account can have
+    another role by then, or none. */
+const useSessionCheck = (token: string | null, check: () => void) => {
+  const latest = useRef(check);
+  latest.current = check;
+  useEffect(() => {
+    if (!token) return undefined;
+    const ask = () => latest.current();
+    const askWhenSeen = () => { if (document.visibilityState === "visible") ask(); };
+    // Once more each minute after that, for a device whose clock is ahead: the API decides
+    let timer = 0;
+    const plan = () => {
+      timer = window.setTimeout(() => { ask(); plan(); }, Math.min(Math.max(timeLeft() + 1000, 60000), 2 ** 31 - 1));
+    };
+    plan();
+    window.addEventListener("focus", ask);
+    document.addEventListener("visibilitychange", askWhenSeen);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", ask);
+      document.removeEventListener("visibilitychange", askWhenSeen);
+    };
+  }, [token]);
+};
+
+/** The app for whoever is signed in. Without a `token` their session has ended: they sign in again over it. `last` is
+    whom the app was shown to. */
+const SignedIn: React.FC<{
+  token: string | null; last: React.RefObject<Account | undefined>; children: React.ReactNode;
+}> = ({ token, last, children }) => {
+  // With another token (a new password, another tab) the account is asked again while the app stays as it is
+  const { answer: account, of, retry, ...waiting } = useAnswer(
+    async () => (token ? accountsApi.own() : undefined), token ?? "");
+  if (account) last.current = account;
+  useSessionCheck(token, retry);
+  const shown = last.current;
+  if (!shown) return <Waiting {...waiting} retry={retry} />;
+  const app = ( // of another person: started afresh
+    <React.Fragment key={shown.id}>
+      <AccountBar account={shown} onChanged={retry} />
+      {children}
+    </React.Fragment>
+  );
+  return (
+    <>
+{% if has_login %}
+      <SignedInAccount.Provider value={shown}>{app}</SignedInAccount.Provider>
+{% else %}
+      {app}
+{% endif %}
+      {(!token || of === "") && <SignInAgain />}
+    </>
+  );
+};
+
+/** Whom the app was shown to, and whether their session has `ended` by itself since: not by signing out. One that had
+    ended before the app was shown in this window has nothing to keep on the screen. */
+const useShownTo = (token: string | null, invitation: string | null) => {
+  const last = useRef<Account | undefined>(undefined);
+  if (invitation || (!token && !wasRefused())) last.current = undefined;
+  return { last, ended: !token && last.current !== undefined };
 };
 
 {% if login_pages %}
@@ -166,14 +231,17 @@ const SignedIn: React.FC<{ token: string; children: React.ReactNode }> = ({ toke
  */
 export const AccountGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const token = useSyncExternalStore(subscribe, getToken);
+  const invitation = useSyncExternalStore(subscribeInvitation, getInvitation);
+  const { last, ended } = useShownTo(token, invitation);
   const { busy } = useReturn();
   const location = useLocation();
   const isLoginPage = (path: string) => matchRoutes(LOGIN_PAGES.map((page) => ({ path: page })), path) !== null;
   const signInFor = (location.state as { signInFor?: string } | null)?.signInFor;
 
-  if (token) {
+  if (invitation) return <InvitationScreen token={invitation} />;
+  if (token || ended) {
     if (signInFor && isLoginPage(location.pathname)) return <Navigate to={signInFor} replace />;
-    return <SignedIn token={token}>{children}</SignedIn>;
+    return <SignedIn token={token} last={last}>{children}</SignedIn>;
   }
   if (busy) return <Screen><p role="status" className="accounts-loading">Signing in...</p></Screen>;
   if (!isLoginPage(location.pathname)) {
@@ -194,7 +262,10 @@ export const AccountGate: React.FC<{ children: React.ReactNode }> = ({ children 
  */
 export const AccountGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const token = useSyncExternalStore(subscribe, getToken);
-  return token ? <SignedIn token={token}>{children}</SignedIn> : <SignedOut />;
+  const invitation = useSyncExternalStore(subscribeInvitation, getInvitation);
+  const { last, ended } = useShownTo(token, invitation);
+  if (invitation) return <InvitationScreen token={invitation} />;
+  return token || ended ? <SignedIn token={token} last={last}>{children}</SignedIn> : <SignedOut />;
 };
 {% endif %}
 

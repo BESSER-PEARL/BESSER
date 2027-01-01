@@ -19,6 +19,9 @@ const notAllowed = (rule?: string): string =>
 
 // What the server answers in the words of the model, with ids, rules and column names, in those of the app
 const SENTENCES: [RegExp, (...parts: string[]) => string][] = [
+{% if accounts %}
+  [/^Sign in to continue$/, () => "This was not done, because your session had ended. Please try again"],
+{% endif %}
   [/^Several (\w+) records have the /, (cls) => `Several records have this address. Open the ${name(cls)} from its list again.`],
   // The backend gives the description of the rule, or the rule itself when it has none
   [/^\w+ .* breaks the rule (\w+): (.*)/, (rule, why) => (/^context /i.test(why) ? notAllowed(rule) : why)],

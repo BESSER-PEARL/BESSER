@@ -798,7 +798,9 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
                    deadline: float, forms_seconds: float = FORMS_SECONDS) -> dict:
     from besser.spec_driven_agent.execution.process import _safe_subprocess_env
     from besser.spec_driven_agent.validation.app_environment import set_databases
-    from besser.spec_driven_agent.validation.constructibility import _PROBE_PASSWORD, _PROBE_USERNAME
+    from besser.spec_driven_agent.validation.constructibility import (
+        _PROBE_PASSWORD, _PROBE_USERNAME, _SETUP_CODE,
+    )
     from besser.utilities.workspace_fs import copytree_plain
 
     project = os.path.join(output_dir, rel)
@@ -830,12 +832,13 @@ def _probe_project(output_dir: str, rel: str, browser: str, backend: str | None,
             created, skipped = _seed(backend, database, output_dir, domain_model,
                                      max(5.0, (deadline - time.monotonic()) / 2), env)
             set_databases(env, "sqlite:///" + database.replace("\\", "/"))
+            env["SETUP_CODE"] = _SETUP_CODE
             backend_config = {"argv": [sys.executable, "-u", "-c", _SERVE, str(ports[0])], "cwd": app_dir,
                               "env": {}, "port": ports[0], "ready_path": "/openapi.json",
                               "boot_ms": _BACKEND_BOOT_SECONDS * 1000,
                               "seed": [{"entity": entity, "path": record["path"], "texts": record["texts"]}
                                        for entity, record in created.items()],
-                              "sign_in": ({"username": _PROBE_USERNAME, "password": _PROBE_PASSWORD}
+                              "sign_in": ({"username": _PROBE_USERNAME, "password": _PROBE_PASSWORD, "setup_code": _SETUP_CODE}
                                           if has_accounts(backend) else None)}
         os.makedirs(os.path.join(work, "profile"))
         delivered = delivered_api_routes(output_dir, project)

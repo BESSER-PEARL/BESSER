@@ -63,7 +63,7 @@ class App:
         for name, provider in sign_in_providers.PROVIDERS.items():
             sign_in_providers.PROVIDERS[name] = dataclasses.replace(provider, address=server.address)
         self.verifier = secrets.token_urlsafe(32)
-        opened = client.post("/auth/sign-up", json=ADMIN)
+        opened = client.post("/auth/sign-up", json={**ADMIN, "setup_code": accounts.SETUP_CODE})
         self.admin = {"Authorization": f"Bearer {opened.json()['access_token']}"}
 
     def start(self, provider="google"):
@@ -132,7 +132,7 @@ def app(boot):
 def test_a_person_the_administrator_added_signs_in_and_uses_the_data(app):
     assert app.invite("Bob@Example.org").json() == {
         "id": 2, "username": "bob@example.org", "role": "member", "provider_only": True,
-        "email": "bob@example.org", "email_used": False}
+        "waiting": False, "email": "bob@example.org", "email_used": False}
 
     code = app.back(app.at_provider())[1]
     opened = app.exchange(code).json()
@@ -503,11 +503,12 @@ def test_the_browser_is_sent_only_to_the_provider_and_the_apps_own_address(boot)
     assert back.headers["location"] == "https://app.example.org/shop/#sign-in-problem=expired"
 
 
-def test_a_person_who_cancels_is_back_in_the_app(app):
+def test_a_person_who_cancels_is_back_in_the_app(app, caplog):
     app.server.error = "access_denied"
     assert app.sign_in() == "cancelled"
     app.server.error = "server_error"
     assert app.sign_in() == "failed"
+    assert "without a sign-in: server_error" in caplog.text
 
 
 def test_attempts_are_limited_as_for_passwords(app):
@@ -523,8 +524,9 @@ def test_attempts_are_limited_as_for_passwords(app):
 def test_a_provider_that_refuses_the_secret_or_does_not_answer(app, monkeypatch, caplog):
     app.invite()
     monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "an-old-secret")
-    assert app.sign_in() == "failed"
+    assert app.sign_in() == "set_up"
     assert "invalid_client" in caplog.text and "an-old-secret" not in caplog.text
+    assert "Check GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET" in caplog.text
     app.module._documents.clear()
     app.module.PROVIDERS["google"] = dataclasses.replace(app.module.PROVIDERS["google"], address="http://localhost:1")
     assert app.start().headers["location"] == APP + "/#sign-in-problem=unreachable"
@@ -652,7 +654,9 @@ def test_an_app_with_accounts_keeps_them_and_their_sessions_when_it_gets_provide
 
     generate()
     with booted(tmp_path) as (client, _):
-        ada = client.post("/auth/sign-up", json=ADMIN).json()["access_token"]
+        import accounts
+
+        ada = client.post("/auth/sign-up", json={**ADMIN, "setup_code": accounts.SETUP_CODE}).json()["access_token"]
         added = client.post("/auth/accounts", json={"username": "bob", "password": "bob-password", "role": "member"},
                             headers={"Authorization": f"Bearer {ada}"})
         assert added.status_code == 201, added.text
@@ -665,3 +669,71 @@ def test_an_app_with_accounts_keeps_them_and_their_sessions_when_it_gets_provide
         assert client.post("/auth/sign-in", json={"username": "bob", "password": "bob-password"}).status_code == 200
         assert client.get("/auth/status").json() == {"sign_up_open": False}
         assert client.put("/auth/accounts/2/email", json={"email": "bob@example.org"}, headers=ada).status_code == 200
+
+
+# ── setting it up ───────────────────────────────────────────────────────────
+
+def test_the_administrator_is_told_what_a_provider_lacks(boot):
+    app = boot(GOOGLE_CLIENT_SECRET="", MICROSOFT_CLIENT_ID="...")
+    assert app.client.get("/auth/providers").json() == []
+    assert app.client.get("/auth/providers/to-set-up").status_code == 401
+    assert app.client.get("/auth/providers/to-set-up", headers=app.admin).json() == [
+        {"id": "google", "label": "Google", "missing": ["GOOGLE_CLIENT_SECRET"],
+         "redirect_address": "http://localhost:8000/auth/providers/google/callback"},
+        {"id": "microsoft", "label": "Microsoft", "missing": ["MICROSOFT_CLIENT_ID"],
+         "redirect_address": "http://localhost:8000/auth/providers/microsoft/callback"}]
+
+
+def test_an_address_that_is_none_is_named_too(boot):
+    app = boot(APP_URL="app.example.org")
+    assert [row["missing"] for row in app.client.get("/auth/providers/to-set-up", headers=app.admin).json()] == [["APP_URL"]] * 2
+
+
+def test_an_organisation_the_provider_does_not_know_is_a_mistake_in_the_set_up(app, monkeypatch, caplog):
+    import httpx
+
+    def unknown(address, **_):
+        return httpx.Response(400, json={"error": "invalid_tenant"}, request=httpx.Request("GET", address))
+    monkeypatch.setattr(app.module.httpx, "get", unknown)
+    assert app.start("microsoft").headers["location"] == APP + "/#sign-in-problem=set_up"
+    assert "check MICROSOFT_TENANT" in caplog.text
+    assert app.start("google").headers["location"] == APP + "/#sign-in-problem=unreachable"
+
+
+def test_the_log_names_the_number_of_an_error_at_microsoft_and_no_more(app, monkeypatch, caplog):
+    monkeypatch.setattr(app.server, "token", lambda sent: (401, {
+        "error": "invalid_client", "error_description": "AADSTS7000222: the secret keys a-secret of the app are expired"}))
+    assert app.sign_in("microsoft") == "set_up"
+    assert "401, invalid_client (AADSTS7000222)" in caplog.text and "a-secret" not in caplog.text
+
+
+def test_the_log_says_which_claim_about_the_address_is_missing(app, caplog):
+    app.invite()
+    app.server.claims = {"email_verified": None}
+    assert app.sign_in() == "unverified"
+    assert "sent no claim email_verified" in caplog.text
+    app.server.claims = {"email": None}
+    assert app.sign_in() == "unverified"
+    assert "sent no claim email," in caplog.text
+
+
+def test_domains_are_read_as_people_write_them(boot):
+    app = boot(SIGN_IN_DOMAINS="@Example.org example.com; example.net,")
+    assert app.module.DOMAINS == {"example.org", "example.com", "example.net"}
+
+
+def test_the_start_says_the_address_to_register_and_when_domains_do_not_count(boot, folder):
+    import os
+    import subprocess
+    import sys
+    done = subprocess.run([sys.executable, "-c", "import main_api"], cwd=folder, capture_output=True, text=True, timeout=120,
+                          env={**os.environ, **VARIABLES, "MICROSOFT_TENANT": "common", "SIGN_IN_DOMAINS": "example.org"})
+    assert "register there is http://localhost:8000/auth/providers/google/callback" in done.stderr, done.stderr
+    assert "SIGN_IN_DOMAINS does not count for Microsoft" in done.stderr
+
+
+def test_the_readme_helps_with_an_error_on_the_page_of_the_provider(folder):
+    """There the app cannot say anything: what to correct is in the README, for the providers of the app only."""
+    readme = (folder / "README.md").read_text(encoding="utf-8")
+    for error in ("redirect_uri_mismatch", "AADSTS50011", "AADSTS700016"):
+        assert error in readme

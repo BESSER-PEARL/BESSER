@@ -178,6 +178,7 @@ def _run_child(folder: str, *, workspace: str, abstract: list[str] | None = None
         copytree_plain(folder, app_dir, (*_probe._SKIP_DIRS, ".besser_*", "*.db"))
         env = {**_safe_subprocess_env(), **(placeholders or {})}
         set_databases(env, "sqlite:///" + os.path.join(work, "probe.db").replace("\\", "/"))
+        env["SETUP_CODE"] = _probe._SETUP_CODE
         if abstract:
             env[_probe._ABSTRACT_ENV] = ",".join(abstract)
         try:

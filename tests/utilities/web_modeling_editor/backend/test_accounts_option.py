@@ -99,4 +99,4 @@ def test_an_app_whose_people_sign_in_is_not_deployed_to_render(client, github, a
     assert response.status_code == status, response.text
     assert bool(github.repos) is (status == 200)
     if status == 400:
-        assert "would become its administrator" in response.json()["detail"]
+        assert "everybody would lose their account" in response.json()["detail"]

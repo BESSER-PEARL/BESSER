@@ -69,7 +69,7 @@ def _default_signals():
         signal.signal(signum, signal.SIG_DFL)
 
 
-def _generate(folder, *agent_names):
+def _generate(folder, *agent_names, accounts=False):
     domain = DomainModel(name="Catalogue", types={Class(name="Book", attributes={
         Property(name="title", type=StringType)})})
     screen = Screen(name="Home", description="Home", is_main_page=True, view_elements=set())
@@ -78,15 +78,15 @@ def _generate(folder, *agent_names):
     agents = [Agent(name) for name in agent_names]
     for agent in agents:
         agent.new_state("initial", initial=True)
-    WebAppGenerator(domain, gui, output_dir=str(folder), agent_models=agents).generate()
+    WebAppGenerator(domain, gui, output_dir=str(folder), agent_models=agents, accounts=accounts).generate()
     return folder
 
 
 class App:
     """A generated app whose start file runs on free ports, with stand-ins for Node.js, npm and the browser."""
 
-    def __init__(self, folder, *agent_names):
-        self.folder = _generate(folder / "my app", *agent_names)  # a space, as in "web_app (1)"
+    def __init__(self, folder, *agent_names, accounts=False):
+        self.folder = _generate(folder / "my app", *agent_names, accounts=accounts)  # a space, as in "web_app (1)"
         self.tools = folder / "tools"
         self.tools.mkdir()
         self.lock = (self.tools / "test.lock").open("w")
@@ -266,6 +266,38 @@ def test_one_command_installs_starts_and_opens_the_app(app):
     assert f"Your app is running: http://localhost:{app.frontend_port}\n" in printed
     assert "agent" not in printed
     assert app.left_running() == []
+
+
+@posix_only
+@pytest.mark.parametrize("no_account_yet, own_code", [(True, None), (False, None), (True, "my-own-code"), (True, "ab-cd-ef")])
+def test_it_opens_the_page_for_the_first_account_with_the_code_the_backend_was_given(
+        tmp_path, monkeypatch, no_account_yet, own_code):
+    """Once somebody has an account, it opens the app like any other. A code the backend would not use is not in the link."""
+    monkeypatch.delenv("SETUP_CODE", raising=False)
+    if own_code:
+        monkeypatch.setenv("SETUP_CODE", own_code)
+    with App(tmp_path, accounts=True) as app:
+        app.backend(f"""
+import http.server, os
+class Status(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{{"sign_up_open": {json.dumps(no_account_yet)}}}')
+open({str(app.tools / "code")!r}, "w").write(os.environ["SETUP_CODE"])
+http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Status).serve_forever()
+""")
+        addresses = app.start().opened()
+        code = (app.tools / "code").read_text(encoding="utf-8")
+        printed = app.interrupt()
+
+    url = f"http://localhost:{app.frontend_port}"
+    with_code = f"{url}/#setup={code}"
+    assert len(code.replace("-", "")) >= 8
+    assert (code == own_code) is (own_code == "my-own-code")
+    assert ("SETUP_CODE has fewer than 8" in printed) is (own_code == "ab-cd-ef")
+    assert addresses == [with_code if no_account_yet else url]
+    assert (with_code in printed) is no_account_yet
 
 
 @posix_only

@@ -860,8 +860,7 @@ that is not a boolean is a 400.
 signed-in people only (see :ref:`backend-accounts`). Off by default, so a request without the key gets the app as
 before; a value that is not a boolean is a 400. An app with accounts does not go online on Render:
 ``/github/deploy-webapp`` answers 400 and ``/github/app/go-live`` 422 (code ``accounts``), with the reason. Render's
-free plan deletes the app's database each time the app sleeps, restarts or is deployed again, and the next person to
-open it would become its administrator.
+free plan deletes the app's database each time the app sleeps, restarts or is deployed again, and the accounts with it.
 
 **Read-aloud audio in the web app export.** ``POST /generate-output`` for the
 ``web_app`` generator synthesizes the audio of every text marked

@@ -360,7 +360,7 @@ _STATEMENT_START = frozenset({tokenize.NEWLINE, tokenize.NL, tokenize.INDENT,
                               tokenize.DEDENT, tokenize.ENCODING})
 
 
-def _without_comments_and_docstrings(source: str) -> str:
+def without_comments_and_docstrings(source: str) -> str:
     """``source`` with comments and statement-level strings blanked.
 
     Line breaks are kept, so line numbers still match the original. A
@@ -1488,7 +1488,7 @@ def _lint_python(rel: str, content: str, contract: DataContract) -> list:
         ))
 
     stem = rel.rsplit("/", 1)[-1].rsplit(".", 1)[0].lower()
-    code = _without_comments_and_docstrings(content)
+    code = without_comments_and_docstrings(content)
     for cls in contract.string_id_classes:
         c_low = cls.lower()
         # foo_id: int  — an int-typed param/field for a string-id class.

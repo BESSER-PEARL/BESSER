@@ -38,6 +38,10 @@ services:
       - "8000:8000"
     environment:
       - DATABASE_URL=sqlite:///./data/{{ name }}.db
+{% if accounts %}
+      # To make the first account with. When the shell that runs docker compose sets none, the log of this service shows one.
+      - SETUP_CODE
+{% endif %}
 {% if provider_variables %}
       # Without a value: the ones of the shell that runs docker compose. The README says what each is.
 {% for variable in provider_variables %}

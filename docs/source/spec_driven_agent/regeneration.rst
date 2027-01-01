@@ -298,7 +298,8 @@ What happens to each file
        it was not restored.
    * - No longer produced by the model (the router of a removed class)
      - Deleted when untouched, unless another file of the app still names it (a file
-       that is just as the generator writes it does not count).
+       that is just as the generator writes it does not count, nor does a comment or
+       docstring of a Python file).
        Kept and reported otherwise.
    * - Belongs to a renamed class
      - ``routers/<class>.py`` and ``routers/<class>_methods.py`` move to the

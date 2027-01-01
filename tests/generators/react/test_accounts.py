@@ -15,8 +15,8 @@ CLASSES = {"Customer": [("name", "str")]}
 PAGES = {"Customers": [
     {"type": "table", "attributes": {"id": "customers", "data-source": "cls-Customer", "action-buttons": "true"}},
 ]}
-FILES = ["AccountBar.tsx", "AccountDialogs.tsx", "AccountForm.tsx", "AccountGate.tsx", "accounts.css", "accountsApi.ts",
-         "session.ts"]
+FILES = ["AccountBar.tsx", "AccountDialogs.tsx", "AccountForm.tsx", "AccountGate.tsx", "InvitationScreen.tsx",
+         "accounts.css", "accountsApi.ts", "links.ts", "session.ts"]
 
 # The parts of a browser and of axios that session.ts uses. `send` is one request of the app: the header it left with,
 # and the answer, whose status `answers` gives.
@@ -94,7 +94,8 @@ def test_without_accounts_the_app_is_the_one_it_was(generate):
     added = [os.path.join("src", "accounts", name) for name in FILES]
     assert sorted(set(_tree(on)) - set(names)) == added
     assert set(filecmp.cmpfiles(off, on, names, shallow=False)[1]) == {
-        "README.md", *(os.path.join("src", name) for name in ("index.tsx", "index.css"))}
+        "README.md", *(os.path.join("src", name) for name in (
+            "index.tsx", "index.css", os.path.join("components", "runtime", "errorText.ts")))}
 
 
 def test_the_app_is_behind_the_gate(generate):
@@ -135,7 +136,36 @@ log.push(await answer(leave(url), 403), await answer(leave("http://localhost:876
 log.push(await answer(leave(url), 401), getToken(), wasRefused(), kept, told);
 """)
     # The request still fails for whoever sent it
-    assert log == [True, True, "t1", 0, True, None, True, {}, 1]
+    assert log == [True, True, "t1", 0, True, None, True, {"besser.session": '{"refused":true}'}, 1]
+
+
+def test_every_tab_and_the_next_visit_know_that_the_session_ended_by_itself(session):
+    log = session("""
+heard.storage({ key: "besser.session", ...(kept["besser.session"] = '{"refused":true}', {}) }); log.push(getToken(), wasRefused());
+endSession(); log.push(wasRefused(), kept);
+""")
+    assert log == [None, True, False, {}]
+    assert session("log.push(getToken(), wasRefused());", kept={"besser.session": '{"refused":true}'}) == [None, True]
+
+
+def test_only_an_app_that_was_shown_stays_behind_the_sign_in(generate, run_ts):
+    """A session that had ended before the app was opened leads to the sign-in, not to a page that loads for ever."""
+    gate = (generate("on", accounts=True) / "src" / "accounts" / "AccountGate.tsx").read_text(encoding="utf-8")
+    hook = re.search(r"^const useShownTo = .*?^};$", gate, flags=re.M | re.S)[0]
+    told = run_ts(f"""
+let refused = false;
+const wasRefused = () => refused, last: any = {{ current: undefined }}, useRef = <T,>(_: T) => last;
+type Account = string;
+{hook}
+const log: any[] = [];
+const see = (token: string | null, invitation: string | null = null) => log.push(useShownTo(token, invitation).ended);
+see("old"); refused = true; see(null);           // the API refuses the session this window was opened with
+last.current = "ada"; see("new"); see(null);     // the session ends while the app is on the screen
+see(null, "link"); see(null);                    // somebody else opens an invitation there
+last.current = "ada"; refused = false; see(null); // ada signs out
+console.log(JSON.stringify(log));
+""", name="gate.mts")
+    assert told == [False, False, False, True, False, False, False]
 
 
 def test_a_wrong_password_does_not_end_the_session(session):
@@ -240,8 +270,8 @@ def test_what_a_password_manager_and_a_screen_reader_need(generate):
 AMBIENT = """
 interface ImportMeta { readonly env: Record<string, string | undefined> }
 declare module "axios" {
-  export interface AxiosRequestConfig { url?: string; method?: string; data?: unknown }
-  interface Sent extends AxiosRequestConfig {
+  export interface AxiosRequestConfig { url?: string; method?: string; data?: unknown; headers?: unknown }
+  interface Sent extends Omit<AxiosRequestConfig, "headers"> {
     headers: { has(name: string): boolean; get(name: string): unknown; set(name: string, value: string): unknown };
   }
   interface AxiosError { config?: Sent; response?: { data: unknown; status: number } }

@@ -331,7 +331,7 @@ def test_when_a_session_ends_only_signing_in_brings_the_page_back(tmp_path, with
 
         ada = {"username": "ada", "password": "four green boats"}
         page.open(f"{site}/#setup={quote(SETUP_CODE, safe='')}")
-        page.wait(f"window.location.href === {json.dumps(site + '/')}")
+        page.wait(f"window.location.href.startsWith({json.dumps(site)}) && !window.location.hash")  # the code is gone
         send(username="ada", password="password1", repeated="password1")
         page.wait("document.querySelector('[role=alert]')?.textContent.includes('easy to guess')")
         assert not page.value("Boolean(document.querySelector('input[name=setup_code]'))")

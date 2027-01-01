@@ -14,6 +14,8 @@ from besser.cli.agent_text import agent_lines, describe_agent, describe_state_ma
 from besser.cli.element_edit import ELEMENT_KINDS, Inventory, class_name_of
 from besser.cli.loading import LoadedModel
 from besser.cli.model_edit import unique_key
+from besser.cli.output import prints_terse
+from besser.generators.regeneration import UNCHANGED
 from besser.utilities import sort_by_timestamp
 from besser.utilities.utils import display_order_key
 
@@ -310,10 +312,10 @@ def invariant_body(expression: str) -> str:
     return _OCL_HEADER.sub("", expression, count=1)
 
 
-def _plain_routes(choice: RouteChoice | None) -> str:
-    """The routes of a plain class X, as ``compact_routes`` writes them; a class with other routes gets its own line."""
+def _plain_routes(choice: RouteChoice | None) -> list[str]:
+    """The routes of a plain class X; a class with other routes gets its own line."""
     x = Class("X", attributes={Property("name", StringType)})
-    return ", ".join(compact_routes(_endpoints(DomainModel("Plain", types={x}), choice)["X"]))
+    return _endpoints(DomainModel("Plain", types={x}), choice)["X"]
 
 
 def _password_line(names: list[str], routes: Iterable[str]) -> str:
@@ -330,6 +332,32 @@ def compact_routes(routes: list[str]) -> list[str]:
         verb, path = route.split(" ", 1)
         verbs.setdefault(path, []).append(verb)
     return [f"{'|'.join(methods)} {path}" for path, methods in verbs.items()]
+
+
+def _class_routes(cls: str, routes: list[str], plain: list[str]) -> str:
+    """The ``routes`` of the class ``cls``, by what they are more and less than the ``plain`` ones of a class X when that
+    is shorter."""
+    key = cls.lower()
+    usual = [route.replace("/x/", f"/{key}/").replace("{x_id}", f"{{{key}_id}}") for route in plain]
+    changes = (("with", [route for route in routes if route not in usual]),
+               ("without", [route for route in usual if route not in routes]))
+    difference = ", ".join(f"{word} {', '.join(compact_routes(changed))}" for word, changed in changes if changed)
+    return min(", ".join(compact_routes(routes)) or "none", f"as X, {difference}".rstrip(", "), key=len)
+
+
+def by_reason(noun: str, rows: Sequence[tuple[str, ...]]) -> list[str]:
+    """The ``rows`` of ``besser plan`` (the files, routes or packages, the reason last) with each reason once. The
+    files that stay as they are, most of them after the first build, are counted."""
+    groups: dict[str, list[str]] = {}
+    for *item, reason in rows:
+        if noun == "file":
+            state, path = item
+            groups.setdefault(state if state == UNCHANGED else f"{state}, {reason}", []).append(path)
+        else:
+            groups.setdefault(reason, []).append(" ".join(item))
+    return [f"{said}: " + (f"{len(items)} ('besser plan -v' lists them)" if said == UNCHANGED else
+                           ", ".join(compact_routes(items) if noun == "route" else items))
+            for said, items in groups.items()]
 
 
 # A domain model with more classes than this is summarised by 'besser info' as an overview (names only):
@@ -405,12 +433,14 @@ def summary_lines(entry: dict[str, Any], overview: bool = False, full: bool = Fa
         lines.append(f"    constraint {constraint['name']} on {constraint['context']}: "
                      f"{invariant_body(constraint['expression'])}")
     if entry.get("backend_endpoints"):
-        plain = _plain_routes(choice)
+        plain_routes = _plain_routes(choice)
+        plain = ", ".join(compact_routes(plain_routes))
         lines.append(f"    backend routes per class X: {plain}")
         for cls, routes in entry["backend_endpoints"].items():
-            crud = ", ".join(compact_routes([route for route in routes if "/methods/" not in route]))
+            own = [route for route in routes if "/methods/" not in route]
+            crud = ", ".join(compact_routes(own))
             if crud != plain.replace("/x/", f"/{cls.lower()}/").replace("{x_id}", f"{{{cls.lower()}_id}}"):
-                lines.append(f"    {cls} routes: {crud or 'none'}")
+                lines.append(f"    {cls} routes: {_class_routes(cls, own, plain_routes) if prints_terse() else crud or 'none'}")
             methods = [route for route in routes if "/methods/" in route]
             if methods:
                 lines.append(f"    {cls} methods: {', '.join(methods)}")

@@ -81,6 +81,7 @@ from besser.cli.output import (
     failure,
     format_traceback,
     plural,
+    prints_terse,
     stdout_to_stderr,
 )
 from besser.cli.model_edit import EditError, Edited, Operation, _plural, _snake, pick_model
@@ -91,6 +92,7 @@ from besser.cli.processes import ANSI, run_bounded, shell_quoted
 from besser.cli.starters import DEFAULT_KIND, EMPTY, STARTERS, starter_source
 from besser.cli.summary import (
     OVERVIEW_OVER,
+    by_reason,
     class_lines,
     class_pages,
     describe_class,
@@ -2878,7 +2880,9 @@ def _plan_lines(planned: Mapping[str, Any]) -> list[str]:
         "package": [(package["name"], package["reason"]) for package in planned["packages"]],
     }
     for noun, rows in tables.items():
-        if rows:
+        if rows and prints_terse():
+            lines.extend([f"  {plural(len(rows), noun)}:", *(f"    {line}" for line in by_reason(noun, rows))])
+        elif rows:
             widths = [max(map(len, column)) for column in zip(*rows)]
             lines.append(f"  {plural(len(rows), noun)}:")
             lines.extend("    " + "  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip()

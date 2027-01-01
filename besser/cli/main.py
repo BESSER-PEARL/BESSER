@@ -7,6 +7,7 @@ This module is the console-script entry point registered in ``setup.cfg``;
 from __future__ import annotations
 
 import argparse
+import difflib
 import errno
 import io
 import json
@@ -20,6 +21,7 @@ from types import ModuleType
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from besser.cli import (
+    agent_files,
     commands,
     component_command,
     image_import,
@@ -46,6 +48,7 @@ from besser.cli.output import (
     EXIT_OK,
     NORMAL,
     QUIET,
+    TERSE,
     VERBOSE,
     Result,
     default_verbosity,
@@ -568,6 +571,7 @@ class _Parser(argparse.ArgumentParser):
     """An ``ArgumentParser`` that raises instead of exiting, so ``--json`` can report a usage error.
 
     A command's parser is named ``besser <command>``: its error names the command and points to its help.
+    One about an operation or an argument shows how the command is written: an agent reads no help.
     An option is written in full: a shortened one (``--forc``) would do what its author may not have meant.
     """
 
@@ -575,7 +579,75 @@ class _Parser(argparse.ArgumentParser):
         super().__init__(*args, allow_abbrev=False, **kwargs)
 
     def error(self, message: str):
-        raise _UsageError(f"{message} (see '{self.prog} --help')", self.prog.partition(" ")[2])
+        command = self.prog.partition(" ")[2]
+        wrong = re.search(r"invalid choice: (['\"])(.*)\1 \(choose", message)
+        if wrong and (meant := _meant(command, wrong[2], self)):
+            message = f"invalid choice: '{wrong[2]}': {meant}"
+        elif "arguments are required" in message:
+            message += f"; write: {self._form()}"
+        else:
+            message += f" (see '{self.prog} --help')"
+        raise _UsageError(message, command)
+
+    def _form(self) -> str:
+        """The command with the arguments it needs."""
+        command, _, operation = self.prog.rpartition(" ")
+        if command == f"{PROG} model" and _operation_form(operation) != operation:
+            return f"{command} {_operation_form(operation)}"
+        usage = self._get_formatter()
+        usage.add_usage(None, [action for action in self._actions if action.required], [], prefix="")
+        return " ".join(usage.format_help().split())
+
+
+# What people call an operation or what it is about -> the word of ``OPERATIONS``.
+_OPERATION_WORDS = {
+    "delete": "remove", "drop": "remove", "create": "add", "new": "add", "update": "set", "change": "set", "edit": "set",
+    "modify": "set", "screen": "page", "table": "screen", "field": "attribute", "property": "attribute",
+    "type": "attribute", "default": "attribute", "optional": "attribute", "button": "link", "relation": "association",
+    "relationship": "association", "enumeration": "enum", "literal": "enum", "inheritance": "parent", "generalization": "parent",
+}
+
+
+def _operation_form(name: str) -> str:
+    """The operation with the arguments it needs, as its summary writes them."""
+    return " ".join((name, re.split(r" \[--|, with ", OPERATIONS[name].partition(": ")[2])[0])).rstrip()
+
+
+def _like_operation(word: str) -> List[str]:
+    """Up to three operations, as they are written, that ``word`` may mean: the same change under another name, else
+    another change of the same thing, else the ones with an option of that name, else those spelt like it."""
+    word = word.lower().replace("_", "-")
+    verb, _, thing = word.partition("-")
+    verb, things = _OPERATION_WORDS.get(verb, verb), dict.fromkeys((thing, _OPERATION_WORDS.get(thing, thing)))
+    found = [name for name in [*(f"{verb}-{thing}" for thing in things), verb] if name in OPERATIONS]
+    if thing and not found:
+        found = [name for name in OPERATIONS if name.partition("-")[2] in things]
+    if thing and not found:
+        found = [f"{_operation_form(name)} --{thing} {options.get('metavar', '')}".rstrip()
+                 for name, arguments in _MODEL_OPERATION_ARGUMENTS.items() for flags, options in arguments
+                 if f"--{thing}" in flags]
+        if found:
+            return found[:3]
+    return [_operation_form(name) for name in (found or difflib.get_close_matches(word, OPERATIONS, cutoff=0.7))[:3]]
+
+
+def _meant(command: str, word: str, parser: argparse.ArgumentParser) -> str:
+    """What to write in place of ``word``, which the ``parser`` of ``command`` does not know as an operation, topic or
+    command; empty when nothing is close."""
+    if command == "guide":
+        stem = word.lower().removesuffix("s")
+        topics = difflib.get_close_matches(word, TOPICS, 1) or [topic for topic, about in TOPICS.items() if stem in about]
+        meant = f"did you mean '{PROG} guide {topics[0]}'? " if topics else ""
+        return f"{meant}The topics are {', '.join(TOPICS)}"
+    if command == "model":
+        meant = " or ".join(f"'{form}'" for form in _like_operation(word))
+        return f"did you mean {meant}?" if meant else \
+            f"'{PROG} guide model' shows the operations on classes, 'pages' and 'agent' those on pages and on an agent"
+    if not command:
+        close = difflib.get_close_matches(word, _subparsers(parser).choices, 1, 0.7)
+        forms = close or ([f"model {form}" for form in _like_operation(word)] if re.search("[-_]", word) else [])
+        return f"did you mean {' or '.join(repr(f'{PROG} {form}') for form in forms)}?" if forms else ""
+    return ""
 
 
 # The commands with a module of their own: ``add_parser(add_command)`` declares the command's arguments and
@@ -683,7 +755,8 @@ def build_parser() -> argparse.ArgumentParser:
         "on it:\n\n"
         + "".join(f"  {topic:<9} {about}\n" for topic, about in TOPICS.items()),
     )
-    guide.add_argument("topic", nargs="?", choices=list(TOPICS), help="what to read more on")
+    guide.add_argument("topics", nargs="*", metavar="topic", choices=list(TOPICS),
+                       help="what to read more on, one or several")
 
     schema = add_command(
         "schema", "describe the model formats, the JSON output and besser.toml",
@@ -989,7 +1062,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Optional[
     if args.command == "init":
         return commands.init(args.folder, kind=args.kind, empty=args.empty)
     if args.command == "guide":
-        return commands.guide(args.topic)
+        return _guide(args.topics)
     if args.command == "apply":
         return commands.apply(config_path=args.config)
     if args.command == "schema":
@@ -1036,6 +1109,16 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Optional[
 
         return mcp_server.serve(args.root, exec_py=args.exec_py)
     return failure("", f"a command is required\n\n{parser.format_usage().strip()} (see '{PROG} --help')")
+
+
+def _guide(topics: List[str]) -> Result:
+    """The guide, or what it leaves out on ``topics``, one after the other."""
+    if len(topics) < 2:
+        return commands.guide(*topics)
+    read = [commands.guide(topic) for topic in dict.fromkeys(topics)]
+    return Result(command="guide", text="\n\n".join(result.text for result in read), text_is_result=True,
+                  data={key: joint.join(result.data[key] for result in read)
+                        for key, joint in (("topic", " "), ("guide", "\n"))})
 
 
 def _route_argument(value: object) -> object:
@@ -1104,7 +1187,7 @@ def parse_operations(lines: Iterable[str], source: str, parser: argparse.Argumen
         except ValueError as exc:
             raise _UsageError(f"{where}: {exc}", "model") from None
         if words[0] not in OPERATIONS:
-            raise _UsageError(f"{where}: '{words[0]}' is not an operation ({', '.join(OPERATIONS)})", "model")
+            raise _UsageError(f"{where}: '{words[0]}' is not an operation: {_meant('model', words[0], parser)}", "model")
         if "-h" in words or "--help" in words:  # argparse would print the help and apply nothing
             raise _UsageError(f"{where}: a batch line takes no -h ('{PROG} model {words[0]} --help')", "model")
         try:
@@ -1126,7 +1209,8 @@ def parse_operations(lines: Iterable[str], source: str, parser: argparse.Argumen
 
 def _model(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Result:
     if not args.operation:
-        raise _UsageError(f"an operation is required (see '{PROG} model --help')", "model")
+        raise _UsageError("an operation is required, as in: besser model add-attribute Customer \"phone:str?\" "
+                          f"('{PROG} guide model' shows the others)", "model")
     if args.operation != "batch":
         operations = [_model_operation(args)]
     else:
@@ -1175,12 +1259,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     as_json = "--json" in argv
     command = ""
-    set_verbosity(NORMAL)
+    verbosity = NORMAL
+    set_verbosity(verbosity)
     try:
         args = _parse(parser, argv)
         as_json = getattr(args, "json", False)
         command = args.command or ""
-        set_verbosity(_verbosity(args))
+        verbosity = _verbosity(args)
+        set_verbosity(verbosity)
         # --quiet also mutes the warnings BESSER logs, which would otherwise reach standard error.
         logging.disable(logging.WARNING if getattr(args, "quiet", False) else logging.NOTSET)
         # The generators the project's besser.toml declares (that of -c for build and apply), known by
@@ -1199,6 +1285,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         result = failure("", f"unexpected {type(exc).__name__}: {exc}", EXIT_FAILED)
     finally:
         logging.disable(logging.NOTSET)
+    if result is not None and not as_json and result.command in ("build", "apply") and verbosity in (NORMAL, TERSE):
+        result.warnings = agent_files.not_said_before(result.warnings)
     if result is None:  # mcp served: standard output was the protocol's, and the session is over
         return EXIT_OK
     try:

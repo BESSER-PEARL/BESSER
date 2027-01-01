@@ -151,8 +151,8 @@ the output is **terse**: a command that writes or checks files prints a
 one-line summary instead of its report, then its warnings and errors, and no
 notes; what a model file or a generator prints is dropped. A failure keeps its
 report (``validate`` lists every error with its file and line), and the output
-of ``info``, ``generators``, ``schema`` and ``guide`` is printed whole, since it
-is what was asked for. ``BESSER_OUTPUT=full`` prints the whole report anyway,
+of ``info``, ``plan``, ``generators``, ``schema`` and ``guide`` is printed too, since it
+is what was asked for; ``info`` and ``plan`` say what several of their lines share once (``-v`` prints every line). ``BESSER_OUTPUT=full`` prints the whole report anyway,
 ``BESSER_OUTPUT=terse`` the summary on a terminal too; ``--json`` is always
 complete.
 
@@ -427,6 +427,7 @@ The example in ``model.py`` is there to learn from. ``--empty`` leaves it out, f
 
    $ besser guide          # the guide
    $ besser guide pages    # the rest on one topic
+   $ besser guide code tests    # on several
 
 Prints the guide ``new`` and ``init`` write to ``AGENTS.md`` in the current folder: the
 :ref:`defaults for coding agents <cli-agents>`, one ``besser model batch`` to change the model with, ``besser apply``,
@@ -472,7 +473,8 @@ The guide and the topics follow ``besser.toml``:
 ``besser build`` (and so ``apply``) keeps the guide in ``AGENTS.md`` in step with ``besser.toml``, as it keeps
 ``.ignore``; an ``AGENTS.md`` without the guide's block is left alone. A guide you edited is kept: the block holds a
 digest of what BESSER wrote, and when BESSER's guide becomes another one, a warning says how to get it. A block without
-a digest, from an earlier build of the command, is kept the same way. A build that does not run one of the
+a digest, from an earlier build of the command, is kept the same way. ``build`` and ``apply`` print that warning once
+(until the file or BESSER changes; ``-v`` and ``--json`` always have it, and so does ``init``). A build that does not run one of the
 :ref:`project's own generators <cli-own-generator>` leaves the guide as it is and warns.
 ``--json`` puts the text in ``guide``, and the topic in ``topic``.
 
@@ -803,7 +805,8 @@ An attribute to search by is an own or inherited ``str``, ``int``, ``float`` or
 ``apiToken``) or one with the name of an association end the class navigates.
 Attributes and ends are written as :ref:`besser model
 <cli-model>` takes them. The last line names the generators whose models the
-file holds; :ref:`terse output <cli-terse>` leaves it out. It is the model in
+file holds; :ref:`terse output <cli-terse>` leaves it out, and writes the line of a class by its difference:
+``Library routes: as X, with GET /library/{library_id}/books/``. It is the model in
 a few hundred tokens: a coding agent reads it instead of the model file or the
 generated code.
 
@@ -1894,7 +1897,9 @@ Shows what ``besser build`` would make, and why, and writes nothing. It takes th
        ...
 
 What an option leaves out of an app that is there comes first. ``build`` keeps it, with a warning, until you set
-``remove_left_out = true`` in the options of the output; ``plan`` then lists it under "Would be taken out". With ``--json``,
+``remove_left_out = true`` in the options of the output; ``plan`` then lists it under "Would be taken out".
+:ref:`Terse output <cli-terse>` gives each reason once, with what it is the reason of, and counts the unchanged files;
+``-v`` prints the table above. With ``--json``,
 ``outputs`` holds, per output, its ``files``, ``routes``, ``packages``, ``kept`` and ``removed``.
 
 .. _cli-own-generator:

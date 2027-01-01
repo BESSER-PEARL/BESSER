@@ -10,7 +10,7 @@ from besser.BUML.metamodel.ocl.ocl import (
 )
 from besser.BUML.metamodel.ocl.substitute import substitute
 from besser.BUML.metamodel.ocl.walk import walk
-from besser.BUML.metamodel.structural.structural import AssociationClass, Property
+from besser.BUML.metamodel.structural.structural import AssociationClass, Enumeration, Property
 from .error_handling import BOCLSyntaxError, ITERATE_ADVICE
 from .BOCLVisitor import BOCLVisitor
 from .BOCLParser import BOCLParser
@@ -142,17 +142,29 @@ class BOCLVisitorImpl(BOCLVisitor):
             return prop
         context_name = self.context_class.name if self.context_class is not None else "?"
         message = f"Property '{name}' not found in context '{context_name}'"
+        meant = self._literal_like(name)
         if target_type is None:
-            raise BOCLSyntaxError([f"{message}: the type of the expression it is navigated from is not known"])
+            raise BOCLSyntaxError([f"{message}: the type of the expression it is navigated from is not known"
+                                   + (f". Did you mean '{meant}'?" if meant else "")])
         owner_name = getattr(target_type, "name", target_type)
         if target_type is not self.context_class:
             message += f": it is navigated from '{owner_name}', which has no such property"
+        if isinstance(target_type, Enumeration) and target_type.literals:
+            example = meant or f"{owner_name}::{min(literal.name for literal in target_type.literals)}"
+            message += f". Compare an enumeration with its literal, as in '= {example}'"
         link = next((t for t in self.dm.types if isinstance(t, AssociationClass) and t.name.lower() == name.lower()),
                     None) if self.dm is not None else None
         if link is not None:
             message += (f". '{link.name}' is an association class: write the rule in 'context {link.name}', where "
                         + " and ".join(f"'self.{end.name}'" for end in linked_ends(link)) + " are the linked objects")
         raise BOCLSyntaxError([message], missing_element=f"{owner_name}.{name}")
+
+    def _literal_like(self, name):
+        """The literal called ``name``, in any case, as a rule writes it (``Status::OPEN``); None when there is none."""
+        enumerations = self.dm.get_enumerations() if self.dm is not None else ()
+        found = sorted((literal.name != name, f"{enumeration.name}::{literal.name}") for enumeration in enumerations
+                       for literal in enumeration.literals if literal.name.lower() == name.lower())
+        return found[0][1] if found else None
 
     def _get_class_by_name(self, name):
         for t in self.dm.types:

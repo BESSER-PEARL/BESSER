@@ -346,25 +346,33 @@ Sign-in for generated apps
 An app or a FastAPI backend can ask people to sign in. The option is ``accounts``, "People sign in" in the editor's
 *Generate* dialog. It is off by default: **when it is off, everyone who reaches the app can read and change its data.**
 
-* **Make the first account before you share the app.** The first person to register becomes the administrator, then
-  sign-up closes. The administrator adds the other accounts, as member or administrator.
+* **Only whoever runs the app can make the first account**, the administrator. ``start.py`` opens the page for it. Started in
+  another way, the app asks for the setup code, which is in the backend's log. Set ``SETUP_CODE`` yourself when more than
+  one process serves the app.
+* **People choose their own password.** The administrator adds an account under **Manage accounts**, as member or
+  administrator, and sends the person the link that appears. It works once, within 7 days; a new one helps somebody who
+  forgot the password. Whoever holds the link can choose the password, so send it only to that person.
+* **What was typed stays when a session ends**, after 12 hours: the person signs in again over the page and goes on. With
+  Google or Microsoft the person gets back to the same page, without what was typed.
 * **Everyone signed in sees and changes all records.** There are no rights per class or per record.
 * **Some things stay public:** the sign-in itself, the API's docs and its health check. An agent of the app answers
   anyone who reaches its port, signed in or not.
 * **An app keeps its sign-in** when you generate it again and leave the option out, also after the last login component
   was removed from its model: ``besser generate``, ``regenerate`` and ``build`` say so in one line. Only
-  ``--option accounts=false`` turns it off. Google and Microsoft go with the component: an account added by e-mail then
-  needs a password from the administrator. A backend without sign-in that finds accounts in its database says at each
-  start, in its log, that its data is open.
+  ``--option accounts=false`` turns it off. In a web app, Google and Microsoft go with the component: an account added by
+  e-mail then needs a link from the administrator to choose a password. A backend without sign-in that finds accounts in
+  its database says at each start, in its log, that its data is open.
 * ``besser generate`` uses the choice for "People sign in" that a project exported from the editor has saved.
 * A web app has a sign-in screen and an account menu: change the password, manage the accounts, sign out.
 * **A page to sign in on.** With a login component on a page of the GUI model, a web app asks people to sign in there, on
   all its pages, without the option. It can offer **Google and Microsoft** beside the user name and the password. The
-  administrator adds people by e-mail address: having a Google or Microsoft account alone opens nothing. A button appears
-  once the client id and the secret, and for Microsoft also the tenant, are in the environment of the app, whose
-  ``README.md`` says what to register. In an app of the Spec-Driven Agent the component decides alone: added later, it
-  brings the accounts, and after the last one was removed from the GUI model, the next run of the agent makes the backend
-  without accounts. Everyone who reaches the app can then read and change its data, and the result of the run says so. See
+  administrator adds people by e-mail address: having a Google or Microsoft account alone opens nothing, unless you name
+  the domain of your organisation in ``SIGN_IN_DOMAINS``. A button appears once the client id and the secret, and for
+  Microsoft also the tenant, are in the environment of the app. Until then **Manage accounts** names the missing settings
+  and the redirect address to register; the app's ``README.md`` has the steps. In an app of the Spec-Driven Agent the
+  component decides alone: added later, it brings the accounts, and after the last one was removed from the GUI model, the
+  next run of the agent makes the backend without accounts. Everyone who reaches the app can then read and change its data,
+  and the result of the run says so. See
   :ref:`gui-login`, :ref:`backend-providers` and :ref:`spec-driven-regeneration`.
 * The app needs two more packages, ``argon2-cffi`` and ``limits``, and with a provider ``pyjwt`` and ``httpx``. They are in its
   ``requirements.txt``.

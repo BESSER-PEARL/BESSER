@@ -157,9 +157,11 @@ def many_to_many(tmp_path_factory):
 def test_many_to_many_create_returns_the_new_entity_with_both_ends(many_to_many):
     alg, cal, log = many_to_many["ids"]
     assert many_to_many["calculus_created"] == {
-        "course": {"id": cal, "code": "CAL"}, "prerequisites_ids": [alg], "requiredBy_ids": []}
+        "course": {"id": cal, "code": "CAL"}, "prerequisites": [alg], "requiredBy": [],
+        "prerequisites_ids": [alg], "requiredBy_ids": []}
     assert many_to_many["logic_created"] == {
-        "course": {"id": log, "code": "LOG"}, "prerequisites_ids": [], "requiredBy_ids": [cal]}
+        "course": {"id": log, "code": "LOG"}, "prerequisites": [], "requiredBy": [cal],
+        "prerequisites_ids": [], "requiredBy_ids": [cal]}
 
 
 def test_many_to_many_link_is_read_from_both_sides(many_to_many):
@@ -173,7 +175,8 @@ def test_many_to_many_link_is_read_from_both_sides(many_to_many):
 def test_many_to_many_update_reconciles_both_ends_of_the_updated_entity(many_to_many):
     alg, cal, log = many_to_many["ids"]
     assert many_to_many["updated"] == {
-        "course": {"id": alg, "code": "ALG"}, "prerequisites_ids": [log], "requiredBy_ids": []}
+        "course": {"id": alg, "code": "ALG"}, "prerequisites": [log], "requiredBy": [],
+        "prerequisites_ids": [log], "requiredBy_ids": []}
     after_update = many_to_many["after_update"]
     assert after_update["calculus"]["prerequisites_ids"] == [log]
     assert sorted(after_update["logic"]["requiredBy_ids"]) == [alg, cal]
@@ -389,8 +392,8 @@ def test_an_end_named_like_the_class_does_not_replace_the_entity(tmp_path):
     """``db_<end>`` was ``db_<class>``: the create returned a related record and linked it to itself."""
     result = _run_client(tmp_path, _cover_model(), END_NAMED_LIKE_THE_CLASS_SCRIPT)
     ann, bob, cy = result["ids"]
-    assert result["created"] == {"staff": {"id": cy, "name": "Cy"}, "covers_ids": [bob], "staff_ids": [ann]}
-    assert result["updated"] == {"staff": {"id": cy, "name": "Cy"}, "covers_ids": [], "staff_ids": [bob]}
+    assert result["created"] == {"staff": {"id": cy, "name": "Cy"}, "covers": [bob], "covers_ids": [bob], "staff_ids": [ann]}
+    assert result["updated"] == {"staff": {"id": cy, "name": "Cy"}, "covers": [], "covers_ids": [], "staff_ids": [bob]}
     assert result["linked"] == 200
     assert sorted(result["fetched"]["staff_ids"]) == [ann, bob]
     assert result["names"] == ["Ann", "Bob", "Cy"]

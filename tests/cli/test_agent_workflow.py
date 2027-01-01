@@ -219,7 +219,7 @@ def test_answers(client):
     deal_id = deal["deal"]["id"]
     assert client.put(f"/deal/{deal_id}/", json={"amount": 3}).json() == client.get(f"/deal/{deal_id}/").json()
     library = client.post("/library/", json={"name": "City", "address": "Main St"}).json()
-    assert set(library) == {"library", "books_ids"}
+    assert set(library) == {"library", "books", "books_ids"}
 """
 
 
@@ -352,7 +352,7 @@ def test_the_guide_names_the_api_client_a_hand_written_screen_calls(besser, tmp_
 GUIDE_ANSWERS_TEST = """\
 def test_answers(client):
     library = client.post("/library/", json={"name": "City", "address": "Main St"}).json()
-    assert set(library) == {"library", "books_ids"}  # one-to-many: "<end>_ids"
+    assert set(library) == {"library", "books", "books_ids"}  # one-to-many: "<end>_ids"
     author = client.post("/author/", json={"name": "Ada", "email": "ada@x.org"}).json()["author"]
     library_id = library["library"]["id"]
     book = {"title": "T", "pages": 3, "release": "2024-01-31", "library": library_id}
@@ -361,7 +361,7 @@ def test_answers(client):
     assert client.post("/book/", json={**book, "authors": [999]}).status_code == 404
     assert client.post("/book/", json={**book, "library": 999, "authors": [author["id"]]}).status_code == 404
     created = client.post("/book/", json={**book, "authors": [author["id"]]}).json()
-    assert set(created) == {"book", "author_ids"}  # many-to-many: "<other class>_ids"
+    assert set(created) == {"book", "authors", "author_ids"}  # many-to-many: "<other class>_ids"
     assert created["book"]["library_id"] == library_id  # a to-one end: "<end>_id"
     # A default is not optional: the attribute can be left out, not be null.
     assert client.post("/rating/", json={}).json()["score"] == 0

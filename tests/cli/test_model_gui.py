@@ -652,6 +652,43 @@ def test_an_end_to_the_class_itself_and_an_inherited_one_are_columns(starter, ch
     assert _columns(pages["Nurses"]) == ["Name", "Shift", "Mentor"]
 
 
+@pytest.mark.parametrize("arguments, name, route, title", [
+    # As agents write it first, with the options of add-screen. Before: "unrecognized arguments: --title".
+    (("Overview", "--route", "/home", "--title", "Library overview", "--main"), "Overview", "/home", "Library overview"),
+    (("--title", "Library overview"), "LibraryOverview", "/libraryoverview", "Library overview"),
+    (("--title", "Library overview", "Overview"), "Overview", "/overview", "Library overview"),
+    # As before, also after an option (argparse of Python 3.11 leaves it over).
+    (("--route", "/home", "Library overview"), "LibraryOverview", "/home", "Library overview"),
+])
+def test_a_page_takes_its_title_as_an_option_too(starter, change, app, arguments, name, route, title):
+    assert f"added page {name} at {route} (" in change("add-page", *arguments)
+    change("add-card", name, "Books", "count:Book")
+    page = app()[0]["LibraryOverview"]  # its file is named after the title
+    assert f'className="text-2xl font-bold text-slate-900 mb-4">{{"{title}"}}</h1>' in page
+
+
+def test_a_page_without_a_title_is_refused(starter, besser):
+    before = starter.read_text(encoding="utf-8")
+    for run in (besser("model", "add-page", "--main"), besser("model", "batch", "-", stdin="add-page --route /home\n")):
+        assert run.returncode == 2 and "a page needs a title; write: besser model add-page TITLE" in run.stderr
+    assert starter.read_text(encoding="utf-8") == before
+
+
+def test_a_column_of_the_class_itself_gets_the_label_asked_for(starter, change, app):
+    # Before: "Book.pages is a column of its table already (no change)", and a label nobody could change.
+    assert change("add-column", "Book", "pages", "--label", "Length") == (
+        "model.py: column pages of table book_table is labelled Length now")
+    assert _columns(app()[0]["Books"])[:2] == ["Title", "Length"]
+    for again in ((), ("--label", "Length")):
+        assert change("add-column", "Book", "pages", *again).endswith("is a column of its table already (no change)")
+
+
+def test_a_column_added_for_an_attribute_has_the_label_asked_for(write, change):
+    # Before: the column was added as "Age", and --label left out without a word.
+    write("model.py", HAND_WRITTEN)
+    assert "added column Years to table recent" in change("add-column", "Customer", "age", "--label", "Years")
+
+
 def test_a_page_with_cards_and_a_chart(starter, change, besser, app):
     change("set-enum", "Genre", "NOVEL", "ESSAY")
     change("add-attribute", "Book", "genre:Genre", "price:float", "lent:bool")

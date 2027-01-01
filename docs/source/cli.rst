@@ -1050,9 +1050,10 @@ name one of each).
        filters: ``GET /invoice/summary/``. Each has the ``count`` and, with ``--of``, the ``sum`` and ``average`` of that number.
        ``share`` is the part of the whole, from 0 to 1: of the sum with ``--of``, else of the count. The line names the
        ``add-chart`` that draws the same groups on a page.
-   * - ``add-page TITLE [--route /PATH] [--main] [--no-menu]``
+   * - ``add-page TITLE [--title TITLE] [--route /PATH] [--main] [--no-menu]``
      - A screen with a heading only, for cards and charts; named, addressed
-       and linked as ``add-screen`` does. ``--main`` makes it the main page,
+       and linked as ``add-screen`` does. The title can be given as ``--title`` instead; with both
+       (``add-page Overview --title "Sales overview"``) the first names the page and ``--title`` heads it. ``--main`` makes it the main page,
        the one the application opens on (without a menu, it gets a button to
        each other screen).
    * - ``add-menu``
@@ -1071,7 +1072,7 @@ name one of each).
        object (``[1]`` or ``[0..1]``). The column goes with the attribute or the association
        when they are removed. With an attribute of the class itself
        (``add-column Invoice total``) it adds that column where a table lacks
-       it, and says "no change" where ``add-attribute`` added it already.
+       it, and where ``add-attribute`` added it already, it changes the label, or says "no change" without ``--label``.
    * - ``order-columns CLASS COLUMN...``
      - Puts the columns named first, in that order, in every table of the
        class; the other columns follow in the order they had. A column is
@@ -2063,7 +2064,8 @@ did: their last output line, ``tests: none collected`` (pytest found no test),
 or ``tests: none (set 'test' in besser.toml)`` when there is no ``test`` key.
 When the tests fail it prints only the failing tests, then a line starting with
 ``FAILED: tests (exit status N)`` (said once: no ``error:`` line follows;
-``--json`` has the test command in ``errors``), and exits with status 1: pytest's short test
+``--json`` has the test command in ``errors``), and exits with status 1: for the first three failing tests of
+pytest, the line that failed and what it raised, then pytest's short test
 summary (one line per failing test with its first error line, then the counts,
 preceded by pytest's first ``E`` lines, or by what it says of a module it cannot
 collect, about 600 bytes, when a test module does not import, so the cause and

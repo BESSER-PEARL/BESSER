@@ -399,3 +399,43 @@ def test_a_subclass_can_have_its_own_rule(start):
         status = send("POST", "/temp/", salary=9, hours=4, firm=1)
         print(json.dumps([status, column("employee", "pay"), column("firm", "costs")]))
     """) == [200, [1, 25, 150, 25, 8], [209]]
+
+
+def test_old_records_in_a_long_chain_get_the_right_values_at_the_first_start(start):
+    """300 records, each below another: 198 values were wrong, and the log called the links a circle."""
+    chains = """
+        import random
+        import sql_alchemy as m
+        from database import SessionLocal
+        with SessionLocal() as db:
+            for name, step in (("down", 1), ("up", -1), ("mixed", 0)):
+                people = [m.Person(name=name, size=0) for _ in range(300)]
+                db.add_all(people)
+                db.flush()
+                people.sort(key=lambda person: person.id * step)
+                if not step:
+                    random.Random(1).shuffle(people)
+                for lead, person in zip(people, people[1:]):
+                    person.lead = lead
+            %s
+            db.commit()
+        print(json.dumps(None))
+    """
+    read = """
+        found = {}
+        for person in client.get("/person/").json():
+            found.setdefault(person["name"], []).append(person["size"])
+        print(json.dumps({name: sorted(sizes) for name, sizes in found.items()}))
+    """
+    circle = "pair = [m.Person(name='pair', size=0) for _ in 'ab']; db.add_all(pair); db.flush(); " \
+             "pair[0].lead_id, pair[1].lead_id = pair[1].id, pair[0].id"
+    right = {name: list(range(1, 301)) for name in ("down", "up", "mixed")}
+
+    start(_model({}), chains % "")
+    found, log = start(_model(), read, log=True)
+    assert found == right and "circle" not in log
+
+    start(_model({}), chains % circle)
+    found, log = start(_model(), read, log=True)
+    found.pop("pair")
+    assert found == {name: sorted(2 * sizes) for name, sizes in right.items()} and "lead in a circle" in log

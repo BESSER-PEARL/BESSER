@@ -193,18 +193,40 @@ _HAS_RULE = {rule[:2] for rule in COMPUTED}
 # check_X, before_delete_X and after_change_X of extensions.py, by name; main_api.py puts them here.
 FUNCTIONS = {}
 {% endif %}
-_MOST_RUNS = 100  # of one value, or one function, on one record in one commit
+_MOST_RUNS = 100  # of one function, or one value, on one record in one commit; _compute allows a long chain more
 
 
 def _notes(session):
     """What the session wrote since its last commit, and who has not been told yet."""
     return session.info.setdefault("notes", {
-        "written": {}, "moved": {}, "deleted": {}, "after_change": {}, "check": {}, "own": set()})
+        "written": {}, "moved": {}, "deleted": {}, "after_change": {}, "check": {}, "own": set(), "link_tables": {}})
 
 
 @event.listens_for(SessionLocal, "after_rollback")
 def _forget_notes(session):
-    session.info.pop("notes", None)
+    if session.in_nested_transaction():  # only a savepoint: what was written before it still counts
+        _notes(session)["deleted"] = {}
+    else:
+        session.info.pop("notes", None)
+
+
+def _note_links(session, link, linked, owners=()):
+    """Note the records that the many-to-many ``link`` led to, or leads to now, and its owners: none of them is written."""
+    notes = _notes(session)
+{% if computed %}
+    if (link.parent.class_, link.key) in _WAYS_BACK:
+        notes["moved"].setdefault((link.parent.class_, link.key), []).extend(linked)
+{% endif %}
+{% if functions %}
+    for kind in ("after_change", "check"):
+        notes[kind].update(dict.fromkeys([*owners, *linked]))
+{% endif %}
+
+
+def _linked_by(record, name):
+    """What ``record`` is linked to, with what this flush takes off."""
+    getattr(record, name)  # loaded: an attribute that is not has no history
+    return sa_inspect(record).attrs[name].history.sum()
 
 
 @event.listens_for(SessionLocal, "before_flush")
@@ -217,15 +239,14 @@ def _note_deleted(session, flush_context, instances):
 {% if computed %}
             for cls, name in _WAYS_BACK:
                 if isinstance(record, cls):
-                    notes["moved"].setdefault((cls, name), []).extend(_coll(getattr(record, name)))
+                    notes["moved"].setdefault((cls, name), []).extend(_linked_by(record, name))
 {% endif %}
 {% if functions %}
             for link in sa_inspect(record).mapper.relationships:
                 if link.direction.name == "MANYTOONE":
                     getattr(record, link.key)  # loaded: after_change can still read it
                 elif link.secondary is not None and not link.viewonly:  # the other side loses this link
-                    for kind in ("after_change", "check"):
-                        notes[kind].update(dict.fromkeys(getattr(record, link.key)))
+                    _note_links(session, link, _linked_by(record, link.key))
             _run("before_delete", record, session)
 {% endif %}
 
@@ -254,6 +275,11 @@ def _note_written(session, flush_context):
                         notes["moved"].setdefault((cls, name), []).extend(former)
 {% endif %}
     for record, members in written.items():
+        state = sa_inspect(record)
+        for link in state.mapper.relationships:
+            if link.secondary is not None and not link.viewonly and (members is None or link.key in members):
+                history = state.attrs[link.key].history
+                _note_links(session, link, [one for one in [*history.added, *history.deleted] if one not in own])
         before = notes["written"].get(record, set())
         notes["written"][record] = None if members is None or before is None else before | members
 {% if functions %}
@@ -262,33 +288,47 @@ def _note_written(session, flush_context):
 {% endif %}
 
 
+def _links_in(table):
+    """``(link, column of its owner, column of the record it leads to)`` of the links that ``table`` keeps."""
+    return [(link, link.synchronize_pairs[0][1].key, link.secondary_synchronize_pairs[0][1].key)
+            for mapper in Base.registry.mappers for link in mapper.relationships if link.secondary is table]
+
+
+def _keys_in(session, table):
+    """The pairs of keys that the many-to-many ``table`` has now."""
+    return set(session.connection().execute(select(*(table.c[key] for key in _links_in(table)[0][1:]))))
+
+
+def _note_rows(session, table, rows):
+    for link, owner, other in _links_in(table):
+        _note_links(session, link, [(link.mapper.class_, row[other]) for row in rows],
+                    [(link.parent.class_, row[owner]) for row in rows])
+
+
 @event.listens_for(SessionLocal, "do_orm_execute")
-def _note_links(state):
-    """Note both sides of each many-to-many link that a statement writes: no record of theirs is written."""
-    if not (state.is_insert or state.is_delete):
+def _note_link_statement(state):
+    """Note the links that a statement adds or removes: the rows that it names, or that its condition finds. Any other
+    statement is not read: ``_complete`` compares the table with what it holds now."""
+    if not (state.is_insert or state.is_delete or state.is_update):
         return
-    table = state.statement.table
-    links = [link for mapper in Base.registry.mappers for link in mapper.relationships if link.secondary is table]
-    if not links:
+    session, statement, table = state.session, state.statement, getattr(state.statement, "table", None)
+    links = [] if table is None else _links_in(table)
+    if not links or table in _notes(session)["link_tables"]:
         return
     sent = state.parameters if isinstance(state.parameters, (list, tuple)) else [state.parameters or {}]
-    if state.is_insert:
-        rows = [{**state.statement.compile().params, **row} for row in sent]
+    rows = None
+    if state.is_delete:
+        query = select(table) if statement.whereclause is None else select(table).where(statement.whereclause)
+        rows = [row for values in sent for row in session.connection().execute(query, values).mappings()]
+    elif state.is_insert and statement.select is None and statement._post_values_clause is None:
+        values = statement.compile().params
+        rows = [{**values, **row} for row in sent]
+        if any(row.get(key) is None for row in rows for key in links[0][1:]):
+            rows = None  # several rows in values(), an expression or a parameter with a name of its own
+    if rows is None:
+        _notes(session)["link_tables"][table] = _keys_in(session, table)
     else:
-        where = state.statement.whereclause
-        query = select(table) if where is None else select(table).where(where)
-        rows = [row for values in sent for row in state.session.connection().execute(query, values).mappings()]
-    notes = _notes(state.session)
-    for link in links:
-        records = [(link.mapper.class_, row[link.secondary_synchronize_pairs[0][1].key]) for row in rows]
-{% if computed %}
-        if (link.parent.class_, link.key) in _WAYS_BACK:
-            notes["moved"].setdefault((link.parent.class_, link.key), []).extend(records)
-{% endif %}
-{% if functions %}
-        for kind in ("after_change", "check"):
-            notes[kind].update(dict.fromkeys(records))
-{% endif %}
+        _note_rows(session, table, rows)
 
 
 def _there(session, records):
@@ -409,7 +449,7 @@ def _compute(session, written, moved, runs, store=_store):
             if store(record, name, value, convert):
                 changed.setdefault(record, set()).add(name)
                 runs[record, name] = runs.get((record, name), 0) + 1
-                if runs[record, name] > _MOST_RUNS:
+                if runs[record, name] > _MOST_RUNS + len(runs):  # a chain changes a value once for each value in it
                     raise HTTPException(status_code=422, detail=f"The {name} of a {type(record).__name__} is computed from "
                                         "itself: its links lead in a circle")
     _write(session, changed)
@@ -427,19 +467,21 @@ def fill_computed_values():
     try:
         with Session(SessionLocal.kw["bind"], autoflush=False) as session:
             # The rules are in the order they read each other. A value that reads the same one of another record
-            # can still be wrong after the first time: the second time follows what changes.
-            if any([_fill(session, cls, of_class) for cls, of_class in rules]):
-                for cls, of_class in rules:
-                    _fill(session, cls, of_class, follow=True)
+            # can still be wrong after the first time: the second time starts with the newest record, which is right
+            # for a chain from old to new, and the third time follows what changes.
+            for options in ({}, {"newest_first": True}, {"follow": True}):
+                if not any([_fill(session, cls, of_class, **options) for cls, of_class in rules]):
+                    break
     except Exception:  # an app that does not start helps nobody
         logger.exception("The computed values of the records in the database could not be stored")
 
 
-def _fill(session, cls, rules, follow=False):
+def _fill(session, cls, rules, newest_first=False, follow=False):
     written, start = 0, 0
+    order = [key.desc() if newest_first else key for key in sa_inspect(cls).primary_key]
     members, steps = {member for rule in rules for member in rule[3]}, max(rule[5] for rule in rules)
     while records := session.scalars(
-            select(cls).order_by(*sa_inspect(cls).primary_key).offset(start).limit(500)).all():
+            select(cls).order_by(*order).offset(start).limit(500)).all():
         if steps:
             _load(session, records, members, steps)
         changed, runs = {}, {}
@@ -499,6 +541,9 @@ def _complete(session):
     while True:
         session.flush()
         notes = _notes(session)
+        while notes["link_tables"]:
+            table, before = notes["link_tables"].popitem()
+            _note_rows(session, table, [row._mapping for row in before ^ _keys_in(session, table)])
         written, moved = notes["written"], notes["moved"]
         notes["after_change"].update(notes["deleted"])
         notes.update(written={}, moved={}, deleted={})
@@ -519,7 +564,7 @@ def _complete(session):
             continue
 {% endif %}
         break
-    _forget_notes(session)
+    session.info.pop("notes", None)
 {% endif %}
 {% if invariants %}
 

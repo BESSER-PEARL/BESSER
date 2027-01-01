@@ -600,7 +600,8 @@ create, change and delete one record or many, and by your own routes. ``Invoice`
 - A refusal leaves nothing of the request behind. What ``after_change_X`` sets on records is stored with the request, and
   runs their functions too; what a function sets on its own record does not run it again. The checks come last.
 - The functions of a class run for its subclasses too. Adding or removing a many-to-many link counts as a change of both
-  records, also when it goes because one of them is deleted.
+  records: in the list of either one, with ``db.execute`` and SQLAlchemy's ``insert``, ``update`` or ``delete`` on the
+  table of the links, and when one of them is deleted.
 - ``db`` is the session of the request. Do not commit it: the request does.
 - **Generate the app again after you write the first one** (``besser build``, or ``besser apply``): an app whose
   ``extensions.py`` beside ``main_api.py`` has no such function is generated without the code that runs them. Later ones
@@ -609,7 +610,8 @@ create, change and delete one record or many, and by your own routes. ``Invoice`
 - A name that nearly fits (``check_invoices``), or a function that does not take the record and the session, is not run.
   Both the generation and the start of the app log a warning that says so. A listener that you give to SQLAlchemy
   (``listens_for``, ``listen``) is left to SQLAlchemy, whatever its name.
-- A record written with an SQL statement of your own (``db.query(Invoice).update(...)``) runs no function.
+- A record written with an SQL statement of your own (``db.query(Invoice).update(...)``) runs no function, and neither does
+  SQL written as text.
 
 .. _backend-database-after-a-model-change:
 
@@ -1247,7 +1249,9 @@ the backend computes ``x`` from it and stores it.
        self.state = if self.total > 100 then State::BIG else State::SMALL endif
 
 - The value is stored before the commit of every request that creates, changes or deletes a record it reads, one linked to
-  it or many at once. Only the records that read the change are computed again. A value can read another computed one.
+  it or many at once. What counts as a change in your own routes is the same as for
+  :ref:`functions run by their name <backend-record-functions>`. Only the records that read the change are computed
+  again. A value can read another computed one.
 - When the app starts, every record gets its values, so old records have them too. This reads all records of these classes:
   count some seconds per 20,000 records.
 - A value that needs an empty one is empty: ``null``, or the default (0, ``""``, ``false``) when the attribute is required.

@@ -1241,7 +1241,7 @@ class MetricCard(ViewComponent):
 
     Args:
         name (str): The name of the metric card.
-        metric_title (str): The title displayed on the metric card.
+        metric_title (str): The title displayed on the metric card (default: ``title``, when that is given).
         format (str): The format for displaying the value ('number', 'currency', 'percentage', 'time').
         value_color (str): The color of the value text.
         value_size (int): The font size of the value text.
@@ -1276,7 +1276,8 @@ class MetricCard(ViewComponent):
         **kwargs,
     ):
         super().__init__(name, **kwargs)
-        self.metric_title = metric_title
+        # Every other component calls it ``title``: a card given only that one shows it.
+        self.metric_title = title if title and metric_title == "Metric Title" else metric_title
         self.format = format
         self.value_color = value_color
         self.value_size = value_size

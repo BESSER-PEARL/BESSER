@@ -74,15 +74,15 @@ Before the first work of its kind, read its topic: `besser guide TOPIC`, or seve
 _PAGES_EXAMPLE = """\
 add-screen Customer --route /customers
 add-screen Invoice --route /invoices --rows 10
-add-column Invoice customer.name
 add-page Overview --route /overview --main
 add-card /overview "Total" sum:Invoice.total
 add-chart /overview "By status" count:Invoice --by status
-add-menu
 """
 _PAGES_NOTE = """\
-  Pass the addresses and titles you were asked for: `--route`, `--title`. Also: `order-columns Invoice number total`,
-  `add-card /overview "Paid" sum:Invoice.total --where "status == PAID"`, `add-link /invoices "Export" URL`.
+  A table shows the class's attributes and the record a to-one end leads to (`add-column Invoice customer.email`: more
+  of it); the second page brings a menu. Pass the addresses and titles you were asked for: `--route`, `--title`. Also:
+  `order-columns Invoice number total`, `add-card /overview "Paid" sum:Invoice.total --where "status == PAID"`,
+  `add-link /invoices "Export" URL`.
 """
 # ... and where an output's frontend loads such a file (not flutter).
 _OWN_UI = "\n  `<frontend>/src/extensions.tsx` (other UI), "

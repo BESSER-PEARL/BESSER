@@ -429,3 +429,80 @@ def test_building_one_of_bessers_outputs_brings_the_guide_up_to_date(besser, mod
     assert alone.returncode == 0 and alone.json["warnings"] == []
     guide = (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
     assert "`service/extensions.py`" in guide and "`api/" not in guide
+
+
+_FILL = ('add-class Keeper name:str\nadd-class Animal nickname:str\n'
+         'add-association care "animals:Animal[*]" "keeper:Keeper[1]"\n')
+
+
+@needs_pygit2
+@pytest.mark.parametrize("kind, pages", [("domain", ""), ("gui", "add-screen Keeper\nadd-screen Animal\n")])
+def test_init_empty_makes_a_project_that_only_commands_fill(besser, tmp_path, kind, pages):
+    started = besser("init", "--kind", kind, "--empty", output=None)
+    assert started.returncode == 0 and "model.py is empty: fill it with 'besser model batch'" in started.stdout
+    assert besser("apply").returncode == 0  # as it is ...
+    filled = besser("model", "batch", "-", stdin=_FILL + pages)
+    assert filled.returncode == 0, filled.stderr
+    assert besser("validate", "--strict").returncode == 0
+    applied = besser("apply")  # ... and filled
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert list(tmp_path.glob("**/main_api.py"))
+
+
+def test_init_empty_keeps_a_model_and_is_refused_for_a_kind_without_it(besser, tmp_path):
+    refused = besser("init", "--kind", "nn", "--empty")
+    assert refused.returncode == 2 and "--empty is for --kind domain and gui" in refused.stderr
+    assert not list(tmp_path.iterdir())
+    besser("init")
+    before = (tmp_path / "model.py").read_text()
+    kept = besser("init", "--empty")
+    assert kept.returncode == 0 and "is empty" not in kept.stdout
+    assert (tmp_path / "model.py").read_text() == before
+
+
+def test_validate_and_apply_warn_about_a_page_that_would_look_broken(besser, tmp_path):
+    besser("init", "--kind", "gui")
+    model = tmp_path / "model.py"
+    model.write_text(model.read_text() + """
+from besser.BUML.metamodel.gui import MetricCard
+
+def page(name, route, *elements):
+    return Screen(name=name, description=name, route_path=route, view_elements=set(elements))
+
+library_gui.modules = {Module(name="library_module", screens={
+    author_screen, book_screen,
+    page("Broken", "/a#b", MetricCard(name="total"), Table(name="bare", data_binding=DataBinding(domain_concept=book))),
+    page("Query", "/sales?year=1"), page("Bare", "sales"), page("Encoded", "/my%20sales"),
+    page("Fine", "/Deal lines/2026", MetricCard(name="ok", title="Books")),
+})}
+""")
+    expected = ["card total shows the placeholder 'Metric Title'", "table bare has no columns",
+                "screen Broken: the browser does not find its page at route_path '/a#b'", "'/sales?year=1'", "'sales'",
+                "'/my%20sales'"]
+    checked = besser("validate", "model.py", output=None)
+    assert checked.returncode == 0 and "OK: 0 errors, 6 warnings" in checked.stdout
+    applied = besser("apply", output=None)
+    for run in (checked, applied):
+        assert all(text in run.stderr for text in expected), run.stderr
+    assert applied.returncode == 0
+
+
+@pytest.mark.parametrize("command", [("validate", "model.py"), ("apply",)])
+def test_a_hand_written_model_that_fails_names_besser_model_in_one_line(besser, tmp_path, command):
+    besser("init", "--kind", "gui")
+    model = tmp_path / "model.py"
+    model.write_text(model.read_text().replace("    Button,\n", "    Button,\n    Card,\n", 1))
+    run = besser(*command, output=None)
+    line, = run.stderr.strip().splitlines()
+    assert run.returncode == 2 and "cannot import name 'Card'" in line
+    assert "'besser init --kind gui --empty'" in line and "with 'besser model'" in line
+
+    # What the line says to do works.
+    model.rename(tmp_path / "old.txt")
+    assert besser("init", "--kind", "gui", "--empty").returncode == 0
+    assert besser("model", "batch", "-", stdin=_FILL).returncode == 0
+
+
+def test_a_script_that_is_no_model_keeps_its_own_error(besser, write):
+    run = besser("validate", write("tool.py", "import nothing_here\n"), output=None)
+    assert "No module named 'nothing_here'" in run.stderr and "besser model" not in run.stderr

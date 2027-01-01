@@ -77,6 +77,7 @@ from besser.spec_driven_agent.state.generator_output import (
     load_generator_output,
     store_generator_output,
 )
+from besser.spec_driven_agent.validation.contract_checks import without_comments_and_docstrings
 from besser.spec_driven_agent.validation.model_conformance import follows_change
 from besser.spec_driven_agent.validation.sign_in import ACCOUNTS_TABLE
 from besser.utilities.provenance import get_besser_version
@@ -1286,7 +1287,8 @@ def _generate(generator: str, domain_model: DomainModel, out_dir: str, app_name:
 def _names_used(workspace: str, skip: set[str]) -> set[tuple[bool, str]]:
     """Every word in the app's files outside ``skip``, and whether a web app's frontend says it: a module
     named there is still in use. The frontend loads no module of the backend, nor the backend one of the
-    frontend, and a text about the app loads none: the README says "accounts" in its sentences.
+    frontend, and a text about the app loads none: the README says "accounts" in its sentences, and so may a
+    comment or docstring of a Python file.
 
     One pass over the workspace, however many files the new model drops.
     """
@@ -1294,8 +1296,10 @@ def _names_used(workspace: str, skip: set[str]) -> set[tuple[bool, str]]:
     for rel in iter_attributable_files(workspace, WORKSPACE_SKIP_DIRS):
         if rel not in skip and not rel.endswith(".md"):
             in_frontend = rel.startswith(_WEB_APP_FRONTEND)
-            for line in read_text_lines(workspace, rel) or []:
-                names.update((in_frontend, word) for word in _WORD.findall(line))
+            text = "\n".join(read_text_lines(workspace, rel) or [])
+            if rel.endswith(".py"):
+                text = without_comments_and_docstrings(text)
+            names.update((in_frontend, word) for word in _words(text))
     return names
 
 

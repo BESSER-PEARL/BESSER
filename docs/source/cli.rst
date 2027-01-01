@@ -1028,7 +1028,8 @@ name one of each).
    * - ``add-action CLASS NAME ATTRIBUTE=VALUE... [--when CONDITION] [--no-button]``
      - A method that changes an object, such as its status, and the button that
        runs it: on the page with the table of the class (of all its objects, when another page shows some), for the
-       row chosen there, and on the page of one record. ``add-action Invoice pay status=PAID paid_on=today --when "status == OPEN"``:
+       row chosen there, and on the page of one record. An action
+       added before these pages gets its button with them. ``add-action Invoice pay status=PAID paid_on=today --when "status == OPEN"``:
        ``today`` and ``now`` are the moment it runs, ``paid_on=`` empties an optional attribute. In ``--when``,
        ``today`` or a date is the whole day, also for a datetime. An association class can have no action: its objects
        have no id of their own. When the

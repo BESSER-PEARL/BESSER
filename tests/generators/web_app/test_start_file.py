@@ -16,6 +16,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import quote
 
 import pytest
 
@@ -269,7 +270,8 @@ def test_one_command_installs_starts_and_opens_the_app(app):
 
 
 @posix_only
-@pytest.mark.parametrize("no_account_yet, own_code", [(True, None), (False, None), (True, "my-own-code"), (True, "ab-cd-ef")])
+@pytest.mark.parametrize("no_account_yet, own_code", [(True, None), (False, None), (True, "my-own-code"), (True, "ab-cd-ef"),
+                                                      (True, "grüne Boote & 100 % 'Äpfel'?#=+/!")])
 def test_it_opens_the_page_for_the_first_account_with_the_code_the_backend_was_given(
         tmp_path, monkeypatch, no_account_yet, own_code):
     """Once somebody has an account, it opens the app like any other. A code the backend would not use is not in the link."""
@@ -292,9 +294,9 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Status).
         printed = app.interrupt()
 
     url = f"http://localhost:{app.frontend_port}"
-    with_code = f"{url}/#setup={code}"
+    with_code = f"{url}/#setup={quote(code, safe='')}"
     assert len(code.replace("-", "")) >= 8
-    assert (code == own_code) is (own_code == "my-own-code")
+    assert (code == own_code) is (own_code not in (None, "ab-cd-ef"))
     assert ("SETUP_CODE has fewer than 8" in printed) is (own_code == "ab-cd-ef")
     assert addresses == [with_code if no_account_yet else url]
     assert (with_code in printed) is no_account_yet

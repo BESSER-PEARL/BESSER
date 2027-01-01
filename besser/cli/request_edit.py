@@ -7,12 +7,13 @@ generators treat them as any other.
 
 from __future__ import annotations
 
+import ast
 import keyword
 import re
 from typing import Any, Callable, Sequence
 
 from besser.BUML.metamodel.gui import Button, ButtonActionType, Screen, Table
-from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Property
+from besser.BUML.metamodel.structural import AssociationClass, Class, DomainModel, Enumeration, Method, Property
 from besser.cli.model_edit import (
     _CONDITION, EditError, Edited, ModelEditor, _arguments, _attribute_named, _bound_class, _classes,
     _content_code, _content_of, _contents, _end_variable, _field_variables, _filter_expression, _first_menu,
@@ -25,6 +26,8 @@ from besser.utilities import sort_by_timestamp
 _ROUTE = re.compile(r"(/[\w-]+)+/?")
 _BUTTON_CLASSES = ("mr-3", "mb-4", "px-4", "py-2", "rounded-lg", "border-0", "bg-blue-700", "text-white", "text-sm",
                    "font-medium")
+#: The docstring of an action with a button, by which a page that is added later knows that it has to show one.
+_HAS_BUTTON = "Shown as a button."
 
 
 def add_export(editor: ModelEditor, class_name: str, columns: Sequence[str] = (), route: str | None = None) -> Edited:
@@ -151,6 +154,45 @@ def _add_button(editor: ModelEditor, screen: Screen, label: str, base: str, meth
     return f"; button '{label}' on screen {screen.name}"
 
 
+def _shown_actions(cls: Class) -> list[Method]:
+    """The actions of ``cls`` that are to have a button."""
+    def is_shown(method: Method) -> bool:
+        try:
+            function, = ast.parse(method.code or "").body
+            return ast.get_docstring(function) == _HAS_BUTTON
+        except (SyntaxError, ValueError, TypeError):
+            return False  # written by hand
+    return [method for method in sort_by_timestamp(cls.methods) if is_shown(method)]
+
+
+def with_action_buttons(editor: ModelEditor, edited: Edited, cls: Class) -> Edited:
+    """``edited``, which added a page with the list of ``cls``: when it is the first, with the buttons of the actions
+    that were there before it. One that cannot be added is a warning."""
+    if _table_of(editor, cls) is not None:
+        return edited
+    for method in _shown_actions(cls):
+        try:
+            edited = _followed_by(editor, edited, _add_list_button, cls.name, method.name)
+        except EditError as exc:
+            edited.warnings.append(f"the page of {cls.name} has no button for {method.name}: {exc}")
+    return edited
+
+
+def _add_list_button(editor: ModelEditor, class_name: str, name: str) -> Edited:
+    cls = editor.find_type(class_name, Class)
+    method = next(method for method in cls.methods if method.name == name)
+    screen, table = _table_of(editor, cls)
+    said = _add_button(editor, screen, _label(name), f"{_snake(class_name)}_{name}_button", _variable_of(editor, method), table)
+    return Edited(editor.finish(), said.removeprefix("; "), lambda model: None, editor.warnings)
+
+
+def _variable_of(editor: ModelEditor, method: Method) -> str:
+    var = editor.var_of(method)
+    if var is None:
+        raise EditError(f"give the method {method.name} a variable in {editor.path.name}")
+    return var
+
+
 def _button(editor: ModelEditor, label: str, base: str, method_var: str, order: int, table: Table | None = None,
             on_record: bool = False) -> tuple[str, Callable[[], str]]:
     """The code of such a button, and its variable."""
@@ -204,11 +246,14 @@ def add_action(editor: ModelEditor, class_name: str, name: str, changes: Sequenc
         value = _value(editor, attribute, text.strip())
         lines.append(f"self.{attribute.name} = {value}")
         done.append(f"{attribute.name} to {text.strip() or 'nothing'}")
-    code = f"def {name}(self):\n" + "".join(f"    {line}\n" for line in lines)
+    shown = "" if no_button else f'    """{_HAS_BUTTON}"""\n'
+    code = f"def {name}(self):\n{shown}" + "".join(f"    {line}\n" for line in lines)
     var = _method(editor, cls, name, code)
     said, listed = "", None if no_button else _table_of(editor, cls)
     if listed is not None:
         said = _add_button(editor, listed[0], _label(name), f"{_snake(class_name)}_{name}_button", var, listed[1])
+    elif not no_button:
+        said = f"; no page lists {class_name} yet: add-screen {class_name} brings the button"
     record_page = None if no_button else _record_page(editor, cls)
     if record_page is not None:
         said += _add_button(editor, record_page, _label(name), f"{_snake(class_name)}_{name}_here", var, on_record=True)
@@ -273,12 +318,14 @@ def add_record_page(editor: ModelEditor, class_name: str, title: str | None = No
     elements = [details]
     links = {shown.name for end, shown in related if shown is not end.type}  # a row of these names one record: Student
     # What can be done with a record in its list can be done on its page.
-    buttons = {element.method_btn: element for screen in screens for element in _contents(screen)
+    buttons = {element.method_btn: element.label for screen in screens for element in _contents(screen)
                if isinstance(element, Button) and element.actionType is ButtonActionType.RunMethod
                and element.is_instance_method and element.method_btn in cls.methods and editor.var_of(element.method_btn)}
-    for order, (method, button) in enumerate(buttons.items(), 2):
-        button_code, var = _button(editor, button.label, f"{_snake(class_name)}_{method.name}_here",
-                                   editor.var_of(method), order, on_record=True)
+    if _table_of(editor, cls) is None:  # a table on the page of another record opens this one
+        buttons = {method: _label(method.name) for method in _shown_actions(cls)} | buttons
+    for order, (method, label) in enumerate(buttons.items(), 2):
+        button_code, var = _button(editor, label, f"{_snake(class_name)}_{method.name}_here",
+                                   _variable_of(editor, method), order, on_record=True)
         code += f"{var()} = {button_code}\n"
         elements.append(var())
     for end, shown in related:

@@ -57,6 +57,13 @@ step cannot wait, and if you edited an app that you want to generate again, do :
 #. FastAPI backend: follow :ref:`the steps for models with inheritance <v910-upgrade-inheritance>`. Install the packages of
    ``requirements.txt`` again: the backend now changes the tables of its database itself, with the new package
    ``alembic``. See :ref:`v910-backend`.
+#. FastAPI backend: a rule such as ``self.total = ...`` on a *derived* attribute now sets the value. When the app starts,
+   the stored value of every record is replaced by the computed one, and no copy of the database is made for that. If
+   your own code filled such an attribute, copy the database first and compare. See
+   :ref:`computed values <backend-computed-attributes>`.
+#. Look in ``extensions.py`` for functions named ``check_X``, ``before_delete_X`` or ``after_change_X``, where ``X`` is a
+   class of the model. With the parameters (record, session) they now run by themselves on every write. Rename those that
+   are not meant to. See :ref:`backend-record-functions`.
 #. Screens designed in the page editor look different once generated. See :ref:`v910-gui`.
 #. A Django project in a container needs two passwords set before it starts, and one ``--build``. See
    :ref:`v910-django`.

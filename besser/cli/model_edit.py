@@ -3720,7 +3720,9 @@ def add_screen(editor: ModelEditor, class_name: str, title: str | None, route: s
 
     edited = Edited(editor.finish(), summary, lambda model: None, editor.warnings, gui_check=gui_check)
     ends = [] if no_related else sort_by_timestamp(cls.all_association_ends())
-    return _with_related_columns(editor, edited, [(cls, end) for end in ends], only=table)
+    from besser.cli.request_edit import with_action_buttons  # noqa: PLC0415 - it imports this module
+
+    return with_action_buttons(editor, _with_related_columns(editor, edited, [(cls, end) for end in ends], only=table), cls)
 
 
 def _opens_record(editor: ModelEditor, screens: Sequence[Screen], table: str, cls: Class, anchor: ast.stmt) -> str:

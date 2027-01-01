@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -34,7 +35,7 @@ from besser.utilities.web_modeling_editor.backend.services.converters import (
 
 pytestmark = pytest.mark.e2e
 
-SETUP_CODE = "end-to-end-code"
+SETUP_CODE = "grüne Äpfel & 100 % 'neu'?#=+/!"  # a link carries any
 
 # The generated backend runs on these; a plain library install has neither.
 pytest.importorskip("fastapi")
@@ -329,7 +330,8 @@ def test_when_a_session_ends_only_signing_in_brings_the_page_back(tmp_path, with
             page.value("document.querySelector('input[name=password]').form.requestSubmit()")
 
         ada = {"username": "ada", "password": "four green boats"}
-        page.open(f"{site}/#setup={SETUP_CODE}")
+        page.open(f"{site}/#setup={quote(SETUP_CODE, safe='')}")
+        page.wait(f"window.location.href === {json.dumps(site + '/')}")
         send(username="ada", password="password1", repeated="password1")
         page.wait("document.querySelector('[role=alert]')?.textContent.includes('easy to guess')")
         assert not page.value("Boolean(document.querySelector('input[name=setup_code]'))")

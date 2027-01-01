@@ -434,6 +434,9 @@ def test_old_records_in_a_long_chain_get_the_right_values_at_the_first_start(sta
     start(_model({}), chains % "")
     found, log = start(_model(), read, log=True)
     assert found == right and "circle" not in log
+    # The first of them below the last: found after one time around, not after a hundred.
+    assert start(_model(), 'print(json.dumps([client.put("/person/1/", json={"name": "down", "lead": lead}).status_code '
+                           'for lead in (300, None)]))') == [422, 200]
 
     start(_model({}), chains % circle)
     found, log = start(_model(), read, log=True)

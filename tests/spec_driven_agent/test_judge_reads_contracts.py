@@ -225,7 +225,7 @@ def test_the_code_of_the_users_model_is_whole_in_the_check_of_a_generated_app(tm
 
     [rel] = [rel for rel in _untouched(tmp_path) if rel.endswith(holds)]
     shown = _shown(digest, rel)
-    assert shown.startswith("[contract]\n")
+    assert shown.startswith("[contract]\n") == (generator != "generate_python_classes")  # nothing to cut there
     assert METHOD.split("\n", 1)[1] in "\n".join(  # its body, at whatever depth it was written
         line[min(len(own) - len(own.lstrip()) for own in shown.splitlines() if "rate = 0.5" in own) - 4:]
         for line in shown.splitlines())

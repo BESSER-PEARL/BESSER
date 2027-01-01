@@ -1773,7 +1773,7 @@ def build_app_digest_details(output_dir: str, *, focus_paths: list[str] | None =
             if not focused and named is not None and rel not in named and not _ROUTING_RE.search(content):
                 not_rechecked.append(rel)
                 del contents[index]
-            elif (contract := _contract(content, rel)) is not None:
+            elif (contract := _contract(content, rel)) not in (None, content):
                 contracts.add(rel)
                 contents[index] = (rel, _CONTRACT_MARK + contract)
     # Only when the whole app does not fit: shown whole, generated code a requirement

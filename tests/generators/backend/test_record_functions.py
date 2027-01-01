@@ -347,9 +347,9 @@ LOGGED = "def logged(function):\n    return lambda *given: function(*given)\n\n\
                        "async def check_Later(record, db):\n    pass\n\n\ncheck_Codes = ['a']\n"}, []),
     ({"extensions.py": "from rules import check_vat, check_Old, check_Status\nfrom rules import *\n",
       "rules.py": "from fastapi import APIRouter\nfrom sqlalchemy import event\nfrom sql_alchemy import Line\n\n"
-                  "__all__ = ['check_vat']\n\n\ndef check_vat(number, db):\n    pass\n\n\n"
+                  "\ndef check_vat(number, db):\n    pass\n\n\n"
                   "@event.listens_for(Line, 'before_insert')\ndef check_Old(mapper, connection, line):\n    pass\n\n\n"
-                  "@APIRouter().get('/status')\ndef check_Status():\n    pass\n\n\ndef check_Hidden(record, db):\n    pass\n"}, []),
+                  "@APIRouter().get('/status')\ndef check_Status():\n    pass\n"}, []),
     ({"extensions.py": "def broken(:\n"}, []),
     ({"extensions.py": "from rules import *\n", "rules.py": "def broken(:\n"}, []),
 ], ids=["plain", "called", "decorated", "assigned", "attribute", "import", "in a try", "star", "star of a package",

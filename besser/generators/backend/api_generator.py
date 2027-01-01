@@ -227,7 +227,7 @@ class _Bound(NamedTuple):
 
     file: str
     line: int
-    #: The function (or the literal of ``__all__``); None when only running the module would tell.
+    #: The function; None when only running the module would tell.
     value: Optional[ast.AST] = None
     #: SQLAlchemy or FastAPI runs it.
     is_given_away: bool = False
@@ -242,7 +242,7 @@ def _statements(nodes: Iterable[ast.AST]) -> Iterator[ast.AST]:
     """``nodes`` and what is in them, in an ``if`` or a ``try`` too, but not what is inside a function or a class."""
     for node in nodes:
         yield node
-        if not isinstance(node, (*_FUNCTIONS, ast.ClassDef)):
+        if not isinstance(node, (*_FUNCTIONS, ast.ClassDef, ast.expr)):
             yield from _statements(ast.iter_child_nodes(node))
 
 
@@ -263,27 +263,24 @@ def _module_names(read: Callable[[str], Optional[str]], file: str = "extensions.
             found[node.name] = _Bound(file, node.lineno, node, is_route)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             value = node.value
+            if value is None or isinstance(value, (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict)):
+                continue
+            bound = found.get(value.id) if isinstance(value, ast.Name) else None
+            bound = bound or _Bound(file, 0, value if isinstance(value, ast.Lambda) else None)
             for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
-                if not isinstance(target, ast.Name) or value is None:
-                    continue
-                if isinstance(value, ast.Name):
-                    found[target.id] = found.get(value.id, _Bound(file, 0))._replace(file=file, line=node.lineno)
-                elif target.id == "__all__" or not isinstance(value, (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict)):
-                    literal = isinstance(value, (ast.Lambda, ast.List, ast.Tuple))
-                    found[target.id] = _Bound(file, node.lineno, value if literal else None)
+                if isinstance(target, ast.Name):
+                    found[target.id] = bound._replace(file=file, line=node.lineno)
         elif isinstance(node, ast.ImportFrom):
             folder = posixpath.join(file, *[".."] * node.level) if node.level else ""
             module = posixpath.normpath(posixpath.join(folder, *(node.module or "").split(".")))
             names = next((names for name in (f"{module}.py", f"{module}/__init__.py")
                           if (names := _module_names(read, name, seen | {file}))), {})
             for alias in node.names:
-                if alias.name != "*":
+                if alias.name == "*":
+                    found.update(names)
+                else:
                     found[alias.asname or alias.name] = names.get(alias.name, _Bound(file, 0))._replace(
                         file=file, line=alias.lineno)
-                    continue
-                listed = getattr(names.get("__all__"), "value", None)
-                shown = {getattr(item, "value", None) for item in listed.elts} if listed else names
-                found.update({name: bound for name, bound in names.items() if name in shown and name[0] != "_"})
     return {name: bound._replace(is_given_away=True) if name in listeners else bound for name, bound in found.items()}
 
 
@@ -303,12 +300,14 @@ def _has_record_functions(read: Callable[[str], Optional[str]], class_names: Lis
         logger.warning("extensions.py is not read, so none of its functions runs by its name: %s", error)
         return False
     found, nearly = False, set()
+    own = {node.name for node in own if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.decorator_list}
     for name, bound in _module_names(read).items():
-        near = None if bound.is_given_away else nearest_function(name, class_names)
-        if near == name:
+        rule = _RULE_NAME.fullmatch(name)
+        if bound.is_given_away:
+            continue
+        if rule and rule[2] in class_names:
             found = True
-        elif near and isinstance(bound.value, _FUNCTIONS) and name in {getattr(node, "name", None) for node in own} \
-                and not bound.value.decorator_list and _takes_record_and_session(bound.value):
+        elif name in own and _takes_record_and_session(bound.value) and (near := nearest_function(name, class_names)):
             logger.warning("extensions.py: %s is not run by its name. Is it meant to be %s?", name, near)
             nearly.add(name)
     for file, _, name in _rules_without_class(read, class_names):

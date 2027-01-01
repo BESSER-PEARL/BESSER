@@ -39,7 +39,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy application files
-COPY main_api.py extensions.py* database.py database_update.py bal_stdlib.py pydantic_classes.py sql_alchemy.py ./
+COPY main_api.py extensions.py* old_records.py* database.py database_update.py bal_stdlib.py pydantic_classes.py sql_alchemy.py ./
 COPY routers/ ./routers/
 ''' + accounts_copy + nn_copy + '''
 # Switch to non-root user

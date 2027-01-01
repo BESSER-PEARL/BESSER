@@ -95,22 +95,59 @@ def shop(tmp_path, monkeypatch, capsys):
     return Shop()
 
 
+CLIENT = textwrap.dedent("""
+    import json, sys
+    from fastapi.testclient import TestClient
+    from main_api import app
+    with TestClient(app) as client:
+        for method, path, body in json.load(sys.stdin):
+            answer = client.request(method, path, json=body)
+            assert answer.status_code == 200, (method, path, answer.text)
+            print(json.dumps(answer.json()))
+""")
+
+
+def test_the_next_start_keeps_the_values_after_a_rename_by_command(tmp_path, besser):
+    """Without 'besser migrate': classes, attributes and the ends of links, as the command's own hints propose them."""
+    pytest.importorskip("fastapi.testclient")
+
+    def start(*wanted):
+        run = subprocess.run([sys.executable, "-c", CLIENT], input=json.dumps(wanted), cwd=tmp_path / "backend",
+                             capture_output=True, text=True, timeout=120, check=False)
+        assert run.returncode == 0, run.stdout + run.stderr
+        return [json.loads(line) for line in run.stdout.splitlines()], run.stderr
+
+    def change(*operations):
+        run = besser("model", "batch", "-", stdin="\n".join(operations) + "\n")
+        assert run.returncode == 0, run.stderr
+        assert besser("build").returncode == 0
+
+    assert besser("init").returncode == 0 and besser("build").returncode == 0
+    start(["POST", "/library/", {"name": "City", "address": "Main St"}],
+          ["POST", "/author/", {"name": "Herbert", "email": "h@example.org"}],
+          ["POST", "/book/", {"title": "Dune", "pages": 412, "release": "1965-08-01", "library": 1, "authors": [1]}])
+    change("rename Author Writer", "rename Book.authors writers", "rename Book.title heading", "rename Book Volume",
+           "rename Library.books volumes", "rename Volume.library house")
+    model = (tmp_path / "model.py").read_text(encoding="utf-8")
+    assert '("Author", "Writer"), ("book_authors.authors", "writers"), ("Book.title", "heading"), ("Book", "Volume")' \
+        in " ".join(model.split()) and '("Volume.library", "house")' in model
+    [volume, writers], log = start(["GET", "/volume/1/", None], ["GET", "/writer/", None])
+    assert (volume["volume"]["heading"], volume["volume"]["house_id"], volume["writers"]) == ("Dune", 1, [1])
+    assert writers[0]["name"] == "Herbert" and "renamed Book to Volume" in log
+    assert "database" not in start()[1]  # a second start changes nothing
+    change("rename Volume.heading title")
+    assert start(["GET", "/volume/1/", None])[0][0]["volume"]["title"] == "Dune"
+    # Names that the database still has from a removed attribute and a removed class.
+    change("remove Library.address", "rename Library.name address", "remove Writer", "rename Volume Writer")
+    [library, writers], _ = start(["GET", "/library/1/", None], ["GET", "/writer/", None])
+    assert library["library"]["address"] == "City" and [one["title"] for one in writers] == ["Dune"]
+
+
 def test_a_backend_serves_the_rows_it_had_before_the_model_changed(tmp_path, besser, write):
     """Through the API, before and after: an enumeration, an inheritance, a many-to-many and a one-to-many."""
     pytest.importorskip("fastapi.testclient")
-    client = textwrap.dedent("""
-        import json, sys
-        from fastapi.testclient import TestClient
-        from main_api import app
-        with TestClient(app) as client:
-            for method, path, body in json.load(sys.stdin):
-                answer = client.request(method, path, json=body)
-                assert answer.status_code == 200, (method, path, answer.text)
-                print(json.dumps(answer.json()))
-    """)
-
     def start(*wanted):
-        return subprocess.run([sys.executable, "-c", client], input=json.dumps(wanted), cwd=tmp_path / "backend",
+        return subprocess.run([sys.executable, "-c", CLIENT], input=json.dumps(wanted), cwd=tmp_path / "backend",
                               capture_output=True, text=True, timeout=120, check=False)
 
     def requests(*wanted):
@@ -144,9 +181,9 @@ def test_a_backend_serves_the_rows_it_had_before_the_model_changed(tmp_path, bes
     assert besser("model", "batch", "second.txt").returncode == 0
     built = besser("build")
     assert "'besser migrate' keeps its rows" in built.stderr, built.stderr
-    refused = start()  # the application keeps the rows itself, and leaves a rename to 'besser migrate'
+    refused = start()  # it makes the renames of classes and attributes, and leaves the others to 'besser migrate'
     assert refused.returncode == 1 and "Traceback" not in refused.stderr
-    assert "If that was renamed, the database has to be told" in refused.stderr and "besser migrate ." in refused.stderr
+    assert "has a value in 1 record that Genre does not have" in refused.stderr and "besser migrate ." in refused.stderr
 
     refused = besser("migrate")
     assert refused.returncode == 2

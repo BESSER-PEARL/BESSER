@@ -456,7 +456,7 @@ where hand-written code goes, and the list of topics. An agent pays for the guid
    * - ``tests``
      - The ``client`` fixture; without ``tests = true``, a ``tests/conftest.py`` to write with it.
    * - ``run``
-     - ``besser run``, and ``besser migrate`` after a rename.
+     - ``besser run``, and old records after a change of the model.
    * - ``settings``
      - ``besser plan`` and the options of an output.
    * - ``agent``
@@ -1319,7 +1319,9 @@ more than five others have the word, their number and files are given instead.
 When a build changes the tables of a backend and an SQLite file of the app is
 still beside it (``data/*.db``), a warning names the file: at its next start the
 generated app changes it and keeps its rows, or stops and says why. After a
-rename, :doc:`besser migrate <cli/migrate>` keeps its rows.
+rename by hand, :doc:`besser migrate <cli/migrate>` keeps its rows; a ``rename``
+of a class, an attribute or an association end is noted in the model file
+(``library_model.renames``), and the app makes it in its database.
 In Git Bash on Windows, a route typed as ``/overview`` reaches the command
 rewritten as a Windows path; the command reads it as typed.
 Otherwise nothing is written: exit status 2 when a change does not apply

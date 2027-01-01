@@ -1002,7 +1002,7 @@ def test_apply_says_when_the_database_of_the_app_has_the_earlier_tables(besser, 
 
     assert changed.returncode == 0, changed.stdout + changed.stderr
     assert ("warning: backend: the tables changed and backend/data/Library.db still has the earlier ones: at "
-            "its next start the backend changes it and keeps its rows, or stops and says why; after a rename, "
+            "its next start the backend changes it and keeps its rows, or stops and says why; after a rename by hand, "
             "'besser migrate' keeps its rows") in changed.stderr
     assert "still has the earlier ones" not in besser("apply", output=None).stderr  # nothing changed since
 

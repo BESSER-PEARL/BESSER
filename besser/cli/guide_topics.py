@@ -262,11 +262,21 @@ _RUN = """\
 
 - `besser run` starts it (a `web_app` with Docker; without Docker each part by its folder, as `besser run <backend>`).
   `besser run --check` tries it on an empty database and stops it, without Docker one part after the other.
-- After a model change the backend updates its database (`<backend>/data/*.db`) at the next start and keeps the rows, or
-  stops and says why. That is so after a rename, which it cannot tell from a removal.
-- Then, after `besser apply` and with the application stopped: `besser migrate --rename Customer=Client`, `--dry-run`
-  first. It keeps a copy of the file. When values would be lost its error is the command to run: ask the user before
-  a `--drop`.
+- After a model change the backend updates its database (`<backend>/data/*.db`) at the next start and keeps the rows, also
+  after `besser model rename`, or stops and says why.
+- What needs code, such as one field split into two, goes in `<backend>/old_records.py`, a file no build overwrites. It
+  runs once per content, after a copy and in one transaction; the next change replaces the content. The old column stays:
+```python
+from sqlalchemy import text
+def update(connection):
+    connection.execute(text("ALTER TABLE customer ADD COLUMN city VARCHAR"))  # the table of Customer, a new attribute
+    for id, address in connection.execute(text("SELECT id, address FROM customer")).all():
+        connection.execute(text("UPDATE customer SET city = :city WHERE id = :id"),
+                           {"id": id, "city": address.split(",")[-1].strip()})
+```
+- A new required field that old records lack: keep it required and fill the old records in `old_records.py`.
+- After a rename by hand, with the application stopped: `besser migrate --rename Customer=Client`, `--dry-run` first. When
+  values would be lost its error is the command to run: ask the user before a `--drop`.
 """
 
 _SETTINGS = """\
@@ -291,7 +301,7 @@ TOPICS = {
     "code": "a route and a rule to copy",
     "api": "request bodies and answers",
     "tests": "the `client` fixture",
-    "run": "start it, keep the rows after a rename (`besser migrate`)",
+    "run": "start it, old rows (`old_records.py`, `besser migrate`)",
     "settings": "options of `besser.toml`, what a build makes",
     "agent": "every change to a conversational agent",
 }

@@ -86,12 +86,17 @@ class App:
         self.is_sqlite = url is None
         self.file = folder / "data" / "Shop.db"
 
-    def generate(self, *types, associations=(), generalizations=(), constraints=None):
+    def generate(self, *types, associations=(), generalizations=(), constraints=None, renames=()):
         # Models share no element: a class belongs to one model.
-        BackendGenerator(DomainModel("Shop", types=set(types), associations=set(associations),
-                                     generalizations=set(generalizations), constraints=constraints),
-                         output_dir=str(self.folder)).generate()
+        model = DomainModel("Shop", types=set(types), associations=set(associations),
+                            generalizations=set(generalizations), constraints=constraints)
+        if renames:  # as 'besser model rename' writes them into the model file
+            model.renames = list(renames)
+        BackendGenerator(model, output_dir=str(self.folder)).generate()
         return self
+
+    def old_records(self, code):
+        (self.folder / "old_records.py").write_text(textwrap.dedent(code), encoding="utf-8")
 
     def process(self):
         """The app in a process of its own."""
@@ -1456,3 +1461,341 @@ def test_a_model_with_another_name(sqlite_app):
     (data / "Bookshop.db").rename(data / "Bookshop.db.old")
     (data / "notes.db").write_text("no database", encoding="utf-8")
     assert app.start(BOOKS) == [[]]
+
+
+# ── old_records.py, and the renames that the model notes ────────────────────
+
+SPLIT = """
+    import sqlalchemy as sa
+
+    def update(connection):
+        for column in ("first", "last"):
+            connection.execute(sa.text(f"ALTER TABLE person ADD COLUMN {column} VARCHAR"))
+        for id, name in connection.execute(sa.text("SELECT id, name FROM person")).all():
+            first, _, last = name.partition(" ")
+            connection.execute(sa.text("UPDATE person SET first = :first, last = :last WHERE id = :id"),
+                               {"id": id, "first": first, "last": last})
+"""
+PERSON = ["POST", "/person/", {"name": "Ada Lovelace"}]
+PERSONS = ["GET", "/person/", None]
+
+
+def split(app):
+    app.generate(cls("Person", text("name"))).first(PERSON, ["POST", "/person/", {"name": "Alan Turing"}])
+    return app.generate(cls("Person", text("first"), text("last")))
+
+
+def test_own_code_splits_a_field_once(app):
+    split(app).refused()  # both are required, and nothing tells their values
+    assert "update(connection) in old_records.py" in app.log
+    app.old_records(SPLIT)
+    [listed] = app.updated(PERSONS)
+    assert [(one["first"], one["last"]) for one in listed] == [("Ada", "Lovelace"), ("Alan", "Turing")]
+    assert "ran old_records.py" in app.said
+    if app.is_sqlite:
+        with contextlib.closing(sqlite3.connect(app.folder / "data" / "Shop.backup-1.db")) as copy:
+            assert [name for _, name in copy.execute("SELECT id, name FROM person")] == ["Ada Lovelace", "Alan Turing"]
+    # What is entered since is not split again, also not by a later change of the model.
+    app.start(["PUT", "/person/1/", {"first": "Augusta", "last": "King"}])
+    app.generate(cls("Person", text("first"), text("last"), text("note", is_optional=True)))
+    [listed] = app.updated(PERSONS)
+    assert listed[0]["first"] == "Augusta" and "old_records" not in app.said
+
+
+def test_a_new_database_starts_without_the_own_code(app):
+    app.old_records("def update(connection): raise ValueError('not for a new database')")
+    app.generate(cls("Person", text("first"))).first(["POST", "/person/", {"first": "Ada"}])
+    app.generate(cls("Person", text("first"), text("note", is_optional=True))).updated()
+
+
+@pytest.mark.parametrize("code, says", [
+    (SPLIT + "        connection.execute(sa.text('UPDATE person SET nope = 1'))", "in line 11: "),
+    (SPLIT + "        raise KeyError('last')", "old_records.py failed in line 11: KeyError: 'last'"),
+    (SPLIT + "        connection.commit()", "must not commit or roll back"),
+    ("def other(connection): pass", "it has no function update(connection)"),
+    ("def update(connection) pass", "SyntaxError"),
+    ("import no_such_module", "ModuleNotFoundError: No module named 'no_such_module'"),
+    # It ran, and the records still have no value.
+    ("def update(connection): pass", "Person.last is new and required, and 2 records have no value for it"),
+    ("import sys\ndef update(connection): sys.exit('stop here')", "stop here"),
+])
+def test_when_the_own_code_fails_the_records_are_as_before(app, code, says):
+    split(app).old_records(code)
+    before = app.dump()
+    with pytest.raises(SystemExit) as stopped:
+        app.start()
+    assert says in stopped.value.code and app.dump() == before and app.copies() == []
+    app.old_records(SPLIT)
+    assert app.updated(PERSONS)[0][1]["last"] == "Turing"
+
+
+def test_own_code_that_leaves_a_link_to_nothing_is_refused(sqlite_app):
+    def shop(*more):
+        author = cls("Author", text("name"))
+        book = cls("Book", text("title"), *more)
+        return {"types": (author, book), "links": [link("writes", ("author", author), ("books", book))]}
+
+    def generate(*more):
+        made = shop(*more)
+        sqlite_app.generate(*made["types"], associations=made["links"])
+
+    generate()
+    sqlite_app.first(["POST", "/author/", {"name": "Herbert"}], ["POST", "/book/", {"title": "Dune", "author": 1}])
+    generate(text("note", is_optional=True))
+    sqlite_app.old_records("def update(connection): connection.exec_driver_sql('DELETE FROM author')")
+    before = sqlite_app.dump()
+    with pytest.raises(SystemExit, match="after old_records.py, records refer to missing ones"):
+        sqlite_app.start()
+    assert sqlite_app.dump() == before and sqlite_app.copies() == []
+
+
+def test_own_code_for_a_database_that_fits_waits_for_the_change_and_says_so(app):
+    app.generate(cls("Person", text("name"))).first(PERSON)
+    app.old_records(SPLIT)
+    before = app.dump()
+    for _ in range(2):  # each start says it, and changes nothing
+        assert app.start(PERSONS) == [[{"id": 1, "name": "Ada Lovelace"}]]
+        assert "old_records.py did not run, as the" in app.log and app.dump() == before and app.copies() == []
+    app.generate(cls("Person", text("first"), text("last")))
+    assert app.updated(PERSONS) == [[{"id": 1, "first": "Ada", "last": "Lovelace"}]]
+
+
+def test_own_code_that_waits_is_not_noted_with_a_rename(app):
+    app.generate(cls("Book", text("title"), text("note"))).first(["POST", "/book/", {"title": "Dune", "note": "old"}])
+    renames = [("Book.title", "x"), ("Book.note", "title"), ("Book.x", "note")]
+    app.old_records("def update(connection): connection.exec_driver_sql(\"UPDATE book SET title = 'ran'\")")
+    app.generate(cls("Book", text("title"), text("note")), renames=renames)
+    assert app.start(BOOKS) == [[{"id": 1, "title": "old", "note": "Dune"}]] and "old_records.py did not run" in app.log
+    app.generate(cls("Book", text("title"), text("note"), text("more", is_optional=True)), renames=renames)
+    assert app.updated(BOOKS)[0][0]["title"] == "ran"
+
+
+def test_a_refusal_says_that_own_code_runs_once(app):
+    """It was there when the database was made, so it is of an earlier change."""
+    app.old_records(SPLIT)
+    split(app).refused()
+    assert "It runs once for each content: change the file to have it run again." in app.log
+    app.old_records(SPLIT + "    # again")
+    assert app.updated(PERSONS)[0][0]["first"] == "Ada"
+
+
+def test_renames_keep_the_records_and_their_links(app):
+    """A parent class, its subclass, attributes of both, a link to one and a link to many."""
+    def generate(parent, child, title, pages, author, writers, **options):
+        person = cls("Author", text("name"))
+        book, comic = cls(parent, text(title)), cls(child, number(pages))
+        app.generate(person, book, comic, generalizations=[Generalization(book, comic)], associations=[
+            link("writes", (author, person), ("books", book)),
+            link("liked", (writers, person), ("likes", book), to_one=(0, "*"))], **options)
+
+    generate("Book", "Comic", "title", "pages", "author", "fans")
+    app.first(["POST", "/author/", {"name": "Herge"}],
+              ["POST", "/comic/", {"title": "Tintin", "pages": 62, "author": 1, "fans": [1]}])
+    generate("Volume", "Strip", "name", "length", "writer", "followers", renames=[
+        ("Book", "Volume"), ("Volume.title", "label"), ("Comic", "Strip"), ("Volume.label", "name"),
+        ("Strip.pages", "length"), ("Volume.author", "writer"), ("liked.fans", "followers")])
+    loaded, listed = app.updated(["GET", "/strip/1/", None], ["GET", "/volume/", None])
+    assert (loaded["strip"]["name"], loaded["strip"]["length"], loaded["strip"]["writer_id"]) == ("Tintin", 62, 1)
+    assert listed[0]["type_spec"] == "strip" and app.sql("SELECT likes, followers FROM liked") == [(1, 1)]
+    assert "renamed Book to Volume; renamed Comic to Strip; renamed Volume.title to label" in app.said
+    assert "not in the model" not in app.said and "added" not in app.said
+
+
+def test_a_name_that_is_free_again_is_not_taken_for_the_old_one(app):
+    app.generate(cls("Book", text("title"))).first(BOOK)
+    renames = [("Book.title", "name"), ("Book", "Volume")]
+    app.generate(cls("Volume", text("name")), renames=renames).updated()
+    app.generate(cls("Volume", text("name"), text("title", is_optional=True)), cls("Book", text("title")),
+                 renames=renames)
+    app.updated(["POST", "/book/", {"title": "Emma"}])
+    # Two names that change places, and a class that takes a name given up before.
+    renames += [("Volume.name", "old"), ("Volume.title", "name"), ("Volume.old", "title"), ("Volume", "Work"),
+                ("Book", "Volume")]
+    app.generate(cls("Work", text("title"), text("name", is_optional=True)), cls("Volume", text("title")),
+                 renames=renames)
+    works, volumes = app.updated(["GET", "/work/", None], ["GET", "/volume/", None])
+    assert works == [{"id": 1, "title": "Dune", "name": None}] and volumes == [{"id": 1, "title": "Emma"}]
+
+
+def test_two_names_that_change_places_when_nothing_else_differs(app):
+    app.generate(cls("Book", text("title"), text("note"))).first(["POST", "/book/", {"title": "Dune", "note": "old"}])
+    renames = [("Book.title", "x"), ("Book.note", "title"), ("Book.x", "note")]
+    app.generate(cls("Book", text("title"), text("note")), renames=renames)
+    assert app.updated(BOOKS) == [[{"id": 1, "title": "old", "note": "Dune"}]]
+    # A rename that the database has nothing for changes nothing, and leaves no copy.
+    app.generate(cls("Book", text("title"), text("note")), renames=[*renames, ("Book.gone", "title")])
+    assert app.quiet()
+
+
+def test_a_rename_of_an_abstract_class_and_of_an_attribute_with_several_values(app):
+    def generate(parent, tags, **options):
+        item = Class(parent, attributes={text(tags, multiplicity=Multiplicity(0, "*"))}, is_abstract=True)
+        book = cls("Book", text("title"))
+        app.generate(item, book, generalizations=[Generalization(item, book)], **options)
+
+    generate("Item", "tags")
+    app.first(["POST", "/book/", {"title": "Dune", "tags": ["a", "b"]}])
+    generate("Thing", "words", renames=[("Item.tags", "words"), ("Item", "Thing")])
+    assert app.updated(BOOKS)[0][0]["words"] == ["a", "b"]
+
+
+def test_a_rename_before_own_code_and_one_that_fails_with_it(app):
+    app.generate(cls("Human", text("name"))).first(["POST", "/human/", {"name": "Ada Lovelace"}])
+    app.generate(cls("Person", text("first"), text("last")), renames=[("Human", "Person")])
+    app.old_records(SPLIT + "        raise ValueError(name)")
+    before = app.dump()
+    with pytest.raises(SystemExit, match="ValueError: Ada Lovelace"):
+        app.start()
+    assert app.dump() == before
+    app.old_records(SPLIT)
+    assert app.updated(PERSONS)[0][0]["first"] == "Ada"
+
+
+def test_a_rename_that_besser_migrate_made_is_not_made_again(sqlite_app):
+    sqlite_app.generate(cls("Book", text("title"))).first(BOOK)
+    sqlite_app.generate(cls("Book", text("name")), renames=[("Book.title", "name")])
+    assert sqlite_app.migrate("--rename", "Book.title=name")["ok"]
+    assert sqlite_app.start(BOOKS) == [[{"id": 1, "name": "Dune"}]] and sqlite_app.quiet()
+
+
+def test_an_app_without_either_has_nothing_noted(app):
+    app.generate(cls("Book", text("title"))).first(BOOK)
+    with app.connection() as connection:
+        assert sa.inspect(connection).get_view_names() == []
+
+
+@pytest.mark.parametrize("starts_between", [False, True])
+def test_a_rename_to_the_name_of_a_removed_attribute(app, starts_between):
+    app.generate(cls("Book", text("title"), text("name", is_optional=True)))
+    app.first(["POST", "/book/", {"title": "Dune", "name": "NICK"}])
+    if starts_between:
+        app.generate(cls("Book", text("title"))).updated()
+    app.generate(cls("Book", text("name")), renames=[("Book.title", "name")])
+    assert app.updated(BOOKS) == [[{"id": 1, "name": "Dune"}]]
+    assert "kept the values of book.name of before as name_old; renamed Book.title to name" in app.said
+    assert app.sql("SELECT name, name_old FROM book") == [("Dune", "NICK")]
+    # Once more, with another attribute.
+    app.generate(cls("Book", text("name"), text("label", is_optional=True)), renames=[("Book.title", "name")]).updated()
+    app.start(["PUT", "/book/1/", {"name": "Dune", "label": "L"}])
+    app.generate(cls("Book", text("name")), renames=[("Book.title", "name"), ("Book.label", "name")])
+    app.updated()
+    assert app.sql("SELECT name, name_old, name_old1 FROM book") == [("L", "NICK", "Dune")]
+
+
+def test_a_rename_to_the_name_of_the_field_that_was_split(app):
+    split(app).old_records(SPLIT)
+    app.updated()
+    app.start(["PUT", "/person/1/", {"first": "Augusta", "last": "King"}])
+    app.generate(cls("Person", text("name"), text("last")), renames=[("Person.first", "name")])
+    assert [one["name"] for one in app.updated(PERSONS)[0]] == ["Augusta", "Alan"]
+
+
+@pytest.mark.parametrize("starts_between", [False, True])
+def test_a_rename_to_the_name_of_a_removed_class(app, starts_between):
+    """With a link to each, whose column has the name of the other one too."""
+    def generate(types, links, **options):
+        made = {name: cls(name, text("title")) for name in types}
+        made["Review"] = cls("Review", text("stars"))
+        app.generate(*made.values(), associations=[
+            link(f"of_{end}", (end, made[name]), (f"{end}_reviews", made["Review"]), to_one=(0, 1))
+            for end, name in links.items()], **options)
+
+    generate(["Book", "Volume"], {"book": "Book", "volume": "Volume"})
+    app.first(["POST", "/book/", {"title": "Dune"}], ["POST", "/volume/", {"title": "OLD"}],
+              ["POST", "/volume/", {"title": "OLDER"}], ["POST", "/review/", {"stars": "5", "book": 1, "volume": 2}])
+    if starts_between:
+        generate(["Book"], {"book": "Book"})
+        app.updated()
+    generate(["Volume"], {"volume": "Volume"}, renames=[("Book", "Volume"), ("Review.book", "volume")])
+    volumes, review = app.updated(["GET", "/volume/", None], ["GET", "/review/1/", None])
+    assert volumes == [{"id": 1, "title": "Dune"}] and review["review"]["volume_id"] == 1
+    assert "kept the table volume of before as volume_old; renamed Book to Volume" in app.said
+    assert app.sql("SELECT title FROM volume_old ORDER BY id") == [("OLD",), ("OLDER",)]
+    assert app.sql("SELECT volume_id_old FROM review") == [(2,)]
+
+
+def test_a_removed_class_that_was_known_stays_known_under_its_new_name(app):
+    """Else the app would ask whether a class like it is its new name."""
+    app.generate(cls("Book", number("pages")), cls("Volume", text("title"))).first(
+        ["POST", "/book/", {"pages": 412}], ["POST", "/volume/", {"title": "OLD"}])
+    app.generate(cls("Book", number("pages"))).start()  # notes that Volume is left over
+    app.generate(cls("Volume", number("pages")), cls("Work", text("title")), renames=[("Book", "Volume")])
+    assert app.updated(["GET", "/volume/", None], ["GET", "/work/", None]) == [[{"id": 1, "pages": 412}], []]
+
+
+def test_a_rename_of_an_attribute_of_a_removed_class_is_not_one_of_the_class_that_has_its_name(app):
+    app.generate(cls("Book", text("title")), cls("Volume", text("title"))).first(
+        BOOK, ["POST", "/volume/", {"title": "Emma"}])
+    app.generate(cls("Book", text("title")), renames=[("Book.title", "name"), ("Volume", "Book")])
+    assert app.updated(BOOKS) == [[{"id": 1, "title": "Emma"}]]
+
+
+def test_a_rename_of_a_subclass_to_the_name_of_a_removed_one_keeps_them_apart(app):
+    def generate(*children, **options):
+        item, made = cls("Item", text("title")), [cls(name) for name in children]
+        app.generate(item, *made, generalizations=[Generalization(item, one) for one in made], **options)
+
+    generate("Book", "Volume")
+    app.first(["POST", "/book/", {"title": "Dune"}], ["POST", "/volume/", {"title": "OLD"}])
+    generate("Volume", renames=[("Book", "Volume")])
+    [problem] = app.refused()
+    assert problem.startswith("1 record of Item is of the class volume_old, which is not in the model any more")
+    assert "taken back: kept the table volume of before as volume_old; renamed Book to Volume." in app.log
+
+
+def test_a_rename_when_the_model_has_both_names_again_is_not_guessed(app):
+    """Either 'name' was removed before the rename, or the database has had it and 'title' is a new one."""
+    title, name = text("title"), text("name", is_optional=True)
+    app.generate(cls("Book", title, name)).first(["POST", "/book/", {"title": "Dune", "name": "NICK"}])
+    renames, before = [("Book.title", "name")], app.dump()
+    app.generate(cls("Book", text("title", is_optional=True), text("name", is_optional=True)), renames=renames)
+    with pytest.raises(SystemExit, match="book.title was renamed to name, and the database and the model have both"):
+        app.start()
+    assert app.dump() == before and app.copies() == []
+    app.generate(cls("Book", text("name", is_optional=True)), renames=renames).updated()
+    app.generate(cls("Book", text("title", is_optional=True), text("name", is_optional=True)), renames=renames)
+    assert app.updated(BOOKS) == [[{"id": 1, "title": None, "name": "Dune"}]]
+
+
+def test_a_rename_that_the_database_has_had_can_be_taken_out_of_the_model(sqlite_app):
+    """The other way out of that question."""
+    app = sqlite_app
+    app.generate(cls("Book", text("title"))).first(BOOK)
+    renames = [("Book.title", "name")]
+    app.generate(cls("Book", text("name")), renames=renames)
+    assert app.migrate("--rename", "Book.title=name")["ok"]
+    app.generate(cls("Book", text("name"), text("title", is_optional=True)), renames=renames)
+    assert app.migrate()["ok"]
+    with pytest.raises(SystemExit, match="take it out of the renames in the model file"):
+        app.start()
+    app.generate(cls("Book", text("name"), text("title", is_optional=True)))
+    assert app.start(BOOKS) == [[{"id": 1, "name": "Dune", "title": None}]] and app.quiet()
+
+
+def test_a_rename_of_a_link_that_was_an_attribute(app):
+    def generate(end, *attributes, **options):
+        author = cls("Author", text("name"))
+        book = cls("Book", text("title"), *attributes)
+        app.generate(author, book, associations=[link("writes", (end, author), ("books", book))] if end else (), **options)
+
+    generate(None, text("author", is_optional=True))
+    app.first(["POST", "/author/", {"name": "Herbert"}])
+    generate("author")
+    app.updated(["POST", "/book/", {"title": "Dune", "author": 1}])
+    generate("writer", renames=[("Book.author", "writer")])
+    assert app.updated(BOOKS)[0][0]["writer_id"] == 1
+
+
+def test_a_rename_to_a_removed_name_in_another_case(sqlite_app):
+    sqlite_app.generate(cls("Book", text("title"), text("Name", is_optional=True)))
+    sqlite_app.first(["POST", "/book/", {"title": "Dune", "Name": "NICK"}])
+    sqlite_app.generate(cls("Book", text("name")), renames=[("Book.title", "name")])
+    assert sqlite_app.updated(BOOKS) == [[{"id": 1, "name": "Dune"}]]
+
+
+def test_without_alembic_a_renamed_attribute_is_not_hidden(app):
+    app.generate(cls("Book", text("title", is_optional=True), text("name", is_optional=True)))
+    app.first(["POST", "/book/", {"title": "Dune", "name": "NICK"}])
+    app.generate(cls("Book", text("name", is_optional=True)), renames=[("Book.title", "name")])
+    assert "the attribute title of its table book has values and another name in the model" in stopped_without_alembic(app)
+    assert app.updated(BOOKS) == [[{"id": 1, "name": "Dune"}]]

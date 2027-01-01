@@ -396,7 +396,7 @@ class BackendGenerator(GeneratorInterface):
         FROM python:3.9-slim
         WORKDIR /app
 
-        COPY main_api.py extensions.py* /app/
+        COPY main_api.py extensions.py* old_records.py* /app/
         {accounts_copy}COPY database.py database_update.py /app/
         COPY bal_stdlib.py /app
         COPY pydantic_classes.py /app

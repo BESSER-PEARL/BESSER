@@ -177,7 +177,7 @@ After a model change
 ``besser run`` starts on the database of the earlier runs:
 
 - ``backend``: the application changes the tables when it starts and keeps the rows. When they do not fit the model,
-  as after a rename, it stops with exit status 1 and says what to do: :doc:`migrate` changes an SQLite database and
+  as after a rename by hand, it stops with exit status 1 and says what to do: :doc:`migrate` changes an SQLite database and
   keeps its rows. Without the ``alembic`` package it can start on tables it did not change, and requests on a class that
   changed can answer 500. A warning names the file then:
 

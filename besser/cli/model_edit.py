@@ -1746,6 +1746,7 @@ def rename(editor: ModelEditor, path: str, new_name: str, keep_pages: bool = Fal
         summary += _relink(editor, old_name, new_name)
     if isinstance(element, Class):
         summary += _ends_named_after(editor, element, old_name, new_name)
+    _note_rename(editor, element, old_name, new_name)
 
     def check(model: DomainModel) -> str | None:
         try:
@@ -1755,6 +1756,28 @@ def rename(editor: ModelEditor, path: str, new_name: str, keep_pages: bool = Fal
         return None
 
     return Edited(editor.finish(), summary, check, editor.warnings, gui_check=filters_follow)
+
+
+def _note_rename(editor: ModelEditor, element: Any, old: str, new: str) -> None:
+    """Add the rename of a class, attribute or association end to the ``renames`` of the model: the generated backend
+    makes it in its database."""
+    association = editor.association_of(element) if isinstance(element, Property) else None
+    if association is not None and all(end.multiplicity.max > 1 for end in association.ends):
+        old = f"{association.name}.{old}"  # it has a table of its own
+    elif isinstance(element, Property) and (association is not None or isinstance(element.owner, Class)):
+        old = editor.describe(element)
+    elif not isinstance(element, Class):
+        return
+    item, renames = f"({_q(old)}, {_q(new)})", editor.collection(editor.model, "renames")
+    model = editor.src.assignment(editor.model_var)
+    if renames is not None:
+        editor.add_to_literal(renames, item)
+    elif model is not None:
+        editor.src.insert_after(model, f"# Earlier names, oldest first: the application renames them in its database too\n"
+                                       f"{editor.model_var}.renames = [{item}]\n")
+    else:
+        editor.warnings.append(f"the rename could not be noted in {editor.path.name}: 'besser migrate' makes it in a "
+                               "database")
 
 
 def _rename_in_filters(editor: ModelEditor, element: Any,

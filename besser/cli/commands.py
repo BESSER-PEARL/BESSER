@@ -980,7 +980,7 @@ def init(folder: str = ".", kind: str | None = None, empty: bool = False) -> Res
     if kind is not None and kind not in STARTERS:
         return failure("init", f"unknown kind '{kind}'; kinds: {', '.join(STARTERS)}", data=data)
     if empty and data["kind"] not in EMPTY:
-        return failure("init", f"--empty is for --kind {' and '.join(EMPTY)}: a {kind} model starts from its example",
+        return failure("init", f"--empty is for --kind {' and '.join(EMPTY)}: the {kind} model starts from its example",
                        data=data)
     if root.exists() and not root.is_dir():
         return failure("init", f"{root.as_posix()} is a file: init takes the project's folder (default: the current "

@@ -121,6 +121,34 @@ def test_the_code_of_the_topics_runs_on_the_example_of_the_guide(besser, write, 
     assert "tests: 5 passed" in run.stdout
 
 
+def test_the_page_of_the_ui_topic_fits_the_generated_app(besser, tmp_path):
+    """Each name it imports is exported where it says, and it looks like a generated page. That it compiles and shows
+    the linked records needs Node.js, which this test does without."""
+    assert besser("init", "--kind", "gui").returncode == 0
+    lines = ["remove Book", "remove Author", *_operations(besser("guide").stdout)]
+    assert besser("model", "batch", "-", stdin="\n".join(lines)).returncode == 0
+    assert besser("build").returncode == 0
+    topic = besser("guide", "ui").stdout
+    page = topic.split("```tsx\n")[1].split("```")[0]
+    source = tmp_path / "web_app" / "frontend" / "src"
+    imports = re.findall(r'^import (?:type )?\{ (.+?) \} from "\./(.+?)"', page, re.M)
+    assert {path for _, path in imports} == {"api/generated/client", "api/generated/types", "components/Navigation",
+                                             "extensions.runtime"}
+    for name, path in imports:
+        file = next(file for suffix in (".ts", ".tsx") if (file := source / f"{path}{suffix}").is_file())
+        assert re.search(rf"^export (const|interface|type) {name}\b", file.read_text(encoding="utf-8"), re.M), name
+    types = (source / "api" / "generated" / "types.ts").read_text(encoding="utf-8")
+    assert "customer: Customer | null;" in types.split("interface InvoiceDetailed ")[1].split("}")[0]
+    generated = (source / "pages" / "Invoices.tsx").read_text(encoding="utf-8")
+    for look in re.findall(r'className="[^"]+"', page):
+        assert look in generated
+    # The rows that add-screen shows unless it is told otherwise, which two runs took for the ten they were asked for.
+    assert "5 rows a page unless `--rows 10`" in topic
+    assert besser("model", "add-class", "Note", "text:str", "--screen").returncode == 0
+    assert besser("build").returncode == 0
+    assert '"rowsPerPage": 5,' in (source / "pages" / "Notes.tsx").read_text(encoding="utf-8")
+
+
 def test_a_topic_names_the_folders_of_the_project(besser):
     outside = besser("guide", "code").stdout
     assert "`<backend>/extensions.py`" in outside

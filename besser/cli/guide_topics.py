@@ -301,7 +301,7 @@ TOPICS = {
     "code": "a route and a rule to copy",
     "api": "request bodies and answers",
     "tests": "the `client` fixture",
-    "run": "start it, keep old records (`old_records.py`)",
+    "run": "start it, old rows (`old_records.py`, `besser migrate`)",
     "settings": "options of `besser.toml`, what a build makes",
     "agent": "every change to a conversational agent",
 }

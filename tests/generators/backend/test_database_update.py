@@ -1595,6 +1595,16 @@ def test_a_name_that_is_free_again_is_not_taken_for_the_old_one(app):
     assert works == [{"id": 1, "title": "Dune", "name": None}] and volumes == [{"id": 1, "title": "Emma"}]
 
 
+def test_two_names_that_change_places_when_nothing_else_differs(app):
+    app.generate(cls("Book", text("title"), text("note"))).first(["POST", "/book/", {"title": "Dune", "note": "old"}])
+    renames = [("Book.title", "x"), ("Book.note", "title"), ("Book.x", "note")]
+    app.generate(cls("Book", text("title"), text("note")), renames=renames)
+    assert app.updated(BOOKS) == [[{"id": 1, "title": "old", "note": "Dune"}]]
+    # A rename that the database has nothing for changes nothing, and leaves no copy.
+    app.generate(cls("Book", text("title"), text("note")), renames=[*renames, ("Book.gone", "title")])
+    assert app.quiet()
+
+
 def test_a_rename_of_an_abstract_class_and_of_an_attribute_with_several_values(app):
     def generate(parent, tags, **options):
         item = Class(parent, attributes={text(tags, multiplicity=Multiplicity(0, "*"))}, is_abstract=True)

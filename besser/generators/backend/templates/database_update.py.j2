@@ -156,7 +156,7 @@ def _fit(engine, opened, file, base):
                 _tell(comparison)
                 return None
 
-    copy, done, differs = None, [], comparison and (comparison.changes or comparison.problems)
+    copy, done, fits, differs = None, [], False, comparison and (comparison.changes or comparison.problems)
     try:
         with opened.connect() as connection:
             _lock(connection)
@@ -168,15 +168,17 @@ def _fit(engine, opened, file, base):
                 return None
             # Again: another process may have made the changes meanwhile.
             comparison, steps = Comparison(connection, base), Steps(connection)
-            differs = comparison.changes or comparison.problems
-            if not (differs and steps.waiting):
+            fits = not comparison.changes and not comparison.problems
+            # Two names that changed places fit the model, and their values do not.
+            differs = not fits or steps.renames
+            if not steps.waiting:
                 _refuse(comparison, name, engine)
             if differs and file:
                 copy, is_new = _copy(file)
                 new_copy = copy if is_new else None
             if differs and steps.waiting:
                 broken = comparison.broken_references()[0]
-                done = steps.take(base)
+                done = steps.take(base, runs_code=steps.has_new_code and not fits)
                 comparison = Comparison(connection, base)
                 _refuse(comparison, name, engine)
                 if comparison.broken_references()[0] > broken:
@@ -186,6 +188,8 @@ def _fit(engine, opened, file, base):
             comparison.mark_tables()
             steps.note()
             connection.commit()
+            if new_copy and not done and not comparison.changes:
+                new_copy.unlink(missing_ok=True)
     except SystemExit:
         if new_copy:
             new_copy.unlink(missing_ok=True)
@@ -205,7 +209,7 @@ def _fit(engine, opened, file, base):
             "the app again." + ("\nThe previous version of the app still works with this database." if comparison else "")
         ) from exc
     _tell(comparison)
-    if steps.has_new_code and not differs:
+    if steps.has_new_code and fits:
         logger.warning("%s did not run, as the %s fits the model already. It runs once it has another content and the "
                        "model has changed.", OWN_FILE.name, name)
     if done or comparison.changes:
@@ -354,19 +358,22 @@ class Steps:
         self.now = {"renames": [list(rename) for rename in RENAMES], "code": mark}
         self.has_new_code = mark != self.noted["code"]
         self.waiting = self.now != self.noted
+        known = next((number for number, (old, now) in enumerate(itertools.zip_longest(
+            self.noted["renames"], self.now["renames"])) if old != now), len(RENAMES))
+        self.renames = self.now["renames"][known:]  # those after the ones that the database has had
 
     def note(self):
         if self.waiting:
             self.connection.exec_driver_sql(f"DROP VIEW IF EXISTS {STEPS}")
             self.connection.exec_driver_sql(f"CREATE VIEW {STEPS} AS SELECT '{json.dumps(self.now)}' AS done")
 
-    def take(self, base):
-        """Make the renames, then run the code, in the transaction of the connection: what was done, in words."""
+    def take(self, base, runs_code):
+        """Make the renames, then run the code if ``runs_code``, in the transaction of the connection: what was done, in words."""
         is_sqlite = self.connection.dialect.name == "sqlite"
         if is_sqlite:  # a renamed table or column takes the links to it along
             self.connection.exec_driver_sql("PRAGMA legacy_alter_table = OFF")
         done = self._rename(base)
-        if self.has_new_code:
+        if runs_code:
             self._run_code()
             done.append(f"ran {OWN_FILE.name}")
         if is_sqlite:
@@ -394,13 +401,10 @@ class Steps:
                 sa.event.remove(self.connection, ending, refuse)
 
     def _rename(self, base):
-        """The renames after those that the database has had. One that it has nothing for, such as of an attribute that
-        was added since the last start or that 'besser migrate' renamed, changes nothing."""
-        noted = self.noted["renames"]
-        known = next((number for number, (old, now) in enumerate(itertools.zip_longest(noted, self.now["renames"]))
-                      if old != now), len(noted))
+        """A rename that the database has nothing for, such as of an attribute that was added since the last start or that
+        'besser migrate' renamed, changes nothing."""
         classes, members, done = [], [], []
-        for old, new in self.now["renames"][known:]:
+        for old, new in self.renames:
             owner, _, member = old.partition(".")
             (members if member else classes).append((len(classes), owner, member, new))
         for _, old, _, new in classes:

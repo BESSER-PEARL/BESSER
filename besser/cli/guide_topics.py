@@ -108,7 +108,8 @@ _UI = """\
 
 What the page commands cannot make goes in `<frontend>/src/extensions.tsx`, which is yours; never edit a generated
 page. Type each export `Extensions["routes"]`... (`import type { Extensions } from "./extensions.runtime"`):
-- `routes` `[{path, element}]`, `menuLinks` `[{label, to}]`, `pageSections` `{Invoices: <X />}` by page.
+- `routes` `[{path, element}]`, `menuLinks` `[{label, to}]`.
+- By page: `pageTops` `{Invoices: <X />}` goes under the menu, above the page's content; `pageSections` at its end.
 - By class: `columns` `{Invoice: [{label, render}]}`, `tableLinks` `{Invoice: [{label, href}]}`, `rowActions`
   `{Invoice: [{label, onClick}]}`.
 

@@ -4,17 +4,17 @@ import json
 import logging
 import os
 import re
-from typing import Any, Dict, List, Optional, Sequence, Set
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 from jinja2 import DictLoader
 
 from besser.BUML.metamodel.gui.graphical_ui import LOOSE_TEXT_TAG
-from besser.utilities.generation_trace import trace_source, traced_environment
+from besser.utilities.generation_trace import extract_trace_regions, trace_source, traced_environment
 from besser.utilities.provenance import BESSER_URL
 
 from .current_link import CURRENT_CLASS, mark_current_links
 from .login import NO_BACKEND, holds_login
-from .menu_button import add_menu_buttons
+from .menu_button import NO_MENU_TAGS, add_menu_buttons, is_menu
 from .routes import page_route
 from .serialization import readable_name
 from .shared_parts import OWN_MENU, SharedPart, find_shared_parts, link_address
@@ -64,6 +64,8 @@ _OPEN_TYPES = frozenset({
     "container", "wrapper", "component", "text", "link", "link-button", "image", "menu", "menu-button", "input", "alert",
     "embedded-content", "agent-component", "login",
 })
+# What src/extensions.tsx adds above the content of a page, as the page shows it
+_PAGE_TOP = re.compile(r"(?: *<SignedInOnly>\n)? *<PageExtras [^\n]* top />\n(?: *</SignedInOnly>\n)?")
 _PLAIN_ATTRIBUTE = re.compile(r"(aria|data)(-[a-z0-9]+)+")
 """An HTML attribute that TSX takes on every element, whatever its name."""
 
@@ -121,6 +123,41 @@ def _is_page_address(address: Optional[str]) -> bool:
     return bool(text) and (scheme is None or scheme[1].lower() in ("http", "https"))
 
 
+def _shown_parts(node: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+    """``node`` and the parts in it, without the boxes whose links are not the menu of the page."""
+    yield node
+    for child in node.get("children") or []:
+        if (child.get("tag") or "").lower() not in NO_MENU_TAGS:
+            yield from _shown_parts(child)
+
+
+def _page_top(components: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], int]:
+    """Where the content of a serialized page begins: the list that holds it, and the place in that list. This is the
+    start of its ``<main>``, and behind the menu or header that comes before the first table, form or the like."""
+    boxes = list(components)
+    for node in boxes:
+        if (node.get("tag") or "").lower() == "main" and node.get("type") == "container" and node.get("children"):
+            components = node["children"]
+            break
+        boxes += node.get("children") or []
+    for index, node in enumerate(components):
+        tag = (node.get("tag") or "").lower()
+        if tag == "header" or is_menu(node):
+            return components, index + 1
+        if tag in NO_MENU_TAGS:
+            break
+        parts = list(_shown_parts(node))
+        has_data = any(part.get("type") not in _OPEN_TYPES | {"button", "action-button"} for part in parts)
+        if any(map(is_menu, parts)):
+            after = [part for part in components[index + 1:]
+                     if (part.get("tag") or "").lower() not in ("footer", LOOSE_TEXT_TAG)]
+            # A bar with the menu in it, or a box around the whole page
+            return (components, index + 1) if after and not has_data else _page_top(node["children"])
+        if has_data:
+            break
+    return components, 0
+
+
 class _PageRenderContext:
     def __init__(self, record_class: Optional[str] = None) -> None:
         self.imports: Set[str] = set()
@@ -169,7 +206,7 @@ class PageBuilderMixin:
         closing = "    </div>\n"
         if jsx.endswith(closing):
             return jsx[:-len(closing)] + extras + closing
-        return "    <>\n" + jsx + extras + "    </>\n"
+        return "    <>\n" + extras.replace(" />", " top />") + jsx + extras + "    </>\n"
 
     def _build_selector_style_map(self) -> Dict[str, Dict[str, Any]]:
         selector_style_map: Dict[str, Dict[str, Any]] = {}
@@ -215,6 +252,9 @@ class PageBuilderMixin:
             add_menu_buttons(page.get("components") or [])
             if f"src/pages/{component_name}.tsx" in self._own_menu_pages:
                 self._keep_menus(page.get("components") or [])
+            if page.get("components"):
+                holder, place = _page_top(page["components"])
+                holder.insert(place, {"type": "page-top", "page": component_name})
 
         self._shared_parts = find_shared_parts(
             pages,
@@ -255,6 +295,7 @@ class PageBuilderMixin:
                 + f"export default {component_name};\n"
             )
 
+            file_contents = self._without_top_on_an_edit(component_name, file_contents)
             self._write_traced(f"src/pages/{component_name}.tsx", file_contents,
                                trace_source(self._element_of(page), "page_builder.py#screen"))
 
@@ -273,6 +314,20 @@ class PageBuilderMixin:
             )
 
         return page_infos
+
+    def _without_top_on_an_edit(self, page: str, code: str) -> str:
+        """``code`` without the place for ``pageTops`` when its owner edited that line of the page before pages had the
+        place: both changes at one line would be a conflict."""
+        edited = self._pages_edited_without_top.get(f"src/pages/{page}.tsx")
+        if edited is None:
+            return code
+        before, after = _PAGE_TOP.split(extract_trace_regions(code)[0])
+        if f"{before.splitlines()[-1]}\n{after.splitlines()[0]}\n" in edited.replace("\r\n", "\n"):
+            return code
+        if self._uses_page_tops and not _PAGE_TOP.search(edited.replace("\r\n", "\n")):
+            logger.warning('src/pages/%s.tsx is edited where pageTops of src/extensions.tsx shows: to show it there, add '
+                           '<PageExtras page="%s" top /> to the page', page, page)
+        return _PAGE_TOP.sub("", code)
 
     @classmethod
     def _keep_menus(cls, components: List[Dict[str, Any]]) -> None:
@@ -624,6 +679,9 @@ class PageBuilderMixin:
                 + f"\n{indent_str}  </ul>\n"
                 + f"{indent_str}</nav>"
             )
+
+        if comp_type == "page-top":
+            return f"{indent_str}<PageExtras page={json.dumps(node['page'])} top />"
 
         if comp_type == "menu-button":
             context.imports.add("MenuButton")

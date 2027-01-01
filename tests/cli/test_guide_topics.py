@@ -93,8 +93,9 @@ def test_the_code_of_the_topics_runs_on_the_example_of_the_guide(besser, write, 
     assert besser("model", "batch", "-", stdin="\n".join(_operations(besser("guide").stdout))).returncode == 0
     assert besser("model", "add-attribute", "Invoice", "tax:float?", "--derived").returncode == 0
     code = besser("guide", "code").stdout
-    derived = re.search(r"`(invoice\.tax = .*)`", code)[1]
-    write("backend/extensions.py", code.split("```python\n")[1].split("```")[0] + f"    {derived}\n")
+    computed = next(line for line in re.findall(r"`besser (model add-constraint [^`]+)`", code) if "tax" in line)
+    assert "computes" in besser(*shlex.split(computed)).stdout
+    write("backend/extensions.py", code.split("```python\n")[1].split("```")[0])
     write("tests/test_customers.py", besser("guide", "tests").stdout.split("```python\n")[1].split("```")[0])
     write("tests/test_invoices.py", """
         def test_invoices(client):

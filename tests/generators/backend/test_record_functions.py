@@ -10,6 +10,7 @@ from besser.BUML.metamodel.structural import (
     Multiplicity, Property, StringType,
 )
 from besser.generators.backend import BackendGenerator
+from besser.generators.backend.api_generator import functions_not_run
 
 EXTENSIONS = textwrap.dedent("""
     from fastapi import HTTPException
@@ -204,6 +205,11 @@ def test_a_name_that_nearly_fits_is_said_when_generating_and_when_starting(run, 
     "def setup(app):\n    pass\n",
     # The listener that the guide of 9.1.0 shows, and functions of other kinds
     "def check_invoice(mapper, connection, invoice):\n    pass\n\n\ndef check_password(password, hashed):\n    pass\n",
+    # Listeners with exactly such a name
+    "from sqlalchemy import event\nfrom sql_alchemy import Invoice\n\n\n@event.listens_for(Invoice, 'before_insert')\n"
+    "def check_Invoice(mapper, connection, invoice):\n    pass\n",
+    "from sqlalchemy.event import listen\nfrom sql_alchemy import Line\n\n\ndef check_Line(mapper, connection, line):\n"
+    "    pass\n\n\nlisten(Line, 'before_insert', check_Line)\n",
     "def broken(:\n",
 ])
 def test_an_app_without_such_functions_gets_the_same_files(tmp_path, extensions):
@@ -245,3 +251,68 @@ def test_the_functions_see_the_computed_values_and_run_when_one_changes(run_gene
     """), uniform_responses=True)
 
     assert found == [[200, "101 is too much", 200, 200], [10, 0], [10]]
+
+
+def test_deleting_one_side_of_a_link_counts_for_the_other(run):
+    found = run("""
+        for name in "xyz":
+            send("POST", "/tag/", {"name": name})
+        send("PUT", "/invoice/1/", {"status": "OPEN", "tags": [1, 2, 3]})
+        found = []
+        for request in (("DELETE", "/tag/3/"), ("DELETE", "/invoice/1/tags/2/"), ("DELETE", "/tag/1/"),
+                        ("DELETE", "/tag/bulk/", [1]), ("DELETE", "/invoice/1/")):
+            found.append([send(*request), column("invoice", "total"), len(column("tag", "name"))])
+        print(json.dumps(found))
+    """, """
+        from fastapi import HTTPException
+
+
+        def check_Invoice(invoice, db):
+            if invoice.total and not invoice.tags:
+                raise HTTPException(422, "a tag is needed")
+
+
+        def after_change_Invoice(invoice, db):
+            invoice.total = 10 * len(invoice.tags) or invoice.total
+    """)
+
+    # The last tag stays, whichever way it is taken; an invoice that goes too needs none.
+    assert found == [[200, [20, 0], 2], [200, [10, 0], 2], [422, [10, 0], 2], [422, [10, 0], 2], [200, [0], 2]]
+
+
+def test_a_listener_with_such_a_name_is_left_to_sqlalchemy(run):
+    found = run("""
+        import importlib
+        status = [send("POST", "/tag/", {"name": name}) for name in ("bad", "good")]
+        importlib.reload(main_api)
+        print(json.dumps([status, send("POST", "/line/", {"amount": 13, "invoice": 1}),
+                          [line for line in log.lines if "extensions.py" in line]]))
+    """, """
+        from fastapi import HTTPException
+        from sqlalchemy import event
+        from sql_alchemy import Tag
+
+
+        @event.listens_for(Tag, "before_insert")
+        def check_Tag(mapper, connection, tag):
+            if tag.name == "bad":
+                raise HTTPException(422, "a bad tag")
+
+
+        def check_Line(line, db):
+            raise HTTPException(422, "never")
+    """)
+
+    assert found == [[422, 200], 422, []]
+
+
+def test_an_app_that_is_older_than_its_first_function_is_found(tmp_path):
+    BackendGenerator(_model(), output_dir=str(tmp_path)).generate()
+    extensions = tmp_path / "extensions.py"
+    assert not functions_not_run(str(tmp_path))
+    extensions.write_text("def setup(app):\n    pass\n\n\ndef check_Status(status, other):\n    pass\n", encoding="utf-8")
+    assert not functions_not_run(str(tmp_path))
+    extensions.write_text("def check_Line(line, db):\n    pass\n", encoding="utf-8")
+    assert functions_not_run(str(tmp_path))
+    BackendGenerator(_model(), output_dir=str(tmp_path)).generate()
+    assert not functions_not_run(str(tmp_path))

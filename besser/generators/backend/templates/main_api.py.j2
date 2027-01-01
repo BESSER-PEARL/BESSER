@@ -1,4 +1,5 @@
 {% if nearest_function %}
+import ast
 import difflib
 {% endif %}
 import importlib.util
@@ -250,9 +251,12 @@ if hasattr(extensions, "before_routers"):
 
 {{ nearest_function }}
 
+{{ listener_names }}
+
+_listeners = listener_names(extensions.__spec__.loader.get_source("extensions")) if extensions else ()
 for _name, _function in vars(extensions).items() if extensions else ():
     _near = nearest_function(_name, {{ classes | map(attribute="name") | list }}) if inspect.isfunction(_function) else None
-    if _near is None:
+    if _near is None or _name in _listeners:
         continue
     try:
         inspect.signature(_function).bind("record", "db")

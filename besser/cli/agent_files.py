@@ -66,7 +66,9 @@ Then `besser apply`, after any change (your own code too): it validates, builds 
 edits.
 
 Your own code never goes in a generated file; a build never overwrites it:
-- Backend routes, middleware, rules and computed values: `<backend>/extensions.py`.
+- Rules and computed values go in the model: `add-attribute Invoice "tax:float?" --derived`, then
+  `add-constraint Invoice "self.tax = self.total * 0.2"`.
+- Backend routes, middleware and other rules (`def check_Invoice(invoice, db)`): `<backend>/extensions.py`.
 - Other code: outside the generated folders. Tests: in `tests/`; check behaviour with them, not by reading the output.
 
 Before the first work of its kind, read its topic with `besser guide TOPIC`:

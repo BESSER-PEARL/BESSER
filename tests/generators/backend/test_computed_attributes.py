@@ -178,14 +178,21 @@ def test_a_change_computes_only_what_reads_it(run):
     assert found[1:] == [[200, {}], [200, {}]]
 
 
-def test_records_from_before_the_rules_get_their_values_when_the_app_starts(tmp_path):
-    def start(model, script):
+@pytest.fixture
+def start(tmp_path):
+    """Generate the app of a model over the one before, with its records, and run a script on it: what it prints,
+    and the log of the start with ``log=True``."""
+    def start_with(model, script, log=False):
         BackendGenerator(model, output_dir=str(tmp_path), uniform_responses=True).generate()
         done = subprocess.run([sys.executable, "-c", _PREAMBLE + textwrap.dedent(script)], cwd=str(tmp_path),
                               capture_output=True, text=True, timeout=120)
         assert done.returncode == 0, done.stderr
-        return json.loads(done.stdout.strip().splitlines()[-1])
+        found = json.loads(done.stdout.strip().splitlines()[-1])
+        return (found, done.stderr) if log else found
+    return start_with
 
+
+def test_records_from_before_the_rules_get_their_values_when_the_app_starts(start):
     lines = textwrap.dedent(START) + textwrap.dedent("""
         for index in range(30):
             send("POST", "/person/", {"name": "p", "lead": index or None})
@@ -292,3 +299,103 @@ def test_a_derived_attribute_without_a_rule_changes_no_file(tmp_path):
 
     assert "COMPUTED" not in (tmp_path / "database.py").read_text(encoding="utf-8")
     assert "fill_computed_values" not in (tmp_path / "main_api.py").read_text(encoding="utf-8")
+
+
+def _rentals(rule):
+    rental = Class("Rental", {
+        Property("days", IntegerType), Property("start", DateType), Property("factor", IntegerType, is_optional=True),
+        Property("due", DateType, is_derived=True, is_optional=True),
+        Property("size", IntegerType, is_derived=True, is_optional=True)})
+    return DomainModel("Rentals", types={rental}, associations={_link("leads", "lead", rental, "members", rental, (0, 1))},
+                       constraints={Constraint("r", rental, f"context Rental inv r: {rule}", "OCL")} if rule else set())
+
+
+def test_an_old_record_whose_value_cannot_be_computed_is_logged_and_keeps_its_value(start):
+    """One rental of 20260131 days ended the start of the whole app."""
+    read = """
+        def values(name):
+            return [record[name] for record in client.get("/rental/").json()]
+    """
+    assert start(_rentals(None), """
+        rental = {"days": 5, "start": "2026-01-01", "factor": 1}
+        bodies = [{**rental, "days": 20260131, "factor": 100}, rental, {**rental, "factor": 10 ** 18}]
+        found = [client.post("/rental/", json=body).status_code for body in bodies]
+        found += [client.put(f"/rental/{key}/", json={**bodies[key - 1], "lead": 3}).status_code for key in (1, 2)]
+        print(json.dumps(found))
+    """) == [200] * 5
+
+    found, log = start(_rentals("self.due = self.start.addDays(self.days)"), read + """
+        before = values("due")
+        sent = {"days": 9999999, "start": "2026-01-01"}
+        refused = [client.post("/rental/", json=sent), client.put("/rental/2/", json=sent),
+                   client.post("/rental/bulk/", json=[{**sent, "days": 1}, sent])]
+        print(json.dumps([before, [(answer.status_code, answer.json()["detail"]) for answer in refused],
+                          before == values("due")]))
+    """, log=True)
+    why = "The due of this Rental cannot be computed: date value out of range"
+    assert found == [[None, "2026-01-06", "2026-01-06"], [[422, why]] * 3, True]
+    assert f"Rental 1 keeps its due. {why}" in log
+
+    # The value of 1 is too large. It reads that of 3, as 2 does in the same round, which gets its value.
+    found, log = start(_rentals("self.size = if self.lead = null then self.factor else self.factor * self.lead.size endif"),
+                       textwrap.dedent(read) + 'print(json.dumps(values("size")))', log=True)
+    assert found == [None, 10 ** 18, 10 ** 18]
+    assert "Rental 1 keeps its size. The size of this Rental cannot be computed: it is too large" in log
+
+
+def test_a_database_record_that_cannot_be_read_does_not_stop_the_start(start):
+    script = """
+        import sqlite3
+        found = client.post("/rental/", json={"days": 1, "start": "2026-01-01"}).status_code
+        with sqlite3.connect("data/Rentals.db") as database:
+            database.execute("UPDATE rental SET start = 'soon'")
+        print(json.dumps(found))
+    """
+    assert start(_rentals(None), script) == 200
+
+    found, log = start(_rentals("self.due = self.start.addDays(self.days)"),
+                       'print(json.dumps(client.get("/").status_code))', log=True)
+    assert found == 200 and "could not be stored" in log
+
+
+def test_a_subclass_can_have_its_own_rule(start):
+    def staff(*rules):
+        employee = Class("Employee", {Property("salary", FloatType), Property("pay", FloatType, is_derived=True)})
+        manager, chief = Class("Manager", {Property("bonus", FloatType)}), Class("Chief", {Property("car", StringType)})
+        temp = Class("Temp", {Property("hours", FloatType)})
+        firm = Class("Firm", {Property("name", StringType), Property("costs", FloatType, is_derived=True)})
+        classes = {cls.name: cls for cls in (employee, manager, chief, temp, firm)}
+        return DomainModel("Staff", types=set(classes.values()),
+                           generalizations={Generalization(employee, manager), Generalization(manager, chief),
+                                            Generalization(employee, temp)},
+                           associations={_link("works", "firm", firm, "staff", employee, (0, 1))},
+                           constraints={Constraint(f"r{i}", classes[cls], f"context {cls} inv r{i}: {rule}", "OCL")
+                                        for i, (cls, rule) in enumerate(rules)})
+
+    people = """
+        def send(method, path, **body):
+            return client.request(method, path, json=body).status_code
+
+        def column(cls, name):
+            return [record[name] for record in client.get(f"/{cls}/").json()]
+    """
+    start(staff(), people + """
+        send("POST", "/firm/", name="f")
+        send("POST", "/employee/", salary=1, firm=1)
+        send("POST", "/manager/", salary=10, bonus=5, firm=1)
+        print(json.dumps(send("POST", "/chief/", salary=100, bonus=50, car="x", firm=1)))
+    """)
+    costs = ("Firm", "self.costs = self.staff.pay->sum()")
+    own = ("Manager", "self.pay = self.salary + self.bonus")
+    assert start(staff(("Employee", "self.pay = self.salary"), own, costs), people + """
+        found = [[column("employee", "pay"), column("firm", "costs")]]
+        for request in (["POST", "/manager/"], ["PUT", "/manager/2/"]):
+            found.append([send(*request, salary=20, bonus=5, firm=1), column("employee", "pay"), column("firm", "costs")])
+        print(json.dumps(found))
+    """) == [[[1, 15, 150], [166]], [200, [1, 15, 150, 25], [191]], [200, [1, 25, 150, 25], [201]]]
+
+    # Without a rule of the parent: each subclass its own.
+    assert start(staff(own, ("Temp", "self.pay = self.hours * 2"), costs), people + """
+        status = send("POST", "/temp/", salary=9, hours=4, firm=1)
+        print(json.dumps([status, column("employee", "pay"), column("firm", "costs")]))
+    """) == [200, [1, 25, 150, 25, 8], [209]]

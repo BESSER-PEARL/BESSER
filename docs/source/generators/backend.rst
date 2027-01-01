@@ -600,13 +600,15 @@ create, change and delete one record or many, and by your own routes. ``Invoice`
 - A refusal leaves nothing of the request behind. What ``after_change_X`` sets on records is stored with the request, and
   runs their functions too; what a function sets on its own record does not run it again. The checks come last.
 - The functions of a class run for its subclasses too. Adding or removing a many-to-many link counts as a change of both
-  records.
+  records, also when it goes because one of them is deleted.
 - ``db`` is the session of the request. Do not commit it: the request does.
 - **Generate the app again after you write the first one** (``besser build``, or ``besser apply``): an app whose
   ``extensions.py`` beside ``main_api.py`` has no such function is generated without the code that runs them. Later ones
-  are found when the app starts. The editor's download never sees your ``extensions.py``: generate in the folder of the app.
+  are found when the app starts. The app itself cannot warn about this, ``besser run`` does. The
+  editor's download never sees your ``extensions.py``: generate in the folder of the app.
 - A name that nearly fits (``check_invoices``), or a function that does not take the record and the session, is not run.
-  Both the generation and the start of the app log a warning that says so.
+  Both the generation and the start of the app log a warning that says so. A listener that you give to SQLAlchemy
+  (``listens_for``, ``listen``) is left to SQLAlchemy, whatever its name.
 - A record written with an SQL statement of your own (``db.query(Invoice).update(...)``) runs no function.
 
 .. _backend-database-after-a-model-change:
@@ -1253,6 +1255,10 @@ the backend computes ``x`` from it and stores it.
 - Put a value made of conditions in brackets: ``self.late = (self.days > 30 and self.open)``. A value that reads itself or
   the clock (``Date::today()``) is not computed. The generation logs a warning that gives the reason, and the rule stays
   a rule like any other.
+- A rule holds for the subclasses too, unless one has its own rule for the attribute: ``context Manager inv Pay:
+  self.pay = self.salary + self.bonus`` goes before the rule of ``Employee``.
+- A change whose value cannot be computed, such as a date after the year 9999, is refused with HTTP 422. An old record of
+  that kind keeps the value it has, and the log names it when the app starts.
 - A change that makes a value depend on itself, such as two people who lead each other, is refused with HTTP 422.
 
 The rules it can check navigate from ``self`` through attributes and association ends and use the operators,

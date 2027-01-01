@@ -187,6 +187,7 @@ COMPUTED = [
 {% endfor %}
 ]
 _WAYS_BACK = {way for *_, ways_back, _ in COMPUTED for way in ways_back}
+_HAS_RULE = {rule[:2] for rule in COMPUTED}
 {% endif %}
 {% if functions %}
 # check_X, before_delete_X and after_change_X of extensions.py, by name; main_api.py puts them here.
@@ -222,6 +223,9 @@ def _note_deleted(session, flush_context, instances):
             for link in sa_inspect(record).mapper.relationships:
                 if link.direction.name == "MANYTOONE":
                     getattr(record, link.key)  # loaded: after_change can still read it
+                elif link.secondary is not None and not link.viewonly:  # the other side loses this link
+                    for kind in ("after_change", "check"):
+                        notes[kind].update(dict.fromkeys(getattr(record, link.key)))
             _run("before_delete", record, session)
 {% endif %}
 
@@ -332,24 +336,45 @@ def _reading(session, records, moved, ways_back, steps):
     return _there(session, found)
 
 
+def _computes(cls, name, record):
+    """Whether the rule of ``cls`` is the one for ``record``: that of its own class goes before that of a parent."""
+    return next((owner for owner in type(record).__mro__ if (owner, name) in _HAS_RULE), None) is cls
+
+
 def _store(record, name, value, convert):
     """Set the computed value of ``record``, and say whether it is another one, which ``_write`` has to store. One that
     reads an empty value is empty: null, or the default of a column that cannot be null."""
-    try:
-        new = value(record)
-    except _Undefined:
-        new = None
     column = sa_inspect(type(record)).columns[name]
-    if isinstance(new, (int, float)) and not abs(new) < (2 ** 63 if convert is round else float("inf")):
-        raise HTTPException(status_code=422, detail=f"The {name} of this {type(record).__name__} is too large")
-    if new is None and not column.nullable and column.default is not None and column.default.is_scalar:
-        new = column.default.arg
-    elif new is not None and convert:
-        new = convert(new)
+    try:
+        try:
+            new = value(record)
+        except _Undefined:
+            new = None
+        if isinstance(new, (int, float)) and not abs(new) < (2 ** 63 if convert is round else float("inf")):
+            raise OverflowError("it is too large")
+        if new is None and not column.nullable and column.default is not None and column.default.is_scalar:
+            new = column.default.arg
+        elif new is not None and convert:
+            new = convert(new)
+    except SQLAlchemyError:
+        raise
+    except Exception as error:  # such as a date after the year 9999
+        raise HTTPException(status_code=422, detail=f"The {name} of this {type(record).__name__} cannot be computed: "
+                            f"{error}") from error
     if getattr(record, name) == new:
         return False
     set_committed_value(record, name, new)
     return True
+
+
+def _store_or_keep(record, name, value, convert):
+    """``_store`` when the app starts: a value that cannot be computed is logged, and the record keeps the one it has."""
+    try:
+        return _store(record, name, value, convert)
+    except HTTPException as refused:
+        logger.warning("%s %s keeps its %s. %s", type(record).__name__, ", ".join(map(str, sa_inspect(record).identity)),
+                       name, refused.detail)
+        return False
 
 
 def _write(session, changed):
@@ -363,7 +388,7 @@ def _write(session, changed):
         session.bulk_update_mappings(mapper, values)
 
 
-def _compute(session, written, moved, runs):
+def _compute(session, written, moved, runs, store=_store):
     """Store each value that reads what was written, and give the records whose value changed, with its name."""
     waiting = []
     for cls, name, value, convert, reads, ways_back, steps in COMPUTED:
@@ -378,10 +403,10 @@ def _compute(session, written, moved, runs):
     session.expire_all()  # a loaded list does not show a changed foreign key
     changed = {}
     for cls, name, value, convert, reads, ways_back, steps, records, arrived in waiting:
-        records = [r for r in _reading(session, records, arrived, ways_back, steps) if isinstance(r, cls)]
+        records = [r for r in _reading(session, records, arrived, ways_back, steps) if _computes(cls, name, r)]
         _load(session, records, reads, steps)
         for record in records:
-            if _store(record, name, value, convert):
+            if store(record, name, value, convert):
                 changed.setdefault(record, set()).add(name)
                 runs[record, name] = runs.get((record, name), 0) + 1
                 if runs[record, name] > _MOST_RUNS:
@@ -406,7 +431,7 @@ def fill_computed_values():
             if any([_fill(session, cls, of_class) for cls, of_class in rules]):
                 for cls, of_class in rules:
                     _fill(session, cls, of_class, follow=True)
-    except SQLAlchemyError:
+    except Exception:  # an app that does not start helps nobody
         logger.exception("The computed values of the records in the database could not be stored")
 
 
@@ -420,16 +445,13 @@ def _fill(session, cls, rules, follow=False):
         changed, runs = {}, {}
         for record in records:
             for name, value, convert, *_ in rules:
-                try:
-                    if _store(record, name, value, convert):
-                        written += 1
-                        changed.setdefault(record, set()).add(name)
-                except HTTPException as refused:
-                    logger.warning("%s: it keeps its value", refused.detail)
+                if _computes(cls, name, record) and _store_or_keep(record, name, value, convert):
+                    written += 1
+                    changed.setdefault(record, set()).add(name)
         _write(session, changed)
         try:
             while follow and changed:
-                changed = _compute(session, changed, {}, runs)
+                changed = _compute(session, changed, {}, runs, _store_or_keep)
         except HTTPException as refused:
             logger.warning("%s: its value is not right", refused.detail)
         session.commit()

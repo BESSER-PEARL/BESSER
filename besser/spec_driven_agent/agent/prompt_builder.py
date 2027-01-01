@@ -1769,7 +1769,9 @@ RULES_PLACE = (
     "Rules on records belong in extensions.py beside main_api.py (loaded at start, never regenerated), not in "
     "routers: before_insert and before_update listeners on the class (propagate=True for its subclasses) that raise "
     "HTTPException. Every route that writes the record or its link, from either side, runs them. A many-to-many "
-    "link is no record: check it in a before_commit listener on database.SessionLocal."
+    "link is no record: check it in a before_commit listener on database.SessionLocal. Where database.py has "
+    "FUNCTIONS, write no listener: check_X(x, db), before_delete_X and after_change_X for a class X run by their "
+    "name, for such links too. An attribute in COMPUTED of database.py has its value already: write no code for it."
 )
 _LOADS_EXTENSIONS = 'import_module("extensions")'
 

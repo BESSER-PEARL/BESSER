@@ -147,7 +147,7 @@ def collect_invariants(model: DomainModel) -> List[Dict[str, str]]:
 
 def collect_computed(model: DomainModel, warn: bool = False) -> List[Dict[str, object]]:
     """The derived attributes that a rule ``self.x = <value>`` of ``model`` defines, ordered by the name of the rule,
-    a value after those it reads.
+    a value after those it reads. A class can have its own rule for an attribute that a parent's rule computes too.
 
     Each is ``{"class_name", "name", "expression", "attribute", "python", "convert", "reads", "ways_back", "steps"}``:
     ``python`` is the value over ``obj``, a record of ``class_name``; ``convert`` the Python that makes it fit the column,
@@ -161,15 +161,15 @@ def collect_computed(model: DomainModel, warn: bool = False) -> List[Dict[str, o
         if attribute is None:
             continue
         try:
-            if attribute in defined:
-                raise _Unsupported(f"the rule {defined[attribute]} computes it already")
+            if (constraint.context, attribute.name) in defined:
+                raise _Unsupported(f"the rule {defined[constraint.context, attribute.name]} computes it already")
             rule = _computed(constraint, attribute, model)
         except _Unsupported as reason:
             if warn:
                 logger.warning("The rule %s does not compute %s.%s: %s", constraint.name, constraint.context.name,
                                attribute.name, reason)
             continue
-        defined[attribute] = constraint.name
+        defined[constraint.context, attribute.name] = constraint.name
         computed.append(rule)
     ordered = []
     while computed:

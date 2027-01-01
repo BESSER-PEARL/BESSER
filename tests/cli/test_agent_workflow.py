@@ -569,9 +569,58 @@ def test_apply_prints_only_the_failing_tests_of_pytest(besser, model, write):
     run = besser("apply", output=None)
 
     assert run.returncode == 1
-    assert run.stdout.splitlines()[0] == "FAILED test_app.py::test_broken - assert 1 == 2"
+    lines = run.stdout.splitlines()
+    assert lines[:4] == ["test_broken:", ">       assert 1 == 2", "E       assert 1 == 2",
+                         "FAILED test_app.py::test_broken - assert 1 == 2"]
     assert "def test_broken" not in run.stdout  # not the traceback
-    assert run.stdout.splitlines()[1].startswith("1 failed, 1 passed")
+    assert lines[4].startswith("1 failed, 1 passed")
+
+
+@needs_pygit2
+@pytest.mark.parametrize("style", ["long", "short"])
+def test_apply_prints_why_the_first_three_tests_failed(besser, model, write, style):
+    """Before: the summary alone ('assert 422 == 200'), and agents ran the tests again to see which line it was."""
+    write("test_app.py", """
+        import pytest
+
+        def same(one, other):
+            print("E  printed by the test")
+            assert one == other, "they differ"
+
+        class TestApp:
+            def test_helper(self):
+                same({"a": 1}, {"a": 2})
+
+        def test_chained():
+            try:
+                {}["k"]
+            except KeyError:
+                raise ValueError("bad value " + "x" * 300)
+
+        @pytest.fixture
+        def broken():
+            raise OSError("no such thing")
+
+        def test_setup(broken):
+            pass
+
+        def test_fourth():
+            assert "fourth" == "4"
+    """)
+    _config(write, f'test = "{sys.executable} -m pytest -q --tb={style} -p no:cacheprovider test_app.py"\n')
+    lines = besser("apply", output=None).stdout.splitlines()
+
+    causes = lines[:next(index for index, line in enumerate(lines) if line.startswith("FAILED "))]
+    shown = [line[:-1] for line in causes if not line.startswith((">", "E  "))]
+    assert shown == ["ERROR at setup of test_setup", "TestApp.test_helper", "test_chained"]  # pytest's order
+    failing = [line[1:].strip() for line in causes if line.startswith(">")]
+    assert failing == ['raise OSError("no such thing")', *(['same({"a": 1}, {"a": 2})'] if style == "long" else []),
+                       'assert one == other, "they differ"', 'raise ValueError("bad value " + "x" * 300)']
+    raised = " ".join(line[1:].strip() for line in causes if line.startswith("E  "))
+    assert raised.startswith("OSError: no such thing AssertionError: they differ assert {'a': 1} == {'a': 2}")
+    assert "printed by the test" not in raised and "KeyError" not in raised
+    assert causes[-1].startswith("E") and len(causes[-1]) == 203 and causes[-1].endswith("x...")
+    assert [line for line in lines if line.startswith("FAILED test_app.py::test_fourth")]
 
 
 @needs_pygit2

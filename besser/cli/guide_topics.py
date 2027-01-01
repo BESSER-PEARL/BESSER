@@ -90,7 +90,8 @@ rename Product Article --keep-pages
 - The second page brings a menu that links every page (`--no-menu`: a button on the main page opens it); new pages join
   it. `add-menu` adds it to pages without one.
 - A table shows the class's attributes, its parents', and the record each to-one end leads to (`--no-related`: not).
-  `add-column` adds another attribute of that record. `order-columns`: these columns first.
+  `add-column` adds another attribute of that record; its `--label` renames a column that is there. `order-columns`:
+  these columns first.
 - Cards and charts: `count:Invoice`, or `sum avg min max median` of an attribute, and `--where`. `--kind bar`, `line` or
   `pie`. To change one, remove it and add it again.
 - `add-link`: the address is used as given. A route of the backend needs all of it.
@@ -112,6 +113,41 @@ page. Type each export `Extensions["routes"]`... (`import type { Extensions } fr
 - By page: `pageTops` `{Invoices: <X />}` goes under the menu, above the page's content; `pageSections` at its end.
 - By class: `columns` `{Invoice: [{label, render}]}`, `tableLinks` `{Invoice: [{label, href}]}`, `rowActions`
   `{Invoice: [{label, onClick}]}`.
+
+A whole page of your own, with the menu and the look of the generated ones, and each record with those it is linked to:
+```tsx
+import { useEffect, useState } from "react";
+import { invoiceApi } from "./api/generated/client";
+import type { InvoiceDetailed } from "./api/generated/types";
+import { Navigation } from "./components/Navigation"; // there once the app has a menu
+import type { Extensions } from "./extensions.runtime";
+
+const OpenInvoices = () => {
+  const [invoices, setInvoices] = useState<InvoiceDetailed[]>([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    invoiceApi.listDetailed().then(setInvoices, (reason) => setError(reason.message));
+  }, []);
+  return (
+    <div>
+      <Navigation current="/open" />
+      <div className="max-w-5xl mx-auto px-6 py-6">
+        <h1 className="text-2xl font-bold text-slate-900 mb-4">Open invoices</h1>
+        {error && <p role="alert">{error}</p>}
+        <ul>
+          {invoices.filter((invoice) => invoice.status === "OPEN").map((invoice) => (
+            <li key={invoice.id}>{invoice.number}: {invoice.customer?.name}</li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+};
+
+export const routes: Extensions["routes"] = [{ path: "/open", element: <OpenInvoices /> }];
+export const menuLinks: Extensions["menuLinks"] = [{ label: "Open invoices", to: "/open" }];
+```
+A plain table needs no code: `add-screen` makes it, with 5 rows a page unless `--rows 10` says otherwise.
 
 Call the API with `./api/generated/client`: per class `await invoiceApi.list()`, `.get(id)`, `.create(body)`,
 `.update(id, body)`, `.delete(id)`; a route of yours `await apiRequest<R>("POST", "/invoice/3/pay/", { body })`; a
@@ -223,7 +259,7 @@ _RUN = """\
 ## Running it, and its database
 
 - `besser run` starts it (a `web_app` with Docker; without Docker each part by its folder, as `besser run <backend>`).
-  `besser run --check` tries it on an empty database and stops it.
+  `besser run --check` tries it on an empty database and stops it, without Docker one part after the other.
 - After a model change the backend updates its database (`<backend>/data/*.db`) at the next start and keeps the rows, or
   stops and says why. That is so after a rename, which it cannot tell from a removal.
 - Then, after `besser apply` and with the application stopped: `besser migrate --rename Customer=Client`, `--dry-run`

@@ -2957,6 +2957,14 @@ _PYTEST_ERROR_LINE = re.compile(r"^E( |$)")
 # cause is the block under this header.
 _PYTEST_NOT_COLLECTED = re.compile(r"^_+ ERROR collecting .* _+$")
 _PYTEST_NEXT_BLOCK = re.compile(r"^(={3,}|_{3,}|!{3,}) ")
+# The header of a failing test in pytest's report, and what ends the part with its traceback. The line between two
+# frames of a traceback ('_ _ _') is no header.
+_PYTEST_TEST = re.compile(r"^_+ (?!_ )(.+?) _+$")
+_PYTEST_TEST_END = re.compile(r"^(={3,} .* ={3,}|-{3,} Captured .* -{3,})$")
+# Between the tracebacks of chained exceptions: the last one is that of what the test raised.
+_PYTEST_CHAINED = re.compile(r"^(During handling of the above exception|The above exception was the direct cause)")
+# Of how many failing tests 'apply' prints the cause, in how many of pytest's error lines, and how wide.
+_CAUSES, _CAUSE_LINES, _CAUSE_WIDTH = 3, 3, 200
 # How much of those error lines 'apply' prints: the first error or two, not every traceback.
 _ERROR_LINES_BYTES = 600
 # A test that fails or errors in pytest's short summary: 'FAILED path::test - reason', 'ERROR path'.
@@ -2989,16 +2997,42 @@ def _pytest_summary_start(output: list[str]) -> int | None:
     return next((index for index, line in enumerate(output) if _PYTEST_SUMMARY.match(line.strip())), None)
 
 
+def _causes(output: list[str]) -> list[str]:
+    """Why the first ``_CAUSES`` tests failed that pytest reports: under the name of each, the line of the test, the
+    line that raised when that is another one (with ``--tb=short`` only this one), and what it raised."""
+    headers = [index for index, line in enumerate(output) if _PYTEST_TEST.match(line)]
+    causes: list[list[str]] = []
+    for start, end in zip(headers, [*headers[1:], len(output)]):
+        failing, raised, previous = [], [], ""
+        for line in itertools.takewhile(lambda line: not _PYTEST_TEST_END.match(line), output[start + 1:end]):
+            if _PYTEST_CHAINED.match(line):
+                failing, raised = [], []
+            elif _PYTEST_ERROR_LINE.match(line):
+                failing = failing or [f">   {previous.strip()}"]
+                raised += [line] if line[1:].strip() else []
+            elif line.startswith(">"):
+                failing.append(line)
+            elif line.strip(" ^~"):
+                previous = line
+        if raised:
+            shown = [*dict.fromkeys([failing[0], failing[-1]]), *raised[:_CAUSE_LINES]]
+            causes.append([f"{_PYTEST_TEST.match(output[start])[1]}:",
+                           *(line if len(line) <= _CAUSE_WIDTH else f"{line[:_CAUSE_WIDTH]}..." for line in shown)])
+    return list(itertools.chain(*causes[:_CAUSES]))
+
+
 def _failing_lines(output: list[str]) -> list[str]:
     """What to print of the output of tests that fail: pytest's short summary (one line per failing test
-    and the counts), after its first error lines when it names an error (a module that does not import:
-    the summary line has no cause), or the lines that name a failure and the last line, or else the end
+    and the counts), after the causes of the first ones, or after its first error lines when a module could not be
+    collected (the summary line has no cause), or the lines that name a failure and the last line, or else the end
     of the output."""
     start = _pytest_summary_start(output)
     if start is not None:
         summary = output[start + 1:]
         errored = any(line.startswith("ERROR ") for line in summary)
-        return [*(_error_lines(output[:start]) if errored else []), *summary]
+        uncollected = any(_PYTEST_NOT_COLLECTED.match(line) for line in output[:start])
+        causes = [] if uncollected else _causes(output[:start])
+        return [*(causes or (_error_lines(output[:start]) if errored else [])), *summary]
     failures = []
     for index, line in enumerate(output):
         if _FAILURE_LINE.match(line.strip()):

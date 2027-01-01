@@ -506,6 +506,14 @@ the routes that nobody calls out of a new project.
 An app that you generate again keeps the routes and files it has until you agree to remove them. A route of your own, added in
 ``extensions.py``, can take the place of one that is left out. See :ref:`backend-lean`.
 
+**Computed values are declared in the model.** ``self.total = self.lines.amount->sum()`` on a derived attribute
+computes and stores it on every change, also of linked records. See
+:ref:`computed values <backend-computed-attributes>`. If an existing model has such a rule, the value of each record
+follows it when the app starts after you generate it again; before, the rule was checked or left as a TODO.
+
+**Rules in Python need no listener.** ``check_Invoice``, ``before_delete_Invoice`` and ``after_change_Invoice`` in
+``extensions.py`` run by their name. See :ref:`backend-record-functions`.
+
 **The API contract lists the sign-in routes** of an app with accounts, in ``api_contract.json`` and ``API.md``.
 
 **Requests that the API cannot handle answer 422** and name the field: a whole number of more than 64 bits, a number that is

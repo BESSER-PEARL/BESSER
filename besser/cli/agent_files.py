@@ -59,13 +59,14 @@ EOF
 ```
   Types: `str int float bool date datetime time` or an enumeration; `?`: optional. `[1]`: an invoice requires a
   customer, `[0..1]`: it can have none.
-- One change: `besser model add-attribute Customer "phone:str?"` (`--derived`: your code computes it),
+- One change: `besser model add-attribute Customer "phone:str?"`,
   `set-attribute Invoice.due ":date"`, `rename Customer.phone mobile`, `remove Customer.mobile`.
 - A rule: `besser model add-constraint Invoice "self.status = Status::PAID implies self.due <> null"`.
+  `"self.tax = self.total * 0.2"` computes `tax`, added `--derived`.
 - Then `besser apply`, after any change (your own code too): it builds, keeps your edits and runs the tests. Its one
   line `OK` is the check; else it prints what failed. Never `--force` or `overwrite = true`.
 - To see that it starts: `besser run --check`. Start no server by hand.
-- Your own code: `<backend>/extensions.py` (routes, rules, computed values), tests in `tests/`, never a generated file.
+- Your own code: `<backend>/extensions.py` (routes, `def check_Invoice(invoice, db)`), tests in `tests/`, never a generated file.
 
 Before the first work of its kind, read its topic: `besser guide TOPIC`, or several, `besser guide code tests`:
 """

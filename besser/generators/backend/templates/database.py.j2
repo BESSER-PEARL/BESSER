@@ -5,19 +5,28 @@ import re
 import weakref
 from fastapi import Depends, HTTPException
 from fastapi.exceptions import RequestValidationError
-from sqlalchemy import create_engine, event{% if invariants or link_limits %}, inspect as sa_inspect{% endif +%}
+from sqlalchemy import create_engine, event{% if invariants or link_limits or computed or functions %}, inspect as sa_inspect{% endif +%}
 from sqlalchemy.orm import sessionmaker
 from database_update import fit_database, left_over, refuse_new_file  # noqa: F401 (main_api.py reads left_over)
 from sql_alchemy import Base, _configure_sqlite_engine
-{% if invariants %}
+{% if invariants or computed %}
 {% if more_ocl_helpers %}
 import datetime as _datetime
 {% endif %}
 import operator
-from sqlalchemy import select
-from sqlalchemy.orm import selectinload
 {% endif %}
-{% if invariants or link_limits %}
+{% if computed %}
+from itertools import groupby
+{% endif %}
+{% if invariants or computed or functions %}
+from sqlalchemy import select
+from sqlalchemy.orm import {% if computed %}Session, {% endif %}selectinload
+{% endif %}
+{% if computed %}
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm.attributes import set_committed_value
+{% endif %}
+{% if invariants or link_limits or computed %}
 import sql_alchemy as _models
 {% endif %}
 
@@ -156,6 +165,418 @@ def integrity_error_detail(exc) -> str:
     if "foreign key constraint" in lowered:
         return "The record refers to a record that does not exist, or another record still refers to it"
     return re.split(r"\n|\s*DETAIL:", driver_text, maxsplit=1)[0]
+{% if computed or functions %}
+
+
+############################################
+#
+#   What a written record runs
+#
+############################################
+
+{% if computed %}
+# The derived attributes that a rule of the model defines: (class, attribute, value, what makes it fit the column).
+# Then how a change finds them: the members the value reads, the links from a record it reads back to its own record,
+# and how many links apart the two are at most.
+COMPUTED = [
+{% for rule in computed %}
+    # {{ rule.expression }}
+    (_models.{{ rule.class_name }}, {{ rule.attribute | tojson }}, lambda obj: {{ rule.python }}, {{ rule.convert }},
+     [{% for class_name, member in rule.reads %}(_models.{{ class_name }}, {{ member | tojson }}){{ ", " if not loop.last }}{% endfor %}],
+     [{% for class_name, member in rule.ways_back %}(_models.{{ class_name }}, {{ member | tojson }}){{ ", " if not loop.last }}{% endfor %}], {{ rule.steps }}),
+{% endfor %}
+]
+_WAYS_BACK = {way for *_, ways_back, _ in COMPUTED for way in ways_back}
+_HAS_RULE = {rule[:2] for rule in COMPUTED}
+{% endif %}
+{% if functions %}
+# check_X, before_delete_X and after_change_X of extensions.py, by name; main_api.py puts them here.
+FUNCTIONS = {}
+{% endif %}
+_MOST_RUNS = 100  # of one function on one record in one commit; _compute has its own limit
+
+
+def _notes(session):
+    """What the session wrote since its last commit, and who has not been told yet."""
+    return session.info.setdefault("notes", {
+        "written": {}, "moved": {}, "deleted": {}, "after_change": {}, "check": {}, "own": set(), "link_tables": {}})
+
+
+@event.listens_for(SessionLocal, "after_rollback")
+def _forget_notes(session):
+    if session.in_nested_transaction():  # only a savepoint: what was written before it still counts
+        _notes(session)["deleted"] = {}
+    else:
+        session.info.pop("notes", None)
+
+
+def _note_links(session, link, linked, owners=()):
+    """Note the records that the many-to-many ``link`` led to, or leads to now, and its owners: none of them is written."""
+    notes = _notes(session)
+{% if computed %}
+    if (link.parent.class_, link.key) in _WAYS_BACK:
+        notes["moved"].setdefault((link.parent.class_, link.key), []).extend(linked)
+{% endif %}
+{% if functions %}
+    for kind in ("after_change", "check"):
+        notes[kind].update(dict.fromkeys([*owners, *linked]))
+{% endif %}
+
+
+def _linked_by(record, name):
+    """What ``record`` is linked to, with what this flush takes off."""
+    getattr(record, name)  # loaded: an attribute that is not has no history
+    return sa_inspect(record).attrs[name].history.sum()
+
+
+@event.listens_for(SessionLocal, "before_flush")
+def _note_deleted(session, flush_context, instances):
+    """Note the records that this flush deletes and, while they are there, what they are linked to."""
+    notes = _notes(session)
+    while waiting := [record for record in session.deleted if record not in notes["deleted"]]:
+        for record in waiting:
+            notes["deleted"][record] = None
+{% if computed %}
+            for cls, name in _WAYS_BACK:
+                if isinstance(record, cls):
+                    notes["moved"].setdefault((cls, name), []).extend(_linked_by(record, name))
+{% endif %}
+{% if functions %}
+            for link in sa_inspect(record).mapper.relationships:
+                if link.direction.name == "MANYTOONE":
+                    getattr(record, link.key)  # loaded: after_change can still read it
+                elif link.secondary is not None and not link.viewonly:  # the other side loses this link
+                    _note_links(session, link, _linked_by(record, link.key))
+            _run("before_delete", record, session)
+{% endif %}
+
+
+@event.listens_for(SessionLocal, "after_flush")
+def _note_written(session, flush_context):
+    """Note the records that this flush wrote, each with the members that changed; None for a new record."""
+    notes = _notes(session)
+    written, own = dict.fromkeys(session.new), notes["own"]
+    notes["own"] = set()
+    for record in session.dirty:
+        if not session.is_modified(record):
+            continue
+        state = sa_inspect(record)
+        written[record] = {attribute.key for attribute in state.attrs if attribute.history.has_changes()}
+{% if computed %}
+        for link in state.mapper.relationships:
+            if link.direction.name != "MANYTOONE" or len(link.local_columns) != 1:
+                continue
+            key = state.mapper.get_property_by_column(next(iter(link.local_columns))).key
+            if key in written[record]:
+                written[record].add(link.key)
+                former = [(link.mapper.class_, old) for old in state.attrs[key].history.deleted or () if old is not None]
+                for cls, name in _WAYS_BACK:
+                    if name == link.key and isinstance(record, cls):
+                        notes["moved"].setdefault((cls, name), []).extend(former)
+{% endif %}
+    for record, members in written.items():
+        state = sa_inspect(record)
+        for link in state.mapper.relationships:
+            if link.secondary is not None and not link.viewonly and (members is None or link.key in members):
+                history = state.attrs[link.key].history
+                _note_links(session, link, [one for one in [*history.added, *history.deleted] if one not in own])
+        before = notes["written"].get(record, set())
+        notes["written"][record] = None if members is None or before is None else before | members
+{% if functions %}
+        if record not in own:
+            notes["after_change"][record] = notes["check"][record] = None
+{% endif %}
+
+
+def _links_in(table):
+    """``(link, column of its owner, column of the record it leads to)`` of the links that ``table`` keeps."""
+    return [(link, link.synchronize_pairs[0][1].key, link.secondary_synchronize_pairs[0][1].key)
+            for mapper in Base.registry.mappers for link in mapper.relationships if link.secondary is table]
+
+
+def _keys_in(session, table):
+    """The pairs of keys that the many-to-many ``table`` has now."""
+    return set(session.connection().execute(select(*(table.c[key] for key in _links_in(table)[0][1:]))))
+
+
+def _note_rows(session, table, rows):
+    for link, owner, other in _links_in(table):
+        _note_links(session, link, [(link.mapper.class_, row[other]) for row in rows],
+                    [(link.parent.class_, row[owner]) for row in rows])
+
+
+@event.listens_for(SessionLocal, "do_orm_execute")
+def _note_link_statement(state):
+    """Note the links that a statement adds or removes: the rows that it names, or that its condition finds. Any other
+    statement is not read: ``_complete`` compares the table with what it holds now."""
+    if not (state.is_insert or state.is_delete or state.is_update):
+        return
+    session, statement, table = state.session, state.statement, getattr(state.statement, "table", None)
+    links = [] if table is None else _links_in(table)
+    if not links or table in _notes(session)["link_tables"]:
+        return
+    sent = state.parameters if isinstance(state.parameters, (list, tuple)) else [state.parameters or {}]
+    rows = None
+    if state.is_delete:
+        query = select(table) if statement.whereclause is None else select(table).where(statement.whereclause)
+        rows = [row for values in sent for row in session.connection().execute(query, values).mappings()]
+    elif state.is_insert and statement.select is None and statement._post_values_clause is None:
+        values = statement.compile().params
+        rows = [{**values, **row} for row in sent]
+        if any(row.get(key) is None for row in rows for key in links[0][1:]):
+            rows = None  # several rows in values(), an expression or a parameter with a name of its own
+    if rows is None:
+        _notes(session)["link_tables"][table] = _keys_in(session, table)
+    else:
+        _note_rows(session, table, rows)
+
+
+def _there(session, records):
+    """The records that still exist; one can be given as its class and key."""
+    found = dict.fromkeys(session.get(*record) if isinstance(record, tuple) else record for record in records)
+    return [record for record in found if record is not None and sa_inspect(record).persistent]
+
+
+def _load(session, records, members=(), steps=0):
+    """Read the records again with a few queries per class, and the links among ``members`` up to ``steps`` away."""
+    seen = set()
+    while records:
+        keys, linked = {}, []
+        for record in records:
+            state = sa_inspect(record)
+            if record not in seen and state.persistent and len(state.identity) == 1:
+                seen.add(record)
+                keys.setdefault(state.mapper, []).append(state.identity[0])
+        for mapper, ids in keys.items():
+            names = {name for cls, name in members if issubclass(mapper.class_, cls) and name in mapper.relationships}
+            for start in range(0, len(ids), 500):
+                found = session.scalars(
+                    select(mapper.class_).where(mapper.primary_key[0].in_(ids[start:start + 500]))
+                    .options(*(selectinload(getattr(mapper.class_, name)) for name in sorted(names)))).all()
+{% if computed %}
+                linked.extend(other for record in found for name in names for other in _coll(getattr(record, name)))
+{% endif %}
+        steps -= 1
+        records = linked if steps > 0 else ()
+{% if computed %}
+
+
+def _reading(session, records, moved, ways_back, steps):
+    """The records, and those that the ways back lead to from them; ``moved`` are one step away."""
+    found = dict.fromkeys(_there(session, records))
+    front, arrived = list(found), _there(session, moved)
+    for _ in range(steps):
+        _load(session, front, ways_back, 1)
+        front = [*arrived, *(other for record in front for cls, name in ways_back if isinstance(record, cls)
+                             for other in _coll(getattr(record, name)))]
+        front, arrived = [record for record in dict.fromkeys(front) if record not in found], []
+        if not front:
+            break
+        found.update(dict.fromkeys(front))
+    return _there(session, found)
+
+
+def _computes(cls, name, record):
+    """Whether the rule of ``cls`` is the one for ``record``: that of its own class goes before that of a parent."""
+    return next((owner for owner in type(record).__mro__ if (owner, name) in _HAS_RULE), None) is cls
+
+
+def _store(record, name, value, convert):
+    """Set the computed value of ``record``, and say whether it is another one, which ``_write`` has to store. One that
+    reads an empty value is empty: null, or the default of a column that cannot be null."""
+    column = sa_inspect(type(record)).columns[name]
+    try:
+        try:
+            new = value(record)
+        except _Undefined:
+            new = None
+        if isinstance(new, (int, float)) and not abs(new) < (2 ** 63 if convert is round else float("inf")):
+            raise OverflowError("it is too large")
+        if new is None and not column.nullable and column.default is not None and column.default.is_scalar:
+            new = column.default.arg
+        elif new is not None and convert:
+            new = convert(new)
+    except SQLAlchemyError:
+        raise
+    except Exception as error:  # such as a date after the year 9999
+        raise HTTPException(status_code=422, detail=f"The {name} of this {type(record).__name__} cannot be computed: "
+                            f"{error}") from error
+    if getattr(record, name) == new:
+        return False
+    set_committed_value(record, name, new)
+    return True
+
+
+def _store_or_keep(record, name, value, convert):
+    """``_store`` when the app starts: a value that cannot be computed is logged, and the record keeps the one it has."""
+    try:
+        return _store(record, name, value, convert)
+    except HTTPException as refused:
+        logger.warning("%s %s keeps its %s. %s", type(record).__name__, ", ".join(map(str, sa_inspect(record).identity)),
+                       name, refused.detail)
+        return False
+
+
+def _write(session, changed):
+    """Store the new values by the key of their record: a flush cannot write two records that link to each other."""
+    rows = {}
+    for record, names in changed.items():
+        mapper = sa_inspect(record).mapper
+        keys = [mapper.get_property_by_column(column).key for column in mapper.primary_key]
+        rows.setdefault(mapper, []).append({name: getattr(record, name) for name in (*keys, *sorted(names))})
+    for mapper, values in rows.items():
+        session.bulk_update_mappings(mapper, values)
+
+
+def _compute(session, written, moved, wave, store=_store):
+    """Store each value that reads what was written, and give the records whose value changed, with its name. ``wave``
+    holds how often this ran since something else was written, and the values that changed in that time."""
+    waiting = []
+    for cls, name, value, convert, reads, ways_back, steps in COMPUTED:
+        records = [record for record, members in written.items() if any(
+            isinstance(record, owner) and (members is None or member in members)
+            for owner, member in ((cls, None), *reads, *ways_back))]
+        arrived = [record for way in ways_back for record in moved.get(way, ())]
+        if records or arrived:
+            waiting.append((cls, name, value, convert, reads, ways_back, steps, records, arrived))
+    if not waiting:
+        return {}
+    session.expire_all()  # a loaded list does not show a changed foreign key
+    changed = {}
+    for cls, name, value, convert, reads, ways_back, steps, records, arrived in waiting:
+        records = [r for r in _reading(session, records, arrived, ways_back, steps) if _computes(cls, name, r)]
+        _load(session, records, reads, steps)
+        for record in records:
+            if store(record, name, value, convert):
+                changed.setdefault(record, set()).add(name)
+                wave["values"].add((record, name))
+    wave["rounds"] += 1
+    if changed and wave["rounds"] > _MOST_RUNS + len(wave["values"]):  # a chain takes one round for each value in it
+        record, names = changed.popitem()
+        raise HTTPException(status_code=422, detail=f"The {min(names)} of a {type(record).__name__} is computed from "
+                            "itself: its links lead in a circle")
+    _write(session, changed)
+    return changed
+
+
+def fill_computed_values():
+    """Give every record its computed values when the app starts: those stored before the model had the rule have none.
+
+    Only the values are written: an old record is not checked, and runs no function of extensions.py.
+    """
+    if SCHEMA_MISMATCH:
+        return
+    rules = [(cls, [rule[1:] for rule in found]) for cls, found in groupby(COMPUTED, lambda rule: rule[0])]
+    try:
+        with Session(SessionLocal.kw["bind"], autoflush=False) as session:
+            # The rules are in the order they read each other. A value that reads the same one of another record
+            # can still be wrong after the first time: the second time starts with the newest record, which is right
+            # for a chain from old to new, and the third time follows what changes.
+            for options in ({}, {"newest_first": True}, {"follow": True}):
+                if not any([_fill(session, cls, of_class, **options) for cls, of_class in rules]):
+                    break
+    except Exception:  # an app that does not start helps nobody
+        logger.exception("The computed values of the records in the database could not be stored")
+
+
+def _fill(session, cls, rules, newest_first=False, follow=False):
+    written, start = 0, 0
+    order = [key.desc() if newest_first else key for key in sa_inspect(cls).primary_key]
+    members, steps = {member for rule in rules for member in rule[3]}, max(rule[5] for rule in rules)
+    while records := session.scalars(
+            select(cls).order_by(*order).offset(start).limit(500)).all():
+        if steps:
+            _load(session, records, members, steps)
+        changed, wave = {}, {"rounds": 0, "values": set()}
+        for record in records:
+            for name, value, convert, *_ in rules:
+                if _computes(cls, name, record) and _store_or_keep(record, name, value, convert):
+                    written += 1
+                    changed.setdefault(record, set()).add(name)
+        _write(session, changed)
+        try:
+            while follow and changed:
+                changed = _compute(session, changed, {}, wave, _store_or_keep)
+        except HTTPException as refused:
+            logger.warning("%s: its value is not right", refused.detail)
+        session.commit()
+        session.expunge_all()
+        start += 500
+    if written:
+        logger.info("Stored %s computed values of %s", written, cls.__name__)
+    return written
+{% endif %}
+{% if functions %}
+
+
+def _run(kind, record, session):
+    """Run the functions of this kind for the class of ``record``, those of its parents first."""
+    was_modified = session.is_modified(record)
+    for cls in reversed(type(record).__mro__):
+        if f"{kind}_{cls.__name__}" in FUNCTIONS:
+            FUNCTIONS[f"{kind}_{cls.__name__}"](record, session)
+    if session.is_modified(record) and not was_modified:  # what it sets on its own record does not run it again
+        _notes(session)["own"].add(record)
+
+
+def _run_waiting(session, kind, records, runs):
+    records = [record for record in records if any(f"{kind}_{cls.__name__}" in FUNCTIONS for cls in (
+        record[0] if isinstance(record, tuple) else type(record)).__mro__)]
+    if not records:
+        return
+    session.expire_all()  # an enumeration may still be the text of the request
+    deleted = [record for record in records if not isinstance(record, tuple) and sa_inspect(record).deleted]
+    records = _there(session, records)
+    _load(session, records)
+    for record in [*records, *(deleted if kind == "after_change" else ())]:
+        runs[record, kind] = runs.get((record, kind), 0) + 1
+        if runs[record, kind] > _MOST_RUNS:
+            raise RuntimeError(f"extensions.py: {kind} of a {type(record).__name__} runs without end: it changes a record "
+                               "whose function changes this one")
+        _run(kind, record, session)
+{% endif %}
+
+
+@event.listens_for(SessionLocal, "before_commit")
+def _complete(session):
+    """Store the computed values of what this commit wrote, then run its functions, until nothing changes any more."""
+{% if computed %}
+    wave = {"rounds": 0, "values": set()}
+{% endif %}
+{% if functions %}
+    runs = {}
+{% endif %}
+    while True:
+        session.flush()
+        notes = _notes(session)
+        while notes["link_tables"]:
+            table, before = notes["link_tables"].popitem()
+            _note_rows(session, table, [row._mapping for row in before ^ _keys_in(session, table)])
+        written, moved = notes["written"], notes["moved"]
+        notes["after_change"].update(notes["deleted"])
+        notes.update(written={}, moved={}, deleted={})
+{% if computed %}
+        if changed := _compute(session, written, moved, wave):
+            notes["written"] = changed
+{% if functions %}
+            for kind in ("after_change", "check"):
+                notes[kind].update(dict.fromkeys(changed))
+{% endif %}
+            continue
+{% endif %}
+{% if functions %}
+        kind = "after_change" if notes["after_change"] else "check"
+        if notes[kind]:  # a check comes last: it sees what is stored
+            waiting, notes[kind] = notes[kind], {}
+            _run_waiting(session, kind, waiting, runs)
+{% if computed %}
+            wave = {"rounds": 0, "values": set()}
+{% endif %}
+            continue
+{% endif %}
+        break
+    session.info.pop("notes", None)
+{% endif %}
 {% if invariants %}
 
 
@@ -174,6 +595,8 @@ OCL_INVARIANTS = [
 {% endfor %}
 ]
 _RULE_CLASSES = tuple({rule[0] for rule in OCL_INVARIANTS})
+{% endif %}
+{% if invariants or computed %}
 
 
 def _coll(value):
@@ -312,6 +735,8 @@ def _add_days(value, days):
 
 
 {% endif %}
+{% endif %}
+{% if invariants %}
 def _gone(record):
     state = sa_inspect(record)
     return state.deleted or state.detached or state.was_deleted

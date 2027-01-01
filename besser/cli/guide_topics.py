@@ -119,7 +119,6 @@ Routes, middleware, startup hooks and rules go in `<backend>/extensions.py`, a f
 on the guide's example:
 ```python
 from fastapi import Depends, HTTPException
-from sqlalchemy import event
 
 from database import get_db
 from pydantic_classes import CustomerCreate
@@ -141,19 +140,20 @@ def setup(app):  # after the generated routes; before_routers(app): routes that 
         return {"ok": "@" in (customer.email or "")}
 
 
-@event.listens_for(Invoice, "before_insert", propagate=True)
-@event.listens_for(Invoice, "before_update", propagate=True)
-def check_invoice(mapper, connection, invoice):
-    if Status(invoice.status) is Status.PAID and not invoice.total:
+def check_Invoice(invoice, db):  # run by its name
+    if invoice.status is Status.PAID and not invoice.total:
         raise HTTPException(422, "an invoice of 0 cannot be paid")
 ```
 - An association end is a relationship of its name, a to-one end also a column `<end>_id`. An enumeration attribute
-  read from the database is a Python `Enum` (`invoice.status.name == "PAID"`); in a listener it can still be the text of
-  the request, so convert it as above.
+  read from the database is a Python `Enum` (`invoice.status.name == "PAID"`).
 - A rule: `besser model add-constraint Invoice "self.total >= 0"` if it answers "enforces it" (422, and the sample
-  values of the generated tests respect it), else a listener as above (`propagate=True`: subclasses too). A
-  many-to-many link runs none.
-- A `--derived` attribute gets its value in such a listener: `invoice.tax = invoice.total * 0.2`.
+  values of the generated tests respect it), else a function as above. For a class `X` of the model, on every route and
+  for its subclasses: `check_X(x, db)` before a new or changed one is stored, `before_delete_X` (409 keeps it),
+  `after_change_X` after a create, change or delete: what it sets is stored too. None commits. They run once
+  `besser apply` has built the backend with the first of them.
+- The value of a `--derived` attribute is a rule too: `besser model add-constraint Invoice "self.tax = self.total * 0.2"`
+  computes it on every change, also of linked objects (`self.lines.amount->sum()`) and for old records. What OCL cannot
+  say, `after_change_Invoice` sets.
 - Other code lives outside the generated folders. A model `.py` file only builds the model; a GUI model goes in the same
   file as its domain model.
 """
@@ -241,7 +241,7 @@ TOPICS = {
              "in place, renames",
     "pages": "tables, columns, menu, cards, charts, links, titles",
     "ui": "hand-written pages, columns and buttons, the API client, more components",
-    "code": "a route, a rule and a computed value to copy",
+    "code": "a route and a rule to copy",
     "api": "request bodies and answers",
     "tests": "the `client` fixture",
     "run": "start it (`besser run`), keep the rows after a rename (`besser migrate`)",

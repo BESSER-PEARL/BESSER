@@ -20,7 +20,7 @@ from besser.generators.structural_utils import (
     is_shadowed_by_association_end,
 )
 from besser.generators.pydantic_classes.ocl_utils import (
-    ENFORCED_AT_COMMIT_TEMPLATE, ENFORCED_BY_UNIQUE_COLUMN_TEMPLATE, build_constraints_map,
+    COMPUTED_AT_COMMIT_TEMPLATE, ENFORCED_AT_COMMIT_TEMPLATE, ENFORCED_BY_UNIQUE_COLUMN_TEMPLATE, build_constraints_map,
     format_enforced_at_commit_comment, rule_attributes, skip_rules_on_server_owned_attributes,
 )
 from besser.generators.template_names import TemplateNames
@@ -83,14 +83,18 @@ class PydanticGenerator(GeneratorInterface):
         """Replace the TODO of each skipped rule the backend's database.py checks before a commit,
         or a unique column of its tables enforces."""
         # Imported here: the backend package imports this generator.
-        from besser.generators.backend.ocl_invariants import collect_invariants
+        from besser.generators.backend.ocl_invariants import collect_computed, collect_invariants
         from besser.generators.sql_alchemy import SQLAlchemyGenerator
         checked = {inv["name"] for inv in collect_invariants(self.domain_model)}
+        computed = {rule["name"] for rule in collect_computed(self.domain_model)}
         unique = {constraint.name for constraint, _ in SQLAlchemyGenerator(self.domain_model).get_unique_invariants()}
         for entries in constraints_map.values():
             for entry in entries:
                 name = entry.get("constraint_name")
-                if entry.get("skipped") and not entry.get("server_owned") and name in checked | unique:
+                if name in computed:
+                    entry["comment_lines"] = format_enforced_at_commit_comment(
+                        name, " ".join(entry["constraint"].expression.split()), COMPUTED_AT_COMMIT_TEMPLATE)
+                elif entry.get("skipped") and not entry.get("server_owned") and name in checked | unique:
                     entry["comment_lines"] = format_enforced_at_commit_comment(
                         name, " ".join(entry["constraint"].expression.split()),
                         ENFORCED_BY_UNIQUE_COLUMN_TEMPLATE if name in unique else ENFORCED_AT_COMMIT_TEMPLATE)

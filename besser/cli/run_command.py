@@ -528,6 +528,15 @@ def _plan(request: _Request, generator_id: str | None) -> App:
     raise _CannotRun(f"{folder} holds nothing 'besser run' starts: it starts the output of {', '.join(_PLANS)}")
 
 
+def _functions_not_run(folder: Path) -> tuple[str, ...]:
+    """The warning that functions of extensions.py do not run yet. The app cannot give it: it was generated before them."""
+    from besser.generators.backend.api_generator import functions_not_run
+
+    return tuple(f"{(part / 'extensions.py').as_posix()} has functions that run by their name, and the app was generated "
+                 "before them: they do not run until you generate it again ('besser apply')"
+                 for part in (folder, folder / "backend") if functions_not_run(str(part)))
+
+
 def _find_output(output: str | None, config_path: str, command: str,
                  is_for: Callable[[OutputConfig], bool]) -> tuple[Path, str | None]:
     """The folder ``command`` works on and the generator besser.toml says wrote it: ``output`` is the name of an
@@ -1052,6 +1061,7 @@ def run(args: argparse.Namespace) -> Result:
             if taken:
                 raise _CannotRun(f"port {', '.join(taken)} is already in use: stop what listens there"
                                  + (", or choose another with --port" if _takes_port(app) else ""))
+            app = dataclasses.replace(app, warnings=(*app.warnings, *_functions_not_run(folder)))
             current = _Run(args, folder, app, interrupt)
             if args.install and not app.packages:
                 current.result.notes.append(f"--install did nothing: {app.what} has no Python packages to install")

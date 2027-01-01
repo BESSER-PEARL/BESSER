@@ -33,6 +33,8 @@ monolith, just relocated.
 """
 
 import ast
+import difflib
+import inspect
 import logging
 import os
 import re
@@ -46,12 +48,12 @@ from besser.BUML.notations.action_language.ActionLanguageASTBuilder import parse
 from besser.generators.default_literals import register_default_literals
 from besser.generators.action_language.RESTGenerator import bal_to_rest
 from besser.generators.backend.nn_methods import collect_nn_modules, nn_method_code
-from besser.generators.backend.ocl_invariants import collect_invariants, needs_more_helpers
+from besser.generators.backend.ocl_invariants import collect_computed, collect_invariants, needs_more_helpers
 from besser.generators.python_names import (
     discriminator_name, free_name, generated_names, is_reserved_word, join_table_names, parameter_variables, python_safe_model,
     register_table_names, router_modules, with_own_members_in_links,
 )
-from besser.generators.regeneration import EarlierOutput
+from besser.generators.regeneration import EarlierOutput, text_on_disk
 from besser.generators.sql_alchemy.sql_alchemy_generator import orm_attribute_names
 from besser.generators.structural_utils import (
     create_schema_accepts_end,
@@ -190,6 +192,63 @@ def filter_variables(filters: list, used: Iterable[str]) -> Dict[str, str]:
             variables[shown] = free_name(variable, taken) if variable in taken else variable
             taken.add(variables[shown])
     return variables
+
+
+def nearest_function(name, class_names):
+    """The function that the app runs by its name, ``check_X``, ``before_delete_X`` or ``after_change_X`` for a class
+    X, that ``name`` is or nearly is; None when it is like none of them."""
+    names = {f"{kind}_{cls}" for kind in ("check", "before_delete", "after_change") for cls in class_names}
+    if name in names:
+        return name
+    plain = {known.replace("_", "").lower(): known for known in sorted(names)}
+    return next((plain[near] for near in difflib.get_close_matches(name.replace("_", "").lower(), plain, 1, 0.8)), None)
+
+
+def listener_names(source):
+    """The functions that ``source`` gives to SQLAlchemy's ``listens_for`` or ``listen``: SQLAlchemy runs them."""
+    def called(node):
+        function = getattr(node, "func", None)
+        return getattr(function, "attr", getattr(function, "id", None))
+
+    found = set()
+    for node in ast.walk(ast.parse(source or "")):
+        if any(called(decorator) == "listens_for" for decorator in getattr(node, "decorator_list", ())):
+            found.add(node.name)
+        elif called(node) == "listen":
+            found.update(given.id for given in node.args if isinstance(given, ast.Name))
+    return found
+
+
+def _has_record_functions(source: Optional[str], class_names: List[str]) -> bool:
+    """Whether ``source``, the extensions.py of the app, has a function that the app runs by its name. One whose name
+    nearly fits is logged, and counts: the app says it too when it starts."""
+    try:
+        body, listeners = ast.parse(source or "").body, listener_names(source)
+    except SyntaxError as error:
+        logger.warning("extensions.py is not read, so none of its functions runs by its name: %s", error)
+        return False
+    found = False
+    for node in body:
+        if isinstance(node, ast.ImportFrom):
+            found |= any(nearest_function(name, class_names) == name for name in (
+                alias.asname or alias.name for alias in node.names))
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name not in listeners:
+            near, given = nearest_function(node.name, class_names), len(node.args.posonlyargs + node.args.args)
+            if near == node.name:
+                found = True
+            elif near and not node.decorator_list and given - len(node.args.defaults) <= 2 <= given:
+                logger.warning("extensions.py: %s is not run by its name. Is it meant to be %s?", node.name, near)
+                found = True
+    return found
+
+
+def functions_not_run(folder: str) -> bool:
+    """Whether extensions.py of the app in ``folder`` has functions that run by their name, and the app was generated
+    before the first of them, without the code that runs them."""
+    source, models, database = (text_on_disk(folder, name) for name in ("extensions.py", "sql_alchemy.py", "database.py"))
+    if not (source and models and database) or "\nFUNCTIONS = {" in database:
+        return False
+    return _has_record_functions(source, re.findall(r"^class (\w+)\((?!.*enum\.Enum)", models, re.MULTILINE))
 
 
 def _link_limits(model: DomainModel, renamed: Dict[str, str], assoc_by_association: Dict[str, str]) -> List[dict]:
@@ -563,8 +622,11 @@ def generate_modular_api(
         {**inv, "name_repr": repr(inv["name"]), "expression_repr": repr(expressions[inv["name"]])}
         for inv in collect_invariants(model)
     ]
+    computed = collect_computed(model, warn=True)
+    functions = _has_record_functions(earlier.text("extensions.py") if earlier else None, class_names)
     write("database.py", database_template.render(
-        name=model.name, invariants=invariants, more_ocl_helpers=needs_more_helpers(invariants),
+        name=model.name, invariants=invariants, computed=computed, functions=functions,
+        more_ocl_helpers=needs_more_helpers(invariants + computed),
         link_limits=_link_limits(model, renamed, assoc_by_association)))
     # database_update.py: brings a database of an earlier model to this one when the app starts.
     write("database_update.py", _make_env().get_template("database_update.py.j2").render(
@@ -660,6 +722,9 @@ def generate_modular_api(
         model_names={**{mapped: name for name, mapped in orm_names.items()}, **renamed},
         accounts=accounts,
         launcher=launcher,
+        computed=computed,
+        nearest_function=inspect.getsource(nearest_function) if functions else "",
+        listener_names=inspect.getsource(listener_names) if functions else "",
     )
     write("main_api.py", names.resolve(main_api_code))
 

@@ -24,6 +24,7 @@ from sqlalchemy.orm import {% if computed %}Session, {% endif %}selectinload
 {% endif %}
 {% if computed %}
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm.attributes import set_committed_value
 {% endif %}
 {% if invariants or link_limits or computed %}
 import sql_alchemy as _models
@@ -332,8 +333,8 @@ def _reading(session, records, moved, ways_back, steps):
 
 
 def _store(record, name, value, convert):
-    """Set the computed value of ``record``, and say whether it is another one. One that reads an empty value is
-    empty: null, or the default of a column that cannot be null."""
+    """Set the computed value of ``record``, and say whether it is another one, which ``_write`` has to store. One that
+    reads an empty value is empty: null, or the default of a column that cannot be null."""
     try:
         new = value(record)
     except _Undefined:
@@ -347,12 +348,23 @@ def _store(record, name, value, convert):
         new = convert(new)
     if getattr(record, name) == new:
         return False
-    setattr(record, name, new)
+    set_committed_value(record, name, new)
     return True
 
 
+def _write(session, changed):
+    """Store the new values by the key of their record: a flush cannot write two records that link to each other."""
+    rows = {}
+    for record, names in changed.items():
+        mapper = sa_inspect(record).mapper
+        keys = [mapper.get_property_by_column(column).key for column in mapper.primary_key]
+        rows.setdefault(mapper, []).append({name: getattr(record, name) for name in (*keys, *sorted(names))})
+    for mapper, values in rows.items():
+        session.bulk_update_mappings(mapper, values)
+
+
 def _compute(session, written, moved, runs):
-    """Store each value that reads what was written, and say whether one changed."""
+    """Store each value that reads what was written, and give the records whose value changed, with its name."""
     waiting = []
     for cls, name, value, convert, reads, ways_back, steps in COMPUTED:
         records = [record for record, members in written.items() if any(
@@ -362,19 +374,20 @@ def _compute(session, written, moved, runs):
         if records or arrived:
             waiting.append((cls, name, value, convert, reads, ways_back, steps, records, arrived))
     if not waiting:
-        return False
+        return {}
     session.expire_all()  # a loaded list does not show a changed foreign key
-    changed = False
+    changed = {}
     for cls, name, value, convert, reads, ways_back, steps, records, arrived in waiting:
         records = [r for r in _reading(session, records, arrived, ways_back, steps) if isinstance(r, cls)]
         _load(session, records, reads, steps)
         for record in records:
             if _store(record, name, value, convert):
-                changed = True
+                changed.setdefault(record, set()).add(name)
                 runs[record, name] = runs.get((record, name), 0) + 1
                 if runs[record, name] > _MOST_RUNS:
                     raise HTTPException(status_code=422, detail=f"The {name} of a {type(record).__name__} is computed from "
                                         "itself: its links lead in a circle")
+    _write(session, changed)
     return changed
 
 
@@ -388,27 +401,37 @@ def fill_computed_values():
     rules = [(cls, [rule[1:] for rule in found]) for cls, found in groupby(COMPUTED, lambda rule: rule[0])]
     try:
         with Session(SessionLocal.kw["bind"], autoflush=False) as session:
-            for _ in range(_MOST_RUNS):  # a value can read another one
-                if not any([_fill(session, cls, of_class) for cls, of_class in rules]):
-                    return
-        logger.warning("Some computed values never settle: links of their records lead in a circle")
+            # The rules are in the order they read each other. A value that reads the same one of another record
+            # can still be wrong after the first time: the second time follows what changes.
+            if any([_fill(session, cls, of_class) for cls, of_class in rules]):
+                for cls, of_class in rules:
+                    _fill(session, cls, of_class, follow=True)
     except SQLAlchemyError:
         logger.exception("The computed values of the records in the database could not be stored")
 
 
-def _fill(session, cls, rules):
+def _fill(session, cls, rules, follow=False):
     written, start = 0, 0
     members, steps = {member for rule in rules for member in rule[3]}, max(rule[5] for rule in rules)
     while records := session.scalars(
             select(cls).order_by(*sa_inspect(cls).primary_key).offset(start).limit(500)).all():
         if steps:
             _load(session, records, members, steps)
+        changed, runs = {}, {}
         for record in records:
             for name, value, convert, *_ in rules:
                 try:
-                    written += _store(record, name, value, convert)
+                    if _store(record, name, value, convert):
+                        written += 1
+                        changed.setdefault(record, set()).add(name)
                 except HTTPException as refused:
                     logger.warning("%s: it keeps its value", refused.detail)
+        _write(session, changed)
+        try:
+            while follow and changed:
+                changed = _compute(session, changed, {}, runs)
+        except HTTPException as refused:
+            logger.warning("%s: its value is not right", refused.detail)
         session.commit()
         session.expunge_all()
         start += 500
@@ -458,7 +481,12 @@ def _complete(session):
         notes["after_change"].update(notes["deleted"])
         notes.update(written={}, moved={}, deleted={})
 {% if computed %}
-        if _compute(session, written, moved, runs):
+        if changed := _compute(session, written, moved, runs):
+            notes["written"] = changed
+{% if functions %}
+            for kind in ("after_change", "check"):
+                notes[kind].update(dict.fromkeys(changed))
+{% endif %}
             continue
 {% endif %}
 {% if functions %}
@@ -469,7 +497,7 @@ def _complete(session):
             continue
 {% endif %}
         break
-    session.info.pop("notes")
+    _forget_notes(session)
 {% endif %}
 {% if invariants %}
 

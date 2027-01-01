@@ -187,6 +187,11 @@ def test_records_from_before_the_rules_get_their_values_when_the_app_starts(tmp_
         return json.loads(done.stdout.strip().splitlines()[-1])
 
     lines = textwrap.dedent(START) + textwrap.dedent("""
+        for index in range(30):
+            send("POST", "/person/", {"name": "p", "lead": index or None})
+        for lead in (None, 31):
+            send("POST", "/person/", {"name": "q", "lead": lead})
+        send("PUT", "/person/31/", {"name": "q", "lead": 32})
         send("POST", "/line/bulk/", [{"qty": n, "invoice": 1, "product": 1} for n in (1, 2)])
         print(json.dumps(column("invoice", "total")))
     """)
@@ -197,6 +202,8 @@ def test_records_from_before_the_rules_get_their_values_when_the_app_starts(tmp_
     # An old record that breaks another rule stops neither the start nor its values.
     assert start(_model({**RULES, "few": ("Invoice", "self.lines->size() <= 1")}), read) == [[10, 20], [30, 0], [30, 0]]
     # Another rule later: the values follow it.
+    sizes = 'print(json.dumps([r["size"] for r in client.get("/person/").json()][:30]))'
+    assert start(_model(), sizes) == list(range(30, 0, -1))  # the two who lead each other do not stop the start
     doubled = {**RULES, "amount": ("Line", "self.amount = 2 * self.qty * self.product.price")}
     assert start(_model(doubled), read) == [[20, 40], [60, 0], [60, 0]]
 

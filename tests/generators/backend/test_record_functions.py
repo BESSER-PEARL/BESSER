@@ -6,7 +6,7 @@ import textwrap
 import pytest
 
 from besser.BUML.metamodel.structural import (
-    BinaryAssociation, Class, DomainModel, Enumeration, EnumerationLiteral, FloatType, Generalization, IntegerType,
+    BinaryAssociation, Class, Constraint, DomainModel, Enumeration, EnumerationLiteral, FloatType, Generalization, IntegerType,
     Multiplicity, Property, StringType,
 )
 from besser.generators.backend import BackendGenerator
@@ -218,3 +218,30 @@ def test_an_app_without_such_functions_gets_the_same_files(tmp_path, extensions)
                    if path.name != "extensions.py"} for folder in folders)
     assert plain == own
     assert b"FUNCTIONS" not in plain[next(path for path in plain if path.name == "database.py")]
+
+
+def test_the_functions_see_the_computed_values_and_run_when_one_changes(run_generated_backend, tmp_path):
+    model = _model()
+    invoice = model.get_class_by_name("Invoice")
+    model.constraints = {Constraint("total", invoice, "context Invoice inv total: self.total = self.lines.amount->sum()", "OCL")}
+    (tmp_path / "extensions.py").write_text(textwrap.dedent("""
+        from fastapi import HTTPException
+
+
+        def check_Invoice(invoice, db):
+            if invoice.total > 100:
+                raise HTTPException(422, f"{invoice.total:g} is too much")
+
+
+        def after_change_Invoice(invoice, db):
+            invoice.customer.spent = sum(other.total for other in invoice.customer.invoices)
+    """), encoding="utf-8")
+
+    found = run_generated_backend(model, textwrap.dedent(START) + textwrap.dedent("""
+        found = [send("POST", "/line/bulk/", [{"amount": 60, "invoice": 1}, {"amount": 50, "invoice": 2}]),
+                 client.post("/line/", json={"amount": 41, "invoice": 1}).json()["detail"],
+                 send("PUT", "/line/2/", {"amount": 10, "invoice": 1}), send("DELETE", "/line/1/")]
+        print(json.dumps([found, column("invoice", "total"), column("customer", "spent")]))
+    """), uniform_responses=True)
+
+    assert found == [[200, "101 is too much", 200, 200], [10, 0], [10]]

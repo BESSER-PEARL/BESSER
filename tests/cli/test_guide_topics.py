@@ -146,7 +146,8 @@ def test_a_topic_that_does_not_exist_is_refused_with_the_list(besser):
     run = besser("guide", "classes")
     assert run.returncode == 2 and "did you mean 'besser guide model'?" in run.stderr
     assert all(topic in run.stderr for topic in TOPICS) and len(run.stderr) < 400
-    assert "did you mean 'besser guide pages'?" in besser("guide", "menu").stderr
+    for word in ("menu", "export", "csv", "button", "record", "summary"):
+        assert "did you mean 'besser guide pages'?" in besser("guide", word).stderr, word
     assert "did you mean" not in besser("guide", "zzz").stderr
 
 
@@ -169,20 +170,24 @@ def test_the_guide_has_the_frequent_forms_in_no_more_text(kind, before, besser, 
         return
     assert "`besser run --check`. Start no server by hand." in guide
     forms = ["besser info --class X", "add-attribute", "set-attribute", "rename", "remove", "add-constraint",
-             "besser guide TOPIC"]
-    for form in forms + (["--rows", "--where", "order-columns", "add-link"] if kind == "gui" else []):
+             "besser guide TOPIC", "add-export", "add-summary"]
+    pages = ["--rows", "--where", "order-columns", "add-screen Invoice --title Late", "add-action", "add-record-page"]
+    for form in forms + (pages if kind == "gui" else []):
         assert form in guide, form
 
 
-def test_the_one_line_forms_of_the_guide_run_as_written(besser):
-    assert besser("init", "--kind", "gui").returncode == 0
+@pytest.mark.parametrize("kind", ["domain", "gui"])
+def test_the_one_line_forms_of_the_guide_run_as_written(kind, besser):
+    assert besser("init", "--kind", kind).returncode == 0
+    if kind == "domain":
+        _example_removed(besser)
     guide = besser("guide").stdout
     for line in _operations(guide):
         assert besser("model", *shlex.split(line)).returncode == 0
     single = [form.replace("URL", "http://localhost:8000/").removeprefix("besser model ")
               for form in re.findall(r"`([^`]+)`", guide.split("EOF\n```\n")[1].split("- Then")[0])]
     single = [form for form in single if re.match(r"(add|set|order|rename|remove)[- ]", form)]
-    assert len(single) >= 8
+    assert len(single) >= 7
     for form in single:
         run = besser("model", *shlex.split(form))
         assert run.returncode == 0, f"{form}\n{run.stderr}"

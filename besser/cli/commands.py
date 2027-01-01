@@ -1856,7 +1856,7 @@ def _generate_dry_run(spec: GeneratorSpec, model_path: str, output_dir: str, opt
     """
     warnings, notes = given.warnings, given.notes
     try:
-        with _choices_said(given), _generator_said(warnings) as said:
+        with _choices_said(given), _logged_once(), _generator_said(warnings) as said:
             plan, data["recorded"] = _with_record(spec, output_dir, warnings, lambda record: preview_generator(
                 spec.id, given.models, output_dir, given.options, record=record))
     except regeneration.RegenerationError as exc:
@@ -1909,7 +1909,8 @@ def generate(generator_id: str, model_path: str, output_dir: str, options: Optio
     created = _created_by_run(output_dir)
     had_record = Path(output_dir, regeneration.RECORD_FILENAME).exists()
     try:
-        with _alone("generate", output_dir, data), _choices_said(given), _generator_said(warnings) as said:
+        with _alone("generate", output_dir, data), _choices_said(given), _logged_once(), \
+                _generator_said(warnings) as said:
             written, data["recorded"] = _with_record(spec, output_dir, warnings, lambda record: run_generator(
                 spec.id, given.models, output_dir, given.options, record=record))
             if data["recorded"]:
@@ -1960,6 +1961,25 @@ def _choices_said(given: _GeneratorInput) -> Iterator[None]:
             logger.removeHandler(handler)
             logger.propagate = propagate
     given.warnings.extend([*given.sign_in, *dict.fromkeys(said)])
+
+
+@contextlib.contextmanager
+def _logged_once() -> Iterator[None]:
+    """Print a line that a generator logs again, as for each page with the same menu, only the first time."""
+    said: set[str] = set()
+
+    def is_new(record: logging.LogRecord) -> bool:
+        line = record.getMessage()
+        return line not in said and not said.add(line)
+
+    printer = logging.lastResort
+    if printer is not None:
+        printer.addFilter(is_new)
+    try:
+        yield
+    finally:
+        if printer is not None:
+            printer.removeFilter(is_new)
 
 
 @contextlib.contextmanager
@@ -2065,7 +2085,7 @@ def regenerate(generator_id: str, model_path: str, output_dir: str, options: Opt
 
     try:
         with _alone("regenerate", output_dir, data), stdout_to_stderr(), _without_regeneration_log(), \
-                _choices_said(given):
+                _choices_said(given), _logged_once():
             kept = kept_options(spec.id, output_dir, given.options)
             if kept:
                 # The commands that a refusal names have them too.

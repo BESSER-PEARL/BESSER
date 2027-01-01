@@ -246,14 +246,13 @@ then run `besser apply`:
 
 # What each topic is for, as the guide lists it. The guide of an agent project names "agent" itself.
 TOPICS = {
-    "model": "inheritance, unique, read-only and computed attributes, association classes, methods, constraints, changes "
-             "in place, renames",
-    "pages": "tables, columns, menu, cards, charts, links, titles",
-    "ui": "hand-written pages, columns and buttons, the API client, more components",
+    "model": "inheritance, unique, read-only, computed, association classes, methods, renames",
+    "pages": "columns, menu, cards, charts, links, buttons, record pages, exports",
+    "ui": "hand-written UI, the API client, components",
     "code": "a route and a rule to copy",
     "api": "request bodies and answers",
     "tests": "the `client` fixture",
-    "run": "start it (`besser run`), keep the rows after a rename (`besser migrate`)",
+    "run": "start it, keep the rows after a rename (`besser migrate`)",
     "settings": "options of `besser.toml`, what a build makes",
     "agent": "every change to a conversational agent",
 }

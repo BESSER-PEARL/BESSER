@@ -3251,6 +3251,11 @@ def _screens(gui: Any) -> list[Screen]:
             for screen in sorted(module.screens, key=lambda s: s.name)]
 
 
+def _openable(screens: Sequence[Screen]) -> list[Screen]:
+    """The ``screens`` that a menu or a button can open: not the page of one record, which a row of a table opens."""
+    return [screen for screen in screens if screen.record_class is None]
+
+
 def _lineage(cls: Class) -> list[Class]:
     """``cls`` and the classes it inherits from, each after its own parents (by name among equals):
     the order of a table's columns, parents first."""
@@ -3613,7 +3618,7 @@ def _link_screen(editor: ModelEditor, screens: Sequence[Screen], anchor: ast.stm
         return [], _navigation_button(editor, current, anchor, button_var, screen_var, screen_name, title), \
             f"button on {current.name}"
     code, opened = "", []
-    for target in screens:
+    for target in _openable(screens):
         target_var = editor.var_of(target)
         if target_var is None or editor.src.start(editor.src.assignment(target_var)) > editor.src.start(anchor):
             editor.warnings.append(f"no button on {screen_name} opens screen {target.name}: it has no variable "
@@ -3815,7 +3820,7 @@ def add_menu(editor: ModelEditor) -> Edited:
             after += f"{screen_var}.view_elements.add({var})\n"
             last = statement if last is None or editor.src.start(statement) > editor.src.start(last) else last
     items = "".join(f"        {editor._gui('MenuItem')}(label={_q(screen.description or screen.name)}, "
-                    f"url={_q(screen.route_path)}),\n" for screen in screens)
+                    f"url={_q(screen.route_path)}),\n" for screen in _openable(screens))
     # Ordered first: a page's elements without an order follow those that have one.
     listed = "{\n" + items + "    }" if items else "set()"
     editor.src.insert_before(first, (
@@ -4295,9 +4300,9 @@ def _navigation_button(editor: ModelEditor, main: Screen, anchor: ast.stmt, butt
 
 
 def _new_main_pages(editor: ModelEditor, removed: Sequence[Any], removed_vars: Sequence[str]) -> str:
-    """When ``removed`` takes the main screen of a GUI model, make the first screen left (in the
-    generator's order: module, then screen name) the main page, with a button to each other screen left
-    (the generated app navigates with buttons only); returns what changed, for the summary."""
+    """When ``removed`` takes the main screen of a GUI model, make the first screen left that is not the
+    page of one record (in the generator's order: module, then screen name) the main page, with a button to each other
+    one (the generated app navigates with buttons only); returns what changed, for the summary."""
     said = ""
     for gui in editor.gui_models():
         screens = _screens(gui)
@@ -4305,7 +4310,7 @@ def _new_main_pages(editor: ModelEditor, removed: Sequence[Any], removed_vars: S
         if not left or not any(screen.is_main_page and screen in removed for screen in screens) \
                 or any(screen.is_main_page for screen in left):
             continue
-        main = left[0]
+        main = next(iter(_openable(left)), left[0])
         _make_main_page(editor, main)
         if _navigation_menus(editor, left):  # the menu reaches every screen: no button needed
             said += f"; {main.name} is the main page now"
@@ -4318,9 +4323,9 @@ def _new_main_pages(editor: ModelEditor, removed: Sequence[Any], removed_vars: S
         anchor = editor.src.top_statement(literal)
         opened = {item.targetScreen for item in _contents(main) if isinstance(item, Button)}
         code, buttons = "", []
-        for target in left[1:]:
+        for target in _openable(left):
             target_var = editor.var_of(target)
-            if target in opened:
+            if target is main or target in opened:
                 continue
             if target_var is None:
                 editor.warnings.append(f"no button on {main.name} opens screen {target.name}: it has no variable "
@@ -4729,7 +4734,7 @@ def set_main(editor: ModelEditor, screen: str) -> Edited:
         anchor = editor.src.top_statement(literal)
         opened = {item.targetScreen for item in _contents(target) if isinstance(item, Button)}
         code = ""
-        for other in screens:
+        for other in _openable(screens):
             if other is target or other in opened:
                 continue
             other_var = editor.var_of(other)

@@ -34,7 +34,7 @@ from besser.cli import (
 )
 from besser.cli.completion import COMPLETION_SHELLS, completion_script
 from besser.cli.config import CONFIG_FILENAME
-from besser.cli.guide_topics import TOPICS
+from besser.cli.guide_topics import TOPICS, topic_text
 from besser.cli.importing import IMPORT_FORMATS, PICTURE_SUFFIXES
 from besser.cli.language_model import refuse_key_option
 from besser.cli.agent_edit import PROVIDERS, REPLY_KINDS
@@ -635,8 +635,11 @@ class _Parser(argparse.ArgumentParser):
 _OPERATION_WORDS = {
     "delete": "remove", "drop": "remove", "create": "add", "new": "add", "update": "set", "change": "set", "edit": "set",
     "modify": "set", "screen": "page", "table": "screen", "field": "attribute", "property": "attribute",
-    "type": "attribute", "default": "attribute", "optional": "attribute", "button": "link", "relation": "association",
+    "type": "attribute", "default": "attribute", "optional": "attribute", "relation": "association",
     "relationship": "association", "enumeration": "enum", "literal": "enum", "inheritance": "parent", "generalization": "parent",
+    "entity": "class", "rule": "constraint", "validation": "constraint", "function": "method", "operation": "method",
+    "button": "action link", "status": "action", "detail": "record-page", "csv": "export", "download": "export",
+    "report": "summary", "filter": "where",
 }
 
 
@@ -645,22 +648,40 @@ def _operation_form(name: str) -> str:
     return " ".join((name, re.split(r" \[--|, with ", OPERATIONS[name].partition(": ")[2])[0])).rstrip()
 
 
+def _spelt(word: str, part: int) -> str:
+    """The word that ``word`` misspells or starts, among the verbs (``part`` 0) or the things (2) of the operations
+    and what people call them; ``word`` itself when there is none."""
+    known = sorted({name.partition("-")[part] for name in OPERATIONS} | set(_OPERATION_WORDS))
+    started = [other for other in known if len(word) > 3 and other.startswith(word)]
+    return next(iter(difflib.get_close_matches(word, known, 1, 0.8) or started), word)
+
+
+def _operations_on(verb: str, things: Iterable[str]) -> List[str]:
+    """The operations, as they are written, that do ``verb`` to one of ``things``, else another change of one, else
+    the ones with an option of that name."""
+    verb = _OPERATION_WORDS.get(verb, verb)
+    things = list(dict.fromkeys(name for thing in things for name in (thing, *_OPERATION_WORDS.get(thing, "").split())))
+    found = [name for name in [*(f"{verb}-{thing}" for thing in things), verb] if name in OPERATIONS] or \
+            [name for name in OPERATIONS if name.partition("-")[2] in things]
+    return [_operation_form(name) for name in found] or [
+        form if f"{flag} " in form else f"{form} {flag} {options.get('metavar', '')}".rstrip()
+        for name, arguments in _MODEL_OPERATION_ARGUMENTS.items() for flags, options in arguments
+        for flag, form in [(flags[-1], _operation_form(name))] if flag.startswith("--") and flag[2:] in things]
+
+
 def _like_operation(word: str) -> List[str]:
-    """Up to three operations, as they are written, that ``word`` may mean: the same change under another name, else
-    another change of the same thing, else the ones with an option of that name, else those spelt like it."""
+    """Up to three operations, as they are written, that ``word`` may mean (see ``_operations_on``). Its verb and its
+    thing are compared one by one: as a whole, ``add-rule`` is spelt much like ``add-reply``."""
     word = word.lower().replace("_", "-")
     verb, _, thing = word.partition("-")
-    verb, things = _OPERATION_WORDS.get(verb, verb), dict.fromkeys((thing, _OPERATION_WORDS.get(thing, thing)))
-    found = [name for name in [*(f"{verb}-{thing}" for thing in things), verb] if name in OPERATIONS]
-    if thing and not found:
-        found = [name for name in OPERATIONS if name.partition("-")[2] in things]
-    if thing and not found:
-        found = [f"{_operation_form(name)} --{thing} {options.get('metavar', '')}".rstrip()
-                 for name, arguments in _MODEL_OPERATION_ARGUMENTS.items() for flags, options in arguments
-                 if f"--{thing}" in flags]
-        if found:
-            return found[:3]
-    return [_operation_form(name) for name in (found or difflib.get_close_matches(word, OPERATIONS, cutoff=0.7))[:3]]
+    if verb in ("show", "list"):  # no change: 'besser info' answers it
+        return []
+    if not thing:
+        found = [_OPERATION_WORDS.get(word, word)]
+        return [_operation_form(name) for name in found if name in OPERATIONS] or \
+            [_operation_form(name) for name in difflib.get_close_matches(word, OPERATIONS, 1, 0.8)]
+    return (_operations_on(verb, [thing]) or _operations_on(_spelt(verb, 0), [_spelt(thing, 2)])
+            or _operations_on(_spelt(verb, 0), [_spelt(part, 2) for part in thing.split("-")]))[:3]
 
 
 def _meant(command: str, word: str, parser: argparse.ArgumentParser) -> str:
@@ -668,7 +689,8 @@ def _meant(command: str, word: str, parser: argparse.ArgumentParser) -> str:
     command; empty when nothing is close."""
     if command == "guide":
         stem = word.lower().removesuffix("s")
-        topics = difflib.get_close_matches(word, TOPICS, 1) or [topic for topic, about in TOPICS.items() if stem in about]
+        topics = difflib.get_close_matches(word, TOPICS, 1, 0.7) or [topic for topic, about in TOPICS.items() if stem in about] \
+            or [topic for topic in TOPICS if re.search(rf"\b{re.escape(stem)}", topic_text(topic).lower())]
         meant = f"did you mean '{PROG} guide {topics[0]}'? " if topics else ""
         return f"{meant}The topics are {', '.join(TOPICS)}"
     if command == "model":

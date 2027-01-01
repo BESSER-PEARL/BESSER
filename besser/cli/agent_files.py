@@ -57,18 +57,19 @@ add-class Invoice number:str total:float=0 "due:date?" status:Status=OPEN
 add-association customer_invoices "customer:Customer[1]" "invoices:Invoice[*]"
 EOF
 ```
-  Types: `str int float bool date datetime time` or an enumeration; `?`: optional. `[1]`: an invoice requires a
+  Types: `str int float bool date datetime time` or an enum; `?`: optional. `[1]`: an invoice requires a
   customer, `[0..1]`: it can have none.
 - One change: `besser model add-attribute Customer "phone:str?"`,
   `set-attribute Invoice.due ":date"`, `rename Customer.phone mobile`, `remove Customer.mobile`.
 - A rule: `besser model add-constraint Invoice "self.status = Status::PAID implies self.due <> null"`.
   `"self.tax = self.total * 0.2"` computes `tax`, added `--derived`.
-- Then `besser apply`, after any change (your own code too): it builds, keeps your edits and runs the tests. Its one
-  line `OK` is the check; else it prints what failed. Never `--force` or `overwrite = true`.
+- CSV address: `add-export Invoice`; counts and sums: `add-summary Invoice --by status`.
+- Then `besser apply`, after any change (your own code too): it builds, keeps your edits and runs the tests. Its line
+  `OK` is the check, else it prints what failed. Never `--force` or `overwrite = true`.
 - To see that it starts: `besser run --check`. Start no server by hand.
-- Your own code: `<backend>/extensions.py` (routes, `def check_Invoice(invoice, db)`), tests in `tests/`, never a generated file.
+- Your own code: `<backend>/extensions.py` (routes, `def check_Invoice(invoice, db)`), tests in `tests/`.
 
-Before the first work of its kind, read its topic: `besser guide TOPIC`, or several, `besser guide code tests`:
+Before the first work of its kind, read its topic: `besser guide TOPIC`, or several (`guide code tests`):
 """
 
 # What a project with an output that reads a GUI model (``web_app``) reads too, after the classes of the example ...
@@ -81,9 +82,9 @@ add-chart /overview "By status" count:Invoice --by status
 """
 _PAGES_NOTE = """\
   A table shows the class's attributes and the record a to-one end leads to (`add-column Invoice customer.email`: more
-  of it); the second page brings a menu. Pass the addresses and titles you were asked for: `--route`, `--title`. Also:
-  `order-columns Invoice number total`, `add-card /overview "Paid" sum:Invoice.total --where "status == PAID"`,
-  `add-link /invoices "Export" URL`.
+  of it); the second page brings a menu. Pass the `--route` and `--title` you were asked for. Also:
+  `order-columns Invoice number total`, `add-screen Invoice --title Late --where "due < today"` (cards, charts too),
+  `add-action Invoice pay status=PAID` (a button), `add-record-page Customer`.
 """
 # ... and where an output's frontend loads such a file (not flutter).
 _OWN_UI = "\n  `<frontend>/src/extensions.tsx` (other UI), "

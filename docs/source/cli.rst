@@ -444,7 +444,8 @@ where hand-written code goes, and the list of topics. An agent pays for the guid
      - Every operation of ``besser model`` on classes, as lines to copy: inheritance, association classes, methods,
        constraints, changes in place, renames.
    * - ``pages``
-     - Tables, columns, the menu, cards, charts, links and titles.
+     - Tables, columns, the menu, cards, charts, links and titles, pages of some records or of one, buttons that change
+       a record, and lists as CSV or as a summary.
    * - ``ui``
      - The frontend's ``src/extensions.tsx`` (see :doc:`generators/react`), the generated API client, and
        ``besser component``.
@@ -1054,7 +1055,7 @@ name one of each).
        the one the application opens on (without a menu, it gets a button to
        each other screen).
    * - ``add-menu``
-     - A menu with a link to every screen, shown first on every screen. A
+     - A menu, shown first on every screen, with a link to every screen but the page of one object. A
        screen added later joins it, a removed one leaves it, and the link of
        a screen renamed with its class follows it. It replaces the buttons that
        only open a screen (what ``add-screen`` writes while there is no menu),

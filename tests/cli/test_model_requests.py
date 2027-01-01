@@ -4,6 +4,7 @@ most business apps, in one command each. The pages and routes are read from the 
 import csv
 import io
 import logging
+import re
 from datetime import datetime, timedelta
 
 import pytest
@@ -32,8 +33,8 @@ def change(besser, tmp_path):
     assert besser("init", "--kind", "gui", "--empty").returncode == 0
     (tmp_path / "school.txt").write_text(SCHOOL, encoding="utf-8")
 
-    def run(*args, refused=""):
-        result = besser("model", *args)
+    def run(*args, refused="", stdin=""):
+        result = besser("model", *args, stdin=stdin)
         assert (result.returncode != 0) == bool(refused), result.stdout + result.stderr
         assert refused in result.stderr
         return result.stdout
@@ -197,6 +198,54 @@ def test_the_page_of_one_record_has_what_belongs_to_it(change, app):
     assert all(f'id="course_{name}_here"' in course for name in ("end", "start"))  # added before the page and after
     assert '{"label": "Student", "column_type": "lookup", "path": "students"' in course
     assert '"label": "Teacher"' not in teacher  # every row of it is of the teacher whose page it is
+
+
+def _opened(app):
+    """What the menus and the navigation buttons of the generated pages lead to."""
+    text = "".join(page.read_text(encoding="utf-8") for page in sorted((app / "frontend" / "src").rglob("*.tsx")))
+    return set(re.findall(r'(?:href=|navigate\()"(/[^"]*)"', text))
+
+
+@pytest.mark.parametrize("lines", [
+    [("add-record-page", "Teacher"), ("add-menu",)],
+    [("add-menu",), ("add-record-page", "Teacher")],
+    [("add-record-page", "Teacher"), ("add-page", "Home", "--main")],
+    [("add-record-page", "Teacher"), ("set-main", "Courses")],
+    [("add-record-page", "Teacher"), ("remove-page", "Teachers")],
+])
+def test_no_menu_or_button_leads_to_the_page_of_one_record(besser, tmp_path, app, caplog, lines):
+    """Before: it did unless the menu was there first, and a click on it did nothing."""
+    assert besser("init", "--kind", "gui", "--empty").returncode == 0
+    # Without a menu. The page of one record comes first by name, and the page of the teachers is the main one.
+    start = "".join(f"{line} --no-menu\n" if line.startswith("add-screen") else f"{line}\n"
+                    for line in reversed(SCHOOL.splitlines()) if line.startswith("add-screen"))
+    classes = "".join(f"{line}\n" for line in SCHOOL.splitlines() if not line.startswith("add-screen"))
+    assert besser("model", "batch", "-", stdin=f"{classes}{start}add-screen Student --no-menu\n").returncode == 0
+    for line in lines:
+        line = (*line, "--title", "A teacher", "--route", "/one") if "add-record-page" in line else line
+        run = besser("model", *line)
+        assert run.returncode == 0, run.stderr
+    assert "(main page), /one" not in besser("info").stdout
+    with caplog.at_level(logging.WARNING):
+        folder = app()
+    assert "it does nothing" not in caplog.text
+    opened = _opened(folder)
+    assert "/students" in opened and "/one" not in opened, opened
+    assert 'path="/one/:id"' in (folder / "frontend" / "src" / "App.tsx").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("command", [("generate", "web_app", "model.py", "-o", "app"),
+                                     ("regenerate", "web_app", "model.py", "-o", "app")])
+def test_a_line_that_a_generator_logs_for_each_page_is_printed_once(besser_process, change, command):
+    """Before: once a page that shows the menu, 14 times in an app of eight pages."""
+    change("add-record-page", "Teacher")
+    change("add-screen", "Student")
+    change("batch", "-", stdin="".join(f"add-link {page} 'My teacher' /teacher\n" for page in
+                                       ("Courses", "Teachers", "Students")))
+    if command[0] == "regenerate":
+        assert besser_process("generate", *command[1:]).returncode == 0
+    run = besser_process(*command)
+    assert run.returncode == 0 and run.stderr.count("'My teacher' leads to the page '/teacher'") == 1, run.stderr
 
 
 def test_a_rename_is_followed_everywhere(besser, change, model):

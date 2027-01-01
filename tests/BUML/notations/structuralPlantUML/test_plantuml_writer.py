@@ -24,7 +24,7 @@ _spec.loader.exec_module(_module)
 structure = _module.structure
 
 _STARTERS = [path for path in sorted((Path(besser.cli.__file__).parent / "starters").glob("*.py"))
-             if "DomainModel(" in path.read_text(encoding="utf-8")]
+             if path.stem != "__init__" and "DomainModel(" in path.read_text(encoding="utf-8")]
 
 
 @pytest.fixture

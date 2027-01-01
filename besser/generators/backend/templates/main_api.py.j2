@@ -237,6 +237,8 @@ async def http_exception_handler(request: Request, exc: HTTPException):
 {% if nearest_function %}
 #   and for a class X of the model, run whichever route writes the record; a parent's also for its subclasses:
 #     check_X(x, db)          before a new or changed X is stored: raise HTTPException(422, "...") to refuse it
+#     check_X(x, db, before)  the same, with the attributes and links to one record of x as they were before the
+#                             request: before.status; before is None for a new X
 #     before_delete_X(x, db)  before an X is deleted: raise HTTPException(409, "...") to keep it
 #     after_change_X(x, db)   after an X was created, changed or deleted: what it sets on records is stored too
 #   None of them commits: the request does.
@@ -251,6 +253,14 @@ if hasattr(extensions, "before_routers"):
 
 {{ nearest_function }}
 
+def takes_before(name, function):
+    """Whether ``function`` is a check with a third parameter, for the record as it was: one that has a default of its own
+    is that only when it is called before."""
+    third = [parameter for parameter in inspect.signature(function).parameters.values()
+             if parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)][2:3]
+    return name.startswith("check_") and any(one.default is one.empty or one.name == "before" for one in third)
+
+
 {{ listener_names }}
 
 _listeners = listener_names(extensions.__spec__.loader.get_source("extensions")) if extensions else ()
@@ -258,13 +268,16 @@ for _name, _function in vars(extensions).items() if extensions else ():
     _near = nearest_function(_name, {{ classes | map(attribute="name") | list }}) if inspect.isfunction(_function) else None
     if _near is None or _name in _listeners:
         continue
+    _given = ("record", "db", "before") if takes_before(_near, _function) else ("record", "db")
     try:
-        inspect.signature(_function).bind("record", "db")
+        inspect.signature(_function).bind(*_given)
         _fits = not inspect.iscoroutinefunction(_function)
     except TypeError:
         _fits = False
     if _near == _name and _fits:
         database_module.FUNCTIONS[_name] = _function
+        if "before" in _given:
+            database_module.give_before(_name)
     elif _near == _name:
         logger.warning("extensions.py: %s is not run by its name: write it as def %s(record, db)", _name, _name)
     elif _fits:

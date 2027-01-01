@@ -191,6 +191,26 @@ def test_an_action_gets_its_button_with_the_page_that_comes_later(besser, change
     assert besser("validate").returncode == 0
 
 
+def test_the_page_of_all_records_has_the_action_that_a_page_of_some_has(change, app):
+    """Before: the page of some records took the button, and the later one of all records had none."""
+    change("add-class", "Task", "title:str", "open:bool=true")
+    change("add-action", "Task", "finish", "open=false")
+    for title, condition in (("Open tasks", "open == true"), ("Done tasks", "open == false")):
+        said = change("add-screen", "Task", "--title", title, "--where", condition)
+        assert ("button 'Finish'" in said) == (title == "Open tasks")
+    assert "button 'Finish' on screen Tasks" in change("add-screen", "Task")
+    folder = app()
+    assert ["methods/finish" in _page(folder, page) for page in ("OpenTasks", "DoneTasks", "Tasks")] == [True, False, True]
+
+
+def test_an_action_of_a_parent_says_which_page_gets_its_button(change):
+    change("add-class", "Item", "title:str", "--abstract")
+    change("add-class", "Memo", "text:str", "--parent", "Item")
+    assert "add-screen Item brings the button, the page of a subclass has none" in change("add-action", "Item", "close", "title=x")
+    assert "button" not in change("add-screen", "Memo")
+    assert "button 'Close' on screen Items" in change("add-screen", "Item")
+
+
 def test_actions_come_before_the_pages_in_one_batch(besser, app):
     """In a file without pages, where the second page brings the menu."""
     assert besser("init", "--empty").returncode == 0

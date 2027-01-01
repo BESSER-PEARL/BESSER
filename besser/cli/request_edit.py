@@ -165,10 +165,12 @@ def _shown_actions(cls: Class) -> list[Method]:
     return [method for method in sort_by_timestamp(cls.methods) if is_shown(method)]
 
 
-def with_action_buttons(editor: ModelEditor, edited: Edited, cls: Class) -> Edited:
-    """``edited``, which added a page with the list of ``cls``: when it is the first, with the buttons of the actions
-    that were there before it. One that cannot be added is a warning."""
-    if _table_of(editor, cls) is not None:
+def with_action_buttons(editor: ModelEditor, edited: Edited, cls: Class, filtered: bool) -> Edited:
+    """``edited``, which added a page with the list of ``cls``, of all records unless ``filtered``: when it is the first,
+    or the first of all records, with the buttons of the actions that were there before it. One that cannot be added is
+    a warning."""
+    listed = _table_of(editor, cls)
+    if listed is not None and (filtered or not listed[1].data_binding.filter_expression):
         return edited
     for method in _shown_actions(cls):
         try:
@@ -254,6 +256,8 @@ def add_action(editor: ModelEditor, class_name: str, name: str, changes: Sequenc
         said = _add_button(editor, listed[0], _label(name), f"{_snake(class_name)}_{name}_button", var, listed[1])
     elif not no_button:
         said = f"; no page lists {class_name} yet: add-screen {class_name} brings the button"
+        if cls.all_specializations():
+            said += ", the page of a subclass has none"
     record_page = None if no_button else _record_page(editor, cls)
     if record_page is not None:
         said += _add_button(editor, record_page, _label(name), f"{_snake(class_name)}_{name}_here", var, on_record=True)

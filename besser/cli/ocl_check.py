@@ -19,6 +19,7 @@ it parses each invariant against the model, without evaluating anything.
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -135,6 +136,24 @@ def not_a_condition(text: str, node: Any) -> str | None:
     """What the invariant ``text``, parsed as ``node``, uses in place of a condition; None when it is one. An
     ``init`` is no invariant: its value has the type of its attribute."""
     return _not_true_or_false(node) if _INVARIANT.match(text) else None
+
+
+def mistaken(text: str, model: Any, context: Any) -> tuple[str | None, str | None]:
+    """What the invariant ``text``, on the class ``context``, uses in place of a condition (``not_a_condition``), and
+    the first name in it that is no name of the model with the one it may mean; None for what is right.
+
+    Raises:
+        BOCLSyntaxError, ValueError: It does not parse.
+    """
+    from besser.BUML.notations.ocl.api import likely_slips, parse_ocl  # pylint: disable=import-outside-toplevel
+
+    disabled = logging.root.manager.disable
+    logging.disable(logging.WARNING)  # the metamodel warns three times of a variable called None
+    try:
+        given = not_a_condition(text, parse_ocl(text, model, context_class=context).ast)
+        return given, next(iter(likely_slips(text, model, context)), None)
+    finally:
+        logging.disable(disabled)
 
 
 def parse_problems(domain_model: Any) -> tuple[list[str], list[str]]:

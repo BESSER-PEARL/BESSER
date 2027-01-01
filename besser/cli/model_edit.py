@@ -72,7 +72,7 @@ from besser.BUML.metamodel.structural import (
 from besser.BUML.notations.ocl.api import parse_ocl
 from besser.BUML.notations.ocl.BOCLLexer import BOCLLexer
 from besser.cli.loading import LoadedModels, ModelLoadError, load_python_text
-from besser.cli.ocl_check import invariant_text, not_a_condition
+from besser.cli.ocl_check import invariant_text, mistaken
 from besser.utilities import sort_by_timestamp
 
 STRUCTURAL_MODULE = "besser.BUML.metamodel.structural"
@@ -1567,9 +1567,11 @@ def add_constraint(editor: ModelEditor, class_name: str, expression: str, name: 
     if not expression.startswith("context "):
         expression = f"context {class_name} inv {name}: {expression}"
     try:
-        given = not_a_condition(expression, parse_ocl(expression, editor.model, context_class=cls).ast)
+        given, slip = mistaken(expression, editor.model, cls)
     except Exception:  # does not parse: the check of the changed model says why
-        given = None
+        given = slip = None
+    if slip:  # no backend enforces such a rule
+        raise EditError(slip)
     if given:
         raise EditError(f"'{expression.split(':', 1)[1].strip()}' is not a condition: it uses {given} where true or "
                         "false is expected. Quote the whole expression, a shell reads < and > itself: "

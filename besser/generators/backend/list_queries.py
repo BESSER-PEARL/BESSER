@@ -58,7 +58,8 @@ class ListQuery(NamedTuple):
         if self.kind == "csv":
             return {"kind": "csv", "columns": [column.label for column in self.columns]}
         group, *measured = self.columns
-        keys = [(group.label, group.attribute.type.name if group.attribute else get_pk_py_types(model)[cls.name]),
+        holder = group.end.type if group.end else cls
+        keys = [(group.label, group.attribute.type.name if group.attribute else get_pk_py_types(model).get(holder.name, "int")),
                 ("count", "int"), *((("sum", "float"), ("average", "float")) if measured else ()), ("share", "float")]
         return {"kind": "objects", "keys": [{"name": name, "type": type_name} for name, type_name in keys]}
 

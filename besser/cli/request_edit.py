@@ -51,15 +51,19 @@ def add_export(editor: ModelEditor, class_name: str, columns: Sequence[str] = ()
 
 
 def add_summary(editor: ModelEditor, class_name: str, by: str, of: str | None = None, route: str | None = None) -> Edited:
+    from besser.generators.backend.list_queries import column_at  # noqa: PLC0415 - starts faster without it
+
     cls = editor.find_type(class_name, Class)
     paths = {by.partition(".")[0]: by} | ({of: of} if of else {})
     if of == by:
         raise EditError(f"--by and --of are both {by}: group by one attribute and sum another")
     address, name = _declare(editor, cls, "summary", paths, route)
     keys = ", ".join([by.partition(".")[0], "count", *(["sum", "average"] if of else []), "share"])
+    column = column_at(cls, by, by)  # a chart groups by an attribute, not by an id or by what an association class links
+    chart = (f"; on a page: besser model add-chart SCREEN TITLE {f'sum:{class_name}.{of}' if of else f'count:{class_name}'} "
+             f"--by {by} --kind pie") if column.attribute and column.end in (None, *cls.all_association_ends()) else ""
     return _declared(editor, cls, name, f"added GET {address}: a JSON array, each {{{keys}}}, with the filters of its "
-                                        f"lists; on a page: besser model add-chart SCREEN TITLE "
-                                        f"{f'sum:{class_name}.{of}' if of else f'count:{class_name}'} --by {by} --kind pie")
+                                        f"lists{chart}")
 
 
 def _declare(editor: ModelEditor, cls: Class, kind: str, paths: dict[str, str], route: str | None) -> tuple[str, str]:
@@ -130,11 +134,11 @@ def _declared(editor: ModelEditor, cls: Class, name: str, summary: str) -> Edite
     return Edited(editor.finish(), summary, check, editor.warnings)
 
 
-def _page_of(editor: ModelEditor, cls: Class) -> Screen | None:
-    """The page with the list of ``cls``: the first one with a table of it that is not the page of one record."""
-    return next((screen for gui in editor.gui_models() for screen in _screens(gui) if screen.record_class is None
-                 and any(isinstance(element, Table) and _bound_class(element) is cls for element in _contents(screen))),
-                None)
+def _table_of(editor: ModelEditor, cls: Class) -> tuple[Screen, Table] | None:
+    """The list of ``cls`` and its page, not the page of one record: the first that shows every record, else the first."""
+    lists = [(screen, element) for gui in editor.gui_models() for screen in _screens(gui) if screen.record_class is None
+             for element in _contents(screen) if isinstance(element, Table) and _bound_class(element) is cls]
+    return min(lists, key=lambda found: bool(found[1].data_binding.filter_expression), default=None)
 
 
 def _add_button(editor: ModelEditor, screen: Screen, label: str, base: str, method_var: str, table: Table | None = None,
@@ -164,6 +168,9 @@ def _button(editor: ModelEditor, label: str, base: str, method_var: str, order: 
 def add_action(editor: ModelEditor, class_name: str, name: str, changes: Sequence[str], when: str | None = None,
                no_button: bool = False) -> Edited:
     cls = editor.find_type(class_name, Class)
+    if isinstance(cls, AssociationClass):
+        raise EditError(f"{class_name} is an association class: its records are addressed by the two they link, and an "
+                        "action needs one id. Make it a class with an association to each of the two")
     if not re.fullmatch(r"[^\W\d]\w*", name) or keyword.iskeyword(name):
         raise EditError(f"'{name}' is not a name: write one word, such as confirm or mark_paid")
     if name in {member.name for member in (*cls.methods, *cls.all_attributes(), *cls.all_association_ends())}:
@@ -172,10 +179,15 @@ def add_action(editor: ModelEditor, class_name: str, name: str, changes: Sequenc
     for condition in (_filter_expression(cls, when) or "").split(" and ") if when else ():
         match = _CONDITION.match(condition)
         attribute, operator = _attribute_named(cls, match["field"]), match["op"]
-        value = _value(editor, attribute, match["value"].strip("'"))
-        refused = {"==": f"self.{attribute.name} != {value}", "!=": f"self.{attribute.name} == {value}"}.get(
-            operator, f"self.{attribute.name} is None or not self.{attribute.name} {operator} {value}")
-        now = f"self.{attribute.name}"
+        text, now = match["value"].strip("'"), f"self.{attribute.name}"
+        if _type_name(attribute.type) == "datetime" and re.fullmatch(r"today|\d{4}-\d\d-\d\d", text):
+            value, left = _value(editor, attribute, text, "date"), f"{now}.date()"  # the whole day, as the pages read it
+        else:
+            value, left = _value(editor, attribute, text), now
+        unset = f"{now} is None or " if left != now else ""
+        refused = {"==": f"{unset}{left} != {value}",
+                   "!=": f"{now} is not None and {left} == {value}" if unset else f"{left} == {value}"}.get(
+            operator, f"{now} is None or not {left} {operator} {value}")
         if isinstance(attribute.type, Enumeration):
             now += f".name if {now} else None"
         lines += [f"if {refused}:",
@@ -194,10 +206,9 @@ def add_action(editor: ModelEditor, class_name: str, name: str, changes: Sequenc
         done.append(f"{attribute.name} to {text.strip() or 'nothing'}")
     code = f"def {name}(self):\n" + "".join(f"    {line}\n" for line in lines)
     var = _method(editor, cls, name, code)
-    said, page = "", None if no_button else _page_of(editor, cls)
-    if page is not None:
-        table = next(element for element in _contents(page) if isinstance(element, Table) and _bound_class(element) is cls)
-        said = _add_button(editor, page, _label(name), f"{_snake(class_name)}_{name}_button", var, table)
+    said, listed = "", None if no_button else _table_of(editor, cls)
+    if listed is not None:
+        said = _add_button(editor, listed[0], _label(name), f"{_snake(class_name)}_{name}_button", var, listed[1])
     record_page = None if no_button else _record_page(editor, cls)
     if record_page is not None:
         said += _add_button(editor, record_page, _label(name), f"{_snake(class_name)}_{name}_here", var, on_record=True)
@@ -207,9 +218,9 @@ def add_action(editor: ModelEditor, class_name: str, name: str, changes: Sequenc
                                         f"POST /{key}/{{{key}_id}}/methods/{name}/{said}")
 
 
-def _value(editor: ModelEditor, attribute: Property, text: str) -> str:
-    """The Python code of a value an action writes or compares with, checked against the attribute's type."""
-    type_name = _type_name(attribute.type)
+def _value(editor: ModelEditor, attribute: Property, text: str, type_name: str | None = None) -> str:
+    """The Python code of a value an action writes or compares with, checked against the attribute's type (or ``type_name``)."""
+    type_name = type_name or _type_name(attribute.type)
     if text in ("", "None", "null"):
         if not attribute.is_optional:
             raise EditError(f"{attribute.owner.name}.{attribute.name} cannot be empty: it is not optional")

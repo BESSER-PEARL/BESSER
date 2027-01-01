@@ -4,6 +4,7 @@ most business apps, in one command each. The pages and routes are read from the 
 import csv
 import io
 import logging
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -75,6 +76,23 @@ def test_a_list_as_csv_and_as_a_summary(change, app):
         assert {row["teacher"]: row["count"] for row in client.get("/load/teachers").json()} == {"Ada": 1, None: 1}
 
 
+def test_a_summary_by_the_id_of_the_record_or_of_a_linked_one(change, app):
+    """These keys are in no class of the model: the app is generated, and the next command on the model works."""
+    pytest.importorskip("fastapi")
+    for number, (cls, by) in enumerate((("Course", "id"), ("Course", "teacher.id"), ("Enrolment", "attended.id"))):
+        assert "add-chart" not in change("add-summary", cls, "--by", by, "--route", f"/by/{number}")  # no chart groups by it
+    assert "--by teacher.name --kind pie" in change("add-summary", "Course", "--by", "teacher.name")
+    change("add-export", "Course")
+    folder = app()
+    assert '`{"teacher": int, "count": int, "share": float}`' in (folder / "backend" / "API.md").read_text(encoding="utf-8")
+    with booted(folder / "backend") as (client, _):
+        client.post("/teacher/", json={"name": "Ada"})
+        client.post("/course/", json={"title": "Maths", "teacher": 1})
+        assert client.get("/by/0/").json() == [{"id": 1, "count": 1, "share": 1.0}]
+        assert client.get("/by/1/").json() == [{"teacher": 1, "count": 1, "share": 1.0}]
+        assert client.get("/by/2/").json() == []
+
+
 def test_an_export_without_columns_has_all_a_list_shows(change):
     assert "(id, title, fee, progress, starts, ended_on, teacher)" in change("add-export", "Course")
     assert "(id, name)" in change("add-export", "Teacher")  # not the password
@@ -96,6 +114,8 @@ def test_an_export_without_columns_has_all_a_list_shows(change):
     (["add-action", "Course", "end", "progress=LOST"], "'LOST' is not a literal of Progress"),
     (["add-action", "Course", "end", "title="], "it is not optional"),
     (["add-action", "Course", "end", "fee"], "is no change"),
+    (["add-action", "Enrolment", "grade_it", "grade=1"], "Enrolment is an association class"),
+    (["add-action", "Enrolment", "grade_it", "grade=1", "--no-button"], "Enrolment is an association class"),
     (["add-record-page", "Student"], "no table of Student opens the page"),
 ])
 def test_what_cannot_be_is_refused_with_the_reason(change, model, line, said):
@@ -119,6 +139,37 @@ def test_an_action_changes_a_record_only_when_it_may(change, app):
         assert client.post("/course/1/methods/end/", json={}).status_code == 200
         course = client.get("/course/1/").json()["course"]
         assert course["progress"] == "ENDED" and course["ended_on"]
+
+
+def test_a_day_is_the_whole_day_of_a_moment_as_on_the_pages(besser, change, app):
+    pytest.importorskip("fastapi")
+    change("add-class", "Visit", "done:bool=false", "date:datetime?")
+    for name, operator in (("before", "<"), ("until", "<="), ("on", "=="), ("besides", "!="), ("since", ">="), ("after", ">")):
+        change("add-action", "Visit", name, "done=true", "--when", f"date {operator} today")
+    change("add-action", "Visit", "christmas", "done=true", "--when", "date == 2026-12-25")
+    assert "still has" not in besser("model", "rename", "Visit.date", "at").stderr
+    today = datetime.now().replace(hour=0, minute=0, second=1, microsecond=0)
+    days = {"yesterday": today - timedelta(days=1), "today": today, "tomorrow": today + timedelta(days=1),
+            "never": None, "christmas": datetime(2026, 12, 25, 18)}
+    may = {}
+    with booted(app() / "backend") as (client, _):
+        for number, (day, at) in enumerate(days.items(), 1):
+            assert client.post("/visit/", json={"at": at and at.isoformat()}).status_code == 200
+            may[day] = {name for name in ("before", "until", "on", "besides", "since", "after", "christmas")
+                        if client.post(f"/visit/{number}/methods/{name}/", json={}).status_code == 200}
+    assert may["today"] - {"christmas"} == {"until", "on", "since"}
+    assert may["yesterday"] - {"christmas"} == {"before", "until", "besides"}
+    assert may["tomorrow"] - {"christmas"} == {"since", "after", "besides"}
+    assert may["never"] == {"besides"}
+    assert "christmas" in may["christmas"]
+
+
+def test_the_button_is_on_the_page_of_all_records(change, app):
+    change("add-screen", "Course", "--title", "Active courses", "--where", "progress == RUNNING")  # before Courses by name
+    assert "button 'End' on screen Courses" in change("add-action", "Course", "end", "progress=ENDED")
+    change("remove", "Course.end")
+    change("remove-page", "Courses")
+    assert "button 'End' on screen ActiveCourses" in change("add-action", "Course", "end", "progress=ENDED")
 
 
 def test_a_page_of_some_records_beside_the_page_of_all(change, app):
@@ -184,6 +235,33 @@ def test_what_is_removed_leaves_nothing_behind(besser, change, model):
     assert "row_screen" not in model()
     change("remove", "Course")
     assert besser("validate").returncode == 0
+
+
+@pytest.mark.parametrize("lines", [
+    [("remove-page", "Late")], [("remove-page", "Courses")], [("remove", "Course")],
+    [("remove-page", "Late"), ("remove", "Course.progress")]])
+def test_either_page_of_a_class_can_be_removed(besser, change, model, lines):
+    change("add-screen", "Course", "--title", "Late", "--where", "progress != ENDED")
+    change("add-action", "Course", "end", "progress=ENDED")
+    change("add-record-page", "Course")
+    for line in lines:
+        change(*line)
+    text = model()
+    assert ('content="Late"' in text) == (lines == [("remove-page", "Courses")])
+    assert ('content="Courses"' in text) == (("remove-page", "Late") in lines)
+    assert besser("validate").returncode == 0
+
+
+def test_the_headings_of_two_pages_are_told_apart(change, model):
+    """Two pages can have a heading of one name: a page of some records, or a page titled like a class."""
+    change("add-screen", "Course", "--title", "Late", "--where", "progress != ENDED")
+    change("add-page", "Student")
+    change("add-screen", "Student")
+    change("set-title", "Late", "Overdue")
+    change("rename", "Course", "Lesson")
+    assert 'content="Overdue"' in model() and 'content="Lessons"' in model() and 'content="Courses"' not in model()
+    change("remove-page", "Student")
+    assert 'content="Students"' in model() and 'content="Student"' not in model()
 
 
 def test_the_page_of_one_record_goes_with_its_class_only(besser, change, model):

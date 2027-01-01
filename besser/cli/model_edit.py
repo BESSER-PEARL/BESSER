@@ -757,6 +757,11 @@ class ModelEditor:
                                     Property)):
             # A GUI element without a variable is written inside another one: its call is the one building it.
             calls = [node for node in ast.walk(self.src.tree) if _builds(node, element)]
+            if len(calls) > 1:  # two pages of a class each have a heading of that name: the one on its own page
+                literal = next((self.collection(holder, "view_elements") for gui in self.gui_models()
+                                for screen in _screens(gui) for holder in (screen, *_contents(screen))
+                                if any(item is element for item in getattr(holder, "view_elements", None) or ())), None)
+                calls = [node for node in calls if literal is not None and node in _items(literal)]
             return calls[0] if len(calls) == 1 else None
         owner, attribute = self.container_of(element)
         literal = self.collection(owner, attribute)
@@ -2259,8 +2264,8 @@ def _in_method_code(editor: ModelEditor, method: Method, element: Any) -> tuple[
     others = owner not in holders and name in {
         member.name for cls in (owner, *owner.all_parents())
         for member in (*cls.attributes, *cls.methods, *cls.association_ends())}
-    enumerated = {f"{itself}.{attribute.name}" for attribute in owner.all_attributes()
-                  if isinstance(attribute.type, Enumeration)}
+    valued = {f"{itself}.{attribute.name}" for attribute in owner.all_attributes()
+              if isinstance(attribute.type, Enumeration) or _type_name(attribute.type) == "datetime"}
     places, unclear = [], False
     if method is element and function is not None and function.name == name:
         start = code.start(function) + re.match(r"(async\s+)?def\s+", code.text[code.start(function):]).end()
@@ -2274,7 +2279,7 @@ def _in_method_code(editor: ModelEditor, method: Method, element: Any) -> tuple[
                     isinstance(element, EnumerationLiteral) and of == element.owner.name):
                 places.append((code.end(node) - len(name), code.end(node)))
             elif not isinstance(element, (Class, Enumeration)) and not (of == itself and others) \
-                    and not (name in ("name", "value") and ast.unparse(node.value) in enumerated):  # of the literal
+                    and not (name in ("name", "value", "date") and ast.unparse(node.value) in valued):  # of the value
                 unclear = True
         elif isinstance(node, ast.Constant) and node.value == name or isinstance(node, ast.keyword) and node.arg == name:
             unclear = True

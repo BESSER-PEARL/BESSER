@@ -3720,7 +3720,7 @@ def add_screen(editor: ModelEditor, class_name: str, title: str | None, route: s
 
     edited = Edited(editor.finish(), summary, lambda model: None, editor.warnings, gui_check=gui_check)
     ends = [] if no_related else sort_by_timestamp(cls.all_association_ends())
-    return _with_related_columns(editor, edited, [(cls, end) for end in ends])
+    return _with_related_columns(editor, edited, [(cls, end) for end in ends], only=table)
 
 
 def _opens_record(editor: ModelEditor, screens: Sequence[Screen], table: str, cls: Class, anchor: ast.stmt) -> str:
@@ -3925,9 +3925,11 @@ def _label_path(binding: DataBinding) -> tuple[Property, Property] | None:
                  for attribute in end.type.all_attributes() if attribute.name == attribute_name), None)
 
 
-def _with_related_columns(editor: ModelEditor, edited: Edited, shown_in: Iterable[tuple[Class, Property]]) -> Edited:
-    """``edited``, with a column in the tables of each class of ``shown_in`` that shows the record its to-one end leads
-    to, by the attribute a record's own page is headed with. One that cannot be added is a warning."""
+def _with_related_columns(editor: ModelEditor, edited: Edited, shown_in: Iterable[tuple[Class, Property]],
+                          only: str | None = None) -> Edited:
+    """``edited``, with a column in the tables of each class of ``shown_in`` (``only``: in the table of this variable)
+    that shows the record its to-one end leads to, by the attribute a record's own page is headed with. One that cannot
+    be added is a warning."""
     from besser.generators.structural_utils import heading_attribute  # noqa: PLC0415 - only for a GUI model
 
     for class_name, end in dict.fromkeys((cls.name, end) for cls, end in shown_in):
@@ -3939,13 +3941,14 @@ def _with_related_columns(editor: ModelEditor, edited: Edited, shown_in: Iterabl
                                    "attribute to show it by")
             continue
         try:
-            edited = _followed_by(editor, edited, add_column, class_name, f"{end.name}.{attribute.name}", None)
+            edited = _followed_by(editor, edited, add_column, class_name, f"{end.name}.{attribute.name}", None, only)
         except EditError as exc:
             edited.warnings.append(f"the table of {class_name} does not show {end.name}: {exc}")
     return edited
 
 
-def add_column(editor: ModelEditor, class_name: str, path: str, label: str | None) -> Edited:
+def add_column(editor: ModelEditor, class_name: str, path: str, label: str | None, only: str | None = None) -> Edited:
+    """Add a column to the tables of a class that lack it; ``only`` to the table of this variable, when it is given."""
     cls = editor.find_type(class_name, Class)
     own = next((attribute for attribute in cls.all_attributes() if attribute.name == path), None)
     if own is not None:  # an attribute of the class itself: add-attribute adds this column already
@@ -3961,7 +3964,7 @@ def add_column(editor: ModelEditor, class_name: str, path: str, label: str | Non
     end, attribute = _linked_attribute(cls, path, "a column shows one object")
     tables = [table for table in editor.tables_of(cls) if not any(
         isinstance(column, LookupColumn) and column.path is end and column.field is attribute
-        for column in table.columns) and not _is_page_of(table, end)]
+        for column in table.columns) and not _is_page_of(table, end) and only in (None, editor.var_of(table))]
     if not tables and editor.tables_of(cls):
         return _relabel_lookup(editor, cls, path, label)
     if not tables:
@@ -4709,6 +4712,9 @@ def set_main(editor: ModelEditor, screen: str) -> Edited:
     """Make a screen the main page, the one the app opens on, in place of the one that was. Without a menu
     it gets a button to each other screen it does not open yet, as the main page that follows a removed one."""
     target = _find_screen(editor, screen)
+    if target.record_class is not None:  # its address needs a record: the app would open on an empty page
+        raise EditError(f"screen {target.name} is the page of one {target.record_class.name}: choose a list or overview "
+                        "page")
     if target.is_main_page:  # nothing to do: an error would undo the batch this line is part of
         return Edited(editor.finish(), f"screen {target.name} is the main page already (no change)",
                       lambda model: None)

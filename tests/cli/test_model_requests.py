@@ -200,6 +200,25 @@ def test_the_page_of_one_record_has_what_belongs_to_it(change, app):
     assert '"label": "Teacher"' not in teacher  # every row of it is of the teacher whose page it is
 
 
+def test_the_page_of_one_record_is_not_the_main_page(change, model):
+    """Before: it was made the main page, and the app opened on a page without a record."""
+    change("add-record-page", "Course")
+    before = model()
+    change("set-main", "/course", refused="screen Course is the page of one Course: choose a list or overview page")
+    assert model() == before
+    change("set-main", "Teachers")
+
+
+def test_the_page_of_one_record_changes_no_column_of_a_table(change, model):
+    def tables():
+        return re.findall(r"^(?:course|teacher)_table\w* = .*?^\)\n", model(), re.M | re.S)
+    change("add-screen", "Course", "--title", "Running", "--where", "progress == RUNNING", "--no-related")
+    before = tables()
+    change("add-record-page", "Course")
+    change("add-record-page", "Teacher")
+    assert len(before) == 3 and tables() == before
+
+
 def _opened(app):
     """What the menus and the navigation buttons of the generated pages lead to."""
     text = "".join(page.read_text(encoding="utf-8") for page in sorted((app / "frontend" / "src").rglob("*.tsx")))

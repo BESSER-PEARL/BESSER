@@ -579,6 +579,30 @@ def test_a_switch_leaves_the_linked_record_or_the_menu_out(starter, change, app)
     assert not any(_links(page) for page in pages.values())
 
 
+@pytest.mark.parametrize("first, columns", [
+    ("--no-related", ["Email", "Phone"]), ("", ["Email", "Phone", "Employer"])])
+def test_a_second_page_of_a_class_leaves_the_table_of_the_first_as_it_is(starter, change, app, first, columns):
+    """Before: the first page got the column too, also where --no-related had left it out."""
+    change("batch", stdin="add-class Company name:str --screen\nadd-class Contact email:str phone:str\n"
+                          "add-association employment contacts:Contact[*] employer:Company[0..1]\n"
+                          f"add-screen Contact {first}\n")
+
+    def table():
+        return re.search(r"^contact_table = .*?^\)\n", starter.read_text(encoding="utf-8"), re.M | re.S)[0]
+    written, (pages, _, _) = table(), app()
+    assert _columns(pages["Contacts"]) == columns
+    line = change("add-screen", "Contact", "--title", "Reachable", "--where", "phone != '0'")
+    assert line.endswith("added column Employer (employer.name) to table contact_table_2")
+    change("add-screen", "Contact", "--title", "Unreachable", "--where", "phone == '0'", "--no-related")
+    after, _, _ = app()
+    assert table() == written and after["Contacts"] == pages["Contacts"]
+    assert _columns(after["Reachable"]) == ["Email", "Phone", "Employer"]
+    assert _columns(after["Unreachable"]) == ["Email", "Phone"]
+    # The command itself still means every table of the class that lacks the column.
+    asked = change("add-column", "Contact", "employer.name")
+    assert asked.endswith("to table contact_table, contact_table_3" if first else "to table contact_table_3")
+
+
 def test_the_second_page_brings_no_second_navigation(starter, change, app):
     """A page that links itself has a navigation; one with a button to another page has a second page already."""
     assert "button on Authors" in change("add-page", "Overview")

@@ -3152,6 +3152,13 @@ def apply(config_path: str = CONFIG_FILENAME) -> Result:
     except ConfigError as exc:  # build read the same file: only a change in between gets here
         return _tests_not_run(result, built, str(exc), EXIT_USAGE, exc)
     command, config_name = test.command, Path(config_path).name
+    lost = _rules_without_class(config_path)
+    if lost:
+        # In the one line of every outcome: the app starts and its tests pass without the rule.
+        said = (f"not run, as the model has no such class: {', '.join(lost)}; name each after the class it is for, or "
+                "delete it (a helper can stay)")
+        result.notes.append(said)
+        built = dataclasses.replace(built, text=f"{built.text}\n{said}", brief=f"{built.brief}; {said}")
     noted = len(result.notes)
     checks = _check_frontends(config_path, test.timeout, result.notes, test.frontend_check)
     result.data["frontend"] = checks or None
@@ -3165,10 +3172,6 @@ def apply(config_path: str = CONFIG_FILENAME) -> Result:
         built = dataclasses.replace(built, text=f"{built.text}\n{said}", brief=f"{built.brief}; {said}")
     elif checks and test.frontend_check:
         built = dataclasses.replace(built, text=f"{built.text}\nfrontend: ok", brief=f"{built.brief}; frontend: ok")
-    lost = _rules_without_class(config_path)
-    if lost:
-        return _tests_not_run(result, built, f"no class of the model runs these functions: {', '.join(lost)}; name "
-                              "each after the class it is for, or delete it", EXIT_FAILED)
     if command is None:
         result.notes.append(f"no tests run: {config_path} has no 'test' command")
         return _with_tests(result, built, f"none (set 'test' in {config_name})")
@@ -3245,20 +3248,19 @@ def _packages_missing(config_path: str, output: list[str]) -> list[str]:
 
 
 def _rules_without_class(config_path: str) -> list[str]:
-    """The functions in the extensions.py of each output that are written as rules of a class the model does not have."""
+    """The functions of each output that are written as rules of a class the model does not have, and where they are."""
     from besser.generators.backend.api_generator import rules_without_class
 
-    return [f"{name} ({(folder / 'extensions.py').as_posix()}:{line})" for output in load_config(config_path)
+    return [f"{name} ({(folder / file).as_posix()}:{line})" for output in load_config(config_path)
             for folder in (Path(output.output_dir), Path(output.output_dir, "backend"))
-            for line, name in rules_without_class(str(folder))]
+            for file, line, name in rules_without_class(str(folder))]
 
 
-def _tests_not_run(result: Result, built: Result, error: str, exit_code: int,
-                   cause: BaseException | None = None) -> Result:
+def _tests_not_run(result: Result, built: Result, error: str, exit_code: int, cause: BaseException) -> Result:
     """``result`` failed with ``error`` before the tests ran: the build's files, notes and report are kept."""
     result.exit_code = exit_code
     result.errors.append(error)
-    result.traceback = format_traceback(cause) if cause else ""
+    result.traceback = format_traceback(cause)
     result.text = f"{built.text}\nFAILED: tests not run"
     result.brief = f"FAILED: tests not run; build {built.brief}"
     return result

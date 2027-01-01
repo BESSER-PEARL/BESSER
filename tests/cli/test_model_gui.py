@@ -837,16 +837,30 @@ def test_a_rename_names_every_line_that_goes_with_the_old_name(starter, change, 
     assert "App.tsx" in said and "// my note on bookApi" in said  # a line of one's own in a generated file
 
 
-def test_apply_does_not_say_ok_while_a_rule_belongs_to_no_class(starter, change, besser, write):
-    write("besser.toml", (starter.parent / "besser.toml").read_text(encoding="utf-8").replace("test =", "# test ="))
+def test_apply_names_a_rule_of_no_class_and_goes_on(starter, change, besser, write):
+    """Before: it ran no test and failed, also for a helper whose name cannot change."""
+    toml = (starter.parent / "besser.toml").read_text(encoding="utf-8")
+    command = next(line for line in toml.splitlines() if line.startswith("test ="))
+    passing, failing = (toml.replace(command, f"test = 'python -c \"{code}\"'") for code in ("print(1)", "exit(3)"))
+    write("besser.toml", passing)
     write("web_app/backend/extensions.py", "def check_Book(book, db):\n    pass\n")
-    assert besser("apply").returncode == 0
+    fits = besser("apply", output=None)
+    assert fits.returncode == 0 and "check_Book" not in fits.stdout + fits.stderr
     change("rename", "Book", "Volume")
-    lost = besser("apply")
-    assert lost.returncode == 1 and "FAILED: tests not run" in lost.stdout
-    assert "no class of the model runs these functions: check_Book (web_app/backend/extensions.py:1)" in lost.stderr
+    said = ("not run, as the model has no such class: check_Book (web_app/backend/extensions.py:1); name each after the "
+            "class it is for, or delete it (a helper can stay)")
+    lost = besser("apply", output=None)
+    assert lost.returncode == 0 and len(lost.stdout.splitlines()) == 1, lost.stdout
+    assert said in lost.stdout and lost.stdout.endswith("; tests: 1\n")
+    answer = json.loads(besser("--json", "apply").stdout)
+    assert answer["ok"] and said in answer["notes"]
+    write("besser.toml", failing)
+    failed = besser("apply", output=None)
+    assert failed.returncode == 1 and "FAILED: tests (exit status 3)" in failed.stdout and said in failed.stdout
+    write("besser.toml", passing)
     write("web_app/backend/extensions.py", "def check_Volume(volume, db):\n    pass\n")
-    assert besser("apply").returncode == 0
+    fixed = besser("apply", output=None)
+    assert fixed.returncode == 0 and "not run" not in fixed.stdout
 
 
 def test_a_member_with_a_common_name_lists_the_lines_that_name_its_class_and_counts_the_others(starter, change, besser,

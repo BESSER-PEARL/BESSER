@@ -318,47 +318,60 @@ def test_an_app_that_is_older_than_its_first_function_is_found(tmp_path):
     assert not functions_not_run(str(tmp_path))
 
 
-def test_a_function_for_a_class_that_the_model_does_not_have_is_found(tmp_path, caplog):
-    """Before: nobody said that ``check_Bill`` never runs, after a rename of Bill for example."""
+LOGGED = "def logged(function):\n    return lambda *given: function(*given)\n\n\n"
+
+
+@pytest.mark.parametrize("files, found", [
+    ({"extensions.py": "def check_Bill(bill, db):\n    pass\n"}, [("extensions.py", 1, "check_Bill")]),
+    ({"extensions.py": "def check_Bill(bill, db):\n    pass\n\n\ndef check_Line(line, db):\n    check_Bill(line, db)\n"},
+     [("extensions.py", 1, "check_Bill")]),
+    ({"extensions.py": LOGGED + "@logged\ndef check_Bill(bill, db):\n    pass\n"}, [("extensions.py", 6, "check_Bill")]),
+    ({"extensions.py": "def positive(bill, db):\n    pass\n\n\ncheck_Bill = before_delete_Bill = positive\n"},
+     [("extensions.py", 5, "check_Bill"), ("extensions.py", 5, "before_delete_Bill")]),
+    ({"extensions.py": "import rules\n\ncheck_Bill = rules.positive\n"}, [("extensions.py", 3, "check_Bill")]),
+    ({"extensions.py": "from rules import (\n    positive as check_Bill,\n)\n"}, [("extensions.py", 2, "check_Bill")]),
+    ({"extensions.py": "try:\n    from rules import check_Bill\nexcept ImportError:\n    check_Bill = None\n"},
+     [("extensions.py", 2, "check_Bill")]),
+    ({"extensions.py": "from rules import *\n", "rules.py": "def check_Bill(bill, db):\n    pass\n"},
+     [("rules.py", 1, "check_Bill")]),
+    ({"extensions.py": "from rules import *\n", "rules/__init__.py": "from .money import *\nfrom .. import extensions\n",
+      "rules/money.py": "from extensions import *\n\n\ndef check_Bill(bill, db):\n    pass\n"},
+     [("rules/money.py", 4, "check_Bill")]),
+    # A class with a small letter
+    ({"extensions.py": "def check_bill(one, db):\n    return one.total\n\n\ndef check_order_line(line, session):\n    pass\n\n\n"
+                       "def after_change_bill(x, db):\n    check_bill(x, db)\n"},
+     [("extensions.py", 1, "check_bill"), ("extensions.py", 5, "check_order_line"), ("extensions.py", 9, "after_change_bill")]),
+    # None of these is a rule that was lost
+    ({"extensions.py": "def check_password(password, hashed):\n    return password.encode() == hashed\n\n\n"
+                       "def check_vat(number, db):\n    return number.strip()\n\n\ndef check_Code(code):\n    pass\n\n\n"
+                       "async def check_Later(record, db):\n    pass\n\n\ncheck_Codes = ['a']\n"}, []),
+    ({"extensions.py": "from rules import check_vat, check_Old, check_Status\nfrom rules import *\n",
+      "rules.py": "from fastapi import APIRouter\nfrom sqlalchemy import event\nfrom sql_alchemy import Line\n\n"
+                  "__all__ = ['check_vat']\n\n\ndef check_vat(number, db):\n    pass\n\n\n"
+                  "@event.listens_for(Line, 'before_insert')\ndef check_Old(mapper, connection, line):\n    pass\n\n\n"
+                  "@APIRouter().get('/status')\ndef check_Status():\n    pass\n\n\ndef check_Hidden(record, db):\n    pass\n"}, []),
+    ({"extensions.py": "def broken(:\n"}, []),
+    ({"extensions.py": "from rules import *\n", "rules.py": "def broken(:\n"}, []),
+], ids=["plain", "called", "decorated", "assigned", "attribute", "import", "in a try", "star", "star of a package",
+        "small letter", "helpers", "imported helpers", "broken", "broken module"])
+def test_a_function_for_a_class_that_the_model_does_not_have_is_found(tmp_path, caplog, files, found):
+    """Before: nobody said that ``check_Bill`` never runs, after a rename of Bill for example, when other code used the
+    name, or when it was decorated, assigned or imported with a star."""
     generator = BackendGenerator(_model(), output_dir=str(tmp_path))
     generator.generate()
-    (tmp_path / "extensions.py").write_text(textwrap.dedent("""
-        from sqlalchemy import event
-        from sql_alchemy import Line
-        from rules import before_delete_Receipt
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
 
-
-        def check_Invoice(invoice, db):
-            check_Amount(invoice, db)
-
-
-        def check_Bill(bill, db):
-            pass
-
-
-        def after_change_bill(bill, db):
-            pass
-
-
-        def check_Amount(invoice, db):  # called above
-            pass
-
-
-        def check_password(password, hashed):
-            pass
-
-
-        def check_Code(code):
-            pass
-
-
-        @event.listens_for(Line, "before_insert")
-        def check_Old(mapper, connection, line):
-            pass
-    """), encoding="utf-8")
-
-    assert [name for _, name in rules_without_class(str(tmp_path))] == [
-        "before_delete_Receipt", "check_Bill", "after_change_bill"]
+    assert rules_without_class(str(tmp_path)) == found
     with caplog.at_level(logging.WARNING):
         generator.generate()
-    assert "extensions.py: check_Bill is not run, as the model has no class Bill" in caplog.text
+    assert all(f"{name} is not run" in caplog.text for _, _, name in found)
+
+
+@pytest.mark.parametrize("extensions", ["from money import *\n", "import money\n\ncheck_Line = money.check_Line\n"])
+def test_a_rule_that_is_only_imported_with_a_star_or_assigned_runs(run, tmp_path, extensions):
+    """Before: the app was generated without the code that runs it, unless extensions.py had a plain function too."""
+    (tmp_path / "money.py").write_text("from fastapi import HTTPException\n\n\ndef check_Line(line, db):\n"
+                                       "    raise HTTPException(422, 'never')\n", encoding="utf-8")
+    assert run('print(json.dumps(send("POST", "/line/", {"amount": 1, "invoice": 1})))', extensions) == 422

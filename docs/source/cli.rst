@@ -2113,10 +2113,11 @@ result line says so (``frontend not checked: no packages in ...``): run
 runs starts again with it. ``frontend_check = false`` in
 ``besser.toml`` turns the check off, not that installation.
 
-A function of ``extensions.py`` that is written as a rule of a class the model does not have,
-such as ``check_Invoice`` after ``rename Invoice Bill``, would never run: ``apply`` names it, exits with
-status 1 and runs no test. When the tests do not find a Python package that the app needs by now, the
-report has the command that installs it.
+A function in ``extensions.py``, or imported there, that is written as a rule of a class the model does not have,
+such as ``check_Invoice`` after ``rename Invoice Bill``, never runs. The result line names it with its file and
+line, and so do the ``notes`` of ``--json``, until it has the name of a class or is gone. It changes neither the tests nor
+the exit status: a helper with such a name can stay. See :ref:`backend-record-functions`. When the tests do not find a
+Python package that the app needs by now, the report has the command that installs it.
 
 ``-c FILE`` reads another configuration file. ``--json`` is the object of
 ``build`` with ``command`` ``apply``, ``frontend`` (the checks run, up to the

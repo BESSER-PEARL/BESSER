@@ -535,7 +535,7 @@ follows it when the app starts after you generate it again; before, the rule was
 
 **Rules in Python need no listener.** ``check_Invoice``, ``before_delete_Invoice`` and ``after_change_Invoice`` in
 ``extensions.py`` run by their name. See :ref:`backend-record-functions`. ``besser model rename`` names them, and
-``besser apply`` fails while one is for a class that the model does not have.
+``besser apply`` names each one that is for a class the model does not have, with its file and line, in its result line.
 
 **The API contract lists the sign-in routes** of an app with accounts, in ``api_contract.json`` and ``API.md``.
 

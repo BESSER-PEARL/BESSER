@@ -137,6 +137,10 @@ def test_the_next_start_keeps_the_values_after_a_rename_by_command(tmp_path, bes
     assert "database" not in start()[1]  # a second start changes nothing
     change("rename Volume.heading title")
     assert start(["GET", "/volume/1/", None])[0][0]["volume"]["title"] == "Dune"
+    # Names that the database still has from a removed attribute and a removed class.
+    change("remove Library.address", "rename Library.name address", "remove Writer", "rename Volume Writer")
+    [library, writers], _ = start(["GET", "/library/1/", None], ["GET", "/writer/", None])
+    assert library["library"]["address"] == "City" and [one["title"] for one in writers] == ["Dune"]
 
 
 def test_a_backend_serves_the_rows_it_had_before_the_model_changed(tmp_path, besser, write):

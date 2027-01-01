@@ -740,7 +740,9 @@ nothing happens. A newer version can add an index or a rule to the same model; t
    * - An attribute, a link or a class renamed with ``besser model rename``
      - It is renamed, and the records that exist keep their values. The command notes the rename in the model file
        (``library_model.renames = [("Book.title", "name")]``). A model that was saved in the web editor since has lost the
-       note, and is like one renamed by hand.
+       note, and is like one renamed by hand. When the database still has an attribute or class of the new name that was
+       removed, that one is kept as ``name_old``. When the old name is in the model again before the application started,
+       it can stop and ask.
    * - An attribute, a link or a class renamed by hand, or a renamed association or value of an enumeration
      - The application does not start: a database cannot tell a new name from a removal and an addition. The same goes
        for an attribute that is removed while one of the same type is added. If it was no rename, start the application
@@ -813,8 +815,9 @@ Copy it out, migrate it, and copy it back, in the folder of ``docker-compose.yml
 - All of it is one transaction. When the code fails, or the records still do not fit, nothing was changed, the application
   does not start, and the message has the error and its line. The code must not commit.
 - It runs once for each content of the file, which the database notes. For the next change of the model, replace the content: code
-  that stays would run again with the new one. A new, empty database starts without it, and so does one that fits the model already;
-  the log says so.
+  that stays would run again with the new one. A database that fits the model already starts without it: the log says so at each
+  start, and the code runs when the model has changed. For a database that is made while the file is there, it counts as an
+  earlier change and never runs.
 - The old column ``name`` stays in the database, and the application does not use it.
 - It is for SQLite and PostgreSQL. With another database it does not run, and the log says so.
 

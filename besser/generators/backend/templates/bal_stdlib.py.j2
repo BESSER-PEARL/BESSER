@@ -375,8 +375,9 @@ def holds_value(column, value):
     for structure, instead in (('"', ""), ("[", ", "), ("]", ", ")):
         values = _func.replace(values, structure, instead, type_=_Text)
     values = _literal(", ", _Text) + values + ", "
-    return _or(*(values.contains(f", {one}, ", autoescape=True) for one in sorted(written)))
-{% if declares_addresses %}
+    return _or(*(values.contains(f", {one}, ", autoescape=True) for one in sorted(written))){% if declares_addresses %}
+
+
 
 
 ############################################

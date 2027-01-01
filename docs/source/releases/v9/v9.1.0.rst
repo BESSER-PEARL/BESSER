@@ -259,6 +259,11 @@ rename an attribute, the rules, methods and tables that use it follow.
 and a metric card with only a ``title`` shows it. ``--no-related`` and ``--no-menu`` leave the first two out. ``besser
 init --empty`` starts without an example, and ``besser validate`` warns about a page that would look broken.
 
+**What most apps ask for next is one command.** ``add-action`` adds a button that changes a record and is refused when it may
+not, ``add-record-page`` the page of one record with its related lists, and ``add-screen --where`` a page of some records, such as
+the late ones. ``add-export`` adds an address that answers a list as CSV, and ``add-summary`` one with the count, sum, average and
+share of each group. Each is written only when you ask for it. See :ref:`backend-list-addresses`.
+
 **It is made for coding agents too.** ``besser init`` writes a short guide to ``AGENTS.md``, so an agent does not have to read
 the documentation or the generated code; ``besser guide TOPIC`` prints the rest when a task needs it. ``besser info`` shows the model without its file, ``besser model`` changes it with
 one command, and ``besser apply`` answers in one line when all is well. A wrong command, a missing argument or a rule that

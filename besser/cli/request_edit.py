@@ -27,8 +27,7 @@ _BUTTON_CLASSES = ("mr-3", "mb-4", "px-4", "py-2", "rounded-lg", "border-0", "bg
                    "font-medium")
 
 
-def add_export(editor: ModelEditor, class_name: str, columns: Sequence[str] = (), route: str | None = None,
-               button: bool = False) -> Edited:
+def add_export(editor: ModelEditor, class_name: str, columns: Sequence[str] = (), route: str | None = None) -> Edited:
     from besser.generators.backend.list_queries import is_hidden, to_one_ends  # noqa: PLC0415 - starts faster without it
 
     cls = editor.find_type(class_name, Class)
@@ -46,15 +45,9 @@ def add_export(editor: ModelEditor, class_name: str, columns: Sequence[str] = ()
         for column in columns:
             label, _, path = column.rpartition("=")
             paths[label.strip() or (column.partition(".")[0] if column.endswith(".name") else column)] = path.strip()
-    var, address, name = _declare(editor, cls, "csv", paths, route)
-    said = ""
-    if button:
-        page = _page_of(editor, cls)
-        if page is None:
-            raise EditError(f"no page shows {class_name} to put the button on: besser model add-screen {class_name} first")
-        said = _add_button(editor, page, "Export CSV", f"{_snake(class_name)}_{name}_button", var)
+    address, name = _declare(editor, cls, "csv", paths, route)
     return _declared(editor, cls, name, f"added GET {address}: every {class_name} as CSV ({', '.join(paths)}), with the "
-                                        f"filters of its lists{said}")
+                                        f"filters of its lists")
 
 
 def add_summary(editor: ModelEditor, class_name: str, by: str, of: str | None = None, route: str | None = None) -> Edited:
@@ -62,15 +55,15 @@ def add_summary(editor: ModelEditor, class_name: str, by: str, of: str | None = 
     paths = {by.partition(".")[0]: by} | ({of: of} if of else {})
     if of == by:
         raise EditError(f"--by and --of are both {by}: group by one attribute and sum another")
-    _, address, name = _declare(editor, cls, "summary", paths, route)
+    address, name = _declare(editor, cls, "summary", paths, route)
     keys = ", ".join([by.partition(".")[0], "count", *(["sum", "average"] if of else []), "share"])
     return _declared(editor, cls, name, f"added GET {address}: a JSON array, each {{{keys}}}, with the filters of its "
                                         f"lists; on a page: besser model add-chart SCREEN TITLE "
                                         f"{f'sum:{class_name}.{of}' if of else f'count:{class_name}'} --by {by} --kind pie")
 
 
-def _declare(editor: ModelEditor, cls: Class, kind: str, paths: dict[str, str], route: str | None) -> tuple[str, str, str]:
-    """Add the method that declares an address of the list of ``cls``; returns its variable, its address and its name."""
+def _declare(editor: ModelEditor, cls: Class, kind: str, paths: dict[str, str], route: str | None) -> tuple[str, str]:
+    """Add the method that declares an address of the list of ``cls``; returns the address and the method's name."""
     from besser.generators.backend.list_queries import (  # noqa: PLC0415 - starts faster without it
         column_at, is_hidden, query_code, summary_problem, to_one_ends,
     )
@@ -106,7 +99,8 @@ def _declare(editor: ModelEditor, cls: Class, kind: str, paths: dict[str, str], 
                         "give another --route")
     shown = address if address.startswith("/") else own + address
     _refuse_taken_address(editor.model, cls, shown)
-    return _method(editor, cls, name, query_code(name, address, kind, paths)), shown, name
+    _method(editor, cls, name, query_code(name, address, kind, paths))
+    return shown, name
 
 
 def _refuse_taken_address(model: DomainModel, cls: Class, address: str) -> None:
@@ -328,7 +322,7 @@ def _columns(shown: Class, context: Property) -> list[tuple[Property | None, Pro
 
 # Operation name -> what it does, the arguments it takes (for help and batch lines) and its function.
 REQUEST_OPERATIONS: dict[str, tuple[str, Callable[..., Edited]]] = {
-    "add-export": ("add an address that answers a list as CSV: CLASS [COLUMN...] [--route /PATH] [--button]", add_export),
+    "add-export": ("add an address that answers a list as CSV: CLASS [COLUMN...] [--route /PATH]", add_export),
     "add-summary": ("add an address that answers count, sum, average and share per group: CLASS --by ATTRIBUTE "
                     "[--of ATTRIBUTE] [--route /PATH]", add_summary),
     "add-action": ("add a button that changes a record, such as its status: CLASS NAME ATTRIBUTE=VALUE... "

@@ -993,7 +993,7 @@ name one of each).
        leaves the rule to ``extensions.py``. A rule that reads an attribute
        the server sets (``--derived``, ``--read-only``) is one of those: the
        request bodies do not carry it.
-   * - ``add-screen CLASS [--title TITLE] [--route /PATH] [--rows N] [--no-button] [--no-menu] [--no-related]``
+   * - ``add-screen CLASS [--title TITLE] [--route /PATH] [--rows N] [--where CONDITION] [--no-button] [--no-menu] [--no-related]``
      - A screen of the file's GUI model (``--use`` names one when there are
        several) that shows a table of the class: a column per attribute,
        inherited ones first, labelled after it in words (``workEmail``: "Work
@@ -1005,7 +1005,9 @@ name one of each).
        goes in the first module. Its address is ``--route`` (default: the
        name in lower case, ``/publishers``). ``--rows`` sets the rows the table
        shows a page (5 without it); given alone for a class that has its
-       screen, it changes the rows of that table. The second page of an application brings the menu of
+       screen, it changes the rows of that table. ``--where`` adds a page of its own for the objects that
+       meet the conditions of ``add-card`` (``--title "Late invoices" --where "status == OPEN and due < today"``);
+       ``today`` is the day the page is opened. The second page of an application brings the menu of
        ``add-menu``, unless ``--no-menu`` is given, and later pages join it. In an application with more pages
        and no menu, a button on the main page opens the new one. ``--no-button`` adds neither a menu nor a button
        (for an application with a navigation of its own).
@@ -1022,6 +1024,28 @@ name one of each).
        would have the same page file but for case (the React generator names
        it after the title, ``OrderLines`` -> ``Orderlines.tsx``, ``Order_lines``
        -> ``OrderLines.tsx``: one file on macOS or Windows).
+   * - ``add-action CLASS NAME ATTRIBUTE=VALUE... [--when CONDITION] [--no-button]``
+     - A method that changes an object, such as its status, and the button that
+       runs it: on the first page with a table of the class, for the row chosen there, and on the page of one
+       record. ``add-action Invoice pay status=PAID paid_on=today --when "status == OPEN"``:
+       ``today`` and ``now`` are the moment it runs, ``paid_on=`` empties an optional attribute. When the
+       conditions of ``--when`` (as for ``add-card``) do not hold, nothing changes, and the answer is 400
+       with the reason.
+   * - ``add-record-page CLASS [--title TITLE] [--route /PATH]``
+     - The page of one object: its attributes, a table of each list of related
+       objects, and the actions of the class. A click on a row of the tables of the class opens it. It is not in
+       the menu, and its address has the id (``/customer/1``). The class needs a page with its table first.
+   * - ``add-export CLASS [COLUMN...] [--route /PATH]``
+     - An address of the backend that answers the objects as a CSV file:
+       ``GET /invoice/export/``, or ``--route``. It takes the filters of the lists
+       (``?status=OPEN``). A column is an attribute, or ``end.attribute`` of the one
+       related object; ``Client=customer.name`` gives it a heading. Without columns it has the attributes and the
+       name of each related object. See :ref:`backend-list-addresses`.
+   * - ``add-summary CLASS --by ATTRIBUTE [--of ATTRIBUTE] [--route /PATH]``
+     - An address that answers a row for each value of ``--by``, with the same
+       filters: ``GET /invoice/summary/``. Each has the ``count`` and, with ``--of``, the ``sum`` and ``average`` of that number.
+       ``share`` is the part of the whole, from 0 to 1: of the sum with ``--of``, else of the count. The line names the
+       ``add-chart`` that draws the same groups on a page.
    * - ``add-page TITLE [--route /PATH] [--main] [--no-menu]``
      - A screen with a heading only, for cards and charts; named, addressed
        and linked as ``add-screen`` does. ``--main`` makes it the main page,

@@ -3,6 +3,7 @@ most business apps, in one command each. The pages and routes are read from the 
 
 import csv
 import io
+import logging
 
 import pytest
 
@@ -59,12 +60,10 @@ def _page(app, name):
 
 def test_a_list_as_csv_and_as_a_summary(change, app):
     pytest.importorskip("fastapi")
-    assert "GET /course/export/" in change("add-export", "Course", "title", "Price=fee", "teacher.name", "--button")
+    assert "GET /course/export/" in change("add-export", "Course", "title", "Price=fee", "teacher.name")
     change("add-summary", "Course", "--by", "progress", "--of", "fee")
     change("add-summary", "Course", "--by", "teacher.name", "--route", "/load/teachers")
     folder = app()
-    assert '<DownloadButton id="course_export_button"' in _page(folder, "Courses")
-    assert 'path="/course/export/"' in _page(folder, "Courses")
     with booted(folder / "backend") as (client, _):
         assert client.post("/teacher/", json={"name": "Ada", "password": "x"}).status_code == 200
         for title, fee, teacher in (("Maths", 30, 1), ("Art", 10, None)):
@@ -89,7 +88,6 @@ def test_an_export_without_columns_has_all_a_list_shows(change):
     (["add-export", "Course", "--route", "/student/1"], "GET /student/{student_id}/ answers"),
     (["add-export", "Course", "--route", "/course/count"], "GET /course/count/ answers"),
     (["add-export", "Course", "--route", "no spaces"], "is not an address"),
-    (["add-export", "Student", "--button"], "no page shows Student"),
     (["add-summary", "Course", "--by", "progress", "--of", "title"], "title is no number"),
     (["add-summary", "Course", "--by", "fee", "--of", "fee"], "are both fee"),
     (["add-summary", "Teacher", "--by", "password"], "stored secret"),
@@ -151,7 +149,7 @@ def test_the_page_of_one_record_has_what_belongs_to_it(change, app):
 
 
 def test_a_rename_is_followed_everywhere(besser, change, model):
-    for line in (["add-export", "Course", "--button"], ["add-summary", "Course", "--by", "teacher.name", "--of", "fee"],
+    for line in (["add-export", "Course"], ["add-summary", "Course", "--by", "teacher.name", "--of", "fee"],
                  ["add-action", "Course", "end", "progress=ENDED", "--when", "progress == RUNNING"],
                  ["add-record-page", "Course"]):
         change(*line)
@@ -170,7 +168,7 @@ def test_a_rename_is_followed_everywhere(besser, change, model):
 
 
 def test_what_is_removed_leaves_nothing_behind(besser, change, model):
-    change("add-export", "Course", "--button")
+    change("add-export", "Course")
     change("add-summary", "Course", "--by", "progress")
     change("add-action", "Course", "end", "fee=0")
     change("add-record-page", "Teacher")
@@ -179,7 +177,7 @@ def test_what_is_removed_leaves_nothing_behind(besser, change, model):
     change("remove", "Course.progress", refused="besser model remove Course.summary")
     change("remove", "Course.summary")
     change("remove", "Course.progress")
-    assert "button course_export_button" in change("remove", "Course.export")
+    change("remove", "Course.export")
     assert "button course_end_button" in change("remove", "Course.end")
     assert "table teacher_record_courses" in change("remove", "teaches")
     change("remove-page", "/teacher")
@@ -198,7 +196,7 @@ def test_the_page_of_one_record_goes_with_its_class_only(besser, change, model):
 
 def test_the_editor_keeps_what_the_commands_write(besser, change, tmp_path):
     """Through the editor's JSON and back: the same addresses, buttons and pages."""
-    for line in (["add-export", "Course", "--button"], ["add-action", "Course", "end", "progress=ENDED"],
+    for line in (["add-export", "Course"], ["add-action", "Course", "end", "progress=ENDED"],
                  ["add-record-page", "Teacher"], ["add-screen", "Course", "--title", "Ended", "--where", "progress == ENDED"]):
         change(*line)
     assert besser("convert", "model.py", "-o", "school.json").returncode == 0
@@ -207,6 +205,25 @@ def test_the_editor_keeps_what_the_commands_write(besser, change, tmp_path):
     result = besser("generate", "web_app", "back.py", "-o", "again")
     assert result.returncode == 0, result.stdout + result.stderr
     after = {name: _page(tmp_path / "again", name) for name in ("Courses", "Teacher", "Ended")}
-    assert 'path="/course/export/"' in after["Courses"] and "/methods/end/" in after["Courses"]
+    assert "/methods/end/" in after["Courses"]
     assert "RecordDetails" in after["Teacher"] and '"filter_expression": "progress == \'ENDED\'"' in after["Ended"]
     assert "/course/export/" in (tmp_path / "again" / "backend" / "routers" / "course.py").read_text(encoding="utf-8")
+
+
+def test_a_button_on_an_address_is_said_and_the_client_has_no_function_for_it(change, tmp_path, caplog, monkeypatch):
+    from besser.cli.loading import load_python_text
+    from besser.generators.backend.api_contract import build_api_contract
+    from besser.generators.react.api_client import client_functions
+    from besser.generators.web_app import WebAppGenerator
+
+    change("add-action", "Course", "end", "progress=ENDED")
+    change("add-export", "Course")
+    path = tmp_path / "model.py"
+    text = path.read_text(encoding="utf-8").replace("method_btn=Course_end", "method_btn=Course_export")
+    found, _ = load_python_text(path, text)
+    domain, gui = found.of_kind("domain")[0].model, found.of_kind("gui")[0].model
+    monkeypatch.setattr(logging.root.manager, "disable", 0)
+    WebAppGenerator(domain, gui, output_dir=str(tmp_path / "app")).generate()
+    assert "A button runs Course.export, which is an address" in caplog.text
+    functions = client_functions(build_api_contract(domain))
+    assert "courseApi.methods.end" in functions and "courseApi.methods.export" not in functions

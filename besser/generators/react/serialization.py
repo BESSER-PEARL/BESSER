@@ -461,8 +461,6 @@ class GuiSerializationMixin:
                     # /book/{book_id}/methods/decrease_stock/, or /book/methods/count_books/
                     # for a class-level method, which runs on no row
                     attributes['endpoint'], class_level = self._method_route(class_name, clean_method_name)
-                    if self._declared_address(class_name, clean_method_name):
-                        attributes['downloads'] = True
                     # Without a table to take the record from, a method of the page's class runs on the open record
                     on_open_record = not class_level and not getattr(element, "instance_source", None) \
                         and self._is_kind_of(self._current_screen.record_class, method_class)
@@ -1142,17 +1140,12 @@ class GuiSerializationMixin:
         for route in entity["methods"]:
             if route["op"] == method_name:
                 return route["path"], route["class_level"]
-        address = self._declared_address(class_name, method_name)
-        if address:
-            return address, True
+        if any(route["op"] == method_name for route in entity.get("queries", ())):
+            logger.warning("A button runs %s.%s, which is an address that answers a list and not a method: remove the "
+                           "button", class_name, method_name)
         # A class outside the domain model has no route: addressed as an instance method
         lower = class_name.lower()
         return f"/{lower}/{{{lower}_id}}/methods/{method_name}/", False
-
-    def _declared_address(self, class_name: str, method_name: str) -> Optional[str]:
-        """The address of the class's list that the method declares (see ``list_queries.py``): its button saves it."""
-        return next((route["path"] for route in self._class_routes(class_name).get("queries", ())
-                     if route["op"] == method_name), None)
 
     def _class_routes(self, class_name: str) -> Dict[str, Any]:
         """The backend routes of a class grouped by kind; none for a class outside the domain model."""

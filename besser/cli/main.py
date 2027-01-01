@@ -159,6 +159,11 @@ a class diagram and its pages (besser new model.py --kind gui):
   besser model add-page Overview --route /home --main              # a page for cards and charts
   besser model add-card Overview "Paid" sum:Loan.fee --where "paid == true"
   besser model add-chart Overview "Loans by payment" count:Loan --by paid
+  besser model add-screen Loan --title Unpaid --where "paid == false"
+  besser model add-action Loan settle paid=true --when "paid == false"   # a button that changes a record
+  besser model add-record-page Author           # the page of one record, with its related lists
+  besser model add-export Loan number fee       # GET /loan/export/ answers CSV
+  besser model add-summary Loan --by paid --of fee   # count, sum, average and share of each group
   besser model remove-card Overview "Paid"      # also remove-chart, remove-link; remove-page Overview
   besser model set-title Overview "Library overview"               # a page's title; its name and route stay
   besser model set-main Books                   # the page the app opens on
@@ -352,8 +357,6 @@ _MODEL_OPERATION_ARGUMENTS: dict[str, list[tuple[tuple[str, ...], dict]]] = {
         (("columns",), {"nargs": "*", "metavar": "COLUMN", "help": "an attribute, end.attribute of the one record it is "
                                                                    "linked to, or heading=either (default: all)"}),
         (("--route",), {"metavar": "/PATH", "help": "its address in the API (default: /<class>/export/)"}),
-        (("--button",), {"action": "store_true", "help": "and a button that saves it, on the page of the class (its table "
-                                                         "has one for the rows it shows)"}),
     ],
     "add-summary": [
         (("class_name",), {"metavar": "CLASS", "help": "the class whose list it is"}),

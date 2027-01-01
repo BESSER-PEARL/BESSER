@@ -51,7 +51,7 @@ _BUILT_WITH_BESSER = (
 _RESERVED_COMPONENT_NAMES = frozenset({
     "App", "React", "Routes", "Route", "Navigate", "TableProvider",
     "PageExtras", "MenuExtras", "ReadAloud", "ChartBlock", "TableBlock", "MetricCardBlock", "MapBlock",
-    "DataListBlock", "CardListBlock", "AgentComponent", "MethodButton", "DownloadButton", "FormBlock", "FormSubmit", "CrudButton",
+    "DataListBlock", "CardListBlock", "AgentComponent", "MethodButton", "FormBlock", "FormSubmit", "CrudButton",
     "LookupSelect", "LookupMultiSelect",
     "AlertBlock", "ToggleInput", "SliderInput", "RatingInput", "TagsInput", "OTPInput", "DateRangeInput",
     "MultiSelectInput", "ColorInput", "RecordDetails", "RecordProvider", "MenuButton",
@@ -364,8 +364,6 @@ class PageBuilderMixin:
                 imports.append(f'import {{ {", ".join(used)} }} from "../components/runtime/{module}";')
         if "MenuButton" in context.imports:
             imports.append("import { MenuButton } from \"../components/runtime/MenuButton\";")
-        if "DownloadButton" in context.imports:
-            imports.append("import { DownloadButton } from \"../components/runtime/DownloadButton\";")
         if "onPlainClick" in context.imports:
             imports.append("import { onPlainClick } from \"../components/runtime/onPlainClick\";")
         if "CrudButton" in context.imports:
@@ -1560,13 +1558,6 @@ class PageBuilderMixin:
                 style_as_rule=True,
             )
             return element("CrudButton", props)
-
-        if attributes.get("downloads"):
-            context.imports.add("DownloadButton")
-            return element("DownloadButton", self._build_component_props(
-                component_id=component_id, class_list=class_list, style=style, style_as_rule=True,
-                extra_props={"label": attributes.get("button-label") or node.get("label") or node.get("name"),
-                             "path": attributes["endpoint"]}))
 
         if self._runs_method(node):
             context.imports.add("MethodButton")

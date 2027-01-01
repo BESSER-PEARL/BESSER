@@ -211,3 +211,15 @@ def test_every_shape_of_class(tmp_path):
         assert client.get("/person/summary/").json() == [{"name": "Ana", "count": 1, "share": 1.0}]
         assert client.get("/loan/summary/").json() == [
             {"worker": "Ana", "count": 1, "sum": 3, "average": 3.0, "share": 1.0}]
+
+
+def test_an_app_gets_an_address_later_and_keeps_its_own_code(tmp_path):
+    BackendGenerator(_workshop(), output_dir=str(tmp_path), tests=True).regenerate()
+    for name in ("bal_stdlib.py", "routers/repair.py"):
+        with open(tmp_path / name, "a", encoding="utf-8") as file:
+            file.write("\n\ndef mine():\n    return 1\n")
+    assert BackendGenerator(_workshop(EXPORT, SUMMARY), output_dir=str(tmp_path), tests=True).regenerate().conflicted == []
+    assert (tmp_path / "bal_stdlib.py").read_text(encoding="utf-8").endswith("def mine():\n    return 1\n")
+    with booted(tmp_path) as (client, _):
+        assert client.get("/repair/export/").status_code == 200
+        assert client.get("/repair/summary/").json() == []

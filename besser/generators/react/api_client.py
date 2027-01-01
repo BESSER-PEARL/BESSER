@@ -120,7 +120,7 @@ def client_functions(contract: dict) -> dict:
             functions[f"{api}.relations.{route['end']}.{route['op']}"] = route
             if route["op"] == "list" and route["response"].get("links_key"):
                 functions[f"{api}.relations.{route['end']}.links"] = route
-        else:
+        elif route["group"] != "query":  # the client has no function for an address a method declares
             functions[f"{api}.methods.{route['op']}"] = route
     return functions
 

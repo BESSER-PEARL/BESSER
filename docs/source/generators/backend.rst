@@ -808,8 +808,8 @@ Copy it out, migrate it, and copy it back, in the folder of ``docker-compose.yml
                                {"id": id, "first": first, "last": last})
 
 - It runs when the application starts and the database differs from the model: after the copy of an SQLite file and the noted
-  renames, and before the comparison. The comparison then adds the rules, such as that ``first`` is required. So keep a
-  new attribute required, and fill it here.
+  renames, and before the comparison. So it uses the new names of what was renamed. The comparison then adds the rules, such as
+  that ``first`` is required: keep a new attribute required, and fill it here.
 - All of it is one transaction. When the code fails, or the records still do not fit, nothing was changed, the application
   does not start, and the message has the error and its line. The code must not commit.
 - It runs once for each content of the file, which the database notes. For the next change of the model, replace the content: code

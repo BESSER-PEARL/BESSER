@@ -656,21 +656,28 @@ def _sign_in_routes(providers: bool) -> List[dict]:
     """The routes of ``accounts.py.j2`` and, with ``providers``, of ``sign_in_providers.py.j2``."""
     account = [("id", "int"), ("username", "str"), ("role", '"administrator" | "member"')]
     account += [("provider_only", "bool")] if providers else []
-    listed = [*account, ("email", "str | null"), ("email_used", "bool")] if providers else account
+    listed = [*account, ("waiting", "bool")] + (
+        [("email", "str | null"), ("email_used", "bool")] if providers else [])
+    invitation = [("invitation", "str"), ("expires_at", "str")]
     session = [("access_token", "str"), ("token_type", '"bearer"'), ("expires_at", "str"), ("account", keys_text(account))]
     credentials, role = [_field("username", "str", required=True), _field("password", "str", required=True)], [
         _field("role", "str", required=False)]
+    token = [_field("token", "str", required=True)]
     passwords = [_field(name, "str", required=True) for name in ("current_password", "new_password")]
     new_values = [_field(name, "str", nullable=True, required=False) for name in ("role", "password")]
     routes = [
         ("status", "GET", "/status", None, "object", [("sign_up_open", "bool")]),
-        ("signUp", "POST", "/sign-up", credentials, "object", session),
+        ("signUp", "POST", "/sign-up", [*credentials, _field("setup_code", "str", required=False)], "object", session),
         ("signIn", "POST", "/sign-in", credentials, "object", session),
         ("signOut", "POST", "/sign-out", None, "nothing", None),
         ("account", "GET", "/account", None, "object", account),
         ("changePassword", "POST", "/password", passwords, "nothing", None),
+        ("invitation", "POST", "/invitation", token, "object", [("username", "str")]),
+        ("acceptInvitation", "POST", "/invitation/accept", token + credentials[1:], "object", session),
         ("listAccounts", "GET", "/accounts", None, "objects", listed),
-        ("addAccount", "POST", "/accounts", credentials + role, "object", account),
+        ("addAccount", "POST", "/accounts", [credentials[0], _field("password", "str", nullable=True, required=False), *role],
+         "object", account + [(name, f"{type_} | null") for name, type_ in invitation]),
+        ("inviteAgain", "POST", "/accounts/{account_id}/invitation", None, "object", invitation),
         ("changeAccount", "PUT", "/accounts/{account_id}", new_values, "object", account),
         ("removeAccount", "DELETE", "/accounts/{account_id}", None, "nothing", None),
     ]
@@ -680,7 +687,10 @@ def _sign_in_routes(providers: bool) -> List[dict]:
         routes += [
             ("addAccountByEmail", "POST", "/accounts/by-email", email + role, "object", listed),
             ("changeEmail", "PUT", "/accounts/{account_id}/email", email, "object", listed),
-            ("providers", "GET", "/providers", None, "objects", [("id", "str"), ("label", "str"), ("start", "str")]),
+            ("providers", "GET", "/providers", None, "objects", [("id", "str"), ("label", "str"), ("start", "str"),
+                                                                   ("app_url", "str")]),
+            ("providersToSetUp", "GET", "/providers/to-set-up", None, "objects",
+             [("id", "str"), ("label", "str"), ("missing", "str[]"), ("redirect_address", "str")]),
             ("startSignIn", "GET", "/providers/{provider_id}/start", None, "redirect", None),
             ("signInCallback", "GET", "/providers/{provider_id}/callback", None, "redirect", None),
             ("exchange", "POST", "/exchange", exchange, "object", session),

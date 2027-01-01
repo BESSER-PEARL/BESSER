@@ -335,8 +335,8 @@ This example showcases the usage of the Backend Generator with our :doc:`../exam
 Accounts: people sign in
 ------------------------
 When this option is off, everyone who reaches the API can read and change its data. With ``accounts=True`` (off by
-default) only a signed-in account may. **Make the first account before you share the address:** the first person to
-register becomes the administrator, then sign-up closes. Everyone signed in sees and changes all records.
+default) only a signed-in account may. **Make the first account first.** It takes the setup code that the backend writes to
+its log when it starts, and it is the administrator, who adds the others. Everyone signed in sees and changes all records.
 
 .. code-block:: python
 
@@ -345,8 +345,8 @@ register becomes the administrator, then sign-up closes. Everyone signed in sees
 **It stays on.** Generated again without the option, a backend that asks people to sign in goes on doing so, and the
 generator says so in a warning. The ``main_api.py`` that is there decides; the record of the last generation (see
 :doc:`regenerating`) counts only when that file is missing. ``accounts=False`` turns it off, and it stays off.
-``sign_in_providers`` is not kept: left out, people no longer sign in with Google or Microsoft, and the warning says so. An
-account added by e-mail then needs a password from the administrator. A backend without the option that finds accounts in its
+Google and Microsoft stay in the same way; ``sign_in_providers=[]`` takes them out, and the warning says so. An
+account added by e-mail then needs a link from the administrator to choose a password. A backend without the option that finds accounts in its
 database starts, as you may have turned it off on purpose, and warns in its log that its data is open.
 
 With the option, the generator also writes ``accounts.py``, the same file for every model, and ``main_api.py`` requires a
@@ -356,27 +356,39 @@ signed-in account on every route but the public ones:
   app: a request without a session is refused before any route sees it. The routes of every class, ``/statistics``
   and what you add in ``extensions.py`` (routes, mounted apps, static files, WebSockets) are closed. Only the
   requests listed in ``accounts.PUBLIC_ROUTES`` are let through without a session: ``GET /``, ``GET /health``,
-  ``GET /auth/status``, ``POST /auth/sign-up``, ``POST /auth/sign-in`` and FastAPI's docs. To open a path of your
+  ``GET /auth/status``, ``POST /auth/sign-up``, ``POST /auth/sign-in``, ``POST /auth/invitation`` and
+  ``POST /auth/invitation/accept``, the steps at a provider, and FastAPI's docs. To open a path of your
   own, add it: ``accounts.PUBLIC_ROUTES.add(("GET", "/catalog/"))``. In your own route,
   ``Depends(accounts.signed_in)`` is the account that calls it and ``Depends(accounts.administrator)`` refuses a
   member. The OpenAPI document declares the bearer scheme on every closed route.
-- **The first account is the administrator.** ``POST /auth/sign-up`` with ``{"username", "password"}`` works while no
-  account exists, then closes. The administrator adds the others (``GET``, ``POST /auth/accounts``,
-  ``PUT``, ``DELETE /auth/accounts/{id}``) as ``member`` or ``administrator``. A member uses every route of the model;
-  only an administrator manages accounts, and the last administrator can be neither removed nor made a member.
+- **The first account is the administrator.** ``POST /auth/sign-up`` with ``{"username", "password", "setup_code"}`` works
+  while no account exists, then closes. The backend makes up a setup code each time it starts without an account and
+  writes it to its log: ``use the setup code XXXX-XXXX``. To choose the code yourself, set the environment variable
+  ``SETUP_CODE`` (8 letters and digits or more). Do so when more than one process serves the app.
+- **The administrator adds the others,** as ``member`` or ``administrator``. ``POST /auth/accounts`` with a ``username``
+  answers an ``invitation``, which is good once and for 7 days: with it, the new person chooses a password at
+  ``POST /auth/invitation/accept``. With a ``password`` in the request the account has that one, and there is no invitation.
+  A member uses every route of the model; only an administrator manages accounts, and the last administrator who can sign
+  in can be neither removed nor made a member.
+- **A forgotten password:** ``POST /auth/accounts/{id}/invitation`` gives a new invitation. The old password works until
+  somebody uses it. When the only administrator forgot it, ``python accounts.py <name>``, run in the folder of the backend,
+  prints one.
 - **Sessions.** ``POST /auth/sign-in`` answers an ``access_token``, sent as ``Authorization: Bearer <token>``. It is a
   random value of which the database keeps only the SHA-256, so the app holds no secret key. It ends after 12 hours,
   at ``POST /auth/sign-out``, and when the account's password changes (``POST /auth/password``) or the account is
   removed. A header was chosen over a cookie because the generated React app and the API run on different origins:
   CORS stays as it is, and a browser never sends the header by itself.
 - **Passwords** are stored as argon2 hashes (`argon2-cffi <https://argon2-cffi.readthedocs.io>`_) and have 8 to 128
-  characters. An unknown user name and a wrong password get the same answer. Sign-in attempts are limited to 5 per
-  user name (a right password starts the count again) and 60 per address in 15 minutes, then the answer is 429
-  (`limits <https://limits.readthedocs.io>`_, counted in the memory of the process). Two hashes are computed at a
+  characters. One that is easy to guess is refused: a common password, a row of keys, digits alone, or the user name. An
+  unknown user name and a wrong password get the same answer.
+- **Sign-in attempts are limited** in 15 minutes to 5 for a user name from one address, 50 for a user name from all
+  addresses (a right password starts both counts again) and 60 per address, then the answer is 429. A
+  stranger who keeps trying a name does not lock its owner out. The counts are in the memory of the process (`limits
+  <https://limits.readthedocs.io>`_). Two hashes are computed at a
   time and eight requests may wait for their turn; any more get 503, so sign-ins cannot stall the other requests.
-- **The model is untouched.** The accounts are in the tables ``besser_account`` and ``besser_session``, beside those
-  of the model. No class of the model is an account: a class called ``User``, ``Account`` or ``Session`` is a class
-  like any other.
+- **The model is untouched.** The accounts are in the tables ``besser_account``, ``besser_session`` and
+  ``besser_invitation``, beside those of the model. No class of the model is an account: a class called ``User``,
+  ``Account`` or ``Session`` is a class like any other.
 - With ``tests=True``, the ``client`` fixture is signed in as the first account, a second fixture ``anonymous`` has
   no session, and ``tests/test_accounts.py`` checks who is let in.
 
@@ -397,7 +409,8 @@ it when a page has a :ref:`login component <gui-login>` with providers; for a ba
                      sign_in_providers=("google", "microsoft")).generate()
 
 The generator then also writes ``sign_in_providers.py``. **A provider is on once its variables are set** where the backend
-runs. Without them the app starts all the same, offers no such sign-in, and its log names what is missing:
+runs. Without them the app starts all the same and offers no such sign-in. Its log names what is missing, and so does
+**Manage accounts** in a web app, for the administrator, with the redirect address to register:
 
 .. list-table::
    :header-rows: 1
@@ -422,6 +435,11 @@ runs. Without them the app starts all the same, offers no such sign-in, and its 
      - Domains whose people get an account by signing in, with commas between them. Default: none.
 
 The generated ``README.md`` gives the steps at Google and at Microsoft.
+
+When a sign-in does not work because of these settings, the page says that the sign-in is not set up correctly, and the log
+says which variable or which setting at the provider to correct: a wrong client id, a wrong or expired secret, a redirect
+address that is not registered, an unknown tenant. Who opens the app at another address than ``APP_URL`` reads at which
+address the sign-in works.
 
 - **A Google or Microsoft account alone opens nothing.** The first account is still the administrator, made with a user
   name and a password. The administrator then adds a person by e-mail address (``POST /auth/accounts/by-email``), or gives

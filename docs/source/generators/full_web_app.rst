@@ -60,6 +60,8 @@ Options
 - ``app_name``: the name people see in the browser tab, the README and the API. Default: the name of the class diagram, or
   ``Generated app`` when it still has the editor's default name. The editor passes the name of the project. The database file is
   named after the class diagram in any case, so a new name moves no data.
+- ``accounts``: only people with an account use the app, see `Accounts: people sign in`_. Default: off, and an app that asks
+  people to sign in goes on doing so. In a terminal: ``besser generate web_app model.py -o app --option accounts=true``.
 - ``uniform_responses`` and ``tests``: passed to the :doc:`backend` generator. Default: ``False``.
 - ``http_methods`` and ``extra_routes``: which routes the backend has. Default: all. ``extra_routes="auto"`` keeps those that the
   pages use. Settings that leave out a route that a page needs are refused. See :ref:`backend-lean`.
@@ -92,30 +94,34 @@ lets a language model write the rest. :doc:`../guides/choose-generator` helps yo
 Accounts: people sign in
 ------------------------
 When this option is off, everyone who reaches the app can read and change its data. With ``accounts=True`` (off by
-default; "People sign in" in the web editor) only signed-in people can. **Make the first account before you share the
-app:** the first person to register becomes the administrator, then sign-up closes. Everyone signed in sees and changes
-all records:
+default; "People sign in" in the web editor) only signed-in people can. Everyone signed in sees and changes all records:
 
 .. code-block:: python
 
     WebAppGenerator(model=domain_model, gui_model=gui_model, output_dir="app", accounts=True).generate()
 
 The backend is generated with its ``accounts`` option (see :ref:`backend-accounts`), and the React app gets
-``src/accounts``: until there is an account it asks for the first one, afterwards it asks people to sign in. A bar above
-the pages shows who is signed in, with **Change password**, **Manage accounts** (administrator only) and **Sign out**.
-When a session has ended, the sign-in screen appears with the next request, at the same address, and after signing in the
-person is where they were. The screens follow the colours of the app, in light and dark, and work on a phone and with the
-keyboard.
+``src/accounts``.
+
+#. **Start the app** with ``python3 start.py``. It opens the page to make the first account, with the setup code filled in.
+   Started in another way, the app asks for the code, which is in the backend's log. This account is the administrator.
+#. **Add the others** under **Manage accounts**: enter a user name, then send the person the link that appears. It opens a
+   page to choose a password, works once and for 7 days. Somebody who forgot the password gets a new link the same way.
+   People on other computers can use the link only when they can open the address at which you opened the app.
+
+A bar above the pages shows who is signed in, with **Change password**, **Manage accounts** (administrator only) and
+**Sign out**. When a session ends, after 12 hours, a dialog says so and asks the person to sign in again. What was typed on
+the page stays. The screens follow the colours of the app, in light and dark, and work on a phone and with the keyboard.
 
 Generated again without the option, the app keeps its sign-in, also after its last login component was removed;
 ``accounts=False`` turns it off. Google and Microsoft go with the component: people then sign in with a user name and a
-password, and an account added by e-mail needs a password from the administrator. See :ref:`backend-accounts`.
+password, and an account added by e-mail needs a link from the administrator to choose one. See :ref:`backend-accounts`.
 
 **A page to sign in on.** Put a :ref:`login component <gui-login>` on a page of the GUI model, and the app has accounts
 without the option. Whoever is signed out is led to that page and sees no other; after signing in the person gets to
 the page they wanted. The component can offer Google and Microsoft beside the user name and the password. Their buttons
 appear once the client id and the secret, and for Microsoft also the tenant, are in the environment of the backend:
-``docker-compose.yml`` and ``start.py`` pass them on, and the app's ``README.md`` says which to set and what to register.
+``docker-compose.yml`` and ``start.py`` pass them on. Until then **Manage accounts** says which are missing, and the app's ``README.md`` says which to set and what to register.
 The page of one record cannot be the page to sign in on: with the component only there, the app shows a sign-in screen of
 its own, with the same buttons. See :ref:`backend-providers`, also for what it does not do.
 

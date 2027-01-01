@@ -16,8 +16,8 @@ a FastAPI backend (`backend/`) and a React + Vite frontend (`frontend/`)
 
 {% if accounts %}
 **Make the first account first:** {% if launcher %}`start.py` opens the page for it{% else %}the page for it asks for the setup code that the
-backend shows when it starts{% endif %}. It is the administrator, who adds the others under **Manage accounts**. Everyone signed in
-sees and changes all records. Open without an account: the sign-in itself, the API's docs and its health check
+backend shows when it starts{% endif %}. It is the
+administrator, who adds the others under **Manage accounts**. Everyone signed in sees and changes all records. Open without an account: the sign-in itself, the API's docs and its health check
 {%- if agent_models %}, and the port of {{ 'each agent' if agent_models | length > 1 else 'the agent' }}{% endif %}.
 {% else %}
 **As generated, everyone who reaches this app can read and change its data.** To let in only people with an account,

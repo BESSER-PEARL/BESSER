@@ -58,7 +58,7 @@ export const accountsApi = {
     const token = getToken();
     endSession(); // at once, and whatever the API says: somebody may walk away from the screen
     try {
-      await axios.post(apiUrl("/auth/sign-out"), undefined, { headers: { Authorization: `Bearer ${token}` } });
+      await axios.request({ method: "POST", url: apiUrl("/auth/sign-out"), headers: { Authorization: `Bearer ${token}` } });
     } catch {
       // The error holds the request, with the token of the session: it is not logged
       console.warn("[accounts] The API did not confirm the sign-out.");

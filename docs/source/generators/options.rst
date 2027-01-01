@@ -144,7 +144,7 @@ FastAPI backend (CRUD + ORM + schemas) (``backend``)
      - on, off
      - off
    * - ``accounts``
-     - Only people with an account see and change the data. Make the first account before you share the app: the first to register becomes the administrator, then sign-up closes. Everyone signed in sees and changes all records. The API's docs and health check stay public. When it is off, everyone who reaches the app can change its data.
+     - Only people with an account see and change the data. Whoever has the setup code that the app shows when it starts makes the first account, the administrator, who adds the others. Everyone signed in sees and changes all records. The API's docs and health check stay public. When it is off, everyone who reaches the app can change its data.
      - on, off
      - off
    * - ``docker``
@@ -192,7 +192,7 @@ full-stack web app (FastAPI + React + Docker) (``web_app``)
      - on, off
      - off
    * - ``accounts``
-     - Only people with an account see and change the data. Make the first account before you share the app: the first to register becomes the administrator, then sign-up closes. Everyone signed in sees and changes all records. The API's docs and health check stay public. When it is off, everyone who reaches the app can change its data.
+     - Only people with an account see and change the data. Whoever has the setup code that the app shows when it starts makes the first account, the administrator, who adds the others. Everyone signed in sees and changes all records. The API's docs and health check stay public. When it is off, everyone who reaches the app can change its data.
      - on, off
      - off
    * - ``components``

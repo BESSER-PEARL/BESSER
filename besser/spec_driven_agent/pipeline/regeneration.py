@@ -445,7 +445,8 @@ def _sign_in_note(gui_model: GUIModel | None, by_hand: list[str]) -> str:
                  f"without values: {variables}.")
     if _README in by_hand:
         note += (f" `{_README}` has to say that the first account, made with a user name and a password, is the "
-                 "administrator, who adds the other people and gives a new password to whoever forgot theirs")
+                 "administrator, and takes the setup code in the backend's log; that the administrator adds the other "
+                 "people, and sends whoever is new or forgot the password a link to choose one")
         if providers:
             addresses = " and ".join(f"`http://localhost:8000/auth/providers/{name}/callback`" for name in providers)
             note += (f"; that the backend needs the variables {variables} (`backend/sign_in_providers.py` says what "

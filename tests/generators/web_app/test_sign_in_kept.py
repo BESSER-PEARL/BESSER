@@ -295,9 +295,33 @@ def test_the_line_names_the_providers_a_backend_loses(tmp_path, caplog, how, acc
     app = tmp_path / "app"
     record_output(_backend(app, accounts=True, sign_in_providers=["google"]))
     assert _said(caplog, _again(how, _backend(app, accounts=True, sign_in_providers=["google"]))) is None
-    said = _said(caplog, _again(how, _backend(app, accounts=accounts)))
+    said = _said(caplog, _again(how, _backend(app, accounts=accounts, sign_in_providers=[])))
     assert "no longer with Google:" in said and "password from the administrator" in said
     assert _said(caplog, _backend(app, accounts=True).generate) is None
+
+
+@pytest.mark.parametrize("accounts", [None, True])
+@pytest.mark.parametrize("how", HOW)
+def test_a_backend_keeps_the_providers_that_are_not_named(tmp_path, caplog, how, accounts):
+    app = tmp_path / "app"
+    record_output(_backend(app, accounts=True, sign_in_providers=["google"]))
+    said = _said(caplog, _again(how, _backend(app, accounts=accounts)))
+    assert "no longer" not in (said or "")
+    assert "GOOGLE_CLIENT_ID" in (app / "sign_in_providers.py").read_text(encoding="utf-8")
+    assert _backend(app, accounts=False).sign_in_providers == ()
+
+
+def test_sign_in_turned_on_by_a_plain_generate_is_no_conflict_later(generator, tmp_path):
+    """generate() neither records nor adds the header of a recorded file, and its files are not the user's either."""
+    pytest.importorskip("pygit2")
+    app = tmp_path / "app"
+    record_output(generator(app))
+    generator(app, accounts=True).generate()
+    report = generator(app).regenerate()
+    assert not report.conflicted and _signs_in(app)
+    (_main(app).parent / "accounts.py").write_text("# mine\n" + (_main(app).parent / "accounts.py").read_text())
+    assert not generator(app).regenerate().conflicted
+    assert (_main(app).parent / "accounts.py").read_text().startswith("# mine")
 
 
 def test_the_backend_of_another_app_in_a_subfolder_does_not_count(tmp_path, caplog):
@@ -322,7 +346,7 @@ def test_a_backend_without_sign_in_says_that_its_database_has_accounts(tmp_path)
     pytest.importorskip("limits")
     app = tmp_path / "app"
     _backend(app, accounts=True).generate()
-    assert "WARNING" not in _log_of_a_start(app)
+    assert "database has the accounts" not in _log_of_a_start(app)
     # A table without accounts: nobody has signed in yet
     _backend(app, accounts=False).generate()
     assert "accounts=true" not in _log_of_a_start(app)
@@ -343,7 +367,7 @@ def test_a_backend_without_sign_in_says_that_its_database_has_accounts(tmp_path)
 def test_the_readme_says_before_the_first_command_who_gets_at_the_data(generator, tmp_path, accounts):
     generator(tmp_path / "app", accounts=accounts).generate()
     before = " ".join((tmp_path / "app" / "README.md").read_text(encoding="utf-8").partition("```")[0].split())
-    said = (["Make the first account before you share the", "The first person to register becomes the administrator, then sign-up closes",
+    said = (["Make the first account first", "It is the administrator, who adds the others",
              "Everyone signed in sees and changes all records", "Open without an account"] if accounts else
             ["can read and change its data", "`accounts`"])
     assert all(sentence in before for sentence in said)

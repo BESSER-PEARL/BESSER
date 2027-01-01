@@ -249,8 +249,9 @@ _ACCOUNTS = GeneratorOption(
     name="accounts",
     label="People sign in",
     description=(
-        "Only people with an account see and change the data. Make the first account before you share the app: the first "
-        "to register becomes the administrator, then sign-up closes. Everyone signed in sees and changes all records. "
+        "Only people with an account see and change the data. Whoever has the setup code that the app shows when it "
+        "starts makes the first account, the administrator, who adds the others. Everyone signed in sees and changes "
+        "all records. "
         "The API's docs and health check stay public. When it is off, everyone who reaches the app can change its data"
     ),
     unset=False, agent=False,

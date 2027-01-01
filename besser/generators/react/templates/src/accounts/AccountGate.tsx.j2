@@ -177,12 +177,14 @@ const useSessionCheck = (token: string | null, check: () => void) => {
   }, [token]);
 };
 
-/** The app for whoever is signed in. Without a `token` their session has ended: they sign in again over it. */
-const SignedIn: React.FC<{ token: string | null; children: React.ReactNode }> = ({ token, children }) => {
+/** The app for whoever is signed in. Without a `token` their session has ended: they sign in again over it. `last` is
+    whom the app was shown to. */
+const SignedIn: React.FC<{
+  token: string | null; last: React.RefObject<Account | undefined>; children: React.ReactNode;
+}> = ({ token, last, children }) => {
   // With another token (a new password, another tab) the account is asked again while the app stays as it is
   const { answer: account, of, retry, ...waiting } = useAnswer(
     async () => (token ? accountsApi.own() : undefined), token ?? "");
-  const last = useRef<Account | undefined>(undefined);
   if (account) last.current = account;
   useSessionCheck(token, retry);
   const shown = last.current;
@@ -205,12 +207,12 @@ const SignedIn: React.FC<{ token: string | null; children: React.ReactNode }> = 
   );
 };
 
-/** Whether the session that the app was shown for has ended by itself: not by signing out. */
-const useEnded = (token: string | null): boolean => {
-  const wasOpen = useRef(false);
-  if (token) wasOpen.current = true;
-  else if (!wasRefused()) wasOpen.current = false;
-  return !token && wasOpen.current;
+/** Whom the app was shown to, and whether their session has `ended` by itself since: not by signing out. One that had
+    ended before the app was shown in this window has nothing to keep on the screen. */
+const useShownTo = (token: string | null, invitation: string | null) => {
+  const last = useRef<Account | undefined>(undefined);
+  if (invitation || (!token && !wasRefused())) last.current = undefined;
+  return { last, ended: !token && last.current !== undefined };
 };
 
 {% if login_pages %}
@@ -221,7 +223,7 @@ const useEnded = (token: string | null): boolean => {
 export const AccountGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const token = useSyncExternalStore(subscribe, getToken);
   const invitation = useSyncExternalStore(subscribeInvitation, getInvitation);
-  const ended = useEnded(token);
+  const { last, ended } = useShownTo(token, invitation);
   const { busy } = useReturn();
   const location = useLocation();
   const isLoginPage = (path: string) => matchRoutes(LOGIN_PAGES.map((page) => ({ path: page })), path) !== null;
@@ -230,7 +232,7 @@ export const AccountGate: React.FC<{ children: React.ReactNode }> = ({ children 
   if (invitation) return <InvitationScreen token={invitation} />;
   if (token || ended) {
     if (signInFor && isLoginPage(location.pathname)) return <Navigate to={signInFor} replace />;
-    return <SignedIn token={token}>{children}</SignedIn>;
+    return <SignedIn token={token} last={last}>{children}</SignedIn>;
   }
   if (busy) return <Screen><p role="status" className="accounts-loading">Signing in...</p></Screen>;
   if (!isLoginPage(location.pathname)) {
@@ -252,9 +254,9 @@ export const AccountGate: React.FC<{ children: React.ReactNode }> = ({ children 
 export const AccountGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const token = useSyncExternalStore(subscribe, getToken);
   const invitation = useSyncExternalStore(subscribeInvitation, getInvitation);
-  const ended = useEnded(token);
+  const { last, ended } = useShownTo(token, invitation);
   if (invitation) return <InvitationScreen token={invitation} />;
-  return token || ended ? <SignedIn token={token}>{children}</SignedIn> : <SignedOut />;
+  return token || ended ? <SignedIn token={token} last={last}>{children}</SignedIn> : <SignedOut />;
 };
 {% endif %}
 

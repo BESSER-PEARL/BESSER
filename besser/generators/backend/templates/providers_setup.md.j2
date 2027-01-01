@@ -7,6 +7,7 @@
 - `GOOGLE_CLIENT_ID`
 - `GOOGLE_CLIENT_SECRET`
 
+While the **Audience** there is in *Testing*, only the people listed as test users can sign in: add them, or publish it.
 Add people with the e-mail address they use today: the first person who signs in with it gets the account.
 
 {% endif %}
@@ -47,5 +48,20 @@ export {{ variable }}=...
 | `APP_URL` | Where people open the app: `http://localhost:3000` without it. After signing in they get there and nowhere else, so the button works only at this address. |
 | `API_URL` | Where the backend answers: `{{ url }}` without it. The redirect address to register is this one followed by `/auth/providers/{{ providers[0] | lower }}/callback`{% if providers | length > 1 %} or `/auth/providers/{{ providers[1] | lower }}/callback`{% endif %}. |
 | `SIGN_IN_DOMAINS` | Domains such as `example.org,example.com` whose people get an account, as a member, by signing in. Only for addresses that an organisation manages{% if 'Google' in providers %}: at Google those of a Google Workspace{% endif %}{% if 'Microsoft' in providers %}{{ ', ' if 'Google' in providers else ': ' }}at Microsoft those of the one tenant in `MICROSOFT_TENANT`, when that is an ID{% endif %}. Whoever had an account that was removed gets in again once an administrator adds them. |
+
+If a sign-in stops with an error, the log of the backend says what to correct. It cannot when the page of the provider itself
+shows the error:
+
+{% if 'Google' in providers %}
+- Google, `redirect_uri_mismatch`: the client lacks the redirect address. Copy it from the log, where the backend writes it
+  when it starts; it has to be the same to the letter.
+- Google, `invalid_client`: `GOOGLE_CLIENT_ID` is not the ID of a client.
+- Google, `access_denied`: the person is not among the test users.
+{% endif %}
+{% if 'Microsoft' in providers %}
+- Microsoft, `AADSTS50011`: the app registration lacks the redirect address. Copy it from the log, where the backend writes
+  it when it starts.
+- Microsoft, `AADSTS700016`: `MICROSOFT_CLIENT_ID` or `MICROSOFT_TENANT` is not that of the app registration.
+{% endif %}
 
 The backend keeps no token of a provider, and asks for the name and the e-mail address only.

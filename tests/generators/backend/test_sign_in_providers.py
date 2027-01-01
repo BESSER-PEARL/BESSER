@@ -730,3 +730,10 @@ def test_the_start_says_the_address_to_register_and_when_domains_do_not_count(bo
                           env={**os.environ, **VARIABLES, "MICROSOFT_TENANT": "common", "SIGN_IN_DOMAINS": "example.org"})
     assert "register there is http://localhost:8000/auth/providers/google/callback" in done.stderr, done.stderr
     assert "SIGN_IN_DOMAINS does not count for Microsoft" in done.stderr
+
+
+def test_the_readme_helps_with_an_error_on_the_page_of_the_provider(folder):
+    """There the app cannot say anything: what to correct is in the README, for the providers of the app only."""
+    readme = (folder / "README.md").read_text(encoding="utf-8")
+    for error in ("redirect_uri_mismatch", "AADSTS50011", "AADSTS700016"):
+        assert error in readme

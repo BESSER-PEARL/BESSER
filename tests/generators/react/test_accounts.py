@@ -148,6 +148,26 @@ endSession(); log.push(wasRefused(), kept);
     assert session("log.push(getToken(), wasRefused());", kept={"besser.session": '{"refused":true}'}) == [None, True]
 
 
+def test_only_an_app_that_was_shown_stays_behind_the_sign_in(generate, run_ts):
+    """A session that had ended before the app was opened leads to the sign-in, not to a page that loads for ever."""
+    gate = (generate("on", accounts=True) / "src" / "accounts" / "AccountGate.tsx").read_text(encoding="utf-8")
+    hook = re.search(r"^const useShownTo = .*?^};$", gate, flags=re.M | re.S)[0]
+    told = run_ts(f"""
+let refused = false;
+const wasRefused = () => refused, last: any = {{ current: undefined }}, useRef = <T,>(_: T) => last;
+type Account = string;
+{hook}
+const log: any[] = [];
+const see = (token: string | null, invitation: string | null = null) => log.push(useShownTo(token, invitation).ended);
+see("old"); refused = true; see(null);           // the API refuses the session this window was opened with
+last.current = "ada"; see("new"); see(null);     // the session ends while the app is on the screen
+see(null, "link"); see(null);                    // somebody else opens an invitation there
+last.current = "ada"; refused = false; see(null); // ada signs out
+console.log(JSON.stringify(log));
+""", name="gate.mts")
+    assert told == [False, False, False, True, False, False, False]
+
+
 def test_a_wrong_password_does_not_end_the_session(session):
     log = session("""
 for (const path of ["/auth/password", "/auth/sign-in"]) {

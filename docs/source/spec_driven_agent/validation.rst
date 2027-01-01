@@ -1834,7 +1834,21 @@ earlier work, so the previous run's open requirements are judged and repaired.
 Without that field, such a message is extracted like any other
 later message: one call, and verdicts without trace ids.
 
-The judge reads a digest of the app of at most 200,000 characters. On a model whose
+The judge reads a digest of the app of at most 200,000 characters. The schema files and every
+file somebody wrote or changed are shown whole. A generated file nobody touched is shown as its
+*contract*: of a Python file the declarations, checks, calls, raises and returns, of a script the lines
+with links and routes, and only its name when it has none; a generated page is shown whole. The lines
+of a contract can be cited, and a verdict that names such a file is judged once more with the file
+shown whole. A file counts as untouched when it equals the stored generator output, or when the line
+attribution (``.besser_attribution.json``) records that nothing was added or removed since the generator
+wrote it. An app without those records, or one that came with them from outside, is shown whole.
+
+After a repair, the next check of the same run leaves out the untouched generated files that no open
+verdict names, except those that declare routes, and lists them by folder. When a requirement to judge has
+no verdict yet, it gets the whole digest again. A focused re-judge (below) that would ask the same question
+about the same code as an earlier one in the run is not sent: that answer stands.
+
+On a model whose
 served context window is known (the self-hosted qwen3 at 60,000 tokens and qwen4 at
 100,000, for example; the smaller of the primary and planning models' windows), the digest is
 also sized to what the window leaves once the judge's instructions, the original
@@ -1851,7 +1865,7 @@ components. The shares are read against the stored generator output, which a
 FastAPI backend and a web app's backend and typed client have; without one,
 routers come first. The files that fit are shown in an order no edit changes
 (cited files, schemas, routers, other Python, pages and components, the rest,
-each by path), after the original request and before the previous round's
+each by path; contracts stand in the same order), after the original request and before the previous round's
 feedback and the requirements, so on a provider that caches any repeated prefix
 (OpenAI-compatible endpoints, vLLM, Ollama) a repeated judge call can reuse the
 prompt up to the first file that changed. Anthropic caches only up to a marked

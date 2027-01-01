@@ -161,8 +161,8 @@ JUDGED_KINDS = frozenset({
 
 # What the judge reads: the schemas and the ORM first (validators, unique
 # columns), then the backend code the model wrote or changed (where rules are
-# enforced), then generator output it never changed, then the pages. A
-# mid-sized app compacts to ~150k chars (~38k tokens); a router with nested
+# enforced), then the pages, and last the contracts of generator output
+# nobody changed (``_contract``). A mid-sized app compacts to ~150k chars (~38k tokens); a router with nested
 # creation is ~20k on its own, so the per-file cap must hold one.
 _DIGEST_MAX_TOTAL_CHARS = 200_000
 _DIGEST_MAX_FILE_CHARS = 24_000

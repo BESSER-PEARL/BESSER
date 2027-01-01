@@ -43,6 +43,9 @@ _PRIMITIVE_TYPES = {"Boolean", "Integer", "Real", "String", "string", "str", "St
                     "Date", "date", "datetime", "time", "timedelta", "any"}
 #: Primitive type -> how Python reads its text, and an example of that text.
 _TEMPORAL = {"date": (date, "2026-01-31"), "datetime": (datetime, "2026-01-31T08:30"), "time": (time, "08:30")}
+#: What other languages call ``null``, and how they ask for it.
+_NULLS = {"null", "none", "nil", "undefined"}
+_NULL_CHECKS = {"isnull", "isnotnull", "isnone", "isdefined", "isundefined"}
 
 
 class WrappingVisitor(BOCLVisitorImpl):
@@ -159,18 +162,25 @@ class WrappingVisitor(BOCLVisitorImpl):
 
     def _note_likely_slip(self, name):
         """Note a name that is no variable, property, class or enumeration when the model has a close one."""
-        types = self.dm.types if self.dm is not None else ()
-        enumerations = sorted(t.name for t in types if isinstance(t, Enumeration)
-                              and name in {literal.name for literal in t.literals})
+        meant = self._literal_like(name)
+        if name.lower() in _NULLS and not (meant or "").endswith(f"::{name}"):
+            meant = "null"
         context = self.context_class
         known = [*self.iterators_context, *self._type_names()]
         if isinstance(context, Class):
             known += sorted(feature.name for feature in context.all_attributes() | context.all_association_ends())
-        hint = f". Did you mean '{enumerations[0]}::{name}'?" if enumerations else self._did_you_mean(name, known)
+        hint = f". Did you mean '{meant}'?" if meant else self._did_you_mean(name, known)
         owner = getattr(context, "name", "?")
         if hint:
             self.likely_slips.append(f"Unknown name '{name}': '{owner}' has no such attribute or association end, "
                                      f"and no variable is called so{hint}")
+
+    def visitDotMethodCall(self, ctx):
+        name = ctx.ID().getText()
+        if name.lower() in _NULL_CHECKS:
+            value = ctx.expression().getText()
+            self.likely_slips.append(f"'{name}' is not OCL: compare with null, '{value} <> null' or '{value} = null'")
+        return super().visitDotMethodCall(ctx)
 
     def _let_value(self, ctx):
         # The value is written out in the body, where a bare name could mean another object's property.

@@ -78,6 +78,11 @@ def prints_progress() -> bool:
     return _verbosity >= NORMAL
 
 
+def prints_terse() -> bool:
+    """Whether a report says what several of its lines share only once: for a coding agent or a script."""
+    return _verbosity == TERSE
+
+
 @dataclass
 class Result:
     """The outcome of one command."""

@@ -47,6 +47,7 @@ _FOREIGN_WORDS = {
     "mod": "it after a dot: self.pages.mod(2) = 0",
     "div": "it after a dot: self.pages.div(2) > 0",
     "in": "Set{'a', 'b'}->includes(self.code)",
+    "is": "a comparison with null: self.due <> null, or self.due = null",
 }
 _KEYWORDS = {
     "context", "inv", "pre", "post", "self", "if", "then", "else", "endif", "let", "in",

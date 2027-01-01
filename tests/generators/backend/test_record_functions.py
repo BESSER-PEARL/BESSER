@@ -553,3 +553,67 @@ def test_a_check_with_three_parameters_counts_as_a_rule(run, caplog):
     assert "extensions.py: check_invoices is not run by its name. Is it meant to be check_Invoice?" in caplog.text
     assert "check_Bill is not run, as the model has no class Bill" in caplog.text
     assert "IBAN" not in caplog.text
+
+
+@pytest.mark.parametrize("third", ["", ", before"])
+def test_rules_run_beside_an_abstract_class_without_an_association(run_generated_backend, tmp_path, third):
+    """Such a class has no table: SQLAlchemy maps it late, and its subclasses inherit a member that they do not store."""
+    document = Class("Document", {Property("title", StringType)}, is_abstract=True)
+    order, memo = Class("Order", {Property("total", IntegerType)}), Class("Memo", {Property("text", StringType)})
+    model = DomainModel("Papers", types={document, order, memo},
+                        generalizations={Generalization(document, order), Generalization(document, memo)})
+    (tmp_path / "extensions.py").write_text(textwrap.dedent(f"""
+        from fastapi import HTTPException
+
+        seen = []
+
+
+        def check_Document(document, db{third}):
+            seen.append([document.title, {"before and vars(before)" if third else "None"}])
+
+
+        def check_Order(order, db{third}):
+            if order.total < {"(before.total if before else 0)" if third else "0"}:
+                raise HTTPException(422, "too small")
+    """), encoding="utf-8")
+
+    found = run_generated_backend(model, """
+        def send(method, path, body):
+            return client.request(method, path, json=body).status_code
+
+        found = [send("POST", "/order/", {"title": "a", "total": 5}), send("PUT", "/order/1/", {"title": "b", "total": 9}),
+                 send("PUT", "/order/1/", {"title": "c", "total": -1}), send("POST", "/memo/", {"title": "m", "text": "x"}),
+                 send("PUT", "/memo/1/", {"title": "n", "text": "y"})]
+        print(json.dumps([found, main_api.extensions.seen]))
+    """)
+
+    def was(**values):
+        return {"id": 1, **values} if third else None
+
+    assert found == [[200, 200, 422, 200, 200], [
+        ["a", None], ["b", was(title="a", total=5)], ["c", was(title="b", total=9)],
+        ["m", None], ["n", was(title="m", text="x")]]]
+
+
+def test_a_function_with_three_other_parameters_is_left_alone(run):
+    found = run("""
+        print(json.dumps([send("POST", "/line/", {"amount": 1, "invoice": 1}), sorted(main_api.database_module.FUNCTIONS),
+                          send("PUT", "/customer/1/", {"name": "bob"}), send("POST", "/tag/", {"name": "x"})]))
+    """, """
+        from fastapi import HTTPException
+
+
+        def check_Line(line, invoices, discount):
+            return sum(invoice.total for invoice in invoices) * discount
+
+
+        def check_Customer(customer, country, before):
+            return country.code
+
+
+        def check_Tag(tag, session, old):
+            if old is None:
+                raise HTTPException(422, "no new tags")
+    """)
+
+    assert found == [200, ["check_Tag"], 200, 422]

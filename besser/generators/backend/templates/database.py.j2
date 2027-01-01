@@ -272,7 +272,8 @@ def _note_written(session, flush_context):
         if not session.is_modified(record):
             continue
         state = sa_inspect(record)
-        written[record] = {attribute.key for attribute in state.attrs if attribute.history.has_changes()}
+        stored = [*state.mapper.column_attrs, *state.mapper.relationships]  # others, as a concrete class has, keep no history
+        written[record] = {member.key for member in stored if state.attrs[member.key].history.has_changes()}
 {% if computed %}
         for link in state.mapper.relationships:
             if link.direction.name != "MANYTOONE" or len(link.local_columns) != 1:
@@ -550,9 +551,12 @@ def _note_changed_lists(session, flush_context, instances):
 def give_before(name):
     """Give the check ``name`` the record as it was before the request, and keep the values that it needs for that."""
     WITH_BEFORE.add(name)
-    for mapper in list(Base.registry.mappers):
-        for column in mapper.column_attrs:
-            if attribute := getattr(mapper.class_, column.key, None):
+    classes = [Base]
+    for cls in classes:
+        classes.extend(cls.__subclasses__())
+        mapper = vars(cls).get("__mapper__")  # an abstract class without a table has none yet, and no records
+        for key in mapper.columns.keys() if mapper else ():
+            if attribute := getattr(cls, key, None):
                 event.listen(attribute, "set", _note_former, active_history=True)  # loads a value before it is replaced
 
 

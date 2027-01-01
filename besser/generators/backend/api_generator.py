@@ -847,6 +847,7 @@ def generate_modular_api(
         launcher=launcher,
         computed=computed,
         nearest_function=inspect.getsource(nearest_function) if functions else "",
+        session_name=_SESSION_NAME.pattern,
         listener_names=inspect.getsource(listener_names) if functions else "",
     )
     write("main_api.py", names.resolve(main_api_code))

@@ -646,7 +646,8 @@ create, change and delete one record or many, and by your own routes. ``Invoice`
 - The functions of a class run for its subclasses too. Adding or removing a many-to-many link counts as a change of both
   records: in the list of either one, with ``db.execute`` and SQLAlchemy's ``insert``, ``update`` or ``delete`` on the
   table of the links, and when one of them is deleted.
-- **A check can compare the record with what it was** when it has a third parameter:
+- **A check can compare the record with what it was** when it has a third parameter, after the session (a second
+  parameter with ``db`` or ``session`` in its name):
 
   .. code-block:: python
 

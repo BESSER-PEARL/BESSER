@@ -254,11 +254,12 @@ if hasattr(extensions, "before_routers"):
 {{ nearest_function }}
 
 def takes_before(name, function):
-    """Whether ``function`` is a check with a third parameter, for the record as it was: one that has a default of its own
-    is that only when it is called before."""
-    third = [parameter for parameter in inspect.signature(function).parameters.values()
-             if parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)][2:3]
-    return name.startswith("check_") and any(one.default is one.empty or one.name == "before" for one in third)
+    """Whether ``function`` is a check with the session as second parameter and a third one, for the record as it was: one
+    that has a default of its own is that only when it is called before."""
+    given = [parameter for parameter in inspect.signature(function).parameters.values()
+             if parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)]
+    return (name.startswith("check_") and len(given) > 2 and re.search({{ session_name | tojson }}, given[1].name) is not None
+            and (given[2].default is inspect.Parameter.empty or given[2].name == "before"))
 
 
 {{ listener_names }}

@@ -1,4 +1,5 @@
 import React, { InputHTMLAttributes, useEffect, useId, useRef, useState } from "react";
+import { ApiError } from "../api/generated/client";
 import { errorText } from "../components/runtime/errorText";
 import { accountsApi } from "./accountsApi";
 import { setupCode } from "./links";
@@ -118,8 +119,15 @@ export const FirstAccount: React.FC<{ autoFocus?: boolean; onRefused: () => void
       setProblem(NOT_REPEATED);
       return;
     }
-    if (await run(() => accountsApi.signUp(values.username, values.password, code || values.setup_code))) return;
-    setCode(""); // it can be of an earlier start of the app
+    const done = await run(async () => {
+      try {
+        await accountsApi.signUp(values.username, values.password, code || values.setup_code);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 403) setCode(""); // it can be of an earlier start of the app
+        throw err;
+      }
+    });
+    if (done) return;
     // Somebody else may have made the first account: ask again whether it is still to be made
     onRefused();
   };

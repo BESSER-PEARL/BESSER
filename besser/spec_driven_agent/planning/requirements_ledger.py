@@ -1777,7 +1777,7 @@ def build_app_digest_details(output_dir: str, *, focus_paths: list[str] | None =
     for rel, content in contents:
         if (whole > source_budget and rel not in focused and rel in baselines
                 and _digest_priority(rel)[0] != 0 and shares[rel] is not None
-                and 0 < shares[rel] < _REGION_VIEW_MAX_SHARE):
+                and _LEAST_SHARE < shares[rel] < _REGION_VIEW_MAX_SHARE):  # one that only lost lines: whole
             content = _changed_regions(content, baselines[rel], rel)
             regions.add(rel)
         header = f"### {rel}\n"

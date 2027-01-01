@@ -176,6 +176,10 @@ def test_the_routes_of_a_project_from_an_older_version_stay_in_a_full_digest(app
     for rel in (ROUTER, BACKEND + "routers/guest.py", MAIN):
         assert _shown(digest, rel).startswith("[contract]\n"), rel
 
+    for fault in ("a missing route", "a broken start"):  # only lines lost: shown whole, not as excerpts of its edits
+        FAULTS[fault][1](app)
+        assert _whole(app, FAULTS[fault][0]) in _details(app)[0], fault
+
 
 def test_a_state_that_came_with_the_app_from_outside_stays_untrusted(app):
     record_seal.start_seal(str(app), [ATTRIBUTION_FILENAME])  # no earlier run vouches for these bytes

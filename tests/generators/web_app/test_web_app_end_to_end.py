@@ -2,16 +2,19 @@
 
 The other web app tests read the generated files or call the API in the test's process. This one starts the server,
 stores records over HTTP, builds the frontend with its own ``npm ci`` and looks for a stored record on its page, for
-a model with inheritance, an association class, an enumeration and required links.
+a model with inheritance, an association class, an enumeration and required links. With accounts, it lets a session end
+in that browser.
 
 The frontend half downloads the app's npm packages, so it runs only with ``BESSER_TEST_NPM=1`` (CI sets it).
 """
 import contextlib
 import functools
 import http.server
+import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -20,6 +23,8 @@ import time
 import httpx
 import pytest
 
+from besser.BUML.metamodel.gui import Screen
+from besser.BUML.metamodel.gui.dashboard import LoginComponent
 from besser.generators.web_app import WebAppGenerator
 from besser.spec_driven_agent.validation.ui_probe import find_browser
 from besser.utilities.web_modeling_editor.backend.services.converters import (
@@ -28,6 +33,8 @@ from besser.utilities.web_modeling_editor.backend.services.converters import (
 )
 
 pytestmark = pytest.mark.e2e
+
+SETUP_CODE = "end-to-end-code"
 
 # The generated backend runs on these; a plain library install has neither.
 pytest.importorskip("fastapi")
@@ -77,7 +84,8 @@ def _school():
     class_model = {"version": "4.0.0", "type": "ClassDiagram", "nodes": nodes, "edges": edges}
     pages = [
         {"id": f"page-{name.lower()}", "name": name, "frames": [{"component": {"type": "wrapper", "components": [
-            {"type": "table", "attributes": {"id": f"table-{name.lower()}", "data-source": f"cls-{name}"}}]}}]}
+            {"type": "table", "attributes": {"id": f"table-{name.lower()}", "data-source": f"cls-{name}",
+                                             "action-buttons": "true"}}]}}]}
         for name in ("Course", "Student", "Teacher")
     ]
     domain = process_class_diagram({"title": "School", "model": class_model})
@@ -102,7 +110,7 @@ def _server(backend):
     url = f"http://127.0.0.1:{listener.getsockname()[1]}"
     database = backend / "end_to_end.db"
     database.unlink(missing_ok=True)
-    env = dict(os.environ, DATABASE_URL=f"sqlite:///{database}")
+    env = dict(os.environ, DATABASE_URL=f"sqlite:///{database}", SETUP_CODE=SETUP_CODE)
     env.pop("PYTHONPATH", None)  # the app runs on its own files, not on BESSER
     command = [sys.executable, "-m", "uvicorn", "main_api:app", "--app-dir", str(backend)]
     if os.name == "nt":  # no socket is handed down there
@@ -184,23 +192,27 @@ def _site(folder):
         server.server_close()
 
 
-@pytest.mark.slow
-@pytest.mark.skipif(os.environ.get("BESSER_TEST_NPM") != "1",
-                    reason="installs the app's npm packages: set BESSER_TEST_NPM=1")
-def test_the_frontend_of_a_web_app_builds_and_shows_the_stored_records(school_app, tmp_path):
-    frontend = school_app / "frontend"
+needs_npm = pytest.mark.skipif(os.environ.get("BESSER_TEST_NPM") != "1",
+                               reason="installs the app's npm packages: set BESSER_TEST_NPM=1")
+
+
+def _build(frontend, url):
+    """Install, build and type-check the frontend for the backend at ``url``."""
     npm = shutil.which("npm")
     assert npm, "BESSER_TEST_NPM=1 needs npm on the PATH"
-
-    def run(env, *args):
-        result = subprocess.run([npm, *args], cwd=frontend, env=env, capture_output=True, text=True, timeout=600)
+    for args in (["ci", "--no-audit", "--no-fund", "--prefer-offline"], ["run", "build"],
+                 ["exec", "--offline", "--", "tsc", "--noEmit", "-p", "."]):
+        result = subprocess.run([npm, *args], cwd=frontend, env=dict(os.environ, VITE_API_URL=url),
+                                capture_output=True, text=True, timeout=600)
         assert result.returncode == 0, f"npm {' '.join(args)}\n{result.stdout}\n{result.stderr}"
 
+
+@pytest.mark.slow
+@needs_npm
+def test_the_frontend_of_a_web_app_builds_and_shows_the_stored_records(school_app, tmp_path):
+    frontend = school_app / "frontend"
     with _server(school_app / "backend") as url:
-        env = dict(os.environ, VITE_API_URL=url)
-        run(env, "ci", "--no-audit", "--no-fund", "--prefer-offline")
-        run(env, "run", "build")
-        run(env, "exec", "--offline", "--", "tsc", "--noEmit", "-p", ".")
+        _build(frontend, url)
         _store_a_school(url)
 
         browser = find_browser()
@@ -213,3 +225,147 @@ def test_the_frontend_of_a_web_app_builds_and_shows_the_stored_records(school_ap
                  "--virtual-time-budget=20000", "--dump-dom", f"{site}/course"],
                 capture_output=True, text=True, timeout=120)
         assert "Compilers" in page.stdout, page.stdout[:3000] + page.stderr[-3000:]
+
+
+class _Page:
+    """A page in a headless browser that gets real key presses and clicks, over the browser's own debugging pipe."""
+
+    # The browser reads its file descriptor 3 and writes to 4
+    ON_3_AND_4 = """import fcntl, os, sys
+ends = [fcntl.fcntl(int(end), fcntl.F_DUPFD_CLOEXEC, 10) for end in sys.argv[1:3]]
+os.dup2(ends[0], 3)
+os.dup2(ends[1], 4)
+os.execv(sys.argv[3], sys.argv[3:])"""
+
+    def __init__(self, browser, profile):
+        to_browser, self._out = os.pipe()
+        self._in, from_browser = os.pipe()
+        self._process = subprocess.Popen(
+            [sys.executable, "-c", self.ON_3_AND_4, str(to_browser), str(from_browser), browser, "--headless", "--disable-gpu",
+             "--no-sandbox", "--no-first-run", "--remote-debugging-pipe", f"--user-data-dir={profile}", "about:blank"],
+            pass_fds=[to_browser, from_browser], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        os.close(to_browser)
+        os.close(from_browser)
+        self._answers = os.fdopen(self._in, "rb")
+        self._sent, self._session = 0, {}
+        target = next(t for t in self._send("Target.getTargets")["targetInfos"] if t["type"] == "page")
+        self._session = {"sessionId": self._send("Target.attachToTarget", targetId=target["targetId"], flatten=True)["sessionId"]}
+
+    def close(self):
+        self._process.kill()
+        self._process.wait(timeout=30)
+        os.close(self._out)
+        self._answers.close()
+
+    def _send(self, method, **params):
+        self._sent += 1
+        os.write(self._out, json.dumps({"id": self._sent, "method": method, "params": params, **self._session}).encode() + b"\0")
+        message = b""
+        while byte := self._answers.read(1):
+            if byte != b"\0":
+                message += byte
+                continue
+            answer, message = json.loads(message), b""
+            if answer.get("id") == self._sent:
+                assert "error" not in answer, answer
+                return answer["result"]
+        raise AssertionError("the browser has ended")
+
+    def open(self, url):
+        self._send("Page.navigate", url=url)
+
+    def value(self, expression):
+        answer = self._send("Runtime.evaluate", expression=expression, returnByValue=True)
+        assert "exceptionDetails" not in answer, answer
+        return answer["result"].get("value")
+
+    def wait(self, expression):
+        deadline = time.monotonic() + 20
+        while not self.value(f"Boolean({expression})"):
+            assert time.monotonic() < deadline, f"{expression}\n{self.value('document.body.innerText')}"
+            time.sleep(0.05)
+
+    def press(self, key, code):
+        for kind in ("rawKeyDown", "keyUp"):
+            self._send("Input.dispatchKeyEvent", type=kind, key=key, code=key, windowsVirtualKeyCode=code)
+
+    def click_at(self, x, y):
+        for kind in ("mousePressed", "mouseReleased"):
+            self._send("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+
+    def type_into(self, field, text):
+        self.wait(f"document.querySelector({json.dumps(field)})")
+        self.value(f"document.querySelector({json.dumps(field)}).select()")
+        self._send("Input.insertText", text=text)
+
+
+@pytest.mark.slow
+@needs_npm
+@pytest.mark.skipif(os.name == "nt", reason="the browser gets its pipe as file descriptors 3 and 4")
+@pytest.mark.parametrize("with_component", [False, True], ids=["accounts option", "login component"])
+def test_when_a_session_ends_only_signing_in_brings_the_page_back(tmp_path, with_component):
+    """Escape pressed again closed the screen to sign in on, and the records of the last person were there again.
+
+    The first account is made in the browser too: a password that is refused does not ask for the setup code again."""
+    domain, gui = _school()
+    if with_component:
+        module = next(iter(gui.modules))
+        module.screens = module.screens | {Screen("Welcome", "Welcome", {LoginComponent("login")})}
+    app = tmp_path / "app"
+    WebAppGenerator(model=domain, gui_model=gui, output_dir=str(app), accounts=None if with_component else True).generate()
+    browser = find_browser()
+    if browser is None:
+        pytest.skip("needs a Chromium-family browser")
+
+    with _server(app / "backend") as url, contextlib.ExitStack() as done:
+        _build(app / "frontend", url)
+        site = done.enter_context(_site(app / "frontend" / "build"))
+        page = _Page(browser, tmp_path / "browser")
+        done.callback(page.close)
+
+        def send(**fields):
+            for name, text in fields.items():
+                page.type_into(f"input[name={name}]", text)
+            page.value("document.querySelector('input[name=password]').form.requestSubmit()")
+
+        ada = {"username": "ada", "password": "four green boats"}
+        page.open(f"{site}/#setup={SETUP_CODE}")
+        send(username="ada", password="password1", repeated="password1")
+        page.wait("document.querySelector('[role=alert]')?.textContent.includes('easy to guess')")
+        assert not page.value("Boolean(document.querySelector('input[name=setup_code]'))")
+        send(**ada, repeated=ada["password"])
+        page.wait("localStorage.getItem('besser.session')")
+        token = json.loads(page.value("localStorage.getItem('besser.session')"))["token"]
+        added = httpx.post(f"{url}/teacher/", json={"name": "Grace Hopper", "email": "grace@school.test", "courses": []},
+                           headers={"Authorization": f"Bearer {token}"}, timeout=30)
+        assert added.status_code == 200, added.text
+
+        record = "[...document.querySelectorAll('td')].find((cell) => cell.textContent.includes('Grace Hopper'))"
+        seen = f"{record}?.checkVisibility({{visibilityProperty: true}})"
+        screen = "document.querySelector('dialog.accounts-again')"
+        page.open(f"{site}/teacher")
+        page.wait(seen)
+        page.value("[...document.querySelectorAll('button')].find((button) => /Add Teacher/.test(button.textContent)).click()")
+        page.type_into("form input", "Half typed")
+
+        with contextlib.closing(sqlite3.connect(app / "backend" / "end_to_end.db")) as database:
+            database.execute("DELETE FROM besser_session")
+            database.commit()
+        page.value("window.dispatchEvent(new Event('focus'))")
+        page.wait(f"{screen}?.querySelector('input[name=password]')")
+        for _ in range(10):
+            page.press("Escape", 27)
+        page.click_at(5, 300)
+        for _ in range(5):
+            page.press("Escape", 27)
+            page.press("Tab", 9)
+        time.sleep(0.5)
+        assert page.value(f"{screen}.open") and not page.value(seen)
+        page.value(f"{screen}.close()")  # as the back gesture of a phone does
+        assert not page.value(seen)
+        page.wait(f"{screen}.open")
+
+        send(**ada)
+        page.wait(f"!{screen}")
+        page.wait(seen)
+        assert page.value("document.querySelector('form input').value") == "Half typed"

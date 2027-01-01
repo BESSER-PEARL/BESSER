@@ -1418,11 +1418,14 @@ def _changed_regions(compacted: str, generated: str, rel: str = "") -> str:
 _SCRIPT_SUFFIXES = (".js", ".jsx", ".ts", ".tsx")
 # What a generated script tells about the app: where its links and routes go.
 _SCRIPT_CONTRACT_RE = re.compile(r"""\b(?:href|to|path)=["'{]""")
+_DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 _CONTRACT_MARK = "[contract]\n"
 _CONTRACT_NOTE = (
-    "Files marked [contract] were written by a BESSER generator and nobody has edited them: of Python they show the "
-    "declarations, checks, calls, raises and returns, of scripts the links and routes. The lines shown are the file's "
-    "own and can be cited. What a contract leaves out is not missing from the app: when a verdict depends on it, "
+    "Files marked [contract] were written by a BESSER generator and nobody has edited them. Of Python, a decorated "
+    "function (a route, a hook) shows its header, the functions inside it and where it raises or returns early, with "
+    "the conditions around that, and nothing else it does; other code is whole, without imports and docstrings. Of "
+    "scripts, a contract shows the lines with links and routes. The lines shown are the file's own and can be cited. "
+    "What a contract leaves out is not missing from the app: when a verdict depends on it, "
     "answer unverified and name the file in inspection_paths, and it is shown whole.\n")
 
 
@@ -1434,52 +1437,48 @@ def _contract(content: str, rel: str) -> str | None:
     return _python_contract(content) if rel.endswith(".py") else None
 
 
-# A first line that says nothing about the app: a log call, a bare result, a check that something is there
-# (the raise it leads to says what), the opening of a longer expression.
-_SAYS_NOTHING_RE = re.compile(r"(?:logger|logging|log)\.|print\(|return(?: \w+)?$|"
-                              r"if (?:not )?\w+(?: is (?:not )?None)?:$|.*[(\[{]$")
-
-
 def _python_contract(content: str) -> str | None:
-    """Python without imports and docstrings, each function as its header and the statements that act:
-    calls, raises with the check that leads to them, returns. None when it does not parse."""
+    """Python without imports and docstrings, in which only a decorated function (a route, a hook) is cut: to
+    its header, the functions inside it, and what ends it early (raise, a return or jump in a branch) with
+    the branches around that. Every other function is whole, because generators write the code of the user's
+    model as methods, plain functions and functions inside a route. None when it does not parse."""
     try:
         tree = ast.parse(content)
+        documented = [node.body[0] for node in ast.walk(tree)
+                      if isinstance(node, (ast.Module, *_DEFINITIONS)) and ast.get_docstring(node, clean=False) is not None]
     except (SyntaxError, ValueError, RecursionError):
         return None
-    lines = content.splitlines()
     kept: set[int] = set()
 
-    def keep(first: int, last: int) -> None:
-        kept.update(range(first, last + 1))
+    def lines_of(node: ast.stmt) -> range:
+        return range(_statement_start(node), node.end_lineno + 1)
 
-    def says_nothing(node: ast.stmt) -> bool:
-        return bool(_SAYS_NOTHING_RE.match(lines[node.lineno - 1].strip()))
-
-    def visit(body: list[ast.stmt], in_function: bool) -> None:
+    def outline(body: list[ast.stmt], in_branch: bool) -> bool:
+        """Keep what a cut function shows of ``body``; False when that is nothing."""
+        found = False
         for node in body:
-            blocks = [value for name in (*_BLOCK_FIELDS, "cases") if isinstance(value := getattr(node, name, None), list)]
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                keep(_statement_start(node), max(node.lineno, node.body[0].lineno - 1))
-                visit(node.body, in_function or not isinstance(node, ast.ClassDef))
-            elif blocks:
-                if isinstance(node, ast.If) and any(isinstance(child, ast.Raise) for child in node.body) \
-                        and not says_nothing(node):
-                    keep(node.lineno, max(node.lineno, node.body[0].lineno - 1))
-                for block in blocks:
-                    visit([inner for child in block for inner in
-                           (child.body if isinstance(child, (ast.ExceptHandler, ast.match_case)) else [child])],
-                          in_function)
-            elif isinstance(node, (ast.Import, ast.ImportFrom)) or (
-                    isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)):
+            inner = [statement for name in (*_BLOCK_FIELDS, "cases") for part in getattr(node, name, None) or []
+                     for statement in (part.body if isinstance(part, (ast.ExceptHandler, ast.match_case)) else [part])]
+            if isinstance(node, (ast.Raise, *_DEFINITIONS)) or (
+                    in_branch and isinstance(node, (ast.Return, ast.Continue, ast.Break))):
+                kept.update(lines_of(node))
+            elif inner and outline(inner, True):  # its own lines: the condition, else, except
+                kept.update({*lines_of(node)}.difference(*map(lines_of, inner)), [node.lineno])
+            else:
                 continue
-            elif not in_function or (isinstance(node, ast.Raise) and says_nothing(node)):
-                keep(node.lineno, node.end_lineno)
-            elif isinstance(node, (ast.Raise, ast.Return, ast.Expr)) and not says_nothing(node):
-                keep(node.lineno, node.lineno)
+            found = True
+        return found
 
-    visit(tree.body, False)
-    return "\n".join(line for number, line in enumerate(lines, 1) if number in kept)
+    for node in tree.body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
+        if isinstance(node, _DEFINITIONS[:2]) and node.decorator_list:
+            kept.update(range(_statement_start(node), max(node.lineno + 1, _statement_start(node.body[0]))))
+            outline(node.body, False)
+        else:
+            kept.update(lines_of(node))
+    kept.difference_update(*map(lines_of, documented))
+    return "\n".join(line for number, line in enumerate(content.splitlines(), 1) if number in kept)
 
 
 def _source_files(output_dir: str, *, structural: bool = False) -> dict[str, str]:
@@ -1707,6 +1706,12 @@ def _by_folder(paths: list[str]) -> str:
                      for folder, names in folders.items())
 
 
+class DigestGaps(frozenset):
+    """The files a digest does not show in full. ``withheld``: those it would have had room for, an
+    untouched generated file shown as its contract or left out of a later check."""
+    withheld: frozenset[str] = frozenset()
+
+
 def build_app_digest_details(output_dir: str, *, focus_paths: list[str] | None = None, stylesheets: bool = False,
                              max_chars: int | None = None, recheck_paths: list[str] | None = None,
                              ) -> tuple[str, frozenset[str], frozenset[str]]:
@@ -1845,8 +1850,9 @@ def build_app_digest_details(output_dir: str, *, focus_paths: list[str] | None =
     )
     if len(footer) > footer_budget:
         footer = footer[:max(0, footer_budget - 42)] + "\n[Coverage path listing also truncated.]\n"
-    return "\n\n".join(parts) + footer[:footer_budget], frozenset(
-        [*over_budget, *truncated_paths, *styles_left_out, *skipped, *contracts, *not_rechecked]), frozenset(shown)
+    gaps = DigestGaps([*over_budget, *truncated_paths, *styles_left_out, *skipped, *contracts, *not_rechecked])
+    gaps.withheld = frozenset([*contracts, *not_rechecked]).difference(over_budget, truncated_paths)
+    return "\n\n".join(parts) + footer[:footer_budget], gaps, frozenset(shown)
 
 
 def judge_digest_details(output_dir: str, requirements: list[dict], llm_client, *, original_spec: str | None = None,

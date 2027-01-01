@@ -1836,12 +1836,15 @@ later message: one call, and verdicts without trace ids.
 
 The judge reads a digest of the app of at most 200,000 characters. The schema files and every
 file somebody wrote or changed are shown whole. A generated file nobody touched is shown as its
-*contract*: of a Python file the declarations, checks, calls, raises and returns, of a script the lines
-with links and routes, and only its name when it has none; a generated page is shown whole. The lines
+*contract*. Of a Python file that is the code without imports and docstrings, in which a decorated
+function (a route, a hook) is cut to its header, the functions inside it, and where it raises or returns
+early, with the conditions around that. Code from the model's own methods stays whole. Of a script it is the
+lines with links and routes, and only its name when it has none; a generated page is shown whole. The lines
 of a contract can be cited, and a verdict that names such a file is judged once more with the file
-shown whole. A file counts as untouched when it equals the stored generator output, or when the line
-attribution (``.besser_attribution.json``) records that nothing was added or removed since the generator
-wrote it. An app without those records, or one that came with them from outside, is shown whole.
+shown whole; what the judge then finds missing or partial counts as in a first judgment. A file counts
+as untouched when it equals the stored generator output, or when the line attribution
+(``.besser_attribution.json``) records that nothing was added or removed since the generator wrote it. An
+app without those records, or one that came with them from outside, is shown whole.
 
 After a repair, the next check of the same run leaves out the untouched generated files that no open
 verdict names, except those that declare routes, and lists them by folder. When a requirement to judge has
@@ -1895,10 +1898,11 @@ from it proves no absence, so the checked verdict keeps its status (but an
 ``partial`` into ``unverified``, and a ``partial`` whose counterexample shows the gap
 settles one whose first answer showed none), and it takes
 the focused judge's citation (when it gave one), note and inspection paths, which
-name the files that judge saw. The exception is a refuted citation (``requirement
-unsupported:``), whose file that round shows whole: a missing or partial answer about
-it becomes the requirement's status, a ``requirement:`` or ``requirement partial:``
-blocker. An answer naming a file that round left out gets
+name the files that judge saw. There are two exceptions: a refuted citation (``requirement
+unsupported:``), whose file that round shows whole, and an ``unverified`` verdict that asked for
+a generated file shown only as a contract, or left out of a later check, and now got it whole. A
+missing or partial answer then becomes the requirement's status, a ``requirement:`` or
+``requirement partial:`` blocker. An answer naming a file that round left out gets
 one more round with that file shown, together with every other file the answer
 names (its citations, inspection paths and the files its note names), including
 those the round showed for another requirement. An inspection path may be a glob

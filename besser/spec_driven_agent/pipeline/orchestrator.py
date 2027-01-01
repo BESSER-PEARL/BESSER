@@ -5835,8 +5835,13 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         # An unverified absence is settled below, never by showing more code.
         # Nor is a verdict carried from the previous run on files this run left unchanged.
         carried = self._carried_previous_verdicts()
+        withheld = getattr(digest_gaps, "withheld", frozenset())
+        # Unless the judge itself was unsure and names a file it was shown only as a contract.
+        unsure = {item["id"] for item in verdicts if item["status"] == "unverified"
+                  and _requirements_ledger.named_digest_gaps(item, withheld)}
         rejudgeable = [item for item in self._requirement_verdicts
-                       if not (item.get("kind") == _requirements_ledger.ABSENCE_KIND and item["status"] == "unverified")
+                       if not (item.get("kind") == _requirements_ledger.ABSENCE_KIND and item["status"] == "unverified"
+                               and item["id"] not in unsure)
                        and item["id"] not in carried]
         unseen = {item["id"]: _requirements_ledger.named_digest_gaps(item, digest_gaps)
                   for item in rejudgeable if item["status"] in ("partial", "missing", "unverified")}
@@ -5856,7 +5861,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
             # gratuitous code edits. Rejudge only those entries once per revision;
             # never reroll other missing/verified judgments on unchanged source.
             self._requirement_evidence_retries.add(cache_key)
-            replacements = self._rejudge_unknown(requirements, unknown_ids, unseen, imports)
+            replacements = self._rejudge_unknown(requirements, unknown_ids, unseen, imports, withheld=withheld)
             if replacements:
                 verdicts = [replacements.get(item["id"], item) for item in verdicts]
                 self._requirement_judgments[cache_key] = verdicts
@@ -5930,7 +5935,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         return results
 
     def _rejudge_unknown(self, requirements: list[dict], unknown_ids: set[int], unseen: dict[int, list[str]],
-                         imports: _requirements_ledger.ImportIndex, observed: str = "") -> dict[int, dict]:
+                         imports: _requirements_ledger.ImportIndex, observed: str = "",
+                         withheld: frozenset[str] = frozenset()) -> dict[int, dict]:
         """The focused re-judge of the unknown verdicts: their files shown, each requirement's
         taken in turn; one more round for an answer naming a file that round left out
         (``_REJUDGE_ROUNDS``). Returns the raw verdicts that replace the first judge's.
@@ -5938,7 +5944,9 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
         Only a verified "implemented" replaces a verdict as it is: the focused digest omits
         most of the app, so a missing/partial from it proves no absence, except about a
         refuted citation (``EVIDENCE_REFUTED``), whose file it shows whole, and a partial or
-        missing about a first partial that showed no gap (``GAP_NOT_SHOWN``). A first partial does not
+        missing about a first partial that showed no gap (``GAP_NOT_SHOWN``), and one after the judge
+        asked for a file it had been shown only as a contract or not at all though there was room
+        (``withheld``) and now got it whole: it is the first answer given on that code. A first partial does not
         outlive an answer that is unverified or an uncited implemented; a gap a round of this
         call showed does (two judgments reported it), until a verified "implemented". Otherwise the
         CHECKED first verdict keeps its status and takes the re-judge's citation (when it
@@ -5959,6 +5967,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                      *_requirements_ledger.cited_paths(checked[rid].get("evidence"))] for rid in sorted(unknown_ids)}
         focus = {rid: [*own[rid], *_requirements_ledger.structural_focus(checked[rid], structure)] for rid in own}
         judged_files = _requirements_ledger._source_files(self.output_dir, structural=True)
+        # The withheld files each requirement's answers so far asked for.
+        asked = {rid: set(withheld.intersection(unseen.get(rid, []))) for rid in own}
         replacements: dict[int, dict] = {}
         shown_gaps: set[int] = set()  # an earlier round of this call confirmed each, counterexample checked
         for round_number in range(1, _REJUDGE_ROUNDS + 1):
@@ -6019,6 +6029,8 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     if rid in shown_gaps and verified["status"] != "partial":
                         continue  # says less than the round that showed the gap: that is no evidence against it
                     gap_not_shown = first[rid].get(_requirements_ledger.GAP_NOT_SHOWN)
+                    first_on_code = (first[rid]["status"] == "unverified" and asked[rid]
+                                     and asked[rid] <= shown - gaps)
                     base = {key: value for key, value in first[rid].items()
                             if key not in (*_requirements_ledger.VERDICT_FINGERPRINT_KEYS,
                                            _requirements_ledger.EVIDENCE_UNLOCATED,
@@ -6037,11 +6049,12 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                               else item["status"] if first[rid].get(_requirements_ledger.EVIDENCE_REFUTED)
                               and item.get("status") in ("missing", "partial")
                               else "partial" if gap_not_shown and item.get("status") in ("missing", "partial")
+                              else item["status"] if first_on_code and item.get("status") in ("missing", "partial")
                               else "unverified" if (base["status"] == "partial" or gap_not_shown)
                               and item.get("status") in ("unverified", "implemented")
                               else base["status"])
                     from_answer = status in ("missing", "partial") and (
-                        gap_not_shown or first[rid].get(_requirements_ledger.EVIDENCE_REFUTED))
+                        gap_not_shown or first_on_code or first[rid].get(_requirements_ledger.EVIDENCE_REFUTED))
                     counterexample = (item if from_answer else first[rid]).get(_requirements_ledger.COUNTEREXAMPLE)
                     if counterexample and status in ("missing", "partial"):
                         base[_requirements_ledger.COUNTEREXAMPLE] = counterexample
@@ -6066,6 +6079,7 @@ class LLMOrchestrator(ModifyRunMixin, Phase3RepairMixin, EditLoopGuardsMixin):
                     if item["id"] not in valid_ids:
                         answers[item["id"]] = item
                         named[item["id"]] = _requirements_ledger.named_digest_gaps(item, left_out)
+                        asked[item["id"]].update(withheld.intersection(named[item["id"]]))
             named = {rid: paths for rid, paths in named.items() if paths}
             if not named or not self._verification_call_allowed():
                 break

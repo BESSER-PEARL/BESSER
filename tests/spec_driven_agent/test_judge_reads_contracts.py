@@ -5,16 +5,23 @@ wrote and nobody had touched: its budget was full before the app's own pages, wh
 check after a repair sent 199,376 characters, all but 597 of them the same. Now an untouched generated file is
 sent as its contract, and a later check leaves it out unless an open verdict names it. Files somebody wrote or
 changed are sent whole, and a verdict naming a contract is judged again with the whole file.
+What a contract leaves out may not hide a fault: the code of the user's model stays whole in it, and what the
+judge finds missing in a file it had to ask for blocks as if it had been shown the file at once.
 """
 import json
 import re
 
 import pytest
 
+from besser.BUML.metamodel.structural import (
+    Class, DomainModel, FloatType, IntegerType, Method, MethodImplementationType, Parameter, Property,
+)
+from besser.spec_driven_agent.agent.tool_executor import ToolExecutor
 from besser.spec_driven_agent.pipeline.orchestrator import LLMOrchestrator
 from besser.spec_driven_agent.planning import requirements_ledger as ledger
 from besser.spec_driven_agent.providers.llm_client import UsageTracker
 from besser.spec_driven_agent.state import agent_trace, record_seal
+from besser.spec_driven_agent.validation.issues import _classify_issue
 from besser.utilities.provenance import ATTRIBUTION_FILENAME, GENERATOR_OUTPUT_FILENAME
 from tests.spec_driven_agent.test_regenerate_web_app import CHANGED, STAYS, _build
 
@@ -56,8 +63,8 @@ def test_untouched_generated_files_are_contracts_and_everything_else_is_whole(ap
         assert _whole(app, rel) in digest and rel not in gaps
     router = _shown(digest, ROUTER)
     assert router.startswith("[contract]\n") and ROUTER in gaps
-    for line in ('@router.post("/room/"', "def create_room(", "database.add(db_room)", "database.delete(db_room)",
-                 'raise HTTPException(status_code=404, detail="Room not found")'):
+    for line in ('@router.post("/room/"', "def create_room(", "    if db_room is None:\n        raise HTTPException("
+                 'status_code=404, detail="Room not found")'):
         assert line in router
     source = {line.strip() for line in (app / ROUTER).read_text(encoding="utf-8").splitlines()}
     assert {line.strip() for line in router.splitlines()[1:]} <= source  # each can be cited
@@ -188,7 +195,84 @@ def test_a_state_that_came_with_the_app_from_outside_stays_untrusted(app):
     assert _untouched(app) == set()
 
 
+METHOD = """def total(self, days: int) -> float:
+    rate = 0.5
+    if self.fee > 100:
+        return self.fee * 0.9
+    for extra in range(days):
+        rate += save(extra)
+    total = self.fee * days * rate
+    return total"""
+
+
+def _model(code=METHOD):
+    booking = Class(name="Booking", attributes={Property(name="fee", type=FloatType)}, methods={
+        Method(name="total", parameters=[Parameter(name="days", type=IntegerType)], type=FloatType, code=code,
+               implementation_type=MethodImplementationType.CODE)})
+    return DomainModel(name="Hotel", types={booking})
+
+
+@pytest.mark.parametrize("generator, holds", [
+    ("generate_python_classes", "classes.py"), ("generate_django", "models.py"),
+    ("generate_fastapi_backend", "routers/booking_methods.py")])
+def test_the_code_of_the_users_model_is_whole_in_the_check_of_a_generated_app(tmp_path, generator, holds):
+    if generator == "generate_django":
+        pytest.importorskip("django")
+    reply = json.loads(ToolExecutor(str(tmp_path), domain_model=_model()).execute(generator, {}))
+    assert not reply.get("error"), reply
+
+    digest = _details(tmp_path)[0]
+
+    [rel] = [rel for rel in _untouched(tmp_path) if rel.endswith(holds)]
+    shown = _shown(digest, rel)
+    assert shown.startswith("[contract]\n")
+    assert METHOD.split("\n", 1)[1] in "\n".join(  # its body, at whatever depth it was written
+        line[min(len(own) - len(own.lstrip()) for own in shown.splitlines() if "rate = 0.5" in own) - 4:]
+        for line in shown.splitlines())
+
+
+def test_a_cut_function_shows_what_ends_it_early_under_its_conditions():
+    source = '''@app.get("/x")
+def route(x):
+    """Prose."""
+    y = load(x)
+    if x.a > 1:
+        y = 2
+        return x.b * 2
+    elif x.b:
+        log(x)
+    else:
+        raise Refused(
+            "no")
+    try:
+        send(y)
+    except Broken:
+        raise
+    return y
+
+
+def helper(x):
+    """Prose."""
+    y = save(x)
+    return y'''
+    assert ledger._python_contract(source) == '''@app.get("/x")
+def route(x):
+    if x.a > 1:
+        return x.b * 2
+    elif x.b:
+    else:
+        raise Refused(
+            "no")
+    try:
+    except Broken:
+        raise
+def helper(x):
+    y = save(x)
+    return y'''
+
+
 @pytest.mark.parametrize("source", ["", "def f(:\n", "x = 1", "def f(): return 1", "class A: pass",
+                                    "@a\ndef f(): return 1", "@a\ndef f():\n    if x: raise Y\n    else: z()\n",
                                     "def f(\n    a,\n):\n    return g(\n        a)\n", "match x:\n    case 1:\n        y()\n"])
 def test_a_contract_never_invents_a_line(source):
     contract = ledger._python_contract(source)
@@ -244,6 +328,51 @@ def test_the_judge_asks_for_a_contracts_file_and_gets_it_whole(orch, app, monkey
     assert ORDERED["line"] not in digests[0] and _whole(app, ROUTER) in digests[1]
     assert _shown(digests[1], MAIN).startswith("[contract]")  # shown for its routes, named by nobody
     assert orch._requirement_verdicts[0]["status"] == "implemented"
+
+
+GAP = {"operation": "GET /room/", "expected": "the newest room first", "outcome": "the rooms by id"}
+ABSENT = {"status": "missing", "evidence": "", "note": "the list is ordered by id, not by date", "inspection_paths": []}
+
+
+def _severities(issues):
+    return [_classify_issue(issue).severity for issue in issues]
+
+
+@pytest.mark.parametrize("found", [ABSENT, {**ABSENT, "status": "partial", ledger.COUNTEREXAMPLE: GAP}],
+                         ids=["missing", "partial"])
+@pytest.mark.parametrize("asked", [UNSURE, {**UNSURE, "inspection_paths": [], "note": f"not shown in {ROUTER}"},
+                                   {**UNSURE, "kind": ledger.ABSENCE_KIND}], ids=["path", "note", "absence"])
+def test_a_fault_in_a_file_nobody_touched_blocks_once_the_judge_asked_for_it(orch, app, monkeypatch, asked, found):
+    kind = {"kind": asked["kind"]} if "kind" in asked else {}
+    digests = _judge(monkeypatch, asked, {**found, **kind}, asked, {**found, **kind})
+
+    assert _severities(orch._collect_requirement_issues()) == ["blocker"]
+    assert _whole(app, ROUTER) in digests[1] and orch._requirement_verdicts[0]["status"] == found["status"]
+
+    _replace(SERVICE, "80", "90")(app)  # a repair elsewhere does not settle it
+    assert _severities(orch._collect_requirement_issues()) == ["blocker"]
+
+
+def test_a_fault_in_a_page_a_later_check_left_out_blocks_once_the_judge_asked_for_it(orch, app, monkeypatch):
+    page = {**UNSURE, "inspection_paths": [PAGE]}
+    digests = _judge(monkeypatch, UNSURE, UNSURE, page, ABSENT)
+    assert _severities(orch._collect_requirement_issues()) == ["warning"]
+    _replace(SERVICE, "80", "90")(app)
+
+    assert _severities(orch._collect_requirement_issues()) == ["blocker"]
+    assert _shown(digests[2], PAGE) is None and _whole(app, PAGE) in digests[3]
+
+
+def test_a_file_asked_for_in_the_second_look_counts_as_well(orch, app, monkeypatch):
+    digests = _judge(monkeypatch, {**UNSURE, "inspection_paths": [SERVICE]}, UNSURE, ABSENT)
+    assert _severities(orch._collect_requirement_issues()) == ["blocker"]
+    assert _whole(app, ROUTER) not in digests[1] and _whole(app, ROUTER) in digests[2]
+
+
+def test_a_missing_without_the_file_asked_for_shown_whole_stays_a_warning(orch, app, monkeypatch):
+    _judge(monkeypatch, UNSURE, ABSENT)
+    monkeypatch.setattr(ledger, "_DIGEST_MAX_TOTAL_CHARS", 9_000)
+    assert _severities(orch._collect_requirement_issues()) == ["warning"]
 
 
 def test_a_repair_elsewhere_buys_a_small_check_and_no_second_look_at_the_same_code(orch, app, monkeypatch):

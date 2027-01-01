@@ -112,6 +112,9 @@ from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import joinedload
+{% if queries | selectattr('kind', 'equalto', 'summary') | list %}
+from sqlalchemy.orm import aliased
+{% endif %}
 {# The paths under /x/ that are no route any more and would be read as the id of a record #}
 {% set no_ids = [] %}
 {% if class.name not in assoc_classes and pk_types.get(class.name, 'int') != 'str' %}
@@ -680,6 +683,7 @@ def search_{{ class.name | lower}}(
     results = {{ own_records(('query' | own) ~ '.order_by(' ~ (lists.keys.values() | join(', ')) ~ ').all()') }}
     return results
 {% endif %}
+{% if queries %}{% include 'router_queries.py.j2' %}{% endif %}
 
 
 {% if is_assoc_class %}

@@ -1,13 +1,24 @@
 {# Every helper that some model needs: api_generator.py leaves out those that the app does not call, with their imports
    and the headings that have none left. #}
 """What the routers and the methods of the model share."""
+{% if declares_addresses %}
+import csv as _csv
+import io as _io
+{% endif %}
 import json as _json
 from datetime import timedelta as _timedelta
 from enum import Enum as _Enum
 from graphlib import CycleError as _CycleError, TopologicalSorter as _TopologicalSorter
 from typing import Annotated as _Annotated
+{% if declares_addresses %}
+from urllib.parse import quote as _quote
+{% endif %}
 
 from fastapi import HTTPException as _HTTPException
+{% if declares_addresses %}
+from fastapi import Response as _Response
+from fastapi.encoders import jsonable_encoder as _jsonable_encoder
+{% endif %}
 from pydantic import BeforeValidator as _BeforeValidator, TypeAdapter as _TypeAdapter, ValidationError as _ValidationError
 {# One line each: template_names.py renames within a line #}
 from sqlalchemy import Text as _Text, func as _func, inspect as _inspect, literal as _literal
@@ -365,3 +376,40 @@ def holds_value(column, value):
         values = _func.replace(values, structure, instead, type_=_Text)
     values = _literal(", ", _Text) + values + ", "
     return _or(*(values.contains(f", {one}, ", autoescape=True) for one in sorted(written)))
+{% if declares_addresses %}
+
+
+############################################
+#
+#   Lists as a file and as a summary
+#
+############################################
+
+class CsvResponse(_Response):
+    media_type = "text/csv"
+
+
+def csv_answer(name, labels, rows):
+    """``rows`` as the CSV file ``name``, each value as the JSON of the lists has it, no value as nothing."""
+    def cell(value):
+        value = _jsonable_encoder(value)
+        if isinstance(value, list):
+            return ", ".join(map(str, value))
+        return str(value).lower() if isinstance(value, bool) else value
+
+    text = _io.StringIO()
+    writer = _csv.writer(text)
+    writer.writerow(labels)
+    writer.writerows([cell(value) for value in row] for row in rows)
+    return CsvResponse(text.getvalue(), headers={"Content-Disposition": f"attachment; filename*=UTF-8''{_quote(name)}.csv"})
+
+
+def summary_answer(query, name, group, number=None):
+    """One item for each value of the column ``group``: how many records have it, the sum and average of the column
+    ``number``, and the share (0 to 1) it has of the whole sum, or of all records when nothing is summed."""
+    measures = [] if number is None else [_func.sum(number), _func.avg(number)]
+    rows = query.with_entities(group, _func.count(), *measures).group_by(group).order_by(group).all()
+    parts = [(row[1] if number is None else row[2]) or 0 for row in rows]
+    return [{name: row[0], "count": row[1], **({} if number is None else {"sum": part, "average": row[3]}),
+             "share": float(part / sum(parts)) if sum(parts) else 0.0} for row, part in zip(rows, parts)]
+{% endif %}

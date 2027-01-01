@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+from urllib.parse import quote
 
 import pytest
 
@@ -103,6 +104,28 @@ def test_the_app_is_behind_the_gate(generate):
     assert "import { AccountGate } from './accounts/AccountGate';" in index
     router = index[index.index("<BrowserRouter"):index.index("</BrowserRouter>")]
     assert re.search(r"<AccountGate>\s*<App />\s*</AccountGate>", router)
+
+
+@pytest.mark.parametrize("link, setup, invitation", [
+    ("#setup=" + quote("grüne Äpfel & 100 % 'neu'?#=+/!", safe=""), "grüne Äpfel & 100 % 'neu'?#=+/!", None),
+    ("#setup=ABCD-2345", "ABCD-2345", None),
+    ("#setup=100%25%", "100%25%", None),  # written by hand, not encoded: as it is
+    ("#invite=a-B_9", "", "a-B_9"),
+    ("#setup=", "", None),
+    ("#chapter", "", None)])
+def test_a_link_carries_any_code_and_does_not_keep_it_in_the_address(generate, run_ts, link, setup, invitation):
+    """Before: a code with a space or punctuation was not filled in, and stayed in the address bar."""
+    source = (generate("on", accounts=True) / "src" / "accounts" / "links.ts").read_text(encoding="utf-8")
+    browser = f"""
+const replaced: string[] = [];
+(globalThis as any).window = {{
+  location: {{ hash: {json.dumps(link)}, pathname: "/app/", search: "?a=1" }},
+  history: {{ replaceState: (_: any, __: string, url: string) => {{ replaced.push(url); }} }},
+  addEventListener: () => {{}},
+}};
+"""
+    told = run_ts(f"{browser}\n{source}\nconsole.log(JSON.stringify([setupCode, getInvitation(), replaced]));\n", name="links.mts")
+    assert told == [setup, invitation, [] if link == "#chapter" else ["/app/?a=1"]]
 
 
 def test_only_requests_to_the_api_carry_the_token(session):

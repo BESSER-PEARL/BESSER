@@ -1028,7 +1028,8 @@ name one of each).
    * - ``add-action CLASS NAME ATTRIBUTE=VALUE... [--when CONDITION] [--no-button]``
      - A method that changes an object, such as its status, and the button that
        runs it: on the page with the table of the class (of all its objects, when another page shows some), for the
-       row chosen there, and on the page of one record. ``add-action Invoice pay status=PAID paid_on=today --when "status == OPEN"``:
+       row chosen there, and on the page of one record. An action
+       added before these pages gets its button with them. ``add-action Invoice pay status=PAID paid_on=today --when "status == OPEN"``:
        ``today`` and ``now`` are the moment it runs, ``paid_on=`` empties an optional attribute. In ``--when``,
        ``today`` or a date is the whole day, also for a datetime. An association class can have no action: its objects
        have no id of their own. When the
@@ -1307,9 +1308,11 @@ no validation error the old text did not have; one line says what changed.
 An operation typed as a command (``besser add-menu``) is run as
 ``besser model add-menu``: no command has the name of an operation.
 After a ``rename`` or a ``remove``, a warning prints each hand-written line
-that still uses the old name, with its file and line number (code files outside
-the generated ones, such as ``extensions.py`` and your tests, not other model
+that still uses the old name, with its file and line number (your own code files, such as ``extensions.py``
+and your tests, and lines you wrote into a generated file, not other model
 files; at most 20 lines), so that nobody has to search for them or print them.
+Names that are made from it count: ``InvoiceCreate``, ``check_Invoice``, ``/invoice/``, ``create_invoice`` and
+``invoiceApi`` of a class, ``customer_id`` of an association end.
 For a member (``Agent.id``) these are the lines that name its class too; when
 more than five others have the word, their number and files are given instead.
 When a build changes the tables of a backend and an SQLite file of the app is
@@ -2105,8 +2108,16 @@ It prints the first 12 error lines, then the ``FAILED`` line, exits with
 status 1 and runs no test. Each check has ``test_timeout`` seconds. A frontend
 whose packages are not installed (no ``node_modules``) is not checked and the
 result line says so (``frontend not checked: no packages in ...``): run
-``npm install`` there once. ``frontend_check = false`` in
-``besser.toml`` turns the check off.
+``npm install`` there once. From then on ``apply`` installs what a build adds to
+``package.json``, such as Recharts with the first chart, and a dev server that
+runs starts again with it. ``frontend_check = false`` in
+``besser.toml`` turns the check off, not that installation.
+
+A function in ``extensions.py``, or imported there, that is written as a rule of a class the model does not have,
+such as ``check_Invoice`` after ``rename Invoice Bill``, never runs. The result line names it with its file and
+line, and so do the ``notes`` of ``--json``, until it has the name of a class or is gone. It changes neither the tests nor
+the exit status: a helper with such a name can stay. See :ref:`backend-record-functions`. When the tests do not find a
+Python package that the app needs by now, the report has the command that installs it.
 
 ``-c FILE`` reads another configuration file. ``--json`` is the object of
 ``build`` with ``command`` ``apply``, ``frontend`` (the checks run, up to the

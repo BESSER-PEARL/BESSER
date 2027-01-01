@@ -61,6 +61,8 @@ _PATHS_NAMED = 3  # in the refusal of a folder without a record
 _GUIDE = "https://besser.readthedocs.io/en/latest/generators/regenerating.html#folders-generated-earlier"
 _NOT_OUTPUT = frozenset({".git", ".venv", "__pycache__", "node_modules"})
 _DEFAULT_MODE = 0o644
+# npm rewrites it at every installation, each version in its own way.
+_LOCK_FILE = "package-lock.json"
 # Scratch folders: the generator's output, and the copy a preview merges into. The editor
 # backend's hourly cleanup removes stale ``besser_*`` folders.
 _SCRATCH_PREFIX = "besser_regenerate_"
@@ -264,6 +266,9 @@ def regenerate_output(generator: GeneratorInterface, adopt: bool = False) -> Reg
     new = generator._keep_generated_values(base or current, new)
     in_record = set(base)
     base = generator._generated_before(base, current, new)
+    for rel, generated in (new if adopt else base).items():
+        if rel in current and rel.rpartition("/")[2] == _LOCK_FILE and _locks_the_same(current[rel], generated):
+            current[rel] = with_endings_of(current[rel], lf(generated))
     binaries = sorted(set(output) - set(new))
 
     def save(files: dict[str, bytes], conflicted: list[str]) -> None:
@@ -335,6 +340,21 @@ def _without_headers(files: dict[str, bytes], bare: set[str]) -> dict[str, bytes
 def _is_edited(found: bytes | None, generated: bytes) -> bool:
     """A file generated before files carried their header differs from the output by that line only."""
     return not same_text(found, generated) and not same_text(found, without_header(generated))
+
+
+def _locks_the_same(found: bytes, generated: bytes) -> bool:
+    """Whether two ``package-lock.json`` install the same packages from the same addresses: npm adds a last line ending, and fields that only
+    some of its versions write, which is nobody's edit."""
+    def installs(text: bytes) -> tuple:
+        packages = json.loads(text)["packages"]
+        wanted = {name: section for name, section in packages[""].items() if name.lower().endswith("dependencies")}
+        return wanted, {path: [entry.get(key) for key in ("version", "resolved", "integrity", "link")]
+                        for path, entry in packages.items() if path}
+
+    try:
+        return installs(found) == installs(generated)
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):  # conflict markers, or another format
+        return False
 
 
 def record_output(generator: GeneratorInterface) -> list[str]:

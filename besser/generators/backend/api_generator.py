@@ -37,8 +37,10 @@ import difflib
 import inspect
 import logging
 import os
+import posixpath
 import re
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from functools import partial
+from typing import Callable, Collection, Dict, FrozenSet, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from jinja2 import Environment
 from besser.utilities.generation_trace import trace_source, traced_environment
@@ -220,36 +222,148 @@ def listener_names(source):
     return found
 
 
-def _has_record_functions(source: Optional[str], class_names: List[str]) -> bool:
-    """Whether ``source``, the extensions.py of the app, has a function that the app runs by its name. One whose name
+class _Bound(NamedTuple):
+    """What a name of a module stands for, as far as its source says."""
+
+    file: str
+    line: int
+    #: The function; None when only running the module would tell.
+    value: Optional[ast.AST] = None
+    #: SQLAlchemy or FastAPI runs it.
+    is_given_away: bool = False
+
+
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+_ROUTES = {"get", "post", "put", "patch", "delete", "head", "options", "api_route", "websocket", "middleware",
+           "exception_handler", "on_event"}
+
+
+def _statements(nodes: Iterable[ast.AST]) -> Iterator[ast.AST]:
+    """``nodes`` and what is in them, in an ``if`` or a ``try`` too, but not what is inside a function or a class."""
+    for node in nodes:
+        yield node
+        if not isinstance(node, (*_FUNCTIONS, ast.ClassDef, ast.expr)):
+            yield from _statements(ast.iter_child_nodes(node))
+
+
+def _module_names(read: Callable[[str], Optional[str]], file: str = "extensions.py",
+                  seen: FrozenSet[str] = frozenset()) -> Dict[str, _Bound]:
+    """The functions, and what may be one, that the module ``file`` of an app has once imported, by name: its own, assigned
+    and imported ones. ``read`` gives the text of a file of the app; nothing is run."""
+    source = None if file in seen else read(file)
+    try:
+        nodes, listeners = ast.parse(source or "").body, listener_names(source)
+    except SyntaxError:  # the app says it
+        return {}
+    found: Dict[str, _Bound] = {}
+    for node in _statements(nodes):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            is_route = any(getattr(getattr(decorator, "func", None), "attr", None) in _ROUTES
+                           for decorator in node.decorator_list)
+            found[node.name] = _Bound(file, node.lineno, node, is_route)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            value = node.value
+            if value is None or isinstance(value, (ast.Constant, ast.List, ast.Tuple, ast.Set, ast.Dict)):
+                continue
+            bound = found.get(value.id) if isinstance(value, ast.Name) else None
+            bound = bound or _Bound(file, 0, value if isinstance(value, ast.Lambda) else None)
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if isinstance(target, ast.Name):
+                    found[target.id] = bound._replace(file=file, line=node.lineno)
+        elif isinstance(node, ast.ImportFrom):
+            folder = posixpath.join(file, *[".."] * node.level) if node.level else ""
+            module = posixpath.normpath(posixpath.join(folder, *(node.module or "").split(".")))
+            names = next((names for name in (f"{module}.py", f"{module}/__init__.py")
+                          if (names := _module_names(read, name, seen | {file}))), {})
+            for alias in node.names:
+                if alias.name == "*":
+                    found.update(names)
+                else:
+                    found[alias.asname or alias.name] = names.get(alias.name, _Bound(file, 0))._replace(
+                        file=file, line=alias.lineno)
+    return {name: bound._replace(is_given_away=True) if name in listeners else bound for name, bound in found.items()}
+
+
+def _takes_record_and_session(function: ast.AST) -> bool:
+    """Whether the app can call ``function`` as ``function(record, db)``."""
+    given = len(function.args.posonlyargs + function.args.args)
+    return (not isinstance(function, ast.AsyncFunctionDef) and given - len(function.args.defaults) <= 2
+            and (given >= 2 or function.args.vararg is not None) and None not in function.args.kw_defaults)
+
+
+def _has_record_functions(read: Callable[[str], Optional[str]], class_names: List[str]) -> bool:
+    """Whether the extensions.py of the app has a function that the app runs by its name. One whose name
     nearly fits is logged, and counts: the app says it too when it starts."""
     try:
-        body, listeners = ast.parse(source or "").body, listener_names(source)
+        own = ast.parse(read("extensions.py") or "").body
     except SyntaxError as error:
         logger.warning("extensions.py is not read, so none of its functions runs by its name: %s", error)
         return False
-    found = False
-    for node in body:
-        if isinstance(node, ast.ImportFrom):
-            found |= any(nearest_function(name, class_names) == name for name in (
-                alias.asname or alias.name for alias in node.names))
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name not in listeners:
-            near, given = nearest_function(node.name, class_names), len(node.args.posonlyargs + node.args.args)
-            if near == node.name:
-                found = True
-            elif near and not node.decorator_list and given - len(node.args.defaults) <= 2 <= given:
-                logger.warning("extensions.py: %s is not run by its name. Is it meant to be %s?", node.name, near)
-                found = True
-    return found
+    found, nearly = False, set()
+    own = {node.name for node in own if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not node.decorator_list}
+    for name, bound in _module_names(read).items():
+        rule = _RULE_NAME.fullmatch(name)
+        if bound.is_given_away:
+            continue
+        if rule and rule[2] in class_names:
+            found = True
+        elif name in own and _takes_record_and_session(bound.value) and (near := nearest_function(name, class_names)):
+            logger.warning("extensions.py: %s is not run by its name. Is it meant to be %s?", name, near)
+            nearly.add(name)
+    for file, _, name in _rules_without_class(read, class_names):
+        if name not in nearly:
+            logger.warning("%s: %s is not run, as the model has no class %s", file, name, _RULE_NAME.fullmatch(name)[2])
+    return found or bool(nearly)
+
+
+_RULE_NAME = re.compile(r"(check|before_delete|after_change)_(\w+)")
+
+
+def _rules_without_class(read: Callable[[str], Optional[str]], class_names: Collection[str]) -> List[Tuple[str, int, str]]:
+    """The file, line and name of each function that the app would run by its name if the model had the class in it."""
+    return [(bound.file, bound.line, name) for name, bound in _module_names(read).items()
+            if (rule := _RULE_NAME.fullmatch(name)) and rule[2] not in class_names and not bound.is_given_away
+            and _is_rule(rule[1], rule[2], bound.value)]
+
+
+def _is_rule(kind: str, class_name: str, function: Optional[ast.AST]) -> bool:
+    """Whether ``function``, None when it is not known, is written as a rule. ``check_password(password, hashed)`` and
+    ``check_vat(number, db)`` are helpers: for a class with a small letter the function has to take the session, and
+    after ``check_`` a record too: a parameter named after the class, or one whose attributes it reads."""
+    if function is not None and not getattr(function, "decorator_list", ()) and not _takes_record_and_session(function):
+        return False
+    if not class_name[0].islower():
+        return True
+    names = [arg.arg for arg in function.args.posonlyargs + function.args.args] if function is not None else []
+    if len(names) < 2 or not re.search("db|session|^_", names[1]):
+        return False
+    if kind != "check":
+        return True
+    record, cls = names[0].replace("_", "").lower(), class_name.replace("_", "")
+    called = {id(node.func) for node in ast.walk(function) if isinstance(node, ast.Call)}
+    return record in cls or cls in record or any(
+        isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == names[0]
+        and id(node) not in called for node in ast.walk(function))
+
+
+def _class_names(models: str) -> List[str]:
+    """The classes of a generated sql_alchemy.py."""
+    return re.findall(r"^class (\w+)\((?!.*enum\.Enum)", models, re.MULTILINE)
+
+
+def rules_without_class(folder: str) -> List[Tuple[str, int, str]]:
+    """See ``_rules_without_class``, for the app in ``folder``; empty when it holds no backend."""
+    models = text_on_disk(folder, "sql_alchemy.py")
+    return _rules_without_class(partial(text_on_disk, folder), _class_names(models)) if models else []
 
 
 def functions_not_run(folder: str) -> bool:
     """Whether extensions.py of the app in ``folder`` has functions that run by their name, and the app was generated
     before the first of them, without the code that runs them."""
-    source, models, database = (text_on_disk(folder, name) for name in ("extensions.py", "sql_alchemy.py", "database.py"))
-    if not (source and models and database) or "\nFUNCTIONS = {" in database:
+    models, database = (text_on_disk(folder, name) for name in ("sql_alchemy.py", "database.py"))
+    if not (models and database) or "\nFUNCTIONS = {" in database:
         return False
-    return _has_record_functions(source, re.findall(r"^class (\w+)\((?!.*enum\.Enum)", models, re.MULTILINE))
+    return _has_record_functions(partial(text_on_disk, folder), _class_names(models))
 
 
 def _link_limits(model: DomainModel, renamed: Dict[str, str], assoc_by_association: Dict[str, str]) -> List[dict]:
@@ -626,7 +740,7 @@ def generate_modular_api(
         for inv in collect_invariants(model)
     ]
     computed = collect_computed(model, warn=True)
-    functions = _has_record_functions(earlier.text("extensions.py") if earlier else None, class_names)
+    functions = _has_record_functions(earlier.text, class_names) if earlier else False
     write("database.py", database_template.render(
         name=model.name, invariants=invariants, computed=computed, functions=functions,
         more_ocl_helpers=needs_more_helpers(invariants + computed),

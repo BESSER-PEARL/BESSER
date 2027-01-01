@@ -112,8 +112,8 @@ class SignIn:
                     "as your edit and is kept. Take the line out, or generate over the app without keeping edits")
         lost = " or ".join(PROVIDER_LABELS[name] for name in self.providers if name not in app.providers)
         if lost:
-            said = (f"people {would}still sign in, but no longer with {lost}: an account added by e-mail needs a password "
-                    "from the administrator")
+            said = (f"people {would}still sign in, but no longer with {lost}: an account added by e-mail needs a link "
+                    "from the administrator to choose a password")
         elif self._left_out:
             said = "people still sign in, as before"
         else:

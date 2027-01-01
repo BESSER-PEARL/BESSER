@@ -173,6 +173,69 @@ def test_the_button_is_on_the_page_of_all_records(change, app):
     assert "button 'End' on screen ActiveCourses" in change("add-action", "Course", "end", "progress=ENDED")
 
 
+def test_an_action_gets_its_button_with_the_page_that_comes_later(besser, change, app):
+    """Before: neither page had the button, and no line said so."""
+    change("add-class", "Task", "title:str", "open:bool=true")
+    assert "no page lists Task yet: add-screen Task brings the button" in change("add-action", "Task", "finish", "open=false")
+    assert "button" not in change("add-action", "Task", "reopen", "open=true", "--no-button")
+    change("add-method", "Task", "forget()", "--code", "def forget(self):\n    self.open = False\n")
+    change("rename", "Task.finish", "close")
+    assert "button 'Close' on screen Tasks" in change("add-screen", "Task")
+    change("add-record-page", "Task")
+    assert "button" not in change("add-screen", "Task", "--title", "Open tasks", "--where", "open == true", "--no-menu")
+    folder = app()
+    assert 'id="task_close_button"' in _page(folder, "Tasks") and 'id="task_close_here"' in _page(folder, "Task")
+    for page in map(_page, [folder] * 3, ("Tasks", "Task", "OpenTasks")):
+        assert "methods/reopen" not in page and "methods/forget" not in page
+    assert "methods/close" not in _page(folder, "OpenTasks")
+    assert besser("validate").returncode == 0
+
+
+def test_the_page_of_all_records_has_the_action_that_a_page_of_some_has(change, app):
+    """Before: the page of some records took the button, and the later one of all records had none."""
+    change("add-class", "Task", "title:str", "open:bool=true")
+    change("add-action", "Task", "finish", "open=false")
+    for title, condition in (("Open tasks", "open == true"), ("Done tasks", "open == false")):
+        said = change("add-screen", "Task", "--title", title, "--where", condition)
+        assert ("button 'Finish'" in said) == (title == "Open tasks")
+    assert "button 'Finish' on screen Tasks" in change("add-screen", "Task")
+    folder = app()
+    assert ["methods/finish" in _page(folder, page) for page in ("OpenTasks", "DoneTasks", "Tasks")] == [True, False, True]
+
+
+def test_an_action_of_a_parent_says_which_page_gets_its_button(change):
+    change("add-class", "Item", "title:str", "--abstract")
+    change("add-class", "Memo", "text:str", "--parent", "Item")
+    assert "add-screen Item brings the button, the page of a subclass has none" in change("add-action", "Item", "close", "title=x")
+    assert "button" not in change("add-screen", "Memo")
+    assert "button 'Close' on screen Items" in change("add-screen", "Item")
+
+
+def test_actions_come_before_the_pages_in_one_batch(besser, app):
+    """In a file without pages, where the second page brings the menu."""
+    assert besser("init", "--empty").returncode == 0
+    lines = []
+    for name in ("Task", "Note"):
+        lines += [f"add-class {name} title:str open:bool=true", f"add-action {name} finish open=false"]
+    lines += ["add-screen Task", "add-screen Note", "add-record-page Task", "add-record-page Note"]
+    result = besser("model", "batch", "-", stdin="\n".join(lines))
+    assert result.returncode == 0, result.stderr
+    folder = app()
+    for name in ("Task", "Note"):
+        assert f'id="{name.lower()}_finish_button"' in _page(folder, f"{name}s")
+        assert f'id="{name.lower()}_finish_here"' in _page(folder, name)
+
+
+def test_the_page_of_one_record_has_an_action_whose_class_has_no_page_of_its_own(change, app):
+    """A table on the page of another record opens it."""
+    change("add-record-page", "Teacher")
+    change("remove-page", "Courses")
+    change("add-action", "Course", "end", "progress=ENDED")
+    change("add-record-page", "Course")
+    assert 'id="course_end_here"' in _page(app(), "Course")
+    assert "button 'End' on screen Courses" in change("add-screen", "Course")
+
+
 def test_a_page_of_some_records_beside_the_page_of_all(change, app):
     said = change("add-screen", "Course", "--title", "Late courses", "--where", "progress != ENDED and starts < today")
     assert "where progress != 'ENDED' and starts < 'today'" in said

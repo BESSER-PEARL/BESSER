@@ -765,6 +765,49 @@ def test_apply_does_not_check_a_frontend_whose_packages_are_not_installed(besser
 
 @needs_pygit2
 @posix_only
+@pytest.mark.parametrize("check", [True, False])
+def test_apply_installs_the_packages_that_a_build_added(besser, model, write, tmp_path, monkeypatch, check):
+    """Before: the type check stopped at "Cannot find module 'recharts'", and the page that was open at an error."""
+    _config(write, ("" if check else "frontend_check = false\n") + PASSING_TEST)
+    besser("apply")
+    _frontend(tmp_path)
+    write("bin/npm", '#!/bin/sh\necho "npm $@" >> ran.txt\ntouch node_modules/.package-lock.json\nexit $NPM_STATUS\n')
+    (tmp_path / "bin" / "npm").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("NPM_STATUS", "0")
+    write("api/node_modules/.package-lock.json", "{}")
+    os.utime(tmp_path / "api/node_modules/.package-lock.json", (1000, 1000))
+    os.utime(tmp_path / "api/vite.config.ts", (1000, 1000))
+
+    def ran():
+        steps = (tmp_path / "api" / "ran.txt").read_text().splitlines()
+        (tmp_path / "api" / "ran.txt").write_text("")
+        return [step.split()[0] for step in steps]
+
+    assert besser("apply").returncode == 0
+    assert ran() == ["npm", *(["tsc", "vite"] if check else [])]
+    assert (tmp_path / "api/vite.config.ts").stat().st_mtime > 1000  # a dev server that runs starts again
+    assert besser("apply").returncode == 0
+    assert ran() == (["tsc", "vite"] if check else [])
+
+    monkeypatch.setenv("NPM_STATUS", "1")
+    os.utime(tmp_path / "api/node_modules/.package-lock.json", (1000, 1000))
+    failed = besser("apply", output=None)
+    assert failed.returncode == 1 and "FAILED: frontend install in api (exit status 1); tests not run" in failed.stdout
+
+
+@needs_pygit2
+def test_tests_that_lack_a_package_of_the_app_say_how_to_install_it(besser, model, write, tmp_path):
+    _config(write, FAILING_TEST.replace("1 failed", "No module named argon"))
+    besser("apply")
+    with open(tmp_path / "api" / "requirements.txt", "a", encoding="utf-8") as requirements:
+        requirements.write("\nno-such-package-9>=1\n")
+    failed = besser("apply", output=None).stdout
+    assert "the tests need no-such-package-9: " in failed and "-m pip install -r api/requirements.txt\n" in failed
+
+
+@needs_pygit2
+@posix_only
 def test_frontend_check_false_turns_the_frontend_check_off(besser, model, write, tmp_path):
     _config(write, "frontend_check = false\n" + PASSING_TEST)
     besser("apply")

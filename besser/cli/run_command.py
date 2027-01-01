@@ -41,6 +41,8 @@ from besser.cli.processes import (
 )
 
 VENV = ".venv"
+# In it, written at each installation. It keeps the folder out of version control and of searches.
+_INSTALL_MARK = ".gitignore"
 # Seconds --check waits for an answer. An agent imports its libraries and trains its classifier before it
 # listens (88 s measured on a busy computer); Docker and Maven download and build within that time.
 _CHECK_TIMEOUT = 120
@@ -145,6 +147,12 @@ def _python_env(python: str) -> dict[str, str]:
 def _requirements(folder: Path) -> tuple[str, ...]:
     path = folder / "requirements.txt"
     return ("-r", str(path.absolute())) if path.is_file() else ()
+
+
+def _has_new_requirements(folder: Path, app: App) -> bool:
+    """Whether the ``requirements.txt`` of ``app`` changed since ``--install`` installed it in the output's ``.venv``."""
+    made = folder / VENV / _INSTALL_MARK
+    return app.packages[:1] == ("-r",) and made.is_file() and made.stat().st_mtime < Path(app.packages[1]).stat().st_mtime
 
 
 def _tool(name: str, needs: str) -> str:
@@ -322,6 +330,16 @@ def _agent_ports(config_file: Path) -> tuple[int, int]:
                          "must be numbers") from None
 
 
+NPM_INSTALL = ("install", "--no-fund", "--no-audit")
+_NPM_INSTALLED = Path("node_modules", ".package-lock.json")  # npm writes it when it installs
+
+
+def has_new_packages(frontend: Path) -> bool:
+    """Whether the ``package.json`` of ``frontend``, where npm has installed packages, changed since then."""
+    installed = frontend / _NPM_INSTALLED
+    return installed.is_file() and installed.stat().st_mtime < (frontend / "package.json").stat().st_mtime
+
+
 def _react(request: _Request) -> App | None:
     try:
         package = json.loads((request.folder / "package.json").read_text(encoding="utf-8"))
@@ -334,12 +352,9 @@ def _react(request: _Request) -> App | None:
                          f"({type(exc).__name__}: {exc})") from exc
     npm = _tool("npm", "the React app needs Node.js (https://nodejs.org)")
     port = request.port or 3000
-    # npm writes this file when it installs: a package.json changed since then has packages to install.
-    installed = request.folder / "node_modules" / ".package-lock.json"
-    current = (installed.is_file()
-               and installed.stat().st_mtime >= (request.folder / "package.json").stat().st_mtime)
+    current = (request.folder / _NPM_INSTALLED).is_file() and not has_new_packages(request.folder)
     return App("the React app", [npm, "run", "dev", "--", "--port", str(port), "--strictPort"], request.folder,
-               before=[] if current else [[npm, "install", "--no-fund", "--no-audit"]], port=port)
+               before=[] if current else [[npm, *NPM_INSTALL]], port=port)
 
 
 def _spring(request: _Request) -> App | None:
@@ -1011,8 +1026,7 @@ class _Run:
                 str((self.folder / VENV).absolute())]
         failed = None if has_pip else self.step(make, installing=True)
         if failed is None:
-            # Kept out of version control and of searches; Python writes it itself from 3.13 on.
-            (self.folder / VENV / ".gitignore").write_text("*\n", encoding="utf-8")
+            (self.folder / VENV / _INSTALL_MARK).write_text("*\n", encoding="utf-8")
             failed = self.step([python, "-m", "pip", "install", "--disable-pip-version-check", *self.app.packages],
                                installing=True)
         return failed
@@ -1050,7 +1064,7 @@ def run(args: argparse.Namespace) -> Result:
                                  f"{app.what}")
             if args.chat and not app.port:
                 raise _CannotRun(f"{folder.as_posix()} holds an agent without a websocket, which --chat needs")
-            if args.install and app.packages:
+            if app.packages and (args.install or _has_new_requirements(folder, app)):
                 failed = _Run(args, folder, app, interrupt).install()
                 if failed:
                     return failed

@@ -1,6 +1,14 @@
 // What a link to this app can carry after the #, where no server sees it: the code to make the first account with (the
 // one start.py opens), or the token with which a person who was invited chooses a password.
-const [, kind, value] = /^#(setup|invite)=([\w-]+)$/.exec(window.location.hash) ?? [];
+const [, kind, written = ""] = /^#(setup|invite)=(.*)$/.exec(window.location.hash) ?? [];
+const decoded = (text: string): string => {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text; // a code with a % that somebody wrote into the address by hand
+  }
+};
+const value = decoded(written);
 // Out of the address before the app reads it: it is not to be in the history or in a bookmark
 if (kind) window.history.replaceState(null, "", window.location.pathname + window.location.search);
 
@@ -11,7 +19,7 @@ window.addEventListener("hashchange", () => {
 
 export const setupCode = kind === "setup" ? value : "";
 
-let invitation = kind === "invite" ? value : null;
+let invitation = kind === "invite" && value ? value : null;
 const listeners = new Set<() => void>();
 
 /** The token of the link the person opened, until they have chosen a password or go on without. */

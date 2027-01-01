@@ -284,7 +284,7 @@ def test_the_line_names_the_providers_that_go_with_the_login_component(tmp_path,
     record_output(_web_app(app, screens=_screens(LoginComponent("login", ["google", "microsoft"]))))
     said = _said(caplog, _again(how, _web_app(app)))
     assert _signs_in(app) and "people still sign in, but no longer with Google or Microsoft" in said
-    assert "an account added by e-mail needs a password from the administrator" in said and "accounts=false" in said
+    assert "an account added by e-mail needs a link from the administrator to choose a password" in said and "accounts=false" in said
     # Once: the app has none any more
     assert "Google" not in _said(caplog, _again(how, _web_app(app)))
 
@@ -296,7 +296,7 @@ def test_the_line_names_the_providers_a_backend_loses(tmp_path, caplog, how, acc
     record_output(_backend(app, accounts=True, sign_in_providers=["google"]))
     assert _said(caplog, _again(how, _backend(app, accounts=True, sign_in_providers=["google"]))) is None
     said = _said(caplog, _again(how, _backend(app, accounts=accounts, sign_in_providers=[])))
-    assert "no longer with Google:" in said and "password from the administrator" in said
+    assert "no longer with Google:" in said and "needs a link from the administrator to choose a password" in said
     assert _said(caplog, _backend(app, accounts=True).generate) is None
 
 

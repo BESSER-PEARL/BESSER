@@ -812,6 +812,57 @@ def test_a_rename_or_removal_names_the_hand_written_code_left_behind(starter, be
             "  web_app/backend/extensions.py:5: app.get('/book/count2/')(lambda: Book.pages)\n") in removed.stderr
 
 
+def test_a_rename_names_every_line_that_goes_with_the_old_name(starter, change, besser, write):
+    """Before: only the word ``Book`` itself. ``check_Book`` was not named, and the rule did not run any more."""
+    change("batch", "-", stdin="add-attribute Book due:date\nadd-class Shelf code:str\n"
+                               'add-association shelf_books "shelf:Shelf[0..1]" "volumes:Book[*]"\n')
+    assert besser("apply").returncode == 0
+    lines = {
+        "Book": ["from pydantic_classes import BookCreate", "from routers.book import get_all_book", "def check_Book(book, db):",
+                 "def before_delete_Book(book, db):", "KEYS = {'book': 1}", "URL = '/book'", "db.execute('SELECT * FROM book')"],
+        "Book.due": ["late = Book.due", "book_filter = {'due_from': 1}"],
+        "shelf_books.shelf": ["shelf_books.shelf_id"],
+        "shelf_books": ["table = shelf_books"],
+        None: ["def helper(book, Booking, NoteBook):", "    return book.title"],
+    }
+    write("notes.py", "\n".join(line for some in lines.values() for line in some) + "\n")
+    page = starter.parent / "web_app/frontend/src/App.tsx"
+    page.write_text(page.read_text(encoding="utf-8") + "// my note on bookApi\n", encoding="utf-8")
+
+    for path, new in (("shelf_books.shelf", "rack"), ("shelf_books", "racks"), ("Book.due", "deadline"), ("Book", "Volume")):
+        said = besser("model", "rename", path, new).stderr
+        for line in lines[path]:
+            assert f": {line.strip()}\n" in said, (path, said)
+        assert not any(f": {line.strip()}\n" in said for line in lines[None]), said
+    assert "App.tsx" in said and "// my note on bookApi" in said  # a line of one's own in a generated file
+
+
+def test_apply_names_a_rule_of_no_class_and_goes_on(starter, change, besser, write):
+    """Before: it ran no test and failed, also for a helper whose name cannot change."""
+    toml = (starter.parent / "besser.toml").read_text(encoding="utf-8")
+    passing, failing = (re.sub("^(# )?test = .*$", f"test = 'python -c \"{code}\"'", toml, flags=re.M)
+                        for code in ("print(1)", "exit(3)"))
+    write("besser.toml", passing)
+    write("web_app/backend/extensions.py", "def check_Book(book, db):\n    pass\n")
+    fits = besser("apply", output=None)
+    assert fits.returncode == 0 and "check_Book" not in fits.stdout + fits.stderr
+    change("rename", "Book", "Volume")
+    said = ("not run, as the model has no such class: check_Book (web_app/backend/extensions.py:1); name each after the "
+            "class it is for, or delete it (a helper can stay)")
+    lost = besser("apply", output=None)
+    assert lost.returncode == 0 and len(lost.stdout.splitlines()) == 1, lost.stdout
+    assert said in lost.stdout and lost.stdout.endswith("; tests: 1\n")
+    answer = json.loads(besser("--json", "apply").stdout)
+    assert answer["ok"] and said in answer["notes"]
+    write("besser.toml", failing)
+    failed = besser("apply", output=None)
+    assert failed.returncode == 1 and "FAILED: tests (exit status 3)" in failed.stdout and said in failed.stdout
+    write("besser.toml", passing)
+    write("web_app/backend/extensions.py", "def check_Volume(volume, db):\n    pass\n")
+    fixed = besser("apply", output=None)
+    assert fixed.returncode == 0 and "not run" not in fixed.stdout
+
+
 def test_a_member_with_a_common_name_lists_the_lines_that_name_its_class_and_counts_the_others(starter, change, besser,
                                                                                                write):
     """Before: removing Agent.id printed 20 of the 100 lines of the folder with the word ``id``, none about Agent."""

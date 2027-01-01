@@ -130,23 +130,32 @@ const SignedOut: React.FC = () => {
 };
 
 {% endif %}
-/** Over the app when its session has ended: what the person was doing is still there once they have signed in again. */
+/** Over the app when its session has ended, until somebody signs in. The app stays in the page, out of sight
+    (accounts.css): what was typed on it is still there when the same person signs in again with a password. */
 const SignInAgain: React.FC = () => {
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const element = dialog.current!;
-    element.showModal();
-    // The form below still listens for Tab and Escape on the window: here they are not for it
-    const keepKeys = (event: KeyboardEvent) => event.stopPropagation();
-    element.addEventListener("keydown", keepKeys);
+    const open = () => { if (!element.open) element.showModal(); };
+    // No key is for the app below, whose open form listens on the window too; Escape is not for this dialog either
+    const keepKeys = (event: KeyboardEvent) => {
+      event.stopPropagation();
+      if (event.key === "Escape") event.preventDefault();
+    };
+    open();
+    document.body.classList.add("accounts-ended");
+    window.addEventListener("keydown", keepKeys, true);
+    // A browser can close a dialog whatever the page says, as with the back gesture of a phone
+    element.addEventListener("close", open);
     return () => {
-      element.removeEventListener("keydown", keepKeys);
+      element.removeEventListener("close", open);
+      window.removeEventListener("keydown", keepKeys, true);
+      document.body.classList.remove("accounts-ended"); // first: only what is in sight can get the focus back
       element.close();
     };
   }, []);
   return (
-    <dialog ref={dialog} role="dialog" aria-modal="true" aria-label="Sign in" className="accounts-again"
-      onCancel={(event) => event.preventDefault()}>
+    <dialog ref={dialog} role="dialog" aria-modal="true" aria-label="Sign in" className="accounts-again">
       <SignedOut />
     </dialog>
   );

@@ -124,7 +124,11 @@
   width: auto;
 }
 
-/* Over the app when the session has ended. Opaque: what the app shows is for whoever was signed in. */
+/* Over the app when the session has ended. What the app shows is for whoever was signed in: out of sight, also where
+   the design or a chart says otherwise. */
+.accounts-ended :not(.accounts-again, .accounts-again *) {
+  visibility: hidden !important;
+}
 .accounts-again {
   width: 100vw;
   max-width: none;
@@ -135,6 +139,7 @@
   border: none;
   background: var(--ds-background, var(--bsr-page, #f8fafc));
   overflow-y: auto;
+  visibility: visible;
 }
 
 /* The bar above the app, also over what the design pins to the top of the window; below the notice of a silent API. */

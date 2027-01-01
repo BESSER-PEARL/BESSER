@@ -73,6 +73,10 @@ class _CannotRun(Exception):
     """The application cannot be started; the message says why and what to do."""
 
 
+class _NoDocker(_CannotRun):
+    """Docker is missing or not running; the message says which."""
+
+
 @dataclass(frozen=True)
 class _Request:
     """What the command line asks for."""
@@ -82,6 +86,9 @@ class _Request:
     check: bool
     # An empty folder for what a check stores, removed after it; None without --check.
     scratch: Path | None = None
+    # Whether the check of a frontend builds it too, as its Dockerfile does: the dev server answers whatever its
+    # pages hold.
+    builds: bool = False
 
 
 @dataclass(frozen=True)
@@ -353,8 +360,11 @@ def _react(request: _Request) -> App | None:
     npm = _tool("npm", "the React app needs Node.js (https://nodejs.org)")
     port = request.port or 3000
     current = (request.folder / _NPM_INSTALLED).is_file() and not has_new_packages(request.folder)
+    before = [] if current else [[npm, *NPM_INSTALL]]
+    if request.builds:
+        before.append([npm, "run", "build", "--", "--emptyOutDir", "--outDir", str(request.scratch / "frontend")])
     return App("the React app", [npm, "run", "dev", "--", "--port", str(port), "--strictPort"], request.folder,
-               before=[] if current else [[npm, *NPM_INSTALL]], port=port)
+               before=before, port=port)
 
 
 def _spring(request: _Request) -> App | None:
@@ -418,9 +428,13 @@ def migration_in_docker(folder: Path) -> str:
             "run the last line once it has migrated, then start the app again.")
 
 
+# The folders of a web app's parts -> the generator whose output each is.
+_WEB_APP_PARTS = {"backend": "backend", "frontend": "react"}
+
+
 def _web_app(request: _Request) -> App | None:
     return _compose(request, "the web app", main_service="frontend",
-                    without_docker=[request.folder / name for name in ("backend", "frontend")],
+                    without_docker=[request.folder / name for name in _WEB_APP_PARTS],
                     migration=migration_in_docker(request.folder))
 
 
@@ -441,7 +455,9 @@ def _compose(request: _Request, what: str = "the Docker Compose application", pa
         command = _command_line(["python" if os.name == "nt" else "python3", start.as_posix()])
         instead = f"; without Docker, '{command}' installs what the app needs and starts it"
     try:
-        docker = _tool("docker", f"{what} needs Docker")
+        docker = shutil.which("docker")
+        if docker is None:
+            raise _NoDocker(f"{what} needs Docker, and 'docker' is not on the PATH")
         config = subprocess.run([docker, "compose", "config", "--format", "json"], cwd=request.folder, check=False,
                                 capture_output=True, text=True, encoding="utf-8", errors="replace",
                                 env={**os.environ, **(env or {})})
@@ -450,8 +466,10 @@ def _compose(request: _Request, what: str = "the Docker Compose application", pa
         server = subprocess.run([docker, "version", "--format", "{{.Server.Version}}"], check=False,
                                 capture_output=True, text=True, encoding="utf-8", errors="replace")
         if server.returncode != 0:
-            raise _CannotRun(f"{what} needs Docker, which is not running: {_last_line(server.stderr)}")
+            raise _NoDocker(f"{what} needs Docker, which is not running: {_last_line(server.stderr)}")
     except _CannotRun as exc:
+        if isinstance(exc, _NoDocker) and without_docker and request.check:
+            raise  # run() checks the parts
         raise _CannotRun(f"{exc}{instead}") from None
     model = json.loads(config.stdout)
     published = {name: [int(entry["published"]) for entry in service.get("ports") or ()
@@ -1058,36 +1076,74 @@ def run(args: argparse.Namespace) -> Result:
         generator_id = _generator_of(folder) or generator_id
         with _interruptible() as interrupt, _scratch(args.check) as scratch:
             request = _Request(folder, args.port, args.check, scratch)
-            app = _plan(request, generator_id)
-            if (args.say or args.chat) and app.scheme != "ws":
-                raise _CannotRun(f"{'--say' if args.say else '--chat'} is for an agent, and {folder.as_posix()} holds "
-                                 f"{app.what}")
-            if args.chat and not app.port:
-                raise _CannotRun(f"{folder.as_posix()} holds an agent without a websocket, which --chat needs")
-            if app.packages and (args.install or _has_new_requirements(folder, app)):
-                failed = _Run(args, folder, app, interrupt).install()
-                if failed:
-                    return failed
-                app = _plan(request, generator_id)  # with the Python just installed
-            if args.check and not args.port and _takes_port(app) and _listens(app.port):
-                app = _plan(dataclasses.replace(request, port=_free_port()), generator_id)  # any port will do
-            taken = [str(port) for port in filter(None, (app.port, *app.other_ports)) if _listens(port)]
-            if taken:
-                raise _CannotRun(f"port {', '.join(taken)} is already in use: stop what listens there"
-                                 + (", or choose another with --port" if _takes_port(app) else ""))
-            app = dataclasses.replace(app, warnings=(*app.warnings, *_functions_not_run(folder)))
-            current = _Run(args, folder, app, interrupt)
-            if args.install and not app.packages:
-                current.result.notes.append(f"--install did nothing: {app.what} has no Python packages to install")
-            for warning in app.warnings:
-                current.say(f"warning: {warning}")
-            for argv in app.before:
-                failed = current.step(argv)
-                if failed:
-                    return failed
-            return current.start()
+            try:
+                return _run_app(args, request, generator_id, interrupt)
+            except _NoDocker as exc:
+                return _check_parts(args, request, interrupt, str(exc))
     except _CannotRun as exc:
         return failure("run", str(exc), cause=exc)
+
+
+def _run_app(args: argparse.Namespace, request: _Request, generator_id: str | None, interrupt: _Interrupt) -> Result:
+    """Install what the application of ``request`` needs, start it and stay with it to its end."""
+    folder = request.folder
+    app = _plan(request, generator_id)
+    if (args.say or args.chat) and app.scheme != "ws":
+        raise _CannotRun(f"{'--say' if args.say else '--chat'} is for an agent, and {folder.as_posix()} holds "
+                         f"{app.what}")
+    if args.chat and not app.port:
+        raise _CannotRun(f"{folder.as_posix()} holds an agent without a websocket, which --chat needs")
+    if app.packages and (args.install or _has_new_requirements(folder, app)):
+        failed = _Run(args, folder, app, interrupt).install()
+        if failed:
+            return failed
+        app = _plan(request, generator_id)  # with the Python just installed
+    if args.check and not args.port and _takes_port(app) and _listens(app.port):
+        app = _plan(dataclasses.replace(request, port=_free_port()), generator_id)  # any port will do
+    taken = [str(port) for port in filter(None, (app.port, *app.other_ports)) if _listens(port)]
+    if taken:
+        raise _CannotRun(f"port {', '.join(taken)} is already in use: stop what listens there"
+                         + (", or choose another with --port" if _takes_port(app) else ""))
+    app = dataclasses.replace(app, warnings=(*app.warnings, *_functions_not_run(folder)))
+    current = _Run(args, folder, app, interrupt)
+    if args.install and not app.packages:
+        current.result.notes.append(f"--install did nothing: {app.what} has no Python packages to install")
+    for warning in app.warnings:
+        current.say(f"warning: {warning}")
+    for argv in app.before:
+        failed = current.step(argv)
+        if failed:
+            return failed
+    return current.start()
+
+
+def _check_parts(args: argparse.Namespace, request: _Request, interrupt: _Interrupt, no_docker: str) -> Result:
+    """The check of a web app where Docker does not run: of its backend, then of its frontend, as ``besser run PART
+    --check`` does, in one ``Result``. ``no_docker`` says why."""
+    if args.say:
+        raise _CannotRun(f"--say is for an agent, and {request.folder.as_posix()} holds the web app")
+    parts = []
+    for name, generator_id in _WEB_APP_PARTS.items():
+        part = dataclasses.replace(request, folder=request.folder / name, builds=True)
+        of_part = argparse.Namespace(**{**vars(args), "output": part.folder.as_posix()})
+        try:
+            parts.append(_run_app(of_part, part, generator_id, interrupt))
+        except _CannotRun as exc:
+            parts.append(failure("run", str(exc), cause=exc))
+        if interrupt.requested:
+            break
+    # The data is that of the part that failed, else that of the page to open, as with Docker.
+    shown = next((part for part in parts if part.exit_code), parts[-1])
+    answers = [part.data["address"] for part in parts if part is not shown and part.data.get("answered")]
+    return Result(
+        command="run", exit_code=max(part.exit_code for part in parts), traceback=shown.traceback,
+        errors=[error for part in parts for error in part.errors],
+        warnings=[f"{no_docker}; so the backend and the frontend were checked without it, each on its own",
+                  *(warning for part in parts for warning in part.warnings)],
+        notes=[note for part in parts for note in part.notes],
+        data={**shown.data, "output_dir": request.folder.as_posix(), "app": "the web app",
+              "other_addresses": [*shown.data.get("other_addresses", ()), *answers]},
+        text="\n".join(part.text.replace("OK: ", "OK without Docker: ", 1) for part in parts if part.text))
 
 
 def _free_port() -> int:
@@ -1132,6 +1188,7 @@ def add_parser(add_command: Callable[[str, str, str], argparse.ArgumentParser]) 
         "  spring              Maven's spring-boot:run, on port 8080 (needs a JDK)\n"
         "  web_app, docker_compose\n"
         "                      docker compose up --build; the containers are removed at the end, their data is not\n"
+        "                      (--check of a web_app where Docker does not run: its backend, then its frontend)\n"
         "  qiskit              its script, which prints the counts and ends\n\n"
         "A Python application runs with the .venv of its output folder when there is one (--install makes it),\n"
         "else with the Python running besser.\n\n"

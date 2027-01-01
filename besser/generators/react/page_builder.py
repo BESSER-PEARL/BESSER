@@ -4,7 +4,7 @@ import json
 import logging
 import os
 import re
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import AbstractSet, Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 from jinja2 import DictLoader
 
@@ -216,6 +216,29 @@ class PageBuilderMixin:
                     selector_style_map[selector] = entry.get("style", {}) or {}
         return selector_style_map
 
+    @classmethod
+    def page_names_of(cls, screens: Sequence[Any]) -> List[str]:
+        """The name of the page of each of the GUI model's ``screens``, in the generator's order: its file in
+        ``src/pages`` and its key in ``pageTops`` and ``pageSections``."""
+        return cls._page_names([screen.description or cls._humanize(screen.name) for screen in screens],
+                               _RESERVED_COMPONENT_NAMES)
+
+    @classmethod
+    def _page_names(cls, titles: Sequence[Optional[str]], reserved_names: AbstractSet[str]) -> List[str]:
+        names: List[str] = []
+        for number, title in enumerate(titles, 1):
+            name = cls._to_pascal_case(title or "") or f"Page{number}"
+            if name[0].isdigit():
+                name = f"Page{name}"
+            if name in reserved_names:
+                name = f"{name}Page"
+            base_name, counter = name, 1
+            while name in names:
+                counter += 1
+                name = f"{base_name}{counter}"
+            names.append(name)
+        return names
+
     def _write_page_components(
         self, pages: List[Dict[str, Any]], selector_style_map: Dict[str, Dict[str, Any]]
     ) -> List[Dict[str, Any]]:
@@ -224,28 +247,11 @@ class PageBuilderMixin:
 
         sign_in_pages = [any(map(holds_login, page.get("components") or [])) for page in pages]
         reserved_names = _RESERVED_COMPONENT_NAMES | (_LOGIN_COMPONENT_NAMES if any(sign_in_pages) else frozenset())
-        used_names: Set[str] = set()
-        component_names: List[str] = []
+        component_names = self._page_names([page.get("name") or page.get("id") for page in pages], reserved_names)
+        used_names = set(component_names)
         page_infos: List[Dict[str, Any]] = []
 
-        for idx, page in enumerate(pages):
-            raw_name = page.get("name") or page.get("id") or f"Page{idx + 1}"
-            component_name = self._to_pascal_case(raw_name)
-            if not component_name:
-                component_name = f"Page{idx + 1}"
-            if component_name[0].isdigit():
-                component_name = f"Page{component_name}"
-            if component_name in reserved_names:
-                component_name = f"{component_name}Page"
-
-            base_name = component_name
-            counter = 1
-            while component_name in used_names:
-                counter += 1
-                component_name = f"{base_name}{counter}"
-            used_names.add(component_name)
-            component_names.append(component_name)
-
+        for page, component_name in zip(pages, component_names):
             # A record page is in no menu: the mark its menu was stored with (the list it belongs to) stays
             if not page.get("record_class"):
                 mark_current_links(page.get("components") or [], page.get("route_path"))

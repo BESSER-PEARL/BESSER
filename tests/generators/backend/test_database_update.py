@@ -1525,6 +1525,7 @@ def test_when_the_own_code_fails_the_records_are_as_before(app, code, says):
     with pytest.raises(SystemExit) as stopped:
         app.start()
     assert says in stopped.value.code and app.dump() == before and app.copies() == []
+    assert "its content changed" not in stopped.value.code  # its first content
     app.old_records(SPLIT)
     assert app.updated(PERSONS)[0][1]["last"] == "Turing"
 
@@ -1574,9 +1575,24 @@ def test_a_refusal_says_that_own_code_runs_once(app):
     """It was there when the database was made, so it is of an earlier change."""
     app.old_records(SPLIT)
     split(app).refused()
-    assert "It runs once for each content: change the file to have it run again." in app.log
+    assert "It runs once for each content, and then all of it: replace what was for an earlier change." in app.log
     app.old_records(SPLIT + "    # again")
     assert app.updated(PERSONS)[0][0]["first"] == "Ada"
+
+
+def test_own_code_that_ran_and_was_changed_says_why_it_runs_again(app):
+    """As after a rename of a column that it made, when the name is changed in it too."""
+    split(app).old_records(SPLIT)
+    app.updated()
+    app.generate(cls("Person", text("given"), text("last")), renames=[("Person.first", "given")])
+    app.old_records(SPLIT.replace("first", "given"))
+    before = app.dump()
+    with pytest.raises(SystemExit) as stopped:
+        app.start()
+    assert "It ran because its content changed: if it is for an earlier change of the model, remove the file" in stopped.value.code
+    assert app.dump() == before
+    (app.folder / "old_records.py").unlink()
+    assert [one["given"] for one in app.updated(PERSONS)[0]] == ["Ada", "Alan"]
 
 
 def test_renames_keep_the_records_and_their_links(app):

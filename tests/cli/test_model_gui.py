@@ -849,6 +849,34 @@ def test_a_rename_or_removal_names_the_hand_written_code_left_behind(starter, be
             "  web_app/backend/extensions.py:5: app.get('/book/count2/')(lambda: Book.pages)\n") in removed.stderr
 
 
+@pytest.mark.parametrize("operation", [("rename", "Book.pages", "length"), ("remove", "Book.pages"), ("rename", "Book", "Volume")])
+def test_old_records_is_not_among_the_lines_to_change(starter, besser, write, operation):
+    """Before: its lines were named too, and changed code runs again: on a column that it made, or on values that it
+    converted."""
+    write("web_app/backend/extensions.py", "from sql_alchemy import Book\nlongest = Book.pages\n")
+    write("web_app/backend/old_records.py", "def update(connection):\n"
+                                            "    connection.exec_driver_sql('UPDATE book SET pages = pages * 2')\n")
+    said = besser("model", *operation).stderr
+    name = operation[1].rpartition(".")[2]
+    assert "old_records.py:" not in said and "extensions.py:2: longest = Book.pages\n" in said
+    assert (f"warning: web_app/backend/old_records.py has the word '{name}' too, on line 2. If it has run, leave it as it "
+            "is or remove it: ") in said
+
+
+def test_info_names_the_page_of_a_screen_with_another_title(starter, change, besser, app):
+    """Before: 'screen Insights' only, while pageTops and pageSections of extensions.tsx take the page's name."""
+    change("batch", stdin="add-page Insights --title 'Numbers of the shop' --route /insights\n"
+                          "add-page 'API keys'\nadd-page Plain\nset-title Authors 'Our writers'\n")
+    info = besser("info", "model.py").stdout
+    for shown in ("screen Insights (page NumbersOfTheShop), /insights:", "screen APIKeys (page ApiKeys), ",
+                  "screen Authors (page OurWriters)", "screen Plain, "):
+        assert shown in info
+    [gui] = [model for model in besser("info", "model.py", "--json").json["models"] if "screens" in model]
+    pages = app()[0]
+    assert {screen["page"] for screen in gui["screens"]} == set(pages)
+    assert all(f'<PageExtras page="{name}" top />' in page for name, page in pages.items())
+
+
 def test_a_rename_names_every_line_that_goes_with_the_old_name(starter, change, besser, write):
     """Before: only the word ``Book`` itself. ``check_Book`` was not named, and the rule did not run any more."""
     change("batch", "-", stdin="add-attribute Book due:date\nadd-class Shelf code:str\n"

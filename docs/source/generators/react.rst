@@ -836,7 +836,8 @@ with ``Extensions["..."]`` as above: that is what lets ``tsc --noEmit`` check it
 
 A column is shown after the model's and is never edited or sent; ``menuLinks`` appear in a ``Menu`` of
 the GUI model, or in a navigation bar or list that holds only links, after its own items (``to`` is a route of the app or a full URL); the key of
-``pageTops`` and ``pageSections`` is the name of the page's file in ``src/pages``. A page of yours is shown without the
+``pageTops`` and ``pageSections`` is the name of the page's file in ``src/pages``, made from its title: ``besser info`` shows it
+where the screen has another name (``screen Insights (page NumbersOfTheShop)``). A page of yours is shown without the
 generated menu. Hand-written code that fails does not take the generated pages down: a page or a section
 that throws shows a message in its place, a column whose ``render`` throws shows ``!`` in that cell, and
 an export of the wrong shape is ignored. Each is reported in the browser's console.

@@ -222,32 +222,36 @@ def _gui_screens(model: Any) -> list[dict[str, Any]]:
     """Per screen of a GUI model, in the generators' order: its route, whether it is the main page, the
     tables it shows (the class each is bound to and what its columns show), its cards and charts in the
     page's order (their title and what they compute), whether it shows a menu, and the screens its
-    buttons open."""
+    buttons open. ``page``: its name in ``pageTops`` and ``pageSections`` of the web app's ``extensions.tsx``."""
+    from besser.generators.react.react import ReactGenerator
+
+    ordered = [screen for module in sorted(model.modules, key=lambda m: m.name)
+               for screen in sorted(module.screens, key=lambda s: s.name)]
     screens = []
-    for module in sorted(model.modules, key=lambda m: m.name):
-        for screen in sorted(module.screens, key=lambda s: s.name):
-            elements = view_elements(screen)
-            screens.append({
-                "name": screen.name,
-                "route": screen.route_path,
-                "main": bool(screen.is_main_page),
-                "tables": [
-                    {"name": table.name,
-                     "class": _name(getattr(table.data_binding, "domain_concept", None))
-                     if getattr(table, "data_binding", None) else None,
-                     "columns": [_column(column) for column in table.columns]}
-                    for table in elements if isinstance(table, Table)
-                ],
-                "cards": [{"title": card.metric_title, "shows": _computed(card)}
-                          for card in sorted(elements, key=display_order_key) if isinstance(card, MetricCard)],
-                "charts": [{"title": chart.title, "kind": type(chart).__name__.removesuffix("Chart").lower(),
-                            "shows": _computed(chart)}
-                           for chart in sorted(elements, key=display_order_key) if isinstance(chart, Chart)],
-                "menu": any(isinstance(element, Menu) for element in elements),
-                "links": [{"label": link.label, "url": link.url} for link in elements if isinstance(link, Link)],
-                "opens": sorted({element.targetScreen.name for element in elements
-                                 if isinstance(element, Button) and element.targetScreen is not None}),
-            })
+    for screen, page in zip(ordered, ReactGenerator.page_names_of(ordered)):
+        elements = view_elements(screen)
+        screens.append({
+            "name": screen.name,
+            "page": page,
+            "route": screen.route_path,
+            "main": bool(screen.is_main_page),
+            "tables": [
+                {"name": table.name,
+                 "class": _name(getattr(table.data_binding, "domain_concept", None))
+                 if getattr(table, "data_binding", None) else None,
+                 "columns": [_column(column) for column in table.columns]}
+                for table in elements if isinstance(table, Table)
+            ],
+            "cards": [{"title": card.metric_title, "shows": _computed(card)}
+                      for card in sorted(elements, key=display_order_key) if isinstance(card, MetricCard)],
+            "charts": [{"title": chart.title, "kind": type(chart).__name__.removesuffix("Chart").lower(),
+                        "shows": _computed(chart)}
+                       for chart in sorted(elements, key=display_order_key) if isinstance(chart, Chart)],
+            "menu": any(isinstance(element, Menu) for element in elements),
+            "links": [{"label": link.label, "url": link.url} for link in elements if isinstance(link, Link)],
+            "opens": sorted({element.targetScreen.name for element in elements
+                             if isinstance(element, Button) and element.targetScreen is not None}),
+        })
     return screens
 
 
@@ -365,6 +369,11 @@ def by_reason(noun: str, rows: Sequence[tuple[str, ...]]) -> list[str]:
 OVERVIEW_OVER = 20
 
 
+def _named(screen: dict[str, Any]) -> str:
+    """The screen's name, and that of its page where it is another one: the page is named after the title."""
+    return screen["name"] + (f" (page {screen['page']})" if screen["page"] != screen["name"] else "")
+
+
 def screen_text(screen: dict[str, Any]) -> str:
     """What a screen shows, as the report says it: its tables, cards, charts, links, menu and buttons."""
     shown = [f"{table['class'] or 'unbound'} table {table['name']} ({', '.join(table['columns'])})"
@@ -377,7 +386,7 @@ def screen_text(screen: dict[str, Any]) -> str:
     if screen["opens"]:
         shown.append(f"buttons to {', '.join(screen['opens'])}")
     main = " (main page)" if screen["main"] else ""
-    return f"screen {screen['name']}{main}, {screen['route']}: {'; '.join(shown) or 'no table'}"
+    return f"screen {_named(screen)}{main}, {screen['route']}: {'; '.join(shown) or 'no table'}"
 
 
 def summary_lines(entry: dict[str, Any], overview: bool = False, full: bool = False,
@@ -402,7 +411,7 @@ def summary_lines(entry: dict[str, Any], overview: bool = False, full: bool = Fa
                 lines.append(f"    {label}: {', '.join(item['name'] for item in entry[key])}")
         if entry.get("screens"):
             lines.append("    screens: " + ", ".join(
-                f"{screen['name']} {screen['route']}{' (main page)' if screen['main'] else ''}"
+                f"{_named(screen)} {screen['route']}{' (main page)' if screen['main'] else ''}"
                 for screen in entry["screens"]))
         return lines
     if entry.get("kind") in ELEMENT_KINDS and "elements" in entry:

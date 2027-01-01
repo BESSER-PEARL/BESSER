@@ -264,7 +264,7 @@ def _refuse(comparison, name, engine, done=()):
         f"{correct}, or change the database: pip install \"besser[migrate]\", then in {folder} run {migrate}."
         if comparison.migrate_helps else f"{correct}.",
         f"Code of your own can fill or convert the old records first: update(connection) in {OWN_FILE.name}, beside "
-        "database_update.py." + (" It runs once for each content: change the file to have it run again."
+        "database_update.py." + (" It runs once for each content, and then all of it: replace what was for an earlier change."
                                  if OWN_FILE.is_file() else ""),
         f"The previous version of the app still works with this database. To start with an empty one, {empty}."]))
 
@@ -419,7 +419,9 @@ class Steps:
         except Exception as exc:
             lines = [frame.lineno for frame in traceback.extract_tb(exc.__traceback__) if frame.filename == str(OWN_FILE)]
             where = f" in line {lines[-1]}" if lines else ""
-            raise CannotChange(f"{OWN_FILE.name} failed{where}: {type(exc).__name__}: {_reason(exc)}") from exc
+            again = (". It ran because its content changed: if it is for an earlier change of the model, remove the file"
+                     if self.noted["code"] else "")
+            raise CannotChange(f"{OWN_FILE.name} failed{where}: {type(exc).__name__}: {_reason(exc)}{again}") from exc
         finally:
             for ending in ("commit", "rollback"):
                 sa.event.remove(self.connection, ending, refuse)

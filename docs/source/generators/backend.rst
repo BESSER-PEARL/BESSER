@@ -814,8 +814,9 @@ Copy it out, migrate it, and copy it back, in the folder of ``docker-compose.yml
   that ``first`` is required: keep a new attribute required, and fill it here.
 - All of it is one transaction. When the code fails, or the records still do not fit, nothing was changed, the application
   does not start, and the message has the error and its line. The code must not commit.
-- It runs once for each content of the file, which the database notes. For the next change of the model, replace the content: code
-  that stays would run again with the new one. A database that fits the model already starts without it: the log says so at each
+- It runs once for each content of the file, which the database notes. So leave the file as it is once it has run, also when you
+  rename what it names, or remove it. For the next change of the model, replace the content: code that stays would run again
+  with the new one. A database that fits the model already starts without it: the log says so at each
   start, and the code runs when the model has changed. For a database that is made while the file is there, it counts as an
   earlier change and never runs.
 - The old column ``name`` stays in the database, and the application does not use it.

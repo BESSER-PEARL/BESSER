@@ -52,7 +52,8 @@ remove Quote
   date's is a day, never `now`. `--no-derived` and `--no-read-only` undo the two marks.
 - `rename` takes a class, attribute, literal, association end or the model itself (`Library` in a new project). Run it
   once: again, it fails, as the old name is gone. A class is removed with its associations.
-- `rename` and `remove` print each line of your own code that still uses the name: change those.
+- `rename` and `remove` print each line of your own code that still uses the name: change those, but not an
+  `old_records.py` that has run.
 - Edit `model.py` by hand only where a command says so.
 """
 
@@ -111,6 +112,7 @@ What the page commands cannot make goes in `<frontend>/src/extensions.tsx`, whic
 page. Type each export `Extensions["routes"]`... (`import type { Extensions } from "./extensions.runtime"`):
 - `routes` `[{path, element}]`, `menuLinks` `[{label, to}]`.
 - By page: `pageTops` `{Invoices: <X />}` goes under the menu, above the page's content; `pageSections` at its end.
+  The key is the screen's name in `besser info`, or the page's where it says `(page X)`.
 - By class: `columns` `{Invoice: [{label, render}]}`, `tableLinks` `{Invoice: [{label, href}]}`, `rowActions`
   `{Invoice: [{label, onClick}]}`.
 
@@ -265,7 +267,8 @@ _RUN = """\
 - After a model change the backend updates its database (`<backend>/data/*.db`) at the next start and keeps the rows, also
   after `besser model rename`, or stops and says why.
 - What needs code, such as one field split into two, goes in `<backend>/old_records.py`, a file no build overwrites. It
-  runs once per content, after a copy and in one transaction; the next change replaces the content. The old column stays:
+  runs once per content, after a copy and in one transaction: once it has run, edit it only to replace the content for
+  the next change, or remove it. The old column stays:
 ```python
 from sqlalchemy import text
 def update(connection):

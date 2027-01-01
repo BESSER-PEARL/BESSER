@@ -30,6 +30,7 @@ from besser.cli import schema as schema_module
 from besser.cli.agent_text import lost_in
 from besser.cli.agent_files import (
     AGENTS_FILENAME,
+    OLD_RECORDS_FILENAME,
     GeneratedDir,
     guide_for,
     guide_topic,
@@ -3429,6 +3430,7 @@ def _left_behind(model_path: Path, operations: Sequence[Operation], model: Domai
         files += [Path(folder, name) for name in entries if name.endswith(_CODE_SUFFIXES)]
     warnings = []
     for path, name, is_type in names:
+        once: dict[str, list[str]] = {}  # the line numbers of each OLD_RECORDS_FILENAME
         pattern = _tied_pattern(path, model, generated.values())
         owner = None if is_type else _owner_pattern(path, model)
         found = []
@@ -3442,6 +3444,11 @@ def _left_behind(model_path: Path, operations: Sequence[Operation], model: Domai
                 if _is_other_model(text, model_path.stem):
                     continue
                 where = file.relative_to(root).as_posix()
+                if file.name == OLD_RECORDS_FILENAME:
+                    lines = [str(number) for number, line in enumerate(text.splitlines(), 1) if pattern.search(line)]
+                    if lines:
+                        once[where] = lines
+                    continue
                 for number, line in enumerate(text.splitlines(), 1):
                     if line not in written and pattern.search(line):
                         shown = f"{where}:{number}: {_cut(line.strip())}"
@@ -3463,6 +3470,10 @@ def _left_behind(model_path: Path, operations: Sequence[Operation], model: Domai
             others = f" and {len(counts) - _MAX_UNCERTAIN} more files" if len(counts) > _MAX_UNCERTAIN else ""
             warnings.append(f"{len(uncertain)} {'more ' if found else ''}hand-written lines have the word '{name}' but "
                             f"do not name {path.split('.')[0]}, so they may be about something else: {in_files}{others}")
+        # Not with the lines to change: the file runs once for each content.
+        warnings += [f"{where} has the word '{name}' too, on line {', '.join(lines)}. If it has run, leave it as it is or "
+                     "remove it: changed, it runs again on records that it has converted. Change it only if it has not "
+                     "run yet" for where, lines in once.items()]
     return warnings
 
 

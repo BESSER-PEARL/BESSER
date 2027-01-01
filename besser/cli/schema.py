@@ -224,7 +224,7 @@ COMMAND_KEYS: dict[str, dict[str, Any]] = {
                                                    "its association), "
                                                    "enumerations, associations, "
                                                    "constraints and backend_endpoints (per class, 'METHOD /path/'); a GUI "
-                                                   "model's screens (name, route, main, tables with name, class "
+                                                   "model's screens (name, page, route, main, tables with name, class "
                                                    "and columns, cards, charts, links, menu, and opens: the screens "
                                                    "its buttons open)"},
         "generators": {**_STRINGS, "description": "the ids of the generators that can run on the file"},

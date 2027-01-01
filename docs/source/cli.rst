@@ -1117,7 +1117,7 @@ name one of each).
        place: its heading, its link in the menu, the buttons that open it
        and a table titled after it follow. The screen's name and route stay.
        The React page file is named after the title and follows it, as does
-       the page's key in ``pageSections`` of ``src/extensions.tsx``. A title
+       the page's key in ``pageTops`` and ``pageSections`` of ``src/extensions.tsx``. A title
        of several words is quoted.
    * - ``set-main SCREEN``
      - Makes a screen (named by its name, title or route) the main page, the

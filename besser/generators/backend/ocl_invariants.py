@@ -146,7 +146,8 @@ def collect_invariants(model: DomainModel) -> List[Dict[str, str]]:
 
 
 def collect_computed(model: DomainModel, warn: bool = False) -> List[Dict[str, object]]:
-    """The derived attributes that a rule ``self.x = <value>`` of ``model`` defines, ordered by the name of the rule.
+    """The derived attributes that a rule ``self.x = <value>`` of ``model`` defines, ordered by the name of the rule,
+    a value after those it reads.
 
     Each is ``{"class_name", "name", "expression", "attribute", "python", "convert", "reads", "ways_back", "steps"}``:
     ``python`` is the value over ``obj``, a record of ``class_name``; ``convert`` the Python that makes it fit the column,
@@ -170,7 +171,15 @@ def collect_computed(model: DomainModel, warn: bool = False) -> List[Dict[str, o
             continue
         defined[attribute] = constraint.name
         computed.append(rule)
-    return computed
+    ordered = []
+    while computed:
+        names = {rule["attribute"] for rule in computed}
+        ready = [rule for rule in computed if names.isdisjoint(
+            {member for _, member in rule["reads"]} - {rule["attribute"]})] or computed
+        last = ordered[-1]["class_name"] if ordered else None
+        ordered.append(next((rule for rule in ready if rule["class_name"] == last), ready[0]))  # one class in one go
+        computed.remove(ordered[-1])
+    return ordered
 
 
 def _defined_attribute(constraint) -> Optional[Property]:

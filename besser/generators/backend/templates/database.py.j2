@@ -15,6 +15,9 @@ import datetime as _datetime
 {% endif %}
 import operator
 {% endif %}
+{% if computed %}
+from itertools import groupby
+{% endif %}
 {% if invariants or computed or functions %}
 from sqlalchemy import select
 from sqlalchemy.orm import {% if computed %}Session, {% endif %}selectinload
@@ -382,31 +385,35 @@ def fill_computed_values():
     """
     if SCHEMA_MISMATCH:
         return
+    rules = [(cls, [rule[1:] for rule in found]) for cls, found in groupby(COMPUTED, lambda rule: rule[0])]
     try:
         with Session(SessionLocal.kw["bind"], autoflush=False) as session:
             for _ in range(_MOST_RUNS):  # a value can read another one
-                if not any([_fill(session, *rule) for rule in COMPUTED]):
+                if not any([_fill(session, cls, of_class) for cls, of_class in rules]):
                     return
         logger.warning("Some computed values never settle: links of their records lead in a circle")
     except SQLAlchemyError:
         logger.exception("The computed values of the records in the database could not be stored")
 
 
-def _fill(session, cls, name, value, convert, reads, ways_back, steps):
+def _fill(session, cls, rules):
     written, start = 0, 0
+    members, steps = {member for rule in rules for member in rule[3]}, max(rule[5] for rule in rules)
     while records := session.scalars(
             select(cls).order_by(*sa_inspect(cls).primary_key).offset(start).limit(500)).all():
-        _load(session, records, reads, steps)
+        if steps:
+            _load(session, records, members, steps)
         for record in records:
-            try:
-                written += _store(record, name, value, convert)
-            except HTTPException as refused:
-                logger.warning("%s: it keeps its value", refused.detail)
+            for name, value, convert, *_ in rules:
+                try:
+                    written += _store(record, name, value, convert)
+                except HTTPException as refused:
+                    logger.warning("%s: it keeps its value", refused.detail)
         session.commit()
         session.expunge_all()
         start += 500
     if written:
-        logger.info("Computed %s of %s records of %s", name, written, cls.__name__)
+        logger.info("Stored %s computed values of %s", written, cls.__name__)
     return written
 {% endif %}
 {% if functions %}

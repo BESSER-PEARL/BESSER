@@ -155,10 +155,13 @@ def test_a_backend_with_accounts_asks_for_a_session_and_lets_a_member_read(tmp_p
     pytest.importorskip("limits")
     BackendGenerator(_workshop(EXPORT, SUMMARY), output_dir=str(tmp_path), tests=True, accounts=True).generate()
     with booted(tmp_path) as (client, _):
+        import accounts
+
         for path in ("/repair/export/", "/repair/summary/"):
             assert client.get(path).status_code == 401
         account = {"username": "first.account", "password": "a-long-enough-password"}
-        assert client.post("/auth/sign-up", json=account).status_code < 300
+        opened = client.post("/auth/sign-up", json={**account, "setup_code": accounts.SETUP_CODE})
+        assert opened.status_code < 300
         token = client.post("/auth/sign-in", json=account).json()["access_token"]
         for path in ("/repair/export/", "/repair/summary/"):
             assert client.get(path, headers={"Authorization": f"Bearer {token}"}).status_code == 200

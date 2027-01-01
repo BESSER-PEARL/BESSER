@@ -610,7 +610,14 @@ class _Parser(argparse.ArgumentParser):
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, allow_abbrev=False, **kwargs)
 
+    def _check_value(self, action: argparse.Action, value: Any) -> None:
+        if value != []:  # a ``nargs="*"`` left out: Python 3.11 looks for the empty list itself in the choices
+            super()._check_value(action, value)
+
     def error(self, message: str):
+        if "invalid choice: " in message:  # Python 3.11 quotes each choice
+            said, choose, choices = message.rpartition("(choose from ")
+            message = said + choose + choices.replace("'", "")
         command = self.prog.partition(" ")[2]
         wrong = re.search(r"invalid choice: (['\"])(.*)\1 \(choose", message)
         if wrong and (meant := _meant(command, wrong[2], self)):

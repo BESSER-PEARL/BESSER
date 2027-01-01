@@ -17,7 +17,8 @@ a FastAPI backend (`backend/`) and a React + Vite frontend (`frontend/`)
 {% if accounts %}
 **Make the first account first:** {% if launcher %}`start.py` opens the page for it{% else %}the page for it asks for the setup code that the
 backend shows when it starts{% endif %}. It is the
-administrator, who adds the others under **Manage accounts**. Everyone signed in sees and changes all records. Open without an account: the sign-in itself, the API's docs and its health check
+administrator, who adds the others under **Manage accounts**. Everyone signed in sees and changes all records.
+Open without an account: the sign-in itself, the API's docs and its health check
 {%- if agent_models %}, and the port of {{ 'each agent' if agent_models | length > 1 else 'the agent' }}{% endif %}.
 {% else %}
 **As generated, everyone who reaches this app can read and change its data.** To let in only people with an account,
@@ -126,8 +127,11 @@ The GUI model has a place to sign in, so the app asks for it: whoever is signed 
 {% endif %}
 People sign in before they see the data. As long as there is no account, the app shows the page to make the first
 one, the administrator. It asks for a setup code, so that nobody else can take the app.
-{%- if launcher %} `start.py` opens that page
-with the code filled in.{% endif %} Started by hand{{ ' or with Docker' if docker }}, the backend shows the code in its terminal, as `use the setup code ...`.
+
+{% if launcher %}
+`start.py` opens that page with the code filled in.
+{% endif %}
+Started by hand{{ ' or with Docker' if docker }}, the backend shows the code in its terminal, as `use the setup code ...`.
 
 The administrator adds the other accounts under the name at the top right, **Manage accounts**, **Add account**. The app
 shows a link for each, to send to its person: there they choose a password of their own. The link works once, for 7 days,
@@ -138,7 +142,10 @@ hours. When it ends, the app asks the person to sign in again and then goes on w
 
 Whoever forgot the password gets a new link from the administrator, **New password link**. If the only administrator
 forgot it, run this in the folder `backend`, on the computer the app runs on, with the same `DATABASE_URL` if you set one.
-On Windows, write `.venv\Scripts\python` for `.venv/bin/python`{{ '; with Docker Compose, `docker compose exec backend python`' if docker }}.
+On Windows, write `.venv\Scripts\python` for `.venv/bin/python`.
+{% if docker %}
+With Docker Compose, write `docker compose exec backend python`.
+{% endif %}
 It prints a link to choose a new password on. The app may keep running.
 
 ```bash
@@ -149,9 +156,8 @@ Before you put the app online:
 
 - Serve the app and the API over HTTPS only: passwords and sessions travel in the requests.
 - Sign-in attempts are limited in 15 minutes: 5 for a user name from one address and 50 from all of them, and 60 per
-  address. Behind a reverse proxy, set the
-  backend's environment variable `FORWARDED_ALLOW_IPS` to the proxy's address, or every visitor counts as the proxy
-  and 60 attempts lock everybody out.
+  address. Behind a reverse proxy, set the backend's environment variable `FORWARDED_ALLOW_IPS` to the proxy's
+  address, or every visitor counts as the proxy and 60 attempts lock everybody out.
 - Keep the database private: it holds the password hashes (argon2), in the table `besser_account`. `besser migrate`
   leaves the tables of the accounts as they are.
 {% if agent_models %}
